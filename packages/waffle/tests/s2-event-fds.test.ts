@@ -35,7 +35,7 @@ import { directoryState, reserveDirectorySpawn } from "../proc/directory.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { PipeController } from "../proc/pipes.js"
 import { createOwnerTimerStore, type OwnerTimerStore } from "../proc/owner/timers.js"
-import { SI_TIMER, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
+import { SiCode, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
 import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner/stop.js"
 import { serveClaimSignalfd, SignalfdMaskStore } from "../proc/owner/signals.js"
@@ -645,7 +645,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
       const signo = dv.getUint32(base + SignalfdSiginfoLayout.SIGNO, true)
       const code = dv.getInt32(base + SignalfdSiginfoLayout.CODE, true)
       seenSignos.push(signo)
-      if (signo === Signal.SIGALRM && code === SI_TIMER) {
+      if (signo === Signal.SIGALRM && code === SiCode.SI_TIMER) {
         sawTimerRecord = true
         expect(dv.getUint32(base + SignalfdSiginfoLayout.TID, true)).toBe(liveTimerId)
         expect(dv.getInt32(base + SignalfdSiginfoLayout.INT, true)).toBe(0x1234)

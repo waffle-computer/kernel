@@ -7,7 +7,7 @@ import {
   SignalfdSiginfoLayout,
 } from "../../core/wasi/event-fd-constants.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
-import { controlLoad, controlStore } from "../control.js"
+import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   NO_SIGCHLD_INFO,
   SigchldCode,
@@ -42,7 +42,10 @@ import {
   claimedSignalPending,
   isCatchableSignal,
   isJobControlSignal,
+  PendingSource,
   processKillPending,
+  publishQueuedValue,
+  QueuedValueAction,
   requestSignal,
   resetImageSignalsWithStop,
   SIGNAL_PENDING,
@@ -68,7 +71,7 @@ import {
   isProtectedInit,
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
-import { SI_TIMER } from "./timer-codec.js"
+import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
 import {
   addLogicalMember,
   removeLogicalMember,
@@ -483,6 +486,28 @@ function deliverOwnerTargets(
     if (!isInitSignalIgnored(root, target, signal, force)) pids.push(target.pid)
     if (result && result.action !== SignalAction.SETTLED) delivered = true
   }
+  const settled = settleOwnerDelivery(
+    root,
+    targets,
+    signal,
+    collective,
+    preSwept,
+    pids,
+    localTargets,
+  )
+  return { ...settled, delivered }
+}
+
+/** After one delivery: sweep and revoke what it killed, report every touched pid, wake waiters. */
+function settleOwnerDelivery(
+  root: OwnerRoot,
+  targets: readonly DirectoryProcess[],
+  signal: number,
+  collective: boolean,
+  preSwept: readonly number[],
+  pids: number[],
+  localTargets: ReadonlySet<number>,
+): GuestSignalOutcome {
   const postSwept = sweepRoot(root)
   const fatalSet = new Set<number>(preSwept)
   for (const target of targets) {
@@ -497,7 +522,7 @@ function deliverOwnerTargets(
   for (const pid of fatalPids) root.pipes.revoke(pid)
   for (const pid of fatalPids) if (!pids.includes(pid)) pids.push(pid)
   wakeDirectory(root.directory)
-  return { delivered, pids, fatalPids, signal }
+  return { pids, fatalPids, signal }
 }
 
 function deliverLogicalTarget(
@@ -658,6 +683,34 @@ function serveGuestKillBroadcast(
   return deliverOwnerGroupTargets(image.root, targets, signal, preSwept, { callerLogicalPid })
 }
 
+/**
+ * The process a guest `kill` or `sigqueue` names, provided the caller may signal it: anyone in a
+ * booted tree, otherwise only the caller itself and the processes it controls.
+ */
+function guestSignalTarget(image: OwnerImage, pid: number): DirectoryProcess {
+  const target = findLiveTarget(image.handle, pid)
+  if (isBootedRoot(image.root)) return target
+  const allowed = directoryControls(
+    image.root.directory,
+    () => {
+      controlLoad(target.controlParent)
+      return target.pid
+    },
+    image.handle.pid,
+  )
+  if (!allowed) throw fail(ProcessErrno.PERM, "process is outside the caller's ancestry")
+  return target
+}
+
+/** A signal 0 probe changes nothing; it reports only what the caller's sweep killed. */
+function probeOutcome(preSwept: readonly number[]): GuestSignalOutcome {
+  return {
+    pids: preSwept,
+    fatalPids: preSwept,
+    signal: preSwept.length > 0 ? Signal.SIGKILL : 0,
+  }
+}
+
 /** Guest `kill(pid, sig)` serialized on the process owner (including boot-mode `pid === -1`). */
 export function serveGuestKillPid(
   image: OwnerImage,
@@ -667,27 +720,64 @@ export function serveGuestKillPid(
   const preSwept = checkSignalCaller(image)
   const sig = signal === 0 ? 0 : checkedSignalNumber(signal)
   if (pid === -1) return serveGuestKillBroadcast(image, sig, preSwept)
-  const target = findLiveTarget(image.handle, pid)
-  if (!isBootedRoot(image.root)) {
-    const allowed = directoryControls(
-      image.root.directory,
-      () => {
-        controlLoad(target.controlParent)
-        return target.pid
-      },
-      image.handle.pid,
-    )
-    if (!allowed) throw fail(ProcessErrno.PERM, "process is outside the caller's ancestry")
-  }
-  if (sig === 0) {
-    return {
-      pids: preSwept,
-      fatalPids: preSwept,
-      signal: preSwept.length > 0 ? Signal.SIGKILL : 0,
-    }
-  }
+  const target = guestSignalTarget(image, pid)
+  if (sig === 0) return probeOutcome(preSwept)
   const senderLogicalPid = directoryState(image.handle).processIdentity.pid
   return deliverOwnerTargets(image.root, [target], sig, false, preSwept, senderLogicalPid)
+}
+
+/**
+ * Guest `sigqueue(pid, sig, value)` serialized on the process owner, with `kill`'s authority. It
+ * names one process: `pid <= 0` fails `ESRCH`, as Linux `rt_sigqueueinfo` does. The owner names
+ * the sender; only the value comes from the caller.
+ */
+export function serveGuestSigqueue(
+  image: OwnerImage,
+  pid: number,
+  signal: number,
+  value: number,
+): GuestSignalOutcome {
+  const preSwept = checkSignalCaller(image)
+  if (pid <= 0) throw fail(ProcessErrno.SRCH, "sigqueue names one process")
+  const sig = signal === 0 ? 0 : checkedSignalNumber(signal)
+  const target = guestSignalTarget(image, pid)
+  if (sig === 0) return probeOutcome(preSwept)
+  const sender = directoryState(image.handle).processIdentity.pid
+  const queued: ClaimedQueuedValue = {
+    code: SiCode.SI_QUEUE,
+    pid: sender,
+    uid: image.caller.uid,
+    value,
+  }
+  if (!queueSignalValue(image.root, target, sig, queued))
+    return deliverOwnerTargets(image.root, [target], sig, false, preSwept, sender)
+  return settleOwnerDelivery(image.root, [target], sig, false, preSwept, [target.pid], new Set())
+}
+
+/**
+ * Keep a `sigqueue` value with its pending signal where the target keeps it pending: blocked or
+ * handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
+ * signals, ignored ones, threads, exited targets, and roots without a queue owner. A signal that
+ * is already pending keeps its first delivery.
+ */
+function queueSignalValue(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  signal: number,
+  value: ClaimedQueuedValue,
+): boolean {
+  if (!root.timers || target.processKind === "thread") return false
+  if (!isCatchableSignal(signal) || isJobControlSignal(signal)) return false
+  if (isInitSignalIgnored(root, target, signal, false)) return false
+  if (readOutcome(target.signals.outcome) !== null) return false
+  const action = publishQueuedValue(target.signals.signalState, signal, target.signals.interrupt)
+  if (action === QueuedValueAction.REFUSED) return false
+  if (action === QueuedValueAction.PENDING) return true
+  root.timers.queueValue(target.processIdentity.pid, signal, value)
+  if (action === QueuedValueAction.HANDLED) controlNotify(target.signals.interrupt, 0)
+  wakeRootParks(root, target.pid)
+  root.onSignalPublished?.(target.pid, signal)
+  return true
 }
 
 /** Guest `killJob(job, sig)` (including SIGKILL) serialized on the process owner. */
@@ -829,7 +919,7 @@ export function serveExecCommit(
   }
   const logicalPid = state.processIdentity.pid
   const protectedInit = isProtectedInit(root, logicalPid)
-  root.timers?.clearPosixTimersOnExec(logicalPid, state)
+  root.timers?.clearQueuedOnExec(logicalPid, state)
   const { transport, primary } = transportWithPark(root, state)
   const { fatal, stop } = resetImageSignalsWithStop(
     state.signals.signalState,
@@ -911,13 +1001,13 @@ function failRejectedImage(image: OwnerImage): void {
   }
 }
 
-const SI_USER = 0
 const EMPTY_SIGNALFD_REPLY = new Uint8Array(0)
 
 interface SignalfdRecord {
   readonly signo: number
   readonly code: number
   readonly pid?: number
+  readonly uid?: number
   readonly status?: number
   readonly tid?: number
   readonly overrun?: number
@@ -948,6 +1038,9 @@ function encodeSignalfdSiginfo(view: DataView, byteOffset: number, record: Signa
   if (record.pid !== undefined) {
     view.setUint32(byteOffset + SignalfdSiginfoLayout.PID, record.pid >>> 0, true)
   }
+  if (record.uid !== undefined) {
+    view.setUint32(byteOffset + SignalfdSiginfoLayout.UID, record.uid >>> 0, true)
+  }
   if (record.tid !== undefined) {
     view.setUint32(byteOffset + SignalfdSiginfoLayout.TID, record.tid >>> 0, true)
   }
@@ -970,13 +1063,33 @@ function encodeSignalfdSiginfo(view: DataView, byteOffset: number, record: Signa
 }
 
 function recordForStandardSignal(signal: number, sigchldInfoWord: bigint): SignalfdRecord {
-  if (signal !== Signal.SIGCHLD) return { signo: signal, code: SI_USER }
+  if (signal !== Signal.SIGCHLD) return { signo: signal, code: SiCode.SI_USER }
   const info = unpackSigchldInfo(sigchldInfoWord)
   return {
     signo: Signal.SIGCHLD,
     code: info.code,
     pid: info.pid,
     status: info.status,
+  }
+}
+
+function recordForQueuedSignal(signal: number, queued: ClaimedQueuedSignal): SignalfdRecord {
+  if (queued.code === SiCode.SI_QUEUE) {
+    return {
+      signo: signal,
+      code: queued.code,
+      pid: queued.pid,
+      uid: queued.uid,
+      sivalLo: queued.value,
+    }
+  }
+  return {
+    signo: signal,
+    code: queued.code,
+    tid: queued.timerId,
+    overrun: queued.overrun,
+    sivalLo: queued.sivalLo,
+    sivalHi: queued.sivalHi,
   }
 }
 
@@ -1009,7 +1122,7 @@ export function claimSignalfdLocal(
       signals.interrupt,
       signals.sigchldInfo,
     )
-    if (claimed.signal === 0 || claimed.source !== "standard") break
+    if (claimed.signal === 0 || claimed.source !== PendingSource.STANDARD) break
     records.push(recordForStandardSignal(claimed.signal, claimed.sigchldInfoWord))
   }
   return encodeSignalfdBatch(records)
@@ -1053,23 +1166,16 @@ export function serveClaimSignalfd(
       selfRow.signals.sigchldInfo,
     )
     if (claimed.signal === 0) break
-    if (claimed.source === "standard") {
+    if (claimed.source === PendingSource.STANDARD) {
       records.push(recordForStandardSignal(claimed.signal, claimed.sigchldInfoWord))
       continue
     }
-    const timer = timers?.claimTimerSignal(logicalPid, selfRow, claimed.signal, true) ?? null
-    if (!timer) {
+    const queued = timers?.claimQueuedSignal(logicalPid, selfRow, claimed.signal, true) ?? null
+    if (!queued) {
       if (!timers) activeMask &= ~(1n << BigInt(claimed.signal - 1))
       continue
     }
-    records.push({
-      signo: claimed.signal,
-      code: SI_TIMER,
-      tid: timer.timerId,
-      overrun: timer.overrun,
-      sivalLo: timer.sivalLo,
-      sivalHi: timer.sivalHi,
-    })
+    records.push(recordForQueuedSignal(claimed.signal, queued))
   }
   return { result: records.length, replyPayload: encodeSignalfdBatch(records) }
 }

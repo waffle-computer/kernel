@@ -23,9 +23,13 @@ import {
   type ProcessKind,
   type SpawnRequest,
 } from "../types.js"
+import { OwnerRequestKind, type DecodedOwnerRequest } from "./request-codec.js"
 import {
   checkSignalCaller,
   deliverOwnerGroupTargets,
+  serveGuestKillJob,
+  serveGuestKillPid,
+  serveGuestSigqueue,
   type GroupSignalDeliveryOutcome,
   type GuestSignalOutcome,
   type LogicalGroupTarget,
@@ -428,7 +432,7 @@ export function deliverTtySessionLeaderSignal(
  * the root may signal any group in the root, including its own, and the runtime root itself is
  * never targeted.
  */
-export function serveGuestKillGroup(
+function serveGuestKillGroup(
   image: OwnerImage,
   pgidArg: number,
   signal: number,
@@ -452,4 +456,33 @@ export function serveGuestKillGroup(
   return deliverOwnerGroupTargets(image.root, targets, sig, preSwept, {
     callerLogicalPid: caller.row.processIdentity.pid,
   })
+}
+
+/** Guest requests that send a signal and settle through the owner's signal-ack path. */
+export type DecodedSignalSendRequest = Extract<
+  DecodedOwnerRequest,
+  {
+    readonly kind:
+      | typeof OwnerRequestKind.KILL_PID
+      | typeof OwnerRequestKind.SIGQUEUE
+      | typeof OwnerRequestKind.KILL_JOB
+      | typeof OwnerRequestKind.KILL_GROUP
+  }
+>
+
+/** Routes one guest signal-send request (`kill`, `sigqueue`, job or group kill) to its owner. */
+export function serveGuestSignalSend(
+  image: OwnerImage,
+  frame: DecodedSignalSendRequest,
+): GuestSignalOutcome {
+  switch (frame.kind) {
+    case OwnerRequestKind.KILL_PID:
+      return serveGuestKillPid(image, frame.pid, frame.signal)
+    case OwnerRequestKind.SIGQUEUE:
+      return serveGuestSigqueue(image, frame.pid, frame.signal, frame.value)
+    case OwnerRequestKind.KILL_JOB:
+      return serveGuestKillJob(image, frame.job, frame.signal)
+    case OwnerRequestKind.KILL_GROUP:
+      return serveGuestKillGroup(image, frame.pgid, frame.signal)
+  }
 }
