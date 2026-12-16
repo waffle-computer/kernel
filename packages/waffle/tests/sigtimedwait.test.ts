@@ -10,10 +10,10 @@ import { directoryState } from "../proc/directory.js"
 import { packSigchldInfo, SigchldCode } from "../proc/directory/admission.js"
 import { outcomeWord } from "../proc/outcome.js"
 import {
-  SI_TIMER,
+  SiCode,
   TimerClock,
   TimerNotify,
-  type ClaimedTimerSignal,
+  type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
 import {
   createOwnerTimerStore,
@@ -77,11 +77,11 @@ interface SigtimedwaitFixtureOptions {
   readonly nowNs?: () => bigint
   readonly wait?: (ms: number, word: ControlCells, expected: number) => void
   readonly parkIfStopped?: () => void
-  readonly claimTimerSignal?: (
+  readonly claimQueuedSignal?: (
     pid: number,
     signo: number,
     allowBlocked?: boolean,
-  ) => ClaimedTimerSignal | null
+  ) => ClaimedQueuedSignal | null
 }
 
 function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
@@ -115,7 +115,7 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     defaultSignal: () => {},
     startStatus: () => 0,
     jobOf: () => 1,
-    ...(options?.claimTimerSignal ? { claimTimerSignal: options.claimTimerSignal } : {}),
+    ...(options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {}),
   }
   let landingCheck: (() => boolean) | undefined
   const dispatcher = new SignalDispatcher({
@@ -476,9 +476,15 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
   test("populates SIGCHLD and blocked POSIX timer SI_TIMER raw_siginfo records", () => {
     const claimedTimers: { signo: number; allowBlocked: boolean | undefined }[] = []
     const { dataView, transport, abi } = createSigtimedwaitFixture({
-      claimTimerSignal: (_pid, signo, allowBlocked) => {
+      claimQueuedSignal: (_pid, signo, allowBlocked) => {
         claimedTimers.push({ signo, allowBlocked })
-        return { timerId: 7, sivalLo: 0x1234_5678, sivalHi: 0x9abc_def0, overrun: 3 }
+        return {
+          code: SiCode.SI_TIMER,
+          timerId: 7,
+          sivalLo: 0x1234_5678,
+          sivalHi: 0x9abc_def0,
+          overrun: 3,
+        }
       },
     })
     const { signal_mask, sigtimedwait } = abi.imports
@@ -562,9 +568,10 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(Atomics.load(ownerPark, 0)).toBeGreaterThan(parkBeforeTimer)
     expect(controlLoad(ownerRow.signals.interrupt, 0)).toBe(0)
     // Regular claim_signal (allowBlocked = false) must NOT claim a blocked timer signal.
-    expect(timers.claimTimerSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
+    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
     // sigtimedwait (allowBlocked = true) DOES claim the blocked timer signal and clears the bit.
-    expect(timers.claimTimerSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+      code: SiCode.SI_TIMER,
       timerId: tid,
       sivalLo: 0xdead_beef,
       sivalHi: 0x0000_0042,
@@ -579,7 +586,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR2)
     expect(claimedTimers).toEqual([{ signo: Signal.SIGUSR2, allowBlocked: true }])
     expect(readRawSiginfo(dataView, infoPtr)).toEqual({
-      code: SI_TIMER,
+      code: SiCode.SI_TIMER,
       pid: 7,
       status: 0,
       valLo: 0x1234_5678,

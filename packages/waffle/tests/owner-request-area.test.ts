@@ -309,7 +309,7 @@ describe("owner request codec", () => {
       "TIMER_GETTIME",
       "TIMER_GETOVERRUN",
       "TIMER_DELETE",
-      "CLAIM_TIMER_SIGNAL",
+      "CLAIM_QUEUED_SIGNAL",
       "THREAD_SPAWN",
       "CONTINUATION_RESERVE",
       "CONTINUATION_FINISH",

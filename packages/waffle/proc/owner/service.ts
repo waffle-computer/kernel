@@ -74,6 +74,7 @@ import {
   serveClaimSignalfd,
   serveGuestKillJob,
   serveGuestKillPid,
+  serveGuestSigqueue,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
@@ -1074,6 +1075,12 @@ export class ProcessOwnerService {
             serveGuestKillPid(image, frame.pid, frame.signal),
           )
           break
+        case OwnerRequestKind.SIGQUEUE:
+          emitRefused = false
+          result = await this.claimedSignal(image, () =>
+            serveGuestSigqueue(image, frame.pid, frame.signal, frame.value),
+          )
+          break
         case OwnerRequestKind.KILL_JOB:
           emitRefused = false
           result = await this.claimedSignal(image, () =>
@@ -1133,7 +1140,7 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TIMER_GETTIME:
         case OwnerRequestKind.TIMER_GETOVERRUN:
         case OwnerRequestKind.TIMER_DELETE:
-        case OwnerRequestKind.CLAIM_TIMER_SIGNAL:
+        case OwnerRequestKind.CLAIM_QUEUED_SIGNAL:
           emitRefused = false
           checkSignalCaller(image)
           ;({ result, replyPayload } = serveTimerOwnerRequest(image, frame))
