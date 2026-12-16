@@ -2,6 +2,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageUnavailableError, UnretiredCatalogWorkerError, VfsError } from "../runtime-error.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
+import { opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
   DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -819,14 +820,6 @@ export class OpfsOwner {
   }
 }
 
-function decodeCatalogWorkerError(response: Extract<OpfsIoResponse, { ok: false }>): Error {
-  if (response.code === "STORAGE_UNAVAILABLE") return new StorageUnavailableError(response.message)
-  if (response.code === "EBUSY") return new VfsErrnoError(Errno.EBUSY, response.message)
-  if (response.code === "ENOSPC") return new VfsErrnoError(Errno.ENOSPC, response.message)
-  if (response.code === "ENOENT") return new VfsErrnoError(Errno.ENOENT, response.message)
-  return new VfsErrnoError(Errno.EIO, response.message)
-}
-
 async function runOnCatalogWorker<T>(
   io: PageOpfsIo,
   timeoutMs: number,
@@ -873,7 +866,7 @@ async function runOnCatalogWorker<T>(
       transfer,
       timeoutMs,
     )
-    if (!response.ok) throw decodeCatalogWorkerError(response)
+    if (!response.ok) throw opfsIoError(response)
   }
   return run({
     writeSlot: (slot, bytes) => {
