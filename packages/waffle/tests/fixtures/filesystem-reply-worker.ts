@@ -78,10 +78,9 @@ scope.onmessage = (event: MessageEvent<KernelWorkerRequest>) => {
   if (request.type === "lookup" && request.path === "/fail-all") failures.set(request.id, "all")
   if (request.type === "rootOpen" && request.path === "/ref-leak") failures.set(request.id, "final")
   if (request.type === "mountBind" && request.at === "/fail-ack") failures.set(request.id, "final")
-  if (request.type === "viewPort") {
-    const first = request.terminals.some(({ id }) => id === "fail-first-reply")
-    failures.set(request.id, first ? "first" : "final")
-  }
+  // A view request without a filesystem grant fails its first reply; one with a root, its last.
+  if (request.type === "viewPort")
+    failures.set(request.id, request.root === undefined ? "first" : "final")
   if (request.type === "bindSocketPath" && request.path === "/before/sock") {
     failures.set(request.id, "final")
   }

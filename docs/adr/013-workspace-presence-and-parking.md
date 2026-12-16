@@ -110,6 +110,37 @@ messages, `probe` and `here`, and each message carries the protocol revision.
 
 Presence loads only in apps that import `joinWorkspace`.
 
+### Followers' views
+
+A follower borrows a view of the leader's runtime instead of starting its own. Pages share no
+memory, so the view carries the leader's shared terminals and a small published state, never a
+filesystem port.
+
+- A follower attaches while the leader's runtime is ready and its own page is visible. It opens
+  the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id, takes the viewer liveness
+  lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts `ready` on the presence
+  channel, naming the leader. The leader sends nothing on the view channel before that `ready`.
+- The leader serves views per lease with `lease.serve(grants)`. A view that says `ready` earlier
+  waits for it. The leader requests each viewer's liveness lock; a grant means the follower's page
+  closed, and that view is revoked. A follower whose page lives but whose lock the browser
+  dropped notices and attaches a new view. Parking, loss of the workspaces and `leave()` revoke
+  every view of the lease, before its signal aborts.
+- The view messages share the presence revision: the `ready` that starts a view travels on the
+  presence channel, and the view channel's name carries the revision both pages agreed on.
+- The same protocol serves `createViewPort` views in the leader's own page, and one registry ends
+  either kind. Ending a port view also revokes the kernel's filesystem view behind it. Each copy
+  of a terminal a view is sent carries a generation, and what a viewer says names it, so a
+  message in flight for a copy the leader replaced is dropped instead of breaking the protocol. Output flows within a per-terminal window equal to the scrollback (64 KiB by
+  default). A view that falls behind gets one framed reset once it has drained: `ESC c` and the
+  scrollback from its first line feed. Input is bounded to 16 KiB unacknowledged per terminal.
+  The terminal's reader never waits on a view.
+- `shareTerminal` alone decides the terminal's size: attaching never resizes it, and the party
+  that typed last wins.
+
+`shareTerminal` loads with `@waffle-os/runtime/workspaces`. The view protocol, the registry, the
+client and the follower views load only when a page first connects or issues a view port, when a
+leader first serves, publishes or hears `ready`, or when a follower first attaches.
+
 ## Alternatives considered
 
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
@@ -133,6 +164,13 @@ Presence loads only in apps that import `joinWorkspace`.
 - **Queue every start on the workspace lock.** A page waiting in line leads as soon as the page
   before it goes, even when a visible tab has already taken over, so leadership could bounce
   between tabs. Followers here wait on the liveness lock and join again instead.
+- **Buffer each follower's output without bound, or block the reader on the slowest follower.**
+  The first lets a hidden or stalled follower grow the leader's memory; the second freezes the
+  leader's own screen behind it. tmux and mosh drop what a slow client cannot take and redraw;
+  the reset here does the same without knowing the screen.
+- **Splice the scrollback onto a follower's old screen.** A cut can land inside a character or an
+  escape sequence. A full reset before the snapshot starts every resync from a clean screen.
+- **One view channel per workspace.** Every follower would receive every other follower's output.
 - **A channel per protocol revision.** Pages on different revisions would not hear each other, and
   a newer page would start and wait behind the older leader without saying why.
 
@@ -148,3 +186,6 @@ Presence loads only in apps that import `joinWorkspace`.
   workspace from disk when the first closes. The first tab's running processes do not move.
 - A desktop leader that the browser freezes keeps the workspace until it thaws or closes, and
   other tabs report `suspended-leader` meanwhile.
+- Followers see and type into the leader's terminals. A slow follower loses the output it could
+  not keep up with and sees the recent scrollback instead, and the leader's screen never waits
+  for it.

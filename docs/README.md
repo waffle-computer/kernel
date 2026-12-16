@@ -18,7 +18,7 @@ adds a workspace and shell on top of the kernel.
 - [Run an installed command](guides/run-an-installed-command.md) or [bring a WASI module](guides/run-a-wasi-program.md)
 - [Run on Node and mount a Linux directory](guides/node-host.md)
 - [Attach a terminal](guides/terminals.md) or [present pixels and WebGPU frames](guides/display-and-gpu.md)
-- [Share a directory with a Worker or iframe](guides/runtime-views.md)
+- [Share a runtime with a view](guides/runtime-views.md)
 - [Run threads and fork child processes](guides/threads-and-fork.md)
 - [Share file bytes with a guest](guides/shared-memory-files.md)
 - [Preview a guest HTTP server](preview.md)

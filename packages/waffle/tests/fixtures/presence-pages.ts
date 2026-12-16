@@ -24,6 +24,7 @@ import {
   LeaderPhase,
   PRESENCE_REVISION,
   PresenceMessageKind,
+  presenceChannelName,
   type PresenceMessage,
 } from "../../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason, type OwnerLoss } from "../../vfs/runtime-error.js"
@@ -43,16 +44,28 @@ export interface ChannelPeer {
 /** Every channel of the origin: a post reaches every other open subscriber, a task later. */
 export class ChannelHub {
   private readonly subscribers = new Set<Subscriber>()
-  /** Every message posted, by page, in order. */
+  /** Every presence message posted, by page, in order. */
   readonly posted: { readonly page: string; readonly message: PresenceMessage }[] = []
+  /** Every message posted on any channel, presence and views alike, in order. */
+  readonly traffic: {
+    readonly page: string
+    readonly channel: string
+    readonly message: unknown
+  }[] = []
 
-  open(page: ChannelPeer, name: string, receive: (data: unknown) => void): PresenceChannel {
+  open<Message = PresenceMessage>(
+    page: ChannelPeer,
+    name: string,
+    receive: (data: unknown) => void,
+  ): PresenceChannel<Message> {
     const subscriber: Subscriber = { page, name, receive }
     this.subscribers.add(subscriber)
     return {
       post: (message) => {
         if (page.suspended || page.closed) return
-        this.posted.push({ page: page.name, message })
+        this.traffic.push({ page: page.name, channel: name, message })
+        if (name === presenceChannelName(WORKSPACE))
+          this.posted.push({ page: page.name, message: message as PresenceMessage })
         for (const peer of Array.from(this.subscribers)) {
           if (peer === subscriber || peer.name !== name) continue
           const data = structuredClone(message)
@@ -137,6 +150,7 @@ export class TestPage {
   suspended = false
   closed = false
   private resumeLocks: (() => void) | undefined
+  private ids = 0
 
   constructor(
     readonly world: PresenceWorld,
@@ -152,7 +166,8 @@ export class TestPage {
         locks: (options.locks ?? ((locks) => locks))(world.locks.manager(name)),
         lifecycle: this.lifecycle,
         channel: (channel, receive) => world.channels.open(this, channel, receive),
-        newId: () => name,
+        // The page's own id is its name; each view it opens later gets a fresh one.
+        newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
         revision: options.revision ?? PRESENCE_REVISION,
         probeWindowMs: 30,
         suspendedLeaderMs: 150,

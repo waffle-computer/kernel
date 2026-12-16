@@ -8,7 +8,11 @@ import {
 } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
-import type { PresencePageApi, PresenceSnapshot } from "./workspace-presence-browser.js"
+import type {
+  MirrorSnapshot,
+  PresencePageApi,
+  PresenceSnapshot,
+} from "./workspace-presence-browser.js"
 
 type EngineName = keyof typeof engines
 
@@ -85,6 +89,54 @@ function createWorkspace(page: Page, name: string): Promise<string> {
   )
 }
 
+function call<Name extends "emit" | "type">(page: Page, name: Name, text: string): Promise<void> {
+  return page.evaluate(
+    ([method, value]) => {
+      const api = (globalThis as unknown as PageHandle).__waffleWorkspacePresence
+      api[method as Name](value)
+    },
+    [name, text] as const,
+  )
+}
+
+function mirror(page: Page): Promise<MirrorSnapshot> {
+  return page.evaluate(() =>
+    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.mirror(),
+  )
+}
+
+function typed(page: Page): Promise<string> {
+  return page.evaluate(() =>
+    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.typed(),
+  )
+}
+
+function pauseMirror(page: Page, paused: boolean): Promise<void> {
+  return page.evaluate((pause) => {
+    const api = (globalThis as unknown as PageHandle).__waffleWorkspacePresence
+    if (pause) api.pauseMirror()
+    else api.resumeMirror()
+  }, paused)
+}
+
+/** Poll `read` until `done` holds for its value, or fail with `what` after the role cap. */
+async function waitFor<T>(
+  page: Page,
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+  what: string,
+): Promise<T> {
+  const deadline = performance.now() + ROLE_CAP_MS
+  let value = await read()
+  while (!done(value)) {
+    if (performance.now() > deadline)
+      throw new Error(`Timed out waiting until ${what}: ${JSON.stringify(value)}`)
+    await page.waitForTimeout(20)
+    value = await read()
+  }
+  return value
+}
+
 /** `follower` follows `leader`'s ready runtime, so it waits on nothing. */
 function assertFollows(follower: PresenceSnapshot, leader: PresenceSnapshot, what: string): void {
   assert(
@@ -147,6 +199,99 @@ async function verifyFailover(context: BrowserContext, origin: string): Promise<
   }
 }
 
+/**
+ * A leader and two followers: the followers see the leader's terminal live and type into it, a
+ * follower that stops reading recovers with one reset, and when the leader closes, the follower
+ * that stays a follower views the new leader's terminal.
+ */
+async function verifyMirroring(context: BrowserContext, origin: string): Promise<void> {
+  const pages = await Promise.all([0, 1, 2].map(() => openReadyPage(context, origin)))
+  const [leader, watcher, stalled] = pages as [Page, Page, Page]
+  try {
+    const id = await createWorkspace(leader, "presence-mirroring")
+    await join(leader, id)
+    await waitForSettled(leader, PresenceRole.Leader)
+    await join(watcher, id)
+    await join(stalled, id)
+    await waitForSettled(watcher, PresenceRole.Follower)
+    await waitForSettled(stalled, PresenceRole.Follower)
+
+    await call(leader, "emit", "hello from the leader\n")
+    for (const page of [watcher, stalled])
+      await waitFor(
+        page,
+        () => mirror(page),
+        (seen) => seen.text.includes("hello from the leader"),
+        "the follower sees the leader's output",
+      )
+    await waitFor(
+      watcher,
+      () => mirror(watcher),
+      (seen) => seen.resets === 1,
+      "the follower attached",
+    )
+    await call(watcher, "type", "echo typed\n")
+    await waitFor(
+      leader,
+      () => typed(leader),
+      (text) => text === "echo typed\n",
+      "the leader gets the follower's input",
+    )
+
+    await pauseMirror(stalled, true)
+    const before = await mirror(stalled)
+    for (let line = 0; line < 100; line++)
+      await call(leader, "emit", `line ${String(line).padStart(3, "0")} ${".".repeat(90)}\n`)
+    await waitFor(
+      watcher,
+      () => mirror(watcher),
+      (seen) => seen.text.includes("line 099"),
+      "the reading follower keeps up",
+    )
+    await pauseMirror(stalled, false)
+    const recovered = await waitFor(
+      stalled,
+      () => mirror(stalled),
+      (seen) => seen.resets === before.resets + 1,
+      "the stalled follower is reset",
+    )
+    await call(leader, "emit", "after the stall\n")
+    const after = await waitFor(
+      stalled,
+      () => mirror(stalled),
+      (seen) => seen.text.endsWith("after the stall\n"),
+      "live output follows the reset",
+    )
+    assert(
+      after.resets === recovered.resets,
+      `A stall reset the follower ${after.resets - before.resets} times`,
+    )
+
+    await leader.close()
+    const followers = [watcher, stalled]
+    let next: Page | undefined
+    const deadline = performance.now() + ROLE_CAP_MS
+    while (!next && performance.now() < deadline) {
+      const states = await Promise.all(followers.map(snapshot))
+      next = followers.find((_, index) => states[index]!.state.role === PresenceRole.Leader)
+      if (!next) await watcher.waitForTimeout(20)
+    }
+    assert(next, "No follower took over from the closed leader")
+    await waitForSettled(next, PresenceRole.Leader)
+    const other = next === watcher ? stalled : watcher
+    await waitForSettled(other, PresenceRole.Follower)
+    await call(next, "emit", "from the new leader\n")
+    await waitFor(
+      other,
+      () => mirror(other),
+      (seen) => seen.text.includes("from the new leader"),
+      "the follower views the new leader",
+    )
+  } finally {
+    await Promise.all(pages.map((page) => page.close()))
+  }
+}
+
 /** Two pages that join one cold workspace together end with exactly one leader. */
 async function verifyColdRace(context: BrowserContext, origin: string): Promise<void> {
   const first = await openReadyPage(context, origin)
@@ -186,8 +331,9 @@ async function runBrowser(
   await withEngineContext(lifecycle, engine, "presence", async (context, browser) => {
     const failoverMs = await verifyFailover(context, origin)
     await verifyColdRace(context, origin)
+    await verifyMirroring(context, origin)
     console.log(
-      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, cold race elects one leader`,
+      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
     )
   })
 }

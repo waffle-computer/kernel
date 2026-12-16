@@ -26,8 +26,8 @@ export interface MountedDiskHandle {
 /** The kernel's own steps, in the order a takeover retirement runs them. */
 export interface RetiringKernel {
   /**
-   * Mounted and detached-but-open disks: both hold their workspace lock. None once storage is
-   * parked, which lets every lock go.
+   * Mounted and detached-but-open disks that hold their workspace lock. A park lets a volume's
+   * lock go, and a reattach counts it again from the moment it takes the lock back.
    */
   ownedDisks(): readonly MountedDiskHandle[]
   /**

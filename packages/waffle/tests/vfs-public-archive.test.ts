@@ -266,11 +266,10 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
       // Scoped RuntimeView over real MessagePort (read-only enforces EROFS; dispose revokes!)
       const viewPort = runtime.createViewPort({
         filesystem: { root, writable: false },
-        terminals: [{ id: "term-1" }],
         surfaces: [{ id: "surf-1" }],
       })
       const view = await connectRuntimeView(viewPort)
-      expect(view.terminals).toEqual([{ id: "term-1" }])
+      expect(view.terminals).toEqual([])
       expect(view.surfaces).toEqual([{ id: "surf-1" }])
       expect(dec.decode((await view.filesystem!.readFile("orig.txt")).bytes)).toBe("hello")
       await expectErrno(view.filesystem!.mkdir("nope"), Errno.EROFS)
