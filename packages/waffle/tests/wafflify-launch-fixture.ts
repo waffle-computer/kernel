@@ -38,7 +38,8 @@ export function smallGuest(text: string) {
 /** The module with a custom section of `padding` zero bytes, which changes nothing it does. */
 function padded(module: Uint8Array, padding: number): Uint8Array<ArrayBuffer> {
   const name = wasmName("padding")
-  const header = [WasmSection.Custom].concat(uleb(name.length + padding), name)
+  const id: number[] = [WasmSection.Custom]
+  const header = id.concat(uleb(name.length + padding), name)
   const out = new Uint8Array(module.byteLength + header.length + padding)
   out.set(module)
   out.set(header, module.byteLength)

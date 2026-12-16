@@ -1,18 +1,15 @@
-import { existsSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { chromium, firefox, type BrowserContext, type Page } from "playwright"
+import { chromium, firefox, type Page } from "playwright"
 import { WAFFLIFY_ASSETS } from "../tooling/program-tools-package.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
-import {
-  cleanupInterruptResources,
-  openUnlessTornDown,
-} from "../testing/interrupt-browser-runner-control.js"
+import { cleanupInterruptResources } from "../testing/interrupt-browser-runner-control.js"
 import {
   checkBrowserTmpdir,
   RUNNER_TMP_PREFIX,
   scratchTemplate,
 } from "../testing/browser-tmpdir.js"
+import { BrowserRunnerResources, runBrowserEngines } from "./browser-runner-resources.js"
 import { largeCommand } from "./fixtures/scaled-wasm.js"
 import { LARGE_PROGRAM_PATH } from "./large-module-browser.js"
 import { runtimeHostSources } from "./runtime-host-sources.js"
@@ -38,37 +35,13 @@ const RUN_LIMIT_MS = ROUND_LIMIT_MS * rounds * names.length
 const report = process.env.LARGE_MODULE_REPORT
 const program = largeCommand(PROGRAM_BYTES)
 const toolPath = "/" + WAFFLIFY_ASSETS.module
-let scratch: string | undefined
-let context: BrowserContext | undefined
-let contextCreation: Promise<BrowserContext> | undefined
-let server: ReturnType<typeof Bun.serve> | undefined
+const owned = new BrowserRunnerResources()
 let cleaned: ReturnType<typeof cleanupInterruptResources> | undefined
 const results: Record<string, unknown> = { programBytes: program.byteLength }
 const previousTmp = process.env.TMPDIR
 
 function cleanup() {
-  return (cleaned ??= cleanupInterruptResources([
-    {
-      name: "browserClosed",
-      timeoutMs: 20000,
-      run: async () => {
-        const owned = context ?? (await contextCreation?.catch(() => undefined))
-        await owned?.close()
-        context = undefined
-        contextCreation = undefined
-      },
-    },
-    { name: "listenerStopped", run: () => server?.stop(true) },
-    {
-      name: "scratchRemoved",
-      run: async () => {
-        if (!scratch) return
-        if (context) throw new Error("browser context still open; scratch kept")
-        await rm(scratch, { recursive: true, force: true })
-        if (existsSync(scratch)) throw new Error(`${scratch} still exists`)
-      },
-    },
-  ]))
+  return (cleaned ??= cleanupInterruptResources(owned.cleanupSteps()))
 }
 
 async function finish() {
@@ -114,18 +87,8 @@ const named = (stages: readonly Stage[], name: string) =>
   stages.filter((stage) => stage.name === name)
 
 async function runEngine(name: Engine, url: string) {
-  if (!scratch) throw new Error("scratch missing")
-  const profile = join(scratch, `profile-${name}`)
-  contextCreation = openUnlessTornDown(
-    () => cleaned !== undefined,
-    () => engines[name].launchPersistentContext(profile, { headless: true, timeout: 10000 }),
-  )
-  context = await contextCreation
-  const page = context.pages()[0] ?? (await context.newPage())
+  const page = await owned.openPage(engines[name], name, () => cleaned !== undefined)
   page.setDefaultTimeout(PAGE_LIMIT_MS)
-  page.on("console", (message) => {
-    if (message.type() === "error") console.error(message.text())
-  })
   const navigate = async () => {
     await navigateTestPage(page, "about:blank")
     await navigateTestPage(page, url)
@@ -149,15 +112,14 @@ async function runEngine(name: Engine, url: string) {
       launches.push({ round, tool, cold, warm })
     }
   }
-  const browser = context.browser()?.version() ?? name
-  await context.close()
-  context = undefined
-  contextCreation = undefined
+  const browser = page.context().browser()?.version() ?? name
+  await owned.closeContext()
   return { browser, rounds: launches }
 }
 
 try {
-  scratch = await mkdtemp(scratchTemplate(RUNNER_TMP_PREFIX))
+  const scratch = await mkdtemp(scratchTemplate(RUNNER_TMP_PREFIX))
+  owned.scratch = scratch
   await checkBrowserTmpdir(scratch, undefined, RUNNER_TMP_PREFIX)
   process.env.TMPDIR = scratch
   const build = await Bun.build({
@@ -176,7 +138,7 @@ try {
     "cross-origin-embedder-policy": "require-corp",
   }
   const wasm = { ...isolation, "content-type": "application/wasm", "cache-control": "no-store" }
-  server = Bun.serve({
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
@@ -189,7 +151,7 @@ try {
       if (path === LARGE_PROGRAM_PATH) return new Response(program, { headers: wasm })
       const bundle = bundles[path]
       if (bundle)
-        return new Response(Bun.file(join(scratch!, bundle)), {
+        return new Response(Bun.file(join(scratch, bundle)), {
           headers: { ...isolation, "content-type": "text/javascript" },
         })
       return new Response("<!doctype html><title>Large module</title>", {
@@ -197,14 +159,9 @@ try {
       })
     },
   })
+  owned.server = server
   const url = `http://127.0.0.1:${server.port}/`
-  const engineResults: Record<string, unknown> = {}
-  results.engines = engineResults
-  for (const name of names as Engine[]) {
-    engineResults[name] = await runEngine(name, url)
-    console.log(JSON.stringify({ engine: name, ok: true }))
-  }
-  results.ok = true
+  await runBrowserEngines(names as Engine[], results, (name) => runEngine(name, url))
 } catch (error) {
   results.error = String(error)
   process.exitCode = 1

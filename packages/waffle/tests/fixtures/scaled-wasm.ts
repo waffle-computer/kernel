@@ -10,14 +10,12 @@ import {
   WasmImportKind,
   WasmOp,
   WasmSection,
-  WasmValType,
 } from "../../memory/wasm-format.js"
 
 const PREAMBLE_BYTES = 8
 const LEB_PAYLOAD = 0x7f
 const LEB_CONTINUES = 0x80
 const LEB_PAYLOAD_BITS = 7
-const LIMITS_HAS_MAXIMUM = 1
 const FUNCREF_ELEMENT_KIND = 0
 /** Sections that must follow the element section. */
 const AFTER_ELEMENTS: ReadonlySet<number> = new Set([
@@ -102,39 +100,13 @@ function sections(source: Uint8Array): Section[] {
   return result
 }
 
-function skipLimits(cursor: Cursor): void {
-  const flags = cursor.leb()
-  cursor.leb()
-  if (flags & LIMITS_HAS_MAXIMUM) cursor.leb()
+/** The module's imports, as the engine reads them. */
+function moduleImports(source: Uint8Array<ArrayBuffer>): WebAssembly.ModuleImportDescriptor[] {
+  return WebAssembly.Module.imports(new WebAssembly.Module(source))
 }
 
-function skipValueType(cursor: Cursor): void {
-  const type = cursor.byte()
-  if (type === WasmValType.Ref || type === WasmValType.RefNull) cursor.leb()
-}
-
-function skipImport(cursor: Cursor, kind: number): void {
-  if (kind === WasmImportKind.Function) return void cursor.leb()
-  if (kind === WasmImportKind.Memory) return skipLimits(cursor)
-  if (kind === WasmImportKind.Tag) return void (cursor.byte(), cursor.leb())
-  skipValueType(cursor)
-  if (kind === WasmImportKind.Table) return skipLimits(cursor)
-  if (kind === WasmImportKind.Global) return void cursor.byte()
-  throw new RangeError(`Unknown WebAssembly import kind ${kind}`)
-}
-
-function importedFunctions(section: Section | undefined): number {
-  if (!section) return 0
-  const cursor = new Cursor(section.payload)
-  let functions = 0
-  for (let remaining = cursor.leb(); remaining > 0; remaining--) {
-    cursor.take(cursor.leb())
-    cursor.take(cursor.leb())
-    const kind = cursor.byte()
-    if (kind === WasmImportKind.Function) functions++
-    skipImport(cursor, kind)
-  }
-  return functions
+function importedFunctions(source: Uint8Array<ArrayBuffer>): number {
+  return moduleImports(source).filter((entry) => entry.kind === "function").length
 }
 
 /** Each entry with its own encoding, so a copy reuses the bytes unchanged. */
@@ -191,7 +163,10 @@ function copies(bodies: readonly Uint8Array[], extraBytes: number): number[] {
 }
 
 /** A valid module of at least `targetBytes` whose added code is copies of `source`'s own bodies. */
-export function scaleWasmModule(source: Uint8Array, targetBytes: number): Uint8Array<ArrayBuffer> {
+export function scaleWasmModule(
+  source: Uint8Array<ArrayBuffer>,
+  targetBytes: number,
+): Uint8Array<ArrayBuffer> {
   const parsed = sections(source)
   const find = (id: number) => parsed.find((section) => section.id === id)
   const functions = find(WasmSection.Function)
@@ -200,7 +175,7 @@ export function scaleWasmModule(source: Uint8Array, targetBytes: number): Uint8A
   const types = entries(functions.payload, false)
   const bodies = entries(code.payload, true)
   const order = copies(bodies, targetBytes - source.length)
-  const first = importedFunctions(find(WasmSection.Import)) + bodies.length
+  const first = importedFunctions(source) + bodies.length
   const total = bodies.length + order.length
   const elements = elementSection(find(WasmSection.Element), declarative(first, order.length))
   const out: Uint8Array[] = [source.subarray(0, PREAMBLE_BYTES)]
@@ -258,7 +233,7 @@ function commandExports(section: Section, start: number): Uint8Array {
  * A runnable command made from a library that imports only its memory: the memory is defined
  * and exported instead, and an appended `_start` returns at once. Every existing index is kept.
  */
-export function wasmCommand(library: Uint8Array): Uint8Array<ArrayBuffer> {
+function wasmCommand(library: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const parsed = sections(library)
   const find = (id: number) => parsed.find((section) => section.id === id)
   const imports = find(WasmSection.Import)
@@ -267,7 +242,8 @@ export function wasmCommand(library: Uint8Array): Uint8Array<ArrayBuffer> {
   const exports = find(WasmSection.Export)
   if (!imports || !types || !functions || !exports || find(WasmSection.Memory))
     throw new RangeError("Expected a library that imports its only memory")
-  if (new Cursor(imports.payload).leb() !== 1 || importedFunctions(imports) !== 0)
+  const imported = moduleImports(library)
+  if (imported.length !== 1 || imported[0]!.kind !== "memory")
     throw new RangeError("Expected the memory to be the library's only import")
   const typeIndex = new Cursor(types.payload).leb()
   const startIndex = new Cursor(functions.payload).leb()
@@ -297,6 +273,8 @@ export const LARGE_MODULE_BYTES = 110_000_000
 
 /** A runnable command of at least `targetBytes`, scaled from the packaged tool's own code. */
 export function largeCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<ArrayBuffer> {
-  const library = readFileSync(new URL("../../interrupt/wafflify.wasm", import.meta.url))
+  const library = new Uint8Array(
+    readFileSync(new URL("../../interrupt/wafflify.wasm", import.meta.url)),
+  )
   return scaleWasmModule(wasmCommand(library), targetBytes)
 }
