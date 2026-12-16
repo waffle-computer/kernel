@@ -340,6 +340,9 @@ export class VfsKernelWorkerHost {
       pinRegistry: this.pinRegistry,
       onLastFdClosed,
       onLastRef,
+      onCellRelease: (cellId) => {
+        if (!this.disposed) this.cells.release(cellId)
+      },
       endpointHolds: this.endpointHolds,
       fifoPipes: () => this.endpointHolds.fifoPipes(),
       readFlagsCell: async (ofd, flags) =>
@@ -443,36 +446,51 @@ export class VfsKernelWorkerHost {
           }
         },
         watchSignal: async (pid, watching) => {
-          if (this.disposed || !this.emitEvent) return
+          if (this.disposed || !this.emitEvent) {
+            if (watching) throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker is disposed")
+            return
+          }
           if (!watching) {
             this.emitEvent({ type: SignalfdEventType.WATCH_SIGNAL, pid, watching: false })
             return
           }
-          await this.page.ask<void>((request) => ({
+          const ack = await this.page.askOrThrow<boolean>((request) => ({
             type: SignalfdEventType.WATCH_SIGNAL,
             pid,
             watching: true,
             request,
           }))
+          if (!ack) {
+            throw new VfsErrnoError(
+              Errno.EIO,
+              "VFS Kernel Worker signal epoll watch unacknowledged",
+            )
+          }
         },
         watchTty: async (watching) => {
-          if (this.disposed || !this.emitEvent) return
+          if (this.disposed || !this.emitEvent) {
+            if (watching) throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker is disposed")
+            return
+          }
           if (!watching) {
             this.emitEvent({ type: SignalfdEventType.WATCH_TTY, watching: false })
             return
           }
-          await this.page.ask<void>((request) => ({
+          const ack = await this.page.askOrThrow<boolean>((request) => ({
             type: SignalfdEventType.WATCH_TTY,
             watching: true,
             request,
           }))
+          if (!ack) {
+            throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker tty epoll watch unacknowledged")
+          }
         },
         readPendingSignals: (pid) => this.procfs.readPendingSignals(pid),
         pipeRelay: {
-          watchPipeEpoll: async (watchId, targets, onWake) => {
+          watchPipeEpoll: async (watchId, targets, onWake, hideHangup) => {
             const server = await this.endpointHolds.server()
             cachedPipeRelay = server
-            return server.watchPipeEpoll(watchId, targets, onWake)
+            return server.watchPipeEpoll(watchId, targets, onWake, hideHangup)
           },
           unwatchPipeEpoll: (watchId) => {
             cachedPipeRelay?.unwatchPipeEpoll(watchId)

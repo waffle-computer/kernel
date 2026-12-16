@@ -201,6 +201,16 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
 const WRITER_MASK_BITS = 31
 const WRITER_MASK_OVERFLOW = 1 << WRITER_MASK_BITS
 
+const PIPE_CLOSED_GEN_MASK = 0x00ff_ffff
+const PIPE_CLOSED_GEN_SHIFT = 5
+const PipeClosedBit = {
+  DISPOSED: 1,
+  EOF: 2,
+  READER_HANGUP: 4,
+  HAS_READERS: 8,
+  HIDE_HANGUP: 0x1000_0000,
+} as const
+
 function writerIndex(mask: number): number {
   return WRITER_MASK_BITS - mathClz32(mask & -mask)
 }
@@ -440,13 +450,14 @@ export class PipeState {
     let inSeq = 0
     let outSeq = 0
     const disposed = this.disposed
-    const gen = atomicsLoad(this.control, PipeControl.GENERATION) & 0x00ff_ffff
+    const gen = atomicsLoad(this.control, PipeControl.GENERATION) & PIPE_CLOSED_GEN_MASK
     let bits = 0
-    if (disposed) bits |= 1
-    if (this.eof()) bits |= 2
-    if (this.readerHangup()) bits |= 4
-    if (this.hasReaders()) bits |= 8
-    const errHupSeq = ((gen << 5) | bits) ^ (hideHangup ? 0x1000_0000 : 0)
+    if (disposed) bits |= PipeClosedBit.DISPOSED
+    if (this.eof()) bits |= PipeClosedBit.EOF
+    if (this.readerHangup()) bits |= PipeClosedBit.READER_HANGUP
+    if (this.hasReaders()) bits |= PipeClosedBit.HAS_READERS
+    const errHupSeq =
+      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
 
     if (canRead) {
       const nbytes = this.readEpollBytes(disposed)

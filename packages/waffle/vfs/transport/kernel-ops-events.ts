@@ -379,23 +379,51 @@ async function handleSignalfdInfo(
   }
 }
 
+async function awaitEpollSignalfdStable(
+  host: EventOpsHost,
+  proc: FsContext,
+  state: AttachedLaneState,
+  epfd: number,
+  epInc: number | undefined,
+  initialEntry: ProcessFdEntry,
+): Promise<ProcessFdEntry> {
+  if (initialEntry.ofd.resource.kind !== OfdResourceKind.EPOLL) return initialEntry
+  let pending = host.epoll.collectPendingSignalfdUpdates(initialEntry.ofd.resource.state)
+  if (!pending) return initialEntry
+  let entry = initialEntry
+  while (pending) {
+    const ofd = entry.ofd
+    ofd.pinIo()
+    try {
+      await Promise.all(pending.map((p) => p.catch(() => {})))
+    } finally {
+      await ofd.unpinIo()
+    }
+    if (state.detached || state.activeContextKey !== proc.contextKey) {
+      throw new VfsErrnoError(Errno.EBADF, "Caller lane detached while awaiting signalfd mask")
+    }
+    entry = requireEventEntry(proc, state, epfd, FD_RIGHT_POLL, epInc)
+    if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
+      throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
+    }
+    pending = host.epoll.collectPendingSignalfdUpdates(entry.ofd.resource.state)
+  }
+  return entry
+}
+
 async function handleEventFdPoll(
   host: EventOpsHost,
   state: AttachedLaneState,
   req: RequestSnapshot,
 ): Promise<void> {
   const proc = host.processTable.requireProcess(state.activeContextKey)
-  const entry = requireEventEntry(
-    proc,
-    state,
-    Number(req.arg0),
-    FD_RIGHT_POLL,
-    expectedIncarnationOf(req.arg1),
-  )
+  const fd = Number(req.arg0)
+  const expectedInc = expectedIncarnationOf(req.arg1)
+  let entry = requireEventEntry(proc, state, fd, FD_RIGHT_POLL, expectedInc)
   const watchToken = Number(BigInt.asUintN(32, req.arg2))
-  const ofd = entry.ofd
-  const res = ofd.resource
-  const slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
+  let ofd = entry.ofd
+  let res = ofd.resource
+  let slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
   if (res.kind === OfdResourceKind.EVENTFD) {
     const mask = eventfdPollMask(res.state)
     host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
@@ -409,6 +437,13 @@ async function handleEventFdPoll(
     return
   }
   if (res.kind === OfdResourceKind.EPOLL) {
+    entry = await awaitEpollSignalfdStable(host, proc, state, fd, expectedInc, entry)
+    ofd = entry.ofd
+    res = ofd.resource
+    if (res.kind !== OfdResourceKind.EPOLL) {
+      throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
+    }
+    slotWatch = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
     const evaluated = host.epoll.evaluate(
       res.state,
       epollCallerOf(proc, state, req.flags),
@@ -482,7 +517,11 @@ async function handleEpollCtl(
   host.finishOk(state, 0n, 0)
 }
 
-function handleEpollWaitPoll(host: EventOpsHost, state: AttachedLaneState, req: RequestSnapshot) {
+async function handleEpollWaitPoll(
+  host: EventOpsHost,
+  state: AttachedLaneState,
+  req: RequestSnapshot,
+): Promise<void> {
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const epfd = Number(BigInt.asIntN(32, req.arg0))
   const epInc = expectedIncarnationOf(req.arg1)
@@ -491,9 +530,13 @@ function handleEpollWaitPoll(host: EventOpsHost, state: AttachedLaneState, req: 
   if (!Number.isInteger(maxevents) || maxevents <= 0 || maxevents > EPOLL_MAX_VALID_EVENTS) {
     throw new VfsErrnoError(Errno.EINVAL, `Invalid epoll_pwait maxevents ${maxevents}`)
   }
-  const entry = requireEventEntry(proc, state, epfd, FD_RIGHT_POLL, epInc)
+  let entry = requireEventEntry(proc, state, epfd, FD_RIGHT_POLL, epInc)
   if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not an epoll instance")
+  }
+  entry = await awaitEpollSignalfdStable(host, proc, state, epfd, epInc, entry)
+  if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
+    throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
   }
   const ep = entry.ofd.resource.state
   const result = host.epoll.evaluate(
@@ -570,7 +613,7 @@ export async function dispatchEventOp(
       await handleEpollCtl(host, state, req)
       return true
     case VfsOpcode.EPOLL_WAIT_POLL:
-      handleEpollWaitPoll(host, state, req)
+      await handleEpollWaitPoll(host, state, req)
       return true
     case VfsOpcode.EPOLL_NOTIFY_SIGNAL:
       handleEpollNotifySignal(host, state, req)

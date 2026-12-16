@@ -426,6 +426,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     const link = new DatagramEgressLink(egress, family, this)
     this.link = link
     link.commit(target, bytes)
+    this.endpoint.refreshEpollSlot()
     link.open(datagram)
     return 0
   }

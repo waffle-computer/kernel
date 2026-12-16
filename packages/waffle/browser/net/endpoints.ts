@@ -563,7 +563,11 @@ export class KernelSocketEndpoint {
     }
     const previous = this.sndBuf
     this.sndBuf = clamped
-    if (this.datagram?.sendRoomGrew(previous)) this.notifyChange(SocketEpollBump.OUT)
+    if (this.datagram?.sendRoomGrew(previous)) {
+      this.notifyChange(SocketEpollBump.OUT)
+    } else if (this.datagram) {
+      this.refreshEpollSlot()
+    }
   }
 
   setV6Only(enabled: boolean): number {
@@ -1049,6 +1053,7 @@ export class KernelSocketEndpoint {
       const entry = this.pendingAccepts[i]!
       if (entry.claimedBy !== undefined) continue
       entry.claimedBy = claimId
+      this.refreshEpollSlot()
       return this.table.get(entry.endpointId)
     }
     return undefined

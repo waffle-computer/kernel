@@ -18,6 +18,7 @@ import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
 import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
 import {
   EPOLL_EVENT_BYTES,
+  EPOLL_EVENT_DATA_OFFSET,
   EPOLL_MAX_VALID_EVENTS,
   EpollCreateFlag,
   EpollCtlOp,
@@ -114,7 +115,7 @@ export function runEpollCtl(
     if (eventPtr >>> 0 === 0) return -EFAULT
     const evView = host.view(eventPtr, EPOLL_EVENT_BYTES)
     eventsMask = dataViewGetUint32(evView, 0, true)
-    data = dataViewGetBigUint64(evView, 8, true)
+    data = dataViewGetBigUint64(evView, EPOLL_EVENT_DATA_OFFSET, true)
   }
 
   // Step 2: borrow epfd and targetFd (EBADF).

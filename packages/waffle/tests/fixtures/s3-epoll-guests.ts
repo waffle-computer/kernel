@@ -607,6 +607,8 @@ function pipeInheritParentWat(spawnJson: string): string {
     (local $child i32)
     (local $pipeR2 i32)
     (local $pipeW2 i32)
+    (local $pipeR3 i32)
+    (local $pipeW3 i32)
     (local $ep2 i32)
     (local $ep3 i32)
     (local $rc i32)
@@ -614,7 +616,6 @@ function pipeInheritParentWat(spawnJson: string): string {
     (drop (call $pipe2 (i32.const 100) (i32.const 0)))
     (local.set $pipeR (i32.load (i32.const 100)))
     (local.set $pipeW (i32.load (i32.const 104)))
-    (drop (call $fd_fdstat_set_flags (local.get $pipeW) (i32.const 4)))
     (local.set $ep (call $epoll_create1 (i32.const 0)))
     (local.set $child (call $spawn (i32.const 2048) (i32.const ${sp.len})))
     ;; Wait for spawn child to ADD pipeR(4) to epfd(6) and exit (P_PID=1, WEXITED=4).
@@ -647,29 +648,36 @@ function pipeInheritParentWat(spawnJson: string): string {
     (i32.store (i32.const 528) (i32.load (i32.const 320)))
     (i32.store (i32.const 532) (call $epoll_ctl (local.get $ep2) (i32.const ${EpollCtlOp.DEL}) (local.get $pipeR2) (i32.const 0)))
 
-    ;; 3. Pipe-full backpressure + read-room EPOLLOUT|EPOLLET.
+    ;; 3. Pipe-full backpressure + read-room EPOLLOUT|EPOLLET on a fresh direct pipe
+    ;; (single reader stays in direct mode with no async relay draining the writer ring).
+    (drop (call $pipe2 (i32.const 116) (i32.const 0)))
+    (local.set $pipeR3 (i32.load (i32.const 116)))
+    (local.set $pipeW3 (i32.load (i32.const 120)))
+    (drop (call $fd_fdstat_set_flags (local.get $pipeW3) (i32.const 4)))
     (local.set $ep3 (call $epoll_create1 (i32.const 0)))
     (i32.store (i32.const 200) (i32.const ${EpollEventFlag.EPOLLOUT | EpollEventFlag.EPOLLET | 0}))
     (i64.store (i32.const 208) (i64.const 666))
-    (drop (call $epoll_ctl (local.get $ep3) (i32.const ${EpollCtlOp.ADD}) (local.get $pipeW) (i32.const 200)))
+    (drop (call $epoll_ctl (local.get $ep3) (i32.const ${EpollCtlOp.ADD}) (local.get $pipeW3) (i32.const 200)))
     ;; Initial EPOLLOUT|EPOLLET -> 1
     (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 0) (i32.const 0) (i32.const 72)))
     (i32.store (i32.const 536) (i32.load (i32.const 72)))
-    ;; Fill pipeW until EAGAIN (6) using 4 KiB chunks at offset 8192.
+    ;; Fill pipeW3 until EAGAIN (6) using 4 KiB chunks at offset 8192.
     (block $full
       (loop $fill
-        (local.set $rc (call $write_bytes (local.get $pipeW) (i32.const 8192) (i32.const 4096) (i32.const 64)))
+        (local.set $rc (call $write_bytes (local.get $pipeW3) (i32.const 8192) (i32.const 4096) (i32.const 64)))
         (br_if $full (i32.ne (local.get $rc) (i32.const 0)))
         (br $fill)))
     ;; While full: EPOLLOUT count MUST be 0.
     (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 0) (i32.const 0) (i32.const 72)))
     (i32.store (i32.const 540) (i32.load (i32.const 72)))
-    ;; Read 4 KiB from pipeR to free room -> EPOLLOUT|EPOLLET MUST fire (1)!
-    (drop (call $read_bytes (local.get $pipeR) (i32.const 16384) (i32.const 4096) (i32.const 64)))
+    ;; Read 4 KiB from pipeR3 to free room -> EPOLLOUT|EPOLLET MUST fire (1)!
+    (drop (call $read_bytes (local.get $pipeR3) (i32.const 16384) (i32.const 4096) (i32.const 64)))
     (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 5000000000) (i32.const 0) (i32.const 72)))
     (i32.store (i32.const 544) (i32.load (i32.const 72)))
 
     (drop (call $fd_close (local.get $ep3)))
+    (drop (call $fd_close (local.get $pipeW3)))
+    (drop (call $fd_close (local.get $pipeR3)))
     (drop (call $fd_close (local.get $ep2)))
     (drop (call $fd_close (local.get $pipeW2)))
     (drop (call $fd_close (local.get $pipeR2)))

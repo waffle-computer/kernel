@@ -3,6 +3,7 @@ import { KernelEndpointHolds } from "../vfs/worker/kernel-endpoint-holds.js"
 import { PageRequests } from "../vfs/worker/page-request.js"
 import { expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
+import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeController, type PipeSharedHandle } from "../proc/pipes.js"
 import { Errno } from "../vfs/errno.js"
 import { EndpointIoOp, EndpointReadiness } from "../vfs/transport/lane-layout.js"
@@ -152,5 +153,89 @@ test("failed page answers refuse FIFO creation and let a later hold remap the sa
   } finally {
     page.stop()
     pipe.dispose()
+  }
+})
+
+test("idle pipe watch/unwatch 100 times leaves zero parked Atomics.waitAsync waiters and zero mappings", async () => {
+  const controller = new PipeController({ capacity: 64, relay: "manual" })
+  const handle = controller.sharedHandle()
+  const page = rootCheckingSource(handle)
+  const relay = new PipeRingRelay(page.source)
+  const reader = controller.retain(PID, PipeDirection.READ)
+  const readEnd = reader.handle()
+  const target: PipeRelayTarget = {
+    ring: {
+      pipeId: readEnd.id,
+      pid: readEnd.pid,
+      slot: readEnd.slot,
+      incarnation: readEnd.incarnation,
+      directoryWake: false,
+    },
+    direction: PipeDirection.READ,
+    user: 1n,
+    installer: OWN_INSTALLER,
+  }
+  try {
+    for (let i = 1; i <= 100; i++) {
+      const ok = await relay.watchPipeEpoll(BigInt(i), [target], () => {})
+      expect(ok).toBe(true)
+      relay.unwatchPipeEpoll(BigInt(i))
+    }
+    // Allow the retired wake pump's microtask to settle after `notify(pump.wake)`.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(relay.mapped).toBe(0)
+    expect(Atomics.notify(handle.wake, 0)).toBe(0)
+  } finally {
+    reader.close()
+    controller.dispose()
+  }
+})
+
+test("unrelated notification on a shared wake word causes zero feedback wakes; a real write wakes with POLLIN", async () => {
+  const sharedWake = new Int32Array(new SharedArrayBuffer(4))
+  const controller = new PipeController({ capacity: 64, wake: sharedWake })
+  const handle = controller.sharedHandle()
+  const page = rootCheckingSource(handle)
+  const relay = new PipeRingRelay(page.source)
+  const reader = controller.retain(PID, PipeDirection.READ)
+  const writer = controller.retain(PID, PipeDirection.WRITE)
+  const readEnd = reader.handle()
+  const target: PipeRelayTarget = {
+    ring: {
+      pipeId: readEnd.id,
+      pid: readEnd.pid,
+      slot: readEnd.slot,
+      incarnation: readEnd.incarnation,
+      directoryWake: true,
+    },
+    direction: PipeDirection.READ,
+    user: 1n,
+    installer: OWN_INSTALLER,
+  }
+  const masks: number[] = []
+  try {
+    const ok = await relay.watchPipeEpoll(10n, [target], (mask) => {
+      masks.push(mask)
+      // Simulate mixed-poll watchKick notifying the same shared wake word on every wake.
+      Atomics.add(sharedWake, 0, 1)
+      Atomics.notify(sharedWake, 0)
+    })
+    expect(ok).toBe(true)
+
+    // Unrelated directory wake while the watched pipe is still empty -> MUST NOT wake or loop!
+    Atomics.add(sharedWake, 0, 1)
+    Atomics.notify(sharedWake, 0)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(masks).toEqual([])
+
+    // Real 1-byte write -> MUST deliver exactly 1 wake carrying POLLIN (and still no feedback loop)!
+    expect(writer.tryWrite([new Uint8Array([42])])).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(masks).toEqual([PollEvent.POLLIN])
+  } finally {
+    relay.unwatchPipeEpoll(10n)
+    reader.close()
+    writer.close()
+    controller.dispose()
   }
 })

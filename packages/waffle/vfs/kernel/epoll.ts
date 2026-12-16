@@ -106,7 +106,8 @@ interface EpollPipeRelay {
   watchPipeEpoll(
     watchId: bigint,
     targets: readonly PipeRelayTarget[],
-    onWake: () => void,
+    onWake: (mask: number) => void,
+    hideHangup?: () => boolean,
   ): Promise<boolean>
   unwatchPipeEpoll(watchId: bigint): void
   readPipeEpoll(watchId: bigint, hideHangup: boolean): PipeEpollReadiness | undefined
@@ -307,9 +308,16 @@ export class EpollRegistry {
   private readonly socketChains = new Map<bigint, Promise<void>>()
   private socketSlabWords: Int32Array | undefined
   private readonly pipeWatchPromises = new Map<bigint, Promise<void>>()
+  private readonly pendingPipeAdds = new Map<bigint, number>()
   private readonly signalItemsByPid = new Map<number, Set<EpItem>>()
+  private readonly pendingSignalAdds = new Map<number, number>()
+  private readonly activeSignalWatchPids = new Set<number>()
+  private readonly signalWatchChains = new Map<number, Promise<void>>()
   private readonly ttyWatchedOfds = new Set<CanonicalOfd>()
   private readonly ttyOfdContext = new Map<bigint, ContextKey>()
+  private pendingTtyAdds = 0
+  private activeTtyWatch = false
+  private ttyWatchChain: Promise<void> | undefined
   private readonly releaseHook = (ofd: CanonicalOfd) => {
     this.releaseOfd(ofd)
   }
@@ -524,6 +532,32 @@ export class EpollRegistry {
     }
   }
 
+  /**
+   * Collect any in-flight `signalfd` `maskUpdating` promises reachable from `ep` (including nested
+   * epolls). Returns `undefined` on the fast path with zero allocations when all masks are stable.
+   */
+  collectPendingSignalfdUpdates(ep: EpollState): Promise<void>[] | undefined {
+    let pending: Promise<void>[] | undefined
+    let visited: Set<EpollState> | undefined
+    const walk = (node: EpollState): void => {
+      for (const item of node.items.values()) {
+        const res = item.targetOfd.resource
+        if (res.kind === OfdResourceKind.SIGNALFD && res.state.maskUpdating) {
+          pending ??= []
+          pending.push(res.state.maskUpdating)
+          continue
+        }
+        if (res.kind !== OfdResourceKind.EPOLL) continue
+        visited ??= new Set([ep])
+        if (visited.has(res.state)) continue
+        visited.add(res.state)
+        walk(res.state)
+      }
+    }
+    walk(ep)
+    return pending
+  }
+
   /** Retire `signalfd` registration tracking when `registeredPid` exits. */
   retireProcessSignals(pid: number): void {
     const items = this.signalItemsByPid.get(pid)
@@ -532,7 +566,7 @@ export class EpollRegistry {
       item.registeredQueued = false
     }
     this.signalItemsByPid.delete(pid)
-    void this.host.watchSignal?.(pid, false)
+    void this.scheduleSignalUnwatch(pid)
   }
 
   /** Canonical `finalizeOfdOnce` teardown hook for ANY `OfdResourceKind`. */
@@ -577,82 +611,69 @@ export class EpollRegistry {
     fds: ProcessFdTable,
     isStillValid: (() => boolean) | undefined,
   ): Promise<void> {
+    const kind = targetOfd.resource.kind
     const needsAsyncAttach =
-      targetOfd.resource.kind === OfdResourceKind.SOCKET_END ||
-      targetOfd.resource.kind === OfdResourceKind.PIPE_END ||
-      targetOfd.resource.kind === OfdResourceKind.SIGNALFD ||
-      targetOfd.resource.kind === OfdResourceKind.TTY
+      kind === OfdResourceKind.SOCKET_END ||
+      kind === OfdResourceKind.PIPE_END ||
+      kind === OfdResourceKind.SIGNALFD ||
+      kind === OfdResourceKind.TTY
     if (needsAsyncAttach) {
       epOfd.pinIo()
       targetOfd.pinIo()
     }
-    let watchedSignalPid = false
-    let watchedTty = false
+    let trackedPipe = false
+    let trackedSignal = false
+    let trackedTty = false
+    let committed = false
     try {
-      if (targetOfd.resource.kind === OfdResourceKind.SIGNALFD) {
+      if (kind === OfdResourceKind.SIGNALFD) {
+        trackedSignal = true
+        this.adjustPendingCount(this.pendingSignalAdds, caller.pid, 1)
         await awaitSignalfdMaskStable(targetOfd.resource.state)
-        if (!this.signalItemsByPid.has(caller.pid)) {
-          watchedSignalPid = true
-          await this.host.watchSignal?.(caller.pid, true)
-        }
-      } else if (targetOfd.resource.kind === OfdResourceKind.SOCKET_END) {
+        await this.ensureSignalWatch(caller.pid)
+      } else if (kind === OfdResourceKind.SOCKET_END) {
         await this.ensureSocketWatch(targetOfd)
-      } else if (targetOfd.resource.kind === OfdResourceKind.PIPE_END) {
+      } else if (kind === OfdResourceKind.PIPE_END) {
+        trackedPipe = true
+        this.adjustPendingCount(this.pendingPipeAdds, targetOfd.id, 1)
         await this.ensurePipeWatch(targetOfd, fds)
-      } else if (targetOfd.resource.kind === OfdResourceKind.TTY) {
-        if (this.ttyWatchedOfds.size === 0) {
-          watchedTty = true
-          await this.host.watchTty?.(true)
-        }
-      }
-
-      const rollbackPreWatch = () => {
-        this.maybeUnwatchExternal(targetOfd)
-        if (watchedSignalPid && !this.signalItemsByPid.has(caller.pid)) {
-          void this.host.watchSignal?.(caller.pid, false)
-        }
-        if (watchedTty && this.ttyWatchedOfds.size === 0) {
-          void this.host.watchTty?.(false)
-        }
+      } else if (kind === OfdResourceKind.TTY) {
+        trackedTty = true
+        this.pendingTtyAdds++
+        await this.ensureTtyWatch()
       }
 
       // Revalidate attachment, OFD liveness, duplicate, nesting, and caps after any await.
       if (isStillValid && !isStillValid()) {
-        rollbackPreWatch()
         throw new VfsErrnoError(Errno.EBADF, "Caller lane detached during epoll_ctl")
       }
       if (epOfd.isClosed || targetOfd.isClosed || ep.closed) {
-        rollbackPreWatch()
         throw new VfsErrnoError(Errno.EBADF, "Descriptor closed during epoll_ctl")
       }
       if (ep.items.has(key)) {
-        rollbackPreWatch()
         throw new VfsErrnoError(Errno.EEXIST, "Descriptor is already registered in epoll")
       }
       if (
         ep.items.size >= EPOLL_MAX_ITEMS_PER_INSTANCE ||
         this.totalWatches >= EPOLL_MAX_TOTAL_WATCHES
       ) {
-        rollbackPreWatch()
         throw new VfsErrnoError(Errno.ENOSPC, "Epoll watch limit exceeded")
       }
-      if (targetOfd.resource.kind === OfdResourceKind.EPOLL) {
+      if (kind === OfdResourceKind.EPOLL) {
         this.assertNestingAllowed(epOfd, ep, targetOfd.resource.state)
       }
 
-      this.commitAddedItem(
-        epOfd,
-        ep,
-        targetOfd,
-        targetFd,
-        key,
-        rawEvents,
-        data,
-        caller,
-        watchedSignalPid,
-        watchedTty,
-      )
+      this.commitAddedItem(epOfd, ep, targetOfd, targetFd, key, rawEvents, data, caller)
+      committed = true
     } finally {
+      if (trackedPipe) this.adjustPendingCount(this.pendingPipeAdds, targetOfd.id, -1)
+      if (trackedSignal) this.adjustPendingCount(this.pendingSignalAdds, caller.pid, -1)
+      if (trackedTty) this.pendingTtyAdds = Math.max(0, this.pendingTtyAdds - 1)
+      if (!committed) {
+        this.maybeUnwatchExternal(targetOfd)
+        if (trackedSignal) void this.scheduleSignalUnwatch(caller.pid)
+        if (trackedTty) void this.scheduleTtyUnwatch()
+      }
       if (needsAsyncAttach) {
         await targetOfd.unpinIo()
         await epOfd.unpinIo()
@@ -669,8 +690,6 @@ export class EpollRegistry {
     rawEvents: number,
     data: bigint,
     caller: EpollCaller,
-    alreadyWatchedSignal: boolean,
-    alreadyWatchedTty: boolean,
   ): void {
     const storedEvents =
       ((rawEvents & ~EpollEventFlag.EPOLLWAKEUP) |
@@ -705,12 +724,14 @@ export class EpollRegistry {
     this.totalWatches++
 
     if (targetOfd.resource.kind === OfdResourceKind.SIGNALFD) {
-      this.registerSignalItem(item, alreadyWatchedSignal)
+      this.registerSignalItem(item)
     } else if (targetOfd.resource.kind === OfdResourceKind.TTY) {
-      this.registerTtyOfd(targetOfd, caller.contextKey, alreadyWatchedTty)
+      this.registerTtyOfd(targetOfd, caller.contextKey)
     }
 
-    const obs = this.snapshotItemInitial(item, caller)
+    // Wake any parked main waiter even when a secondary pthread performs ADD on a ready signalfd.
+    const wakeCaller = caller.isMainClaim ? caller : { ...caller, isMainClaim: true }
+    const obs = this.snapshotItemInitial(item, wakeCaller)
     if (obs) {
       item.lastInSeq = obs.inSeq
       item.lastOutSeq = obs.outSeq
@@ -753,7 +774,9 @@ export class EpollRegistry {
     item.data = data
     item.forceReport = true
     item.hasObservedReadySeq = false
-    const obs = this.snapshotItemInitial(item, caller)
+    // Wake any parked main waiter even when a secondary pthread performs MOD on a ready signalfd.
+    const wakeCaller = caller.isMainClaim ? caller : { ...caller, isMainClaim: true }
+    const obs = this.snapshotItemInitial(item, wakeCaller)
     if (obs) {
       const revents = pollMaskToEpollMask(obs.mask) & ((storedEvents & ~EP_PRIVATE_BITS) >>> 0)
       if (revents !== 0) {
@@ -777,27 +800,100 @@ export class EpollRegistry {
         set.delete(item)
         if (set.size === 0) {
           this.signalItemsByPid.delete(item.registeredPid)
-          void this.host.watchSignal?.(item.registeredPid, false)
+          void this.scheduleSignalUnwatch(item.registeredPid)
         }
       }
     }
   }
 
-  private registerSignalItem(item: EpItem, alreadyWatched: boolean): void {
+  private registerSignalItem(item: EpItem): void {
     let set = this.signalItemsByPid.get(item.registeredPid)
     if (!set) {
       set = new Set()
       this.signalItemsByPid.set(item.registeredPid, set)
-      if (!alreadyWatched) void this.host.watchSignal?.(item.registeredPid, true)
     }
     set.add(item)
   }
 
-  private registerTtyOfd(ofd: CanonicalOfd, contextKey: ContextKey, alreadyWatched: boolean): void {
-    const wasEmpty = this.ttyWatchedOfds.size === 0
+  private registerTtyOfd(ofd: CanonicalOfd, contextKey: ContextKey): void {
     this.ttyWatchedOfds.add(ofd)
     this.ttyOfdContext.set(ofd.id, contextKey)
-    if (wasEmpty && !alreadyWatched) void this.host.watchTty?.(true)
+  }
+
+  private adjustPendingCount<K>(counts: Map<K, number>, key: K, delta: number): void {
+    const next = (counts.get(key) ?? 0) + delta
+    if (next <= 0) counts.delete(key)
+    else counts.set(key, next)
+  }
+
+  private enqueueKeyedTransition<K>(
+    chains: Map<K, Promise<void>>,
+    key: K,
+    step: () => Promise<void>,
+  ): Promise<void> {
+    const previous = chains.get(key)
+    const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(step)
+    const cleanup = () => {
+      if (chains.get(key) === tracked) {
+        chains.delete(key)
+      }
+    }
+    const tracked = next.then(cleanup, cleanup)
+    chains.set(key, tracked)
+    return next
+  }
+
+  private ensureSignalWatch(pid: number): Promise<void> {
+    return this.enqueueKeyedTransition(this.signalWatchChains, pid, async () => {
+      if (this.activeSignalWatchPids.has(pid)) return
+      await this.host.watchSignal?.(pid, true)
+      this.activeSignalWatchPids.add(pid)
+    })
+  }
+
+  private scheduleSignalUnwatch(pid: number): Promise<void> {
+    return this.enqueueKeyedTransition(this.signalWatchChains, pid, async () => {
+      if ((this.signalItemsByPid.get(pid)?.size ?? 0) > 0) return
+      if ((this.pendingSignalAdds.get(pid) ?? 0) > 0) return
+      if (!this.activeSignalWatchPids.delete(pid)) return
+      try {
+        await this.host.watchSignal?.(pid, false)
+      } catch {
+        // Best-effort teardown when the process owner is already stopping.
+      }
+    })
+  }
+
+  private enqueueTtyWatch(step: () => Promise<void>): Promise<void> {
+    const previous = this.ttyWatchChain
+    const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(step)
+    const cleanup = () => {
+      if (this.ttyWatchChain === tracked) this.ttyWatchChain = undefined
+    }
+    const tracked = next.then(cleanup, cleanup)
+    this.ttyWatchChain = tracked
+    return next
+  }
+
+  private ensureTtyWatch(): Promise<void> {
+    return this.enqueueTtyWatch(async () => {
+      if (this.activeTtyWatch) return
+      await this.host.watchTty?.(true)
+      this.activeTtyWatch = true
+    })
+  }
+
+  private scheduleTtyUnwatch(): Promise<void> {
+    return this.enqueueTtyWatch(async () => {
+      if (this.ttyWatchedOfds.size > 0 || this.pendingTtyAdds > 0) return
+      if (!this.activeTtyWatch) return
+      this.activeTtyWatch = false
+      try {
+        await this.host.watchTty?.(false)
+      } catch {
+        // Best-effort teardown when the process owner is already stopping.
+      }
+    })
   }
 
   private maybeUnwatchExternal(ofd: CanonicalOfd): void {
@@ -807,15 +903,15 @@ export class EpollRegistry {
       return
     }
     if (ofd.resource.kind === OfdResourceKind.PIPE_END) {
+      if ((this.pendingPipeAdds.get(ofd.id) ?? 0) > 0) return
       this.pipeWatchPromises.delete(ofd.id)
       this.host.pipeRelay?.unwatchPipeEpoll(ofd.id)
       return
     }
     if (ofd.resource.kind === OfdResourceKind.TTY) {
       this.ttyOfdContext.delete(ofd.id)
-      if (this.ttyWatchedOfds.delete(ofd) && this.ttyWatchedOfds.size === 0) {
-        void this.host.watchTty?.(false)
-      }
+      this.ttyWatchedOfds.delete(ofd)
+      void this.scheduleTtyUnwatch()
     }
   }
 
@@ -824,23 +920,10 @@ export class EpollRegistry {
    * socket OFD on one per-OFD `watchTransitionChain: Promise<void>` so a delayed unwatch can never
    * cancel a replacement watch and slab slots are recycled ONLY after `unwatchSocket` acknowledges.
    */
-  private enqueueSocketTransition(ofdId: bigint, step: () => Promise<void>): Promise<void> {
-    const previous = this.socketChains.get(ofdId)
-    const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(step)
-    const cleanup = () => {
-      if (this.socketChains.get(ofdId) === tracked) {
-        this.socketChains.delete(ofdId)
-      }
-    }
-    const tracked = next.then(cleanup, cleanup)
-    this.socketChains.set(ofdId, tracked)
-    return next
-  }
-
   private ensureSocketWatch(ofd: CanonicalOfd): Promise<void> {
     if (ofd.resource.kind !== OfdResourceKind.SOCKET_END) return Promise.resolve()
     const endpointId = ofd.resource.endpointId
-    return this.enqueueSocketTransition(ofd.id, async () => {
+    return this.enqueueKeyedTransition(this.socketChains, ofd.id, async () => {
       if (this.socketWatchByOfd.has(ofd.id)) return
       if (!this.host.watchSocket) {
         throw new VfsErrnoError(Errno.ENOTSUP, "Socket epoll bridge is unavailable")
@@ -869,7 +952,7 @@ export class EpollRegistry {
 
   private scheduleSocketUnwatch(ofd: CanonicalOfd): Promise<void> {
     if (ofd.resource.kind !== OfdResourceKind.SOCKET_END) return Promise.resolve()
-    return this.enqueueSocketTransition(ofd.id, async () => {
+    return this.enqueueKeyedTransition(this.socketChains, ofd.id, async () => {
       if (ofd.epollWatchers.size > 0) return
       const active = this.socketWatchByOfd.get(ofd.id)
       if (!active) return
@@ -893,14 +976,24 @@ export class EpollRegistry {
     if (existing) return existing
     const targets = buildPipeRelayTargets(ofd, fds)
     if (!targets) return Promise.resolve()
+    const fifoEnd = ofd.resource.kind === OfdResourceKind.PIPE_END ? ofd.resource.fifo : undefined
+    const hideHangup = fifoEnd ? () => fifoEnd.hidesHangup() : undefined
     const watch = relay
-      .watchPipeEpoll(ofd.id, targets, () => {
-        this.notifyOfd(
-          ofd,
-          PollEvent.POLLIN | PollEvent.POLLOUT | PollEvent.POLLERR | PollEvent.POLLHUP,
-        )
+      .watchPipeEpoll(
+        ofd.id,
+        targets,
+        (mask) => {
+          this.notifyOfd(ofd, mask)
+        },
+        hideHangup,
+      )
+      .then((ok) => {
+        if (ok) return
+        if (this.pipeWatchPromises.get(ofd.id) === watch) {
+          this.pipeWatchPromises.delete(ofd.id)
+        }
+        throw new VfsErrnoError(Errno.ENOTSUP, "Pipe is not served for epoll watch")
       })
-      .then(() => {})
       .catch((error) => {
         if (this.pipeWatchPromises.get(ofd.id) === watch) {
           this.pipeWatchPromises.delete(ofd.id)
@@ -1066,20 +1159,16 @@ export class EpollRegistry {
         nestedCache,
       )
       if (!hit) {
-        if (callerFiltered) {
-          anyCallerFiltered = true
-        } else {
-          item.hasObservedReadySeq = false
-        }
+        if (callerFiltered) anyCallerFiltered = true
+        else item.hasObservedReadySeq = false
         continue
       }
       anyReady = true
       const sig = relevantSeqSignature(hit.revents, hit.obs)
-      if (!item.hasObservedReadySeq || item.lastObservedReadySeq !== sig) {
-        item.lastObservedReadySeq = sig
-        item.hasObservedReadySeq = true
-        edgeAdvanced = true
-      }
+      if (item.hasObservedReadySeq && item.lastObservedReadySeq === sig) continue
+      item.lastObservedReadySeq = sig
+      item.hasObservedReadySeq = true
+      edgeAdvanced = true
     }
     if (edgeAdvanced) {
       ep.inEventSeq = (ep.inEventSeq + 1) | 0

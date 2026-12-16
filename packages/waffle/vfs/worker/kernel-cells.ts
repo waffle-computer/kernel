@@ -30,6 +30,11 @@ export class KernelCells {
    */
   ended(descriptionId: bigint, cellId: string): void {
     this.loaded?.ended(descriptionId)
+    this.release(cellId)
+  }
+
+  /** Release a cell without touching any live description mapping (e.g. redundant shared pipe cell). */
+  release(cellId: string): void {
     this.emit()?.({ type: CellEventType.RELEASED, cellId })
   }
 

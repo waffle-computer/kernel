@@ -71,7 +71,8 @@ import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { createEpollState, EpollRegistry, type EpollCaller } from "../vfs/kernel/epoll.js"
 import { createEventfdState, eventfdTryRead, eventfdTryWrite } from "../vfs/kernel/eventfd.js"
 import { CanonicalOfd, OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
-import { createSignalfdState } from "../vfs/kernel/signalfd.js"
+import { DeviceEndpoint, PipeDirection, SlotKind } from "../core/slot-kind.js"
+import { PipeController } from "../proc/pipes.js"
 import {
   readSocketEpollSlot,
   SOCKET_EPOLL_SLAB_BYTES,
@@ -79,11 +80,14 @@ import {
   writeSocketEpollSlot,
   type SocketEpollWakeEntry,
 } from "../vfs/kernel/socket-epoll-slab.js"
-import { DeviceEndpoint } from "../core/slot-kind.js"
-import { LANE_PAYLOAD_BYTES } from "../vfs/transport/lane-layout.js"
+import { LANE_PAYLOAD_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
+import { createSignalfdState, updateSignalfdMask } from "../vfs/kernel/signalfd.js"
+import { dispatchEventOp, type EventOpsHost } from "../vfs/transport/kernel-ops-events.js"
 import { PageRequests } from "../vfs/worker/page-request.js"
+import { PipeRingRelay } from "../vfs/worker/pipe-ring-relay.js"
 import { SocketEpollEventType } from "../vfs/worker/protocol.js"
 import { SocketEpollPageBridge } from "../vfs/worker/socket-epoll-bridge.js"
+import { sendTo, udp, v4 } from "./datagram-table.js"
 import {
   awaitWord,
   DONE,
@@ -985,6 +989,8 @@ describe("Slice S3: EpollRegistry validation, nesting, caps, and semantics", () 
     registry.releaseOfd(outerEp)
     registry.releaseOfd(parentEp)
     registry.releaseOfd(epTwo)
+    await Promise.resolve()
+    await Promise.resolve()
     expect(watchedPids.get(10)).toBe(false)
     expect(watchedPids.get(20)).toBe(false)
   })
@@ -1893,6 +1899,510 @@ describe("Slice S3: Round 1 review regressions", () => {
       await expectAsyncErrno(() => askUnwatch(1, 0), Errno.ENOTSUP)
     } finally {
       bridge.dispose()
+    }
+  })
+
+  test("cancelled pipe ADD does not strand a concurrent sibling ADD, and refused pipe map rejects ENOTSUP without committing", async () => {
+    const controller = new PipeController({ capacity: 64 })
+    const handle = controller.sharedHandle()
+    const reader = controller.retain(10, PipeDirection.READ)
+    const writer = controller.retain(10, PipeDirection.WRITE)
+    const readEnd = reader.handle()
+    let mapGate = Promise.withResolvers<void>()
+    let refuseMap = false
+    const relay = new PipeRingRelay({
+      async map(pipeId) {
+        await mapGate.promise
+        if (refuseMap || pipeId !== handle.id) return undefined
+        return handle
+      },
+      unmap() {},
+    })
+    const registry = new EpollRegistry({ pipeRelay: relay })
+    const fds = new ProcessFdTable(undefined, {
+      lockOwnerPid: 10,
+      slotTable: {
+        syncSlot() {},
+        clearSlot() {},
+      } as never,
+      endpointHolds: {
+        holdsEndpoints: () => true,
+        retire: async () => {},
+        ended() {},
+        inherit: async () => {
+          throw new Error("unused")
+        },
+      },
+    })
+    const ep1 = makeEpollOfd(registry)
+    const ep2 = makeEpollOfd(registry)
+    const pipeFd = fds.installEndpoint({
+      kind: SlotKind.PIPE,
+      secondary: false,
+      endpointId: 0,
+      grant: { base: RIGHT_FD_READ | RIGHT_POLL_FD_READWRITE, inheriting: 0n },
+      cloexec: false,
+      ring: {
+        ring: {
+          pipeId: readEnd.id,
+          pid: readEnd.pid,
+          slot: readEnd.slot,
+          incarnation: readEnd.incarnation,
+          directoryWake: false,
+        },
+        installer: 1,
+      },
+    })
+    const pipeOfd = fds.get(pipeFd)!.ofd
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on("unhandledRejection", onUnhandled)
+    try {
+      // 1. Two concurrent ADDs on the same pipe OFD; Caller 1 invalidates while Caller 2 commits.
+      const add1 = registry.ctl({
+        epOfd: ep1,
+        targetOfd: pipeOfd,
+        targetFd: pipeFd,
+        op: EpollCtlOp.ADD,
+        rawEvents: EpollEventFlag.EPOLLIN,
+        data: 1n,
+        caller: MAIN_CALLER(10),
+        fds,
+        isStillValid: () => false,
+      })
+      const add2 = registry.ctl({
+        epOfd: ep2,
+        targetOfd: pipeOfd,
+        targetFd: pipeFd,
+        op: EpollCtlOp.ADD,
+        rawEvents: EpollEventFlag.EPOLLIN,
+        data: 2n,
+        caller: MAIN_CALLER(10),
+        fds,
+        isStillValid: () => true,
+      })
+      mapGate.resolve()
+      await expectAsyncErrno(() => add1, Errno.EBADF)
+      await add2
+      expect(registry.watchCount).toBe(1)
+      expect(relay.mapped).toBe(1)
+
+      // Writing 1 byte MUST still make ep2 readable (sibling ADD was NOT stranded!).
+      expect(writer.tryWrite([new Uint8Array([99])])).toBe(1)
+      const ep2State = (ep2.resource as { state: ReturnType<typeof createEpollState> }).state
+      expect(registry.evaluate(ep2State, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+
+      // Tear down ep2 -> relay unmaps cleanly.
+      registry.releaseOfd(ep2)
+      expect(relay.mapped).toBe(0)
+
+      // 2. Refused pipe map rejects with ENOTSUP, commits 0 watches, and emits 0 unhandledRejections.
+      refuseMap = true
+      mapGate = Promise.withResolvers<void>()
+      const ep3 = makeEpollOfd(registry)
+      const refusedAdd = registry.ctl({
+        epOfd: ep3,
+        targetOfd: pipeOfd,
+        targetFd: pipeFd,
+        op: EpollCtlOp.ADD,
+        rawEvents: EpollEventFlag.EPOLLIN,
+        data: 3n,
+        caller: MAIN_CALLER(10),
+        fds,
+      })
+      mapGate.resolve()
+      await expectAsyncErrno(() => refusedAdd, Errno.ENOTSUP)
+      expect(registry.watchCount).toBe(0)
+      expect(relay.mapped).toBe(0)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(unhandled).toEqual([])
+      registry.releaseOfd(ep3)
+    } finally {
+      process.off("unhandledRejection", onUnhandled)
+      registry.releaseOfd(ep1)
+      registry.releaseOfd(pipeOfd)
+      reader.close()
+      writer.close()
+      controller.dispose()
+    }
+  })
+
+  test("concurrent first signalfd and TTY ADDs serialize watches so a cancelled first ADD never disables a surviving watch", async () => {
+    const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
+    const signalCalls: [number, boolean][] = []
+    const ttyCalls: boolean[] = []
+    let signalGate = Promise.withResolvers<void>()
+    let ttyGate = Promise.withResolvers<void>()
+    let failSignal = false
+    let failTty = false
+
+    const registry = new EpollRegistry({
+      readPendingSignals: () => 0n,
+      watchSignal: async (pid, watching) => {
+        if (watching && failSignal) throw new VfsErrnoError(Errno.EIO, "signal watch failed")
+        signalCalls.push([pid, watching])
+        if (watching) await signalGate.promise
+      },
+      watchTty: async (watching) => {
+        if (watching && failTty) throw new VfsErrnoError(Errno.EIO, "tty watch failed")
+        ttyCalls.push(watching)
+        if (watching) await ttyGate.promise
+      },
+    })
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 10 })
+    const ep1 = makeEpollOfd(registry)
+    const ep2 = makeEpollOfd(registry)
+    const sfd = new CanonicalOfd({
+      kind: OfdResourceKind.SIGNALFD,
+      state: createSignalfdState(USR1_BIT),
+    })
+    const tty = new CanonicalOfd({ kind: OfdResourceKind.TTY, endpointId: 1, role: "slave" })
+
+    // 1. Concurrent first signalfd ADDs on pid 10: Caller 1 invalidates, Caller 2 commits.
+    const sAdd1 = registry.ctl({
+      epOfd: ep1,
+      targetOfd: sfd,
+      targetFd: 4,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 1n,
+      caller: MAIN_CALLER(10),
+      fds,
+      isStillValid: () => false,
+    })
+    const sAdd2 = registry.ctl({
+      epOfd: ep2,
+      targetOfd: sfd,
+      targetFd: 4,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 2n,
+      caller: MAIN_CALLER(10),
+      fds,
+      isStillValid: () => true,
+    })
+    signalGate.resolve()
+    await expectAsyncErrno(() => sAdd1, Errno.EBADF)
+    await sAdd2
+    await Promise.resolve()
+    expect(signalCalls).toEqual([[10, true]])
+
+    // 2. Concurrent first TTY ADDs: Caller 1 invalidates, Caller 2 commits.
+    const tAdd1 = registry.ctl({
+      epOfd: ep1,
+      targetOfd: tty,
+      targetFd: 5,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 3n,
+      caller: MAIN_CALLER(10),
+      fds,
+      isStillValid: () => false,
+    })
+    const tAdd2 = registry.ctl({
+      epOfd: ep2,
+      targetOfd: tty,
+      targetFd: 5,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 4n,
+      caller: MAIN_CALLER(10),
+      fds,
+      isStillValid: () => true,
+    })
+    ttyGate.resolve()
+    await expectAsyncErrno(() => tAdd1, Errno.EBADF)
+    await tAdd2
+    await Promise.resolve()
+    expect(ttyCalls).toEqual([true])
+
+    // 3. Releasing ep2 sends exactly one false for each; subsequent failed acks reject EIO cleanly.
+    registry.releaseOfd(ep2)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(signalCalls).toEqual([
+      [10, true],
+      [10, false],
+    ])
+    expect(ttyCalls).toEqual([true, false])
+
+    failSignal = true
+    failTty = true
+    signalGate = Promise.withResolvers<void>()
+    ttyGate = Promise.withResolvers<void>()
+    signalGate.resolve()
+    ttyGate.resolve()
+    await expectAsyncErrno(
+      () =>
+        registry.ctl({
+          epOfd: ep1,
+          targetOfd: sfd,
+          targetFd: 4,
+          op: EpollCtlOp.ADD,
+          rawEvents: EpollEventFlag.EPOLLIN,
+          data: 5n,
+          caller: MAIN_CALLER(10),
+          fds,
+        }),
+      Errno.EIO,
+    )
+    await expectAsyncErrno(
+      () =>
+        registry.ctl({
+          epOfd: ep1,
+          targetOfd: tty,
+          targetFd: 5,
+          op: EpollCtlOp.ADD,
+          rawEvents: EpollEventFlag.EPOLLIN,
+          data: 6n,
+          caller: MAIN_CALLER(10),
+          fds,
+        }),
+      Errno.EIO,
+    )
+    registry.releaseOfd(ep1)
+    registry.releaseOfd(sfd)
+    registry.releaseOfd(tty)
+  })
+
+  test("EPOLL_WAIT_POLL and EVENT_FD_POLL await in-flight nested signalfd maskUpdating without disarming EPOLLONESHOT on stale mask", async () => {
+    const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
+    const USR2_BIT = 1n << BigInt(Signal.SIGUSR2 - 1)
+    const pendingByPid = new Map<number, bigint>([[10, USR1_BIT]])
+    const registry = new EpollRegistry({
+      readPendingSignals: (pid) => pendingByPid.get(pid) ?? 0n,
+    })
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 10 })
+    const sfdState = createSignalfdState(USR1_BIT)
+    const sfdOfd = new CanonicalOfd({ kind: OfdResourceKind.SIGNALFD, state: sfdState })
+    const inner = makeEpollOfd(registry)
+    const outer = makeEpollOfd(registry)
+    const outerFd = fds.install(outer)
+    const innerFd = fds.install(inner)
+    const sfdFd = fds.install(sfdOfd)
+
+    await registry.ctl({
+      epOfd: inner,
+      targetOfd: sfdOfd,
+      targetFd: sfdFd,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLONESHOT,
+      data: 11n,
+      caller: MAIN_CALLER(10),
+      fds,
+    })
+    await registry.ctl({
+      epOfd: outer,
+      targetOfd: inner,
+      targetFd: innerFd,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLONESHOT,
+      data: 22n,
+      caller: MAIN_CALLER(10),
+      fds,
+    })
+
+    // Start in-flight mask replacement maskA(USR1) -> maskB(USR2).
+    const maskGate = Promise.withResolvers<void>()
+    const maskUpdate = updateSignalfdMask(sfdOfd.id, sfdState, USR2_BIT, {
+      setMask: async () => {
+        await maskGate.promise
+      },
+      deleteMask() {},
+    })
+
+    const results: bigint[] = []
+    const host: EventOpsHost = {
+      processTable: {
+        requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
+      } as never,
+      epoll: registry,
+      finishOk: (_state, res) => {
+        results.push(res)
+      },
+      enrollWait() {},
+      unwatchWait: () => 0,
+    }
+    const laneState = {
+      activeContextKey: 1,
+      detached: false,
+      descriptors: undefined,
+      view: { payload: new Uint8Array(256) },
+    } as never
+
+    // Dispatch EPOLL_WAIT_POLL and EVENT_FD_POLL on `outer` while maskUpdating is in flight.
+    let waitSettled = false
+    let pollSettled = false
+    const waitPromise = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EPOLL_WAIT_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 4n << 32n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never).then(() => {
+      waitSettled = true
+    })
+    const pollPromise = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EVENT_FD_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 0n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never).then(() => {
+      pollSettled = true
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(waitSettled).toBe(false)
+    expect(pollSettled).toBe(false)
+
+    // Commit maskB (USR2): USR1 is no longer in mask -> count MUST be 0 AND EPOLLONESHOT still armed!
+    maskGate.resolve()
+    await maskUpdate
+    await waitPromise
+    await pollPromise
+    expect(results).toEqual([0n, 0n])
+
+    // Now raise USR2 -> proves EPOLLONESHOT was NOT disarmed against stale maskA!
+    pendingByPid.set(10, USR2_BIT)
+    registry.notifySignalPublished(10, Signal.SIGUSR2)
+    const outerState = (outer.resource as { state: ReturnType<typeof createEpollState> }).state
+    expect(registry.evaluate(outerState, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+
+    registry.releaseOfd(outer)
+    registry.releaseOfd(inner)
+    registry.releaseOfd(sfdOfd)
+  })
+
+  test("secondary pthread ADD and MOD on a ready signalfd (and nested epoll) wakes a parked main waiter without exposing readiness to secondary", async () => {
+    const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
+    const registry = new EpollRegistry({
+      readPendingSignals: (pid) => (pid === 10 ? USR1_BIT : 0n),
+    })
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 10 })
+    const sfdOfd = new CanonicalOfd({
+      kind: OfdResourceKind.SIGNALFD,
+      state: createSignalfdState(USR1_BIT),
+    })
+    const ep = makeEpollOfd(registry)
+    const epState = (ep.resource as { state: ReturnType<typeof createEpollState> }).state
+
+    // Park a main waiter on `ep`.
+    let mainWoke = 0
+    const addParkedMainWaiter = () => {
+      const token = {
+        tokenId: ++mainWoke,
+        ofd: ep,
+        waiters: epState.waiterTokens,
+        wake: () => {
+          epState.waiterTokens.delete(token as never)
+          mainWoke += 100
+        },
+      }
+      epState.waiterTokens.add(token as never)
+    }
+
+    // 1. Secondary pthread calls ADD on already-ready signalfd -> MUST wake parked main waiter!
+    addParkedMainWaiter()
+    await registry.ctl({
+      epOfd: ep,
+      targetOfd: sfdOfd,
+      targetFd: 4,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLONESHOT,
+      data: 77n,
+      caller: SECONDARY_CALLER(10),
+      fds,
+    })
+    expect(mainWoke).toBe(101)
+
+    // Secondary pthread polling `ep` STILL sees 0 events and does NOT consume EPOLLONESHOT.
+    expect(registry.evaluate(epState, SECONDARY_CALLER(10), 4, true).events.length).toBe(0)
+    // Main thread consumes EPOLLONESHOT once (disarming it).
+    expect(registry.evaluate(epState, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+    expect(registry.evaluate(epState, MAIN_CALLER(10), 4, true).events.length).toBe(0)
+
+    // 2. Secondary pthread re-arms via MOD -> MUST wake parked main waiter again!
+    mainWoke = 0
+    addParkedMainWaiter()
+    await registry.ctl({
+      epOfd: ep,
+      targetOfd: sfdOfd,
+      targetFd: 4,
+      op: EpollCtlOp.MOD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLONESHOT,
+      data: 78n,
+      caller: SECONDARY_CALLER(10),
+      fds,
+    })
+    expect(mainWoke).toBe(101)
+
+    registry.releaseOfd(ep)
+    registry.releaseOfd(sfdOfd)
+  })
+
+  test("UDP first external send, SO_SNDBUF shrink, and listener claimNextAccept refresh attached SocketEpollSlab synchronously", async () => {
+    const ns = await NetNamespace.create()
+    const table = new KernelSocketTable(ns)
+    const slab = new SharedArrayBuffer(SOCKET_EPOLL_SLAB_BYTES)
+    const words = new Int32Array(slab)
+    try {
+      // 1. UDP first external send fills MIN_SOCKBUF (4096) while egress open is pending -> slab clears POLLOUT!
+      const dgram1 = udp(table)
+      dgram1.setBufferSize("snd", 4_096)
+      dgram1.attachEpollSlot(1, words, () => {})
+      expect(readSocketEpollSlot(words, 1).mask & PollEvent.POLLOUT).toBe(PollEvent.POLLOUT)
+      const pendingEgress = {
+        datagram: {
+          open: () => new Promise<never>(() => {}),
+        },
+      }
+      expect(sendTo(dgram1, new Uint8Array(4_096), v4("192.0.2.1", 53), pendingEgress)).toBe(0)
+      expect(socketPollState(dgram1.readiness()) & PollEvent.POLLOUT).toBe(0)
+      expect(readSocketEpollSlot(words, 1).mask & PollEvent.POLLOUT).toBe(0)
+      dgram1.detachEpollSlot(1)
+
+      // 2. SO_SNDBUF shrink drops UDP writability without bumping outSeq!
+      const dgram2 = udp(table)
+      dgram2.setBufferSize("snd", 16_384)
+      dgram2.attachEpollSlot(2, words, () => {})
+      expect(sendTo(dgram2, new Uint8Array(4_096), v4("192.0.2.2", 53), pendingEgress)).toBe(0)
+      const beforeShrink = readSocketEpollSlot(words, 2)
+      expect(beforeShrink.mask & PollEvent.POLLOUT).toBe(PollEvent.POLLOUT)
+      dgram2.setBufferSize("snd", 4_096)
+      const afterShrink = readSocketEpollSlot(words, 2)
+      expect(afterShrink.mask & PollEvent.POLLOUT).toBe(0)
+      expect(afterShrink.outSeq).toBe(beforeShrink.outSeq)
+      dgram2.detachEpollSlot(2)
+
+      // 3. Listener claimNextAccept clears POLLIN in slab BEFORE async commitClaimedAccept!
+      const server = table.createSocket(
+        NetDomain.INET4,
+        NetType.STREAM,
+        NetProtocol.DEFAULT,
+      ) as KernelSocketEndpoint
+      expect(table.bindTcp(server, v4("127.0.0.1", 0))).toBe(0)
+      expect(table.listen(server, 4)).toBe(0)
+      server.attachEpollSlot(3, words, () => {})
+      expect(readSocketEpollSlot(words, 3).mask).toBe(0)
+      const port = server.localAddr?.domain === NetDomain.INET4 ? server.localAddr.port : 0
+      const client = table.createSocket(
+        NetDomain.INET4,
+        NetType.STREAM,
+        NetProtocol.DEFAULT,
+      ) as KernelSocketEndpoint
+      expect(table.connectTcp(client, v4("127.0.0.1", port))).toEqual({ kind: "connected" })
+      expect(readSocketEpollSlot(words, 3).mask & PollEvent.POLLIN).toBe(PollEvent.POLLIN)
+      expect(server.claimNextAccept(1)).toBeDefined()
+      expect(readSocketEpollSlot(words, 3).mask & PollEvent.POLLIN).toBe(0)
+      expect(server.commitClaimedAccept(1)).toBe(true)
+      server.detachEpollSlot(3)
+    } finally {
+      table.dispose()
+      ns.dispose()
     }
   })
 })

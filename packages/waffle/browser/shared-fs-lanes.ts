@@ -588,6 +588,8 @@ const SPARE_LANES = 4
 export interface SharedFsSuccessorHost {
   readonly reservations: RuntimeReservations | undefined
   readonly hasLaneAllocator: boolean
+  readonly spareLanes: SharedArrayBuffer[]
+  readonly spareSlotTables: SharedArrayBuffer[]
   readonly lanes: Map<number, VfsIdentity>
   readonly staged: StagedGuestLanes
   readonly charges: ContextLaneCharges
@@ -616,18 +618,15 @@ export interface SharedFsSuccessorHost {
  * `SharedFilesystem`.
  */
 export class SharedFsSuccessorLanes {
-  private readonly spareLanes: SharedArrayBuffer[] = []
-  private readonly spareSlotTables: SharedArrayBuffer[] = []
-
   constructor(private readonly fs: SharedFsSuccessorHost) {}
 
   clearSpares(): void {
-    this.spareLanes.length = 0
-    this.spareSlotTables.length = 0
+    this.fs.spareLanes.length = 0
+    this.fs.spareSlotTables.length = 0
   }
 
   takeSpareLane(): SharedArrayBuffer | undefined {
-    return this.spareLanes.pop()
+    return this.fs.spareLanes.pop()
   }
 
   /** Every new identity backing comes from this runtime's ledger; a standalone facade has none. */
@@ -636,9 +635,9 @@ export class SharedFsSuccessorLanes {
     if (!reservations) return undefined
     return ledgerBackings(
       reservations,
-      this.spareLanes,
-      this.spareSlotTables,
-      () => !this.fs.isDisposed() && this.spareLanes.length < SPARE_LANES,
+      this.fs.spareLanes,
+      this.fs.spareSlotTables,
+      () => !this.fs.isDisposed() && this.fs.spareLanes.length < SPARE_LANES,
     )
   }
 
@@ -847,7 +846,7 @@ export class SharedFsSuccessorLanes {
       this.fs.releaseLanes(identity)
       return
     }
-    if (this.spareLanes.length >= SPARE_LANES && this.spareSlotTables.length >= SPARE_LANES) {
+    if (this.fs.spareLanes.length >= SPARE_LANES && this.fs.spareSlotTables.length >= SPARE_LANES) {
       this.fs.releaseLanes(identity)
       return
     }
@@ -855,11 +854,11 @@ export class SharedFsSuccessorLanes {
     const charged = this.fs.charges.takeCharges(identity.contextKey)
     const lanePosted = Boolean(charged?.lanes.get(identity.laneId)?.pinned)
     const slotTablePosted = Boolean(charged?.slotTable?.pinned)
-    this.recycleOrRelease(this.spareLanes, identity.sab, lanePosted, charged, () => {
+    this.recycleOrRelease(this.fs.spareLanes, identity.sab, lanePosted, charged, () => {
       for (const lane of charged?.lanes.values() ?? []) lane.charge.release()
     })
     this.recycleOrRelease(
-      this.spareSlotTables,
+      this.fs.spareSlotTables,
       identity.slotTable,
       slotTablePosted,
       charged,

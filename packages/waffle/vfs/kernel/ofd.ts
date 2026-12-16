@@ -257,6 +257,8 @@ export interface ProcessFdTableOptions {
   readonly endpointHolds?: EndpointHoldHooks
   /** Kernel-wide anonymous-pipe OFD registry so `spawn`-inherited pipes share the live OFD. */
   readonly anonPipes?: AnonPipeOfdRegistry
+  /** Release a redundant description cell immediately when reusing a shared pipe OFD. */
+  readonly onCellRelease?: (cellId: string) => void
 }
 
 /**
@@ -299,6 +301,7 @@ export class ProcessFdTable {
   private readonly holdHooks: EndpointHoldHooks | undefined
   private readonly holds: EndpointHolds<CanonicalOfd> | undefined
   private readonly anonPipes: AnonPipeOfdRegistry | undefined
+  private readonly onCellRelease: ((cellId: string) => void) | undefined
   /**
    * The table whose ring references a Phase 1 fork child borrows, as it borrows that table's slot
    * table: the parent's, which the kernel exits the child with. Once the parent's exit detaches its
@@ -318,6 +321,7 @@ export class ProcessFdTable {
     this.onFinalRelease = options.onFinalRelease
     this.holdHooks = options.endpointHolds
     this.anonPipes = options.anonPipes
+    this.onCellRelease = options.onCellRelease
     this.holds = options.endpointHolds
       ? new EndpointHolds((ofd) => this.slotsOf(ofd), options.endpointHolds)
       : undefined
@@ -706,9 +710,10 @@ export class ProcessFdTable {
     // Reserved before the resource is built, so a pipe end refused for EMFILE spends no id.
     const slot = this.reserveSlot()
     try {
-      const { ofd, options, anonPipeKey } = this.resolveEndpointOfd(request)
+      const { ofd, options, anonPipeKey, redundantCellId } = this.resolveEndpointOfd(request)
       const fd = slot.commit(ofd, options)
       if (anonPipeKey !== undefined) this.trackAnonPipe(anonPipeKey, ofd)
+      if (redundantCellId !== undefined) this.onCellRelease?.(redundantCellId)
       this.holdEndpoint(ofd, request)
       return fd
     } catch (error) {
@@ -720,9 +725,10 @@ export class ProcessFdTable {
   /** Install an endpoint slot at exactly `targetFd`, replacing whatever slot is there. */
   private installEndpointAt(request: EndpointSlotRequest, targetFd: number): number {
     this.requireTarget(targetFd)
-    const { ofd, options, anonPipeKey } = this.resolveEndpointOfd(request)
+    const { ofd, options, anonPipeKey, redundantCellId } = this.resolveEndpointOfd(request)
     const fd = this.installAt(targetFd, ofd, options)
     if (anonPipeKey !== undefined) this.trackAnonPipe(anonPipeKey, ofd)
+    if (redundantCellId !== undefined) this.onCellRelease?.(redundantCellId)
     this.holdEndpoint(ofd, request)
     return fd
   }
@@ -731,6 +737,7 @@ export class ProcessFdTable {
     readonly ofd: CanonicalOfd
     readonly options: SlotInstallOptions
     readonly anonPipeKey?: string
+    readonly redundantCellId?: string
   } {
     const resource = endpointResource(request)
     const options = endpointInstallOptions(resource, request.grant, request.cloexec)
@@ -740,8 +747,21 @@ export class ProcessFdTable {
         : undefined
     if (anonPipeKey !== undefined) {
       const existing = this.anonPipes!.byKey.get(anonPipeKey)
-      if (existing && !existing.isClosed) {
-        return { ofd: existing, options: { ...options, retain: true } }
+      // Only reuse across distinct ProcessFdTables (e.g. spawn parent -> child), never when
+      // the same table opens a second independent endpoint on the same pipe.
+      if (existing && !existing.isClosed && this.slotsOf(existing) === 0) {
+        const flagsId = request.ring!.ring.flagsId
+        const redundantCellId =
+          flagsId !== undefined &&
+          existing.resource.kind === OfdResourceKind.PIPE_END &&
+          existing.resource.flags?.id !== flagsId
+            ? flagsId
+            : undefined
+        return {
+          ofd: existing,
+          options: { ...options, retain: true },
+          ...(redundantCellId !== undefined ? { redundantCellId } : {}),
+        }
       }
     }
     const ofd = new CanonicalOfd(
@@ -755,6 +775,8 @@ export class ProcessFdTable {
 
   private trackAnonPipe(pipeKey: string, ofd: CanonicalOfd): void {
     if (!this.anonPipes) return
+    const current = this.anonPipes.byKey.get(pipeKey)
+    if (current && !current.isClosed) return
     this.anonPipes.byKey.set(pipeKey, ofd)
     this.anonPipes.keyByOfd.set(ofd, pipeKey)
   }
@@ -1492,6 +1514,7 @@ export class ProcessFdTable {
     const child = new ProcessFdTable(this.locks, {
       ...options,
       anonPipes: options.anonPipes ?? this.anonPipes,
+      onCellRelease: options.onCellRelease ?? this.onCellRelease,
     })
     for (let index = 0; index < entries.length; index++) {
       const fd = targets ? targets[index]! : entries[index]!.fd

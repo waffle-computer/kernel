@@ -95,13 +95,30 @@ interface MappedPipe {
   readonly users: Set<bigint>
 }
 
+interface WakePump {
+  readonly wake: Int32Array
+  readonly buffer: SharedArrayBuffer
+  readonly byteOffset: number
+  readonly subscribers: Set<EpollPipeWatch>
+  stopped: boolean
+}
+
 interface EpollPipeWatch {
   stopped: boolean
-  onWake: (() => void) | undefined
+  onWake: ((mask: number) => void) | undefined
+  readonly hideHangup: (() => boolean) | undefined
   readonly ownedUsers: bigint[]
+  readonly pumps: WakePump[]
   readPipe?: SharedPipe | undefined
   writePipe?: SharedPipe | undefined
   readonly rights: bigint
+  lastState?: PipeEpollReadiness | undefined
+}
+
+function epollReadinessEqual(a: PipeEpollReadiness, b: PipeEpollReadiness): boolean {
+  return (
+    a.mask === b.mask && a.inSeq === b.inSeq && a.outSeq === b.outSeq && a.errHupSeq === b.errHupSeq
+  )
 }
 
 /**
@@ -116,6 +133,7 @@ export class PipeRingRelay {
   private readonly pipes = new Map<string, MappedPipe>()
   private readonly users = new Map<bigint, string>()
   private readonly epollWatches = new Map<bigint, EpollPipeWatch>()
+  private readonly wakePumps = new Map<SharedArrayBuffer, Map<number, WakePump>>()
 
   constructor(private readonly source: PipeRingSource) {}
 
@@ -132,12 +150,14 @@ export class PipeRingRelay {
 
   /**
    * Adopt the pipe ring(s) for an epoll-watched `PIPE_END` OFD (retaining the root mapping charge
-   * while watched) and start an `Atomics.waitAsync` loop forwarding transitions to `onWake`.
+   * while watched) and subscribe to the shared per-wake-word `Atomics.waitAsync` pump forwarding
+   * ONLY real state transitions to `onWake(mask)`.
    */
   async watchPipeEpoll(
     watchId: bigint,
     targets: readonly PipeRelayTarget[],
-    onWake: () => void,
+    onWake: (mask: number) => void,
+    hideHangup?: () => boolean,
   ): Promise<boolean> {
     if (this.epollWatches.has(watchId)) return true
     let rights = 0n
@@ -147,11 +167,13 @@ export class PipeRingRelay {
     const watch: EpollPipeWatch = {
       stopped: false,
       onWake,
+      hideHangup,
       ownedUsers: [],
+      pumps: [],
       rights,
     }
     this.epollWatches.set(watchId, watch)
-    const wakeWords = new Set<Int32Array>()
+    const wakeWords: Int32Array[] = []
     for (const target of targets) {
       let pipe: SharedPipe | undefined
       if (target.adopted) {
@@ -168,26 +190,33 @@ export class PipeRingRelay {
       if (!pipe) continue
       if (target.direction === PipeDirection.READ) watch.readPipe = pipe
       else watch.writePipe = pipe
-      wakeWords.add(pipe.wake)
+      wakeWords.push(pipe.wake)
     }
     if (!watch.readPipe && !watch.writePipe) {
       this.epollWatches.delete(watchId)
       this.cleanupWatchUsers(watch)
       return false
     }
+    watch.lastState = this.snapshotWatchState(watch, hideHangup?.() ?? false)
     for (const word of wakeWords) {
-      void this.pumpPipeEpollWake(watch, word)
+      this.subscribeWakePump(word, watch)
     }
     return true
   }
 
-  /** Stop the `Atomics.waitAsync` watch loop for `watchId` and release any adopted epoll mapping. */
+  /** Stop the epoll watch for `watchId`, detach its wake pumps, and release any adopted mapping. */
   unwatchPipeEpoll(watchId: bigint): void {
     const watch = this.epollWatches.get(watchId)
     if (!watch) return
     this.epollWatches.delete(watchId)
     watch.stopped = true
     watch.onWake = undefined
+    watch.readPipe = undefined
+    watch.writePipe = undefined
+    watch.lastState = undefined
+    while (watch.pumps.length > 0) {
+      this.unsubscribeWakePump(watch.pumps.pop()!, watch)
+    }
     this.cleanupWatchUsers(watch)
   }
 
@@ -195,6 +224,13 @@ export class PipeRingRelay {
   readPipeEpoll(watchId: bigint, hideHangup: boolean): PipeEpollReadiness | undefined {
     const watch = this.epollWatches.get(watchId)
     if (!watch || watch.stopped) return undefined
+    return this.snapshotWatchState(watch, hideHangup)
+  }
+
+  private snapshotWatchState(
+    watch: EpollPipeWatch,
+    hideHangup: boolean,
+  ): PipeEpollReadiness | undefined {
     const fifo = { hideHangup }
     if (watch.readPipe && watch.writePipe && watch.readPipe === watch.writePipe) {
       return watch.readPipe.epollState(watch.rights, fifo)
@@ -216,18 +252,66 @@ export class PipeRingRelay {
     }
   }
 
+  private subscribeWakePump(word: Int32Array, watch: EpollPipeWatch): void {
+    const buffer = word.buffer as SharedArrayBuffer
+    const byteOffset = word.byteOffset
+    let byOffset = this.wakePumps.get(buffer)
+    if (!byOffset) {
+      byOffset = new Map()
+      this.wakePumps.set(buffer, byOffset)
+    }
+    let pump = byOffset.get(byteOffset)
+    let created = false
+    if (!pump || pump.stopped) {
+      pump = { wake: word, buffer, byteOffset, subscribers: new Set(), stopped: false }
+      byOffset.set(byteOffset, pump)
+      created = true
+    }
+    if (!pump.subscribers.has(watch)) {
+      pump.subscribers.add(watch)
+      watch.pumps.push(pump)
+    }
+    if (created) void this.runWakePump(pump)
+  }
+
+  private unsubscribeWakePump(pump: WakePump, watch: EpollPipeWatch): void {
+    pump.subscribers.delete(watch)
+    if (pump.subscribers.size > 0 || pump.stopped) return
+    pump.stopped = true
+    const byOffset = this.wakePumps.get(pump.buffer)
+    if (byOffset?.get(pump.byteOffset) === pump) {
+      byOffset.delete(pump.byteOffset)
+      if (byOffset.size === 0) this.wakePumps.delete(pump.buffer)
+    }
+    // Wake the single parked `Atomics.waitAsync` waiter so it exits immediately and leaks nothing.
+    notify(pump.wake)
+  }
+
   private cleanupWatchUsers(watch: EpollPipeWatch): void {
     while (watch.ownedUsers.length > 0) {
       this.ended(watch.ownedUsers.pop()!)
     }
   }
 
-  private async pumpPipeEpollWake(watch: EpollPipeWatch, word: Int32Array): Promise<void> {
-    while (!watch.stopped) {
-      const seq = Atomics.load(word, 0)
-      await waitChanged(word, seq)
-      if (watch.stopped) return
-      watch.onWake?.()
+  private notifyWatchIfChanged(watch: EpollPipeWatch): void {
+    const next = this.snapshotWatchState(watch, watch.hideHangup?.() ?? false)
+    if (!next) return
+    if (watch.lastState && epollReadinessEqual(watch.lastState, next)) return
+    watch.lastState = next
+    if (next.mask !== 0) {
+      watch.onWake?.(next.mask)
+    }
+  }
+
+  private async runWakePump(pump: WakePump): Promise<void> {
+    while (!pump.stopped && pump.subscribers.size > 0) {
+      const seq = Atomics.load(pump.wake, 0)
+      await waitChanged(pump.wake, seq)
+      if (pump.stopped || pump.subscribers.size === 0) return
+      for (const watch of Array.from(pump.subscribers)) {
+        if (watch.stopped) continue
+        this.notifyWatchIfChanged(watch)
+      }
     }
   }
 

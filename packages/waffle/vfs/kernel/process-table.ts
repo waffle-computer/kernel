@@ -149,6 +149,7 @@ export interface FsContextTableOptions {
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
+  readonly onCellRelease?: (cellId: string) => void
   readonly onContextInherited?: (sourceContextKey: ContextKey, childContextKey: ContextKey) => void
   readonly onContextRetired?: (contextKey: ContextKey) => void
   /** Hold the endpoints lanes hand over (`EndpointHolds`). */
@@ -250,6 +251,7 @@ export class FsContextTable {
     keyByOfd: new WeakMap(),
   }
   private readonly onFinalRelease: (ofd: CanonicalOfd) => void
+  private readonly onCellRelease: ((cellId: string) => void) | undefined
   private readonly onContextInherited:
     | ((sourceContextKey: ContextKey, childContextKey: ContextKey) => void)
     | undefined
@@ -282,6 +284,7 @@ export class FsContextTable {
       }
       options?.onFinalRelease?.(ofd)
     }
+    this.onCellRelease = options?.onCellRelease
     this.endpointHolds = options?.endpointHolds
     this.fifoPipes = options?.fifoPipes
     this.readFlagsCell = options?.readFlagsCell
@@ -384,6 +387,7 @@ export class FsContextTable {
             : this.onFinalRelease,
           endpointHolds: this.endpointHolds,
           anonPipes: this.anonPipes,
+          onCellRelease: this.onCellRelease,
         }),
       threadCancels: new Map(),
       alive: true,

@@ -246,6 +246,9 @@ export class SharedFilesystem {
   private readonly allocateAuthorityLane: LaneAllocator | undefined
   private readonly releaseAuthorityLane: ((sab: SharedArrayBuffer) => void) | undefined
   private readonly reservations: RuntimeReservations | undefined
+  /** Rolled-back lanes and slot tables kept for reuse (owned here and shared with `successors`). */
+  private readonly spareLanes: SharedArrayBuffer[] = []
+  private readonly spareSlotTables: SharedArrayBuffer[] = []
   /** Spare-lane pool and transactional `exec`/`spawn` successor lane manager. */
   private readonly successors: SharedFsSuccessorLanes
   /**
@@ -356,6 +359,8 @@ export class SharedFilesystem {
     this.successors = new SharedFsSuccessorLanes({
       reservations,
       hasLaneAllocator: this.allocateLane !== undefined,
+      spareLanes: this.spareLanes,
+      spareSlotTables: this.spareSlotTables,
       lanes: this.lanes,
       staged: this.staged,
       charges: this.charges,
