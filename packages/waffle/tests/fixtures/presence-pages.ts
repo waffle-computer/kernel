@@ -118,7 +118,7 @@ export class TestPage {
     readonly name: string,
     private readonly options: PageOptions,
   ) {
-    this.page = new DrivenPage(options.visible ?? true)
+    this.page = new DrivenPage(!(options.visible ?? true))
     this.lifecycle = new PageLifecycle(this.page)
     this.presence = new PagePresence(
       WORKSPACE,

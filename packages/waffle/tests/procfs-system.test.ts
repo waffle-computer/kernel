@@ -1,3 +1,4 @@
+import { bootClock, bootEpochNs } from "../core/control/boot-clock.js"
 import { onlineCpuCount } from "../core/control/thread-limits.js"
 import { afterEach, expect, test } from "bun:test"
 import linux from "./fixtures/linux-proc-system.json"
@@ -135,7 +136,7 @@ const words = (line: string) => line.trim().split(/\s+/)
 const meminfoLine = (label: string, bytes: number) =>
   `${label}:`.padEnd(16) + String(Math.floor(bytes / 1024)).padStart(8) + " kB"
 
-test("uptime, loadavg, stat and cpuinfo have Linux's layouts, from the kernel clock and the process list", async () => {
+test("uptime, loadavg, stat and cpuinfo have Linux's layouts, from the boot clock and the process list", async () => {
   const m = await machine()
   const uptime = await m.text("/proc/uptime")
   expect(linux.uptime).toMatch(UPTIME)
@@ -235,7 +236,7 @@ test("the machine-wide entries have Linux's modes, seeks and links, and stay rea
   for (const [path, mode] of Object.entries(modes)) {
     const stat = await m.engine.statPath(encodeBytePath(path), { caller: ROOT_CALLER })
     const { uid, size, nlink, mtimeNs } = stat
-    // Every `/proc` entry is timestamped with the boot on the kernel clock. Linux's sysctl
+    // Every `/proc` entry is timestamped with the boot instant. Linux's sysctl
     // directories keep one link, like its files.
     expect({ path, mode: stat.mode, uid, size, nlink, mtimeNs }).toEqual({
       path,
@@ -302,12 +303,12 @@ test("the kernel's /proc lists the machine-wide entries and counts time on the c
   expect(await text("/proc/sys/kernel/osrelease")).toBe("6.12.0\n")
   const cpus = Array.from({ length: onlineCpuCount() }, (_, cpu) => cpu)
   expect(await text("/proc/cpuinfo")).toBe(cpus.map((cpu) => `processor\t: ${cpu}\n\n`).join(""))
-  // Boot is the kernel clock's origin, and a process's start comes before the uptime read after it.
+  // Boot is the realm's boot clock, and a process's start comes before the uptime read after it.
   const stat = await text("/proc/stat")
   expect(Array.from(stat.matchAll(/^cpu[0-9]+/gm), (match) => match[0])).toEqual(
     cpus.map((cpu) => `cpu${cpu}`),
   )
-  expect(stat).toContain(`\nbtime ${Math.floor(performance.timeOrigin / 1000)}\n`)
+  expect(stat).toContain(`\nbtime ${Math.floor(bootClock.bootEpochMs / 1000)}\n`)
   const own = await text("/proc/1/stat")
   const startTicks = Number(own.slice(own.lastIndexOf(") ") + 2).split(" ")[19])
   const uptimeTicks = Math.round(Number((await text("/proc/uptime")).split(" ")[0]) * 100)
@@ -480,7 +481,12 @@ test("meminfo owned client delivers the live counter to its kernel", async () =>
   const worker = new Worker(new URL("../browser/fs-worker.ts", import.meta.url), { type: "module" })
   cleanup.push(() => worker.terminate())
   const reservedBytes = new BigUint64Array(new SharedArrayBuffer(BigUint64Array.BYTES_PER_ELEMENT))
-  const config: OwnedKernelInit = { mounts: memoryMounts, memoryBytes: smallBudget, reservedBytes }
+  const config: OwnedKernelInit = {
+    bootEpochNs: bootEpochNs(),
+    mounts: memoryMounts,
+    memoryBytes: smallBudget,
+    reservedBytes,
+  }
   const { client, ready } = VfsWorkerHostClient.createForOwner(config, worker)
   await ready
   cleanup.push(() => client.dispose())
@@ -601,7 +607,11 @@ test("meminfo rejects invalid budgets and counters outside a single fixed shared
   for (const memory of cases) {
     const host = new VfsKernelWorkerHost()
     cleanup.push(() => host.handleRequest({ id: 0, type: "dispose" }))
-    const config: OwnedKernelInit = { mounts: [{ at: "/", type: "tmpfs" }], ...memory }
+    const config: OwnedKernelInit = {
+      bootEpochNs: bootEpochNs(),
+      mounts: [{ at: "/", type: "tmpfs" }],
+      ...memory,
+    }
     const { response } = await host.handleRequest({ id: 1, type: "init", config })
     expect(response).toMatchObject({ ok: false, errno: Errno.EINVAL })
   }

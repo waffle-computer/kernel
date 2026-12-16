@@ -4,10 +4,10 @@ import { PageSignal, type PageLifecycleSource } from "../../vfs/ownership/page-l
 export class DrivenPage implements PageLifecycleSource {
   private listener: ((signal: PageSignal) => void) | undefined
 
-  constructor(private shown = true) {}
+  constructor(private hiddenNow = false) {}
 
-  visible(): boolean {
-    return this.shown
+  hidden(): boolean {
+    return this.hiddenNow
   }
 
   listen(listener: (signal: PageSignal) => void): void {
@@ -16,8 +16,8 @@ export class DrivenPage implements PageLifecycleSource {
 
   emit(...signals: PageSignal[]): void {
     for (const signal of signals) {
-      if (signal === PageSignal.Hidden) this.shown = false
-      if (signal === PageSignal.Visible) this.shown = true
+      if (signal === PageSignal.Hidden || signal === PageSignal.Visible)
+        this.hiddenNow = signal === PageSignal.Hidden
       this.listener?.(signal)
     }
   }

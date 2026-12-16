@@ -7,11 +7,12 @@ import {
   type StorageParkPolicy,
 } from "../vfs/ownership/page-lifecycle.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
-import { DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
+import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
@@ -22,6 +23,7 @@ setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
 const dec = new TextDecoder()
+const enc = new TextEncoder()
 const DISK_LOCK_PREFIX = workspaceLockName("")
 /** Short enough that a park held up for good gives up at once. */
 const SHORT_PARK_BUDGET_MS = 50
@@ -72,6 +74,20 @@ interface ParkedPage {
 
 const defaultKernel = kernelWorkerClass()
 
+/** A kernel whose diskfs mounts name volumes outside the workspace catalog. */
+function uncataloguedKernel(host: { readonly parkBudgetMs?: number } = {}) {
+  return kernelWorkerClass({
+    host: {
+      ...host,
+      lockDisk: (workspace, spec, config, signal) =>
+        lockEligibleDisk(workspace, { ...spec, backend: "opfs", catalog: false }, config, signal),
+    },
+  })
+}
+
+/** Let every queued task and microtask run. */
+const settle = () => new Promise((settled) => setTimeout(settled, 0))
+
 function open(
   storage: FakeBrowserStorage,
   name: string,
@@ -79,14 +95,17 @@ function open(
     policy = "hidden",
     Kernel = defaultKernel,
     onBusy = "error",
+    page = new DrivenPage(),
+    lifecycle = new PageLifecycle(page),
   }: {
     policy?: StorageParkPolicy
     Kernel?: ReturnType<typeof kernelWorkerClass>
     onBusy?: "error" | "wait"
+    page?: DrivenPage
+    lifecycle?: Pick<PageLifecycle, "watch">
   } = {},
 ): ParkedPage {
   void storage
-  const page = new DrivenPage()
   const io: HeldOpfsWorker[] = []
   const fs = new SharedFilesystem(
     {
@@ -103,7 +122,7 @@ function open(
     undefined,
     undefined,
     false,
-    new PageLifecycle(page),
+    lifecycle,
   )
   const losses: OwnerLoss[] = []
   fs.onOwnershipLost = (loss) => losses.push(loss)
@@ -194,7 +213,8 @@ test("another owner that writes the parked workspace supersedes this one", async
   await first.fs.writeFile("/mine.txt", "first")
   first.page.emit(PageSignal.Hidden)
   await parked(first.fs)
-  const blocked = rejection(first.fs.writeFile("/blocked.txt", "never"))
+  // A sync must reach storage, so it waits at the parked gate.
+  const blocked = rejection(first.fs.writeFile("/blocked.txt", "never").then(() => first.fs.sync()))
 
   const second = open(storage, "park-superseded", { policy: "never" })
   await second.fs.ready()
@@ -207,9 +227,9 @@ test("another owner that writes the parked workspace supersedes this one", async
   expect(first.losses).toEqual([
     { reason: OwnerLossReason.Superseded, message: expect.any(String) },
   ])
-  expect(await blocked).toBeInstanceOf(Error)
+  expect(await blocked).toMatchObject({ message: expect.stringContaining("another owner") })
   // The lost runtime's teardown closes the volume it opened to compare, and lets the lock go.
-  await first.fs.dispose().catch(() => {})
+  await first.fs.dispose()
   expect(diskLocksHeld(storage)).toEqual([])
   const third = open(storage, "park-superseded", { policy: "never" })
   await third.fs.ready()
@@ -301,10 +321,12 @@ test("disposal while a write waits at a parked gate ends the wait and stops the 
   await fs.writeFile("/a.txt", "a")
   page.emit(PageSignal.Hidden)
   await parked(fs)
-  const blocked = rejection(fs.writeFile("/blocked.txt", "never"))
-  await fs.dispose().catch(() => {})
+  await fs.writeFile("/blocked.txt", "never")
+  const blocked = rejection(fs.sync())
+  await settle()
+  await fs.dispose()
   expect(fs.stopped).toBe(true)
-  expect(await blocked).toBeInstanceOf(Error)
+  expect(await blocked).toMatchObject({ errno: Errno.ECANCELED })
   expect(diskLocksHeld(storage)).toEqual([])
 
   // The workspace opens again, with what the park committed.
@@ -313,15 +335,102 @@ test("disposal while a write waits at a parked gate ends the wait and stops the 
   expect(await text(again.fs, "/a.txt")).toBe("a")
 })
 
+test("disposing a parked runtime leaves an open orphan's reclaim to the next boot", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page } = open(storage, "park-dispose-orphan")
+  await fs.ready()
+  await fs.writeFile("/kept.txt", "kept")
+  const root = await fs.root("/")
+  const orphan = await root.open("orphan.txt", { access: "readwrite", create: true })
+  await orphan.write(enc.encode("orphan"))
+  expect(await fs.remove("/orphan.txt")).toBe(true)
+  expect(await fs.readFile("/orphan.txt")).toBeUndefined()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+
+  await fs.dispose()
+  expect(diskLocksHeld(storage)).toEqual([])
+  const again = open(storage, "park-dispose-orphan", { policy: "never" })
+  await again.fs.ready()
+  expect(await text(again.fs, "/kept.txt")).toBe("kept")
+  expect(await again.fs.readFile("/orphan.txt")).toBeUndefined()
+})
+
+test("disposing a parked runtime drops writes it applied in memory while parked", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page } = open(storage, "park-dispose-cached")
+  await fs.ready()
+  await fs.writeFile("/a.txt", "committed")
+  const root = await fs.root("/")
+  const file = await root.open("a.txt", { access: "readwrite" })
+  expect(dec.decode(await fs.readFile("/a.txt"))).toBe("committed")
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const written = file.write(enc.encode("in memory"), { offset: 0n }).then(
+    () => "applied",
+    () => "refused",
+  )
+
+  await fs.dispose()
+  expect(await written).toMatch(/^(applied|refused)$/)
+  expect(diskLocksHeld(storage)).toEqual([])
+  const again = open(storage, "park-dispose-cached", { policy: "never" })
+  await again.fs.ready()
+  expect(await text(again.fs, "/a.txt")).toBe("committed")
+})
+
+test("an uncertain close at DETACH is a fault, and the lock outlives the I/O Worker", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, io, losses } = open(storage, "park-uncertain-detach")
+  await fs.ready()
+  await fs.writeFile("/a.txt", "a")
+  const [lock] = diskLocksHeld(storage)
+  const order: string[] = []
+  const worker = io[0]!
+  // The Worker exits only when the test says so: until then nobody may take the workspace.
+  worker.delayExit = true
+  const free = storage.locks.whenFree(lock!).then(() => void order.push("lock free"))
+  storage.hooks.close = (name) => {
+    if (name === DISKFS_OPFS_META) throw new DOMException("Close failed", "InvalidStateError")
+  }
+
+  page.emit(PageSignal.Hidden)
+  await worker.stopping.promise
+  await settle()
+  order.push("I/O Worker exited")
+  worker.exit()
+  await free
+  await failed(fs)
+  expect(order).toEqual(["I/O Worker exited", "lock free"])
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Fault])
+})
+
+test("a filesystem opened on a hidden page abandons its start and leaves the lifecycle", async () => {
+  const storage = withBrowserStorage()
+  const page = new DrivenPage(true)
+  const lifecycle = new PageLifecycle(page)
+  let watching = 0
+  const counted: Pick<PageLifecycle, "watch"> = {
+    watch: (participant) => {
+      watching += 1
+      const leave = lifecycle.watch(participant)
+      return () => {
+        watching -= 1
+        leave()
+      }
+    },
+  }
+  const { fs } = open(storage, "park-born-hidden", { page, lifecycle: counted })
+  const error = await rejection(fs.ready())
+  expect((error as Error).message).toContain("hidden")
+  await fs.dispose().catch(() => {})
+  expect(watching).toBe(0)
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
 test("every mounted volume parks, or none does", async () => {
   const storage = withBrowserStorage()
-  const Kernel = kernelWorkerClass({
-    host: {
-      parkBudgetMs: SHORT_PARK_BUDGET_MS,
-      lockDisk: (workspace, spec, config, signal) =>
-        lockEligibleDisk(workspace, { ...spec, backend: "opfs", catalog: false }, config, signal),
-    },
-  })
+  const Kernel = uncataloguedKernel({ parkBudgetMs: SHORT_PARK_BUDGET_MS })
   const { fs, page, io } = open(storage, "park-multi", { Kernel })
   await fs.ready()
   await fs.mounts.mount(diskMount("park-multi-child"))
@@ -349,6 +458,64 @@ test("every mounted volume parks, or none does", async () => {
   expect(diskLocksHeld(storage)).toHaveLength(2)
   expect(await text(fs, "/mnt/late.txt")).toBe("late")
   expect(await text(fs, "/mnt/child.txt")).toBe("child")
+})
+
+test("a diskfs mount while parked waits for the reattach", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page } = open(storage, "park-mount-late", { Kernel: uncataloguedKernel() })
+  await fs.ready()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  let settled = false
+  const mounting = fs.mounts.mount(diskMount("park-mount-late-child"))
+  void mounting.finally(() => (settled = true))
+  await settle()
+  expect(settled).toBe(false)
+  expect(diskLocksHeld(storage)).toEqual([])
+
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await mounting
+  await fs.writeFile("/mnt/child.txt", "child")
+  expect(await text(fs, "/mnt/child.txt")).toBe("child")
+  expect(diskLocksHeld(storage)).toHaveLength(2)
+})
+
+test("disposal fails a diskfs mount waiting on parked storage", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page } = open(storage, "park-mount-dispose", { Kernel: uncataloguedKernel() })
+  await fs.ready()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const mounting = rejection(fs.mounts.mount(diskMount("park-mount-dispose-child")))
+  await settle()
+
+  await fs.dispose()
+  expect(await mounting).toMatchObject({ errno: Errno.ECANCELED })
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("a park that finds a diskfs mount under way keeps storage", async () => {
+  const storage = withBrowserStorage()
+  const Kernel = uncataloguedKernel()
+  const { fs, page } = open(storage, "park-mount-busy", { Kernel, onBusy: "wait" })
+  await fs.ready()
+  const [rootLock] = diskLocksHeld(storage)
+  const childLock = workspaceLockName("park-mount-busy-child")
+  const other = Promise.withResolvers<void>()
+  releases.push(other.resolve)
+  void storage.locks.request(childLock, {}, () => other.promise)
+  const mounting = fs.mounts.mount(diskMount("park-mount-busy-child"))
+  await storage.locks.whenQueued(childLock)
+
+  expect(await fs.host.parkStorage()).toBe(false)
+  expect(storage.locks.held(rootLock!)).toBe(true)
+  other.resolve()
+  await mounting
+  await fs.writeFile("/mnt/child.txt", "child")
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
 })
 
 test("a page hidden while its filesystem opens abandons the opening", async () => {

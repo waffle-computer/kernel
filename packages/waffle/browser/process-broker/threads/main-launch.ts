@@ -268,6 +268,7 @@ export class MainImageLauncher {
       ...(processOwner ? { processOwner } : {}),
       continuation,
       hostIdentity: this.owners.hostIdentity,
+      bootEpochNs: this.owners.bootEpochNs,
       memoryObservation: memory.buffer,
       controlGrant: admission.ticket.control,
       ...capabilities,

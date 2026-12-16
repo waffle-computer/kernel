@@ -97,26 +97,20 @@ test("a filesystem that leaves the lifecycle hears nothing more", () => {
 })
 
 test("observers hear visibility, and storage changes only after the filesystem made them", async () => {
-  const page = new DrivenPage(false)
+  expect(new PageLifecycle(new DrivenPage(true)).visible).toBe(false)
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
-  expect(lifecycle.visible).toBe(false)
+  expect(lifecycle.visible).toBe(true)
   const { filesystem } = participant(StorageParkPolicy.Hidden)
   lifecycle.watch(filesystem)
   const { observing, heard } = observer()
   lifecycle.observe(observing)
-  page.emit(PageSignal.Visible)
-  expect(lifecycle.visible).toBe(true)
   page.emit(PageSignal.Hidden)
+  expect(lifecycle.visible).toBe(false)
   await Bun.sleep(0)
   page.emit(PageSignal.Visible)
   await Bun.sleep(0)
-  expect(heard).toEqual([
-    "visible",
-    "hidden",
-    StorageChange.Parked,
-    "visible",
-    StorageChange.Resumed,
-  ])
+  expect(heard).toEqual(["hidden", StorageChange.Parked, "visible", StorageChange.Resumed])
 })
 
 test("a cancelled park is not reported as parked", async () => {
@@ -131,7 +125,7 @@ test("a cancelled park is not reported as parked", async () => {
   expect(heard).toEqual(["hidden"])
 })
 
-test("leaving the lifecycle tells observers once that the storage ended, with its loss", () => {
+test("leaving the lifecycle tells observers once that the storage ended, with its loss", async () => {
   const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const { observing, heard, losses } = observer()
@@ -140,9 +134,27 @@ test("leaving the lifecycle tells observers once that the storage ended, with it
   const loss = { reason: OwnerLossReason.Superseded, message: "another owner" }
   leave(loss)
   leave()
+  expect(heard).toEqual([])
+  await Bun.sleep(0)
   expect(heard).toEqual([StorageChange.Ended])
   expect(losses).toEqual([loss])
   stop()
   lifecycle.watch(participant(StorageParkPolicy.Hidden).filesystem)()
+  await Bun.sleep(0)
   expect(heard).toEqual([StorageChange.Ended])
+})
+
+test("a filesystem that joins a page already hidden acts as if it had just hidden", () => {
+  const page = new DrivenPage(true)
+  const lifecycle = new PageLifecycle(page)
+  const ready = participant(StorageParkPolicy.Hidden)
+  const opening = participant(StorageParkPolicy.Hidden, { starting: true })
+  const syncing = participant(StorageParkPolicy.Never)
+  lifecycle.watch(ready.filesystem)
+  lifecycle.watch(opening.filesystem)
+  lifecycle.watch(syncing.filesystem)
+  page.emit(PageSignal.Visible)
+  expect(ready.calls).toEqual(["park", "reattach"])
+  expect(opening.calls).toEqual([expect.stringMatching(/^abandon: .*hidden/)])
+  expect(syncing.calls).toEqual(["checkpoint"])
 })

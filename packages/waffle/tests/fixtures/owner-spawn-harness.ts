@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../../core/control/boot-clock.js"
 import type { SharedFilesystem } from "../../browser/shared-fs.js"
 import type { DescriptorTable } from "../../core/descriptors.js"
 import { ProcessIdentityAllocator } from "../../proc/identity.js"
@@ -56,7 +57,7 @@ export function createTestOwnerHarness(
     codec,
     postMessage() {},
   })
-  owner.handle({ type: "doorbell", doorbell })
+  owner.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   owner.handle({ type: "kernel", lane: ownerLane.sab, epoch: ownerLane.ownerEpoch })
   owner.handle({
     type: "root",

@@ -829,13 +829,16 @@ const workspaceCases: readonly WorkspaceCase[] = [
 /** A page lifecycle the case drives, standing in for the document's visibility. */
 class DrivenPage implements PageLifecycleSource {
   private listener: ((signal: PageSignal) => void) | undefined
-  visible(): boolean {
-    return true
-  }
+  private hiddenNow = false
   listen(listener: (signal: PageSignal) => void): void {
     this.listener = listener
   }
+  hidden(): boolean {
+    return this.hiddenNow
+  }
   emit(signal: PageSignal): void {
+    if (signal === PageSignal.Hidden || signal === PageSignal.Visible)
+      this.hiddenNow = signal === PageSignal.Hidden
     this.listener?.(signal)
   }
 }

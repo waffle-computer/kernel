@@ -16,6 +16,7 @@ import {
   type SharedFilesystemState,
   type SharedFilesystemStateObserver,
 } from "./shared-fs-state.js"
+import { unixNowNs } from "../core/control/boot-clock.js"
 import { stampTtyTableBootTimeOnce } from "../core/tty-table-boot.js"
 import { RECHECK_MS } from "../core/lifetime.js"
 import { ExitDeadline } from "./exit-deadline.js"
@@ -299,7 +300,8 @@ export class SharedFilesystem {
   private readonly shutdownTracker: ShutdownDeadlineTracker
   /** Disposal began: from then on, the kernel must keep answering what waits on it. */
   private shuttingDown = false
-  private readonly devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
+  /** The runtime's boot: guest clocks, `/proc` and the devfs and TTY-table stamps count from it. */
+  readonly bootEpochNs = unixNowNs()
   private readonly stampedTtyTables = new WeakSet<SharedArrayBuffer>()
   /** Process directories the kernel maps for `/proc`, by root. */
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
@@ -307,6 +309,8 @@ export class SharedFilesystem {
   private readonly eventBridges?: SharedFsEventCoordinator
   /** Ends this filesystem's page lifecycle registration, with the loss that ended it, if any. */
   private leaveLifecycle: ((loss?: OwnerLoss) => void) | undefined
+  /** Set once the filesystem stops hearing page lifecycle changes, for good. */
+  private leftLifecycle = false
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
@@ -421,7 +425,7 @@ export class SharedFilesystem {
       VfsWorkerHostClient.createForOwner(
         {
           mounts,
-          devfsBootTimeNs: this.devfsBootTimeNs,
+          bootEpochNs: this.bootEpochNs,
           eventNotify: this.coreBackings.eventNotify,
           ...(options.filesystemBudget?.tmpfsBytes !== undefined
             ? { tmpfsBytes: options.filesystemBudget.tmpfsBytes }
@@ -571,6 +575,7 @@ export class SharedFilesystem {
   private failStartup(client: VfsWorkerHostClient, cause: unknown, mapped: Error): void {
     if (cause instanceof ReplySendError && cause.succeeded) return
     this.startupFenced = true
+    this.exitLifecycle()
     client.fence(mapped)
     attemptStop(() => this.stopWorkers())
   }
@@ -635,17 +640,29 @@ export class SharedFilesystem {
       checkpoint: () => this.sync(),
     }
     if (lifecycle) {
-      this.leaveLifecycle = lifecycle.watch(participant)
+      this.enterLifecycle(() => lifecycle.watch(participant))
       return
     }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) => {
-      if (this.shuttingDown || this.disposal || this.ownershipLost) return
-      this.leaveLifecycle = pageLifecycle().watch(participant)
-    })
+    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) =>
+      this.enterLifecycle(() => pageLifecycle().watch(participant)),
+    )
   }
 
-  /** Leave the page lifecycle once: its observers hear that this storage ended, and why. */
-  private endLifecycle(loss?: OwnerLoss): void {
+  /** Join the page lifecycle, unless the filesystem already left it. */
+  private enterLifecycle(watch: () => (loss?: OwnerLoss) => void): void {
+    if (this.leftLifecycle || this.shuttingDown || this.disposal) return
+    const leave = watch()
+    // Joining a hidden page can abandon the opening before `leave` is kept.
+    if (this.leftLifecycle || this.shuttingDown) leave()
+    else this.leaveLifecycle = leave
+  }
+
+  /**
+   * Stop hearing page lifecycle changes: at shutdown, a failed start or a lost owner. Observers
+   * hear that this storage ended, with `loss` when it was lost.
+   */
+  private exitLifecycle(loss?: OwnerLoss): void {
+    this.leftLifecycle = true
     const leave = this.leaveLifecycle
     this.leaveLifecycle = undefined
     leave?.(loss)
@@ -912,7 +929,7 @@ export class SharedFilesystem {
   setTtyTable(contextKey: ContextKey, buffer: SharedArrayBuffer | null): void {
     if (this.disposed) return
     if (buffer && !this.stampedTtyTables.has(buffer)) {
-      stampTtyTableBootTimeOnce(buffer, this.devfsBootTimeNs)
+      stampTtyTableBootTimeOnce(buffer, this.bootEpochNs)
       this.stampedTtyTables.add(buffer)
     }
     void this.host.setTtyTable(contextKey, buffer).catch(() => {})
@@ -1270,7 +1287,7 @@ export class SharedFilesystem {
   beginShutdown(): void {
     if (this.shuttingDown) return
     this.shuttingDown = true
-    this.endLifecycle()
+    this.exitLifecycle()
     const host = this.host as VfsWorkerHostClient | undefined
     if (!host || this.skipKernelShutdown || this.ownershipLost) return
     const arm = () =>
@@ -1446,6 +1463,8 @@ export class SharedFilesystem {
     if (this.ownershipLost) return
     this.ownershipLost = true
     this.fatal ??= error
+    const loss: OwnerLoss = { reason, message: error.message }
+    this.exitLifecycle(loss)
     Atomics.store(
       new Int32Array(this.coreBackings.rootRevocation),
       REVOCATION_WORD,
@@ -1459,8 +1478,6 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    const loss: OwnerLoss = { reason, message: error.message }
-    this.endLifecycle(loss)
     this.onOwnershipLost?.(loss)
   }
 

@@ -33,8 +33,8 @@ export type PageSignal = (typeof PageSignal)[keyof typeof PageSignal]
 export interface PageLifecycleSource {
   /** Call `listener` with each change, for the page's life. */
   listen(listener: (signal: PageSignal) => void): void
-  /** Whether the page is visible when the controller starts. */
-  visible(): boolean
+  /** Whether the page is hidden now. */
+  hidden(): boolean
 }
 
 /** What happened to the page's persistent storage, as an observer hears it. */
@@ -87,30 +87,29 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
 export class PageLifecycle {
   private readonly participants = new Map<StorageParkParticipant, ParticipantState>()
   private readonly observers = new Set<PageObserver>()
-  private shown: boolean
 
-  constructor(source: PageLifecycleSource) {
-    this.shown = source.visible()
+  constructor(private readonly source: PageLifecycleSource) {
     source.listen((signal) => this.apply(signal))
   }
 
   /** Whether the page is visible now. */
   get visible(): boolean {
-    return this.shown
+    return !this.source.hidden()
   }
 
   /**
-   * Register `participant`. The returned function unregisters it once, telling observers its
+   * Register `participant`. A page already hidden, perhaps since before this module loaded,
+   * counts as hiding now. The returned function unregisters it once and then tells observers its
    * storage ended, with `loss` when it was lost.
    */
   watch(participant: StorageParkParticipant): (loss?: OwnerLoss) => void {
-    this.participants.set(participant, {
-      parksWhenHidden: parksWhenHidden(participant.policy),
-      away: false,
-    })
+    const state = { parksWhenHidden: parksWhenHidden(participant.policy), away: false }
+    this.participants.set(participant, state)
+    if (this.source.hidden()) this.leave(participant, state, false)
     return (loss) => {
       if (!this.participants.delete(participant)) return
-      this.tell(StorageChange.Ended, loss)
+      // A filesystem leaves from inside its own shutdown or failure; observers hear it after.
+      queueMicrotask(() => this.tell(StorageChange.Ended, loss))
     }
   }
 
@@ -123,8 +122,8 @@ export class PageLifecycle {
   private apply(signal: PageSignal): void {
     this.storageSignal(signal)
     if (signal !== PageSignal.Hidden && signal !== PageSignal.Visible) return
-    this.shown = signal === PageSignal.Visible
-    for (const observer of Array.from(this.observers)) observer.visibility(this.shown)
+    const visible = signal === PageSignal.Visible
+    for (const observer of Array.from(this.observers)) observer.visibility(visible)
   }
 
   private storageSignal(signal: PageSignal): void {
@@ -197,7 +196,7 @@ function freezesHiddenPages(): boolean {
 /** The page's own document and window, or nothing to listen to outside a page. */
 function pageSource(): PageLifecycleSource {
   return {
-    visible: () => globalThis.document?.visibilityState !== "hidden",
+    hidden: () => globalThis.document?.visibilityState === "hidden",
     listen(listener) {
       const page = globalThis.document
       if (!page || typeof addEventListener !== "function") return

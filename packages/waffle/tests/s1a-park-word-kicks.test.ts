@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
@@ -199,6 +200,7 @@ function makeReceiptLedger(budgetBytes: number) {
 
 function makeFakeOwnerFixture(reservations: RuntimeReservations, workerFactory: () => Worker) {
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     worker: workerFactory,
     allocate: (len) => reservations.buffer("control", { kind: "fixed-buffer", length: bytes(len) }),
     allocateGrowable: (initial, maximum) =>
@@ -355,7 +357,7 @@ describe("S1a: Coalesced KICK_ARMED kicks & producer-stop rescan (backstops disa
     )
     cleanups.push(() => service.stop())
 
-    service.handle({ type: "doorbell", doorbell: doorbellSab })
+    service.handle({ type: "doorbell", doorbell: doorbellSab, bootEpochNs: bootEpochNs() })
     service.handle({
       type: "root",
       key: 1,
