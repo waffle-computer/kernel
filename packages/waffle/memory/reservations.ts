@@ -677,11 +677,7 @@ export class SharedMemoryLedger {
         configuration: "undeclared-module-memory",
       })
     const group = typeof plan.group === "object" ? chargeBytes(this.platform, plan.group.create) : 0
-    this.capacity(
-      guestBytes(this.platform, plan.guest) +
-        group +
-        this.quotaHeadroom(plan, alias),
-    )
+    this.capacity(guestBytes(this.platform, plan.guest) + group + this.quotaHeadroom(plan, alias))
   }
   /** An image joining its process's bounded quota adds no control headroom of its own. */
   private quotaHeadroom(plan: ProcessPlan, alias?: SharedGuestAliasRecord): number {
