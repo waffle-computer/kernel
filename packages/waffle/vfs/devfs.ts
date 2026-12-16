@@ -277,6 +277,11 @@ function decodePtsIno(ino: InodeId): PtsBinding | undefined {
   return { ptsId, generation }
 }
 
+/** `/dev/pts`, its clone node and its slaves: the inodes devfs reports as devpts. */
+function isPtsInode(inode: InodeId): boolean {
+  return inode === INO_PTS_DIR || inode === INO_PTS_PTMX || decodePtsIno(inode) !== undefined
+}
+
 /** A slot's slave while `/dev/pts/N` names it: from allocation until the master's last close. */
 function livePtsSlot(view: TtyTableView, slot: number): TtySlotSnapshot | undefined {
   const info = view.readSlot(slot)
@@ -602,8 +607,7 @@ export class DevfsDriver implements FilesystemDriver {
 
   /** devpts for `/dev/pts` and each terminal in it, devtmpfs for the rest of `/dev`. */
   async statfs(inode: InodeId): Promise<FilesystemUsage> {
-    const inPts = inode === INO_PTS_DIR || decodePtsIno(inode) !== undefined
-    return inPts ? DevfsUsage.PTS : DevfsUsage.DEV
+    return isPtsInode(inode) ? DevfsUsage.PTS : DevfsUsage.DEV
   }
 
   async release(): Promise<void> {

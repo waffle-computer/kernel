@@ -299,6 +299,7 @@ function statfsSteps(): LabelledStep[] {
     "dev/shm",
     "dev/pts",
     "dev/pts/0",
+    "dev/pts/ptmx",
     "dev/tty",
   ].map((path) => [`statfs ${path}`, { op: "statfs", path }])
   const descriptors: LabelledStep[] = Object.entries({
@@ -339,6 +340,7 @@ test("statfs and fstatfs report each mount's type, and a terminal reports the pa
   expect(dev.type).toBe(Number(FsMagic.TMPFS))
   expect(dev.flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
   expect(type("statfs dev/pts")).toBe(Number(FsMagic.DEVPTS))
+  expect(type("statfs dev/pts/ptmx")).toBe(Number(FsMagic.DEVPTS))
 
   // A slave is on devpts, exactly as its /dev/pts name, also through its descriptor name.
   expect(decoder.decode(probeOk(records, "slave.link"))).toBe("/dev/pts/0")
