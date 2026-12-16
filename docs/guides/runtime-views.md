@@ -1,8 +1,16 @@
-# Share a directory with a Worker or iframe
+# Share a runtime with a view
 
-Keep the runtime in the page that created it. Give a file viewer a
-`MessagePort` for the directory it needs. The viewer can read files without
-receiving the page's command launcher, mount manager or workspace controls.
+Keep the runtime in the page that created it. A view borrows the parts you grant: a directory, the
+runtime's terminals, surface ids. It never receives the page's command launcher, mount manager or
+workspace controls.
+
+A view reaches the runtime one of two ways:
+
+- **A port**, for a Worker, an iframe or another document the page scripts:
+  `runtime.createViewPort(grants)`, then `connectRuntimeView(port)` on the other side.
+- **A follower page** of the same workspace, through [workspace presence](../storage.md#workspace-presence):
+  the leader's `lease.serve(grants)`, and the follower's `presence.view`. Pages share no memory, so a
+  follower's view carries terminals and state, never a filesystem.
 
 ## Send the grant
 
@@ -46,6 +54,80 @@ The page closes its own root with `await root.close()` when the viewer
 finishes. Disposing the runtime revokes its views. A refused connection
 rejects with `EACCES`.
 
+## Share a terminal
+
+A terminal has one output reader. `shareTerminal` from `@waffle-os/runtime/workspaces` takes it, and
+the page's own UI attaches to `local` instead of the terminal:
+
+```ts
+import { shareTerminal } from "@waffle-os/runtime/workspaces";
+
+const shell = shareTerminal(boot.console, { title: "console" });
+terminalUi.attach(shell.local);
+const port = runtime.createViewPort({ terminals: [{ terminal: shell, writable: true }] });
+```
+
+- Reads of `local.output` pace the terminal, as reads of the terminal itself did. If the page
+  cancels `local.output`, the share keeps reading for its views.
+- `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output a view replays when
+  it attaches or falls behind, and the most output a view may hold unread.
+- Closing `local` closes the terminal. A view's `close()` detaches only that view.
+
+A view's terminals are `RemoteTerminal`s, with the shape a terminal UI attaches to: `output`,
+`write`, `writable()`, `resize`, `close` and `closeAndDrain`. `readOnly` is set for a grant with
+`writable: false`, whose `write` accepts nothing. `view.terminals` changes as the page grants,
+removes or closes terminals, and `onTerminalsChange` hears each new list.
+
+### Size
+
+`shareTerminal` decides the terminal's size, as tmux does. The page's own UI starts in charge.
+A view's `resize` is recorded, and applies once that view types; from then on the party that typed
+last decides. When it leaves, the one that typed before it decides again. Attaching never resizes
+the terminal, so a view that opens in a smaller window does not reflow the page's screen.
+
+### Flow control
+
+The terminal's reader never waits on a view.
+
+- **Output.** Each view of a terminal has a window of `scrollbackBytes`. Output spends it, and the
+  view returns it as its reader takes each chunk. Output that does not fit marks the view behind,
+  and it gets nothing more. Once it has read everything it was sent, it gets one reset: `ESC c`,
+  then the scrollback from just after its first line feed, so it never starts inside a character or
+  an escape sequence. An attaching view gets the same reset first. Full-screen programs redraw on
+  their next output.
+- **Input.** A view queues at most 16 KiB of input that the terminal has not yet accepted.
+  `write` returns how many bytes it took, 0 when the queue is full, and `writable()` resolves once
+  the page acknowledges some. A view that sends more, or types into a terminal it may only watch,
+  is revoked.
+
+## Serve followers
+
+The leader page serves its followers on each lease. `serve` takes a function, called with each
+follower view's id, that answers that view's grants. Calling `serve` again grants every attached
+view anew: terminals it no longer grants are removed, new ones are added. `publish` sends a small
+JSON state to every follower view now and to each later one.
+
+```ts
+presence.onChange = () => {
+  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }));
+  presence.lease?.publish({ windows: openWindows() });
+};
+```
+
+A follower reads `presence.view`. It is defined while the page follows a leader of its own Waffle
+revision, and stays the same object while it follows that leader. `view.state` and
+`onStateChange` carry what the leader published.
+
+- **Attaching.** The view attaches while the leader's runtime is ready and the follower page is
+  visible. It opens its own `BroadcastChannel`, takes its viewer lock and only then says `ready`.
+  The leader sends nothing before that.
+- **Ending.** The leader revokes every view when it parks, loses its workspace or leaves. It
+  revokes one view when that follower's page closes, which it learns from the viewer lock. A hidden
+  follower detaches. Its terminals end, and `onTerminalsChange` hears an empty list.
+- **Returning.** When the leader is back and the page is visible, the view attaches again, and
+  each terminal starts with a fresh reset. A lease's views end with the lease: call `serve` again on
+  the new lease.
+
 ## What crosses the port
 
 - `RuntimeView.filesystem` is optional. It preserves the [root's path restrictions](../vfs.md#rooted-filesystems).
@@ -54,7 +136,8 @@ rejects with `EACCES`.
 - A writable grant also exposes `mkdir` and `unlink` through the public view.
   A read-only grant rejects mutations with `EROFS`. Operations such as
   `open`, `watch`, `rename` and `stageFile` fail with `ENOTSUP`.
-- `terminals` and `surfaces` take arrays of `TerminalCapability` and
-  `SurfaceCapability`. Each entry in the returned view carries only a string
-  `id`. Keep [PTY I/O](terminals.md) and [canvas presentation](display-and-gpu.md)
-  with their owners. Receiving an ID gives the viewer no `write` or `presentShm` method.
+- `terminals` take `{ terminal, writable }` grants of shared terminals and arrive as
+  `RemoteTerminal`s. A grant of a terminal `shareTerminal` did not make refuses the view.
+- `surfaces` take `SurfaceCapability`s and arrive carrying only their string `id`. Keep
+  [canvas presentation](display-and-gpu.md) with its owner. Receiving an id gives the viewer no
+  `presentShm` method.

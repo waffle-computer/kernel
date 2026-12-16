@@ -105,15 +105,14 @@ and pipe ends via `SCM_RIGHTS`.
 
 [Attach a command to a terminal](guides/terminals.md) shows how to handle
 short writes, drain output and resize a PTY. The process owner maintains
-the line discipline and foreground process group. A [runtime view](guides/runtime-views.md)
-can carry the terminal ID to another realm. The page retains the master handle.
+the line discipline and foreground process group. The page retains the master handle.
 
 Keep the unwritten suffix after a short write and wait for `tty.writable()`
 before retrying. Close the master when the session ends. `terminal: true`
 selects terminal-style stdio without giving the page a PTY master.
-To share access across realms, grant a terminal capability through
-`createViewPort`. The connected `RuntimeView` exposes the granted terminals
-and releases its connection with `disconnect()`.
+To show a terminal in another realm or another tab, share it with `shareTerminal` and grant it
+to a [runtime view](guides/runtime-views.md). The view reads its output and types into it within
+bounded windows, and the page's own UI keeps deciding its size until a view types.
 
 ## WASI threads, shared-memory groups, and dynamic linking
 
