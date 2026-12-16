@@ -294,6 +294,8 @@ export class VfsKernelWorkerHost {
   /** Loaded with the first park or reattach request. */
   private storagePark: StoragePark | undefined
   private storageParkLoading: Promise<StoragePark> | undefined
+  /** Diskfs mounts under way: a park that finds one keeps storage. */
+  private diskMountsUnderWay = 0
   private disposed = false
   /** The kernel's requests the page answers (`ANSWER_PAGE_REQUEST`). */
   private readonly page = new PageRequests(() => this.emitEvent)
@@ -1219,7 +1221,21 @@ export class VfsKernelWorkerHost {
     await this.hostDirectories.drain()
   }
 
+  /** A diskfs mount waits while storage is parked, so it never holds a lock while parked. */
   private async mountDiskfs(
+    spec: KernelWorkerMountConfig,
+    config: KernelWorkerInitConfig,
+  ): Promise<MountInfo> {
+    this.diskMountsUnderWay += 1
+    try {
+      await this.storagePark?.admitMount()
+      return await this.mountAdmittedDiskfs(spec, config)
+    } finally {
+      this.diskMountsUnderWay -= 1
+    }
+  }
+
+  private async mountAdmittedDiskfs(
     spec: KernelWorkerMountConfig,
     config: KernelWorkerInitConfig,
   ): Promise<MountInfo> {
@@ -1375,6 +1391,7 @@ export class VfsKernelWorkerHost {
       const park = new StoragePark({
         volumes: () =>
           this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
+        mounting: () => this.diskMountsUnderWay > 0,
         relock: (volume, signal) => this.relockDisk(volume, signal),
         lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
         budgetMs: this.parkBudgetMs,

@@ -193,7 +193,8 @@ the kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and
 workspace locks. Filesystem requests that arrive while parked wait, and no background collection
 starts. `runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with
 several workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every
-workspace stays open and the page keeps its locks.
+workspace stays open and the page keeps its locks. A runtime with a workspace mount under way does
+not park either, and a workspace mount requested while parked waits until storage is back.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the

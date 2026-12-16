@@ -1,6 +1,7 @@
 import type { DiskfsDriver } from "../diskfs/engine.js"
 import { ReattachVerdict, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { raceAbort } from "../diskfs/opfs-probe.js"
+import { StorageGate } from "../diskfs/storage-gate.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { OwnerLossReason, VfsError, type OwnerLoss } from "../runtime-error.js"
 import { VfsOwnerLostError } from "../transport/lane-layout.js"
@@ -33,6 +34,8 @@ export interface ParkableVolume extends ParkableStorage {
 export interface StorageParkHost {
   /** Every mounted volume that can park, in mount order. */
   volumes(): readonly ParkableVolume[]
+  /** A diskfs mount is under way: parking now would leave its volume holding storage. */
+  mounting(): boolean
   /**
    * Take `volume`'s workspace lock again, only if it is free and the workspace is still
    * eligible (a catalog row still `ACTIVE`). Answers the lock's release.
@@ -69,6 +72,8 @@ export class StoragePark {
   private turn: Promise<unknown> = Promise.resolve()
   /** Shutdown began or the workspaces were lost: no park or reattach starts again. */
   private ended: Error | undefined
+  /** New diskfs mounts wait here from the start of a park until storage is back. */
+  private readonly mounts = new StorageGate()
 
   constructor(private readonly host: StorageParkHost) {}
 
@@ -80,6 +85,14 @@ export class StoragePark {
   park(): Promise<boolean> {
     this.parkWanted = true
     return this.serialize(() => this.parkAll())
+  }
+
+  /**
+   * A diskfs mount waits while storage is parked or parking, and leaves once it is back. Shutdown
+   * fails it with `ECANCELED`, and a loss with `OWNER_LOST`.
+   */
+  admitMount(): Promise<void> {
+    return this.mounts.pass(() => Promise.resolve())
   }
 
   /** Take storage back, cancelling a park that has not sent `DETACH` yet. */
@@ -100,6 +113,7 @@ export class StoragePark {
     const ended = new VfsErrnoError(Errno.ECANCELED, "Storage stayed parked until shutdown")
     this.ended = ended
     this.parking?.abort(ended)
+    this.mounts.fail(ended)
     this.letGo(this.held ?? [], ended)
   }
 
@@ -113,8 +127,12 @@ export class StoragePark {
     if (this.ended) throw this.ended
     if (this.held) return true
     const volumes = this.host.volumes().filter((volume) => !volume.disk.closing)
-    if (!this.parkWanted || volumes.length === 0) return false
-    if (!(await this.closeGates(volumes))) return false
+    if (!this.parkWanted || volumes.length === 0 || this.host.mounting()) return false
+    void this.mounts.close()
+    if (!(await this.closeGates(volumes))) {
+      this.mounts.open()
+      return false
+    }
     this.held = volumes
     const detached = await Promise.allSettled(
       volumes.map((volume) => volume.disk.detach(!volume.driver.readOnlyDriver)),
@@ -180,6 +198,7 @@ export class StoragePark {
     }
     this.held = undefined
     for (const volume of volumes) volume.disk.reopenGate()
+    this.mounts.open()
   }
 
   private async reattachOne(volume: ParkableVolume): Promise<ReattachVerdict> {
@@ -211,6 +230,7 @@ export class StoragePark {
     const error = new VfsOwnerLostError(message)
     this.ended = error
     const held = this.held ?? []
+    this.mounts.fail(error)
     this.letGo(held, error)
     await Promise.allSettled(held.map((volume) => volume.close()))
     this.host.lost({ reason, message })
