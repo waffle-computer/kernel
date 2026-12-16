@@ -45,6 +45,10 @@ const EVENTFD_ONLY_C = [
   "",
 ].join("\n")
 
+const FIXTURE_CASES = LINUX_EVENTS_FIXTURES.flatMap((fixtureName) =>
+  LINUX_EVENTS_TARGETS.map((target) => ({ fixtureName, target })),
+)
+
 async function runCompiledFixture(
   fixtureName: LinuxEventsFixtureName,
   bytes: Uint8Array<ArrayBuffer>,
@@ -73,51 +77,64 @@ async function runCompiledFixture(
   }
 }
 
+async function verifyFixtureCase(
+  fixtureName: LinuxEventsFixtureName,
+  target: (typeof LINUX_EVENTS_TARGETS)[number],
+): Promise<void> {
+  const bytes = await compileLinuxEventsFixture(fixtureName, target)
+  if (target === "wasm32-wasip1") {
+    const expectedImports = kernelLinkedImports.get(fixtureName)
+    expect(expectedImports).toBeDefined()
+    expect(sortedFunctionImports(bytes)).toEqual(Array.from(expectedImports!))
+  }
+  await runCompiledFixture(fixtureName, bytes)
+}
+
+async function verifyImportHygiene(): Promise<void> {
+  const minimalBytes = await compileInlineCProbe(
+    "minimal-no-events",
+    MINIMAL_NO_EVENTS_C,
+    "wasm32-wasip1",
+  )
+  const minimalImports = sortedFunctionImports(minimalBytes)
+  for (const importName of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
+    expect(minimalImports).not.toContain(`${WasmImportModule.RuntimeProc}.${importName}`)
+  }
+
+  const eventfdOnlyBytes = await compileInlineCProbe(
+    "eventfd-only",
+    EVENTFD_ONLY_C,
+    "wasm32-wasip1",
+  )
+  const eventfdImports = sortedFunctionImports(eventfdOnlyBytes)
+  expect(eventfdImports).toContain(`${WasmImportModule.RuntimeProc}.eventfd`)
+  for (const importName of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
+    if (importName === "eventfd") continue
+    expect(eventfdImports).not.toContain(`${WasmImportModule.RuntimeProc}.${importName}`)
+  }
+
+  const fullEventsBytes = await compileLinuxEventsFixture("libc-linux-events", "wasm32-wasip1")
+  const fullImports = sortedFunctionImports(fullEventsBytes)
+  for (const importName of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
+    expect(fullImports).toContain(`${WasmImportModule.RuntimeProc}.${importName}`)
+  }
+}
+
 describe.skipIf(!CAN_COMPILE_LIBC)(
   "Linux events and sealed memfd compiled C differential parity",
   () => {
-    for (const fixtureName of LINUX_EVENTS_FIXTURES) {
-      for (const target of LINUX_EVENTS_TARGETS) {
-        test(`${fixtureName} matches native Linux output on ${target}`, async () => {
-          const bytes = await compileLinuxEventsFixture(fixtureName, target)
-          if (target === "wasm32-wasip1") {
-            const expectedImports = kernelLinkedImports.get(fixtureName)
-            expect(expectedImports).toBeDefined()
-            expect(sortedFunctionImports(bytes)).toEqual(Array.from(expectedImports!))
-          }
-          await runCompiledFixture(fixtureName, bytes)
-        }, 120_000)
-      }
+    for (const { fixtureName, target } of FIXTURE_CASES) {
+      test(
+        `${fixtureName} matches native Linux output on ${target}`,
+        () => verifyFixtureCase(fixtureName, target),
+        120_000,
+      )
     }
 
-    test("import hygiene: unused eventfd/timerfd/signalfd/epoll imports are GC'd and selective links stay narrow", async () => {
-      const minimalBytes = await compileInlineCProbe(
-        "minimal-no-events",
-        MINIMAL_NO_EVENTS_C,
-        "wasm32-wasip1",
-      )
-      const minimalImports = sortedFunctionImports(minimalBytes)
-      for (const name of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
-        expect(minimalImports).not.toContain(`${WasmImportModule.RuntimeProc}.${name}`)
-      }
-
-      const eventfdOnlyBytes = await compileInlineCProbe(
-        "eventfd-only",
-        EVENTFD_ONLY_C,
-        "wasm32-wasip1",
-      )
-      const eventfdImports = sortedFunctionImports(eventfdOnlyBytes)
-      expect(eventfdImports).toContain(`${WasmImportModule.RuntimeProc}.eventfd`)
-      for (const name of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
-        if (name === "eventfd") continue
-        expect(eventfdImports).not.toContain(`${WasmImportModule.RuntimeProc}.${name}`)
-      }
-
-      const fullEventsBytes = await compileLinuxEventsFixture("libc-linux-events", "wasm32-wasip1")
-      const fullImports = sortedFunctionImports(fullEventsBytes)
-      for (const name of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
-        expect(fullImports).toContain(`${WasmImportModule.RuntimeProc}.${name}`)
-      }
-    }, 120_000)
+    test(
+      "import hygiene: unused eventfd/timerfd/signalfd/epoll imports are GC'd and selective links stay narrow",
+      verifyImportHygiene,
+      120_000,
+    )
   },
 )
