@@ -538,7 +538,12 @@ export function deliverToCallerRow(
   signal: number,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  const sent = { code: SiCode.SI_TKILL, pid: row.processIdentity.pid, uid: image.caller.uid, value: 0 }
+  const sent = {
+    code: SiCode.SI_TKILL,
+    pid: row.processIdentity.pid,
+    uid: image.caller.uid,
+    value: 0,
+  }
   return deliverWithSiginfo(image.root, row, signal, sent, preSwept)
 }
 
