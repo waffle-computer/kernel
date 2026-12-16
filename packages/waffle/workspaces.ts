@@ -5,6 +5,17 @@ export {
 } from "./vfs/public/browser-workspaces.js"
 export { MAX_WORKSPACE_METADATA_BYTES } from "./vfs/public/workspace-metadata.js"
 export {
+  joinWorkspace,
+  PresenceRole,
+  PresenceWait,
+  type JoinWorkspaceOptions,
+  type LeaderLease,
+  type LeaderRuntime,
+  type PresenceStartup,
+  type PresenceState,
+  type WorkspacePresence,
+} from "./vfs/ownership/presence.js"
+export {
   createWorkspacesApi,
   type AcquiredVolumeLease,
   type DraftWorkspaceSession,
