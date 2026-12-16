@@ -923,7 +923,8 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             return {
               name: fileName,
               isSameEntry: async (other: { name?: string }) => other.name === fileName,
-              getFile: async () => new File([files.get(fileName) ?? new Uint8Array(0)], fileName),
+              getFile: async () =>
+                new File([(files.get(fileName) ?? new Uint8Array(0)).slice()], fileName),
               createSyncAccessHandle: async () => makeSyncHandle(fileName),
             }
           },
