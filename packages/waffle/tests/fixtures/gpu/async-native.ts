@@ -4,6 +4,7 @@ import { GpuSurfaces } from "../../../browser/gpu/surfaces.js"
 import { gpuObjectKinds, gpuStream } from "../../../browser/gpu/generated/tables.js"
 import { gpuPayloadLayout } from "../../../browser/display/generated/graphics-layout.js"
 import { GpuConnection } from "../../../browser/gpu/scheduler.js"
+import { nativeRoot } from "../../../browser/gpu/service.js"
 import { RecordRing } from "../../../browser/gpu/ring.js"
 import { PayloadDirectory } from "../../../browser/gpu/payload.js"
 import { ServiceCredit } from "../../../browser/gpu/protocol.js"
@@ -36,11 +37,11 @@ class AsyncNativeRig {
   readonly connection: GpuConnection
   readonly received: Reply[] = []
   token = 3
-  constructor(gpu: object) {
+  constructor(root: object) {
     this.connection = new GpuConnection(
       new RecordRing(new SharedArrayBuffer(65536 + 64), 8),
       this.replies,
-      { root: gpu },
+      { root },
       this.credit,
       { access: serviceAccess(), arena: new Uint8Array(this.backing) },
     )
@@ -557,8 +558,10 @@ async function surfaceCapabilities(rig: AsyncNativeRig, gpu: object) {
 }
 export async function asyncNativeControl(control: string) {
   const gpu = nativeObject(Reflect.get(navigator, "gpu"))
-  const rig = new AsyncNativeRig(gpu),
-    other = new AsyncNativeRig(gpu)
+  // Replay sees the production facade, never the raw `navigator.gpu`.
+  const root = nativeObject(nativeRoot())
+  const rig = new AsyncNativeRig(root),
+    other = new AsyncNativeRig(root)
   try {
     await rig.open()
     await other.open()

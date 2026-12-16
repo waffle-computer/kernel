@@ -572,7 +572,8 @@ function key(grant: number, id: number): string {
   return `${grant}:${id}`
 }
 
-function nativeRoot(): object | undefined {
+/** The narrow `navigator.gpu` facade replay sees as its root instance. */
+export function nativeRoot(): object | undefined {
   const gpu = globalThis.navigator?.gpu
   if (!gpu) return undefined
   return {
@@ -581,6 +582,9 @@ function nativeRoot(): object | undefined {
     },
     requestAdapter(options?: GPURequestAdapterOptions) {
       return gpu.requestAdapter(options)
+    },
+    getPreferredCanvasFormat() {
+      return gpu.getPreferredCanvasFormat()
     },
   }
 }
