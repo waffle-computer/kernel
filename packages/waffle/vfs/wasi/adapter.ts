@@ -1,4 +1,5 @@
 import { SlotKind } from "../../core/slot-kind.js"
+import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import {
   accessAtViaClient,
   fdAddSealsViaClient,
@@ -41,6 +42,7 @@ import {
   type ProbeKind,
   type ResolvedPath,
   type CreateIntent,
+  type PathOnlyOpen,
   type RetainIntent,
   type WasiGrantRequest,
   type SocketBinding,
@@ -70,6 +72,7 @@ import {
   closeHeldSlot,
   closeSlots,
   decodeSlotReply,
+  describeSlot,
   grantOpenFlag,
   grantOpenPayload,
   NO_GRANT_AUTHORITY,
@@ -105,7 +108,7 @@ import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
 import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
 import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 
 /** A slot a released handle frees, with the release a held endpoint's close may call for. */
@@ -587,6 +590,41 @@ export class VfsWasiFileSystem implements FileSystem {
     return fd
   }
 
+  /**
+   * Adopt the path-only slot a spawn or exec cloned at `fd`. The kernel's description says what it
+   * names, so a path-only directory still serves as a `*at` directory in the new image.
+   */
+  adoptPathFd(fd: number): { readonly handle: FileHandle; readonly target: PathTargetValue } {
+    const description = describeSlot(this.client, fd)
+    if (description.kind !== SlotKind.PATH) throw new FilesystemError(EBADF, "Not a path-only slot")
+    const target = adoptedPathTarget(description)
+    const nodeKind = pathTargetNodeKind(target)
+    const handle = this.registerOpen(fd, nodeKind, 1, description.slotIncarnation, description)
+    return { handle, target }
+  }
+
+  openPathOnly(directory: FileHandle, path: string, options: PathOnlyOpen): number {
+    if (path.startsWith("/") && !options.allowAbsolute) throw new FilesystemError(63)
+    let rooted = options.rooted
+    if (directory === ROOT_HANDLE) {
+      directory = CWD_HANDLE
+      path = "/" + path
+      rooted = true
+    }
+    if (!canonical(path)) throw new FilesystemError(28)
+    const dirFd = this.requireDirFd(directory)
+    if (dirFd === null) throw new FilesystemError(EBADF)
+    // One kernel walk decides everything; no lookup here may open what the path names.
+    const { fd } = this.openRelativeFd(dirFd, path, {
+      access: OpenAccess.PATH,
+      noFollow: !options.follow,
+      directory: options.directory,
+      rooted,
+      grant: options.grant,
+    })
+    return fd
+  }
+
   reopen(handle: FileHandle, intent?: RetainIntent): FileHandle {
     const fd = this.requireOpenFd(handle)
     if (fd === null) throw new FilesystemError(8, "Invalid file handle")
@@ -805,6 +843,7 @@ export class VfsWasiFileSystem implements FileSystem {
 
   readlink(handle: FileHandle): string {
     const rec = this.handles.get(handle)
+    if (rec?.kind === "open" && rec.nodeKind === NodeKinds.SYMLINK) return this.readlinkOpen(rec.fd)
     if (!rec || rec.kind !== "transient") throw new FilesystemError(28, "Not a symlink handle")
     const epoch = this.lookups.sync()
     const scope = this.incarnations.get(rec.dirFd)
@@ -825,6 +864,20 @@ export class VfsWasiFileSystem implements FileSystem {
       this.lookups.keep(this.lookups.readlink, scope, cacheKey, target, reply.replyEpoch)
     }
     return target
+  }
+
+  /** The link a path-only symlink descriptor names: the kernel's `readlinkat(fd, "")`. */
+  private readlinkOpen(fd: number): string {
+    const reply = this.client.invokeSync(
+      VfsOpcode.READLINK_AT,
+      0,
+      BigInt(fd),
+      0n,
+      0n,
+      new Uint8Array(0),
+    )
+    if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
+    return decodePathBytes(reply.payload)
   }
 
   stat(handle: FileHandle): FileStat {

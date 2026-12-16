@@ -81,11 +81,17 @@ function slotCall<T>(call: () => T): T | number {
   }
 }
 
-/** The adapter node kind a described slot's handle takes. */
+/**
+ * The adapter node kind a described slot's handle takes. A path-only slot's handle takes the kind
+ * of what it names, so a path-only directory serves as a `*at` directory.
+ */
 function describedNodeKind(description: SlotDescription): FileStat["kind"] {
   if (description.kind === SlotKind.SOCKET) return NodeKinds.SOCKET
-  if (description.kind !== SlotKind.VFS) return ENDPOINT_NODE_KIND
-  return description.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
+  if (description.kind !== SlotKind.VFS && description.kind !== SlotKind.PATH) {
+    return ENDPOINT_NODE_KIND
+  }
+  if (description.directory) return NodeKinds.DIRECTORY
+  return description.symlink ? NodeKinds.SYMLINK : NodeKinds.FILE
 }
 
 interface OpenHandleInfo {
@@ -398,6 +404,7 @@ export function createVfsDescriptorControl(
           slotKind: description.kind,
           endpointId: description.endpointId,
           directory: description.directory,
+          symlink: description.symlink,
           append: description.append,
           relay: description.relay,
           directoryWake: description.directoryWake,

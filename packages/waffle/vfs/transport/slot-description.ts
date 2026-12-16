@@ -56,6 +56,7 @@ const DescriptionFlag = {
   VIA_CTTY: 128,
   KERNEL_STATUS: 256,
   CHARACTER_DEVICE: 512,
+  SYMLINK: 1024,
 } as const
 
 /**
@@ -87,6 +88,7 @@ export function encodeSlotDescription(description: SlotDescription, dst: Uint8Ar
   if (description.relay) flags |= DescriptionFlag.RELAY
   if (description.datagram) flags |= DescriptionFlag.DATAGRAM
   if (description.directory) flags |= DescriptionFlag.DIRECTORY
+  if (description.symlink) flags |= DescriptionFlag.SYMLINK
   if (description.characterDevice) flags |= DescriptionFlag.CHARACTER_DEVICE
   if (description.append) flags |= DescriptionFlag.APPEND
   if (description.directoryWake) flags |= DescriptionFlag.DIRECTORY_WAKE
@@ -127,6 +129,7 @@ export function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDesc
     grant,
     relay: (flags & DescriptionFlag.RELAY) !== 0,
     directory: (flags & DescriptionFlag.DIRECTORY) !== 0,
+    symlink: (flags & DescriptionFlag.SYMLINK) !== 0,
     characterDevice: (flags & DescriptionFlag.CHARACTER_DEVICE) !== 0,
     append: (flags & DescriptionFlag.APPEND) !== 0,
     directoryWake: (flags & DescriptionFlag.DIRECTORY_WAKE) !== 0,

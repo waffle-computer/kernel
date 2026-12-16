@@ -30,6 +30,7 @@ import {
   type LastRefDrop,
   OfdResourceKind,
 } from "./ofd.js"
+import { holdsInode, openedResource } from "./canonical-ofd.js"
 import { installFifo } from "./fifo-install.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { VfsOpenFile } from "../ofd.js"
@@ -51,6 +52,7 @@ import {
   type StageForkSlot,
   type StageGuestFdSpec,
   type StageVfsEntry,
+  type StagedOpenResult,
   type StagedVirtualOfdMeta,
 } from "./staged-open.js"
 import {
@@ -808,7 +810,7 @@ export class FsContextTable {
     if (!entry || entry.ofd.isClosed) {
       throw new VfsErrnoError(Errno.EBADF, `Bad file descriptor ${action.fd}`)
     }
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    if (!holdsInode(entry.ofd.resource)) {
       throw new VfsErrnoError(Errno.ENOTDIR, `Descriptor ${action.fd} is not a directory`)
     }
     this.requireStageRootAuthority(staged, action.rootFd)
@@ -866,7 +868,15 @@ export class FsContextTable {
     let rights = requestedRights
     let retain = false
     let finalWasiRights: AliasRightsPair | undefined
-    if (action.rootFd !== undefined) {
+    if (action.options.access === OpenAccess.PATH) {
+      const opened = await this.openStagePathOnly(staged, action, {
+        base: wasiRightsBase,
+        inheriting: wasiRightsInheriting,
+      })
+      ofd = opened.ofd
+      rights = opened.rights
+      finalWasiRights = { base: opened.wasiRightsBase, inheriting: opened.wasiRightsInheriting }
+    } else if (action.rootFd !== undefined) {
       const opened = await this.withCwdRef(staged.contextKey, (cwd) =>
         openInStagedNamespace(
           {
@@ -941,6 +951,35 @@ export class FsContextTable {
     } catch (err) {
       if (!retain) await ofd.drop().catch(() => {})
       throw err
+    }
+  }
+
+  /**
+   * A path-only action opens what its path names, as `openat(O_PATH)` does: the engine's walk
+   * from the staged root or working directory, no virtual alias of the staged namespace
+   * (`/dev/null`, a descriptor name, a synthetic `/etc` file) and no driver.
+   */
+  private async openStagePathOnly(
+    staged: FsContext,
+    action: Extract<StageFileAction, { readonly kind: "open" }>,
+    wasiRights: AliasRightsPair,
+  ): Promise<StagedOpenResult> {
+    const file = await this.withCwdRef(staged.contextKey, (cwd) =>
+      this.engine.openPath(encodeBytePath(action.path), action.options, staged.caller, cwd),
+    )
+    const ofd = new CanonicalOfd(openedResource(file), {
+      label: action.path,
+      pinRegistry: this.pinRegistry,
+      onLastFdClosed: this.onLastFdClosed,
+      onLastRef: this.onLastRef,
+    })
+    const pathRights = openRightsForAccess(OpenAccess.PATH)
+    return {
+      ofd,
+      rights: (action.rights ?? pathRights) & pathRights,
+      retain: false,
+      wasiRightsBase: wasiRights.base,
+      wasiRightsInheriting: file.directory ? wasiRights.inheriting : 0n,
     }
   }
 
@@ -1473,7 +1512,8 @@ export class FsContextTable {
     if (!entry || entry.ofd.isClosed) {
       throw new VfsErrnoError(Errno.EBADF, `Bad file descriptor ${dirFd}`)
     }
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    // A path-only directory changes directory too: `retainDirectory` checks search permission.
+    if (!holdsInode(entry.ofd.resource)) {
       throw new VfsErrnoError(Errno.ENOTDIR, `Descriptor ${dirFd} is not a directory`)
     }
     const file = entry.ofd.resource.file

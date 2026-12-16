@@ -404,6 +404,7 @@ export function buildSharedOfdState(
     access: options.access,
     description,
     directory: inode.kind === NodeKinds.DIRECTORY,
+    symlink: inode.kind === NodeKinds.SYMLINK,
     fifo: inode.kind === NodeKinds.FIFO,
     device: openedDevice(mount.driver, inode),
     append: Boolean(options.append),

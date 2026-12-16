@@ -32,6 +32,7 @@ import {
   RIGHT_PATH_UNLINK_FILE,
   RIGHT_POLL_FD_READWRITE,
   RIGHT_SOCK_SHUTDOWN,
+  RIGHTS_PATH_ONLY,
 } from "../../core/rights.js"
 import {
   StageForkResourceKind,
@@ -54,6 +55,7 @@ import {
   FD_RIGHT_STAT,
   FD_RIGHT_SYNC,
   FD_RIGHT_WRITE,
+  FD_RIGHTS_PATH_ONLY,
   MAX_OPEN_FDS_PER_PROCESS,
 } from "../../vfs/kernel/slot-table.js"
 import { socketKernelRightsToWasiMask } from "../../vfs/kernel/socket-rights.js"
@@ -69,7 +71,12 @@ import {
   type WirePipe,
 } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import {
+  NodeKinds,
+  isFilesystemResource,
+  keepsInheritingRights,
+  type FilesystemResource,
+} from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { SyntheticKind } from "../../core/synthetic-names.js"
 import { syntheticFileCode, syntheticFileText } from "../../core/synthetic-files.js"
@@ -101,6 +108,7 @@ export function kernelRightsToWasiMask(
   resource: StageVfsEntry["resource"] = "file",
 ): bigint {
   if (resource === NodeKinds.SOCKET) return socketKernelRightsToWasiMask(rights)
+  if (resource === NodeKinds.PATH) return (rights & FD_RIGHT_STAT) === 0n ? 0n : RIGHTS_PATH_ONLY
   let mask = 0n
   if ((rights & FD_RIGHT_READ) !== 0n) mask |= RIGHT_FD_READ | RIGHT_FD_READDIR
   if ((rights & FD_RIGHT_WRITE) !== 0n) {
@@ -140,7 +148,7 @@ export function kernelRightsToWasiMask(
 
 interface ExactVfsSlot {
   readonly kind: typeof ResourceKind.VFS
-  readonly resource?: "file" | "directory" | "socket" | typeof ResourceKind.ENDPOINT
+  readonly resource?: FilesystemResource | typeof NodeKinds.SOCKET | typeof ResourceKind.ENDPOINT
   readonly kernelFd: number
   readonly originalIndex?: number
   readonly originalKernelFd?: number
@@ -346,7 +354,13 @@ function checkRootCwdAuthority(root: ExactVfsSlot | undefined): ProcessError | u
   return undefined
 }
 
+/** The resource an open file action's slot holds, for mapping its kernel rights to WASI rights. */
+function openedResource(options: OpenOptions): StageVfsEntry["resource"] {
+  return options.access === OpenAccess.PATH ? NodeKinds.PATH : NodeKinds.FILE
+}
+
 function openKernelRightsFor(access: OpenOptions["access"], rootInheriting: bigint): bigint {
+  if (access === OpenAccess.PATH) return FD_RIGHTS_PATH_ONLY
   let rights = FD_RIGHT_STAT | FD_RIGHT_LOCK
   if ((rootInheriting & (RIGHT_FD_SEEK | RIGHT_FD_TELL)) !== 0n) rights |= FD_RIGHT_SEEK
   if ((rootInheriting & (RIGHT_FD_SYNC | RIGHT_FD_DATASYNC)) !== 0n) rights |= FD_RIGHT_SYNC
@@ -465,7 +479,8 @@ function applyExactOpen(
     wasiRightsBase:
       action.rights === undefined
         ? requestedWasi.base
-        : requestedWasi.base & kernelRightsToWasiMask(action.rights),
+        : requestedWasi.base &
+          kernelRightsToWasiMask(action.rights, openedResource(action.options)),
     wasiRightsInheriting: requestedWasi.inheriting,
     // OPEN needs both numbers to close the guest binding and any reused slot before lookup.
     guestFd: action.targetFd,
@@ -866,7 +881,7 @@ function exactSlotRights(
         : slot.rightsBase
     return {
       rightsBase,
-      rightsInheriting: live.resource === NodeKinds.DIRECTORY ? (slot.rightsInheriting ?? 0n) : 0n,
+      rightsInheriting: keepsInheritingRights(live.resource) ? (slot.rightsInheriting ?? 0n) : 0n,
     }
   }
   if (live.wasiRightsBase !== undefined && live.wasiRightsInheriting !== undefined) {
@@ -876,7 +891,7 @@ function exactSlotRights(
         : live.wasiRightsBase
     return {
       rightsBase,
-      rightsInheriting: live.resource === NodeKinds.DIRECTORY ? live.wasiRightsInheriting : 0n,
+      rightsInheriting: keepsInheritingRights(live.resource) ? live.wasiRightsInheriting : 0n,
     }
   }
   const kernelMask =
@@ -886,9 +901,11 @@ function exactSlotRights(
   const cap = slot.actionRootCap ?? 0n
   let base = kernelMask & cap
   if (live.resource === SyntheticKind.SYNTHETIC_FILE) base &= ~RIGHT_FD_WRITE
+  // A path-only directory grants what the root allows to what it opens, though it holds no access.
+  const inheriting = live.resource === NodeKinds.PATH ? cap : base
   return {
     rightsBase: base,
-    rightsInheriting: live.resource === NodeKinds.DIRECTORY ? base : 0n,
+    rightsInheriting: keepsInheritingRights(live.resource) ? inheriting : 0n,
   }
 }
 
@@ -995,8 +1012,7 @@ export function finalizeExactStage(
       continue
     }
     if (
-      (live.resource === NodeKinds.FILE ||
-        live.resource === NodeKinds.DIRECTORY ||
+      (isFilesystemResource(live.resource) ||
         live.resource === NodeKinds.SOCKET ||
         live.resource === ResourceKind.ENDPOINT) &&
       slot.originalIndex !== undefined &&
@@ -1088,6 +1104,7 @@ function isCompatibleForkOriginal(
     case StageForkResourceKind.HOST_STREAM:
       return original.kind === ResourceKind.PLAIN || original.kind === ResourceKind.PLAIN_ATTACHED
     case StageForkResourceKind.FILE:
+    case StageForkResourceKind.PATH:
     case StageForkResourceKind.SOCKET:
     case StageForkResourceKind.ENDPOINT:
     case StageForkResourceKind.NULL_DEVICE:
@@ -1254,6 +1271,7 @@ function resolveForkSlotReference(slot: StageForkSlot, ctx: ForkFinalizeContext)
     return index
   }
   if (
+    resource.kind === StageForkResourceKind.PATH ||
     resource.kind === StageForkResourceKind.SOCKET ||
     resource.kind === StageForkResourceKind.ENDPOINT
   ) {

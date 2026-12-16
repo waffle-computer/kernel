@@ -22,6 +22,7 @@ import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { SlotKind } from "../../core/slot-kind.js"
 import { monotonicOriginNs } from "../../core/wasi/constants.js"
+import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import {
   EVENT_FD_WASI_RIGHTS,
   EVENTFD_UINT64_MAX,
@@ -686,7 +687,7 @@ export function runTimerfdSettime(
   if (newPtr >>> 0 === 0) return -EFAULT
   const newView = host.view(newPtr, ITIMERSPEC_BYTES)
   if (oldPtr >>> 0 !== 0) host.view(oldPtr, ITIMERSPEC_BYTES)
-  const entry = host.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(host.descriptors, fd >>> 0)
   if (!entry) return -EBADF
   if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
   if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE
@@ -727,7 +728,7 @@ export function runTimerfdGettime(
   if (!events) return -ENOSYS
   if (currPtr >>> 0 === 0) return -EFAULT
   host.view(currPtr, ITIMERSPEC_BYTES)
-  const entry = host.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(host.descriptors, fd >>> 0)
   if (!entry) return -EBADF
   if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
   if ((entry.rightsBase & RIGHT_FD_READ) === 0n) return -ENOTCAPABLE
@@ -768,7 +769,7 @@ export function runSignalfd(
     )
   }
   if (fd < 0) return -EBADF
-  const entry = host.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(host.descriptors, fd >>> 0)
   if (!entry) return -EBADF
   if (!isTaggedEventStream(entry.resource, EventStreamKind.SIGNALFD)) return -EINVAL
   if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE

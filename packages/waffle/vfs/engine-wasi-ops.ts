@@ -348,6 +348,17 @@ export async function readlinkAt(
   return { target: result.target, cacheable: cacheable && !result.magicLink }
 }
 
+/** The target of the symbolic link a path-only description names, as `readlinkat(fd, "")` reads it. */
+export async function readlinkOpenFile(
+  engine: VfsEngine,
+  file: VfsOpenFile,
+  caller: CallerContext = ROOT_CALLER,
+): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
+  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
+  const result = await mount.driver.readlink(caller, file.inode)
+  return { target: result.target, cacheable: false }
+}
+
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */
 export async function fchmodOpenFile(
   engine: VfsEngine,

@@ -6,7 +6,7 @@ import {
   typedArrayBuffer,
   typedArrayByteOffset,
 } from "../../proc/intrinsics/core.js"
-import { withDescriptor } from "./descriptor-call.js"
+import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
@@ -24,6 +24,7 @@ import {
 } from "./wait-loop.js"
 import { EOVERFLOW } from "../control/errno.js"
 import { type Descriptor, type Readiness, type Resource, type Stream } from "../descriptors.js"
+import { isStream } from "../descriptor-binding.js"
 import { type FileHandle, type FileSystem, type LockWaitControl } from "../filesystem.js"
 import {
   F_GETLK,
@@ -102,7 +103,7 @@ export function watchOpen(state: WasiState, fd: number, flags: number, out: numb
   out >>>= 0
   if (out + 4 > state.memory.bytes().length) return EFAULT
   if ((flags >>> 0) & ~1) return EINVAL
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   const resource = entry.resource
   if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY) return EINVAL
@@ -227,7 +228,7 @@ export function releasePosixHandle(state: WasiState, resource: Resource): void {
 
 /** runtime_fs.fd_flock: advisory whole-file lock (flock(2)), OFD-scoped. */
 export function fdFlock(state: WasiState, fd: number, operation: number): number {
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE && entry.resource.kind !== NodeKinds.DIRECTORY)
     return EINVAL
@@ -355,8 +356,8 @@ export function fdLock(
   len: bigint,
   outPtr: number,
 ): number {
-  // As Linux's fcntl, a bad descriptor is EBADF before the request is checked.
-  const entry = state.descriptors.get(fd >>> 0)
+  // As Linux's fcntl, a bad or path-only descriptor is EBADF before the request is checked.
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (cmd < F_GETLK || cmd > F_OFD_SETLKW) return EINVAL
   const isGet = cmd === F_GETLK || cmd === F_OFD_GETLK
@@ -451,7 +452,7 @@ function pollEntry(
 ) {
   const resource = entry.resource
   let readiness: Readiness
-  if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+  if (!isStream(resource)) {
     readiness = {
       readable: true,
       writable: true,
@@ -507,12 +508,7 @@ function selectUnifiedPollWord(
   if (dirWake) {
     for (let i = 0; i < subscriptions.length; i++) {
       const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
-      if (
-        resource &&
-        resource.kind !== NodeKinds.FILE &&
-        resource.kind !== NodeKinds.DIRECTORY &&
-        sameSharedWord(resource.notification, dirWake)
-      ) {
+      if (resource && isStream(resource) && sameSharedWord(resource.notification, dirWake)) {
         return { kind: WaitWordKind.DIRECTORY, word: dirWake }
       }
     }
@@ -525,8 +521,7 @@ function collectPollStreams(state: WasiState, subscriptions: readonly PollSub[])
   const streams: Stream[] = []
   for (let i = 0; i < subscriptions.length; i++) {
     const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
-    if (!resource || resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
-      continue
+    if (!resource || !isStream(resource)) continue
     arrayAppend(streams, resource)
   }
   return streams
@@ -538,12 +533,7 @@ function findDirectSocketPollNotify(
 ): Int32Array | undefined {
   for (let i = 0; i < subscriptions.length; i++) {
     const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
-    if (
-      resource &&
-      resource.kind !== NodeKinds.FILE &&
-      resource.kind !== NodeKinds.DIRECTORY &&
-      resource.pollNotify
-    ) {
+    if (resource && isStream(resource) && resource.pollNotify) {
       return resource.pollNotify
     }
   }
@@ -567,7 +557,7 @@ function hasPollParkLocalPending(
     const entry = state.descriptors.get(sub.fd)
     if (!entry) continue
     const resource = entry.resource
-    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) continue
+    if (!isStream(resource)) continue
     const stateType =
       sub.type === EVENTTYPE_FD_STATE || sub.type === EVENTTYPE_FD_RDHUP
         ? EVENTTYPE_FD_READ
@@ -621,11 +611,7 @@ function observePollNotifications(
   }
   for (let i = 0; i < subscriptions.length; i++) {
     const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
-    observe(
-      resource && resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY
-        ? resource.notification
-        : undefined,
-    )
+    observe(resource && isStream(resource) ? resource.notification : undefined)
   }
   if (state.opts.interrupt) observe(state.opts.interrupt)
   return { notification, mixedSources }

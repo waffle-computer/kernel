@@ -70,6 +70,7 @@ export {
   FT_FILE,
   FT_SOCKET,
   FT_SOCKET_DGRAM,
+  FT_SYMLINK,
   LOOKUP_SYMLINK_FOLLOW,
   O_CREAT,
   O_DIRECTORY,
@@ -87,6 +88,12 @@ export const O_NOCTTY = 16
 export const O_WRITE = 32
 /** Private path_open_mode flag: install the binding with FD_CLOEXEC. */
 export const O_CLOEXEC = 64
+/**
+ * Private path_open_mode flag: open a path-only description (Linux `O_PATH`). It names the inode
+ * without opening it, so every other bit but `O_DIRECTORY` and close-on-exec, and a lookup flag's
+ * `O_NOFOLLOW`, is dropped. See docs/host-abi.md#path-only-descriptors.
+ */
+export const O_PATH = 128
 
 /** Callback opening a checked devfs TTY device identity (`ptmx`, `tty`, or `pts`), returning a
  * `Stream` on success or a positive WASI errno on failure. */

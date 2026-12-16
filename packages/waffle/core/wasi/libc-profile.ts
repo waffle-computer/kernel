@@ -4,6 +4,8 @@ import { CwdRoute } from "./preview1-flags.ts"
 // linked with the profile imports them, so the bootstrap loads this module for that guest alone.
 import type { FileStat } from "../filesystem.js"
 import type { Descriptor } from "../descriptors.js"
+import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
+import { directoryHandle } from "../descriptor-binding.js"
 import { pathByteLength, writePathBytes } from "../path-bytes.js"
 import {
   MEMFD_KNOWN_FLAGS,
@@ -39,6 +41,7 @@ import {
   followsFinal,
   lookupFlags,
   O_CLOEXEC,
+  O_PATH,
   O_NOCTTY,
   O_WRITE,
   wasiReadPathname,
@@ -208,8 +211,9 @@ function cwdFchdir(state: WasiState, fd: number): number {
   const fchdir = state.opts.fs.fchdir
   const entry = state.descriptors.get(fd >>> 0)
   if (!entry) return EBADF
-  const resource = entry.resource
-  if (resource.kind !== NodeKinds.DIRECTORY) return ENOTDIR
+  // A path-only directory changes directory too; the kernel checks search permission.
+  const handle = directoryHandle(entry.resource)
+  if (handle === undefined) return ENOTDIR
   const root = cwdRootAuthority(state)
   if (typeof root === "number") return root
   if (!fchdir) return ENOTCAPABLE
@@ -218,7 +222,7 @@ function cwdFchdir(state: WasiState, fd: number): number {
       { entry: root, right: RIGHT_PATH_FILESTAT_GET },
       { entry, right: RIGHT_PATH_FILESTAT_GET },
     ],
-    () => fchdir.call(state.opts.fs, resource.handle),
+    () => fchdir.call(state.opts.fs, handle),
   )
 }
 
@@ -276,7 +280,7 @@ function runtimeFdGetSeals(state: WasiState, fd: number, outSealsPtr: number): n
   if (!fdGetSeals) return ENOSYS
   outSealsPtr >>>= 0
   if (outSealsPtr + Uint32Array.BYTES_PER_ELEMENT > state.memory.bytes().length) return EFAULT
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   const result = fdGetSeals.call(state.opts.fs, entry.resource.handle)
@@ -288,7 +292,7 @@ function runtimeFdGetSeals(state: WasiState, fd: number, outSealsPtr: number): n
 function runtimeFdAddSeals(state: WasiState, fd: number, seals: number): number {
   const fdAddSeals = state.opts.fs.fdAddSeals
   if (!fdAddSeals) return ENOSYS
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   return fdAddSeals.call(state.opts.fs, entry.resource.handle, seals >>> 0)
@@ -312,7 +316,7 @@ function runtimeMmapSharedAttach(
   if (offset !== 0n || length === 0) return EINVAL
   if ((addr & MMAP_SHARED_PAGE_MASK) !== 0 || (length & MMAP_SHARED_PAGE_MASK) !== 0) return EINVAL
   if (addr + length > memLen) return EINVAL
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return ENODEV
   if ((entry.rightsBase & MMAP_SHARED_REQUIRED_RIGHTS) !== MMAP_SHARED_REQUIRED_RIGHTS) {
@@ -346,9 +350,11 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
   state.profiledRoot = rooted
   state.rootedSnapshot = rooted
   const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
-  const fdFilestatExt = wasi.descriptorCall(RIGHT_FD_FILESTAT_GET, (resource, ptr: number) =>
-    wasi.fdFilestat(resource, ptr, EXTENDED_FILESTAT),
-  )
+  // `fstat` names the inode, so a path-only descriptor answers it too.
+  const fdFilestatExt = (fd: number, ptr: number) =>
+    withDescriptor(state.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
+      wasi.fdFilestat(entry.resource, ptr, EXTENDED_FILESTAT),
+    )
   wasi.extendFilesystem({
     path_filestat_ext: (
       fd: number,
@@ -391,7 +397,7 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
         fdOut,
         (mode >>> 0) & 0o7777,
         undefined,
-        O_NOCTTY | O_WRITE | O_CLOEXEC,
+        O_NOCTTY | O_WRITE | O_CLOEXEC | O_PATH,
       ),
     path_create_directory_mode: (fd: number, ptr: number, len: number, mode: number) =>
       wasi.createDirectory(fd, ptr, len, (mode >>> 0) & 0o7777),

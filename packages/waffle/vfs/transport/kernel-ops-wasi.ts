@@ -9,6 +9,7 @@ import {
 } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { FD_RIGHT_STAT, type CanonicalOfd } from "../kernel/index.js"
+import { holdsInode } from "../kernel/canonical-ofd.js"
 import {
   accessAt,
   chmodDirAt,
@@ -16,6 +17,7 @@ import {
   fsetTimesOpenFile,
   probeAt,
   readlinkAt,
+  readlinkOpenFile,
   realpathAt,
   setTimesDirAt,
   StatAtResultKind,
@@ -123,7 +125,7 @@ async function withDirFd<T>(
     return host.processTable.withCwdRef(contextKey, fn)
   }
   const proc = host.processTable.requireProcess(contextKey)
-  const entry = proc.fds.require(dirFd, FD_RIGHT_STAT, host.descriptors)
+  const entry = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
   const ofd = entry.ofd
   const dirRef = extractDirRef(ofd)
   ofd.pinIo()
@@ -246,7 +248,7 @@ function withParentPair<T>(
 }
 
 function extractDirRef(ofd: CanonicalOfd): RetainedDirRef {
-  if (ofd.resource.kind === OfdResourceKind.VFS) {
+  if (holdsInode(ofd.resource)) {
     return { mountId: ofd.resource.file.mountId, dirIno: ofd.resource.file.inode }
   }
   throw new VfsErrnoError(Errno.ENOTDIR, "Descriptor is not a directory")
@@ -791,9 +793,12 @@ async function handleReadlinkAt(
   const dirFd = Number(req.arg0)
   const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
   const epochBefore = host.currentNamespaceEpoch()
-  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    readlinkAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
-  )
+  const res =
+    req.payload.byteLength === 0
+      ? await readlinkDescription(host, contextKey, dirFd, req)
+      : await withDirFd(host, contextKey, dirFd, (cwd) =>
+          readlinkAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
+        )
   if (res.target.byteLength > LANE_PAYLOAD_BYTES) {
     throw new VfsErrnoError(Errno.ENAMETOOLONG, "Symlink target exceeds lane payload")
   }
@@ -807,6 +812,31 @@ async function handleReadlinkAt(
     cacheable ? ReplyFlagBit.CACHEABLE : 0,
     cacheable ? epochAfter : 0,
   )
+}
+
+/**
+ * As Linux's `readlinkat` with an empty path: the link a path-only descriptor names, and ENOENT for
+ * any other descriptor, which names no symbolic link.
+ */
+async function readlinkDescription(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  dirFd: number,
+  req: Phase2OpRequest,
+): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
+  if (dirFd < 0) throw new VfsErrnoError(Errno.ENOENT, "Empty path names no symbolic link")
+  const proc = host.processTable.requireProcess(contextKey)
+  const { ofd } = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
+  const resource = ofd.resource
+  if (resource.kind !== OfdResourceKind.PATH || !resource.file.symlink) {
+    throw new VfsErrnoError(Errno.ENOENT, "Descriptor names no symbolic link")
+  }
+  ofd.pinIo()
+  try {
+    return await readlinkOpenFile(host.engine, resource.file, req.caller)
+  } finally {
+    await ofd.unpinIo()
+  }
 }
 
 const SLASH = 0x2f

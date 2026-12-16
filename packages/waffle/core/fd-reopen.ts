@@ -111,6 +111,9 @@ export function reopenDescriptor(
 ): number {
   const source = table.get(fd)
   if (!source) return -EBADF
+  // Linux reopens what an `O_PATH` descriptor names; that upgrade needs the kernel to reopen by
+  // descriptor, so until then the name opens nothing, as Linux answers for a socket's.
+  if (source.resource.kind === NodeKinds.PATH) return -ENXIO
   if (oflags & ~PREVIEW1_OFLAGS || oflags & (O_CREAT | O_EXCL)) return -EINVAL
   const invalidFlags = descriptorFlagError(fdflags)
   if (invalidFlags) return -invalidFlags

@@ -1041,6 +1041,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         const descriptor = wasi.descriptors.get(fd)
         if (!descriptor || (descriptor.rightsBase & (1n << 6n)) === 0n) return -8
         const resource = descriptor.resource
+        if (resource.kind === NodeKinds.PATH) return -8
         if (resource.kind === NodeKinds.DIRECTORY) return -31
         // Like preview1, an empty write neither appends nor moves the shared file cursor.
         if (!typedArrayLength(data)) return 0

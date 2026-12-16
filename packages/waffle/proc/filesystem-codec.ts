@@ -32,7 +32,12 @@ import {
 import { ProcessErrno, ProcessError } from "./types.js"
 import { ResourceKind } from "./owner/resource-kind.js"
 import type { WorkerDescriptorCodec, WorkerProcessTransport } from "./worker-client.js"
-import { NodeKinds } from "../core/node-kinds.js"
+import {
+  NodeKinds,
+  PathTarget,
+  isFilesystemResource,
+  type FilesystemResource,
+} from "../core/node-kinds.js"
 import { resolveSocketDatagram } from "../core/filesystem.js"
 import { FT_SOCKET, FT_SOCKET_DGRAM } from "../core/wasi/constants.js"
 
@@ -42,7 +47,7 @@ import { FT_SOCKET, FT_SOCKET_DGRAM } from "../core/wasi/constants.js"
  */
 export interface FilesystemKernelFdToken {
   readonly kind: "filesystem"
-  readonly resource: "file" | "directory"
+  readonly resource: FilesystemResource
   readonly kernelFd: number
   readonly slotIncarnation?: number
   readonly fdflags?: number
@@ -63,7 +68,7 @@ export function isFilesystemKernelFdToken(token: unknown): token is FilesystemKe
   if (typeof token !== "object" || token === null) return false
   if (!("kind" in token) || token.kind !== "filesystem") return false
   if (!("resource" in token)) return false
-  if (token.resource !== NodeKinds.FILE && token.resource !== NodeKinds.DIRECTORY) return false
+  if (!isFilesystemResource(token.resource)) return false
   if (!("kernelFd" in token) || !Number.isSafeInteger(token.kernelFd)) return false
   return (token.kernelFd as number) >= 0 && isOptionalSlotIncarnation(token)
 }
@@ -163,6 +168,7 @@ export function createFilesystemDescriptorCodec(
           ...(slotIncarnation !== undefined && slotIncarnation > 0 ? { slotIncarnation } : {}),
         }
       }
+      if (resource.kind === NodeKinds.PATH) return exportPathOnly(descriptor, client)
       if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY) {
         throw new TypeError("not a filesystem descriptor")
       }
@@ -214,6 +220,7 @@ export function createFilesystemDescriptorCodec(
         throw new TypeError("not a filesystem descriptor token")
       }
       if (!identity) throw new TypeError("filesystem import requires a process identity")
+      if (token.resource === NodeKinds.PATH) return importPathOnly(token, client)
       // The page keeps the cloned fd itself; a guest adopts it into its client.
       if (!client) return new OpenDescription(importedResource(token, identity, token.kernelFd))
       const handle = client.adoptKernelFd(token.kernelFd, token.resource)
@@ -275,6 +282,44 @@ function exportEndpoint(
     kernelFd,
     ...(slotIncarnation !== undefined && slotIncarnation > 0 ? { slotIncarnation } : {}),
   }
+}
+
+/** A path-only descriptor travels as its slot alone: it has no cursor, flags or shared state. */
+function exportPathOnly(
+  descriptor: Descriptor,
+  client: VfsRuntimeClient | undefined,
+): FilesystemKernelFdToken {
+  if (!client) throw new TypeError("filesystem export requires a client")
+  const resource = descriptor.resource
+  const handle = resource.kind === NodeKinds.PATH ? resource.handle : undefined
+  if (handle === undefined) throw new TypeError("not a path-only descriptor")
+  const kernelFd = descriptorKernelFd(descriptor) ?? client.kernelFd(handle)
+  const slotIncarnation = descriptorSlotIncarnation(descriptor)
+  return {
+    kind: "filesystem",
+    resource: NodeKinds.PATH,
+    kernelFd,
+    ...(slotIncarnation !== undefined && slotIncarnation > 0 ? { slotIncarnation } : {}),
+  }
+}
+
+/**
+ * A guest adopts a path-only slot as what the kernel describes it naming. The page's copy of a
+ * child's table records the slot without resolving through it, as it records a relayed endpoint;
+ * the child's own lane adopts it from the kernel.
+ */
+function importPathOnly(
+  token: FilesystemKernelFdToken,
+  client: VfsRuntimeClient | undefined,
+): OpenDescription {
+  if (!client) {
+    const passive = { kind: NodeKinds.PATH, handle: token.kernelFd, target: PathTarget.OTHER }
+    return new OpenDescription(passive)
+  }
+  const { handle, target } = client.adoptPathFd(token.kernelFd)
+  return new OpenDescription({ kind: NodeKinds.PATH, handle, target }, () => {
+    client.release(handle)
+  })
 }
 
 /** Rebuild an imported descriptor's resource around `handle`, sharing its kernel OFD state. */
