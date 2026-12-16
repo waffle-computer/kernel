@@ -1,4 +1,8 @@
-import { MAX_PROCESS_THREADS, onlineCpuCount } from "../core/control/thread-limits.js"
+import {
+  MAX_ONLINE_CPUS,
+  MAX_PROCESS_THREADS,
+  onlineCpuCount,
+} from "../core/control/thread-limits.js"
 import { expect, test } from "bun:test"
 import { EFAULT, ERANGE } from "../core/control/errno.js"
 import { installLibcProfile } from "../core/wasi/libc-profile.js"
@@ -38,8 +42,12 @@ test("libc reads the kernel CPU count and a terminated release without a preopen
   }
 })
 
-test("online CPUs reflect the per-process thread limit", () => {
-  expect(onlineCpuCount(28)).toBe(MAX_PROCESS_THREADS)
+test("online CPUs stop at half the per-process thread limit", () => {
+  expect(MAX_ONLINE_CPUS * 2).toBe(MAX_PROCESS_THREADS)
+  expect(onlineCpuCount(28)).toBe(MAX_ONLINE_CPUS)
+  expect(onlineCpuCount(MAX_ONLINE_CPUS + 1)).toBe(MAX_ONLINE_CPUS)
+  expect(onlineCpuCount(MAX_ONLINE_CPUS)).toBe(MAX_ONLINE_CPUS)
+  expect(onlineCpuCount(8)).toBe(8)
   expect(onlineCpuCount(4)).toBe(4)
   expect(onlineCpuCount(2)).toBe(2)
   expect(onlineCpuCount(2.9)).toBe(2)

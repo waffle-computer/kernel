@@ -1,19 +1,30 @@
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
+import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import {
   call,
+  DROP,
+  END,
   guestModule,
   i32,
   i64,
-  notify,
+  load,
+  local,
+  requireEqual,
+  retryWhileRefused,
+  role,
+  signal,
+  spawn,
+  spawnImport,
   store,
   wait32,
   wait32Result,
   wait64Result,
+  when,
 } from "./threads-guest-module.js"
 
 // Generated threaded Preview 1 guests for the regressions the runtime runner drives. Each one
 // meets the page at fixed words of its shared memory; the layouts below name them.
 
-export const spawnImport = { module: "wasi", name: "thread-spawn", params: [0x7f] }
 const readImport = { name: "fd_read", params: [0x7f, 0x7f, 0x7f, 0x7f] }
 const writeImport = { ...readImport, name: "fd_write" }
 const exitImport = { name: "proc_exit", params: [0x7f], result: false }
@@ -22,16 +33,8 @@ const openImport = {
   name: "path_open",
   params: [0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 0x7e, 0x7f, 0x7f],
 }
-const DROP = [0x1a]
-const UNREACHABLE = 0x00
-const I32_EQ = 0x46
-const I32_NE = 0x47
-const RETURN = 0x0f
-const IF_EMPTY = [0x04, 0x40]
-const END = 0x0b
 const MEMORY_GROW = [0x40, 0]
 const MEMORY_SIZE = [0x3f, 0]
-const LOCAL_GET = 0x20
 const STDOUT = 1
 const STDIN = 0
 const PREOPEN = 3
@@ -43,25 +46,7 @@ const EBADF = 8
 const waitHangCapNs = 60_000_000_000n
 const waitExpiredNs = 1_000_000n
 
-const local = (index: number) => [LOCAL_GET, index]
-const load = (address: number) => i32(address).concat([0x28, 2, 0])
 const storeByte = (address: number, byte: number) => i32(address).concat(i32(byte), [0x3a, 0, 0])
-function signal(address: number) {
-  return i32(address).concat(i32(1), [0xfe, 0x17, 2, 0], notify(address))
-}
-function when(condition: number[], body: number[]) {
-  return condition.concat(IF_EMPTY, body, [END])
-}
-/** The thread whose start argument is `argument` runs `body` and returns. */
-function role(argument: number, body: number[]) {
-  return when(local(1).concat(i32(argument), [I32_EQ]), body.concat([RETURN]))
-}
-function requireEqual(value: number[], expected: number) {
-  return when(value.concat(i32(expected), [I32_NE]), [UNREACHABLE])
-}
-function spawn(argument: number) {
-  return i32(argument).concat(call(0))
-}
 /** One iovec at `iov` over `length` bytes at `data`. */
 function setupIo(iov: number, data: number, length: number) {
   return store(iov, i32(data)).concat(store(iov + 4, i32(length)))
@@ -172,23 +157,8 @@ const PARKED_ROLE = 1
 const RETURNING_ROLE = 2
 const REPLACEMENT_ROLE = 3
 
-const LOOP_EMPTY = [0x03, 0x40]
-const BR_LOOP_FROM_IF = [0x0c, 1]
-/** EAGAIN, negated: the owner frees a returned thread's place once its stop is proven. */
-const SPAWN_AGAIN = -6
-const BACKOFF_NS = 1_000_000n
-
-/** Store `spawned`'s result at `address`, and spawn again after a short backoff while refused. */
-function retryWhileRefused(address: number, spawned: number[], backoff: number) {
-  return LOOP_EMPTY.concat(
-    store(address, spawned),
-    when(
-      load(address).concat(i32(SPAWN_AGAIN), [I32_EQ]),
-      wait32Result(backoff, BACKOFF_NS).concat(DROP, BR_LOOP_FROM_IF),
-    ),
-    [END],
-  )
-}
+/** The first secondary thread's id; later spawns count up from it. */
+export const FIRST_THREAD_ID = MAIN_THREAD_ID + 1
 
 /**
  * Main fills the thread cap, one spawn past it is refused, one thread returns, and a later
@@ -200,10 +170,10 @@ export function admissionThreadModule() {
   const p = admissionLayout
   return guestModule({
     imports: [spawnImport, writeImport],
-    initial: requireEqual(spawn(RETURNING_ROLE), 2).concat(
-      requireEqual(spawn(PARKED_ROLE), 3),
-      requireEqual(spawn(PARKED_ROLE), 4),
-      requireEqual(spawn(PARKED_ROLE), 5),
+    initial: requireEqual(spawn(RETURNING_ROLE), FIRST_THREAD_ID).concat(
+      ...Array.from({ length: MAX_PROCESS_THREADS - 1 }, (_, index) =>
+        requireEqual(spawn(PARKED_ROLE), FIRST_THREAD_ID + 1 + index),
+      ),
       store(p.refused, spawn(PARKED_ROLE)),
       signal(p.returnGate),
       wait32(p.retry),

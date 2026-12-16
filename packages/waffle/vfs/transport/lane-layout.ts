@@ -6,6 +6,7 @@ import {
   objectFreeze,
 } from "../../proc/intrinsics/core.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { MAX_RUNTIME_THREADS } from "../../core/control/thread-limits.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, OpenOptions } from "../types.js"
 import {
@@ -29,9 +30,16 @@ export const LANE_CONTROL_BYTES = 4096
 export const LANE_CONTROL_WORDS = LANE_CONTROL_BYTES / Int32Array.BYTES_PER_ELEMENT
 export const LANE_PAYLOAD_BYTES = 65_536
 export const LANE_TOTAL_BYTES = LANE_CONTROL_BYTES + LANE_PAYLOAD_BYTES // 69,632 B (68 KiB)
-export const MAX_ADMITTED_LANES = 30 // 30 * 68 KiB = 2,040 KiB <= 2 MiB RPC lane budget
-/** Bounded per-filesystem event-notify slot table (32 * 4 B = 128 B SAB, recycled on detach). */
-export const EVENT_NOTIFY_SLOTS = 32
+/** Guest lanes for running process images, apart from thread images. */
+const PROCESS_IMAGE_LANES = 30
+/**
+ * Guest lanes one filesystem kernel admits at once. Every guest image, a process's main image or
+ * a thread image, holds one; thread images up to the page cap get lanes beside the process images'.
+ * Each lane is allocated and charged when a guest attaches it.
+ */
+export const MAX_ADMITTED_LANES = PROCESS_IMAGE_LANES + MAX_RUNTIME_THREADS
+/** Bounded per-filesystem event-notify slot table, one 4-byte slot per guest lane, recycled on detach. */
+export const EVENT_NOTIFY_SLOTS = MAX_ADMITTED_LANES
 export const EVENT_NOTIFY_BYTES = EVENT_NOTIFY_SLOTS * Int32Array.BYTES_PER_ELEMENT
 export const EVENT_NOTIFY_SLOT_UNASSIGNED = -1
 /** Default transport admission ceiling for single-syscall fused readFile & staged framed writes. */

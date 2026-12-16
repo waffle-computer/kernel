@@ -592,7 +592,7 @@ export class VfsKernelDispatcher {
     this.eventWaits.setSab(sab)
   }
 
-  /** Return the bounded `eventNotify` slot (`0..31`) assigned to an active guest lane, if any. */
+  /** Return the bounded `eventNotify` slot assigned to an active guest lane, if any. */
   eventNotifySlotOf(laneId: number): number | undefined {
     const slot = this.attached.get(laneId)?.eventNotifySlot
     if (slot === undefined || slot === EVENT_NOTIFY_SLOT_UNASSIGNED) return undefined

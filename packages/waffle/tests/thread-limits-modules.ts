@@ -1,0 +1,117 @@
+import {
+  atomicLoad,
+  count,
+  DROP,
+  guestModule,
+  i32,
+  i64,
+  I32_EQ,
+  load,
+  retryWhileRefused,
+  role,
+  signal,
+  spawn,
+  spawnImport,
+  store,
+  UNREACHABLE,
+  wait32,
+  when,
+  whileTrue,
+} from "./threads-guest-module.js"
+
+// Generated guests for the thread-limit cases. Each meets the page at fixed words of its own
+// process memory; the layouts below name them.
+
+const I32_LT_S = 0x48
+const I32_LE_S = 0x4c
+const ATOMIC_WAIT32 = [0xfe, 0x01, 2, 0]
+/** A bounded wait between rechecks of a counter, so a missed wake only costs a recheck. */
+const RECHECK_NS = 100_000_000n
+const WORD_BYTES = 4
+
+const Role = { PARKED: 1, RETURNING: 2, WORKER: 3 } as const
+
+/** What the page writes to `holdLayout.retry`. */
+export const RetryWord = { RETRY: 1, SKIP: 2 } as const
+
+export const holdLayout = {
+  /** The answer to the spawn past `threads`. */
+  extra: 0,
+  filled: 4,
+  returnGate: 8,
+  retry: 12,
+  replacement: 16,
+  recorded: 20,
+  finish: 24,
+  /** Threads that entered, counted by each thread as it starts. */
+  entered: 28,
+  /** Words nothing writes: parked threads wait on one, retries back off on the other. */
+  parked: 32,
+  backoff: 36,
+  refusals: 40,
+  /** One answer per spawned thread. */
+  results: 1024,
+} as const
+
+/**
+ * Main spawns `threads` threads that park, the first of which returns once the page opens its
+ * gate, then spawns once more and keeps that answer. When the page says retry, it spawns again
+ * after short backoffs until a place frees up. It returns at the page's finish, which ends every
+ * parked thread.
+ */
+export function holdModule(threads: number) {
+  const p = holdLayout
+  const fill = Array.from({ length: threads }, (_, index) =>
+    store(p.results + index * WORD_BYTES, spawn(index === 0 ? Role.RETURNING : Role.PARKED)),
+  ).flat()
+  const retry = retryWhileRefused(p.replacement, spawn(Role.PARKED), p.backoff, p.refusals)
+  return guestModule({
+    imports: [spawnImport],
+    initial: fill.concat(
+      store(p.extra, spawn(Role.PARKED)),
+      signal(p.filled),
+      wait32(p.retry),
+      when(load(p.retry).concat(i32(RetryWord.RETRY), [I32_EQ]), retry.concat(signal(p.recorded))),
+      wait32(p.finish),
+    ),
+    secondary: count(p.entered).concat(
+      role(Role.RETURNING, wait32(p.returnGate)),
+      wait32(p.parked),
+    ),
+  })
+}
+
+export const stormLayout = {
+  /** Threads that ran, counted by each before it returns. */
+  done: 0,
+  answer: 4,
+  backoff: 8,
+  refusals: 12,
+} as const
+
+/** Wait until the word at `address` reaches `target`, rechecking after every change. */
+function awaitCount(address: number, target: number) {
+  const changed = i32(address).concat(atomicLoad(address), i64(RECHECK_NS), ATOMIC_WAIT32, DROP)
+  return whileTrue(atomicLoad(address).concat(i32(target), [I32_LT_S]), changed)
+}
+
+/**
+ * Main runs `rounds` rounds of `threads` threads and joins each round before the next. A spawn
+ * refused while the last round's threads still retire is retried after a short backoff, and the
+ * refusals are counted; any other answer traps.
+ */
+export function stormModule(threads: number, rounds: number) {
+  const p = stormLayout
+  const spawnOne = retryWhileRefused(p.answer, spawn(Role.WORKER), p.backoff, p.refusals).concat(
+    when(load(p.answer).concat(i32(0), [I32_LE_S]), [UNREACHABLE]),
+  )
+  const round = (index: number) =>
+    Array.from({ length: threads }, () => spawnOne)
+      .flat()
+      .concat(awaitCount(p.done, threads * (index + 1)))
+  return guestModule({
+    imports: [spawnImport],
+    initial: Array.from({ length: rounds }, (_, index) => round(index)).flat(),
+    secondary: count(p.done),
+  })
+}

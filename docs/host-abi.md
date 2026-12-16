@@ -2603,8 +2603,9 @@ runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_
 runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
 
-`nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports one to four
-processors, capped at the per-process pthread limit regardless of current occupancy. Both
+`nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
+`navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
+secondary pthreads, regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 The [memory group's](#memory-group-imports) `runtime_shm.parallelism` is a separate
 scheduling hint. Changing it leaves the kernel's CPU count alone.

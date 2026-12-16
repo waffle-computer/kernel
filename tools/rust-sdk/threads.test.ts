@@ -11,7 +11,7 @@ import { inspectThreadSource } from "../../packages/waffle/memory/declarations.t
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
 import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
 import type { SharedGuestSnapshot } from "../../packages/waffle/memory/reservations.ts"
-import { MAX_PROCESS_THREADS } from "../../packages/waffle/proc/directory/admission.ts"
+import { MAX_PROCESS_THREADS } from "../../packages/waffle/core/control/thread-limits.ts"
 import { JOB_STOP_ACK_FUTEX } from "../../packages/waffle/proc/signals.ts"
 import { Signal } from "../../packages/waffle/proc/types.ts"
 import type { Runtime } from "../../packages/waffle/runtime.ts"

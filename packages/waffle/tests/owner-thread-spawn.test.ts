@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { receiveMessageOnPort, type MessagePort as NodePort } from "node:worker_threads"
 import { controlLoad } from "../core/control/cells.ts"
 import { ENOSYS } from "../core/control/errno.ts"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.ts"
 import { directoryJob, directoryState, reserveDirectoryProcess } from "../proc/directory.ts"
 import { JobLifetimeWord } from "../proc/directory/admission.ts"
@@ -47,7 +48,6 @@ const MAIN_IMAGE = 2
 const OTHER_MAIN_IMAGE = 3
 /** Image keys the page gives thread images in these tests. */
 const THREAD_IMAGE = 10
-const MAX_PROCESS_THREADS = 4
 const START_ARG = 0xfeed_beef
 const CALLER = { contextKey: 1, uid: 0, gid: 0, umask: 0o022 }
 
@@ -333,6 +333,23 @@ describe("owner thread-spawn", () => {
     }
     const { payload } = await owner.spawn(owner.main)
     expect(payload).toBeDefined()
+  })
+
+  test("a process runs exactly the thread cap, and the next spawn answers EAGAIN", async () => {
+    const owner = mountOwner()
+    const tids: number[] = []
+    for (let index = 0; index < MAX_PROCESS_THREADS; index++) {
+      const { id, payload } = await owner.spawn(owner.main)
+      owner.admit(payload!, THREAD_IMAGE + index)
+      owner.service.handle({ type: OwnerControlType.THREAD_READY, key: THREAD_IMAGE + index })
+      tids.push(await owner.result(owner.main, id))
+    }
+    expect(new Set(tids).size).toBe(MAX_PROCESS_THREADS)
+    const launched = owner.launches().length
+    const { id, payload } = await owner.spawn(owner.main)
+    expect(payload).toBeUndefined()
+    expect(await owner.result(owner.main, id)).toBe(-ProcessErrno.AGAIN)
+    expect(owner.launches()).toHaveLength(launched)
   })
 
   test("a process with a live thread forks from none of its images", async () => {

@@ -270,13 +270,13 @@ afterEach(async () => {
 })
 
 describe("Slice S2: EventNotify bounded slots & forced lane detach", () => {
-  test("sequential lane admission past ID 32 recycles bounded slots 0..31 and drains tokens on forced detach", async () => {
+  test("sequential lane admission past the slot count recycles bounded slots and drains tokens on forced detach", async () => {
     const rig = await createKernelRig()
     cleanups.push(() => rig.dispose())
 
-    // Attach and detach 45 sequential lanes (past 32) verifying bounded slot recycling.
+    // Attach and detach more sequential lanes than there are slots, verifying slot recycling.
     const seenSlots = new Set<number>()
-    for (let i = 0; i < 45; i++) {
+    for (let i = 0; i <= EVENT_NOTIFY_SLOTS; i++) {
       const lane = rig.attachLane()
       expect(lane.identity.laneId).toBe(i + 1)
       expect(lane.eventNotifySlot).toBeGreaterThanOrEqual(0)

@@ -1,6 +1,6 @@
 import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
-import { MAX_PROCESS_THREADS } from "../../../proc/directory/admission.js"
+import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
 import { GroupPlan, type RuntimeReservations } from "../../../memory/reservations.js"
 import { AliasAdmission } from "../../../memory/shared-guest-phases.js"

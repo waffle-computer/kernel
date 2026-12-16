@@ -12,7 +12,7 @@ import {
 } from "./lane-layout.js"
 
 /**
- * Owns the bounded 32-slot `EventNotify` SAB (`0..31`), lane-scoped `EventWaitToken`
+ * Owns the bounded `EventNotify` SAB (one slot per guest lane), lane-scoped `EventWaitToken`
  * registrations, and seq-cst wakeups for `VfsKernelDispatcher`.
  */
 export class VfsEventNotifyManager {
