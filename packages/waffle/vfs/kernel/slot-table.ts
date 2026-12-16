@@ -106,11 +106,6 @@ export const FD_RIGHT_POLL = 1n << 7n
 export const FD_RIGHT_SOCK = 1n << 8n
 export const FD_RIGHT_SOCK_SHUTDOWN = 1n << 9n
 export const FD_RIGHT_SET_FLAGS = 1n << 10n
-/**
- * The only kernel right a path-only description's slot holds: `fstat` and use as the directory
- * of a `*at` call.
- */
-export const FD_RIGHTS_PATH_ONLY = FD_RIGHT_STAT
 
 const DEFAULT_PIN_POLL_MS = 2
 const DEFAULT_SEQLOCK_MAX_RETRIES = 1024

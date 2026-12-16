@@ -15,7 +15,6 @@ import {
   FD_RIGHT_SOCK,
   FD_RIGHT_SOCK_SHUTDOWN,
   FD_RIGHT_STAT,
-  FD_RIGHTS_PATH_ONLY,
   FD_RIGHT_SYNC,
   FD_RIGHT_WRITE,
   MAX_OPEN_FDS_PER_PROCESS,
@@ -87,7 +86,8 @@ const FD_RIGHTS_ALL =
 
 /** Default kernel descriptor rights for an open of a regular file or directory. */
 export function openRightsForAccess(access: OpenAccessValue, includeIoctl = false): bigint {
-  if (access === OpenAccess.PATH) return FD_RIGHTS_PATH_ONLY
+  // A path-only slot holds one right: `fstat`, and use as the directory of a `*at` call.
+  if (access === OpenAccess.PATH) return FD_RIGHT_STAT
   let rights =
     FD_RIGHT_SEEK |
     FD_RIGHT_STAT |

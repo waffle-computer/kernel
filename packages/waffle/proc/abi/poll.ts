@@ -8,12 +8,7 @@ import {
   setAdd,
   setHas,
 } from "../intrinsics.ts"
-import {
-  type Descriptor,
-  type DescriptorTable,
-  type Readiness,
-  type Stream,
-} from "../../core/descriptors.js"
+import { type DescriptorTable, type Readiness, type Stream } from "../../core/descriptors.js"
 import { isStream } from "../../core/descriptor-binding.js"
 import type { OpenedDescriptor } from "../../core/wasi/descriptor-call.js"
 import { objectFreeze } from "../intrinsics/core.js"

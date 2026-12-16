@@ -10,7 +10,7 @@ export type OpenedResource = Exclude<Resource, { readonly kind: typeof NodeKinds
 /** A descriptor whose resource opened its inode or endpoint. */
 export type OpenedDescriptor = Descriptor & { readonly resource: OpenedResource }
 
-export function isOpenedDescriptor(entry: Descriptor): entry is OpenedDescriptor {
+function isOpenedDescriptor(entry: Descriptor): entry is OpenedDescriptor {
   return entry.resource.kind !== NodeKinds.PATH
 }
 
@@ -27,7 +27,7 @@ const PATH_ONLY_RIGHTS = RIGHT_FD_FILESTAT_GET
  * As Linux's `fdget` hides an `O_PATH` file, a path-only descriptor is `EBADF` to an operation
  * needing any other right, before its rights are checked.
  */
-export function refusesPathOnly(entry: Descriptor, right: bigint): boolean {
+function refusesPathOnly(entry: Descriptor, right: bigint): boolean {
   return entry.resource.kind === NodeKinds.PATH && (right & ~PATH_ONLY_RIGHTS) !== 0n
 }
 

@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import {
-  EACCES,
-  EBADF,
-  ELOOP,
-  ENOENT,
-  ENOTDIR,
-  ENXIO,
-  SUCCESS,
-} from "../core/control/errno.js"
+import { EACCES, EBADF, ELOOP, ENOENT, ENOTDIR, ENXIO, SUCCESS } from "../core/control/errno.js"
 import { type Resource } from "../core/descriptors.js"
 import { NodeKinds, PathTarget } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
@@ -41,9 +33,8 @@ import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { createFilesystemDescriptorCodec } from "../proc/filesystem-codec.js"
 import { parseSpawnRequestJson } from "../proc/owner/spawn-action-parse.js"
 import { DescriptorTable } from "../core/descriptors.js"
-import { allocateTtyTable } from "../proc/tty/table.js"
+import { allocateTtyTable, TtyIoctl } from "../proc/tty/table.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
-import { TtyIoctl } from "../proc/tty/table.js"
 import { OfdResourceKind } from "../vfs/kernel/ofd-resource-kind.js"
 import { createSiblingVfsIdentity, VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { StatFlagBit, VfsOpcode } from "../vfs/transport/lane-layout.js"
@@ -251,7 +242,10 @@ function readText(guest: Guest, fd: number): { errno: number; text: string } {
   v.setUint32(IO_AT + 4, 64, true)
   const errno = guest.call("fd_read", fd, IO_AT, 1, OUT_AT)
   const count = errno === SUCCESS ? v.getUint32(OUT_AT, true) : 0
-  return { errno, text: decoder.decode(new Uint8Array(guest.memory.buffer, DATA_AT, count).slice()) }
+  return {
+    errno,
+    text: decoder.decode(new Uint8Array(guest.memory.buffer, DATA_AT, count).slice()),
+  }
 }
 
 function writeText(guest: Guest, fd: number, text: string): number {
@@ -508,7 +502,11 @@ describe("path-only open", () => {
     expect(fdstat(guest, dir).inheriting).toBe(RIGHTS_ALL)
     const read = open(guest, "inner", { dirfd: dir, base: RIGHT_FD_READ })
     expect(readText(guest, read)).toEqual({ errno: SUCCESS, text: "beneath" })
-    const written = open(guest, "new", { dirfd: dir, oflags: O_CREAT | O_WRITE, base: RIGHT_FD_WRITE })
+    const written = open(guest, "new", {
+      dirfd: dir,
+      oflags: O_CREAT | O_WRITE,
+      base: RIGHT_FD_WRITE,
+    })
     expect(writeText(guest, written, "made")).toBe(SUCCESS)
     expect(readText(guest, open(guest, "dir/new", { base: RIGHT_FD_READ }))).toEqual({
       errno: SUCCESS,
@@ -577,10 +575,14 @@ describe("path-only descriptors across descriptor operations", () => {
     const identity = createTestVfsIdentity()
     const a = createKernelLane(connectTestVfsIdentity(identity), preview1, { profile: runtimeFs })
     cleanup.push(() => a.dispose())
-    const b = createKernelLane(connectTestVfsIdentity(createSiblingVfsIdentity(identity)), preview1, {
-      sibling: true,
-      profile: runtimeFs,
-    })
+    const b = createKernelLane(
+      connectTestVfsIdentity(createSiblingVfsIdentity(identity)),
+      preview1,
+      {
+        sibling: true,
+        profile: runtimeFs,
+      },
+    )
     cleanup.push(() => b.dispose())
     const ga = laneGuest(a)
     const gb = laneGuest(b)
@@ -605,7 +607,9 @@ describe("path-only descriptors across descriptor operations", () => {
 
   test("exec keeps a path-only descriptor and drops one marked close-on-exec", async () => {
     const identity = createTestVfsIdentity()
-    const lane = createKernelLane(connectTestVfsIdentity(identity), preview1, { profile: runtimeFs })
+    const lane = createKernelLane(connectTestVfsIdentity(identity), preview1, {
+      profile: runtimeFs,
+    })
     cleanup.push(() => lane.dispose())
     const guest = laneGuest(lane)
     mkdir(guest, "dir")
@@ -621,7 +625,7 @@ describe("path-only descriptors across descriptor operations", () => {
     expect(slots.map((slot) => slot.fd)).toContain(kept)
     expect(slots.map((slot) => slot.fd)).not.toContain(dropped)
     expect(slots.find((slot) => slot.fd === kept)?.resource).toBe(NodeKinds.PATH)
-    staged.publish()
+    await staged.publish()
     const childFs = new VfsRuntimeClient(connection.client)
     cleanup.push(() => childFs.dispose())
     const table = new DescriptorTable()
@@ -630,7 +634,10 @@ describe("path-only descriptors across descriptor operations", () => {
       { kind: "filesystem", resource: NodeKinds.PATH, kernelFd: kept },
       kept,
     )
-    const fd = table.add(description, { rightsBase: RIGHTS_PATH_ONLY, rightsInheriting: RIGHTS_ALL })
+    const fd = table.add(description, {
+      rightsBase: RIGHTS_PATH_ONLY,
+      rightsInheriting: RIGHTS_ALL,
+    })
     const resource = table.get(fd)!.resource as Extract<Resource, { kind: "path" }>
     expect(resource.target).toBe(PathTarget.DIRECTORY)
     expect(childFs.stat(resource.handle).kind).toBe(NodeKinds.DIRECTORY)

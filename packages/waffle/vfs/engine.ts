@@ -132,6 +132,7 @@ import {
 } from "./walk-retry.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
+import { openPathOnly } from "./engine-wasi-ops.js"
 
 export interface MountDriverOptions {
   readonly at: BytePath
@@ -1475,7 +1476,8 @@ export class VfsEngine {
     assertLive?: () => Promise<void>,
   ): Promise<VfsOpenFile> {
     if (options.access === OpenAccess.PATH) {
-      return retryVanishedInode(() => this.openPathOnly(rawPath, options, policy, assertLive))
+      const host = this.wasiOpsHost()
+      return retryVanishedInode(() => openPathOnly(host, rawPath, options, policy, assertLive))
     }
     // O_CREAT walks under the mutation chain, where no rename or unlink can free its target.
     const opened = options.create
@@ -1523,48 +1525,6 @@ export class VfsEngine {
       throw err
     }
     return file
-  }
-
-  /**
-   * A path-only open (Linux `O_PATH`). The walk checks search permission on every ancestor, as any
-   * lookup does, and the description retains the inode and its mount. Nothing else is checked or
-   * opened: no permission on the inode itself, no driver description, no FIFO rendezvous, no
-   * truncation, and a final link reached without following is the inode the description names.
-   */
-  private async openPathOnly(
-    rawPath: Uint8Array,
-    options: OpenOptions,
-    policy: ResolvePolicy,
-    assertLive?: () => Promise<void>,
-  ): Promise<VfsOpenFile> {
-    if (assertLive) await assertLive()
-    const target = await this.resolveExisting(rawPath, {
-      ...policy,
-      followFinal: !options.noFollow,
-    })
-    if (options.directory && target.inode.kind !== NodeKinds.DIRECTORY) {
-      throw new VfsErrnoError(Errno.ENOTDIR, "O_DIRECTORY requires a directory target")
-    }
-    this.retainMountRef(target.mount.id)
-    let inodeRetained = false
-    try {
-      retainWalkedInode(target.mount.driver, target.inode)
-      inodeRetained = true
-      await useWalkedInode(target.mount.driver.getattr(policy.caller, target.inode.ino))
-    } catch (err) {
-      if (inodeRetained) target.mount.driver.releaseOpen(target.inode.ino)
-      await this.releaseMountRef(target.mount.id)
-      throw err
-    }
-    const shared = buildSharedOfdState(
-      this.nextOfdId++,
-      target.mount,
-      target.inode,
-      options,
-      undefined,
-    )
-    // A path-only description of a FIFO is no FIFO end: it never meets the FIFO table.
-    return createOpenFileHandle(this.ofdHost(), { ...shared, fifo: false }, policy.caller)
   }
 
   private async openInner(

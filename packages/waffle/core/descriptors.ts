@@ -64,6 +64,7 @@ import {
   pipeKernelEndpoints,
   ownValue,
   resourceHandle,
+  runtimeFdKind,
   resourceNodeKind,
   resourceWithHandle,
   syncBindingSnapshot,
@@ -1098,23 +1099,7 @@ export class DescriptorTable {
   /** Non-consuming runtime_proc classification; independent of rights and preview1 filetype. */
   kind(fd: number): number {
     const entry = this.#validate(fd)
-    if (!entry) return -EBADF
-    switch (entry.resource.kind) {
-      case NodeKinds.PIPE:
-        return 1
-      case NodeKinds.TERMINAL:
-        return 2
-      case NodeKinds.DEVICE:
-        return entry.resource.virtualFile ? 3 : 0
-      case NodeKinds.FILE:
-        return 3
-      case NodeKinds.DIRECTORY:
-        return 4
-      case NodeKinds.SOCKET:
-        return 5
-      default:
-        return 0
-    }
+    return entry ? runtimeFdKind(entry.resource) : -EBADF
   }
   /**
    * Add a descriptor at the lowest free number. On a kernel-attached table the kernel allocates

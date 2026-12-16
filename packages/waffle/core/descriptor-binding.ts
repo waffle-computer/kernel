@@ -1,4 +1,9 @@
-import { descriptor, ErrorConstructor, objectHasOwn } from "../proc/intrinsics/core.ts"
+import {
+  descriptor,
+  ErrorConstructor,
+  objectFreeze,
+  objectHasOwn,
+} from "../proc/intrinsics/core.ts"
 import { SlotKind } from "./slot-kind.js"
 import {
   FilesystemError,
@@ -88,6 +93,36 @@ export function isStream(resource: Resource): resource is Stream {
     resource.kind !== NodeKinds.DIRECTORY &&
     resource.kind !== NodeKinds.PATH
   )
+}
+/** `runtime_proc.fd_kind` values; append-only, as docs/host-abi.md records them. */
+const RuntimeFdKind = objectFreeze({
+  OTHER: 0,
+  PIPE: 1,
+  TERMINAL: 2,
+  FILE: 3,
+  DIRECTORY: 4,
+  SOCKET: 5,
+} as const)
+export type RuntimeFdKindValue = (typeof RuntimeFdKind)[keyof typeof RuntimeFdKind]
+/** The `runtime_proc.fd_kind` of `resource`; a path-only descriptor holds no resource to classify. */
+export function runtimeFdKind(resource: Resource): RuntimeFdKindValue {
+  switch (resource.kind) {
+    case NodeKinds.PIPE:
+      return RuntimeFdKind.PIPE
+    case NodeKinds.TERMINAL:
+      return RuntimeFdKind.TERMINAL
+    case NodeKinds.DEVICE:
+      return resource.virtualFile ? RuntimeFdKind.FILE : RuntimeFdKind.OTHER
+    case NodeKinds.FILE:
+      return RuntimeFdKind.FILE
+    case NodeKinds.DIRECTORY:
+      return RuntimeFdKind.DIRECTORY
+    case NodeKinds.SOCKET:
+      return RuntimeFdKind.SOCKET
+    case NodeKinds.PATH:
+    default:
+      return RuntimeFdKind.OTHER
+  }
 }
 /** The node kind a kernel handle for `resource` records; a path-only one records what it names. */
 export function resourceNodeKind(resource: Resource): FileStat["kind"] {

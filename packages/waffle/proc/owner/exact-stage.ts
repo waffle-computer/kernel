@@ -55,7 +55,6 @@ import {
   FD_RIGHT_STAT,
   FD_RIGHT_SYNC,
   FD_RIGHT_WRITE,
-  FD_RIGHTS_PATH_ONLY,
   MAX_OPEN_FDS_PER_PROCESS,
 } from "../../vfs/kernel/slot-table.js"
 import { socketKernelRightsToWasiMask } from "../../vfs/kernel/socket-rights.js"
@@ -360,7 +359,8 @@ function openedResource(options: OpenOptions): StageVfsEntry["resource"] {
 }
 
 function openKernelRightsFor(access: OpenOptions["access"], rootInheriting: bigint): bigint {
-  if (access === OpenAccess.PATH) return FD_RIGHTS_PATH_ONLY
+  // A path-only slot holds one right: `fstat`, and use as the directory of a `*at` call.
+  if (access === OpenAccess.PATH) return FD_RIGHT_STAT
   let rights = FD_RIGHT_STAT | FD_RIGHT_LOCK
   if ((rootInheriting & (RIGHT_FD_SEEK | RIGHT_FD_TELL)) !== 0n) rights |= FD_RIGHT_SEEK
   if ((rootInheriting & (RIGHT_FD_SYNC | RIGHT_FD_DATASYNC)) !== 0n) rights |= FD_RIGHT_SYNC

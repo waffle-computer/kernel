@@ -7,11 +7,13 @@ import {
   retainReopenResources,
   validateOpenTarget,
   type MountNode,
+  type ResolvePolicy,
   type RetainedDirRef,
   type WasiEngineHost,
 } from "./engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { namesSyntheticFile } from "./synthetic-file-path.js"
+import { retainWalkedInode, useWalkedInode } from "./walk-retry.js"
 import { toPathStat, type VfsOpenFile } from "./ofd.js"
 import {
   ACCESS_READ,
@@ -319,6 +321,43 @@ export async function openAtDir(
   const caller = context.caller ?? ROOT_CALLER
   const policy = host.policyFor(caller, !options.noFollow, context.cwd, context.rooted ?? true)
   return host.openUnder(rawPath, options, policy)
+}
+
+/**
+ * A path-only open (Linux `O_PATH`). The walk checks search permission on every ancestor, as any
+ * lookup does, and the description retains the inode and its mount. Nothing else is checked or
+ * opened: no permission on the inode itself, no driver description, no FIFO rendezvous, no
+ * truncation, and a final link reached without following is the inode the description names.
+ */
+export async function openPathOnly(
+  host: WasiEngineHost,
+  rawPath: Uint8Array,
+  options: OpenOptions,
+  policy: ResolvePolicy,
+  assertLive?: () => Promise<void>,
+): Promise<VfsOpenFile> {
+  if (assertLive) await assertLive()
+  const target = await host.resolve(rawPath, {
+    ...policy,
+    allowMissingLeaf: false,
+    followFinal: !options.noFollow,
+  })
+  if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  if (options.directory && target.inode.kind !== NodeKinds.DIRECTORY) {
+    throw new VfsErrnoError(Errno.ENOTDIR, "O_DIRECTORY requires a directory target")
+  }
+  host.retainMountRef(target.mount.id)
+  let inodeRetained = false
+  try {
+    retainWalkedInode(target.mount.driver, target.inode)
+    inodeRetained = true
+    await useWalkedInode(target.mount.driver.getattr(policy.caller, target.inode.ino))
+  } catch (err) {
+    if (inodeRetained) target.mount.driver.releaseOpen(target.inode.ino)
+    await host.releaseMountRef(target.mount.id)
+    throw err
+  }
+  return host.createOfd(target.mount, target.inode, options, policy.caller, undefined)
 }
 
 /** Read a symlink target relative to an optional directory ref with rooted/confined semantics. */
