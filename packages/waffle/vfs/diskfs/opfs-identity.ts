@@ -9,7 +9,7 @@ const MISSING_ENTRY: ReadonlySet<string | undefined> = new Set([
 ])
 
 /** Every byte a volume's `meta` holds: two superblock slots and the open-intent token. */
-export const META_BYTES = OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES
+const META_BYTES = OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES
 
 /** The reads of a `meta` sync handle the image starts from. */
 interface MetaReader {
