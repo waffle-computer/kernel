@@ -22,7 +22,8 @@ import {
 } from "../types.js"
 import { UnlinkedRevisionError } from "../walk-retry.js"
 import { changedOnHost, hostCall, toVfsError } from "./errors.js"
-import { FsMagic, formatFsType, hasCleanCtime, isAllowedFsType } from "./fs-types.js"
+import { formatFsType, hasCleanCtime, isAllowedFsType } from "./fs-types.js"
+import { FsMagic, type FilesystemUsage } from "../kernel/statfs.js"
 import {
   DataMode,
   nodeHostCalls,
@@ -205,6 +206,18 @@ export class HostDirectoryDriver implements FilesystemDriver {
       const record = this.tree.records.require(inode)
       await this.tree.refresh(record)
       return this.tree.view(record)
+    })
+  }
+
+  /**
+   * The host's `statfs` of the filesystem the inode is on. A host mount point the mount does not
+   * cross shows as a directory of its parent's filesystem, so it reports that one.
+   */
+  statfs(inode: InodeId): Promise<FilesystemUsage> {
+    return this.tree.lifetime.run(() => {
+      const record = this.tree.records.require(inode)
+      const shown = record.foreign ? this.tree.records.require(record.links[0]!.parent) : record
+      return this.tree.withHandle(shown, (handle) => hostCall(this.tree.calls.statfs(handle)))
     })
   }
 

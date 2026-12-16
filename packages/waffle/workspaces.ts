@@ -48,6 +48,7 @@ export type {
   PreparedMutation,
   ReadlinkResult,
 } from "./vfs/types.js"
+export type { FilesystemUsage } from "./vfs/kernel/statfs.js"
 export type {
   CoordinationChannel,
   CoordinationMessage,

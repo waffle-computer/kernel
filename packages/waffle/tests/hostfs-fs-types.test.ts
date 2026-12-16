@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test"
-import { FsMagic, hasCleanCtime, isAllowedFsType } from "../vfs/hostfs/fs-types.js"
+import { hasCleanCtime, isAllowedFsType } from "../vfs/hostfs/fs-types.js"
+import { FsMagic } from "../vfs/kernel/statfs.js"
 
 // The values `linux/magic.h` (and ZFS and ntfs3, which define their own) give each type. A
 // typo here would let a mount enter a type it should refuse, or refuse one it should allow.
 const PINNED: Readonly<Record<keyof typeof FsMagic, bigint>> = {
   PROC: 0x9fa0n,
+  DEVPTS: 0x1cd1n,
+  PIPEFS: 0x50495045n,
+  SOCKFS: 0x534f434bn,
+  ANON_INODE_FS: 0x09041934n,
   EXT4: 0xef53n,
   XFS: 0x58465342n,
   BTRFS: 0x9123683en,
@@ -31,9 +36,12 @@ test("filesystem magic numbers match linux/magic.h", () => {
   expect(actual).toEqual(PINNED)
 })
 
+/** The kernel interfaces among the pinned types; every other one stores files. */
+const KERNEL_INTERFACES: readonly string[] = ["PROC", "DEVPTS", "PIPEFS", "SOCKFS", "ANON_INODE_FS"]
+
 test("every storage type is allowed and no kernel interface is", () => {
   for (const [name, type] of Object.entries(FsMagic)) {
-    expect([name, isAllowedFsType(type)]).toEqual([name, name !== "PROC"])
+    expect([name, isAllowedFsType(type)]).toEqual([name, !KERNEL_INTERFACES.includes(name)])
   }
   // sysfs, ramfs, debugfs and cgroup2 are refused like procfs.
   for (const type of [0x62656572n, 0x858458f6n, 0x64626720n, 0x63677270n]) {

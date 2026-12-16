@@ -28,6 +28,7 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { FsMagic, pseudoFilesystem, type FilesystemUsage } from "./kernel/statfs.js"
 import {
   renderComm,
   renderStat,
@@ -84,6 +85,8 @@ export interface ProcfsHooks {
 }
 
 const NS_PER_MS = 1_000_000n
+/** Linux's procfs answers `statfs` with `simple_statfs`. */
+const PROC_USAGE = pseudoFilesystem(FsMagic.PROC)
 const MAX_PROC_PID = 0x7fff_ffff
 // A held fd link keeps its owner permission bits after the descriptor closes. Store them
 // above the descriptor number so lookup and readdir can name the same inode without a cache.
@@ -544,6 +547,10 @@ export class ProcfsDriver implements FilesystemDriver {
   }> {
     const link = fileParentLink(inode)
     return { links: link ? [link] : [], truncated: false }
+  }
+
+  async statfs(): Promise<FilesystemUsage> {
+    return PROC_USAGE
   }
 
   async release(): Promise<void> {

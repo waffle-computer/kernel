@@ -135,6 +135,11 @@ export class ProcfsSource implements ProcfsHooks {
     return this.load.read()
   }
 
+  /** The load averages `loadAverages` prints, as `sysinfo` reports them: fixed point. */
+  fixedLoadAverages(): readonly number[] {
+    return this.load.fixed()
+  }
+
   taskCounts(): ExecutionCounts {
     const totals = { running: 0, tasks: 0 }
     if (!this.rows) return totals

@@ -608,8 +608,8 @@ export class ProcessFdTable {
 
   /**
    * `require` for an operation that only names the descriptor's inode, as Linux allows on an
-   * `O_PATH` file: `fstat`, a `*at` dirfd, `fchdir` and `readlinkat(fd, "")`. A path-only slot
-   * passes the same rights check as any other.
+   * `O_PATH` file: `fstat`, `fstatfs`, a `*at` dirfd, `fchdir` and `readlinkat(fd, "")`. A
+   * path-only slot passes the same rights check as any other.
    */
   requireNaming(fd: number, requiredRight: bigint, call?: DescriptorBorrow): ProcessFdEntry {
     const entry = this.require(fd, undefined, call)

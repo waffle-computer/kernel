@@ -23,7 +23,7 @@ and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -2647,6 +2647,10 @@ imports it.
 ```text
 runtime_fs.nprocessors(count_ptr: u32) -> errno
 runtime_fs.uname_release(buf_ptr: u32, capacity: u32) -> errno
+runtime_fs.fd_statfs(fd: u32, buf_ptr: u32, buf_len: u32) -> errno
+runtime_fs.path_statfs(dirfd: u32, lookupflags: u32, path_ptr: u32, path_len: u32,
+  buf_ptr: u32, buf_len: u32) -> errno
+runtime_fs.sysinfo(buf_ptr: u32, buf_len: u32) -> errno
 runtime_fs.umask(mask: u32, previous_ptr: u32) -> errno
 runtime_fs.path_open_mode(dirfd: u32, dirflags: u32, path_ptr: u32, path_len: u32, oflags: u32,
   rights_base: u64, rights_inheriting: u64, fdflags: u32, mode: u32, fd_ptr: u32) -> errno
@@ -2679,10 +2683,11 @@ scheduling hint. Changing it leaves the kernel's CPU count alone.
 the buffer cannot hold both. Each call checks its entire output span first and returns
 `EFAULT` for a span outside guest memory. Errors leave the output untouched.
 
-Both imports use the filesystem kernel's `SYSTEM_INFO` request. It takes no arguments
-and returns the count in the result word and the release bytes without a terminator
+Both imports use the filesystem kernel's `SYSTEM_INFO` request with the identity query (0),
+which returns the count in the result word and the release bytes without a terminator
 in the payload. These values also supply [procfs](vfs.md#proc). The requests need
-no directory preopen or mounted procfs.
+no directory preopen or mounted procfs. `sysinfo` uses the same request with the load query
+(1); see [filesystem and system statistics](#filesystem-and-system-statistics).
 
 The filesystem kernel keeps one live umask per process. `umask` replaces it with `mask & 0777`
 and writes the previous mask as a u32 at `previous_ptr`. Every thread of the process shares the
@@ -2780,6 +2785,77 @@ reports filetype 0 (unknown) too, so wasi-libc's `readdir` stats the entry and r
 the extended filestat. A Unix socket's entry reports filetype 6 (`SOCKET_STREAM`), which `readdir`
 reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 
+### Filesystem and system statistics
+
+`fd_statfs` and `path_statfs` are Linux's `fstatfs` and `statfs`. Each writes musl's wasm32
+`struct statfs`, 88 little-endian bytes, and requires `buf_len == 88`; any other length returns
+`EINVAL` without writing any destination byte. A span outside guest memory returns `EFAULT`.
+
+| Offset | Field       | Meaning                                                                                |
+| ------ | ----------- | -------------------------------------------------------------------------------------- |
+| 0      | `f_type`    | The filesystem's magic number (below)                                                  |
+| 4      | `f_bsize`   | Block size in bytes                                                                    |
+| 8      | `f_blocks`  | u64 total blocks                                                                       |
+| 16     | `f_bfree`   | u64 free blocks                                                                        |
+| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                                             |
+| 32     | `f_files`   | u64 total inodes                                                                       |
+| 40     | `f_ffree`   | u64 free inodes                                                                        |
+| 48     | `f_fsid`    | Two u32 words: the low and high halves of the device number the filesystem's files report |
+| 56     | `f_namelen` | Longest file name, 255                                                                 |
+| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                                      |
+| 64     | `f_flags`   | `ST_VALID` (`0x20`) and the mount's `ST_RDONLY` (1), `ST_NODEV` (4) and `ST_NOEXEC` (8) |
+| 68     | spare       | Zero, with the padding to 88 bytes                                                     |
+
+The filesystem that holds the inode answers, through its driver's `statfs` hook, and the mount
+supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_flags` do:
+
+- tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
+  budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
+- procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
+- devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
+  every node beneath it, with zero counts and `ST_RDONLY`;
+- a host mount reports the host filesystem's own answer;
+- a filesystem without the hook, diskfs among them, answers `ENOSYS`.
+
+`path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
+link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed
+descriptor name such as `/proc/self/fd/N` or `/dev/fd/N` reports what `fd_statfs` reports for
+descriptor N. A name the runtime makes, such as a synthetic `/etc` file, answers `ENOSYS` whether
+or not the final link is followed, as its descriptor does. A lazily provided path is materialized
+before the kernel answers, as for `path_filestat_ext`.
+
+`fd_statfs` requires `RIGHT_FD_FILESTAT_GET`. A file or directory reports its filesystem as
+`path_statfs` does. A descriptor with no inode reports the pseudo filesystem Linux gives its kind,
+with zero counts, zero `f_fsid` and only `ST_VALID`: a pipe `PIPEFS_MAGIC` (`0x50495045`), a
+socket `SOCKFS_MAGIC` (`0x534f434b`), and an event, timer, signal or epoll descriptor
+`ANON_INODE_FS_MAGIC` (`0x09041934`). A FIFO opened by name reports the filesystem that holds the
+FIFO. A terminal reports the devfs path it came from: a pseudoterminal slave devpts, a master or
+`/dev/tty` descriptor `/dev`. The null device reports `/dev`. A synthetic `/etc` file and a host
+stream answer `ENOSYS`.
+
+Both use the filesystem kernel's `STATFS_AT` request. It takes the directory descriptor and the
+path, or the descriptor alone with `StatFlagBit.EMPTY_PATH`, and returns the 88-byte record in the
+payload.
+
+`sysinfo` is Linux's `sysinfo(2)`. It writes Linux's 32-bit `struct sysinfo`, 64 little-endian
+bytes, and requires `buf_len == 64`, with the same `EINVAL` and `EFAULT` rules. It reads the
+sources `/proc/uptime`, `/proc/loadavg` and `/proc/meminfo` read, through the filesystem kernel's
+`SYSTEM_INFO` request with the load query (1), so it needs no mounted procfs.
+
+| Offset | Field       | Meaning                                                                       |
+| ------ | ----------- | ----------------------------------------------------------------------------- |
+| 0      | `uptime`    | Seconds since boot, a partial second rounded up                               |
+| 4      | `loads`     | Three u32 load averages, 1, 5 and 15 minutes, with 16 fraction bits           |
+| 16     | `totalram`  | `MemTotal`, in `mem_unit` units                                               |
+| 20     | `freeram`   | `MemFree`, in `mem_unit` units                                                |
+| 40     | `procs`     | u16 task count, the low 16 bits of `/proc/loadavg`'s                          |
+| 52     | `mem_unit`  | 1 when the memory totals fit in a u32 byte count, otherwise 4096 or more      |
+| other  |             | Zero: shared, buffer, swap and high memory, padding and the reserved bytes    |
+
+As in Linux's `do_sysinfo`, memory is counted in whole 4096-byte pages: with `mem_unit` 1 the
+words hold the pages' bytes, and with `mem_unit` 4096 they hold pages. From 16 TiB, where a page
+count no longer fits in a u32 and Linux's words wrap, `mem_unit` doubles until both words fit.
+
 ### Path-only descriptors
 
 A `path_open_mode` open with `O_PATH` (128) names an inode without opening it, as Linux's
@@ -2808,6 +2884,7 @@ A path-only descriptor answers:
 - `fd_close`, `fd_dup`, `fd_renumber`, `fd_cloexec`, `fd_fdstat_get` and
   `fd_fdstat_set_rights`, which only narrows;
 - `fd_filestat_get` and `fd_filestat_ext`, which describe the named inode;
+- `fd_statfs`, which reports the filesystem that holds the named inode;
 - use as the directory of every `*at` call when it names a directory, descriptor names such as
   `dev/fd/N` and the synthetic `/etc` files beneath it included;
 - `fchdir`, which checks search permission when it runs;

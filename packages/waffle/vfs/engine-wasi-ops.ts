@@ -26,6 +26,7 @@ import {
   checkInodeAccess,
   normalizeChmodMode,
 } from "./permissions.js"
+import { statfsFlags, type FilesystemStatus } from "./kernel/statfs.js"
 import { ProbeStatus } from "./transport/lane-layout.js"
 import {
   WatchChangeKind,
@@ -35,6 +36,7 @@ import {
   type CallerContext,
   type DirectoryPage,
   type FilesystemDriver,
+  type InodeId,
   type InodeRecord,
   type MountFlags,
   type OpenOptions,
@@ -219,6 +221,37 @@ export async function accessOpenFile(
   const inode = await mount.driver.getattr(caller, file.inode)
   if (amode !== 0) checkAccess(caller, inode, amode, mount.flags)
   return { isDirectory: inode.kind === NodeKinds.DIRECTORY }
+}
+
+/** `statfs` of the filesystem a path names an inode of, as Linux's `user_statfs`. */
+export async function statfsAt(
+  engine: VfsEngine,
+  rawPath: Uint8Array,
+  options: {
+    readonly follow: boolean
+    readonly caller: CallerContext
+    readonly cwd: RetainedDirRef | undefined
+    readonly rooted: boolean
+  },
+): Promise<FilesystemStatus> {
+  const host = engine.wasiOpsHost()
+  const policy = host.policyFor(options.caller, options.follow, options.cwd, options.rooted)
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  return mountStatfs(target.mount, target.inode.ino)
+}
+
+/** `statfs` of the filesystem an open file's inode is on, as Linux's `fd_statfs`. */
+export function statfsOpenFile(engine: VfsEngine, file: VfsOpenFile): Promise<FilesystemStatus> {
+  return mountStatfs(requireMount(engine.wasiOpsHost(), file.mountId), file.inode)
+}
+
+/** The driver's usage of `inode`'s filesystem, the driver's device as its id and the mount's flags. */
+async function mountStatfs(mount: MountNode, inode: InodeId): Promise<FilesystemStatus> {
+  const driver = mount.driver
+  if (!driver.statfs) throw new VfsErrnoError(Errno.ENOSYS, "The filesystem reports no statistics")
+  const usage = await driver.statfs(inode)
+  return { usage, fsid: driver.devId, flags: statfsFlags(mount.flags) }
 }
 
 /** A device accepts writes on a read-only mount: writing it changes no stored file. */
