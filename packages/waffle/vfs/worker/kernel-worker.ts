@@ -100,6 +100,9 @@ import {
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
+  ViewPortMessageKind,
+  type ViewPortRevoke,
+  type ViewPortReply,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
   STARTUP_STAGE_EVENT,
@@ -621,6 +624,12 @@ export class VfsKernelWorkerHost {
     await this.remote.endWatches()
   }
 
+  /** Whether `disk`'s workspace lock is held now: parking lets it go, a reattach takes it back. */
+  private holdsWorkspaceLock(disk: MountedDiskHandle): boolean {
+    if (!this.storagePark?.parked || !disk.parkable) return true
+    return disk.parkable.lock.release !== undefined
+  }
+
   /** Every disk this kernel still owns: mounted, or retiring after an unmount. */
   private ownedDisks(): MountedDiskHandle[] {
     return this.mountedDisks.concat(Array.from(this.retiringDisks.keys()))
@@ -1091,13 +1100,12 @@ export class VfsKernelWorkerHost {
       .some((info) => this.engine.getDriverForMount(info.id) === driver)
   }
 
-  /** Answer on `req.port`: a view bound directly to the granted root, or the refusal. */
+  /** Answer on `req.port`: a filesystem port bound directly to the granted root, or the refusal. */
   private async openViewPort(
     req: Extract<KernelWorkerRequest, { readonly type: typeof KernelRequestType.VIEW_PORT }>,
   ): Promise<void> {
-    const init = { kind: "view-init", terminals: req.terminals, surfaces: req.surfaces }
     if (req.root === undefined) {
-      req.port.postMessage({ ...init, hasFs: false })
+      req.port.postMessage({ kind: ViewPortMessageKind.Opened } satisfies ViewPortReply)
       return
     }
     let discard: (() => Promise<void>) | undefined
@@ -1118,22 +1126,31 @@ export class VfsKernelWorkerHost {
         caller: ROOT_CALLER,
       })
       unsentPort = clientPort
+      // The view ends when its root closes or the page revokes it, whichever comes first.
       const unsubscribe = internals.onClose(() => {
-        void this.viewHost.revokeView(viewId)
+        void discard?.()
       })
       discard = async () => {
         unsubscribe()
+        req.port.onmessage = null
+        req.port.close()
         await this.viewHost.revokeView(viewId)
       }
-      req.port.postMessage({ ...init, hasFs: true, fsPort: clientPort }, [clientPort])
+      req.port.onmessage = (event: MessageEvent<ViewPortRevoke | null>) => {
+        if (event.data?.kind === ViewPortMessageKind.Revoke) void discard?.()
+      }
+      req.port.postMessage(
+        { kind: ViewPortMessageKind.Opened, fsPort: clientPort } satisfies ViewPortReply,
+        [clientPort],
+      )
     } catch (err) {
       unsentPort?.close()
-      await discard?.()
       req.port.postMessage({
-        kind: "view-error",
+        kind: ViewPortMessageKind.Refused,
         message: err instanceof Error ? err.message : String(err),
-      })
+      } satisfies ViewPortReply)
       req.port.close()
+      await discard?.()
     }
   }
 
@@ -1437,8 +1454,9 @@ export class VfsKernelWorkerHost {
   private serveTakeover(): void {
     if (this.disposed || this.parkedWaitsEnded) return
     this.takeover ??= WorkspaceTakeover.serve({
-      // A parked runtime holds no workspace lock: the lock's next holder answers instead.
-      ownedDisks: () => (this.storagePark?.parked ? [] : this.ownedDisks()),
+      // A parked volume holds no workspace lock: the lock's next holder answers instead. One a
+      // reattach has locked again is this kernel's while its reopen finishes.
+      ownedDisks: () => this.ownedDisks().filter((disk) => this.holdsWorkspaceLock(disk)),
       // A runtime still starting cannot checkpoint through its filesystem: it is not asked.
       releaseDeadline: () => {
         const timeoutMs = this.config?.releaseTimeoutMs

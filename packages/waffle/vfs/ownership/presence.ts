@@ -11,6 +11,7 @@ import type { RuntimeStartupObserver } from "../runtime-bridge.js"
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import { isAbortError, holdLock, LeaderLiveness, LIVENESS_RETRY_MS } from "./leader-liveness.js"
+import type { JsonValue, RuntimeView } from "../public/types.js"
 import { pageLifecycle, StorageChange, type PageLifecycle } from "./page-lifecycle.js"
 import {
   decodePresenceMessage,
@@ -22,6 +23,9 @@ import {
   type HereMessage,
   type PresenceMessage,
 } from "./presence-protocol.js"
+import type { GrantFollower, PageChannel, ViewHost } from "./presence-views.js"
+import { LazyFollowerView, LazyLeaderViews } from "./view-loader.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 
 /** What this page is to the workspace. */
 export const PresenceRole = Object.freeze({
@@ -95,6 +99,15 @@ export interface JoinWorkspaceOptions {
 export interface LeaderLease {
   /** Aborts on park, loss of storage and `leave()`; never because a page lock was dropped. */
   readonly signal: AbortSignal
+  /**
+   * Serve followers' views for this tenure: `grants` answers what the follower whose view has
+   * that id may use. Followers that attached before this call get their views now. Call again
+   * to change what is granted: every attached view gains and loses terminals to match. Views end
+   * with the tenure, and a later tenure serves nothing until `serve` is called on its lease.
+   */
+  serve(grants: GrantFollower): void
+  /** Send a small app-defined state to every follower's view now, and to every later one. */
+  publish(state: JsonValue): void
 }
 
 /** A page's membership in a workspace's presence. */
@@ -104,22 +117,28 @@ export interface WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
   /** This page's tenure while it leads. */
   readonly lease: LeaderLease | undefined
+  /**
+   * This page's view of the leader while it follows one of the same revision. It stays the same
+   * object while the page follows that leader: its terminals come and go as the view attaches,
+   * which happens while the leader is ready and this page is visible.
+   */
+  readonly view: RuntimeView | undefined
   /** Dispose this page's runtime, if it started one, and stop taking part. */
   leave(): Promise<void>
 }
 
 /** The channel presence talks on; a `BroadcastChannel` in a page. */
-export interface PresenceChannel {
-  post(message: PresenceMessage): void
-  close(): void
-}
+export type PresenceChannel<Message = PresenceMessage> = PageChannel<Message>
 
 /** What presence uses of the page. Tests pass their own; `joinWorkspace` passes the page's. */
 export interface PresenceHost {
   readonly locks: Pick<LockManager, "request">
   readonly lifecycle: Pick<PageLifecycle, "visible" | "observe">
   /** Open the channel named `name`, calling `receive` with every message another page posts. */
-  channel(name: string, receive: (data: unknown) => void): PresenceChannel
+  channel<Message = PresenceMessage>(
+    name: string,
+    receive: (data: unknown) => void,
+  ): PresenceChannel<Message>
   newId(): string
   readonly revision: number
   /** How long a joining page waits for a leader to answer. */
@@ -138,10 +157,13 @@ function pagePresenceHost(): PresenceHost {
   return {
     locks: requireWebLocks("Web Locks API is required for workspace presence"),
     lifecycle: pageLifecycle(),
-    channel(name, receive) {
+    channel<Message>(name: string, receive: (data: unknown) => void) {
       const channel = new BroadcastChannelConstructor(name)
       channel.onmessage = (event) => receive(event.data)
-      return { post: (message) => channel.postMessage(message), close: () => channel.close() }
+      return {
+        post: (message: Message) => channel.postMessage(message),
+        close: () => channel.close(),
+      }
     },
     newId: () => crypto.randomUUID(),
     revision: PRESENCE_REVISION,
@@ -188,11 +210,26 @@ interface Leadership {
   /** Why storage ended, when it ended before the start answered. */
   loss: OwnerLoss | undefined
   readonly liveness: LeaderLiveness
-  lease: AbortController
+  tenure: Tenure
   /** Set once leadership ends: nothing takes the liveness lock or announces from then on. */
   over: boolean
   /** Settles once the runtime is disposed and the liveness lock is gone. */
   retired: Promise<void> | undefined
+}
+
+/** The leader a follower views. */
+interface Followed {
+  readonly leaderId: string
+  readonly view: LazyFollowerView
+  /** The leader announced a ready runtime. */
+  ready: boolean
+}
+
+/** One tenure's lease and the follower views it serves. */
+interface Tenure {
+  readonly abort: AbortController
+  readonly views: LazyLeaderViews
+  readonly lease: LeaderLease
 }
 
 const LEFT = "This page left the workspace's presence"
@@ -234,6 +271,9 @@ export class PagePresence implements WorkspacePresence {
   private readonly retirements = new Set<Promise<void>>()
   /** Aborts the follower's wait on the liveness lock. */
   private following: AbortController | undefined
+  /** The view of the leader this page follows, and whether that leader announced it is ready. */
+  private followed: Followed | undefined
+  private readonly views: ViewHost
   private ending: Promise<void> | undefined
 
   constructor(
@@ -245,6 +285,13 @@ export class PagePresence implements WorkspacePresence {
       throw new VfsErrnoError(Errno.EINVAL, "A workspace id is required to join its presence")
     this.id = host.newId()
     this.liveness = leaderLockName(workspace)
+    this.views = {
+      workspace,
+      revision: host.revision,
+      locks: host.locks,
+      channel: (name, receive) => host.channel(name, receive),
+      newId: () => host.newId(),
+    }
     this.channel = host.channel(presenceChannelName(workspace), (data) => this.receive(data))
     this.stopObserving = host.lifecycle.observe({
       visibility: (visible) => this.visibility(visible),
@@ -259,7 +306,12 @@ export class PagePresence implements WorkspacePresence {
 
   get lease(): LeaderLease | undefined {
     if (this.current.role !== PresenceRole.Leader) return undefined
-    return this.leadership && { signal: this.leadership.lease.signal }
+    return this.leadership?.tenure.lease
+  }
+
+  get view(): RuntimeView | undefined {
+    if (this.current.role !== PresenceRole.Follower) return undefined
+    return this.followed?.view.view
   }
 
   leave(): Promise<void> {
@@ -273,6 +325,10 @@ export class PagePresence implements WorkspacePresence {
       this.answer()
       return
     }
+    if (message.kind === PresenceMessageKind.Ready) {
+      this.viewReady(message.leaderId, message.viewerId)
+      return
+    }
     if (message.leaderId !== this.id) this.heard(message)
   }
 
@@ -281,6 +337,13 @@ export class PagePresence implements WorkspacePresence {
     const leadership = this.leadership
     if (leadership && holdsStorage(leadership) && leadership.liveness.holds)
       this.announce(leadership)
+  }
+
+  /** A follower's view of this page's runtime listens: serve it while storage is held. */
+  private viewReady(leaderId: string, viewerId: string): void {
+    const leadership = this.leadership
+    if (leaderId !== this.id || !leadership || !holdsStorage(leadership)) return
+    leadership.tenure.views.ready(viewerId)
   }
 
   /** A joining or starting page follows; a follower moves to the leader it heard. */
@@ -308,7 +371,42 @@ export class PagePresence implements WorkspacePresence {
     const { current } = this
     const same =
       current.role === next.role && current.leaderId === next.leaderId && current.wait === next.wait
+    // The view exists before the app hears it follows, so `onChange` can read it.
+    this.viewLeader(message)
     if (!same) this.update(next)
+  }
+
+  /**
+   * Keep one view per leader of this revision, and attach it once that leader is ready and the
+   * page is visible. A `here` the attachment has not been answered for says `ready` again.
+   */
+  private viewLeader(message: HereMessage): void {
+    if (this.followed?.leaderId !== message.leaderId) this.unfollow()
+    if (message.rev !== this.host.revision) return
+    const { leaderId } = message
+    this.followed ??= {
+      leaderId,
+      view: new LazyFollowerView(this.views, (viewerId) => this.announceView(leaderId, viewerId)),
+      ready: false,
+    }
+    this.followed.ready = message.phase === LeaderPhase.Ready
+    if (this.followed.ready && this.host.lifecycle.visible) this.followed.view.attach()
+  }
+
+  private announceView(leaderId: string, viewerId: string): void {
+    if (this.followed?.leaderId !== leaderId) return
+    this.channel.post({
+      kind: PresenceMessageKind.Ready,
+      rev: this.host.revision,
+      leaderId,
+      viewerId,
+    })
+  }
+
+  /** Stop viewing the leader this page followed. */
+  private unfollow(): void {
+    this.followed?.view.dispose()
+    this.followed = undefined
   }
 
   /** Wait for the leader liveness lock: granted, the leader page is gone or suspended. */
@@ -349,9 +447,16 @@ export class PagePresence implements WorkspacePresence {
     if (this.host.lifecycle.visible) this.start()
   }
 
-  /** Shown again: a leader says `here`, since a frozen page may have missed probes; joining asks. */
+  /**
+   * Shown again: a leader says `here`, since a frozen page may have missed probes; joining asks.
+   * A follower's view detaches while hidden and attaches on the leader's next `here`.
+   */
   private visibility(visible: boolean): void {
-    if (!visible) return
+    if (!visible) {
+      this.followed?.view.detach()
+      return
+    }
+    if (this.followed?.ready) this.followed.view.attach()
     if (this.current.role === PresenceRole.Leader) this.answer()
     else if (this.current.role === PresenceRole.Joining && !this.probe) this.join()
   }
@@ -468,7 +573,7 @@ export class PagePresence implements WorkspacePresence {
         granted: () => this.livenessGranted(leadership),
         failed: (error) => void this.lose(leadership, error),
       }),
-      lease: new AbortController(),
+      tenure: this.tenure(),
       over: false,
       retired: undefined,
     }
@@ -476,6 +581,18 @@ export class PagePresence implements WorkspacePresence {
     this.leadership = leadership
     leadership.liveness.take()
     return leadership
+  }
+
+  /** A new lease, serving nothing until the app calls `serve` on it. */
+  private tenure(): Tenure {
+    const abort = new AbortController()
+    const views = new LazyLeaderViews(this.views)
+    const lease: LeaderLease = Object.freeze({
+      signal: abort.signal,
+      serve: (grants: GrantFollower) => views.serve(grants),
+      publish: (state: JsonValue) => views.publish(state),
+    })
+    return { abort, views, lease }
   }
 
   private livenessGranted(leadership: Leadership): void {
@@ -509,7 +626,11 @@ export class PagePresence implements WorkspacePresence {
   private parked(leadership: Leadership): void {
     if (leadership.storage !== LeaderStorage.Held) return
     leadership.storage = LeaderStorage.Parked
-    leadership.lease.abort(new VfsErrnoError(Errno.ECANCELED, PARKED))
+    endTenure(
+      leadership.tenure,
+      ViewRevokeReason.Parked,
+      new VfsErrnoError(Errno.ECANCELED, PARKED),
+    )
     leadership.liveness.release()
     this.update({ role: PresenceRole.Parked, leaderId: this.id })
   }
@@ -525,7 +646,7 @@ export class PagePresence implements WorkspacePresence {
     }
     if (leadership.storage !== LeaderStorage.Parked) return
     leadership.storage = LeaderStorage.Held
-    leadership.lease = new AbortController()
+    leadership.tenure = this.tenure()
     leadership.liveness.take()
   }
 
@@ -547,7 +668,11 @@ export class PagePresence implements WorkspacePresence {
       return
     }
     if (this.leadership === leadership) this.leadership = undefined
-    await this.retire(leadership, new VfsErrnoError(Errno.ECANCELED, STORAGE_ENDED))
+    await this.retire(
+      leadership,
+      new VfsErrnoError(Errno.ECANCELED, STORAGE_ENDED),
+      ViewRevokeReason.Superseded,
+    )
     this.join()
   }
 
@@ -560,11 +685,15 @@ export class PagePresence implements WorkspacePresence {
    * End `leadership` once: its lease aborts, its liveness request stops, its runtime is disposed
    * (awaiting a start still under way), and only then does its liveness lock go.
    */
-  private retire(leadership: Leadership, reason: unknown): Promise<void> {
+  private retire(
+    leadership: Leadership,
+    reason: unknown,
+    revoke: ViewRevokeReason = ViewRevokeReason.Shutdown,
+  ): Promise<void> {
     if (leadership.retired) return leadership.retired
     leadership.over = true
     const retired = Promise.resolve().then(async () => {
-      leadership.lease.abort(reason)
+      endTenure(leadership.tenure, revoke, reason)
       const runtime = leadership.runtime ?? (await leadership.started.promise)
       await runtime?.dispose().catch(ignore)
       leadership.liveness.release()
@@ -591,6 +720,7 @@ export class PagePresence implements WorkspacePresence {
     this.abortStart(LEFT)
     this.following?.abort(new VfsErrnoError(Errno.ECANCELED, LEFT))
     this.following = undefined
+    this.unfollow()
     this.stopObserving()
     const leadership = this.leadership
     this.leadership = undefined
@@ -606,6 +736,7 @@ export class PagePresence implements WorkspacePresence {
   }
 
   private update(next: PresenceState): void {
+    if (next.role !== PresenceRole.Follower) this.unfollow()
     this.current = next
     try {
       this.onChange?.(next)
@@ -615,6 +746,12 @@ export class PagePresence implements WorkspacePresence {
       })
     }
   }
+}
+
+/** End a tenure: its follower views are revoked first, then its signal aborts. */
+function endTenure(tenure: Tenure, revoke: ViewRevokeReason, reason: unknown): void {
+  tenure.views.end(revoke, asError(reason).message)
+  tenure.abort.abort(reason)
 }
 
 function followerWait(message: HereMessage, revision: number): PresenceWait | undefined {

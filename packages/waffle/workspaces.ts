@@ -15,6 +15,9 @@ export {
   type PresenceState,
   type WorkspacePresence,
 } from "./vfs/ownership/presence.js"
+export type { GrantFollower } from "./vfs/ownership/presence-views.js"
+export { shareTerminal, type ShareTerminalOptions } from "./vfs/ownership/terminal-share.js"
+export type { ViewGrants } from "./vfs/ownership/view-registry.js"
 export {
   createWorkspacesApi,
   type AcquiredVolumeLease,
@@ -30,6 +33,8 @@ export type {
   ArchiveLimits,
   JsonValue,
   OperationId,
+  RemoteTerminal,
+  RuntimeView,
   OperationReceipt,
   WorkspaceId,
   WorkspaceInfo,
@@ -40,6 +45,8 @@ export type {
   WorkspaceReleaseOptions,
   WorkspaceReleaseRequest,
   WorkspaceRemovalResult,
+  SharedTerminal,
+  TerminalGrant,
   WorkspaceSession,
   WorkspacesApi,
 } from "./vfs/public/types.js"
