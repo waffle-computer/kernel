@@ -163,8 +163,13 @@ interface OpfsSyncFileHandle {
  * The successor must acquire meta before it can use the volume. Give worker shutdown time to
  * release meta, then keep the shorter handoff window for the initial extent opens.
  */
-const SYNC_META_HANDOFF_MS = 3_000
-const SYNC_HANDLE_HANDOFF_MS = 1_000
+export interface OpfsHandoffWindows {
+  /** Retry window for meta and catalog slot handles, from the start of the open. */
+  readonly metaMs: number
+  /** Retry window for extent handles, from meta acquisition. */
+  readonly extentMs: number
+}
+const DEFAULT_HANDOFF_WINDOWS: OpfsHandoffWindows = { metaMs: 3_000, extentMs: 1_000 }
 const SYNC_HANDLE_RETRY_MS = 20
 const RETRYABLE_SYNC_HANDLE_ERRORS = new Set([
   "InvalidStateError",
@@ -265,7 +270,10 @@ export class OpfsIoWorkerEngine {
   private handoffDeadline = 0
   private lastPublishedSequence = 0n
 
-  constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
+  constructor(
+    private readonly notify?: (notice: OpfsNotice) => void,
+    private readonly handoff: OpfsHandoffWindows = DEFAULT_HANDOFF_WINDOWS,
+  ) {}
 
   /** The ceiling survives OPEN, including a trim delivered before the first OPEN. */
   trim(newCap: number): boolean | typeof OpfsMessage.FAULTED {
@@ -430,7 +438,7 @@ export class OpfsIoWorkerEngine {
     requireSyncAccessHandleCapable(metaFile)
     const meta = await openSyncAccessHandle(
       metaFile,
-      performance.now() + SYNC_META_HANDOFF_MS,
+      performance.now() + this.handoff.metaMs,
     ).catch(async (error: unknown) => {
       if (await isMetadataContention(metaFile, error)) throw new OpfsMetadataBusyError()
       const unavailable = classifySyncAccessHandleError(
@@ -440,7 +448,7 @@ export class OpfsIoWorkerEngine {
       if (unavailable) throw unavailable
       throw error
     })
-    this.handoffDeadline = performance.now() + SYNC_HANDLE_HANDOFF_MS
+    this.handoffDeadline = performance.now() + this.handoff.extentMs
     this.dirHandle = dir
     this.metaHandle = meta
     this.incarnation = incarnation
@@ -665,7 +673,7 @@ export class OpfsIoWorkerEngine {
     const dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create })
     const file = await dir.getFileHandle(workspaceCatalogSlotName(slot), { create })
     requireSyncAccessHandleCapable(file)
-    return openSyncAccessHandle(file, performance.now() + SYNC_META_HANDOFF_MS).catch(
+    return openSyncAccessHandle(file, performance.now() + this.handoff.metaMs).catch(
       async (error: unknown) => {
         if (await isMetadataContention(file, error)) throw new OpfsMetadataBusyError()
         const unavailable = classifySyncAccessHandleError(
@@ -790,8 +798,12 @@ export class OpfsIoWorkerEngine {
 const CLOSE_PROGRESS_INTERVAL = 8
 
 /** Both ports append to one FIFO. A fault receipt acknowledges a notice, never runs I/O. */
-export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
-  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
+export function attachOpfsIoWorkerPort(
+  port: MessagePort,
+  trims?: MessagePort,
+  handoff?: OpfsHandoffWindows,
+): OpfsIoWorkerEngine {
+  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice), handoff)
   let queue: Promise<void> = Promise.resolve()
   let closed = false
   // The page serializes trims. Disconnect may interrupt either the FIFO wait or the fault receipt.
