@@ -8,7 +8,6 @@ import {
   OPFS_QUEUE_WAIT_MS,
 } from "../vfs/diskfs/opfs-messages.js"
 import { Errno } from "../vfs/errno.js"
-import { DEFAULT_TAKEOVER_GRACE_MS } from "../vfs/ownership/takeover.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
@@ -205,7 +204,7 @@ test("the close watchdog waits behind queued I/O and trim, then observes eight-h
   })
   jest.useFakeTimers()
   const closing = disk.close()
-  jest.advanceTimersByTime(DEFAULT_TAKEOVER_GRACE_MS + 1)
+  jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
   gate.resolve()
   await Promise.all([read, grant, closing])
   expect(order).toEqual(["read-meta", "trim", "close"])
@@ -235,7 +234,7 @@ test("an active close whose final answer disappears expires after its last progr
   jest.useFakeTimers()
   const progressed = Promise.withResolvers<void>()
   lease.opfsPort.addEventListener("message", ({ data }) => {
-    if (data.type === OpfsMessage.STARTED) jest.advanceTimersByTime(DEFAULT_TAKEOVER_GRACE_MS - 1)
+    if (data.type === OpfsMessage.STARTED) jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
     if (data.type === OpfsMessage.PROGRESS) progressed.resolve()
   })
   let ended = false
@@ -243,7 +242,7 @@ test("an active close whose final answer disappears expires after its last progr
     ended = true
   })
   await progressed.promise
-  jest.advanceTimersByTime(DEFAULT_TAKEOVER_GRACE_MS - 1)
+  jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
   await new Promise<void>((resolve) => queueMicrotask(resolve))
   expect(ended).toBe(false)
   jest.advanceTimersByTime(1)
