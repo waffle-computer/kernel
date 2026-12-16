@@ -2865,6 +2865,7 @@ test("the Core job runs the Node host conformance cases against its packed archi
     "tty",
     "independent-runtimes",
     "missing-worker-source",
+    "boot-clock",
     "worker-release",
   ])
   // One archive path, produced by the pack step outside dist/ (later packs rebuild dist/), and

@@ -126,7 +126,6 @@ interface ScheduledTimer {
 class FakeTimerfdClock {
   realtimeNs = 1_700_000_000n * NS_PER_SEC
   monotonicNs = 0n
-  monoOriginNs = 1_700_000_000n * NS_PER_SEC
   private nextId = 1
   readonly timers: ScheduledTimer[] = []
 
@@ -140,7 +139,6 @@ class FakeTimerfdClock {
 
   readonly hooks: TimerfdClockHooks = {
     nowNs: (clockId) => (clockId === CLOCK_REALTIME ? this.realtimeNs : this.monotonicNs),
-    monotonicOriginNs: () => this.monoOriginNs,
     setTimer: (cb, ms) => {
       const id = this.nextId++
       const nowMs = Number(this.monotonicNs / NS_PER_MS)
@@ -399,12 +397,12 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
     })
 
     // Arm at t=0: initial=10ms, interval=10ms.
-    const prev = timerfdSettime(
-      timer,
-      0,
-      { intervalSec: 0n, intervalNsec: 10_000_000, valueSec: 0n, valueNsec: 10_000_000 },
-      clock.monoOriginNs,
-    )
+    const prev = timerfdSettime(timer, 0, {
+      intervalSec: 0n,
+      intervalNsec: 10_000_000,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     expect(prev).toEqual({ intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 })
     const initialCb = clock.timers[0]!.cb
 
@@ -446,12 +444,12 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
     })
 
     // Periodic timer: 10ms initial, 10ms interval.
-    timerfdSettime(
-      timer,
-      0,
-      { intervalSec: 0n, intervalNsec: 10_000_000, valueSec: 0n, valueNsec: 10_000_000 },
-      clock.monoOriginNs,
-    )
+    timerfdSettime(timer, 0, {
+      intervalSec: 0n,
+      intervalNsec: 10_000_000,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
 
     // Advance to t=35ms (3 expirations elapsed: 10, 20, 30; next deadline 40, remaining 5ms).
     clock.setNowMs(35)
@@ -463,12 +461,12 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
 
     // Now advance to t=47ms (4th expiration at 40, remaining 3ms) and call settime to disarm.
     clock.setNowMs(47)
-    const oldVal = timerfdSettime(
-      timer,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 },
-      clock.monoOriginNs,
-    )
+    const oldVal = timerfdSettime(timer, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 0,
+    })
     expect(oldVal.intervalNsec).toBe(10_000_000)
     expect(oldVal.valueNsec).toBe(3_000_000)
     // Ticks must be reset on settime and timer disarmed.
@@ -492,12 +490,12 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
     // REALTIME | ABSTIME accepts TFD_TIMER_CANCEL_ON_SET.
     const rt = createTimerfdState(TimerfdClockId.REALTIME, 0, clock.hooks)
     const futureSec = clock.realtimeNs / NS_PER_SEC + 5n
-    timerfdSettime(
-      rt,
-      TimerfdSettimeFlag.ABSTIME | TimerfdSettimeFlag.CANCEL_ON_SET,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: futureSec, valueNsec: 0 },
-      clock.monoOriginNs,
-    )
+    timerfdSettime(rt, TimerfdSettimeFlag.ABSTIME | TimerfdSettimeFlag.CANCEL_ON_SET, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: futureSec,
+      valueNsec: 0,
+    })
     expect(rt.armed).toBe(true)
 
     // Advance 6s, read one-shot -> returns 1n and disarms.
@@ -599,13 +597,12 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
       111,
       0,
     )
-    timers.timerSettime(
-      pid,
-      ignoredTimerId,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 5_000_000 },
-      clock.monoOriginNs,
-    )
+    timers.timerSettime(pid, ignoredTimerId, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 5_000_000,
+    })
 
     // 4. Caught/default blocked POSIX timer (SIGALRM has SIG_DFL + blocked) -> readable with SI_TIMER!
     const liveTimerId = timers.timerCreate(
@@ -616,13 +613,12 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
       0x1234,
       0x5678,
     )
-    timers.timerSettime(
-      pid,
-      liveTimerId,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 5_000_000 },
-      clock.monoOriginNs,
-    )
+    timers.timerSettime(pid, liveTimerId, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 5_000_000,
+    })
     clock.setNowMs(10)
     clock.fireDue()
 
@@ -1082,10 +1078,9 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
     }
 
     // Arm timerfd for 5s so gettime has live values.
-    const armPayload = new Uint8Array(40)
+    const armPayload = new Uint8Array(32)
     const armDv = new DataView(armPayload.buffer)
     armDv.setBigInt64(16, 5n, true)
-    armDv.setBigInt64(32, clock.monoOriginNs, true)
     const armed = await invokeGranted(
       tfdFd,
       RIGHT_FD_FDSTAT_SET_FLAGS,
@@ -1209,7 +1204,7 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
 
     // 3. Timerfd alias missing RIGHT_FD_FDSTAT_SET_FLAGS: settime -> ENOTCAPABLE, timer stays armed!
     const tfdReadOnly = await dupAttenuated(tfdFd, RIGHT_FD_READ)
-    const disarmPayload = new Uint8Array(40)
+    const disarmPayload = new Uint8Array(32)
     const badSettime = await invokeGranted(
       tfdReadOnly,
       RIGHT_FD_FDSTAT_SET_FLAGS,
@@ -1318,12 +1313,7 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
         },
       },
     )
-    timerfdSettime(
-      tfdState,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 1n, valueNsec: 0 },
-      clock.monoOriginNs,
-    )
+    timerfdSettime(tfdState, 0, { intervalSec: 0n, intervalNsec: 0, valueSec: 1n, valueNsec: 0 })
     const savedCb = clock.timers[0]!.cb
 
     // Install at fdA (non-cloexec) and dup to fdB (cloexec).

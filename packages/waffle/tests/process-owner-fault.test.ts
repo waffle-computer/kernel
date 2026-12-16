@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { OWNER_BODY_MAX_BYTES, OWNER_LANE_BYTES, OwnerRequestLane } from "../proc/owner/lane.js"
 import { expect, spyOn, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
@@ -730,6 +731,7 @@ test("a fault rejects every pending host spawn before teardown can join its comm
   let command: Promise<unknown> = Promise.resolve()
   let teardown: Promise<void> | undefined
   const host: ProcessOwnerHost = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     allocate: (length) => new SharedArrayBuffer(length),
@@ -770,6 +772,7 @@ test("a fault rejects every pending host spawn before teardown can join its comm
 
 function registeredRootHost(worker: () => Worker) {
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker,
     allocate: (length) => new SharedArrayBuffer(length),
@@ -888,6 +891,7 @@ test("a root image's page-held attachment port closes when the image retires or 
 
 test("a root refused during the fault fence leaves no host directory behind", () => {
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => new InProcessOwnerWorker() as unknown as Worker,
     allocate: (length) => new SharedArrayBuffer(length),
@@ -923,6 +927,7 @@ test("a stop proof sent inside the lane's opening that fails faults the owner be
   const fenced: number[] = []
   let faults = 0
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     kernel: {
@@ -976,6 +981,7 @@ test("a stop proof the page fails to send faults the owner instead of leaving it
   let fences = 0
   let faults = 0
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     kernel: {
@@ -1023,6 +1029,7 @@ function laneOwnerWithFailedStop(epoch: unknown = 1) {
   })
   const released: number[] = []
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker,
     kernel: {
@@ -1181,6 +1188,7 @@ test("a retired pipe's hold ends once the owner reports it dropped the pipe", as
 })
 function chargedOwner(worker: () => Worker, reservations = testReservations()) {
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker,
     allocate: (length) =>
@@ -1617,6 +1625,7 @@ test("retiring an unstarted command image drops its join, lane, and queue before
   let started = false
   let releaseSawLivePageView = false
   const host: ProcessOwnerHost = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => {
       started = true
@@ -1779,6 +1788,7 @@ test("a refused post drops only that message when the Worker's own post sends or
     worker.postMessage = refusing
     let faults = 0
     const host = new ProcessOwnerHost({
+      bootEpochNs: bootEpochNs(),
       ...pipeFreeOwnerHost,
       worker: () => worker as unknown as Worker,
       allocate: (length) => new SharedArrayBuffer(length),

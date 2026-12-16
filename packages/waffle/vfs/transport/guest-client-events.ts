@@ -17,7 +17,7 @@ import {
 } from "./lane-layout.js"
 
 const EMPTY = new Uint8Array(0)
-const TIMER_SETTIME_BYTES = 40
+const TIMER_SETTIME_BYTES = 32
 
 /** Per-lane event-notify slot view, watch-kick arming, and monotonic wait-token allocation. */
 export class GuestEventNotify {
@@ -138,7 +138,6 @@ export function guestTimerfdSettimeSync(
   intervalNsec: number,
   valueSec: bigint,
   valueNsec: number,
-  callerMonoOriginNs: bigint,
 ): TerminalReply {
   const payload = new Uint8Array(TIMER_SETTIME_BYTES)
   const dv = new DataView(payload.buffer)
@@ -146,7 +145,6 @@ export function guestTimerfdSettimeSync(
   dv.setBigInt64(8, BigInt(intervalNsec), true)
   dv.setBigInt64(16, valueSec, true)
   dv.setBigInt64(24, BigInt(valueNsec), true)
-  dv.setBigInt64(32, callerMonoOriginNs, true)
   return withSingleRight(client, fd, RIGHT_FD_FDSTAT_SET_FLAGS, () =>
     client.invokeSync(
       VfsOpcode.TIMERFD_SETTIME,

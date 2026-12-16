@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { receiveMessageOnPort, type MessagePort as NodePort } from "node:worker_threads"
 import { controlLoad } from "../core/control/cells.ts"
@@ -232,6 +233,7 @@ describe("a refused image's bootstrap kick port", () => {
     cleanup.push(() => service.stop())
     service.handle({
       type: OwnerControlType.DOORBELL,
+      bootEpochNs: bootEpochNs(),
       doorbell: new SharedArrayBuffer(OWNER_DOORBELL_BYTES),
     })
     const { kickPort, reachesPeer } = kickPair()

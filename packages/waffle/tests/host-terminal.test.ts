@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { expect, test } from "bun:test"
 import wabt from "wabt"
 import { createRuntime, type Runtime } from "../index.js"
@@ -232,7 +233,7 @@ test("guest spawn forging hostTerminalSlave is rejected with EPERM", async () =>
   const vfsAllocator = new SharedArrayBuffer(8)
   Atomics.store(new Int32Array(vfsAllocator), 0, 2)
   try {
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({
       type: "root",
       key: 1,
@@ -773,7 +774,7 @@ test("host attachment reservation excludes guest open/TIOCSCTTY, releases on rol
   const hostArea = allocateOwnerRequestArea()
   const guestArea = allocateOwnerRequestArea()
   try {
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({
       type: "root",
       key: 1,

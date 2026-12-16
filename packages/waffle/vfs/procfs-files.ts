@@ -25,7 +25,7 @@ export interface ProcfsProcessSnapshot {
   /** The name's bytes as the process set them; `status` escapes them as it prints. */
   readonly comm: Uint8Array
   readonly cmdline: Uint8Array
-  /** When the process started, in kernel-clock milliseconds since boot. */
+  /** When the process started, in boot-clock milliseconds since boot. */
   readonly started: number
   /** Linear memory in Wasm pages. Zero for a zombie or an image with no sample. */
   readonly memoryPages: number

@@ -69,7 +69,7 @@ import {
 import { OpenAccess } from "../../core/open-access.js"
 import { ForkExitMode } from "./fork-exit-mode.js"
 import { StageActionKind } from "./stage-action-kind.js"
-import { workerClock, type KernelClock } from "./kernel-clock.js"
+import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
 import {
   assertTaskBindable as checkTaskBindable,
   inheritedLineage,
@@ -109,7 +109,7 @@ export interface FsContext {
   /** The program the context runs, for `/proc`; absent for a context that runs none. */
   image: ImageRecord | undefined
   /**
-   * When the process this context runs for started, in kernel-clock milliseconds since boot. A
+   * When the process this context runs for started, in boot-clock milliseconds since boot. A
    * new process takes the clock's reading; an exec successor keeps its source's, as Linux keeps
    * a task's `start_time` across `execve`.
    */
@@ -140,7 +140,7 @@ export interface CreateProcessOptions {
    * survive the exec whether or not it runs for a task. Absent: `lockOwnerOf(context, task)`.
    */
   readonly lockOwner?: number
-  /** An exec successor passes its source's start time. Absent: the kernel clock's reading now. */
+  /** An exec successor passes its source's start time. Absent: the boot clock's reading now. */
   readonly started?: number
   readonly caller?: CallerContext
   readonly image?: ImageRecord
@@ -166,8 +166,8 @@ export interface FsContextTableOptions {
   readonly fifoPipes?: () => FifoPipes | undefined
   /** Read a description's shared 4-byte flags word (e.g. live TTY fdflags cell). */
   readonly readFlagsCell?: (ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>
-  /** What stamps a new process's start time. Absent: the kernel Worker's own clock. */
-  readonly clock?: KernelClock
+  /** What stamps a new process's start time. Absent: the realm's boot clock. */
+  readonly clock?: BootClock
 }
 
 export interface EnterForkChildResult {
@@ -269,7 +269,7 @@ export class FsContextTable {
   private readonly readFlagsCell:
     | ((ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>)
     | undefined
-  private readonly clock: KernelClock
+  private readonly clock: BootClock
   /** Boot facts shared by the libc requests and every procfs mount. */
   readonly systemInfo: KernelSystemInfo
   /** The FIFOs open now, across every process: loaded on the first FIFO open. */
@@ -298,7 +298,7 @@ export class FsContextTable {
     this.readFlagsCell = options?.readFlagsCell
     this.onContextInherited = options?.onContextInherited
     this.onContextRetired = options?.onContextRetired
-    this.clock = options?.clock ?? workerClock
+    this.clock = options?.clock ?? bootClock
     this.systemInfo = {
       cpus: onlineCpuCount(),
       release: KERNEL_RELEASE,

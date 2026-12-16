@@ -62,7 +62,12 @@ export interface RestoreRegistration {
 /** Page to owner, on the owner Worker's own channel. */
 export type ServiceControlMessage =
   | { readonly type: typeof OwnerControlType.RESTORE; readonly event: RestoreControlMessage }
-  | { readonly type: typeof OwnerControlType.DOORBELL; readonly doorbell: SharedArrayBuffer }
+  | {
+      readonly type: typeof OwnerControlType.DOORBELL
+      readonly doorbell: SharedArrayBuffer
+      /** The boot epoch the owner's timers count from. */
+      readonly bootEpochNs: bigint
+    }
   | {
       readonly type: typeof OwnerControlType.KERNEL
       readonly lane: SharedArrayBuffer

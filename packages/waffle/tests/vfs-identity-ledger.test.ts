@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../adapter/host.js"
 import { runtimeKernelWorker } from "../browser/shared-fs.js"
@@ -21,7 +22,6 @@ import {
 import { FilesystemBuffers } from "../browser/shared-fs-lanes.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { kernelInitSent, VfsWorkerHostClient } from "../vfs/worker/host-client.js"
-import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
 import { hookKernelRequests, kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
@@ -99,7 +99,7 @@ test("meminfo refunds a cancelled handshake with finalization withheld", async (
     terminate() {},
   } as unknown as Worker
   const { client, ready } = VfsWorkerHostClient.createForOwner(
-    { mounts: [], ...buffers.kernelMemory() },
+    { mounts: [], bootEpochNs: bootEpochNs(), ...buffers.kernelMemory() },
     worker,
     new FakeLocks() as unknown as LockManager,
   )
@@ -171,7 +171,7 @@ for (const embedder of [true, false]) {
     let counter: BigUint64Array<SharedArrayBuffer> | undefined
     hookKernelRequests(worker.kernel).onRequest = (message) => {
       if (message.type !== "init") return
-      const config: OwnedKernelInit = message.config
+      const config = message.config
       counter = config.reservedBytes
     }
     const fs = new SharedFilesystem(
@@ -226,7 +226,7 @@ for (const [source, throws, owned] of [
     const post = kernel.postMessage.bind(kernel)
     kernel.postMessage = (message) => {
       if (message.type !== "init") return post(message)
-      const config: OwnedKernelInit = message.config
+      const config = message.config
       retained = config.reservedBytes?.buffer
       if (throws) throw new Error("captured init")
       post(message)

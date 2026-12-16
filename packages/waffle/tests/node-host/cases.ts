@@ -11,6 +11,7 @@ export const NODE_HOST_CASES = [
   "tty",
   "independent-runtimes",
   "missing-worker-source",
+  "boot-clock",
   "worker-release",
 ] as const
 
@@ -109,6 +110,7 @@ export const NODE_HOST_GUESTS = {
   command: "command.json",
   processGroups: "process-groups.json",
   tty: "tty.json",
+  bootClock: "boot-clock.json",
   libc: "libc.json",
 } as const
 
