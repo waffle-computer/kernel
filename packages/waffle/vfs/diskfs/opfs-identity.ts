@@ -40,6 +40,7 @@ export class MetaImage {
 
   /** Record `written` bytes of `data` that a write at `at` put in `meta`. */
   wrote(data: Uint8Array, at: number, written: number): void {
+    if (written <= 0) return
     this.size = Math.max(this.size, at + written)
     const end = Math.min(this.size, META_BYTES)
     if (end > this.bytes.byteLength) {
@@ -56,7 +57,7 @@ export class MetaImage {
    * its path, or the file there differs from the image in size or in any byte. Every other
    * failure to read it is rethrown.
    */
-  async movedFrom(file: FileSystemFileHandle): Promise<boolean> {
+  async movedFrom(file: Pick<FileSystemFileHandle, "getFile">): Promise<boolean> {
     try {
       const found = await file.getFile()
       if (found.size !== this.size) return true

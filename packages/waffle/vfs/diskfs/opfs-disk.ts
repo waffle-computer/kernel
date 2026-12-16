@@ -139,9 +139,10 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.lost) return
     this.lost = error
     this._faulted = true
-    this.gate.fail(error)
+    const answer = this._storageLoss ?? error
+    this.gate.fail(answer)
     this.abortHandoff()
-    for (const entry of this.pending.values()) entry.reject(error)
+    for (const entry of this.pending.values()) entry.reject(answer)
     this.pending.clear()
   }
 
@@ -149,11 +150,12 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._faulted
   }
 
-  /** True from the moment close() begins, before its request reaches the I/O Worker. */
+  /** The volume's storage is gone: every later request fails with this error. */
   get storageLoss(): VfsOwnerLostError | undefined {
     return this._storageLoss
   }
 
+  /** True from the moment close() begins, before its request reaches the I/O Worker. */
   get closing(): boolean {
     return this.closed
   }
@@ -399,7 +401,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   markRetired(): void {
     if (this.lost) return
     this.closed = true
-    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
+    this.gate.fail(this.endedError("OPFS disk retired"))
     this._handlesClosed = true
     clearTimeout(this.closeWatch)
     const closeEntry = this.closeId !== undefined ? this.pending.get(this.closeId) : undefined
@@ -409,7 +411,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     }
     for (const [id, entry] of this.pending) {
       this.pending.delete(id)
-      entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
+      entry.reject(this.endedError("OPFS disk retired"))
     }
     this.port.close()
   }
@@ -418,7 +420,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
+    this.gate.fail(this.endedError("OPFS disk closed"))
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
     this.abortHandoff()
     this.watchClose()
@@ -434,10 +436,15 @@ export class OpfsExtentDisk implements ExtentDisk {
       clearTimeout(this.closeWatch)
       for (const [id, entry] of this.pending) {
         this.pending.delete(id)
-        entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
+        entry.reject(this.endedError("OPFS disk closed"))
       }
       this.port.close()
     }
+  }
+
+  /** Why a request the disk ends unanswered fails: the lost storage, else `EIO` with `message`. */
+  private endedError(message: string): Error {
+    return this._storageLoss ?? new VfsErrnoError(Errno.EIO, message)
   }
 
   /**

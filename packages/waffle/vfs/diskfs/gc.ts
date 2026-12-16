@@ -68,6 +68,8 @@ export interface DiskfsGcHost {
     readonly pendingGcFree?: readonly FreeIntervalRecord[]
   }) => Promise<void>
   readonly rotateFallbackSlot: () => Promise<void>
+  /** Carry a disk fault, such as lost storage, into the driver at once. */
+  readonly syncDiskFault: () => void
 }
 
 /**
@@ -395,7 +397,7 @@ export async function runBoundedTracingGc(
     const afterCommit =
       host.allocator.getExtent(tail.extentId)?.allocatedBlocks ?? tail.oldBlockCount
     if (afterCommit < tail.oldBlockCount) {
-      await host.disk.truncateExtent(tail.extentId, afterCommit)
+      await gcDiskCall(host, () => host.disk.truncateExtent(tail.extentId, afterCommit))
     }
   }
 
@@ -420,6 +422,16 @@ export async function runBoundedTracingGc(
   }
 }
 
+/** A GC call on the disk; a failure reaches the driver's fault state before it propagates. */
+async function gcDiskCall(host: DiskfsGcHost, call: () => Promise<void>): Promise<void> {
+  try {
+    await call()
+  } catch (error) {
+    host.syncDiskFault()
+    throw error
+  }
+}
+
 /**
  * Resume any extents left in `RECLAIMING` state after a crash/reopen (§7.4):
  * rotates fallback slot if needed, invokes idempotent `disk.reclaimExtent(extId)`, and removes
@@ -432,7 +444,7 @@ export async function resumeReclaimingExtents(host: DiskfsGcHost): Promise<numbe
   await host.rotateFallbackSlot()
   let completed = 0
   for (const extId of reclaiming) {
-    await host.disk.reclaimExtent(extId)
+    await gcDiskCall(host, () => host.disk.reclaimExtent(extId))
     host.allocator.finishExtentReclaimed(extId)
     host.onExtentReclaimed(extId)
     completed++
@@ -458,7 +470,7 @@ async function reclaimEmptyExtentsList(
   await host.rotateFallbackSlot()
   let reclaimed = 0
   for (const extId of marked) {
-    await host.disk.reclaimExtent(extId)
+    await gcDiskCall(host, () => host.disk.reclaimExtent(extId))
     host.allocator.finishExtentReclaimed(extId)
     host.onExtentReclaimed(extId)
     reclaimed++

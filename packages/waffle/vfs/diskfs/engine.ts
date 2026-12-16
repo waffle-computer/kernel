@@ -96,9 +96,7 @@ import {
   cacheDiskDataBlock,
   createDiskDirEntryOps,
   deleteDiskInodeAndBlocks,
-  mergeNestedUndoLog,
   reclaimDiskOpenOrphanIfDead,
-  revertPendingBlockUndo,
   readDiskDataBlock,
   readDiskDirectoryPage,
   readDiskFileRange,
@@ -139,6 +137,7 @@ import {
   type StageCommitOptions,
 } from "./stages.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { mergeNestedUndo, revertPendingBlockUndo, type OpUndoLog } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
 
 export type { FileStageHandle } from "./stages.js"
@@ -146,12 +145,6 @@ export type { FileStageHandle } from "./stages.js"
 const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Storage 1A
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
-
-interface OpUndoLog {
-  readonly newPbns: bigint[]
-  readonly newPbnSet: Set<bigint>
-  readonly prevBlocks: Map<bigint, Uint8Array>
-}
 
 export interface DiskfsOpenOptions {
   readonly volumeId?: VolumeId
@@ -596,6 +589,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private assertSyncable(): void {
+    this.syncDiskFault()
     if (this.released) throw new VfsErrnoError(Errno.EIO, "Filesystem is closed")
     if (this.publicationFaulted) {
       throw publicationFault(this.disk)
@@ -1118,6 +1112,7 @@ export class DiskfsDriver implements FilesystemDriver {
       onExtentReclaimed: (extentId) => {
         this.provisionedExtents.delete(extentId)
       },
+      syncDiskFault: () => this.syncDiskFault(),
     }
   }
 
@@ -1238,7 +1233,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private discardWorkingEpoch(): void {
     this.rollbacks++
     this.working.reject(
-      new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back"),
+      this.disk.storageLoss ??
+        new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back"),
     )
     this.working.retire()
     this.working = openEpoch()
@@ -1301,7 +1297,7 @@ export class DiskfsDriver implements FilesystemDriver {
     try {
       const result = await fn()
       this.allocator.commitSavepoint()
-      this.mergeNestedUndo(prevUndo, undo)
+      mergeNestedUndo(prevUndo, undo)
       published = outermost
       return result
     } catch (err) {
@@ -1329,22 +1325,6 @@ export class DiskfsDriver implements FilesystemDriver {
       this.opUndo = prevUndo
       if (outermost) this.view.endOp(published)
     }
-  }
-
-  private mergeNestedUndo(parent: OpUndoLog | undefined, child: OpUndoLog): void {
-    if (!parent) return
-    if (child.newPbns.length === 0 && child.prevBlocks.size === 0) return
-    const childNew: bigint[] = []
-    for (const pbn of child.newPbns) {
-      if (parent.newPbnSet.has(pbn) || parent.prevBlocks.has(pbn)) continue
-      parent.newPbnSet.add(pbn)
-      childNew.push(pbn)
-    }
-    for (const pbn of child.prevBlocks.keys()) {
-      // Blocks newly allocated by the parent op must be deleted on rollback, never restored.
-      if (parent.newPbnSet.has(pbn)) child.prevBlocks.delete(pbn)
-    }
-    mergeNestedUndoLog(parent.newPbns, parent.prevBlocks, childNew, child.prevBlocks)
   }
 
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {

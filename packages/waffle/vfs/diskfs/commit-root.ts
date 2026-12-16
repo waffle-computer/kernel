@@ -209,10 +209,11 @@ async function executeSyncStep(
   const working = host.working()
   if (pending && pending !== working) return { kind: SyncStepKind.JOIN, epoch: pending }
   host.rollbackIfFaulted()
+  // A fault, such as lost storage, answers before the rollback it caused.
+  host.assertSyncable()
   if (!pending && host.rollbacks() !== rollbacksAtCall) {
     throw new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back")
   }
-  host.assertSyncable()
   const barrier = host.barrier()
   const target = pending ?? (host.dirty() ? working : barrier?.epoch)
   if (!target) return { kind: SyncStepKind.DONE, receipt: host.durableReceipt() }

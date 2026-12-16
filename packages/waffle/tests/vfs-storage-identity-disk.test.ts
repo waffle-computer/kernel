@@ -3,6 +3,7 @@ import { BLOCK_SIZE } from "../vfs/index.js"
 import { DiskfsDriver, OpfsExtentDisk } from "../vfs/diskfs/index.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { ReattachVerdict } from "../vfs/diskfs/opfs-disk.js"
+import { MetaImage } from "../vfs/diskfs/opfs-identity.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
@@ -117,4 +118,21 @@ test("a volume whose storage is lost refuses to park with the loss", async () =>
 
   const parked = driver.park((signal) => disk.closeGate(signal), new AbortController().signal)
   expect(await rejection(parked.then(() => disk.detach(true)))).toBeInstanceOf(VfsOwnerLostError)
+})
+
+test("a write that stores nothing past the end of meta leaves the image unchanged", async () => {
+  const meta = new Uint8Array(OPEN_INTENT_OFFSET).fill(7)
+  const image = MetaImage.read({
+    getSize: () => meta.byteLength,
+    read: (into, { at }) => {
+      into.set(meta.subarray(at, at + into.byteLength))
+      return into.byteLength
+    },
+  })
+  const token = new Uint8Array(OPEN_INTENT_BYTES).fill(1)
+  image.wrote(token, OPEN_INTENT_OFFSET + BLOCK_SIZE, 0)
+
+  expect(await image.movedFrom({ getFile: async () => new File([meta], DISKFS_OPFS_META) })).toBe(
+    false,
+  )
 })
