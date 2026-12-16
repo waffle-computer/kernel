@@ -1,5 +1,4 @@
-import { bootEpochNs } from "../core/control/boot-clock.js"
-import { bootClock } from "../core/control/boot-clock.js"
+import { bootClock, bootEpochNs } from "../core/control/boot-clock.js"
 import { onlineCpuCount } from "../core/control/thread-limits.js"
 import { afterEach, expect, test } from "bun:test"
 import linux from "./fixtures/linux-proc-system.json"
