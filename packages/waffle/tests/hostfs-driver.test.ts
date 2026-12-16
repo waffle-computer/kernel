@@ -16,7 +16,7 @@ import { Errno, ROOT_CALLER } from "../vfs/index.js"
 import { FrameDelivery, type VfsOpenFile } from "../vfs/ofd.js"
 import { MutationKind, type InodeId, type PreparedMutation } from "../vfs/types.js"
 import { HostDirectoryDriver } from "../vfs/hostfs/driver.js"
-import { FsMagic } from "../vfs/hostfs/fs-types.js"
+import { FsMagic } from "../vfs/kernel/statfs.js"
 import { MAPPED_INODE_BASE } from "../vfs/hostfs/inode-numbers.js"
 import {
   guestRead,

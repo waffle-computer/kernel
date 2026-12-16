@@ -6,6 +6,7 @@ import {
   objectFreeze,
 } from "../../proc/intrinsics/core.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { MAX_RUNTIME_THREADS } from "../../core/control/thread-limits.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, OpenOptions } from "../types.js"
 import {
@@ -29,10 +30,16 @@ export const LANE_CONTROL_BYTES = 4096
 export const LANE_CONTROL_WORDS = LANE_CONTROL_BYTES / Int32Array.BYTES_PER_ELEMENT
 export const LANE_PAYLOAD_BYTES = 65_536
 export const LANE_TOTAL_BYTES = LANE_CONTROL_BYTES + LANE_PAYLOAD_BYTES // 69,632 B (68 KiB)
-export const MAX_ADMITTED_LANES = 30 // 30 * 68 KiB = 2,040 KiB <= 2 MiB RPC lane budget
-/** Bounded per-filesystem event-notify slot table (32 * 4 B = 128 B SAB, recycled on detach). */
-export const EVENT_NOTIFY_SLOTS = 32
-export const EVENT_NOTIFY_BYTES = EVENT_NOTIFY_SLOTS * Int32Array.BYTES_PER_ELEMENT
+/** Guest lanes for running process images, apart from thread images. */
+const PROCESS_IMAGE_LANES = 30
+/**
+ * Guest lanes one filesystem kernel admits at once. Every guest image, a process's main image or
+ * a thread image, holds one; thread images up to the page cap get lanes beside the process images'.
+ * Each lane is allocated and charged when a guest attaches it.
+ */
+export const MAX_ADMITTED_LANES = PROCESS_IMAGE_LANES + MAX_RUNTIME_THREADS
+/** Bounded per-filesystem event-notify slot table, one 4-byte slot per guest lane, recycled on detach. */
+export const EVENT_NOTIFY_BYTES = MAX_ADMITTED_LANES * Int32Array.BYTES_PER_ELEMENT
 export const EVENT_NOTIFY_SLOT_UNASSIGNED = -1
 /** Default transport admission ceiling for single-syscall fused readFile & staged framed writes. */
 export const MAX_FUSED_READ_BYTES = 4 * 1024 * 1024 // 4 MiB
@@ -330,7 +337,11 @@ export const VfsOpcode = {
    * permission bits `arg1`, under the caller's umask. `ROOTED` resolves it as `MKDIR_AT` does.
    */
   MKFIFO_AT: 80,
-  /** No arguments. The online CPU count in `res` and the UTF-8 kernel release in the payload. */
+  /**
+   * Machine-wide facts. `arg0` is a `SystemInfoQuery`: `IDENTITY` answers the online CPU count in
+   * `res` and the UTF-8 kernel release in the payload; `LOAD` answers `sysinfo(2)`'s record in the
+   * payload.
+   */
   SYSTEM_INFO: 81,
   /**
    * Create an anonymous unlinked sealable tmpfs file (`memfd_create`): `flags` is `MemfdFlag`
@@ -381,6 +392,12 @@ export const VfsOpcode = {
   EPOLL_WAIT_POLL: 101,
   /** Local guest `raise(signo)` signal publication hint (`arg0` signo) for epoll-watched `signalfd` items. */
   EPOLL_NOTIFY_SIGNAL: 102,
+  /**
+   * `statfs` of the filesystem `payload` beneath directory slot `arg0` (`-1`: the cwd) names, with
+   * `StatFlagBit` `FOLLOW` and `ROOTED` as `STAT_AT` takes them; with `EMPTY_PATH` and no payload,
+   * of the description slot `arg0` holds. Replies with the statfs record in the payload.
+   */
+  STATFS_AT: 103,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -526,6 +543,11 @@ export const OpenFlagBit = objectFreeze({
    * fd: the in-realm runtime's own cached directories, which no guest number may alias.
    */
   RUNTIME: 1 << 16,
+  /**
+   * A path-only open (`O_PATH`): resolve the name and retain its inode without opening it. Only
+   * `NOFOLLOW`, `DIRECTORY` and `CLOEXEC` keep their meaning; every other open bit is ignored.
+   */
+  PATH: 1 << 17,
 } as const)
 
 /** `INSTALL_ENDPOINT` and `INSTALL_PIPE` flag bits. */
@@ -624,6 +646,7 @@ export const NarrowGrantFlag = objectFreeze({
 
 /** The access bits an open request carries; a search open carries neither read nor write. */
 export function openAccessFlags(access: OpenOptions["access"]): number {
+  if (access === OpenAccess.PATH) return OpenFlagBit.PATH
   if (access === OpenAccess.SEARCH) return OpenFlagBit.SEARCH
   if (access === OpenAccess.WRITE) return OpenFlagBit.WRITE
   if (access === OpenAccess.READWRITE) return OpenFlagBit.READ | OpenFlagBit.WRITE
@@ -671,8 +694,15 @@ export const StatFlagBit = objectFreeze({
   /** Resolve relative to directory FD with POSIX root-namespace semantics (crosses mounts, `..` to `/`). */
   ROOTED: 1 << 1,
   /** `ACCESS_AT` with an empty path: check the inode descriptor `arg0` refers to, with the
-   * permission a path to it would need, as `access("/proc/self/fd/N")` does. */
+   * permission a path to it would need, as `access("/proc/self/fd/N")` does. `STATFS_AT` with an
+   * empty path: the description descriptor `arg0` holds, as `fstatfs` reads it. */
   EMPTY_PATH: 1 << 2,
+} as const)
+
+/** What `SYSTEM_INFO` answers. */
+export const SystemInfoQuery = objectFreeze({
+  IDENTITY: 0,
+  LOAD: 1,
 } as const)
 
 export const RenameFlagBit = objectFreeze({

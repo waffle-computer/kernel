@@ -24,6 +24,7 @@ import {
 } from "./slot-description.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { OfdResourceKind, type FdSlotReservation } from "../kernel/ofd.js"
+import { openedResource } from "../kernel/canonical-ofd.js"
 import type { RetainedDirRef } from "../engine-helpers.js"
 import type { VfsOpenFile } from "../ofd.js"
 
@@ -201,18 +202,27 @@ async function handleOpenAt(
     await handleOpenAtCwd(host, call)
     return
   }
-  const dirEntry = proc.fds.require(dirFd, FD_RIGHT_STAT, host.descriptors)
-  if (dirEntry.ofd.resource.kind !== OfdResourceKind.VFS) {
-    throw new VfsErrnoError(
-      emptyPath ? Errno.EBADF : Errno.ENOTDIR,
-      `Descriptor ${dirFd} is not a VFS handle`,
-    )
-  }
+  const dirEntry = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
   await handleOpenAtVfsDir(host, call, {
     ofd: dirEntry.ofd,
+    file: openAtBase(dirEntry.ofd, dirFd, emptyPath),
     rights: dirEntry.rights,
     emptyPath,
   })
+}
+
+/**
+ * The file an `OPENAT` starts from: the directory a name resolves beneath, which a path-only
+ * descriptor can name, or with `EMPTY_PATH` the open file to reopen, which it cannot.
+ */
+function openAtBase(ofd: CanonicalOfd, dirFd: number, emptyPath: boolean): VfsOpenFile {
+  const res = ofd.resource
+  if (res.kind === OfdResourceKind.VFS) return res.file
+  if (res.kind === OfdResourceKind.PATH && !emptyPath) return res.file
+  throw new VfsErrnoError(
+    emptyPath ? Errno.EBADF : Errno.ENOTDIR,
+    `Descriptor ${dirFd} is not a VFS handle`,
+  )
 }
 
 /** One `OPENAT` request and the opener it is for. */
@@ -299,12 +309,9 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
       return
     }
     if (file.fifo) return await finishFifoOpen(host, call, options, file, slot)
-    openedOfd = new CanonicalOfd(
-      { kind: "vfs", file },
-      {
-        nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
-      },
-    )
+    openedOfd = new CanonicalOfd(openedResource(file), {
+      nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
+    })
     if (!host.canAdmit() || !proc.alive) {
       throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during openat")
     }
@@ -327,15 +334,12 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
 
 async function openAtTargetFile(
   host: Phase2DispatchHost,
-  dirOfd: CanonicalOfd,
+  dirFile: VfsOpenFile,
   dirRights: bigint,
   req: Phase2OpRequest,
   options: OpenOptions,
   emptyPath: boolean,
 ) {
-  if (dirOfd.resource.kind !== OfdResourceKind.VFS)
-    throw new VfsErrnoError(Errno.EBADF, "Not a VFS handle")
-  const dirFile = dirOfd.resource.file
   if (emptyPath) {
     if (req.payload.byteLength !== 0) {
       throw new VfsErrnoError(Errno.EINVAL, "O_EMPTY_PATH requires an empty path")
@@ -361,6 +365,8 @@ async function openAtTargetFile(
 /** The directory descriptor an `OPENAT` is relative to. */
 interface OpenAtDirectory {
   readonly ofd: CanonicalOfd
+  /** The file `ofd` holds (`openAtBase`). */
+  readonly file: VfsOpenFile
   readonly rights: bigint
   /** `O_EMPTY_PATH`: reopen the descriptor's own inode. */
   readonly emptyPath: boolean
@@ -372,8 +378,7 @@ async function handleOpenAtVfsDir(
   directory: OpenAtDirectory,
 ): Promise<void> {
   const { proc, req, authorize } = call
-  const { ofd: dirOfd, rights: dirRights, emptyPath } = directory
-  if (dirOfd.resource.kind !== OfdResourceKind.VFS) return
+  const { ofd: dirOfd, file: dirFile, rights: dirRights, emptyPath } = directory
   const options = decodeOpenAtOptions(req.flags, Number(req.arg1))
   const cloexec = (req.flags & OpenFlagBit.CLOEXEC) !== 0
   const slot = reserveOpenSlot(proc, req)
@@ -386,11 +391,10 @@ async function handleOpenAtVfsDir(
   }
   let openedOfd: CanonicalOfd | undefined
   let committed = false
-  const dirFile = dirOfd.resource.file
   const dirRef: RetainedDirRef = { mountId: dirFile.mountId, dirIno: dirFile.inode }
   try {
     const file = await openAtWithLazyRetry(host, call, dirRef, !emptyPath, () =>
-      openAtTargetFile(host, dirOfd, dirRights, req, options, emptyPath),
+      openAtTargetFile(host, dirFile, dirRights, req, options, emptyPath),
     )
     // The name is resolved (or admission closed): drop the directory pin before parking/committing.
     try {
@@ -406,12 +410,9 @@ async function handleOpenAtVfsDir(
     if (file.fifo) {
       return await finishFifoOpen(host, call, options, file, slot)
     }
-    openedOfd = new CanonicalOfd(
-      { kind: "vfs", file },
-      {
-        nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
-      },
-    )
+    openedOfd = new CanonicalOfd(openedResource(file), {
+      nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
+    })
     if (!host.canAdmit() || !proc.alive) {
       throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during openat")
     }

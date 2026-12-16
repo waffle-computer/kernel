@@ -33,7 +33,12 @@ export interface ExecStream extends SourceSlot {
   readonly reference: number
 }
 
-type SlotResource = "file" | "directory" | "socket" | typeof ENDPOINT_RESOURCE
+type SlotResource =
+  | typeof NodeKinds.FILE
+  | typeof NodeKinds.DIRECTORY
+  | typeof NodeKinds.PATH
+  | typeof NodeKinds.SOCKET
+  | typeof ENDPOINT_RESOURCE
 
 /**
  * A terminal or device end no page stream described, such as one a sibling opened while the
@@ -141,6 +146,7 @@ export class ExecReservation {
     const resource = entry.ofd.resource
     if (resource.kind === OfdResourceKind.VFS)
       return resource.file.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
+    if (resource.kind === OfdResourceKind.PATH) return NodeKinds.PATH
     if (resource.kind === OfdResourceKind.SOCKET_END) return NodeKinds.SOCKET
     const reference = this.streams.get(entry.ofd.id)
     if (reference !== undefined) return reference

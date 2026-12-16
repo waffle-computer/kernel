@@ -137,6 +137,8 @@ function diagnosePinFailure(
   if (status === SLOT_CLOSED) return EBADF
   if (status.slotIncarnation !== expected.incarnation) return EBADF
   if (status.descId !== expected.descId) return EBADF
+  // A path-only slot names an inode and no socket, so a call on it is `EBADF`, not `ENOTSOCK`.
+  if (status.kind === SlotKind.PATH) return EBADF
   if (status.kind !== SlotKind.SOCKET) return ENOTSOCK
   const access = expected.requiredAccess
   if ((status.access & access) !== access) return EACCES

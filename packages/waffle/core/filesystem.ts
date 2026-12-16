@@ -1,6 +1,6 @@
 import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
-import { NodeKinds } from "./node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import type { SeekWhence } from "./seek-whence.js"
 import type { SyntheticFileName } from "./synthetic-files.js"
 import { SLOT_CLOSED, type SlotClosed } from "./slot-closed.js"
@@ -207,6 +207,18 @@ export interface WasiGrantRequest {
 export interface WasiOpenRequest extends WasiGrantRequest {
   readonly cloexec?: boolean
 }
+/** The flags a path-only open keeps (Linux's `O_PATH_FLAGS`), and how its path is walked. */
+export interface PathOnlyOpen {
+  /** Follow a final symbolic link; without it the descriptor names the link. */
+  readonly follow: boolean
+  /** Refuse anything but a directory (`O_DIRECTORY`). */
+  readonly directory: boolean
+  /** `..` at the process root stays at the root. */
+  readonly rooted: boolean
+  /** An absolute path resolves from the process root. */
+  readonly allowAbsolute: boolean
+  readonly grant: WasiOpenRequest
+}
 /**
  * How `create` opens a file. `truncate` empties a file that already existed; a new one is empty.
  * `follow: false` refuses a symbolic link at the final component, as `O_NOFOLLOW` does.
@@ -327,6 +339,13 @@ export interface FileSystem {
    */
   openFifo?(handle: FileHandle, intent: RetainIntent, control?: LockWaitControl): number
   /**
+   * Open `path` under `directory` as a path-only description (Linux `O_PATH`) and return the kernel
+   * slot it installed with `options.grant`, which the descriptor table adopts. The kernel walks the
+   * path, checking only search permission, and opens no driver: no FIFO rendezvous, device,
+   * terminal or truncation. Only a filesystem whose kernel holds path-only descriptions has it.
+   */
+  openPathOnly?(directory: FileHandle, path: string, options: PathOnlyOpen): number
+  /**
    * While guest code runs, path lookup/open operations that may park in the kernel (such as lazy
    * path materialization) observe `control` so signals and job stops cancel the wait cleanly.
    */
@@ -390,6 +409,22 @@ export interface FileSystem {
   setMode?(handle: FileHandle, mode: number): number
   /** Online CPU count and kernel release, or a positive WASI errno. */
   systemInfo?(): KernelSystemInfo | number
+  /** The `sysinfo` record (docs/host-abi.md#filesystem-and-system-statistics), or a positive WASI errno. */
+  systemLoad?(): Uint8Array | number
+  /**
+   * The `statfs` record (docs/host-abi.md#filesystem-and-system-statistics) of the filesystem the
+   * file `handle` names is on, or a positive WASI errno. A stream's kernel slot handle names its
+   * description.
+   */
+  statfs?(handle: FileHandle): Uint8Array | number
+  /** `statfs` of the filesystem `path` beneath `directory` names a file of, looked up as `access`. */
+  statfsAt?(
+    directory: FileHandle,
+    path: string,
+    follow: boolean,
+    rooted: boolean,
+    allowAbsolute: boolean,
+  ): Uint8Array | number
   /** POSIX `umask`: set the calling process's file-creation mask and return the previous one.
    * Absent means the filesystem keeps no mask. */
   umask?(mask: number): number
@@ -596,6 +631,8 @@ export interface AdoptedSlot {
   readonly slotKind: number
   readonly endpointId: number
   readonly directory: boolean
+  /** The kind of inode a path-only slot names. */
+  readonly pathTarget: PathTargetValue | undefined
   readonly append: boolean
   /** The kernel serves the endpoint through a relay, never a direct mapping. */
   readonly relay: boolean

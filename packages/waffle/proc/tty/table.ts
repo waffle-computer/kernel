@@ -44,6 +44,12 @@ export const TERMIOS_BYTES = 60
 /** POSIX `struct winsize` wire size (4×u16: rows, cols, xpixel, ypixel). */
 export const WINSIZE_BYTES = 8
 
+/**
+ * The group of every pseudoterminal slave, `/dev/ptmx` and `/dev/tty`: Linux distributions mount
+ * devpts with `gid=5` and give the two device nodes to the same `tty` group.
+ */
+export const TTY_GROUP_ID = 5
+
 /** The two ends of a pseudo-terminal pair. */
 export const TtyRole = objectFreeze({ MASTER: "master", SLAVE: "slave" })
 export type TtyRole = (typeof TtyRole)[keyof typeof TtyRole]
@@ -153,6 +159,7 @@ export const TtyIoctl = objectFreeze({
   TIOCGSID: 0x5429,
   TIOCGPTN: 0x80045430,
   TIOCSPTLCK: 0x40045431,
+  TIOCGPTLCK: 0x80045439,
   TIOCGPTPEER: 0x5441,
 })
 
@@ -327,7 +334,6 @@ const W_SLAVE_NOTIFY = 6
 const W_SLAVE_READY = 7
 const W_SLAVE_NBYTES = 8
 const W_UID = 9
-const W_GID = 10
 const W_MODE = 11
 const W_MASTER_SPACE = 15
 const W_MASTER_IN_SEQ = 16
@@ -385,7 +391,6 @@ export interface TtySlotSnapshot {
   readonly openable: boolean
   readonly locked: boolean
   readonly uid: number
-  readonly gid: number
   readonly mode: number
   readonly master: Readiness
   readonly slave: Readiness
@@ -406,7 +411,6 @@ export interface TtySlotPublish {
   readonly openable: boolean
   readonly locked: boolean
   readonly uid: number
-  readonly gid: number
   readonly mode: number
   readonly master: Readiness
   readonly slave: Readiness
@@ -483,7 +487,6 @@ export class TtyTableWriter {
     atomicsStore(this.words, base + W_SLAVE_READY, nextSlaveBits)
     atomicsStore(this.words, base + W_SLAVE_NBYTES, slaveNbytes)
     atomicsStore(this.words, base + W_UID, state.uid | 0)
-    atomicsStore(this.words, base + W_GID, state.gid | 0)
     atomicsStore(this.words, base + W_MODE, state.mode | 0)
     atomicsStore(this.words, base + W_MASTER_ENDPOINT_ID, (state.masterEndpointId ?? 0) | 0)
     atomicsStore(this.words, base + W_SLAVE_ENDPOINT_ID, (state.slaveEndpointId ?? 0) | 0)
@@ -636,7 +639,6 @@ export class TtyTableView {
       const slaveBits = atomicsLoad(this.words, base + W_SLAVE_READY)
       const slaveNbytes = atomicsLoad(this.words, base + W_SLAVE_NBYTES)
       const uid = atomicsLoad(this.words, base + W_UID) >>> 0
-      const gid = atomicsLoad(this.words, base + W_GID) >>> 0
       const mode = atomicsLoad(this.words, base + W_MODE) >>> 0
       const masterInSeq = atomicsLoad(this.words, base + W_MASTER_IN_SEQ) | 0
       const masterOutSeq = atomicsLoad(this.words, base + W_MASTER_OUT_SEQ) | 0
@@ -655,7 +657,6 @@ export class TtyTableView {
         openable: (state & STATE_OPENABLE) !== 0,
         locked: (state & STATE_LOCKED) !== 0,
         uid,
-        gid,
         mode,
         master: unpackReadiness(masterBits, masterNbytes),
         slave: unpackReadiness(slaveBits, slaveNbytes),
@@ -743,6 +744,7 @@ export function ttyIoctlOutputLength(req: number): number {
     req === TtyIoctl.TIOCGPGRP ||
     req === TtyIoctl.TIOCGSID ||
     req === TtyIoctl.TIOCGPTN ||
+    req === TtyIoctl.TIOCGPTLCK ||
     req === TtyIoctl.FIONREAD
   )
     return 4

@@ -16,12 +16,11 @@ import {
   PROCESS_CHILD_TICKS,
   SLOT_USER_TICKS,
   PROCESS_MEMORY_PAGES,
-  PROCESS_ID,
   PROCESS_RUN_STATE,
   PROCESS_WORDS,
   PROCESS_THREAD_IDS,
-  MAX_PROCESS_THREADS,
 } from "../proc/directory/admission.js"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
 import { createDirectory } from "../proc/directory/state.js"
 
 /** The default directory capacity a runtime root gets. */
@@ -37,14 +36,13 @@ test("the process row includes run state, image context, linear memory, terminal
   expect(SLOT_USER_TICKS).toBe(PROCESS_CHILD_TICKS + 1)
   expect(PROCESS_THREAD_IDS).toBe(SLOT_USER_TICKS + 1)
   expect(PROCESS_WORDS).toBe(PROCESS_THREAD_IDS + MAX_PROCESS_THREADS)
-  expect(PROCESS_WORDS - PROCESS_ID).toBe(24)
+  expect(PROCESS_WORDS - PROCESS_THREAD_IDS).toBe(MAX_PROCESS_THREADS)
 })
 
 test("a root's directory is declared and charged at the width the row layout gives it", () => {
   const declared = HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8
-  // Four additional task ids at eight bytes per row cost 32 KiB per default root;
-  // header grew from 32 to 40 bytes for the immutable BOOT_REAPER_PID field.
-  expect(declared).toBe(9_322_536)
+  // One eight-byte task id per secondary thread in each row: 32 ids cost 256 KiB per default root.
+  expect(declared).toBe(9_551_912)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

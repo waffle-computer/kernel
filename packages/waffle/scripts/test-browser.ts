@@ -39,6 +39,7 @@ const runners = [
   "tests/network-listener-browser-runner.ts",
   "tests/n1-runtime-net-browser-runner.ts",
   "tests/threads-runtime-browser-runner.ts",
+  "tests/thread-limits-browser-runner.ts",
   "tests/link-browser-runner.ts",
   "tests/display-shm-browser-runner.ts",
   "tests/guest-watch-browser-runner.ts",

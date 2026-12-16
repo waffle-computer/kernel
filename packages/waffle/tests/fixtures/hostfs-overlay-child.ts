@@ -10,7 +10,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { Errno, ROOT_CALLER } from "../../vfs/index.js"
-import { FsMagic } from "../../vfs/hostfs/fs-types.js"
+import { FsMagic } from "../../vfs/kernel/statfs.js"
 import {
   HOST_MOUNT,
   guestList,

@@ -53,10 +53,7 @@ export class LaneSupervisor {
   constructor(options: SupervisorOptions = {}) {
     const limit = options.maxLanes ?? MAX_ADMITTED_LANES
     if (!Number.isInteger(limit) || limit <= 0 || limit > MAX_ADMITTED_LANES) {
-      throw new VfsErrnoError(
-        Errno.EINVAL,
-        `maxLanes must be in 1..${MAX_ADMITTED_LANES} (2 MiB RPC lane cap)`,
-      )
+      throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES}`)
     }
     this.maxLanes = limit
     this.ownerEpoch = options.ownerEpoch ?? 1

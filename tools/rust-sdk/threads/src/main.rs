@@ -90,7 +90,7 @@ fn main() -> io::Result<()> {
     let mode = std::env::args().nth(1).unwrap();
     match mode.as_str() {
         "joins" => joins()?,
-        "stacks" => stacks::check_live(),
+        "stacks" => stacks::check_live(std::env::args().nth(2).unwrap().parse().unwrap()),
         "recovery" => stacks::check_recovery()?,
         "wait" => thread::spawn(park).join().unwrap(),
         "trap" => thread::spawn(|| core::arch::wasm32::unreachable())

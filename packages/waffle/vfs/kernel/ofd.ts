@@ -1,6 +1,7 @@
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { exportsBySlot, selectForClone } from "./fd-selection.js"
-import { OpenAccess } from "../../core/open-access.js"
+import { OpenAccess, type OpenAccessValue } from "../../core/open-access.js"
+import type { PathTargetValue } from "../../core/node-kinds.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LockIdentity, VfsLockManager } from "../locks.js"
 import { allocateFdSlotId } from "../ofd.js"
@@ -85,10 +86,9 @@ const FD_RIGHTS_ALL =
   FD_RIGHT_SET_FLAGS
 
 /** Default kernel descriptor rights for an open of a regular file or directory. */
-export function openRightsForAccess(
-  access: "read" | "write" | "readwrite" | "search",
-  includeIoctl = false,
-): bigint {
+export function openRightsForAccess(access: OpenAccessValue, includeIoctl = false): bigint {
+  // A path-only slot holds one right: `fstat`, and use as the directory of a `*at` call.
+  if (access === OpenAccess.PATH) return FD_RIGHT_STAT
   let rights =
     FD_RIGHT_SEEK |
     FD_RIGHT_STAT |
@@ -105,6 +105,7 @@ export function openRightsForAccess(
 import {
   CanonicalOfd,
   allocateDescriptionId,
+  holdsInode,
   type CanonicalOfdResource,
   type LastRefDrop,
 } from "./canonical-ofd.js"
@@ -183,8 +184,10 @@ export interface SlotDescription {
    */
   readonly kernelStatus: boolean
   readonly characterDevice: boolean
-  /** A filesystem slot naming a directory. */
+  /** A filesystem slot naming a directory, opened or path-only. */
   readonly directory: boolean
+  /** The kind of inode a path-only slot names; undefined for every other slot. */
+  readonly pathTarget: PathTargetValue | undefined
   /** A filesystem slot whose description appends. */
   readonly append: boolean
 }
@@ -214,11 +217,25 @@ export function endpointInstallOptions(
   requested: SlotGrant,
   cloexec: boolean,
 ): SlotInstallOptions {
-  if (resource.kind === OfdResourceKind.VFS || resource.kind === OfdResourceKind.SOCKET_END) {
+  if (
+    resource.kind === OfdResourceKind.VFS ||
+    resource.kind === OfdResourceKind.PATH ||
+    resource.kind === OfdResourceKind.SOCKET_END
+  ) {
     throw new VfsErrnoError(Errno.EINVAL, `${resource.kind} is not an endpoint`)
   }
   const grant = boundEndpointGrant(requested, resource)
   return { cloexec, rights: wasiRightsToKernelMask(grant.base, false), grant }
+}
+
+/**
+ * As Linux's `fdget` hides an `O_PATH` file, a path-only slot is `EBADF` to every rights-gated
+ * operation, before its rights are checked, unless the operation names the inode
+ * (`ProcessFdTable.requireNaming`).
+ */
+function refusePathOnly(entry: ProcessFdEntry): void {
+  if (entry.ofd.resource.kind !== OfdResourceKind.PATH) return
+  throw new VfsErrnoError(Errno.EBADF, `Descriptor ${entry.fd} is path-only`)
 }
 
 /** Pre-reserved FD slot that commits atomically without stranding accepted resources on EMFILE. */
@@ -582,9 +599,30 @@ export class ProcessFdTable {
     if (!entry || entry.ofd.isClosed) {
       throw new VfsErrnoError(Errno.EBADF, `Bad file descriptor ${fd}`)
     }
+    if (requiredRight !== undefined) refusePathOnly(entry)
     if (requiredRight !== undefined && (entry.rights & requiredRight) !== requiredRight) {
       throw new VfsErrnoError(Errno.EACCES, `Descriptor ${fd} lacks required right`)
     }
+    return entry
+  }
+
+  /**
+   * `require` for an operation that only names the descriptor's inode, as Linux allows on an
+   * `O_PATH` file: `fstat`, `fstatfs`, a `*at` dirfd, `fchdir` and `readlinkat(fd, "")`. A
+   * path-only slot passes the same rights check as any other.
+   */
+  requireNaming(fd: number, requiredRight: bigint, call?: DescriptorBorrow): ProcessFdEntry {
+    const entry = this.require(fd, undefined, call)
+    if ((entry.rights & requiredRight) !== requiredRight) {
+      throw new VfsErrnoError(Errno.EACCES, `Descriptor ${fd} lacks required right`)
+    }
+    return entry
+  }
+
+  /** `require` that refuses a path-only slot even for an operation no right gates. */
+  requireOpened(fd: number, call?: DescriptorBorrow): ProcessFdEntry {
+    const entry = this.require(fd, undefined, call)
+    refusePathOnly(entry)
     return entry
   }
 
@@ -618,6 +656,7 @@ export class ProcessFdTable {
     ) {
       throw new VfsErrnoError(Errno.ESTALE, `Descriptor ${fd} slot incarnation mismatch`)
     }
+    if (requiredRight !== undefined) refusePathOnly(entry)
     if (requiredRight !== undefined && (entry.rights & requiredRight) !== requiredRight) {
       throw new VfsErrnoError(Errno.EACCES, `Descriptor ${fd} lacks required right`)
     }
@@ -1204,8 +1243,11 @@ export class ProcessFdTable {
       characterDevice:
         entry.ofd.resource.kind === OfdResourceKind.VFS &&
         entry.ofd.resource.file.device !== undefined,
-      directory:
-        entry.ofd.resource.kind === OfdResourceKind.VFS && entry.ofd.resource.file.directory,
+      directory: holdsInode(entry.ofd.resource) && entry.ofd.resource.file.directory,
+      pathTarget:
+        entry.ofd.resource.kind === OfdResourceKind.PATH
+          ? entry.ofd.resource.file.nodeKind
+          : undefined,
       append: meta.append,
     }
   }

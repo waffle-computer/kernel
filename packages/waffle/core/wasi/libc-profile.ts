@@ -5,6 +5,7 @@ import { CwdRoute } from "./preview1-flags.ts"
 import type { FileStat } from "../filesystem.js"
 import type { Descriptor, Resource } from "../descriptors.js"
 import type { DescriptorPath } from "../fd-reopen.js"
+import { directoryHandle } from "../descriptor-binding.js"
 import { pathByteLength, writePathBytes } from "../path-bytes.js"
 import {
   MEMFD_KNOWN_FLAGS,
@@ -40,6 +41,7 @@ import {
   followsFinal,
   lookupFlags,
   O_CLOEXEC,
+  O_PATH,
   O_NOCTTY,
   O_WRITE,
   wasiReadPathname,
@@ -56,9 +58,10 @@ import {
   type FilestatWriter,
   type StreamIdentity,
 } from "./filestat.js"
-import { withDescriptor } from "./descriptor-call.js"
+import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { pathOpen, resolveMissedPath, withPathDir, type PathDir } from "./paths.js"
 import { isInterruptPending } from "./poll-locks.js"
+import { fdStatfs, pathStatfs, sysinfo } from "./statistics.js"
 import { NodeKinds } from "../node-kinds.js"
 
 /** Extended filestat flag: the mode word carries the inode's permission bits. */
@@ -211,14 +214,17 @@ function namedAccess(
   return descriptorAccess(state, source.resource, amode)
 }
 
-/** As Linux's `access("/proc/self/fd/N")`: the permission N's inode grants, not N's access mode. */
+/**
+ * As Linux's `access("/proc/self/fd/N")`: the permission N's inode grants, not N's access mode. A
+ * path-only N names an inode as an open one does.
+ */
 function descriptorAccess(state: WasiState, resource: Resource, amode: number): AccessAnswer {
   const fs = state.opts.fs
-  if (resource.kind === NodeKinds.DIRECTORY) {
-    const result = fs.access?.(resource.handle, ".", amode, true, wasiRooted(state))
-    return { errno: result?.errno ?? ENOSYS, isDirectory: true }
+  const directory = directoryHandle(resource)
+  if (directory !== undefined) {
+    return { errno: fs.accessInode?.(directory, amode) ?? ENOSYS, isDirectory: true }
   }
-  if (resource.kind !== NodeKinds.FILE) {
+  if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.PATH) {
     return { errno: ownEndpointAccessError(amode), isDirectory: false }
   }
   return { errno: fs.accessInode?.(resource.handle, amode) ?? ENOSYS, isDirectory: false }
@@ -252,8 +258,9 @@ function cwdFchdir(state: WasiState, fd: number): number {
   const fchdir = state.opts.fs.fchdir
   const entry = state.descriptors.get(fd >>> 0)
   if (!entry) return EBADF
-  const resource = entry.resource
-  if (resource.kind !== NodeKinds.DIRECTORY) return ENOTDIR
+  // A path-only directory changes directory too; the kernel checks search permission.
+  const handle = directoryHandle(entry.resource)
+  if (handle === undefined) return ENOTDIR
   const root = cwdRootAuthority(state)
   if (typeof root === "number") return root
   if (!fchdir) return ENOTCAPABLE
@@ -262,7 +269,7 @@ function cwdFchdir(state: WasiState, fd: number): number {
       { entry: root, right: RIGHT_PATH_FILESTAT_GET },
       { entry, right: RIGHT_PATH_FILESTAT_GET },
     ],
-    () => fchdir.call(state.opts.fs, resource.handle),
+    () => fchdir.call(state.opts.fs, handle),
   )
 }
 
@@ -320,7 +327,7 @@ function runtimeFdGetSeals(state: WasiState, fd: number, outSealsPtr: number): n
   if (!fdGetSeals) return ENOSYS
   outSealsPtr >>>= 0
   if (outSealsPtr + Uint32Array.BYTES_PER_ELEMENT > state.memory.bytes().length) return EFAULT
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   const result = fdGetSeals.call(state.opts.fs, entry.resource.handle)
@@ -332,7 +339,7 @@ function runtimeFdGetSeals(state: WasiState, fd: number, outSealsPtr: number): n
 function runtimeFdAddSeals(state: WasiState, fd: number, seals: number): number {
   const fdAddSeals = state.opts.fs.fdAddSeals
   if (!fdAddSeals) return ENOSYS
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   return fdAddSeals.call(state.opts.fs, entry.resource.handle, seals >>> 0)
@@ -356,7 +363,7 @@ function runtimeMmapSharedAttach(
   if (offset !== 0n || length === 0) return EINVAL
   if ((addr & MMAP_SHARED_PAGE_MASK) !== 0 || (length & MMAP_SHARED_PAGE_MASK) !== 0) return EINVAL
   if (addr + length > memLen) return EINVAL
-  const entry = state.descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return ENODEV
   if ((entry.rightsBase & MMAP_SHARED_REQUIRED_RIGHTS) !== MMAP_SHARED_REQUIRED_RIGHTS) {
@@ -390,6 +397,7 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
   state.profiledRoot = rooted
   state.rootedSnapshot = rooted
   const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
+  // `fstat` names the inode, so a path-only descriptor answers it too.
   const fdFilestatExt = (fd: number, ptr: number) =>
     withDescriptor(state.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
       wasi.fdFilestat(entry, ptr, EXTENDED_FILESTAT),
@@ -436,7 +444,7 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
         fdOut,
         (mode >>> 0) & 0o7777,
         undefined,
-        O_NOCTTY | O_WRITE | O_CLOEXEC,
+        O_NOCTTY | O_WRITE | O_CLOEXEC | O_PATH,
       ),
     path_create_directory_mode: (fd: number, ptr: number, len: number, mode: number) =>
       wasi.createDirectory(fd, ptr, len, (mode >>> 0) & 0o7777),
@@ -452,6 +460,9 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
       state.memory.view().setUint32(out, info.cpus, true)
       return SUCCESS
     },
+    fd_statfs: fdStatfs.bind(null, state),
+    path_statfs: pathStatfs.bind(null, state),
+    sysinfo: sysinfo.bind(null, state),
     uname_release: (buf: number, capacity: number) => {
       buf >>>= 0
       capacity >>>= 0

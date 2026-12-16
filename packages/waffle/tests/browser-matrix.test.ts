@@ -25,6 +25,7 @@ const runners = [
   "network-listener",
   "n1-runtime-net",
   "threads-runtime",
+  "thread-limits",
   "link",
   "display-shm",
   "guest-watch",

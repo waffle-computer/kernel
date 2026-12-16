@@ -1,7 +1,5 @@
+import { MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
-
-/** Worker-count policy: secondary thread images the page runs at once, across every process. */
-export const MAX_RUNTIME_THREADS = 8
 
 /** A thread image the page built but has not yet bound to its owner reservation. */
 export interface BuiltThreadImage {

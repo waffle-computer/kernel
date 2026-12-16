@@ -17,7 +17,11 @@ import { ProcfsDriver } from "../procfs.js"
 import { ProcfsSource } from "../kernel/procfs-source.js"
 import { bootClock, bootEpochNs, installBootEpoch } from "../../core/control/boot-clock.js"
 import { checkHostMounts, type HostMounts } from "./host-mount.js"
-import { kernelProcfsSystem, validateKernelMemory } from "./kernel-procfs-system.js"
+import {
+  kernelProcfsSystem,
+  kernelSystemLoad,
+  validateKernelMemory,
+} from "./kernel-procfs-system.js"
 import {
   PublicRootedHandle,
   getOwnedRootedInternals,
@@ -348,6 +352,11 @@ export class VfsKernelWorkerHost {
     this.processTable = new FsContextTable(this.engine, {
       // `/proc` reads the same clock: start times, `uptime` and `btime` share one boot.
       clock: bootClock,
+      systemLoad: () =>
+        kernelSystemLoad(
+          kernelProcfsSystem(bootClock, this.processTable.systemInfo, this.config),
+          this.procfs,
+        ),
       pinRegistry: this.pinRegistry,
       onLastFdClosed,
       onLastRef,

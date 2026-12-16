@@ -7,14 +7,7 @@ import {
   type TtyDeviceIdentity,
 } from "../../core/filesystem.js"
 import { encodePathBytes } from "../../core/path-bytes.js"
-import {
-  FT_CHAR,
-  FT_DIR,
-  FT_FILE,
-  FT_SOCKET,
-  FT_SYMLINK,
-  FT_UNKNOWN,
-} from "../../core/wasi/preview1-flags.js"
+import { inodeFiletype } from "../../core/wasi/filestat.js"
 import {
   E2BIG,
   EACCES,
@@ -165,7 +158,8 @@ function parseTtySlotGeneration(
 function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
   if (stat.kind !== NodeKinds.DEVICE || !stat.version.content.startsWith("dev:c:")) return undefined
   const tag = stat.version.entry
-  if (tag === "dev:ptmx") return { kind: TtyDeviceKind.PTMX }
+  // `/dev/pts/ptmx` is devpts's clone of `/dev/ptmx`: opening either allocates a new pair.
+  if (tag === "dev:ptmx" || tag === "dev:pts:ptmx") return { kind: TtyDeviceKind.PTMX }
   if (tag === "dev:tty") return { kind: TtyDeviceKind.TTY }
   if (tag.startsWith("dev:pts:")) {
     const parsed = parseTtySlotGeneration(tag.slice("dev:pts:".length))
@@ -210,19 +204,6 @@ export function pathStatToFileStat(stat: PathStat): FileStat & { readonly dev: n
   }
 }
 
-/** A dirent's filetype byte. Preview 1 has no FIFO filetype, so a FIFO's dirent is `UNKNOWN`, as
- * its filestat is: wasi-libc's readdir then stats the entry and reports `DT_FIFO` from the
- * extended filestat. A socket's is `SOCKET_STREAM`, which libc reports as `DT_SOCK`. Every devfs
- * device is a character device, as on Linux. */
-function wasiFileTypeByte(kind: NodeKind): number {
-  if (kind === NodeKinds.DEVICE) return FT_CHAR
-  if (kind === NodeKinds.DIRECTORY) return FT_DIR
-  if (kind === NodeKinds.SYMLINK) return FT_SYMLINK
-  if (kind === NodeKinds.SOCKET) return FT_SOCKET
-  if (kind === NodeKinds.FIFO) return FT_UNKNOWN
-  return FT_FILE
-}
-
 /** One `fd_readdir` record: a 24-byte header, then the name bytes. */
 export interface WasiDirent {
   readonly cookie: bigint
@@ -263,7 +244,9 @@ function writeDirentRecord(
   headerView.setBigUint64(start, rec.cookie, true)
   headerView.setBigUint64(start + 8, rec.ino, true)
   headerView.setUint32(start + 16, rec.nameBytes.byteLength, true)
-  headerView.setUint8(start + 20, wasiFileTypeByte(rec.kind))
+  // A FIFO's filetype byte is `UNKNOWN`, as its filestat is: wasi-libc's readdir then stats the
+  // entry and reports `DT_FIFO` from the extended filestat.
+  headerView.setUint8(start + 20, inodeFiletype(rec.kind))
   if (remaining < 24) {
     out.set(headerBuf.subarray(0, remaining), offset)
     return out.byteLength

@@ -9,7 +9,10 @@ import {
 } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { FD_RIGHT_STAT, type CanonicalOfd } from "../kernel/index.js"
+import { holdsInode } from "../kernel/canonical-ofd.js"
 import { statedFile } from "../kernel/ofd-metadata.js"
+import { descriptionStatfs } from "../kernel/ofd-statfs.js"
+import { encodeStatfs, type FilesystemStatus } from "../kernel/statfs.js"
 import { ACCESS_EXEC } from "../permissions.js"
 import {
   accessAt,
@@ -19,12 +22,15 @@ import {
   fsetTimesOpenFile,
   probeAt,
   readlinkAt,
+  readlinkOpenFile,
   realpathAt,
   setTimesDirAt,
   StatAtResultKind,
   statAtWithCacheability,
+  statfsAt,
+  statfsOpenFile,
   truncateOpenFile,
-  type AccessAtResult,
+  type LinkTarget,
   type ProbeAtResult,
   type StatAtResult,
 } from "../engine-wasi-ops.js"
@@ -111,6 +117,9 @@ export async function dispatchWasiOp(
     case VfsOpcode.ACCESS_AT:
       await handleAccessAt(host, contextKey, req, signal)
       return true
+    case VfsOpcode.STATFS_AT:
+      await handleStatfsAt(host, contextKey, req, signal)
+      return true
     default:
       return false
   }
@@ -126,7 +135,7 @@ async function withDirFd<T>(
     return host.processTable.withCwdRef(contextKey, fn)
   }
   const proc = host.processTable.requireProcess(contextKey)
-  const entry = proc.fds.require(dirFd, FD_RIGHT_STAT, host.descriptors)
+  const entry = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
   const ofd = entry.ofd
   const dirRef = extractDirRef(ofd)
   ofd.pinIo()
@@ -249,7 +258,7 @@ function withParentPair<T>(
 }
 
 function extractDirRef(ofd: CanonicalOfd): RetainedDirRef {
-  if (ofd.resource.kind === OfdResourceKind.VFS) {
+  if (holdsInode(ofd.resource)) {
     return { mountId: ofd.resource.file.mountId, dirIno: ofd.resource.file.inode }
   }
   throw new VfsErrnoError(Errno.ENOTDIR, "Descriptor is not a directory")
@@ -794,9 +803,12 @@ async function handleReadlinkAt(
   const dirFd = Number(req.arg0)
   const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
   const epochBefore = host.currentNamespaceEpoch()
-  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    readlinkAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
-  )
+  const res =
+    req.payload.byteLength === 0
+      ? await readlinkDescription(host, contextKey, dirFd, req)
+      : await withDirFd(host, contextKey, dirFd, (cwd) =>
+          readlinkAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
+        )
   if (res.target.byteLength > LANE_PAYLOAD_BYTES) {
     throw new VfsErrnoError(Errno.ENAMETOOLONG, "Symlink target exceeds lane payload")
   }
@@ -812,6 +824,31 @@ async function handleReadlinkAt(
     flags,
     cacheable ? epochAfter : 0,
   )
+}
+
+/**
+ * As Linux's `readlinkat` with an empty path: the link a path-only descriptor names, and ENOENT for
+ * any other descriptor, which names no symbolic link.
+ */
+async function readlinkDescription(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  dirFd: number,
+  req: Phase2OpRequest,
+): Promise<LinkTarget> {
+  if (dirFd < 0) throw new VfsErrnoError(Errno.ENOENT, "Empty path names no symbolic link")
+  const proc = host.processTable.requireProcess(contextKey)
+  const { ofd } = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
+  const resource = ofd.resource
+  if (resource.kind !== OfdResourceKind.PATH || resource.file.nodeKind !== NodeKinds.SYMLINK) {
+    throw new VfsErrnoError(Errno.ENOENT, "Descriptor names no symbolic link")
+  }
+  ofd.pinIo()
+  try {
+    return await readlinkOpenFile(host.engine, resource.file, req.caller)
+  } finally {
+    await ofd.unpinIo()
+  }
 }
 
 const SLASH = 0x2f
@@ -964,7 +1001,8 @@ async function accessDescriptorInode(
     throw new VfsErrnoError(Errno.EINVAL, "An empty-path access takes no path")
   }
   const proc = host.processTable.requireProcess(contextKey)
-  const { ofd } = proc.fds.require(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+  // `faccessat(fd, "", AT_EMPTY_PATH)` reaches the inode a path-only descriptor names too.
+  const { ofd } = proc.fds.requireNaming(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
   const file = statedFile(ofd.resource)
   if (!file) {
     if ((amode & ACCESS_EXEC) !== 0) throw new VfsErrnoError(Errno.EACCES, "Permission denied")
@@ -981,30 +1019,37 @@ async function accessDescriptorInode(
   }
 }
 
-type AccessAttempt =
-  | { readonly ok: true; readonly res: AccessAtResult }
-  | { readonly ok: false; readonly error: VfsErrnoError }
-
-async function runAccessAtAttempt(
+/**
+ * Runs a path lookup and, when it misses with `ENOENT` on a lazily populated path, materializes the
+ * path and runs the lookup once more. Returns `undefined` when the request may no longer finish.
+ */
+async function retryOnLazyMiss<T>(
   host: Phase2DispatchHost,
   cwd: RetainedDirRef | undefined,
   req: Phase2OpRequest,
-  amode: number,
-  follow: boolean,
-  rooted: boolean,
-): Promise<AccessAttempt> {
+  signal: AbortSignal,
+  lookup: () => Promise<T>,
+): Promise<T | undefined> {
+  const lazyPaths = host.lazyPaths
+  const lazyEpochBefore = lazyPaths?.epoch ?? 0
   try {
-    const res = await accessAt(host.engine, req.payload, amode, {
-      follow,
-      caller: req.caller,
-      cwd,
-      rooted,
-    })
-    return { ok: true, res }
+    return await lookup()
   } catch (error) {
-    if (!isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
-    return { ok: false, error }
+    if (!lazyPaths || !isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
+    const logicalPath = lazyPaths.isEmpty
+      ? undefined
+      : await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
+    const retry = await tryMaterializeOrShouldRetry(
+      lazyPaths,
+      logicalPath,
+      lazyEpochBefore,
+      signal,
+      Errno.EINTR,
+    )
+    if (!retry) throw error
   }
+  if (!host.canAdmit()) return undefined
+  return lookup()
 }
 
 async function handleAccessAt(
@@ -1026,33 +1071,65 @@ async function handleAccessAt(
     await accessDescriptorInode(host, contextKey, req, amode)
     return
   }
-  const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
-  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-  const lazyPaths = host.lazyPaths
-  const lazyEpochBefore = lazyPaths?.epoch ?? 0
-  const resolved = await withDirFd(host, contextKey, dirFd, async (cwd) => {
-    const attempt = await runAccessAtAttempt(host, cwd, req, amode, follow, rooted)
-    if (attempt.ok) return attempt.res
-    if (!lazyPaths) throw attempt.error
-    const logicalPath = lazyPaths.isEmpty
-      ? undefined
-      : await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
-    const retry = await tryMaterializeOrShouldRetry(
-      lazyPaths,
-      logicalPath,
-      lazyEpochBefore,
-      signal,
-      Errno.EINTR,
-    )
-    if (!retry) throw attempt.error
-    if (!host.canAdmit()) return undefined
-    return accessAt(host.engine, req.payload, amode, {
-      follow,
-      caller: req.caller,
-      cwd,
-      rooted,
-    })
-  })
+  const options = {
+    follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
+    caller: req.caller,
+    rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
+  }
+  const resolved = await withDirFd(host, contextKey, dirFd, (cwd) =>
+    retryOnLazyMiss(host, cwd, req, signal, () =>
+      accessAt(host.engine, req.payload, amode, { ...options, cwd }),
+    ),
+  )
   if (!resolved) return
   host.finishOk(resolved.isDirectory ? 1n : 0n, 0)
+}
+
+async function handleStatfsAt(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  const known = StatFlagBit.FOLLOW | StatFlagBit.ROOTED | StatFlagBit.EMPTY_PATH
+  if ((req.flags & ~known) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid statfs_at flags")
+  }
+  const status =
+    (req.flags & StatFlagBit.EMPTY_PATH) !== 0
+      ? await statfsDescriptor(host, contextKey, req)
+      : await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+          retryOnLazyMiss(host, cwd, req, signal, () =>
+            statfsAt(host.engine, req.payload, {
+              follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
+              caller: req.caller,
+              cwd,
+              rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
+            }),
+          ),
+        )
+  if (status === undefined || !host.canAdmit()) return
+  host.finishOk(0n, encodeStatfs(status, host.getPayloadView()))
+}
+
+/** `STATFS_AT` with `EMPTY_PATH`: the filesystem the description descriptor `arg0` holds is on. */
+async function statfsDescriptor(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<FilesystemStatus> {
+  if (req.payload.byteLength !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "An empty-path statfs takes no path")
+  }
+  const proc = host.processTable.requireProcess(contextKey)
+  // As Linux allows `fstatfs` on an `O_PATH` file, a path-only slot names its inode here.
+  const { ofd } = proc.fds.requireNaming(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+  const file = statedFile(ofd.resource)
+  if (!file) return descriptionStatfs(ofd.resource)
+  ofd.pinIo()
+  try {
+    return await statfsOpenFile(host.engine, file)
+  } finally {
+    await ofd.unpinIo()
+  }
 }

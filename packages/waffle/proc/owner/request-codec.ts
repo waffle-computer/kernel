@@ -46,7 +46,7 @@ import {
   ThreadOwnerRequestKind,
   type DecodedThreadOwnerRequest,
 } from "./thread-codec.ts"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { FILESYSTEM_RESOURCES, NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { syntheticFileCode, syntheticFileFromCode } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
@@ -147,6 +147,7 @@ export const OwnerRequestKind = objectFreeze({
   REBOOT: 37,
   CLAIM_SIGNALFD: 38,
   SIGQUEUE: 39,
+  TTY_SET_MODE: TtyOwnerRequestKind.TTY_SET_MODE,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -236,6 +237,12 @@ export type DecodedOwnerRequest =
   | {
       readonly kind: typeof OwnerRequestKind.TTY_OPEN_CTTY
       readonly flags: number
+    }
+  | {
+      readonly kind: typeof OwnerRequestKind.TTY_SET_MODE
+      readonly slot: number
+      readonly generation: number
+      readonly mode: number
     }
   | { readonly kind: typeof OwnerRequestKind.FORK_RESERVE }
   | {
@@ -491,10 +498,10 @@ function writeOptionalIncarnation(writer: Writer, value: number | undefined): vo
 
 function writeResource(writer: Writer, resource: WireResource): void {
   if (resource.kind === ResourceKind.VFS) {
-    if (resource.resource !== NodeKinds.FILE && resource.resource !== NodeKinds.DIRECTORY)
-      throw malformed()
+    const tag = FILESYSTEM_RESOURCES.indexOf(resource.resource)
+    if (tag < 0) throw malformed()
     writer.u8(RESOURCE_VFS)
-    writer.u8(resource.resource === NodeKinds.FILE ? 0 : 1)
+    writer.u8(tag)
     // Any non-negative integer: the owner, not the codec, refuses one SPAWN_FDS cannot carry.
     writeIndex(writer, resource.kernelFd)
     return writeOptionalIncarnation(writer, resource.slotIncarnation)
@@ -546,7 +553,8 @@ function writeResource(writer: Writer, resource: WireResource): void {
 function readResource(reader: Reader): WireResource {
   const kind = reader.u8()
   if (kind === RESOURCE_VFS) {
-    const resource = readEnum(reader, "file", "directory")
+    const resource = FILESYSTEM_RESOURCES[reader.u8()]
+    if (resource === undefined) throw malformed()
     const kernelFd = readIndex(reader)
     const slotIncarnation = reader.u32()
     return {
@@ -645,21 +653,25 @@ function writeStageRights(writer: Writer, value: unknown): void {
   writer.u64(value)
 }
 
+/** Open access modes in wire order: each travels as its index. */
+const ACCESS_WIRE_ORDER = objectFreeze([
+  OpenAccess.READ,
+  OpenAccess.WRITE,
+  OpenAccess.READWRITE,
+  OpenAccess.SEARCH,
+  OpenAccess.PATH,
+] as const)
+
 function writeAccess(writer: Writer, value: unknown): void {
-  if (value === OpenAccess.READ) return writer.u8(0)
-  if (value === OpenAccess.WRITE) return writer.u8(1)
-  if (value === OpenAccess.READWRITE) return writer.u8(2)
-  if (value === OpenAccess.SEARCH) return writer.u8(3)
-  throw malformed()
+  const tag = ACCESS_WIRE_ORDER.indexOf(value as OpenOptions["access"])
+  if (tag < 0) throw malformed()
+  writer.u8(tag)
 }
 
 function readAccess(reader: Reader): OpenOptions["access"] {
-  const tag = reader.u8()
-  if (tag === 0) return OpenAccess.READ
-  if (tag === 1) return OpenAccess.WRITE
-  if (tag === 2) return OpenAccess.READWRITE
-  if (tag === 3) return OpenAccess.SEARCH
-  throw malformed()
+  const access = ACCESS_WIRE_ORDER[reader.u8()]
+  if (access === undefined) throw malformed()
+  return access
 }
 
 function optionalBool(object: object, key: string): boolean {
@@ -1232,6 +1244,7 @@ export {
   encodeOwnerTtyOpenSlave,
   encodeOwnerTtyOpenpt,
   encodeOwnerTtyRead,
+  encodeOwnerTtySetMode,
   encodeOwnerTtyWrite,
 } from "../tty/endpoint.ts"
 import { ResourceKind } from "./resource-kind.js"
@@ -1364,6 +1377,13 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const flags = reader.u32()
       reader.end()
       return { kind: OwnerRequestKind.TTY_OPEN_CTTY, flags }
+    }
+    case OwnerRequestKind.TTY_SET_MODE: {
+      const slot = reader.u32()
+      const generation = reader.u32()
+      const mode = reader.u32()
+      reader.end()
+      return { kind: OwnerRequestKind.TTY_SET_MODE, slot, generation, mode }
     }
     case OwnerRequestKind.FORK_RESERVE:
       reader.end()

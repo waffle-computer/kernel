@@ -155,8 +155,8 @@ are estimates based on guest activity and reservations.
   has no estimate of reclaimable memory. Without a declared budget, all three fields report
   4 GiB, the address space of one wasm32 process. Other memory fields report zero.
 - For `/proc/cpuinfo`, the filesystem kernel reads `navigator.hardwareConcurrency` once at startup in both
-  browsers and Node. On Node 26 this equals `os.availableParallelism()`. The kernel reports one to four
-  processors, capped at the per-process pthread limit even when threads are busy. `stat` lists one
+  browsers and Node. On Node 26 this equals `os.availableParallelism()`. The kernel reports one to sixteen
+  processors, half the per-process limit of 32 secondary pthreads, even when threads are busy. `stat` lists one
   `cpuN` row per processor after the aggregate row. Each `cpuinfo` block contains only the
   `processor` number, starting at zero.
 - `/proc/sys/kernel/pid_max` is one past the largest PID the kernel issues.
@@ -288,9 +288,10 @@ itself still receives its whole argv.
 | `/dev/zero` | Reads fill the buffer with zeros. Writes discard the bytes. |
 | `/dev/full` | Reads return zeros. Writes fail with `ENOSPC`, including empty writes. |
 | `/dev/random`, `/dev/urandom` | Both fill reads with random bytes and accept writes without retaining the data. |
-| `/dev/ptmx` | Opens a new pseudoterminal master. |
-| `/dev/pts/N` | Names the slave for PTY number N. |
-| `/dev/tty` | Opens the caller's controlling terminal. |
+| `/dev/ptmx` | Opens a new pseudoterminal master. Root owns it, group tty (gid 5), mode `0666`. |
+| `/dev/pts/N` | Names the slave for PTY number N. It belongs to the master's opener and group tty, mode `0620` until its owner changes it. Opening it fails with `EIO` while the pair is locked. |
+| `/dev/pts/ptmx` | A clone of `/dev/ptmx` owned by root, group root, mode `0000`. Only root can open it. |
+| `/dev/tty` | Opens the caller's controlling terminal. Group tty, mode `0666`. |
 | `/dev/shm` | A separate tmpfs mount with mode `01777` for named shared files. |
 | `/dev/fd` | Link to `/proc/self/fd`, the caller's descriptors. |
 | `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | Links to `/proc/self/fd/0`, `1` and `2`. |
@@ -298,6 +299,10 @@ itself still receives its whole argv.
 A lookup that follows `/dev/fd/N`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` or
 `/proc/self/fd/N` reaches the caller's descriptor itself, as Linux's magic links do, however the
 path reaches the name; see [descriptor path behaviour](../host-abi.md#descriptor-path-behaviour).
+
+Listing `/dev/pts` returns `ptmx` and every allocated pair's number, locked pairs
+included, in name byte order. A pair leaves the listing when its master's last
+descriptor closes.
 
 For character devices, `stat`, `fstat` and directory entries report Preview 1
 filetype 2 (`CHARACTER_DEVICE`). Libc reports `S_IFCHR` and `DT_CHR`.

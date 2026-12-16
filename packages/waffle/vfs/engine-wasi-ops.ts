@@ -4,14 +4,20 @@ import type { VfsEngine } from "./engine.js"
 import {
   admitDriverDescription,
   reconstructCanonicalDirPath,
+  resolveOrCreateOpenTarget,
   retainReopenResources,
   validateOpenTarget,
+  type DescriptionAdmission,
+  type ExistingTarget,
   type MountNode,
+  type OpenTruncation,
+  type ResolvePolicy,
   type RetainedDirRef,
   type WasiEngineHost,
 } from "./engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { namesSyntheticFile } from "./synthetic-file-path.js"
+import { retainWalkedInode, useWalkedInode, vanishedIfGone } from "./walk-retry.js"
 import { toPathStat, type VfsOpenFile } from "./ofd.js"
 import {
   ACCESS_READ,
@@ -20,6 +26,7 @@ import {
   checkInodeAccess,
   normalizeChmodMode,
 } from "./permissions.js"
+import { statfsFlags, type FilesystemStatus } from "./kernel/statfs.js"
 import { ProbeStatus } from "./transport/lane-layout.js"
 import {
   WatchChangeKind,
@@ -29,6 +36,7 @@ import {
   type CallerContext,
   type DirectoryPage,
   type FilesystemDriver,
+  type InodeId,
   type InodeRecord,
   type MountFlags,
   type OpenOptions,
@@ -215,6 +223,37 @@ export async function accessOpenFile(
   return { isDirectory: inode.kind === NodeKinds.DIRECTORY }
 }
 
+/** `statfs` of the filesystem a path names an inode of, as Linux's `user_statfs`. */
+export async function statfsAt(
+  engine: VfsEngine,
+  rawPath: Uint8Array,
+  options: {
+    readonly follow: boolean
+    readonly caller: CallerContext
+    readonly cwd: RetainedDirRef | undefined
+    readonly rooted: boolean
+  },
+): Promise<FilesystemStatus> {
+  const host = engine.wasiOpsHost()
+  const policy = host.policyFor(options.caller, options.follow, options.cwd, options.rooted)
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  return mountStatfs(target.mount, target.inode.ino)
+}
+
+/** `statfs` of the filesystem an open file's inode is on, as Linux's `fd_statfs`. */
+export function statfsOpenFile(engine: VfsEngine, file: VfsOpenFile): Promise<FilesystemStatus> {
+  return mountStatfs(requireMount(engine.wasiOpsHost(), file.mountId), file.inode)
+}
+
+/** The driver's usage of `inode`'s filesystem, the driver's device as its id and the mount's flags. */
+async function mountStatfs(mount: MountNode, inode: InodeId): Promise<FilesystemStatus> {
+  const driver = mount.driver
+  if (!driver.statfs) throw new VfsErrnoError(Errno.ENOSYS, "The filesystem reports no statistics")
+  const usage = await driver.statfs(inode)
+  return { usage, fsid: driver.devId, flags: statfsFlags(mount.flags) }
+}
+
 /** A device accepts writes on a read-only mount: writing it changes no stored file. */
 function checkAccess(
   caller: CallerContext,
@@ -340,6 +379,136 @@ export async function openAtDir(
   return host.openUnder(rawPath, options, policy)
 }
 
+/** What an ordinary open reached, and the truncation an `O_TRUNC` open still owes. */
+export interface OpenedTarget {
+  readonly file: VfsOpenFile
+  readonly pendingTruncate?: OpenTruncation
+}
+
+/**
+ * Open what `rawPath` names, creating it for `O_CREAT`: the walk, the driver's admission of the
+ * description and the mount and inode references the description holds. The truncation an
+ * `O_TRUNC` open asks for is the caller's to run.
+ */
+export async function openTarget(
+  host: WasiEngineHost,
+  rawPath: Uint8Array,
+  options: OpenOptions,
+  policy: ResolvePolicy,
+  assertLive?: () => Promise<void>,
+): Promise<OpenedTarget> {
+  // Revalidate rooted capability liveness inside the commit turn BEFORE any open or truncate.
+  if (assertLive) await assertLive()
+  const { target, createdNow } = await resolveOpenTarget(host, rawPath, options, policy, assertLive)
+  validateOpenTarget({
+    inode: target.inode,
+    mountFlags: target.mount.flags,
+    createdNow,
+    options,
+    caller: policy.caller,
+  })
+  // Pin mount and inode refs BEFORE awaiting async getattr or serialized O_TRUNC.
+  host.retainMountRef(target.mount.id)
+  let inodeRetained = false
+  let admission: DescriptionAdmission | undefined
+  try {
+    retainWalkedInode(target.mount.driver, target.inode)
+    inodeRetained = true
+    if (!options.create) {
+      await useWalkedInode(target.mount.driver.getattr(policy.caller, target.inode.ino))
+    }
+    admission = admitDriverDescription(
+      target.mount.driver,
+      policy.caller,
+      target.inode.ino,
+      options,
+    )
+    if (admission) await admission.admitted
+  } catch (err) {
+    if (inodeRetained) target.mount.driver.releaseOpen(target.inode.ino)
+    await host.releaseMountRef(target.mount.id)
+    // A driver that opens its file by name, as a host directory does, finds the walked inode
+    // gone once a rename replaces it; like `getattr`'s, that ENOENT walks the path again.
+    throw admission && !options.create ? vanishedIfGone(err) : err
+  }
+  const file = host.createOfd(target.mount, target.inode, options, policy.caller, admission?.access)
+  if (!options.truncate || target.inode.kind !== NodeKinds.FILE || createdNow) return { file }
+  return {
+    file,
+    pendingTruncate: { mount: target.mount, inode: target.inode, caller: policy.caller },
+  }
+}
+
+async function resolveOpenTarget(
+  host: WasiEngineHost,
+  rawPath: Uint8Array,
+  options: OpenOptions,
+  policy: ResolvePolicy,
+  assertLive: (() => Promise<void>) | undefined,
+): Promise<{ readonly target: ExistingTarget; readonly createdNow: boolean }> {
+  if (options.create) {
+    return resolveOrCreateOpenTarget({
+      rawPath,
+      options,
+      policy,
+      assertLive,
+      resolveUnified: host.resolve,
+      emitMutation: host.emitMutation,
+    })
+  }
+  const target = await host.resolve(rawPath, {
+    ...policy,
+    allowMissingLeaf: false,
+    followFinal: !options.noFollow,
+  })
+  if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  return { target, createdNow: false }
+}
+
+/**
+ * A path-only open (Linux `O_PATH`). The walk checks search permission on every ancestor, as any
+ * lookup does, and the description retains the inode and its mount. Nothing else is checked or
+ * opened: no permission on the inode itself, no driver description, no FIFO rendezvous, no
+ * truncation, and a final link reached without following is the inode the description names.
+ */
+export async function openPathOnly(
+  host: WasiEngineHost,
+  rawPath: Uint8Array,
+  options: OpenOptions,
+  policy: ResolvePolicy,
+  assertLive?: () => Promise<void>,
+): Promise<VfsOpenFile> {
+  if (assertLive) await assertLive()
+  const target = await host.resolve(rawPath, {
+    ...policy,
+    allowMissingLeaf: false,
+    followFinal: !options.noFollow,
+  })
+  if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  if (options.directory && target.inode.kind !== NodeKinds.DIRECTORY) {
+    throw new VfsErrnoError(Errno.ENOTDIR, "O_DIRECTORY requires a directory target")
+  }
+  host.retainMountRef(target.mount.id)
+  let inodeRetained = false
+  try {
+    retainWalkedInode(target.mount.driver, target.inode)
+    inodeRetained = true
+    await useWalkedInode(target.mount.driver.getattr(policy.caller, target.inode.ino))
+  } catch (err) {
+    if (inodeRetained) target.mount.driver.releaseOpen(target.inode.ino)
+    await host.releaseMountRef(target.mount.id)
+    throw err
+  }
+  return host.createOfd(target.mount, target.inode, options, policy.caller, undefined)
+}
+
+/** A link's text; a magic link's names an open file, not a path, and is never cached. */
+export interface LinkTarget {
+  readonly target: Uint8Array
+  readonly cacheable: boolean
+  readonly magicLink: boolean
+}
+
 /** Read a symlink target relative to an optional directory ref with rooted/confined semantics. */
 export async function readlinkAt(
   engine: VfsEngine,
@@ -349,11 +518,7 @@ export async function readlinkAt(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
   } = {},
-): Promise<{
-  readonly target: Uint8Array
-  readonly cacheable: boolean
-  readonly magicLink: boolean
-}> {
+): Promise<LinkTarget> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
   let cacheable = true
@@ -373,6 +538,17 @@ export async function readlinkAt(
     cacheable: cacheable && !result.magicLink,
     magicLink: result.magicLink,
   }
+}
+
+/** The target of the symbolic link a path-only description names, as `readlinkat(fd, "")` reads it. */
+export async function readlinkOpenFile(
+  engine: VfsEngine,
+  file: VfsOpenFile,
+  caller: CallerContext = ROOT_CALLER,
+): Promise<LinkTarget> {
+  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
+  const result = await mount.driver.readlink(caller, file.inode)
+  return { target: result.target, cacheable: false, magicLink: result.magicLink }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */

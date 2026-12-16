@@ -1,12 +1,6 @@
 import type { SlotGrant } from "./grant.js"
 import { onlineCpuCount } from "../../core/control/thread-limits.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
-import {
-  openRequestedWasiRights,
-  RIGHTS_ALL,
-  RIGHTS_SET_MODE,
-  type AliasRightsPair,
-} from "../../core/rights.js"
 import { encodeBytePath } from "../bytes.js"
 import type { RetainedDirRef, VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -18,21 +12,17 @@ import {
   type ExecutableCwdContext,
 } from "../types.js"
 import {
-  CanonicalOfd,
+  type CanonicalOfd,
   allocateDescriptionId,
   type AnonPipeOfdRegistry,
   type DescriptorBorrow,
-  FD_RIGHT_STAT,
-  MAX_OPEN_FDS_PER_PROCESS,
   ProcessFdTable,
   type ProcessFdEntry,
-  openRightsForAccess,
   type LastRefDrop,
   OfdResourceKind,
 } from "./ofd.js"
-import { installFifo } from "./fifo-install.js"
+import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
-import type { VfsOpenFile } from "../ofd.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
@@ -44,14 +34,12 @@ import {
   buildStageGuestMap,
   collectStagedVfsEntries,
   deleteKfdRightsFrom,
-  openInStagedNamespace,
   StageForkResourceKind,
   StageGuestFdFlag,
   type StageForkResource,
   type StageForkSlot,
   type StageGuestFdSpec,
   type StageVfsEntry,
-  type StagedVirtualOfdMeta,
 } from "./staged-open.js"
 import {
   cloneStageFds,
@@ -66,10 +54,18 @@ import {
   type StageFileAction,
   type StagePreopenSpec,
 } from "./stage-context.js"
-import { OpenAccess } from "../../core/open-access.js"
 import { ForkExitMode } from "./fork-exit-mode.js"
 import { StageActionKind } from "./stage-action-kind.js"
+import {
+  applyStageOpen,
+  installStagePreopens,
+  requireStageRootAuthority,
+  type StageOpenHost,
+  type StageRunState,
+  type SuspendStage,
+} from "./stage-open.js"
 import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
+import type { FsContextTableOptions } from "./process-table-options.js"
 import {
   assertTaskBindable as checkTaskBindable,
   inheritedLineage,
@@ -152,24 +148,6 @@ export interface CreateProcessOptions {
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
 }
 
-export interface FsContextTableOptions {
-  readonly pinRegistry?: PinWordRegistry
-  readonly onLastFdClosed?: (drop: LastRefDrop) => void
-  readonly onLastRef?: (drop: LastRefDrop) => void
-  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
-  readonly onCellRelease?: (cellId: string) => void
-  readonly onContextInherited?: (sourceContextKey: ContextKey, childContextKey: ContextKey) => void
-  readonly onContextRetired?: (contextKey: ContextKey) => void
-  /** Hold the endpoints lanes hand over (`EndpointHolds`). */
-  readonly endpointHolds?: EndpointHoldHooks
-  /** Where FIFO pipes come from, once a page serves them. */
-  readonly fifoPipes?: () => FifoPipes | undefined
-  /** Read a description's shared 4-byte flags word (e.g. live TTY fdflags cell). */
-  readonly readFlagsCell?: (ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>
-  /** What stamps a new process's start time. Absent: the realm's boot clock. */
-  readonly clock?: BootClock
-}
-
 export interface EnterForkChildResult {
   readonly parentContextKey: ContextKey
   readonly childContextKey: ContextKey
@@ -181,17 +159,6 @@ interface ForkChildRecord {
   readonly childContextKey: ContextKey
   readonly authorityTag: number
   readonly borrowedSlotTable: SharedSlotTableWriter | undefined
-}
-
-type SuspendStage = (child: FsContext, parent: FsContext) => AbortSignal
-
-interface StageRunState {
-  readonly parent: FsContext
-  readonly suspend?: SuspendStage
-  readonly guestFds: Map<number, StageGuestFdSpec>
-  readonly virtualOfds: Map<bigint, StagedVirtualOfdMeta>
-  readonly wasiRightsByKfd: Map<number, AliasRightsPair>
-  readonly hasMachineId: boolean
 }
 
 /** A context's caller names the context in `contextKey`, the lane attach key. */
@@ -254,6 +221,7 @@ export class FsContextTable {
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private readonly onLastRef: ((drop: LastRefDrop) => void) | undefined
+  private readonly stageOpen: StageOpenHost
   private readonly anonPipes: AnonPipeOfdRegistry = {
     byKey: new Map(),
     keyByOfd: new WeakMap(),
@@ -272,6 +240,8 @@ export class FsContextTable {
   private readonly clock: BootClock
   /** Boot facts shared by the libc requests and every procfs mount. */
   readonly systemInfo: KernelSystemInfo
+  /** What `sysinfo` reports now, if this kernel serves it. */
+  readonly systemLoad: FsContextTableOptions["systemLoad"]
   /** The FIFOs open now, across every process: loaded on the first FIFO open. */
   private fifoTable: Promise<FifoTable> | undefined
   private nextIncarnation = 1n
@@ -285,6 +255,15 @@ export class FsContextTable {
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
+    this.stageOpen = {
+      table: this,
+      engine,
+      ofdOwner: {
+        pinRegistry: this.pinRegistry,
+        onLastFdClosed: this.onLastFdClosed,
+        onLastRef: this.onLastRef,
+      },
+    }
     this.onFinalRelease = (ofd) => {
       const pipeKey = this.anonPipes.keyByOfd.get(ofd)
       if (pipeKey !== undefined && this.anonPipes.byKey.get(pipeKey) === ofd) {
@@ -299,6 +278,7 @@ export class FsContextTable {
     this.onContextInherited = options?.onContextInherited
     this.onContextRetired = options?.onContextRetired
     this.clock = options?.clock ?? bootClock
+    this.systemLoad = options?.systemLoad
     this.systemInfo = {
       cpus: onlineCpuCount(),
       release: KERNEL_RELEASE,
@@ -659,7 +639,7 @@ export class FsContextTable {
         }
         await staged.fds.releaseDetachedEntries(cloexec)
       }
-      const preopenFds = await this.installStagePreopens(staged, req.preopens ?? [])
+      const preopenFds = await installStagePreopens(this.stageOpen, staged, req.preopens ?? [])
       const vfsEntries = await collectStagedVfsEntries(
         staged.fds,
         runState.virtualOfds,
@@ -748,7 +728,7 @@ export class FsContextTable {
     }
     switch (action.kind) {
       case StageActionKind.OPEN:
-        await this.applyStageOpen(staged, action, runState)
+        await applyStageOpen(this.stageOpen, staged, action, runState)
         return
       case StageActionKind.CLOSE:
         staged.fds.close(action.fd)
@@ -763,7 +743,7 @@ export class FsContextTable {
         return
       }
       case StageActionKind.CHDIR:
-        this.requireStageRootAuthority(staged, action.rootFd)
+        requireStageRootAuthority(this.engine, staged, action.rootFd)
         await this.chdir(staged.contextKey, action.path)
         return
       case StageActionKind.FCHDIR:
@@ -785,21 +765,6 @@ export class FsContextTable {
     }
   }
 
-  private requireStageRootAuthority(staged: FsContext, rootFd: number | undefined): void {
-    if (rootFd === undefined) return
-    const entry = staged.fds.get(rootFd)
-    if (!entry || entry.ofd.isClosed || entry.ofd.resource.kind !== OfdResourceKind.VFS) {
-      throw new VfsErrnoError(Errno.EACCES, `Root preopen descriptor ${rootFd} is not open`)
-    }
-    if ((entry.rights & FD_RIGHT_STAT) === 0n) {
-      throw new VfsErrnoError(Errno.EACCES, "Root preopen lacks stat authority")
-    }
-    const file = entry.ofd.resource.file
-    if (!this.engine.isRootDirectory(file.mountId, file.inode)) {
-      throw new VfsErrnoError(Errno.EACCES, "Root preopen does not name the filesystem root")
-    }
-  }
-
   private async applyStageFchdir(
     staged: FsContext,
     action: Extract<StageFileAction, { readonly kind: "fchdir" }>,
@@ -808,10 +773,10 @@ export class FsContextTable {
     if (!entry || entry.ofd.isClosed) {
       throw new VfsErrnoError(Errno.EBADF, `Bad file descriptor ${action.fd}`)
     }
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    if (!holdsInode(entry.ofd.resource)) {
       throw new VfsErrnoError(Errno.ENOTDIR, `Descriptor ${action.fd} is not a directory`)
     }
-    this.requireStageRootAuthority(staged, action.rootFd)
+    requireStageRootAuthority(this.engine, staged, action.rootFd)
     await this.fchdir(staged.contextKey, action.fd)
   }
 
@@ -833,212 +798,6 @@ export class FsContextTable {
       if (err instanceof VfsErrnoError || err instanceof TypeError) return undefined
       throw err
     }
-  }
-
-  private async applyStageOpen(
-    staged: FsContext,
-    action: Extract<StageFileAction, { readonly kind: "open" }>,
-    runState: StageRunState,
-  ): Promise<void> {
-    if (
-      !Number.isInteger(action.targetFd) ||
-      action.targetFd < 0 ||
-      action.targetFd >= MAX_OPEN_FDS_PER_PROCESS
-    ) {
-      throw new VfsErrnoError(Errno.EBADF, `Invalid target descriptor ${action.targetFd}`)
-    }
-    this.requireStageRootAuthority(staged, action.rootFd)
-    const rootCap =
-      action.rootFd === undefined
-        ? RIGHTS_ALL | RIGHTS_SET_MODE
-        : staged.fds.require(action.rootFd).grant.inheriting
-    // Every staged open closes its kernel target before lookup. Only exact
-    // actions also have a guest number to hide from aliases such as /dev/fd/N.
-    if (action.guestFd !== undefined) runState.guestFds.delete(action.guestFd)
-    staged.fds.closeIfCurrent(action.targetFd)
-    runState.wasiRightsByKfd.delete(action.targetFd)
-    const requestedRights = action.rights ?? openRightsForAccess(action.options.access)
-    const allowFifo = runState.suspend !== undefined
-    const defaultWasi = openRequestedWasiRights(action.options.access, RIGHTS_ALL | RIGHTS_SET_MODE)
-    const wasiRightsBase = action.wasiRightsBase ?? defaultWasi.base
-    const wasiRightsInheriting = action.wasiRightsInheriting ?? defaultWasi.inheriting
-    let ofd: CanonicalOfd
-    let rights = requestedRights
-    let retain = false
-    let finalWasiRights: AliasRightsPair | undefined
-    if (action.rootFd !== undefined) {
-      const opened = await this.withCwdRef(staged.contextKey, (cwd) =>
-        openInStagedNamespace(
-          {
-            engine: this.engine,
-            caller: staged.caller,
-            cwd,
-            fds: staged.fds,
-            guestFds: runState.guestFds,
-            virtualOfds: runState.virtualOfds,
-            hasMachineId: runState.hasMachineId,
-            pinRegistry: this.pinRegistry,
-            onLastFdClosed: this.onLastFdClosed,
-            onLastRef: this.onLastRef,
-          },
-          {
-            path: action.path,
-            options: action.options,
-            nonBlock: action.nonBlock,
-            rights: requestedRights,
-            wasiRightsBase,
-            wasiRightsInheriting,
-          },
-          allowFifo,
-        ),
-      )
-      if ("fifo" in opened)
-        return this.installStageFifo(staged, runState, action, opened.fifo, rootCap)
-      ofd = opened.ofd
-      rights = opened.rights
-      retain = opened.retain
-      finalWasiRights = { base: opened.wasiRightsBase, inheriting: opened.wasiRightsInheriting }
-    } else {
-      const file = await this.withCwdRef(staged.contextKey, (cwd) =>
-        this.engine.openPath(
-          encodeBytePath(action.path),
-          allowFifo ? { ...action.options, fifo: true } : action.options,
-          staged.caller,
-          cwd,
-        ),
-      )
-      if (file.fifo) return this.installStageFifo(staged, runState, action, file, rootCap)
-      ofd = new CanonicalOfd(
-        { kind: "vfs", file },
-        {
-          nonBlock: action.nonBlock,
-          pinRegistry: this.pinRegistry,
-          onLastFdClosed: this.onLastFdClosed,
-          onLastRef: this.onLastRef,
-        },
-      )
-    }
-    try {
-      if (!staged.alive) {
-        throw new VfsErrnoError(
-          Errno.ESRCH,
-          `Staged process ${staged.contextKey} retired during open`,
-        )
-      }
-      staged.fds.installAt(action.targetFd, ofd, {
-        cloexec: action.cloexec,
-        rights,
-        retain,
-      })
-      if (finalWasiRights) runState.wasiRightsByKfd.set(action.targetFd, finalWasiRights)
-      else runState.wasiRightsByKfd.delete(action.targetFd)
-      this.bindStageGuestFd(
-        runState,
-        action,
-        finalWasiRights ?? { base: wasiRightsBase, inheriting: 0n },
-      )
-    } catch (err) {
-      if (!retain) await ofd.drop().catch(() => {})
-      throw err
-    }
-  }
-
-  private bindStageGuestFd(
-    state: StageRunState,
-    action: Extract<StageFileAction, { readonly kind: "open" }>,
-    grant: AliasRightsPair,
-  ): void {
-    if (action.guestFd === undefined) return
-    state.guestFds.set(action.guestFd, {
-      guestFd: action.guestFd,
-      flags: StageGuestFdFlag.IS_VFS,
-      ref: action.targetFd,
-      rightsBase: grant.base,
-      rightsInheriting: grant.inheriting,
-    })
-  }
-
-  private async installStageFifo(
-    staged: FsContext,
-    state: StageRunState,
-    action: Extract<StageFileAction, { readonly kind: "open" }>,
-    file: VfsOpenFile,
-    rootCap: bigint,
-  ): Promise<void> {
-    const { parent } = state
-    let signal: AbortSignal
-    try {
-      signal = staged.continuation?.cancel.signal ?? state.suspend!(staged, parent)
-    } catch (error) {
-      await file.close({ skipPosixRelease: true }).catch(() => {})
-      throw error
-    }
-    const requested = openRequestedWasiRights(action.options.access, rootCap)
-    const rights = action.rights ?? openRightsForAccess(action.options.access)
-    const base = rights === 0n ? 0n : requested.base & (action.wasiRightsBase ?? requested.base)
-    const fd = await installFifo(this, {
-      file,
-      contextKey: parent.contextKey,
-      options: action.options,
-      nonBlock: action.nonBlock,
-      cloexec: action.cloexec,
-      signal,
-      authorize: () => ({ base, inheriting: 0n }),
-      commit(ofd, options) {
-        if (!staged.alive || !parent.alive) throw new VfsErrnoError(Errno.ESRCH)
-        return staged.fds.installAt(action.targetFd, ofd, {
-          ...options,
-          rights: options.rights! & rights,
-        })
-      },
-    })
-    const { grant } = staged.fds.require(fd)
-    state.wasiRightsByKfd.set(fd, grant)
-    this.bindStageGuestFd(state, action, grant)
-  }
-
-  private async installStagePreopens(
-    staged: FsContext,
-    preopens: readonly StagePreopenSpec[],
-  ): Promise<number[]> {
-    const fds: number[] = []
-    for (let i = 0; i < preopens.length; i++) {
-      const spec = preopens[i]!
-      const file = await this.withCwdRef(staged.contextKey, (cwd) =>
-        this.engine.openPath(
-          encodeBytePath(spec.path),
-          { access: OpenAccess.READ, directory: true },
-          staged.caller,
-          cwd,
-        ),
-      )
-      const ofd = new CanonicalOfd(
-        { kind: "vfs", file },
-        {
-          pinRegistry: this.pinRegistry,
-          onLastFdClosed: this.onLastFdClosed,
-          onLastRef: this.onLastRef,
-        },
-      )
-      try {
-        if (!staged.alive) {
-          throw new VfsErrnoError(
-            Errno.ESRCH,
-            `Staged process ${staged.contextKey} retired during preopen install`,
-          )
-        }
-        const fd = staged.fds.install(ofd, {
-          minFd: spec.minFd ?? 3,
-          cloexec: false,
-          rights: spec.rights,
-        })
-        fds.push(fd)
-      } catch (err) {
-        await ofd.drop().catch(() => {})
-        throw err
-      }
-    }
-    return fds
   }
 
   /**
@@ -1471,7 +1230,8 @@ export class FsContextTable {
     if (!entry || entry.ofd.isClosed) {
       throw new VfsErrnoError(Errno.EBADF, `Bad file descriptor ${dirFd}`)
     }
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    // A path-only directory changes directory too: `retainDirectory` checks search permission.
+    if (!holdsInode(entry.ofd.resource)) {
       throw new VfsErrnoError(Errno.ENOTDIR, `Descriptor ${dirFd} is not a directory`)
     }
     const file = entry.ofd.resource.file

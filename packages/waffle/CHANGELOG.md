@@ -1,5 +1,19 @@
 # @waffle-os/runtime
 
+## 0.0.197
+
+### Patch Changes
+
+- ee63d37: Guests can open path-only descriptors, as Linux's `O_PATH` does: `runtime_fs.path_open_mode` takes the `O_PATH` oflag (128), and spawn file actions open path-only for libc's `O_PATH`, `O_SEARCH` and `O_EXEC`. The descriptor names an inode without opening it, so a FIFO does not wait, `/dev/ptmx` allocates no terminal and a mode-`0000` file opens. It answers `fstat`, `fchdir`, `readlinkat(fd, "")` and use as a `*at` directory, and every other descriptor call fails `EBADF`. It survives `dup`, fork, exec (subject to close-on-exec), threads and spawn.
+- d719c8f: Pseudoterminals match a Linux devpts mount. Opening a locked slave or calling `TIOCGPTPEER` on a locked pair fails with `EIO`, and `TIOCGPTLCK` reads the lock. `/dev/pts` lists `ptmx` and every allocated pair, and `/dev/pts/ptmx` is a root-only clone of `/dev/ptmx`. Slaves, `/dev/ptmx` and `/dev/tty` belong to the tty group (gid 5), slaves start at mode `0620`, and a slave's owner can change its mode with `chmod` or `fchmod`.
+
+## 0.0.196
+
+### Patch Changes
+
+- bddb518: Every process reads `CLOCK_MONOTONIC` from runtime boot, the same zero `/proc/uptime`, `btime` and process start times use. A guest started seconds after boot now reads seconds rather than milliseconds, readings exchanged between processes keep causal order, an absolute monotonic deadline set in one process fires at the same instant for another, and `ps` no longer prints a negative elapsed time.
+- d8c68f6: An OPFS workspace close now completes on the I/O Worker's reply. A Worker that is still closing handles is no longer reported as "OPFS I/O worker close timed out" 1.5 seconds after it started; the close fails only when the Worker stays silent for a full queue wait.
+
 ## 0.0.195
 
 ### Patch Changes

@@ -1,4 +1,5 @@
 import { objectFreeze } from "../proc/intrinsics/core.js"
+import type { FilesystemUsage } from "./kernel/statfs.js"
 export type BytePath = string | Uint8Array
 export type InodeId = bigint
 export type MountId = string
@@ -156,7 +157,7 @@ export const ROOT_CALLER: CallerContext = Object.freeze({
 })
 
 export interface OpenOptions {
-  readonly access: "read" | "write" | "readwrite" | "search"
+  readonly access: "read" | "write" | "readwrite" | "search" | "path"
   readonly create?: boolean
   readonly exclusive?: boolean
   readonly truncate?: boolean
@@ -632,6 +633,14 @@ export interface FilesystemDriver {
 
   /** Optional rollback notification hook for namespace-wide linearized walks. */
   onRollback?(listener: () => void): () => void
+
+  /**
+   * What `statfs` reports about the filesystem `inode` lives on. It takes the inode because one
+   * driver can serve several Linux filesystems: devfs answers devpts beneath `/dev/pts`. The mount
+   * adds the identity and flags. A driver without it answers `ENOSYS`, as a Linux superblock without
+   * `->statfs` does.
+   */
+  statfs?(inode: InodeId): Promise<FilesystemUsage>
 
   release(): Promise<void>
 }

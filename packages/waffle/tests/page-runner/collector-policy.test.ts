@@ -182,6 +182,7 @@ for (const command of commands) {
     const expected = {
       notification: { case: 60_000, run: 450_000 },
       "guest-watch": { case: 120_000, run: 510_000 },
+      "thread-limits": { case: 300_000, run: 690_000 },
     }[command.suite]
     expect(budgets.case).toBe(expected.case)
     expect(budgets.run).toBe(expected.run)

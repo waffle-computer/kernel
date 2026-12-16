@@ -1,4 +1,4 @@
-import { OpenAccess } from "./open-access.ts"
+import { OpenAccess, type OpenAccessValue } from "./open-access.ts"
 export const RIGHTS_NONE = 0n
 export const RIGHTS_ALL = 0x1fff_ffffn
 export const RIGHT_FD_DATASYNC = 0x1n
@@ -37,7 +37,33 @@ export const RIGHT_SOCK_ACCEPT = 0x2000_0000n
 export const RIGHT_FD_FILESTAT_SET_MODE = 0x1_0000_0000n
 export const RIGHT_PATH_FILESTAT_SET_MODE = 0x2_0000_0000n
 export const RIGHTS_SET_MODE = RIGHT_FD_FILESTAT_SET_MODE | RIGHT_PATH_FILESTAT_SET_MODE
-export const RIGHTS_TTY = RIGHTS_ALL & ~(RIGHT_FD_SEEK | RIGHT_FD_TELL)
+/**
+ * A terminal's rights. wasi-libc's isatty() reads a character device without seek or tell rights;
+ * `fchmod` of a pseudoterminal slave needs no access mode, as on Linux.
+ */
+export const RIGHTS_TTY =
+  (RIGHTS_ALL | RIGHT_FD_FILESTAT_SET_MODE) & ~(RIGHT_FD_SEEK | RIGHT_FD_TELL)
+/**
+ * The rights a path-only descriptor (`O_PATH`) can hold: every path right, so it can be the
+ * directory of a `*at` call, and `fstat`. It never holds a read, readdir or write right.
+ */
+export const RIGHTS_PATH_ONLY =
+  RIGHT_PATH_CREATE_DIRECTORY |
+  RIGHT_PATH_CREATE_FILE |
+  RIGHT_PATH_LINK_SOURCE |
+  RIGHT_PATH_LINK_TARGET |
+  RIGHT_PATH_OPEN |
+  RIGHT_PATH_READLINK |
+  RIGHT_PATH_RENAME_SOURCE |
+  RIGHT_PATH_RENAME_TARGET |
+  RIGHT_PATH_FILESTAT_GET |
+  RIGHT_PATH_FILESTAT_SET_SIZE |
+  RIGHT_PATH_FILESTAT_SET_TIMES |
+  RIGHT_PATH_SYMLINK |
+  RIGHT_PATH_REMOVE_DIRECTORY |
+  RIGHT_PATH_UNLINK_FILE |
+  RIGHT_PATH_FILESTAT_SET_MODE |
+  RIGHT_FD_FILESTAT_GET
 
 export interface AliasRightsPair {
   readonly base: bigint
@@ -53,9 +79,11 @@ const OPEN_WRITE_RIGHTS =
  * mode authorized by a directory with `rootInheriting` (matching `wasi-libc` `openat`).
  */
 export function openRequestedWasiRights(
-  access: "read" | "write" | "readwrite" | "search",
+  access: OpenAccessValue,
   rootInheriting: bigint,
 ): AliasRightsPair {
+  if (access === OpenAccess.PATH)
+    return { base: RIGHTS_PATH_ONLY & rootInheriting, inheriting: rootInheriting }
   let max = (RIGHTS_ALL | RIGHTS_SET_MODE) & ~(OPEN_READ_RIGHTS | OPEN_WRITE_RIGHTS)
   if (access === OpenAccess.READ || access === OpenAccess.READWRITE) max |= OPEN_READ_RIGHTS
   if (access === OpenAccess.WRITE || access === OpenAccess.READWRITE) max |= OPEN_WRITE_RIGHTS
