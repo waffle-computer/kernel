@@ -42,6 +42,10 @@ export const DEFAULT_RUNTIME_OPFS_HANDLES = 32
  * held, unless the opener sets its own budget.
  */
 export const DEFAULT_HANDOFF_TIMEOUT_MS = 20_000
-// Allow for a full pool of dirty handles and message delivery. A close aborts handoff waits first.
+/**
+ * How long an I/O Worker may stay silent on a queued request: a full pool of dirty handles plus
+ * message delivery. A closing disk restarts it on each close notice, so only a Worker that stops
+ * reporting counts as hung; the close itself completes on the Worker's reply. A close aborts
+ * handoff waits first.
+ */
 export const OPFS_QUEUE_WAIT_MS = 10_000
-export const OPFS_CLOSE_GRACE_MS = 1_500
