@@ -1412,6 +1412,12 @@ jobs:
           export C_THREAD_FIXTURE_DIR="$c_thread_root/fixture"
           bun packages/waffle/scripts/build-c-thread-fixture.ts "$C_THREAD_FIXTURE_DIR" >/dev/null
           bun packages/waffle/tests/c-threads-runtime-browser-runner.ts --case pair chromium
+      - name: Run the 3.75 GiB shared-memory guest in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+        run: bun packages/waffle/tests/large-memory-browser-runner.ts chromium
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
