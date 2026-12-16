@@ -659,6 +659,7 @@ jobs:
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/fixtures/wasi-cat.ts"
               - "packages/waffle/tests/threads-guest-module.ts"
+              - "packages/waffle/tests/fixtures/scaled-wasm.ts"
               - "packages/waffle/core/wasi/preview1-flags.ts"
               # The interrupt pass's differential test runs the TypeScript rewriter it ports, and
               # the CLI's prepared test loads the tool's output through the runtime's prepared path.
