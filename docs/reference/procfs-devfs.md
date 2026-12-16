@@ -14,8 +14,10 @@ live. A reaped process disappears.
 | --- | --- |
 | `cmdline` | Arguments separated and terminated by NUL bytes, up to 4096 bytes. |
 | `comm` | Task name followed by a newline. |
+| `cwd` | Link to the working directory. |
 | `exe` | Link to the executable once Waffle resolves it to a file. |
-| `fd/N` | Link for open descriptor N. |
+| `fd/N` | Link for open descriptor N, with [Linux's text](#descriptor-link-text). |
+| `root` | Link to `/`, the root every path the process walks starts from. |
 | `stat`, `statm` | Process statistics and memory estimates. |
 | `status` | Named fields for state, IDs, credentials and thread count. |
 | `task/<tid>/` | One thread's `comm`, `stat` and `status`. |
@@ -190,12 +192,38 @@ across reap keeps that owner and its mode. The `task` directory has two links on
 are gone. The pid directory falls back to root ownership, as in Linux's `pid_getattr`. A held `cmdline`
 still reports size 0, so `SEEK_END` returns 0.
 
-An `exe` link reports size 0. A descriptor's `fd/N` link reports size 64 and mode
+An `exe`, `cwd` or `root` link reports size 0. A descriptor's `fd/N` link reports size 64 and mode
 0500 for read, 0300 for write, 0700 for both or 0000 for search only. Neither size
 measures the target. A held descriptor link keeps its size even after the descriptor
 closes or the process is reaped. Reading either held link fails with
 `ENOENT` for a zombie and `EACCES` after reap, following Linux 6.18. Linux 7.2 returns
 `ENOENT` in both cases. A fresh path lookup after reap fails with `ENOENT`.
+
+### Descriptor link text
+
+`readlink` of `/proc/<pid>/fd/N` names the open file as Linux does. The text is a name and grants
+nothing: opening `/proc/self/fd/N` or `/dev/fd/N` reaches the caller's own descriptor N, never the
+file the text names.
+
+| Descriptor | Link text |
+| --- | --- |
+| A regular file or directory | Its path now, from its first remaining name, or ` (deleted)` alone once it has none |
+| A `memfd_create` file | `/memfd:<name> (deleted)` |
+| A named FIFO | The FIFO's path |
+| A pipe end | `pipe:[N]`, where N is the pipe's `st_ino`, which both ends share |
+| A socket | `socket:[N]`, where N is the socket's `st_ino` |
+| A pseudoterminal master | `/dev/ptmx` |
+| A pseudoterminal slave | `/dev/pts/N` |
+| `/dev/tty` | `/dev/tty` |
+| `/dev/null` and other devices | The devfs path, such as `/dev/null` or `/dev/zero` |
+| A synthetic `/etc` file | Its path, such as `/etc/hosts` |
+| An `eventfd`, `timerfd`, `signalfd` or `epoll` descriptor | `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, `anon_inode:[signalfd]` or `anon_inode:[eventpoll]` |
+| A stream the host serves, such as the page's stdio | `anon_inode:[host-stream]` |
+
+A `stat` of a terminal's text reports the descriptor's own device and inode, which musl's
+`ttyname` checks. Linux keeps the name a file was opened by, so it can print an unlinked file's old
+path or the name used to open a hard-linked file; Waffle prints the first remaining name or
+` (deleted)` alone. A removed working directory reads ` (deleted)` the same way.
 
 Random access differs from Linux on purpose. Linux renders again when `lseek` or `pread` moves to
 an offset other than where the last read stopped. Waffle serves the kept render for every offset
@@ -263,6 +291,12 @@ itself still receives its whole argv.
 | `/dev/pts/N` | Names the slave for PTY number N. |
 | `/dev/tty` | Opens the caller's controlling terminal. |
 | `/dev/shm` | A separate tmpfs mount with mode `01777` for named shared files. |
+| `/dev/fd` | Link to `/proc/self/fd`, the caller's descriptors. |
+| `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | Links to `/proc/self/fd/0`, `1` and `2`. |
+
+A lookup that follows `/dev/fd/N`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` or
+`/proc/self/fd/N` reaches the caller's descriptor itself, as Linux's magic links do, however the
+path reaches the name; see [descriptor path behaviour](../host-abi.md#descriptor-path-behaviour).
 
 For character devices, `stat`, `fstat` and directory entries report Preview 1
 filetype 2 (`CHARACTER_DEVICE`). Libc reports `S_IFCHR` and `DT_CHR`.

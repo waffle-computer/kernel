@@ -86,6 +86,7 @@ async function openRawOpfsDisk(
       incarnation: 1,
       create: options.create,
       readOnly: options.readOnly,
+      handoffMs: options.host.handoffMs,
       signal: combined,
     })
     return { disk, close }
@@ -130,6 +131,7 @@ export async function openWorkspaceDisk(
       gid: DEFAULT_GUEST_GID,
     })
     driver = await raceAbort(openDriver, options.signal, "Workspace open cancelled")
+    raw.disk.endStartup()
   } catch (error) {
     if (driver) await driver.release().catch(() => {})
     await raw?.close().catch(() => {})
@@ -214,11 +216,7 @@ export async function authorizeWorkspaceMeta(
       source: options.source ?? {},
     })
   } catch (error) {
-    if (
-      options.allowUnformatted &&
-      error instanceof VfsErrnoError &&
-      error.errno === Errno.ENOENT
-    ) {
+    if (options.allowUnformatted && (isMissing(error) || isCorrupt(error))) {
       return async () => {}
     }
     throw error
@@ -231,6 +229,52 @@ export async function authorizeWorkspaceMeta(
     await raw.close().catch(() => {})
     throw error
   }
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof VfsErrnoError && error.errno === Errno.ENOENT
+}
+
+function isCorrupt(error: unknown): boolean {
+  return error instanceof CorruptDiskError && error.code === "CORRUPT_DISK"
+}
+
+/**
+ * Erase the named root `id` if its mount fails `CORRUPT_DISK`, while the caller holds its exclusive
+ * workspace lock. The volume is first opened the way a boot opens it, crash recovery included, so a
+ * volume that opens fails `EINVAL`, a newer build's volume fails `UNSUPPORTED_FORMAT`, and any other
+ * failure, a failed read among them, propagates, each leaving the volume in place. Only
+ * `CorruptDiskError("CORRUPT_DISK")`, raised from what was read, erases. A volume that does not
+ * exist is already erased.
+ */
+export async function eraseCorruptVolume(
+  id: WorkspaceId,
+  options: { readonly host?: OpfsIoHost; readonly source?: OpfsSource },
+): Promise<void> {
+  let opened: OpenedWorkspaceDisk
+  try {
+    opened = await openWorkspaceDisk(id, {
+      create: false,
+      readOnly: false,
+      wait: false,
+      heldLock: true,
+      ...options,
+    })
+  } catch (error) {
+    if (isMissing(error)) return
+    if (!isCorrupt(error)) throw publicFormatError(error)
+    await removeOpfsVolumeDirectory(id)
+    return
+  }
+  await opened.close()
+  throw new VfsErrnoError(Errno.EINVAL, `Workspace ${id} opens, so it is not corrupt`)
+}
+
+function publicFormatError(error: unknown): unknown {
+  if (error instanceof CorruptDiskError && error.code === "UNSUPPORTED_FORMAT") {
+    return new UnsupportedFormatError(error.message)
+  }
+  return error
 }
 
 /** Idempotently delete `<OPFS root>/waffle-disks/<id>` (`NotFoundError` = ok). */

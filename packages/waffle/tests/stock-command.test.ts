@@ -5,7 +5,11 @@ import { resolve } from "node:path"
 import { spawnSync } from "node:child_process"
 import wabt from "wabt"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.ts"
-import { runWasiCommand } from "../../../tools/program-wasi-command.ts"
+import {
+  CANNOT_EXECUTE,
+  runWasiCommand,
+  StockHostUnavailableError,
+} from "../../../tools/program-wasi-command.ts"
 import { loadStockLocks } from "../../../tools/program-wasi-locks.ts"
 import { guestPathOf } from "../../../tools/program-wasi-kernel.ts"
 
@@ -26,14 +30,14 @@ function compile(wat: string) {
   }
 }
 
-function invoke(wat: string, options: string[] = []) {
+function invoke(wat: string, options: string[] = [], host = "node") {
   const directory = mkdtempSync(
     resolve(process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir(), "waffle-stock-"),
   )
   try {
     const path = resolve(directory, "guest.wasm")
     writeFileSync(path, compile(wat))
-    return spawnSync("node", [runner].concat(options, "--", path), {
+    return spawnSync(host, [runner].concat(options, "--", path), {
       encoding: "utf8",
       timeout: 30000,
     })
@@ -72,6 +76,20 @@ test("imported memory routes the command to the kernel; the stock host still ref
       runWasiCommand(compile(imports + entries), { args: [], env: {}, preopens: {}, locks }),
     ).toThrow("stock commands require private")
   }
+})
+
+// Bun's node:wasi ignores returnOnExit: start() returns nothing, and proc_exit ends the whole
+// process, so the stock host would lose the exit status and every check made after the guest.
+test("the stock host refuses Bun instead of skipping its post-exit checks", async () => {
+  // The guest never reads the clock, so --require-clock-read must not report success.
+  const cli = invoke(route + command, ["--require-clock-read"], "bun")
+  expect(cli.status, cli.stderr).toBe(CANNOT_EXECUTE)
+  expect(cli.stderr).toContain("StockHostUnavailableError")
+  expect(cli.stderr).toContain("Node")
+  const locks = await loadStockLocks()
+  expect(() =>
+    runWasiCommand(compile(route + command), { args: [], env: {}, preopens: {}, locks }),
+  ).toThrow(StockHostUnavailableError)
 })
 
 test("a relative --dir name leaves the default working directory at /", () => {

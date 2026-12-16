@@ -881,7 +881,8 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
   })
 
   test("P0 #2: timed-out catalog write with throwing terminate() keeps catalog lock & handle permit held until retirement retry succeeds", async () => {
-    const host = new OpfsIoHost(4, 30)
+    // No handoff budget, so a hung catalog request times out after the 30 ms queue wait.
+    const host = new OpfsIoHost(4, 30, 0)
     const rootGate = Promise.withResolvers<void>()
     let getDirCalls = 0
     storage.setGetDirectory(async () => {
@@ -955,7 +956,8 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
   })
 
   test("R2 P1 #3: queued catalog transaction unblocks automatically after transient terminate() failure without manual retry", async () => {
-    const host = new OpfsIoHost(4, 30)
+    // No handoff budget, so a hung catalog request times out after the 30 ms queue wait.
+    const host = new OpfsIoHost(4, 30, 0)
     const rootGate = Promise.withResolvers<void>()
     const enteredWorkerRoot = Promise.withResolvers<void>()
     let getDirCalls = 0

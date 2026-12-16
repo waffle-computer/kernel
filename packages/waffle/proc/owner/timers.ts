@@ -24,15 +24,16 @@ import {
 import { claimOutcome, readOutcome } from "../outcome.js"
 import {
   checkedSignalNumber,
-  clearAllTimerPendingBits,
+  clearAllQueuedPendingBits,
   clearSignalPendingBit,
-  clearTimerPendingBit,
+  clearQueuedPendingBit,
   defaultSignalTerminates,
+  demoteQueuedPending,
   isCatchableSignal,
   publishSignal,
   publishTimerPendingBit,
   isDeliverableCell,
-  isWaitableTimerCell,
+  isWaitableQueuedCell,
   SignalDisposition,
   STOP_SIGNALS,
   stopsByDefault,
@@ -44,7 +45,7 @@ import {
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 import {
   DELAYTIMER_MAX,
-  encodeClaimTimerSignalReply,
+  encodeClaimQueuedSignalReply,
   encodeItimerspecReply,
   encodeItimervalReply,
   ItimerWhich,
@@ -55,7 +56,9 @@ import {
   TimerClock,
   TimerNotify,
   TimerOwnerRequestKind,
-  type ClaimedTimerSignal,
+  SiCode,
+  type ClaimedQueuedSignal,
+  type ClaimedQueuedValue,
   type DecodedTimerOwnerRequest,
   type RawItimerspec,
   type RawItimerval,
@@ -130,6 +133,8 @@ interface ProcessTimerState {
   realTimer: RealTimerEntry | null
   readonly posixTimers: Map<number, PosixTimerEntry>
   readonly pendingTimerQueue: Map<number, PosixTimerEntry[]>
+  /** One `sigqueue` value per pending signal: the pending set keeps its first delivery. */
+  readonly queuedValues: Map<number, ClaimedQueuedValue>
 }
 
 function saturateAdd(current: number, delta: number): number {
@@ -141,7 +146,7 @@ function clearRowPendingSignals(row: DirectoryProcess, sig: number): void {
   if (row.processKind === "thread") return
   try {
     clearSignalPendingBit(row.signals.signalState, sig, row.signals.interrupt)
-    clearTimerPendingBit(row.signals.signalState, sig, row.signals.interrupt)
+    clearQueuedPendingBit(row.signals.signalState, sig, row.signals.interrupt)
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }
@@ -278,9 +283,38 @@ function removeFromPendingQueue(
   return false
 }
 
+function hasQueued(proc: ProcessTimerState, signo: number): boolean {
+  return proc.queuedValues.has(signo) || (proc.pendingTimerQueue.get(signo)?.length ?? 0) > 0
+}
+
+/** Take the oldest queued siginfo for `signo`, which `hasQueued` found. */
+function takeQueued(proc: ProcessTimerState, signo: number): ClaimedQueuedSignal {
+  const value = proc.queuedValues.get(signo)
+  if (value) {
+    proc.queuedValues.delete(signo)
+    return value
+  }
+  const queue = proc.pendingTimerQueue.get(signo)!
+  const entry = queue.shift()!
+  if (queue.length === 0) proc.pendingTimerQueue.delete(signo)
+  const overrun = entry.sigOrphan ? 0 : entry.overrunCur
+  entry.overrunLast = overrun
+  entry.overrunCur = 0
+  entry.sigPending = false
+  entry.sigOrphan = false
+  return {
+    code: SiCode.SI_TIMER,
+    timerId: entry.id,
+    sivalLo: entry.sivalLo,
+    sivalHi: entry.sivalHi,
+    overrun,
+  }
+}
+
 /**
  * ProcessOwner-serialized timer subsystem owning `ITIMER_REAL` and POSIX `timer_create` timers
- * for one `OwnerRoot`. Every JS timeout callback validates `disposed`, `armGen`, and `execGen`.
+ * for one `OwnerRoot`, and the siginfo the owner queues for pending signals: timer notifications
+ * and `sigqueue` values. Every JS timeout callback validates `disposed`, `armGen`, and `execGen`.
  */
 export class OwnerTimerStore {
   private readonly processes = new Map<number, ProcessTimerState>()
@@ -306,6 +340,7 @@ export class OwnerTimerStore {
         realTimer: null,
         posixTimers: new Map(),
         pendingTimerQueue: new Map(),
+        queuedValues: new Map(),
       }
       this.processes.set(logicalPid, proc)
     }
@@ -583,7 +618,8 @@ export class OwnerTimerStore {
     if (entry.sigPending) {
       entry.sigPending = false
       const emptied = removeFromPendingQueue(proc, entry.signo, entry)
-      if (emptied) this.clearTimerBitOnLiveRows(logicalPid, entry.signo)
+      if (emptied && !proc.queuedValues.has(entry.signo))
+        this.clearTimerBitOnLiveRows(logicalPid, entry.signo)
     }
     this.pruneEmpty(logicalPid, proc)
   }
@@ -594,7 +630,7 @@ export class OwnerTimerStore {
     const leader = liveRowsForLogical(root, logicalPid)[0]
     if (!leader || leader.processKind === "thread") return
     try {
-      clearTimerPendingBit(leader.signals.signalState, signo, leader.signals.interrupt)
+      clearQueuedPendingBit(leader.signals.signalState, signo, leader.signals.interrupt)
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
     }
@@ -719,7 +755,7 @@ export class OwnerTimerStore {
       return
     }
     // Handled or blocked: enqueue SI_TIMER BEFORE clearing jobStop on SIGCONT so a resumed guest
-    // immediately observes SIGNAL_TIMER_PENDING and its queued entry.
+    // immediately observes SIGNAL_QUEUED_PENDING and its queued entry.
     entry.sigPending = true
     entry.sigOrphan = false
     entry.overrunCur = missed
@@ -743,42 +779,40 @@ export class OwnerTimerStore {
   }
 
   /**
-   * Owner-serialized `CLAIM_TIMER_SIGNAL(signo)`: revalidates unblocked `HANDLE` disposition and
-   * non-empty `pendingTimerQueue` before popping the head timer entry and updating `overrunLast`.
+   * Keep a `sigqueue` value with the pending signal whose `SIGNAL_QUEUED_PENDING` bit the caller
+   * has just set, so no earlier value for `signo` is still pending.
    */
-  claimTimerSignal(
+  queueValue(logicalPid: number, signo: number, value: ClaimedQueuedValue): void {
+    this.getOrCreate(logicalPid).queuedValues.set(signo, value)
+  }
+
+  /**
+   * Owner-serialized `CLAIM_QUEUED_SIGNAL(signo)`: revalidates unblocked `HANDLE` disposition (or
+   * any waitable state for `sigtimedwait`) before taking the oldest queued siginfo. A `sigqueue`
+   * value precedes every timer notification, since it was queued while nothing was pending.
+   */
+  claimQueuedSignal(
     logicalPid: number,
     targetRow: DirectoryProcess,
     signo: number,
     allowBlocked = false,
-  ): ClaimedTimerSignal | null {
+  ): ClaimedQueuedSignal | null {
     checkedSignalNumber(signo)
     if (targetRow.processKind === "thread") return null
     const proc = this.processes.get(logicalPid)
-    const queue = proc?.pendingTimerQueue.get(signo)
-    if (!proc || !queue || queue.length === 0) {
-      clearTimerPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
+    if (!proc || !hasQueued(proc, signo)) {
+      clearQueuedPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
       return null
     }
     const cell = controlLoad(targetRow.signals.signalState, signo)
-    const claimable = allowBlocked ? isWaitableTimerCell(cell) : isDeliverableCell(cell)
+    const claimable = allowBlocked ? isWaitableQueuedCell(cell) : isDeliverableCell(cell)
     if (!claimable) return null
-    const entry = queue.shift()!
-    if (queue.length === 0) {
-      proc.pendingTimerQueue.delete(signo)
-      clearTimerPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
+    const claimed = takeQueued(proc, signo)
+    if (!hasQueued(proc, signo)) {
+      clearQueuedPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
     }
-    const overrun = entry.sigOrphan ? 0 : entry.overrunCur
-    entry.overrunLast = overrun
-    entry.overrunCur = 0
-    entry.sigPending = false
-    entry.sigOrphan = false
-    return {
-      timerId: entry.id,
-      sivalLo: entry.sivalLo,
-      sivalHi: entry.sivalHi,
-      overrun,
-    }
+    this.pruneEmpty(logicalPid, proc)
+    return claimed
   }
 
   /** Purge queued timer entries for `signo` when disposition becomes ignored or triggers fatal/stop. */
@@ -802,13 +836,13 @@ export class OwnerTimerStore {
     this.purgeQueuedSignal(logicalPid, signo)
   }
 
-  /** Purge queued timer entries whose `SIGNAL_TIMER_PENDING` bits were consumed or discarded by mask change. */
+  /** Purge queued timer entries whose `SIGNAL_QUEUED_PENDING` bits were consumed or discarded by mask change. */
   onMaskChanged(logicalPid: number, change: SignalMaskChange): void {
     if (change.fatal) {
       this.cancelProcessTimers(logicalPid)
       return
     }
-    const cleared = change.clearedTimerSignals
+    const cleared = change.clearedQueuedSignals
     if (!cleared) return
     for (let i = 0; i < cleared.length; i++) this.purgeQueuedSignal(logicalPid, cleared[i]!)
   }
@@ -828,8 +862,13 @@ export class OwnerTimerStore {
 
   private purgeQueuedSignal(logicalPid: number, signo: number): void {
     const proc = this.processes.get(logicalPid)
-    const queue = proc?.pendingTimerQueue.get(signo)
-    if (!proc || !queue) return
+    if (!proc) return
+    proc.queuedValues.delete(signo)
+    const queue = proc.pendingTimerQueue.get(signo)
+    if (!queue) {
+      this.pruneEmpty(logicalPid, proc)
+      return
+    }
     for (let i = 0; i < queue.length; i++) {
       const entry = queue[i]!
       entry.sigPending = false
@@ -848,15 +887,20 @@ export class OwnerTimerStore {
     }
     proc.posixTimers.clear()
     proc.pendingTimerQueue.clear()
+    proc.queuedValues.clear()
   }
 
   /**
    * Exec phase 1 (before `resetImageSignalsWithStop`): bump `execGen`, destroy all POSIX timers,
-   * and clear every `SIGNAL_TIMER_PENDING` bit so deleted timers can never fire on the new image.
+   * drop every queued siginfo and clear every `SIGNAL_QUEUED_PENDING` bit, so deleted timers can
+   * never fire on the new image. A `sigqueue` signal stays pending as an ordinary one: Linux keeps
+   * pending signals across exec, and the exec reset then applies the new image's dispositions.
    */
-  clearPosixTimersOnExec(logicalPid: number, targetRow: DirectoryProcess): void {
-    clearAllTimerPendingBits(targetRow.signals.signalState, targetRow.signals.interrupt)
+  clearQueuedOnExec(logicalPid: number, targetRow: DirectoryProcess): void {
     const proc = this.processes.get(logicalPid)
+    for (const signo of proc?.queuedValues.keys() ?? [])
+      demoteQueuedPending(targetRow.signals.signalState, signo)
+    clearAllQueuedPendingBits(targetRow.signals.signalState, targetRow.signals.interrupt)
     if (!proc) return
     proc.execGen++
     this.clearAllPosixTimers(proc)
@@ -940,7 +984,12 @@ export class OwnerTimerStore {
   }
 
   private pruneEmpty(logicalPid: number, proc: ProcessTimerState): void {
-    if (!proc.realTimer && proc.posixTimers.size === 0 && proc.pendingTimerQueue.size === 0) {
+    if (
+      !proc.realTimer &&
+      proc.posixTimers.size === 0 &&
+      proc.pendingTimerQueue.size === 0 &&
+      proc.queuedValues.size === 0
+    ) {
       this.processes.delete(logicalPid)
     }
   }
@@ -1014,10 +1063,10 @@ export function serveTimerOwnerRequest(
     case TimerOwnerRequestKind.TIMER_DELETE:
       timers.timerDelete(logicalPid, frame.timerId)
       return { result: 0 }
-    case TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL: {
-      const claimed = timers.claimTimerSignal(logicalPid, selfRow, frame.signo, frame.allowBlocked)
+    case TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL: {
+      const claimed = timers.claimQueuedSignal(logicalPid, selfRow, frame.signo, frame.allowBlocked)
       return claimed
-        ? { result: 1, replyPayload: encodeClaimTimerSignalReply(claimed) }
+        ? { result: 1, replyPayload: encodeClaimQueuedSignalReply(claimed) }
         : { result: 0, replyPayload: EMPTY_TIMER_REPLY }
     }
   }

@@ -1,8 +1,9 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import type { StorageErrorDetail } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, type BlockAddress } from "./format.js"
-import { opfsIoError } from "./opfs-io-errors.js"
+import { OpfsIoErrorCode, opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import {
@@ -12,6 +13,7 @@ import {
   OPFS_CLOSE_GRACE_MS,
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
+  type OpfsDiskSignal,
   type OpfsNotice,
 } from "./opfs-messages.js"
 
@@ -22,6 +24,13 @@ export interface OpfsExtentDiskOptions {
   readonly create?: boolean
   readonly readOnly?: boolean
   readonly maxHandles: number
+  /** How long each sync handle open waits for another handle on its file to let go. */
+  readonly handoffMs: number
+  /**
+   * Until `endStartup()`: a sync handle open found its file held and is waiting. Later waits are
+   * silent.
+   */
+  readonly onHandoffWait?: (detail: StorageErrorDetail) => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
 }
@@ -50,11 +59,20 @@ export class OpfsExtentDisk implements ExtentDisk {
   private _faulted = false
   /** Terminal I/O-worker loss: every pending and later request rejects with it. */
   private lost: Error | undefined
+  /** Until `endStartup()`, handoff waits are reported and a spent budget fails the startup. */
+  private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
+  private starting = true
 
-  private constructor(port: MessagePort, incarnation: number, readOnly: boolean) {
+  private constructor(
+    port: MessagePort,
+    incarnation: number,
+    readOnly: boolean,
+    onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined,
+  ) {
     this.port = port
     this.incarnation = incarnation
     this.readOnly = readOnly
+    this.onHandoffWait = onHandoffWait
     this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
       const msg = event.data
       if ("type" in msg) {
@@ -83,6 +101,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.lost) return
     this.lost = error
     this._faulted = true
+    this.abortHandoff()
     for (const entry of this.pending.values()) entry.reject(error)
     this.pending.clear()
   }
@@ -105,6 +124,23 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._initialMetaSlots
   }
 
+  /**
+   * End any wait on this disk's I/O worker for another handle to let go of a file, and fail
+   * every later one at once with `ECANCELED`. Only an owner that is ending the disk calls this.
+   */
+  abortHandoff(): void {
+    this.signal({ type: OpfsMessage.HANDOFF_ABORT })
+  }
+
+  /**
+   * The volume is mounted. From now on a handoff wait is silent, and one that spends its budget
+   * fails its request with `EIO` rather than `STORAGE_HANDOFF_TIMEOUT`.
+   */
+  endStartup(): void {
+    this.starting = false
+    this.onHandoffWait = undefined
+  }
+
   static async open(options: OpfsExtentDiskOptions): Promise<OpfsExtentDisk> {
     const readOnly = Boolean(options.readOnly)
     const create = options.create ?? !readOnly
@@ -125,7 +161,12 @@ export class OpfsExtentDisk implements ExtentDisk {
     ) {
       throw new VfsErrnoError(Errno.EINVAL, "Invalid OPFS handle grant")
     }
-    const disk = new OpfsExtentDisk(options.port, options.incarnation, readOnly)
+    const disk = new OpfsExtentDisk(
+      options.port,
+      options.incarnation,
+      readOnly,
+      options.onHandoffWait,
+    )
     const onAbort = () => {
       const reason = options.signal?.reason
       disk.fail(
@@ -145,6 +186,7 @@ export class OpfsExtentDisk implements ExtentDisk {
         create,
         readOnly,
         maxHandles,
+        handoffMs: options.handoffMs,
       })
       if (
         res.slots &&
@@ -313,7 +355,11 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (msg.type === OpfsMessage.FAULTED) {
       this._faulted = true
       // Let the page finish the failed grant only after the driver can see the fault.
-      this.port.postMessage({ type: OpfsMessage.FAULT_OBSERVED })
+      this.signal({ type: OpfsMessage.FAULT_OBSERVED })
+      return
+    }
+    if (msg.type === OpfsMessage.HANDOFF_WAIT) {
+      this.onHandoffWait?.(msg.detail)
       return
     }
     if (msg.id === this.closeId) this.watchClose(OPFS_CLOSE_GRACE_MS)
@@ -353,6 +399,8 @@ export class OpfsExtentDisk implements ExtentDisk {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    // CLOSE queues behind any request still waiting out another handle: end that wait first.
+    this.abortHandoff()
     this.closeId = this.nextId
     this.watchClose(OPFS_QUEUE_WAIT_MS)
     try {
@@ -366,6 +414,10 @@ export class OpfsExtentDisk implements ExtentDisk {
       }
       this.port.close()
     }
+  }
+
+  private signal(message: OpfsDiskSignal): void {
+    this.port.postMessage(message)
   }
 
   private assertOpen(): void {
@@ -394,6 +446,9 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     if (!response.ok) {
       if (response.fatalFault) this._faulted = true
+      if (!this.starting && response.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
+        throw new VfsErrnoError(Errno.EIO, response.message)
+      }
       throw opfsIoError(response)
     }
     return response

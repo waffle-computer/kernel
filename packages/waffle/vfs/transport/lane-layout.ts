@@ -677,6 +677,9 @@ export const StatFlagBit = objectFreeze({
   FOLLOW: 1 << 0,
   /** Resolve relative to directory FD with POSIX root-namespace semantics (crosses mounts, `..` to `/`). */
   ROOTED: 1 << 1,
+  /** `ACCESS_AT` with an empty path: check the inode descriptor `arg0` refers to, with the
+   * permission a path to it would need, as `access("/proc/self/fd/N")` does. */
+  EMPTY_PATH: 1 << 2,
 } as const)
 
 export const RenameFlagBit = objectFreeze({
@@ -717,6 +720,8 @@ export const ReplyFlagBit = objectFreeze({
   PIPE_NONBLOCK: 1 << 4,
   /** STAGE_CONTEXT reply carries authoritative fork snapshot slots. */
   FORK_SNAPSHOT: 1 << 5,
+  /** READLINK_AT's link is a descriptor magic link: its text names an open file, never a path. */
+  MAGIC_LINK: 1 << 6,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

@@ -1,5 +1,5 @@
-// Runs one command on Waffle's own kernel: `createRuntime` with the Node Worker host and one
-// Linux host directory. The command runner sends here every guest the stock Preview 1 host
+// Runs one command on Waffle's own kernel: `createRuntime` with `nodeWorkers()`, under Node or
+// Bun, and one Linux host directory. The command runner sends here every guest the stock Preview 1 host
 // cannot run, which is any guest that imports its memory (`wasm32-wasip1-threads`, and
 // shared-memory `wasm32-wasip1` builds). The runtime's launcher admits and starts the guest,
 // including its threads; nothing here launches Wasm itself.

@@ -16,6 +16,8 @@ export interface MountedDiskHandle {
   readonly workspace: string
   readonly driver: DiskfsDriver
   readonly closeDisk: () => Promise<void>
+  /** End the disk's handoff waits for good; disposal calls it before it syncs and closes. */
+  readonly abortHandoff?: () => void
 }
 
 /** The kernel's own steps, in the order a takeover retirement runs them. */
