@@ -2,7 +2,9 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { OwnedKernelInit } from "./protocol.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
 import type { BootClock } from "../../core/control/boot-clock.js"
-import type { ProcfsSystem } from "../procfs-system.js"
+import { memoryUsage, type ProcfsSystem } from "../procfs-system.js"
+import type { ProcfsSource } from "../kernel/procfs-source.js"
+import type { SystemLoad } from "../kernel/sysinfo.js"
 import { PAGE_BYTES, WASM32_MAX_PAGES } from "../../memory/wasm-pages.js"
 import { PID_MAX } from "../../proc/identity.js"
 
@@ -46,5 +48,20 @@ export function kernelProcfsSystem(
     reservedBytes: reservedBytes && (() => Number(Atomics.load(reservedBytes, 0))),
     pidMax: PID_MAX,
     release: info.release,
+  }
+}
+
+/** `sysinfo` from the sources `/proc/uptime`, `/proc/loadavg` and `/proc/meminfo` read. */
+export function kernelSystemLoad(
+  system: ProcfsSystem,
+  procfs: Pick<ProcfsSource, "fixedLoadAverages" | "taskCounts">,
+): SystemLoad {
+  const { total, free } = memoryUsage(system)
+  return {
+    uptimeMs: system.clock.sinceBoot(),
+    loads: procfs.fixedLoadAverages(),
+    totalBytes: total,
+    freeBytes: free,
+    tasks: procfs.taskCounts().tasks,
   }
 }

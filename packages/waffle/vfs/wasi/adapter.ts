@@ -49,17 +49,14 @@ import {
   type SocketBinding,
   type WatchFileSystem,
 } from "../../core/filesystem.js"
-import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS, ESTALE } from "../../core/control/errno.js"
-import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
+import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS } from "../../core/control/errno.js"
 import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
 import {
-  FcntlFdCmd,
   FtruncateFlagBit,
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
@@ -81,7 +78,6 @@ import {
   openRuntimeSlot,
   type OpenGrantRequestWire,
   type SlotClose,
-  unpackGenerationStep,
 } from "../transport/slot-description.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import type { PathStat } from "../types.js"
@@ -96,7 +92,10 @@ import {
   mapErrno,
   preopenPath,
   querySystemInfo,
+  querySystemLoad,
   splitParentAndLeaf,
+  statfsAtViaClient,
+  statfsDescriptorViaClient,
   type OpenedFd,
   type RelativeOpenOptions,
 } from "./adapter-helpers.js"
@@ -110,6 +109,7 @@ import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
 import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
 import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
+import { readFdflags, writeFdflags } from "./status-flags.js"
 import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 
@@ -281,6 +281,10 @@ export class VfsWasiFileSystem implements FileSystem {
 
   systemInfo(): KernelSystemInfo | number {
     return querySystemInfo(this.client)
+  }
+
+  systemLoad(): Uint8Array | number {
+    return querySystemLoad(this.client)
   }
 
   getcwd(): string | number {
@@ -932,6 +936,44 @@ export class VfsWasiFileSystem implements FileSystem {
     return accessAtViaClient(this.client, dirFd, path, amode, follow, rooted, this.pathWaitControl)
   }
 
+  statfs(handle: FileHandle): Uint8Array | number {
+    const rec = this.handles.get(handle)
+    if (rec === undefined) return EBADF
+    if (rec.kind === "open") return statfsDescriptorViaClient(this.client, rec.fd)
+    if (rec.kind === "parent") {
+      return statfsAtViaClient(
+        this.client,
+        rec.dirFd,
+        rec.relPath || ".",
+        true,
+        rec.rooted,
+        this.pathWaitControl,
+      )
+    }
+    return statfsAtViaClient(
+      this.client,
+      rec.dirFd,
+      rec.relPath,
+      rec.follow,
+      rec.rooted,
+      this.pathWaitControl,
+    )
+  }
+
+  statfsAt(
+    directory: FileHandle,
+    path: string,
+    follow: boolean,
+    rooted: boolean,
+    allowAbsolute: boolean,
+  ): Uint8Array | number {
+    if (path.startsWith("/") && !allowAbsolute) return EPERM
+    if (!canonical(path)) return EINVAL
+    const dirFd = this.requireDirFd(directory)
+    if (dirFd === null) return EBADF
+    return statfsAtViaClient(this.client, dirFd, path, follow, rooted, this.pathWaitControl)
+  }
+
   accessInode(handle: FileHandle, amode: number): number {
     const fd = this.requireOpenFd(handle)
     return fd === null ? EBADF : accessInodeViaClient(this.client, fd, amode)
@@ -1038,48 +1080,14 @@ export class VfsWasiFileSystem implements FileSystem {
     const open = rec?.kind === "open" ? rec : undefined
     const fd = open?.fd ?? this.requireOpenFd(handle)
     if (fd === null) return undefined
-    // Use the binding's kind, even if another slot now occupies the number. Pipes and terminals
-    // share a live flags cell (including APPEND on terminals) without republishing the slot table.
-    const kind = open?.description?.kind
-    const slot =
-      kind === SlotKind.PIPE || kind === SlotKind.TTY ? undefined : this.client.readSlot(fd)
-    if (slot !== undefined) {
-      // Match F_GETFL: never combine a replacement's flags with the previous binding's grant.
-      if (open?.slotIncarnation && slot.slotIncarnation !== open.slotIncarnation)
-        throw new FilesystemError(ESTALE)
-      return (slot.append ? FDFLAG_APPEND : 0) | (slot.nonBlock ? FDFLAG_NONBLOCK : 0)
-    }
-    try {
-      const raw = Number(this.client.fcntlFdSync(fd, FcntlFdCmd.F_GETFL, 0n, open?.slotIncarnation))
-      return (
-        ((raw & STATUS_FLAG_APPEND) !== 0 ? FDFLAG_APPEND : 0) |
-        ((raw & STATUS_FLAG_NONBLOCK) !== 0 ? FDFLAG_NONBLOCK : 0)
-      )
-    } catch (err) {
-      throw new FilesystemError(mapErrno(err))
-    }
+    return readFdflags(this.client, fd, open)
   }
 
   setFileFlags(handle: FileHandle, flags: number): number {
     const fd = this.requireOpenFd(handle)
     if (fd === null) return this.unopenedErrno(handle)
     const rec = this.handles.get(handle)
-    const expectedIncarnation = rec?.kind === "open" ? (rec.slotIncarnation ?? 0) : 0
-    let statusFlags = 0
-    if ((flags & FDFLAG_APPEND) !== 0) statusFlags |= STATUS_FLAG_APPEND
-    if ((flags & FDFLAG_NONBLOCK) !== 0) statusFlags |= STATUS_FLAG_NONBLOCK
-    try {
-      const res = this.client.fcntlFdSync(
-        fd,
-        FcntlFdCmd.F_SETFL,
-        BigInt(statusFlags),
-        expectedIncarnation,
-      )
-      if (rec?.kind === "open") rec.flagStep = unpackGenerationStep(res)
-      return 0
-    } catch (err) {
-      return mapErrno(err)
-    }
+    return writeFdflags(this.client, fd, rec?.kind === "open" ? rec : undefined, flags)
   }
 
   append(
