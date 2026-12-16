@@ -1,12 +1,14 @@
 import { serviceAccess } from "./service-access.js"
-import { gpuStream } from "../../../browser/gpu/generated/tables.js"
+import { DisplaySurfaces } from "../../../browser/display/surfaces.js"
+import { GpuSurfaces } from "../../../browser/gpu/surfaces.js"
+import { gpuObjectKinds, gpuStream } from "../../../browser/gpu/generated/tables.js"
 import { gpuPayloadLayout } from "../../../browser/display/generated/graphics-layout.js"
 import { GpuConnection } from "../../../browser/gpu/scheduler.js"
 import { RecordRing } from "../../../browser/gpu/ring.js"
 import { PayloadDirectory } from "../../../browser/gpu/payload.js"
 import { ServiceCredit } from "../../../browser/gpu/protocol.js"
 import { publishReplayed } from "./publish.js"
-import { nativeObject } from "../../../browser/gpu/lowering.js"
+import { nativeCall, nativeObject } from "../../../browser/gpu/lowering.js"
 import {
   WireReader,
   wireHandle,
@@ -16,6 +18,7 @@ import {
   type WireObject,
 } from "../../../browser/gpu/codec.js"
 import { encodeGpuCommand, encodeGpuPrivate } from "../../../tooling/gpu-stream-layout.js"
+import type { WireTables } from "../../../tooling/gpu-stream-model.js"
 import { blob, h } from "./bundle-query-fixture.js"
 import { replaceNativeProperty } from "../native-property.js"
 
@@ -468,6 +471,90 @@ async function mappingNegative(rig: AsyncNativeRig): Promise<void> {
   check(rig.connection.state.kind === "ready", "Ordinary map validation terminated protocol")
 }
 /** Page-authored host control only. The separate C fixture owns compiled guest acceptance. */
+const SURFACE_ID = 1
+const tables: WireTables = gpuStream
+function cEnum(type: string, name: string): number {
+  const value = tables.enums[type]?.[name]
+  check(value !== undefined, `Missing ${type}.${name}`)
+  return value
+}
+function textureFormat(native: unknown): number {
+  const names = tables.browserEnums["enum.texture_format"] ?? {}
+  const name = Object.keys(names).find((key) => names[key] === native)
+  check(name !== undefined, `Unmapped canvas format ${String(native)}`)
+  return cEnum("enum.texture_format", name)
+}
+/** Real surface stack: the preferred canvas format leads and configures the presentation canvas. */
+async function surfaceCapabilities(rig: AsyncNativeRig, gpu: object) {
+  const display = new DisplaySurfaces()
+  const surfaces = new GpuSurfaces(display.presentationTarget())
+  display.register(SURFACE_ID)
+  display.attach([{ id: SURFACE_ID, canvas: new OffscreenCanvas(4, 4) }])
+  const target = surfaces.connection([SURFACE_ID], rig.connection.completions)
+  Object.assign(rig.connection.replay.target, { surfaces: target })
+  try {
+    rig.call("instance.create_surface", {
+      result: h(40),
+      receiver: h(1),
+      descriptor: {
+        next_in_chain: [{ sType: 4096, value: { surface_id: SURFACE_ID } }],
+        label: "capabilities",
+      },
+    })
+    const output = await rig.query("surface.get_capabilities", 40, { adapter: h(2) })
+    check(output.returned === cEnum("enum.status", "success"), "Capability status failed")
+    const capabilities = wireObject(output.capabilities)
+    const preferred: unknown = nativeCall(gpu, "getPreferredCanvasFormat", [])
+    const formats = array(capabilities.formats)
+    check(formats[0] === textureFormat(preferred), "Preferred canvas format is not first")
+    check(
+      formats.toSorted().join() ===
+        ["bgra8unorm", "rgba8unorm", "rgba16float"].map(textureFormat).toSorted().join(),
+      "Capability formats differ from the presentable set",
+    )
+    check(
+      array(capabilities.present_modes).join() === String(cEnum("enum.present_mode", "fifo")),
+      "Capabilities claim a present mode other than FIFO",
+    )
+    rig.push()
+    rig.call("surface.configure", {
+      receiver: h(40),
+      config: {
+        next_in_chain: [],
+        device: h(3),
+        format: formats[0],
+        usage: BigInt(cEnum("bitflag.texture_usage", "render_attachment")),
+        width: 4,
+        height: 4,
+        view_formats: [],
+        alpha_mode: array(capabilities.alpha_modes)[0],
+        present_mode: cEnum("enum.present_mode", "fifo"),
+      },
+    })
+    check(
+      (await rig.pop()).fields.type === cEnum("enum.error_type", "no_error"),
+      "Configuring the preferred format raised a native error",
+    )
+    const presenter = surfaces.presenter(SURFACE_ID)
+    check(presenter !== undefined, "Preferred-format configure did not create a presenter")
+    const configured = nativeObject(nativeCall(presenter.context, "getConfiguration", []))
+    check(
+      Reflect.get(configured, "format") === preferred,
+      "Presentation canvas is not in the preferred format",
+    )
+    rig.publish(
+      encodeGpuPrivate(gpuStream, "release", {
+        object_kind: gpuObjectKinds.surface,
+        object: h(40),
+      }),
+    )
+    check(surfaces.snapshot().presentCanvasesLive === 0, "Released surface kept its canvas")
+    return { preferredCanvasFormat: preferred, formats }
+  } finally {
+    target.dispose()
+    display.dispose(SURFACE_ID)
+  }
+}
 export async function asyncNativeControl(control: string) {
   const gpu = nativeObject(Reflect.get(navigator, "gpu"))
   const rig = new AsyncNativeRig(gpu),
@@ -475,7 +562,9 @@ export async function asyncNativeControl(control: string) {
   try {
     await rig.open()
     await other.open()
+    let details = {}
     if (control === "metadata") await metadata(rig)
+    else if (control === "surface-capabilities") details = await surfaceCapabilities(rig, gpu)
     else if (control === "mapping") await mapping(rig)
     else if (control === "scopes-compilation-work-loss") await scopesCompilationLoss(rig)
     else if (control === "mapping-negative") await mappingNegative(rig)
@@ -490,6 +579,7 @@ export async function asyncNativeControl(control: string) {
       compiledGuest: false,
       status: "passed",
       adapter: "swiftshader",
+      ...details,
     }
   } finally {
     rig.close()

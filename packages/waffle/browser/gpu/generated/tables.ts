@@ -4048,6 +4048,57 @@ export const gpuStream = {
         ],
       },
     },
+    {
+      opcode: 121,
+      name: "surface.get_capabilities",
+      receiver: "surface",
+      context: "top",
+      result: {
+        kind: "scalar",
+        type: "enum.status",
+      },
+      cReturn: "enum.status",
+      callback: null,
+      token: "query-result",
+      lowering: {
+        kind: "query",
+        adapter: "surface-capabilities",
+      },
+      omitted: [],
+      fields: [
+        {
+          name: "token",
+          type: "token",
+          optional: false,
+        },
+        {
+          name: "receiver",
+          type: "object.surface",
+          optional: false,
+        },
+        {
+          name: "adapter",
+          type: "object.adapter",
+          optional: false,
+        },
+      ],
+      output: {
+        adapter: "surface-capabilities",
+        payload: "query_121",
+        fields: [
+          {
+            name: "returned",
+            type: "enum.status",
+            optional: false,
+          },
+          {
+            name: "capabilities",
+            type: "struct.surface_capabilities",
+            optional: false,
+          },
+        ],
+      },
+    },
   ],
   structs: {
     request_adapter_options: {
@@ -5811,6 +5862,49 @@ export const gpuStream = {
         },
       ],
     },
+    query_121: {
+      fields: [
+        {
+          name: "returned",
+          type: "enum.status",
+          optional: false,
+        },
+        {
+          name: "capabilities",
+          type: "struct.surface_capabilities",
+          optional: false,
+        },
+      ],
+    },
+    surface_capabilities: {
+      fields: [
+        {
+          name: "next_in_chain",
+          type: "chain.surface_capabilities",
+          optional: false,
+        },
+        {
+          name: "usages",
+          type: "bitflag.texture_usage",
+          optional: false,
+        },
+        {
+          name: "formats",
+          type: "array<enum.texture_format>",
+          optional: false,
+        },
+        {
+          name: "present_modes",
+          type: "array<enum.present_mode>",
+          optional: false,
+        },
+        {
+          name: "alpha_modes",
+          type: "array<enum.composite_alpha_mode>",
+          optional: false,
+        },
+      ],
+    },
     compilation_info: {
       fields: [
         {
@@ -6673,15 +6767,15 @@ export const gpuStreamSources = {
     "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
   "browser/gpu/upstream/webgpu.h":
     "0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed",
-  "browser/gpu/stream.json": "50e19099ed0df5e2c7cf5cc3dae939bf87385e643e204fb34adf2c104ad810db",
+  "browser/gpu/stream.json": "18621f6923bf2f5308ca46e746e8734d5d84233ed5b0c946cb73a1f63f7f21ee",
   "tooling/gpu-stream.ts": "c98258f21e2e477fa3f902f869f6f146870af57c3c01bbeec36a155299fa993f",
-  "tooling/gpu/c-wire.ts": "dae8c7a66602dbe6112d522e35aeccc55f0b1b8a0ea11851523842952ab8e92c",
+  "tooling/gpu/c-wire.ts": "7a317e2290302a4324758c8df523e5cf75ac79dd3d1f679c35fed599b9a52f8c",
   "tooling/gpu-stream-model.ts": "f1a46134ac696c97c509694e6d9c65f4e3f1ef5eff9d9f4a0180ca6f6b127faa",
   "tooling/gpu-stream-layout.ts":
     "415e992ee5b1f0e234b69ef7880fa540fc7fbb3008aab9e2a293ef63eeaaebb2",
-  "browser/gpu/metadata.ts": "932d0663243aa4e7cc7b0d3a547a7f95b820a4408bbcad3130d69e5a5527c8ea",
-  "browser/gpu/codec.ts": "a3428dcfd1cfb7a292ebac37de10679ce11e5e5aba3abed418db8b6723535734",
-  "browser/gpu/wire-names.ts": "5662ab83bed814c6674cbc6c35ee06cffe9fd045196050daa7294ee94eb16685",
+  "browser/gpu/metadata.ts": "f6ca91f7b251e4488a12f7d179547e7438394445c902bbfaaac52a37f72688b0",
+  "browser/gpu/codec.ts": "a23fa5a0466067cd8180b038c6ac32efa815a523c6d09b5c7ccd863df25bece9",
+  "browser/gpu/wire-names.ts": "9a19cc311cc565ae87b6c27b70b3fdb6069fa1f85d99277669d16493c9251e2b",
   "tests/fixtures/gpu/expected.json":
     "066b39a60c8b63517a15c023fca12ca1ebb959989861f31f7dc6870d1cd0e666",
   "tests/fixtures/gpu/enums.json":
@@ -7313,6 +7407,17 @@ export const gpuDictionaryMembers = {
     offset: "offset",
     length: "length",
   },
+  query_121: {
+    returned: "returned",
+    capabilities: "capabilities",
+  },
+  surface_capabilities: {
+    next_in_chain: null,
+    usages: "usages",
+    formats: "formats",
+    present_modes: "present_modes",
+    alpha_modes: "alpha_modes",
+  },
 }
 export const gpuDictionaryRules = {
   chains: "reject-nonempty-unless-explicitly-allowlisted",
@@ -7513,6 +7618,23 @@ export const gpuCOutputs = {
       {
         name: "returned",
         type: "bool",
+        optional: false,
+      },
+    ],
+  },
+  "surface.get_capabilities": {
+    adapter: "surface-capabilities",
+    reply: "query-result",
+    payload: "query_121",
+    fields: [
+      {
+        name: "returned",
+        type: "enum.status",
+        optional: false,
+      },
+      {
+        name: "capabilities",
+        type: "struct.surface_capabilities",
         optional: false,
       },
     ],

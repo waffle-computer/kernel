@@ -4,9 +4,10 @@ import {
   asyncNativeRoutes,
   requireAsyncNativeResult,
 } from "./gpu-async-native.ts"
-test("async native suite exports four strict controls and bundles without Bun test code", async () => {
+test("async native suite exports five strict controls and bundles without Bun test code", async () => {
   expect(asyncNativeControls).toEqual([
     "metadata",
+    "surface-capabilities",
     "mapping",
     "scopes-compilation-work-loss",
     "mapping-negative",

@@ -23,7 +23,7 @@ function passedInvocation({ path, control }: NativeControlInvocation) {
   return passed(control)
 }
 
-test("aggregate preserves the historical 53 controls and appends four strict async controls once", async () => {
+test("aggregate preserves the historical 53 controls and appends five strict async controls once", async () => {
   const invoked: string[] = []
   const reported: Record<string, unknown>[] = []
   const count = await runNativeControls(
@@ -47,6 +47,7 @@ test("aggregate preserves the historical 53 controls and appends four strict asy
   expect(invoked[52]).toBe("/label.js:labelNativeControl:labels")
   expect(asyncNativeControls).toEqual([
     "metadata",
+    "surface-capabilities",
     "mapping",
     "scopes-compilation-work-loss",
     "mapping-negative",
@@ -54,9 +55,9 @@ test("aggregate preserves the historical 53 controls and appends four strict asy
   expect(invoked.slice(53)).toEqual(
     asyncNativeControls.map((control) => `/async-native.js:asyncNativeControl:${control}`),
   )
-  expect(count).toBe(57)
-  expect(new Set(invoked).size).toBe(57)
-  expect(reported).toHaveLength(57)
+  expect(count).toBe(58)
+  expect(new Set(invoked).size).toBe(58)
+  expect(reported).toHaveLength(58)
   for (const result of reported)
     expect(result).toMatchObject({ kind: "native-lowering-control", compiledGuest: false })
 })
