@@ -43,6 +43,16 @@ type AliasClaim = Readonly<{
   pid: number
   guest: Readonly<{ alias: SharedGuestAlias; owner: BackingOwner }>
 }>
+/**
+ * A ledger charge whose release the backing's safety fence decides, such as the control quota
+ * every image of the process shares.
+ */
+export interface FenceSettlement {
+  /** The fence proved every image and mapper settled. */
+  passed(): void
+  /** The backing is debt: some image's or mapper's exit is unproven. */
+  failed(): void
+}
 /** The admission ticket a launched alias reports its Worker's stop to. */
 interface AliasTicket {
   stopped(): void
@@ -70,6 +80,7 @@ interface SharedGuestRecord {
   phase: SharedGuestSnapshot["phase"]
   fence: SharedGuestSnapshot["fence"]
   safety: Promise<SharedGuestSafetyReceipt> | undefined
+  settlement: FenceSettlement | undefined
 }
 export interface SharedGuestAliasRecord {
   readonly backing: SharedGuestRecord
@@ -126,6 +137,7 @@ export class SharedGuestBackings {
       phase: ChargeState.Live,
       fence: "pending",
       safety: undefined,
+      settlement: undefined,
     }
     this.sharedGuests.set(record.id, record)
     this.trackSharedGuestBuffer(record, memory.buffer)
@@ -150,6 +162,12 @@ export class SharedGuestBackings {
     if (!alias) return
     alias.admission = AliasAdmission.Launched
     alias.ticket = ticket
+  }
+  /** Bind the backing's one fence settlement, while its admission is still open. */
+  settleOnFence(alias: SharedGuestAliasRecord, settlement: FenceSettlement): void {
+    this.assertSharedGuestAdmission(alias.backing)
+    if (alias.backing.settlement) throw new Error("Shared guest backing already has a settlement")
+    alias.backing.settlement = settlement
   }
   fail(alias: SharedGuestAliasRecord): void {
     this.failSharedGuest(alias.backing)
@@ -391,15 +409,16 @@ export class SharedGuestBackings {
       if (record.phase === ChargeState.Debt)
         throw new Error("Shared guest backing is retained as debt")
       record.fence = "passed"
-      return Object.freeze({
-        backing: record.id,
-        kind: input.kind === "no-agent" ? "no-agent" : "fenced",
-      })
     } catch (error) {
       record.fence = "failed"
       this.failSharedGuest(record)
       throw error
     }
+    record.settlement?.passed()
+    return Object.freeze({
+      backing: record.id,
+      kind: input.kind === "no-agent" ? "no-agent" : "fenced",
+    })
   }
   private assertSharedGuestRollback(record: SharedGuestRecord): void {
     for (const alias of record.aliases.values())
@@ -432,6 +451,7 @@ export class SharedGuestBackings {
     if (record.phase === ChargeState.AwaitingCollection || record.phase === ChargeState.Debt) return
     record.phase = ChargeState.Debt
     record.holder.state = ChargeState.Debt
+    record.settlement?.failed()
     for (const mapper of record.mappers.values()) {
       if (mapper.phase === MapperPhase.Attached) {
         mapper.phase = MapperPhase.Retained
