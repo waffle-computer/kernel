@@ -184,6 +184,14 @@ export function encodeTtyDescriptorReply(info: TtyEndpointDescriptor): Uint8Arra
   return out
 }
 
+/** Requests Linux serves only on a PTY master (`ptm_unix98_ops`); a slave gets ENOTTY. */
+const MASTER_ONLY_IOCTLS: ReadonlySet<number> = new Set([
+  TtyIoctl.TIOCGPTN,
+  TtyIoctl.TIOCSPTLCK,
+  TtyIoctl.TIOCGPTLCK,
+  TtyIoctl.TIOCGPTPEER,
+])
+
 /**
  * A handled SIGCONT interrupts a parked terminal wait with EINTR only for the image that runs the
  * handler: a main image outside a fork child. A thread image's waiter is woken and waits again.
@@ -901,6 +909,9 @@ export class TtyController {
     payload: Uint8Array,
   ): TtyOpResult {
     const pair = entry.pair
+    if (MASTER_ONLY_IOCTLS.has(req) && entry.role !== TtyRole.MASTER) {
+      throw fail(ENOTTY, `TTY ioctl 0x${req.toString(16)} requires a PTY master`)
+    }
     switch (req) {
       case TtyIoctl.TIOCGWINSZ: {
         const out = new Uint8Array(WINSIZE_BYTES)
@@ -910,18 +921,14 @@ export class TtyController {
       case TtyIoctl.TIOCSWINSZ:
         return this.handleTiocswinsz(caller, entry, payload)
       case TtyIoctl.TIOCGPTN:
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCGPTN requires a PTY master")
         return { kind: "done", result: 0, payload: encodeU32(pair.slot) }
       case TtyIoctl.TIOCSPTLCK:
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCSPTLCK requires a PTY master")
         pair.locked = argInt !== 0
         this.publish(pair)
         return { kind: "done", result: 0 }
       case TtyIoctl.TIOCGPTLCK:
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCGPTLCK requires a PTY master")
         return { kind: "done", result: 0, payload: encodeU32(pair.locked ? 1 : 0) }
       case TtyIoctl.TIOCGPTPEER: {
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCGPTPEER requires a PTY master")
         const peer = this.openPeerByMaster(caller, endpointId, argInt)
         return { kind: "done", result: 0, payload: encodeTtyDescriptorReply(peer) }
       }
