@@ -4,6 +4,7 @@ import {
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
   objectFreeze,
+  typedArrayLength,
 } from "../../proc/intrinsics/core.ts"
 
 /**
@@ -91,7 +92,7 @@ export const PARK_LANE_BYTES = PARK_LANE_WORDS * Int32ArrayConstructor.BYTES_PER
 
 /** Whether `words` spans a whole park lane. A shorter buffer is never read as an image's lane. */
 export function isParkLane(words: Int32Array | undefined): words is Int32Array {
-  return words !== undefined && words.length >= PARK_LANE_WORDS
+  return words !== undefined && typedArrayLength(words) >= PARK_LANE_WORDS
 }
 
 /**
