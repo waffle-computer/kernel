@@ -1977,7 +1977,7 @@ test("spawn asks the owner only for bindings whose parent descriptor is not clos
 
 test("fd_cloexec leaves preopened directories non-close-on-exec while marking ordinary descriptors and duplicates", () => {
   const f = fixture()
-  const rootDir: Resource = { kind: "directory", handle: 42 }
+  const rootDir = { kind: "directory", handle: 42 } as const
   const preopen = f.descriptors.open(rootDir, 7n, 3n, undefined, "/")
   const duped = f.abi.imports.fd_dup!(preopen, 10, 0)
   const [pipeRd] = f.pipe()
