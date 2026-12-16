@@ -6,6 +6,8 @@ import {
 } from "../runtime.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
 import { wafflifyPages } from "../interrupt/wafflify.js"
+import { CONTROL_GRANT_BYTES } from "../memory/control.js"
+import { WasmSection } from "../memory/wasm-format.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import {
   SharedMemoryAdmissionError,
@@ -13,6 +15,7 @@ import {
 } from "../memory/shared-memory-refusal.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { ProgramLoadKind, ProcessExitKind, Signal } from "../proc/types.js"
+import { uleb, wasmName } from "./fixtures/n1-wasm-programs.js"
 import { greetingWasm } from "./interrupt-admitted-fixture.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
@@ -32,8 +35,20 @@ const decode = new TextDecoder()
 export function smallGuest(text: string) {
   return greetingWasm(text, { fixedMemory: true })
 }
+/** The module with a custom section of `padding` zero bytes, which changes nothing it does. */
+function padded(module: Uint8Array, padding: number): Uint8Array<ArrayBuffer> {
+  const name = wasmName("padding")
+  const header = [WasmSection.Custom].concat(uleb(name.length + padding), name)
+  const out = new Uint8Array(module.byteLength + header.length + padding)
+  out.set(module)
+  out.set(header, module.byteLength)
+  return out
+}
+// The tool's charge grows with its input, and every Worker launch charges a control grant. At a
+// half that grant the cold guest costs the tool more than a launch costs the page.
+const coldGuest = padded(smallGuest(stdout.cold), CONTROL_GRANT_BYTES / 2)
 /** What the tool is charged to prepare the cold guest. */
-export const coldToolBytes = wafflifyPages(smallGuest(stdout.cold)) * PAGE_BYTES
+export const coldToolBytes = wafflifyPages(coldGuest) * PAGE_BYTES
 // Include ordinary Worker control grants and outstanding cleanup, while
 // keeping the entire page one Wasm page below the cold guest's tool reservation.
 export const guestBudget = declareSharedMemoryPlatform({
@@ -154,7 +169,7 @@ export async function refusedColdTool(workers?: RuntimeOptions["workers"]) {
       [
         defineProgramPackage({
           name: "cold",
-          programs: [{ path: executable.cold, source: async () => smallGuest(stdout.cold) }],
+          programs: [{ path: executable.cold, source: async () => coldGuest }],
         }),
       ],
       {
