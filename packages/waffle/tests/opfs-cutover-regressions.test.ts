@@ -105,7 +105,7 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     await namedFs.dispose()
   })
 
-  test("orphaned OPFS I/O worker holding meta SAH makes remove refuse EBUSY without tombstoning the catalog", async () => {
+  test("orphaned OPFS I/O worker holding meta SAH makes remove fail STORAGE_HANDOFF_TIMEOUT without tombstoning the catalog", async () => {
     const api = createBrowserWorkspacesApi()
     const created = await api.create({ name: "orphaned-meta" })
     // Simulate a dead kernel whose orphaned OPFS I/O worker still holds the physical `meta` SAH
@@ -119,8 +119,14 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     // Keep meta locked through the real handoff deadline. The catalog flush that
     // precedes the metadata probe needs its own worker timeout intact.
     const err = await rejection(api.remove(created.id))
-    expect(err).toBeInstanceOf(VfsErrnoError)
-    expect((err as VfsErrnoError).errno).toBe(Errno.EBUSY)
+    expect(err).toBeInstanceOf(VfsError)
+    expect(err).toMatchObject({
+      code: "STORAGE_HANDOFF_TIMEOUT",
+      detail: {
+        name: "NoModificationAllowedError",
+        file: `${DISKFS_OPFS_ROOT}/${created.id}/${DISKFS_OPFS_META}`,
+      },
+    })
     expect((await readCatalogRow(created.id))?.state).toBe("active")
     expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(created.id)).toBe(true)
 

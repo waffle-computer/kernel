@@ -19,10 +19,6 @@ export interface StorageErrorDetail {
   readonly file: string
 }
 
-export interface VfsErrorOptions extends ErrorOptions {
-  readonly detail?: StorageErrorDetail
-}
-
 export class VfsError extends Error {
   override readonly name: string = "VfsError"
   readonly detail: StorageErrorDetail | undefined
@@ -30,7 +26,7 @@ export class VfsError extends Error {
     readonly code: VfsErrorCode,
     readonly vfs: string,
     message: string,
-    options?: VfsErrorOptions,
+    options?: ErrorOptions & { readonly detail?: StorageErrorDetail },
   ) {
     super(message, options)
     this.detail = options?.detail

@@ -90,7 +90,9 @@ itself, unless its `signal` aborted meanwhile.
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. Once authorized across both catalog slots, `remove` closes
+permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
+fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the handoff window, again before anything
+changes. Once authorized across both catalog slots, `remove` closes
 `meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
 terminal `deleted` tombstone in both slots.
 
