@@ -12,7 +12,14 @@ import {
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
-import { VfsError } from "../vfs/runtime-bridge.js"
+import { OwnerLossReason, VfsError, type OwnerLoss } from "../vfs/runtime-bridge.js"
+import {
+  PageLifecycle,
+  PageSignal,
+  StorageParkPolicy,
+  type PageLifecycleSource,
+} from "../vfs/ownership/page-lifecycle.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
@@ -44,11 +51,13 @@ interface WorkspaceCase {
 
 /**
  * Open workspace `index`. A wrapper can instrument the supplied Worker and returns the entry
- * URL followed by any supporting blob URLs, all owned by the case.
+ * URL followed by any supporting blob URLs, all owned by the case. A case that drives page
+ * visibility itself passes its own lifecycle, with a park policy.
  */
 type OpenWorkspace = (
   index: number,
   wrap?: (workerURL: string | URL) => readonly string[],
+  parking?: { readonly lifecycle: PageLifecycle; readonly park: StorageParkPolicy },
 ) => Promise<SharedFilesystem>
 
 /** The extent file whose sync access handle the new owner was first refused. */
@@ -810,7 +819,75 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     run: remountAfterFailedClose,
   },
+  {
+    label: "a hidden page parks its workspace, resumes in place, and is superseded by a writer",
+    workspaces: 1,
+    run: parkAndReattach,
+  },
 ]
+
+/** A page lifecycle the case drives, standing in for the document's visibility. */
+class DrivenPage implements PageLifecycleSource {
+  private listener: ((signal: PageSignal) => void) | undefined
+  listen(listener: (signal: PageSignal) => void): void {
+    this.listener = listener
+  }
+  emit(signal: PageSignal): void {
+    this.listener?.(signal)
+  }
+}
+
+function parkedState(filesystem: SharedFilesystem, parked: boolean): Promise<void> {
+  if ((filesystem.state.parked ?? false) === parked) return Promise.resolve()
+  const seen = Promise.withResolvers<void>()
+  filesystem.onStateChange = (state) => {
+    if (state.status !== "ready")
+      seen.reject(state.error ?? new Error(`Filesystem ${state.status}`))
+    if ((state.parked ?? false) === parked) seen.resolve()
+  }
+  return seen.promise
+}
+
+async function workspaceLockFree(workspace: string): Promise<boolean> {
+  const { held = [] } = await navigator.locks.query()
+  return !held.some((lock) => lock.name === workspaceLockName(workspace))
+}
+
+async function parkAndReattach(
+  open: OpenWorkspace,
+  _physical: (index: number) => Promise<number>,
+  workspace: (index: number) => string,
+): Promise<void> {
+  const page = new DrivenPage()
+  const parking = { lifecycle: new PageLifecycle(page), park: StorageParkPolicy.Hidden }
+  const first = await open(0, undefined, parking)
+  await first.writeFile("/before.txt", "kept")
+  check(!(await workspaceLockFree(workspace(0))), "The open workspace's lock was free")
+
+  page.emit(PageSignal.Hidden)
+  await parkedState(first, true)
+  check(await workspaceLockFree(workspace(0)), "A parked workspace kept its lock")
+  const late = first.writeFile("/late.txt", "late")
+  page.emit(PageSignal.Visible)
+  await parkedState(first, false)
+  await late
+  check((await first.readText("/before.txt")) === "kept", "Reattach lost committed data")
+  check((await first.readText("/late.txt")) === "late", "A write held while parked was lost")
+
+  page.emit(PageSignal.Hidden)
+  await parkedState(first, true)
+  const second = await open(0)
+  check((await second.readText("/late.txt")) === "late", "The next owner missed the park commit")
+  await second.writeFile("/second.txt", "second")
+  await second.dispose()
+  const lost = Promise.withResolvers<OwnerLoss>()
+  first.onOwnershipLost = lost.resolve
+  page.emit(PageSignal.Visible)
+  const loss = await lost.promise
+  check(loss.reason === OwnerLossReason.Superseded, `Reattach reported ${loss.reason}`)
+  await first.dispose().catch(() => {})
+  check(await workspaceLockFree(workspace(0)), "A superseded owner kept the lock")
+}
 
 const MIB = 1024 * 1024
 const CHURN_FILES = 32
@@ -878,7 +955,7 @@ export function opfsStorageTests(
         return name
       }
       const workerURLs: string[] = []
-      const open: OpenWorkspace = async (index, wrap) => {
+      const open: OpenWorkspace = async (index, wrap, parking) => {
         const name = workspace(index)
         let worker = filesystemWorkerURL
         if (wrap) {
@@ -886,12 +963,21 @@ export function opfsStorageTests(
           workerURLs.push(...urls)
           worker = urls[0]!
         }
-        const filesystem = new SharedFilesystem({
-          storage: "opfs",
-          name,
-          worker,
-          workspaceOwnership: { handoffTimeoutMs: HARNESS_HANDOFF_MS },
-        })
+        const filesystem = new SharedFilesystem(
+          {
+            storage: "opfs",
+            name,
+            worker,
+            workspaceOwnership: {
+              handoffTimeoutMs: HARNESS_HANDOFF_MS,
+              ...(parking ? { park: parking.park } : {}),
+            },
+          },
+          undefined,
+          undefined,
+          false,
+          parking?.lifecycle,
+        )
         opened.push(filesystem)
         await filesystem.ready()
         return filesystem
