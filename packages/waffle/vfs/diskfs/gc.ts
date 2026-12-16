@@ -287,9 +287,10 @@ async function readAndTraceSuperblockSlot(
     )
     return { valid: true, damagedFallback: false, root: rootRec }
   } catch (err) {
-    if (isFallback) {
-      return { valid: false, damagedFallback: true }
-    }
+    host.syncDiskFault()
+    // Damage in the fallback graph disables reclamation; a faulted disk, such as lost storage, is
+    // no evidence of damage, so its error answers the collection.
+    if (isFallback && !host.disk.faulted) return { valid: false, damagedFallback: true }
     throw err
   }
 }
