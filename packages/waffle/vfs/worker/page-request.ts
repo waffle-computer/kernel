@@ -1,5 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { StorageUnavailableError, VfsError } from "../runtime-error.js"
+import { vfsErrorFromWire } from "../runtime-error.js"
 import {
   OpfsLeaseEvent,
   type KernelEventSink,
@@ -12,11 +12,7 @@ import {
 
 function decodePageAnswerError(error: Extract<PageAnswer, { readonly ok: false }>["error"]): Error {
   const { message, vfsError, errno } = error
-  if (vfsError) {
-    return vfsError.code === "STORAGE_UNAVAILABLE"
-      ? new StorageUnavailableError(message, vfsError.vfs)
-      : new VfsError(vfsError.code, vfsError.vfs, message)
-  }
+  if (vfsError) return vfsErrorFromWire(vfsError, message)
   return new VfsErrnoError(errno ?? Errno.EIO, message)
 }
 

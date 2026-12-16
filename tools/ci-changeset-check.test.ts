@@ -266,6 +266,8 @@ const runnerSources = [
   "program-wasi-clock.ts",
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
+  "program-wasi-kernel.ts",
+  "wasm-function-imports.ts",
 ]
 
 test("each runner input changes the published bundle", () => {
