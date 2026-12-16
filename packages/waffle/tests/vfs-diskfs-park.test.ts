@@ -6,16 +6,11 @@ import {
   decodeSuperblockSlot,
   encodeSuperblockSlot,
 } from "../vfs/diskfs/index.js"
+import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { ReattachVerdict } from "../vfs/diskfs/opfs-disk.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
-import {
-  DISKFS_OPFS_META,
-  DISKFS_OPFS_ROOT,
-  OPEN_INTENT_BYTES,
-  OPEN_INTENT_OFFSET,
-  OpfsIoKind,
-} from "../vfs/diskfs/opfs-layout.js"
+import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   MIN_RUNTIME_OPFS_HANDLES,

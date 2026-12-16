@@ -1,6 +1,6 @@
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
-import { OPEN_INTENT_BYTES } from "../vfs/diskfs/opfs-layout.js"
+import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { fileURLToPath } from "node:url"

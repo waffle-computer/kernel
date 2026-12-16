@@ -1,4 +1,3 @@
-import { BLOCK_SIZE } from "../types.js"
 import { MAX_EXTENT_ID } from "./format.js"
 
 /**
@@ -44,14 +43,6 @@ export function workspaceCatalogSlotName(slot: 0 | 1): string {
 
 /** File a diskfs OPFS volume creates first and holds as its ownership lease. */
 export const DISKFS_OPFS_META = "meta"
-
-/**
- * Where `meta` keeps the open-intent token, past its two superblock slots. Each opener writes and
- * flushes its own random token there before its first change to the volume, so an owner that let
- * go of the volume can tell whether anyone changed it since.
- */
-export const OPEN_INTENT_OFFSET = 2 * BLOCK_SIZE
-export const OPEN_INTENT_BYTES = 16
 
 /** A diskfs OPFS extent file name: `e` and the extent ID in canonical decimal. */
 const DISKFS_OPFS_EXTENT = /^e(0|[1-9]\d{0,9})$/

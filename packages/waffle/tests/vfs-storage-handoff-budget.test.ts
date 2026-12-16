@@ -2,11 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { createRuntime, DurableWriteError, type Runtime } from "../index.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
-import {
-  CONTENTION_PROBE_PREFIX,
-  OPEN_INTENT_BYTES,
-  OpfsIoKind,
-} from "../vfs/diskfs/opfs-layout.js"
+import { CONTENTION_PROBE_PREFIX, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   META_ONLY_OPFS_HANDLES,
@@ -20,7 +16,7 @@ import {
 } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
-import { EXTENT_SIZE } from "../vfs/diskfs/format.js"
+import { EXTENT_SIZE, OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { RuntimeStartupStage } from "../vfs/runtime-bridge.js"
 import { STARTUP_STAGE_EVENT, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
