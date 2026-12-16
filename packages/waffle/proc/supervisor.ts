@@ -463,12 +463,14 @@ export class ProcessSupervisor {
       if (finalization.forkExec) image.forkExec = true
       if (finalization.preparedExecutable)
         image.preparedExecutable = finalization.preparedExecutable
-      const selector =
-        parentPid === reservation.rootPid ? spec.hostGraphics : parent?.commandGraphics?.id
+      const graphicsId =
+        parentPid === reservation.rootPid
+          ? (spec.hostGraphics ?? parent?.commandGraphics?.id)
+          : parent?.commandGraphics?.id
       const commandGraphics =
-        selector === undefined
+        graphicsId === undefined
           ? undefined
-          : this.options.commandGraphics(reservation.rootPid, selector)
+          : this.options.commandGraphics(reservation.rootPid, graphicsId)
       const commandPrograms = resolveSpawnCommandPrograms(
         parent,
         parentPid,

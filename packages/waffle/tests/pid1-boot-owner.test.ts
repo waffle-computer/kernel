@@ -6,6 +6,8 @@ import { controlLoad, controlStore } from "../proc/control.js"
 import {
   collectDirectoryProcess,
   createDirectory,
+  createDirectoryLifetime,
+  directoryJobIdentity,
   directoryLogicalMembers,
   directoryProcesses,
   directoryProcessParentWord,
@@ -63,8 +65,18 @@ import { ProcessOwnerService, type OwnerPageMessage } from "../proc/owner/servic
 import { allocateTtyTable, TtyTableView, TtyTableWriter } from "../proc/tty/table.js"
 import { HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY } from "../proc/tty/caller.js"
 import { TtyController } from "../proc/tty/controller.js"
-import { JobLifetime, ProcessExitKind, Signal, type ProcessExit } from "../proc/types.js"
+import {
+  JobLifetime,
+  ObservationSourceKind,
+  ProcessExitKind,
+  Signal,
+  type ProcessExit,
+} from "../proc/types.js"
 import { checkAdmittedIdentity } from "../proc/supervisor/helpers.js"
+import { SpawnFinalizer } from "../proc/supervisor/spawn-finalizer.js"
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
+import { ExecutableRegistry } from "../proc/registry.js"
+import { ProcessTable } from "../proc/table.js"
 import { DevfsDriver } from "../vfs/devfs.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { NodeKinds } from "../core/node-kinds.js"
@@ -1121,5 +1133,110 @@ test("surviving own-memory init thread calling reboot(RB_POWER_OFF) after leader
     })
   } finally {
     h.stop()
+  }
+})
+
+test("adoptSpawn inherits commandGraphics from booted PID 1 into children and descendants while keeping library roots isolated", async () => {
+  const active = () => true
+  const grantedById = new Map<number, { readonly id: number; active(): boolean }>([
+    [7, { id: 7, active }],
+    [9, { id: 9, active }],
+  ])
+  const makeHarness = (reaperPid: number) => {
+    const h = createOwnerHarness(reaperPid)
+    const table = new ProcessTable()
+    const registry = new ExecutableRegistry()
+    const initModule = new WebAssembly.Module(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]))
+    registry.register("/sbin/init", {
+      adapter: "preview1",
+      module: initModule,
+    })
+    const { supervisor } = createWiredSupervisor({
+      table,
+      registry,
+      commandGraphics: (_rootPid, id) => grantedById.get(id),
+      launch: () => ({
+        terminate() {},
+      }),
+    })
+    const makeObservation = (slot: number, pid: number) => ({
+      kind: ObservationSourceKind.DIRECTORY,
+      directory: h.directory,
+      slot,
+      pid,
+      lifetime: createDirectoryLifetime(h.directory, pid),
+    })
+    const rootState = directoryState({ directory: h.directory, slot: h.rootSlot, pid: h.rootPid })
+    const rootPid = supervisor.createRoot({
+      pid: rootState.pid,
+      cwd: "/",
+      job: rootState.job,
+      observation: makeObservation(h.rootSlot, rootState.pid),
+      ...rootState.signals,
+    })
+    const adoptRow = (parentPid: number, executable: string, hostGraphics?: number) => {
+      const spawned = h.spawnRow(parentPid, "process", h.rootJob)
+      const state = directoryState({ directory: h.directory, slot: spawned.slot, pid: spawned.pid })
+      return supervisor.reserveAdmittedSpawn(
+        parentPid,
+        {
+          executable,
+          argv: [executable],
+          env: {},
+          cwd: "/",
+          job: h.rootJob,
+          fds: [],
+          ...(hostGraphics === undefined ? {} : { hostGraphics }),
+        },
+        {
+          pid: state.pid,
+          processIdentity: state.processIdentity,
+          nativeReturn() {},
+          observation: makeObservation(spawned.slot, state.pid),
+          job: state.job,
+          controlParent: controlLoad(state.controlParent),
+          rootPid: state.rootPid,
+          ...state.signals,
+        },
+        directoryJobIdentity(state),
+        {
+          finalizer: new SpawnFinalizer({
+            publishNativeReturn() {},
+            settleStamp() {},
+            untrack() {},
+          }),
+          confirmDirect() {},
+        },
+      )
+    }
+    return { h, table, supervisor, rootPid, adoptRow }
+  }
+
+  const boot = makeHarness(1)
+  const lib = makeHarness(0)
+  try {
+    // 1. Booted PID 1 with commandGraphics(7): direct child and grandchild inherit id 7.
+    await boot.supervisor.startRoot(
+      boot.rootPid,
+      { executable: "/sbin/init", argv: ["/sbin/init"], env: {}, cwd: "/", job: 1, fds: [] },
+      undefined,
+      grantedById.get(7),
+    )
+    const childPid = boot.adoptRow(boot.rootPid, "/bin/bash")
+    const grandchildPid = boot.adoptRow(childPid, "/usr/bin/gl-demo")
+    expect(boot.table.require(boot.rootPid).commandGraphics?.id).toBe(7)
+    expect(boot.table.require(childPid).commandGraphics?.id).toBe(7)
+    expect(boot.table.require(grandchildPid).commandGraphics?.id).toBe(7)
+
+    // 2. Library synthetic root (no commandGraphics on root): opt-in hostGraphics works, omitted stays undefined.
+    const optedInPid = lib.adoptRow(lib.rootPid, "/usr/bin/gl-demo", 9)
+    const plainPid = lib.adoptRow(lib.rootPid, "/bin/sh")
+    expect(lib.table.require(optedInPid).commandGraphics?.id).toBe(9)
+    expect(lib.table.require(plainPid).commandGraphics).toBeUndefined()
+  } finally {
+    await boot.supervisor.dispose()
+    await lib.supervisor.dispose()
+    boot.h.stop()
+    lib.h.stop()
   }
 })
