@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { Errno } from "../vfs/errno.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
@@ -84,6 +85,7 @@ test.each([OpfsIoKind.OPEN, OpfsIoKind.PUBLISH_ROOT])(
     const disk = await OpfsExtentDisk.open({
       port: lease.opfsPort,
       maxHandles: lease.maxHandles,
+      handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
       dirName: "reader",
       incarnation: 1,
     })

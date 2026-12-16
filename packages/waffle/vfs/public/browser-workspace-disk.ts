@@ -86,6 +86,7 @@ async function openRawOpfsDisk(
       incarnation: 1,
       create: options.create,
       readOnly: options.readOnly,
+      handoffMs: options.host.handoffMs,
       signal: combined,
     })
     return { disk, close }
@@ -130,6 +131,7 @@ export async function openWorkspaceDisk(
       gid: DEFAULT_GUEST_GID,
     })
     driver = await raceAbort(openDriver, options.signal, "Workspace open cancelled")
+    raw.disk.endStartup()
   } catch (error) {
     if (driver) await driver.release().catch(() => {})
     await raw?.close().catch(() => {})

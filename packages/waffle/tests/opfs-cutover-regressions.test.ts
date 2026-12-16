@@ -28,6 +28,8 @@ import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 const encoder = new TextEncoder()
+/** A handoff budget short enough that a permanently held handle fails the test quickly. */
+const SHORT_HANDOFF_MS = 60
 const decoder = new TextDecoder()
 
 async function rejection(work: Promise<unknown>): Promise<unknown> {
@@ -106,7 +108,9 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
   })
 
   test("orphaned OPFS I/O worker holding meta SAH makes remove fail STORAGE_HANDOFF_TIMEOUT without tombstoning the catalog", async () => {
-    const api = createBrowserWorkspacesApi()
+    const api = createOpfsWorkspacesApi({
+      opfsHost: new OpfsIoHost(undefined, undefined, SHORT_HANDOFF_MS),
+    })
     const created = await api.create({ name: "orphaned-meta" })
     // Simulate a dead kernel whose orphaned OPFS I/O worker still holds the physical `meta` SAH
     // even though the workspace Web Lock was released when the kernel died.
@@ -116,8 +120,8 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     const orphanHandle = await metaFh.createSyncAccessHandle()
     cleanups.push(() => orphanHandle.close())
 
-    // Keep meta locked through the real handoff deadline. The catalog flush that
-    // precedes the metadata probe needs its own worker timeout intact.
+    // Keep meta locked past the handoff budget. The catalog flush that precedes the metadata
+    // probe needs its own worker timeout intact.
     const err = await rejection(api.remove(created.id))
     expect(err).toBeInstanceOf(VfsError)
     expect(err).toMatchObject({
@@ -132,7 +136,7 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
 
     orphanHandle.close()
     expect(await api.remove(created.id)).toEqual({ status: "deleted" })
-  }, 30_000)
+  })
 
   test("STORAGE_UNAVAILABLE propagates end-to-end across denied locks, missing SAH, denied OPFS, and escapes requestTakeover; retry on memory succeeds touching zero OPFS/locks", async () => {
     const api = createBrowserWorkspacesApi()

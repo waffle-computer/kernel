@@ -76,7 +76,8 @@ async function diskTarget(
  * under the lock, which `workspaces.remove` holds while it tombstones a row, so a removal can never
  * land between the check and the open. If the workspace has an incomplete `(active, draft)`
  * publication, complete publication under the lock before opening or fail closed. A refused
- * recheck or failed publication recovery releases the lock.
+ * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
+ * has to wait for another owner to release the lock.
  */
 export async function lockEligibleDisk(
   workspace: string,
@@ -84,9 +85,10 @@ export async function lockEligibleDisk(
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
   completePublication?: (workspace: string) => Promise<void>,
+  onLockWait?: () => void,
 ): Promise<{ readonly target: DiskTarget; readonly releaseLock: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-  const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled)
+  const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
     let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
     const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
@@ -118,8 +120,9 @@ async function lockWorkspaceDisk(
   workspace: string,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
+  onLockWait: (() => void) | undefined,
 ): Promise<() => void> {
-  const release = await acquireDiskLock(workspace, config, cancelled)
+  const release = await acquireDiskLock(workspace, config, cancelled, onLockWait)
   let released = false
   return () => {
     if (released) return
@@ -140,9 +143,10 @@ async function acquireDiskLock(
   workspace: string,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
+  onLockWait: (() => void) | undefined,
 ): Promise<() => void> {
   if (config.onBusy === WorkspaceBusy.WAIT) {
-    return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, cancelled)
+    return waitForWorkspaceLock(workspace, cancelled, onLockWait)
   }
   const grace = config.reloadGraceMs ?? 0
   if (grace <= 0) {
@@ -154,13 +158,29 @@ async function acquireDiskLock(
   }
   const expired = AbortSignal.timeout(grace)
   try {
-    return await acquireWorkspaceLock(
+    return await waitForWorkspaceLock(
       workspace,
-      WorkspaceBusy.WAIT,
       AbortSignal.any([cancelled, expired]),
+      onLockWait,
     )
   } catch (error) {
     if (cancelled.aborted || !expired.aborted) throw error
     throw workspaceBusy(error)
   }
+}
+
+/** With an `onLockWait` to tell, take a free lock at once and report a held one before waiting. */
+async function waitForWorkspaceLock(
+  workspace: string,
+  signal: AbortSignal,
+  onLockWait: (() => void) | undefined,
+): Promise<() => void> {
+  if (!onLockWait) return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, signal)
+  try {
+    return await acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, signal)
+  } catch (error) {
+    if (!isVfsErrnoError(error) || error.errno !== Errno.EBUSY) throw error
+  }
+  onLockWait()
+  return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, signal)
 }

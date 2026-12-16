@@ -2,7 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { attachOpfsIoWorkerPort } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
-import { OpfsMessage, OPFS_QUEUE_WAIT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS, OpfsMessage, OPFS_QUEUE_WAIT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { Errno } from "../vfs/errno.js"
 import { DEFAULT_TAKEOVER_GRACE_MS } from "../vfs/ownership/takeover.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
@@ -39,6 +39,7 @@ async function volume(
   const disk = await OpfsExtentDisk.open({
     port: lease.opfsPort,
     maxHandles: lease.maxHandles,
+    handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
     dirName: "volume",
     incarnation: 1,
   })

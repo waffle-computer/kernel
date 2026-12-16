@@ -27,6 +27,12 @@ export const DISKFS_OPFS_ROOT = "waffle-disks"
 /** Sibling directory holding the two-slot OPFS workspace catalog (`slot-0.bin`, `slot-1.bin`). */
 export const WORKSPACE_CATALOG_DIR = "waffle-workspace-catalog"
 
+/**
+ * Name prefix of the scratch file an OPFS I/O Worker creates in the OPFS root to learn how the
+ * engine reports sync handle contention. It removes the file before it answers.
+ */
+export const CONTENTION_PROBE_PREFIX = "waffle-contention-probe-"
+
 const WORKSPACE_CATALOG_SLOTS = Object.freeze(["slot-0.bin", "slot-1.bin"] as const)
 
 export function workspaceCatalogSlotName(slot: 0 | 1): string {

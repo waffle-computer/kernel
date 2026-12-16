@@ -36,7 +36,8 @@ import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import { StorageUnavailableError } from "../runtime-error.js"
+import { StorageUnavailableError, type StorageErrorDetail } from "../runtime-error.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
   DEFAULT_GUEST_GID,
@@ -94,6 +95,8 @@ import {
   KernelRequestType,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
+  RuntimeStartupStage,
+  STARTUP_STAGE_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
   kernelRequestGuard,
@@ -104,6 +107,7 @@ import {
   type KernelWorkerMountConfig,
   type KernelWorkerRequest,
   type KernelWorkerResponse,
+  type HostStartupStageNotification,
   type OwnedKernelInit,
   type RemoteValue,
 } from "./protocol.js"
@@ -148,7 +152,14 @@ export interface OpenedDisk {
   readonly close: () => Promise<void>
   /** Fault a stalled I/O transport so `close()` does not queue behind a hung bootstrap read. */
   readonly abort?: (error: Error) => void
+  /** The volume is mounted: later handoff waits are silent and end in `EIO`. */
+  readonly endStartup?: () => void
 }
+
+/** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
+type StartupStageReport = (event: StartupStageEvent) => void
+type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 /** Requests a drain never joins: barriers, parked pipe I/O and the end of parked waits. */
 const UNJOINED_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
@@ -207,6 +218,7 @@ export interface KernelWorkerHostOptions {
     spec: KernelWorkerMountConfig,
     signal: AbortSignal,
     releaseLock: (() => void) | undefined,
+    onHandoffWait?: (detail: StorageErrorDetail) => void,
   ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
   /** Construct the single engine that owns this host's mounts. */
@@ -1215,9 +1227,16 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     if (this.mountsHeld) throw new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
     const openSignal = this.openCancelSignal()
-    const { target, releaseLock } = await this.lockDisk(workspace, spec, config, openSignal, (id) =>
-      this.page.completeCatalogPublication(id, openSignal),
+    const report = this.startupStageReport()
+    const { target, releaseLock } = await this.lockDisk(
+      workspace,
+      spec,
+      config,
+      openSignal,
+      (id) => this.page.completeCatalogPublication(id, openSignal),
+      report && (() => report({ stage: RuntimeStartupStage.LockWaiting })),
     )
+    report?.({ stage: RuntimeStartupStage.LockAcquired })
     let opened: OpenedDisk | undefined
     let driver: DiskfsDriver | undefined
     let openingDriver: Promise<DiskfsDriver> | undefined
@@ -1229,7 +1248,15 @@ export class VfsKernelWorkerHost {
       if (spec.opfs && (this.openDisk || target.backend !== StorageBackend.OPFS))
         this.page.discard(spec.opfs)
       const open = this.openDisk ?? this.openOpfsDisk
-      opened = await open.call(this, workspace, target.create, spec, openSignal, releaseLock)
+      opened = await open.call(
+        this,
+        workspace,
+        target.create,
+        spec,
+        openSignal,
+        releaseLock,
+        report && ((detail) => report({ stage: RuntimeStartupStage.StorageHandoff, detail })),
+      )
       const disk = opened.disk
       openSignal.addEventListener("abort", onBootstrapAbort, { once: true })
       try {
@@ -1257,6 +1284,8 @@ export class VfsKernelWorkerHost {
       })
       this.attachingMounts.add(attaching)
       const info = await attaching.finally(() => this.attachingMounts.delete(attaching))
+      opened.endStartup?.()
+      report?.({ stage: RuntimeStartupStage.StorageReady })
       // The canonical mount point: `//` is the root too.
       if (info.at.length === 1 && info.at[0] === 0x2f) this.rootBackend = target.backend
       this.serveTakeover()
@@ -1279,6 +1308,12 @@ export class VfsKernelWorkerHost {
     return AbortSignal.any([this.lifetime.signal, this.takeoverLockWaits.signal])
   }
 
+  /** Mounts during `init` tell the page their startup stages; later mounts report none. */
+  private startupStageReport(): StartupStageReport | undefined {
+    if (this.initialized) return undefined
+    return (event) => this.emitEvent?.({ type: STARTUP_STAGE_EVENT, ...event })
+  }
+
   /**
    * An OPFS volume holds the workspace Web Lock for as long as its disk is open, so
    * `workspaces.requestTakeover` and every other owner see it busy. The disk takes over the lock
@@ -1290,6 +1325,7 @@ export class VfsKernelWorkerHost {
     spec: KernelWorkerMountConfig,
     openSignal: AbortSignal,
     releaseLock: (() => void) | undefined,
+    onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
     if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
     const io = await this.page.volume(spec.opfs, openSignal)
@@ -1350,6 +1386,8 @@ export class VfsKernelWorkerHost {
         incarnation: 1,
         create,
         ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
+        handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
+        ...(onHandoffWait ? { onHandoffWait } : {}),
         signal,
       })
     } catch (error) {
@@ -1360,6 +1398,7 @@ export class VfsKernelWorkerHost {
       disk,
       close: closeDisk,
       abort: (error) => disk?.fail(error),
+      endStartup: () => disk?.endStartup(),
     }
   }
 
