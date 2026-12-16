@@ -1,15 +1,21 @@
-import { descriptor, ErrorConstructor, objectHasOwn } from "../proc/intrinsics/core.ts"
+import {
+  descriptor,
+  ErrorConstructor,
+  objectFreeze,
+  objectHasOwn,
+} from "../proc/intrinsics/core.ts"
 import { endpointInode, SlotKind } from "./slot-kind.js"
 import {
   FilesystemError,
   type FileHandle,
+  type FileStat,
   type KernelEndpoint,
   type SlotCacheSnapshot,
   type SlotGrantView,
   type WasiGrantRequest,
 } from "./filesystem.js"
 import { EMFILE, ENFILE, ENOTCAPABLE } from "./control/errno.js"
-import { NodeKinds } from "./node-kinds.js"
+import { NodeKinds, PathTarget, type PathTargetValue } from "./node-kinds.js"
 import type { Descriptor, OpenDescription, Resource, Stream } from "./descriptors.js"
 
 /** A table entry. Internal slot-cache metadata and close-on-exec are own data properties on every
@@ -76,8 +82,7 @@ export function descriptorSlotDescId(entry: Descriptor): number | undefined {
 }
 
 export function resourceHandle(resource: Resource): FileHandle | undefined {
-  if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
-    return resource.handle
+  if (!isStream(resource)) return resource.handle
   return resource.kernelHandle
 }
 /** The kernel handle behind `entry`: its resource's own, or its stream's endpoint slot. */
@@ -93,12 +98,75 @@ export function bindingHandle(entry: Binding): FileHandle | undefined {
   return resourceHandle(entry.resource) ?? entry.slotHandle
 }
 export function isStream(resource: Resource): resource is Stream {
-  return resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY
+  return (
+    resource.kind !== NodeKinds.FILE &&
+    resource.kind !== NodeKinds.DIRECTORY &&
+    resource.kind !== NodeKinds.PATH
+  )
 }
-export function resourceNodeKind(resource: Resource): "file" | "directory" | "socket" {
-  if (resource.kind === NodeKinds.DIRECTORY) return "directory"
-  if (resource.kind === NodeKinds.SOCKET) return "socket"
-  return "file"
+/** `runtime_proc.fd_kind` values; append-only, as docs/host-abi.md records them. */
+const RuntimeFdKind = objectFreeze({
+  OTHER: 0,
+  PIPE: 1,
+  TERMINAL: 2,
+  FILE: 3,
+  DIRECTORY: 4,
+  SOCKET: 5,
+} as const)
+export type RuntimeFdKindValue = (typeof RuntimeFdKind)[keyof typeof RuntimeFdKind]
+/** The `runtime_proc.fd_kind` of `resource`; a path-only descriptor holds no resource to classify. */
+export function runtimeFdKind(resource: Resource): RuntimeFdKindValue {
+  switch (resource.kind) {
+    case NodeKinds.PIPE:
+      return RuntimeFdKind.PIPE
+    case NodeKinds.TERMINAL:
+      return RuntimeFdKind.TERMINAL
+    case NodeKinds.DEVICE:
+      return resource.virtualFile ? RuntimeFdKind.FILE : RuntimeFdKind.OTHER
+    case NodeKinds.FILE:
+      return RuntimeFdKind.FILE
+    case NodeKinds.DIRECTORY:
+      return RuntimeFdKind.DIRECTORY
+    case NodeKinds.SOCKET:
+      return RuntimeFdKind.SOCKET
+    case NodeKinds.PATH:
+    default:
+      return RuntimeFdKind.OTHER
+  }
+}
+/** The node kind a kernel handle for `resource` records; a path-only one records what it names. */
+export function resourceNodeKind(resource: Resource): FileStat["kind"] {
+  if (resource.kind === NodeKinds.DIRECTORY) return NodeKinds.DIRECTORY
+  if (resource.kind === NodeKinds.SOCKET) return NodeKinds.SOCKET
+  if (resource.kind !== NodeKinds.PATH) return NodeKinds.FILE
+  return pathTargetNodeKind(resource.target)
+}
+/**
+ * The node kind a path-only handle records: a directory or symbolic link as itself, so the handle
+ * serves as a `*at` directory or for `readlinkat`, and any other inode as a file.
+ */
+export function pathTargetNodeKind(target: PathTargetValue | undefined): FileStat["kind"] {
+  if (target === PathTarget.DIRECTORY) return NodeKinds.DIRECTORY
+  if (target === PathTarget.SYMLINK) return NodeKinds.SYMLINK
+  return NodeKinds.FILE
+}
+/** What an adopted path-only slot names, as the kernel's description of it says. */
+export function adoptedPathTarget(slot: {
+  readonly pathTarget: PathTargetValue | undefined
+}): PathTargetValue {
+  if (slot.pathTarget === undefined) throw new TypeError("path-only slot names no inode kind")
+  return slot.pathTarget
+}
+/**
+ * The directory handle `resource` serves as a `*at` directory or for `fchdir`: an open directory's,
+ * or a path-only descriptor's that names a directory.
+ */
+export function directoryHandle(resource: Resource): FileHandle | undefined {
+  if (resource.kind === NodeKinds.DIRECTORY) return resource.handle
+  if (resource.kind === NodeKinds.PATH && resource.target === PathTarget.DIRECTORY) {
+    return resource.handle
+  }
+  return undefined
 }
 export function isCharacterDevice(resource: Extract<Resource, { kind: "file" }>): boolean {
   return objectHasOwn(resource, "characterDevice") && resource.characterDevice === true
@@ -114,6 +182,8 @@ export function resourceWithHandle(resource: Resource, handle: FileHandle): Reso
     }
   }
   if (resource.kind === NodeKinds.DIRECTORY) return { kind: NodeKinds.DIRECTORY, handle }
+  if (resource.kind === NodeKinds.PATH)
+    return { kind: NodeKinds.PATH, handle, target: resource.target }
   if (resource.withHandle) return resource.withHandle(handle)
   return resource
 }

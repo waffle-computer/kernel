@@ -15,6 +15,8 @@ import { releaseTimerfdState, type TimerfdState } from "./timerfd.js"
 
 export type CanonicalOfdResource =
   | { readonly kind: "vfs"; readonly file: VfsOpenFile }
+  /** `file` retains the inode and its mount and serves no data (`OpenAccess.PATH`). */
+  | { readonly kind: typeof OfdResourceKind.PATH; readonly file: VfsOpenFile }
   | {
       readonly kind: "pipe-end"
       readonly endpointId: number
@@ -90,6 +92,19 @@ function allocateSlotDescId(): number {
   return id
 }
 
+/** The description a filesystem open made: path-only for `OpenAccess.PATH`, else an open file. */
+export function openedResource(file: VfsOpenFile): CanonicalOfdResource {
+  if (file.access === OpenAccess.PATH) return { kind: OfdResourceKind.PATH, file }
+  return { kind: OfdResourceKind.VFS, file }
+}
+
+/** Whether `resource` is a filesystem inode's description: an open file or a path-only one. */
+export function holdsInode(
+  resource: CanonicalOfdResource,
+): resource is Extract<CanonicalOfdResource, { readonly file: VfsOpenFile }> {
+  return resource.kind === OfdResourceKind.VFS || resource.kind === OfdResourceKind.PATH
+}
+
 function isDirectPlaneResource(
   resource: CanonicalOfdResource,
 ): resource is Extract<CanonicalOfdResource, { readonly kind: DirectPlaneResourceKind }> {
@@ -155,8 +170,10 @@ export class CanonicalOfd {
 
   constructor(resource: CanonicalOfdResource, options?: CanonicalOfdOptions) {
     this.resource = resource
-    this.nonBlock = Boolean(options?.nonBlock)
-    this.append = Boolean(options?.append)
+    // A path-only description keeps no status flags, as Linux keeps only `O_PATH_FLAGS`.
+    const flagged = resource.kind !== OfdResourceKind.PATH
+    this.nonBlock = flagged && Boolean(options?.nonBlock)
+    this.append = flagged && Boolean(options?.append)
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
@@ -166,7 +183,8 @@ export class CanonicalOfd {
   /** The open mode shared by every duplicate, independent of a slot's attenuated rights. */
   get access(): VfsOpenFile["access"] {
     const res = this.resource
-    if (res.kind === OfdResourceKind.VFS) return res.file.access
+    if (res.kind === OfdResourceKind.VFS || res.kind === OfdResourceKind.PATH)
+      return res.file.access
     if (res.kind !== OfdResourceKind.PIPE_END) return OpenAccess.READWRITE
     if (res.fifo) return res.fifo.access
     return res.direction === PipeDirection.READ ? OpenAccess.READ : OpenAccess.WRITE
@@ -280,14 +298,14 @@ export class CanonicalOfd {
     if (this.ioPins > 0) {
       await this.waitForIoPinsZero()
     }
-    if (this.resource.kind !== OfdResourceKind.VFS && this.pinRegistry) {
+    if (!holdsInode(this.resource) && this.pinRegistry) {
       await this.pinRegistry.waitUntilUnpinned(this.slotDescId)
     }
     if (this.resourceClosed) return
     this.resourceClosed = true
     this.onEpollRelease?.(this)
     const res = this.resource
-    if (res.kind === OfdResourceKind.VFS) {
+    if (holdsInode(res)) {
       await res.file.close({ skipPosixRelease: true }).catch(() => {})
     } else if (res.kind === OfdResourceKind.EVENTFD) {
       releaseEventfdState(res.state)
@@ -301,7 +319,8 @@ export class CanonicalOfd {
   }
 
   readiness(): number {
-    if (this.dropped) return PollEvent.POLLNVAL
+    // Linux's poll finds no file behind an `O_PATH` descriptor, as behind a closed one.
+    if (this.dropped || this.resource.kind === OfdResourceKind.PATH) return PollEvent.POLLNVAL
     if (this.resource.kind === OfdResourceKind.VFS) return PollEvent.POLLIN | PollEvent.POLLOUT
     return PollEvent.POLLIN
   }

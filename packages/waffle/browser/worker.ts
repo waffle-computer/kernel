@@ -78,7 +78,6 @@ import {
   writeWorkerFile,
   type GroupAttachment,
 } from "./worker/job-stop.js"
-import { fatalInterrupt } from "../interrupt/check.js"
 import { type ControlCells, controlLoad, controlWait } from "../proc/control.js"
 import {
   type OutcomeWord,
@@ -131,28 +130,6 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
-function pollWasmFatal(
-  observer: ProcessObserver | undefined,
-  outcome: OutcomeWord | null,
-  localOutcome: ProcessExit | null,
-  observedOutcome: () => ProcessExit | null,
-  checkRetired: () => void,
-): number {
-  if (!observer) {
-    const code = fatalInterrupt(outcome)
-    if (code !== 0) return code
-    const settled = outcome ? readOutcome(outcome) : localOutcome
-    if (settled) throw new WasiExit(waitStatus(settled))
-    checkRetired()
-    return 0
-  }
-  const settled = observedOutcome()
-  if (settled?.kind === ProcessExitKind.SIGNALED) return settled.code
-  if (settled) throw new WasiExit(waitStatus(settled))
-  checkRetired()
-  return 0
-}
-
 async function prepareGraphics(
   connection: GraphicsConnection | undefined,
   memory: () => WebAssembly.Memory | undefined,
@@ -191,6 +168,7 @@ import { NodeKinds } from "../core/node-kinds.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
+  pollWasmFatal,
   workerCompletionMessage,
   workerFinishResult,
   writeRuntimeDiagnostic,
@@ -1043,6 +1021,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         const descriptor = wasi.descriptors.get(fd)
         if (!descriptor || (descriptor.rightsBase & (1n << 6n)) === 0n) return -8
         const resource = descriptor.resource
+        if (resource.kind === NodeKinds.PATH) return -8
         if (resource.kind === NodeKinds.DIRECTORY) return -31
         // Like preview1, an empty write neither appends nor moves the shared file cursor.
         if (!typedArrayLength(data)) return 0

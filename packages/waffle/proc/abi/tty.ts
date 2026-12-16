@@ -1,5 +1,6 @@
 import { EIO, ENOSYS } from "../../core/control/errno.js"
 import { describeResource, type DescriptorTable } from "../../core/descriptors.js"
+import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import {
   dataViewGetUint32,
   dataViewSetUint32,
@@ -67,8 +68,9 @@ function installTtyDescriptor(
   }
 }
 
+/** A path-only descriptor is `EBADF` here, never `ENOTTY`, as Linux's `fdget` hides it. */
 function ttyEndpoint(descriptors: DescriptorTable, fd: number): TtyEndpoint {
-  const entry = descriptors.get(fd >>> 0)
+  const entry = openedDescriptor(descriptors, fd >>> 0)
   if (!entry) throw new ProcessError(ProcessErrno.BADF, `missing descriptor ${fd}`)
   if (!isInstance(entry.resource, TtyEndpoint)) {
     throw new ProcessError(ProcessErrno.NOTTY, `descriptor ${fd} is not a tty`)

@@ -8,7 +8,7 @@ import {
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import { SLOT_BYTES, sharedArrayBufferByteLength } from "../kernel/slot-table.js"
 import { LockStyle } from "../locks.js"
-import type { CallerContext, PathStat } from "../types.js"
+import type { CallerContext, OpenOptions, PathStat } from "../types.js"
 import { decodePathStat } from "./codec.js"
 import {
   FcntlLockCmd,
@@ -103,7 +103,7 @@ export function encodeDup2Flags(options?: {
 }
 
 export interface GuestOpenOptions {
-  readonly access: "read" | "write" | "readwrite"
+  readonly access: OpenOptions["access"]
   readonly create?: boolean
   readonly exclusive?: boolean
   readonly truncate?: boolean

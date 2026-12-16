@@ -1,4 +1,5 @@
 import type { WasiGrantRequest } from "../../core/filesystem.js"
+import type { PathTargetValue } from "../../core/node-kinds.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { SlotGrant } from "../kernel/grant.js"
@@ -6,6 +7,7 @@ import type { GenerationStep, SlotDescription } from "../kernel/ofd.js"
 import type { SlotKindValue } from "../kernel/slot-table.js"
 import type { VfsGuestClient } from "./guest-client.js"
 import { encodeBytePath } from "../bytes.js"
+import { decodeNodeKind, encodeNodeKind } from "./codec.js"
 import type { BytePath } from "../types.js"
 import {
   encodeDupFlags,
@@ -59,6 +61,23 @@ const DescriptionFlag = {
 } as const
 
 /**
+ * The flags word's field for what a path-only slot names: `0` for any other slot, else one more
+ * than the kind's transport code.
+ */
+const PATH_TARGET_SHIFT = 10
+const PATH_TARGET_MASK = 0b111
+
+function encodePathTarget(target: PathTargetValue | undefined): number {
+  if (target === undefined) return 0
+  return (encodeNodeKind(target) + 1) << PATH_TARGET_SHIFT
+}
+
+function decodePathTarget(flags: number): PathTargetValue | undefined {
+  const code = (flags >>> PATH_TARGET_SHIFT) & PATH_TARGET_MASK
+  return code === 0 ? undefined : decodeNodeKind(code - 1)
+}
+
+/**
  * Throw `ENAMETOOLONG` unless a description naming `preopen` fits `capacity` payload bytes. A
  * handler that changes a slot checks this before committing, so the reply cannot fail afterwards.
  */
@@ -87,6 +106,7 @@ export function encodeSlotDescription(description: SlotDescription, dst: Uint8Ar
   if (description.relay) flags |= DescriptionFlag.RELAY
   if (description.datagram) flags |= DescriptionFlag.DATAGRAM
   if (description.directory) flags |= DescriptionFlag.DIRECTORY
+  flags |= encodePathTarget(description.pathTarget)
   if (description.characterDevice) flags |= DescriptionFlag.CHARACTER_DEVICE
   if (description.append) flags |= DescriptionFlag.APPEND
   if (description.directoryWake) flags |= DescriptionFlag.DIRECTORY_WAKE
@@ -127,6 +147,7 @@ export function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDesc
     grant,
     relay: (flags & DescriptionFlag.RELAY) !== 0,
     directory: (flags & DescriptionFlag.DIRECTORY) !== 0,
+    pathTarget: decodePathTarget(flags),
     characterDevice: (flags & DescriptionFlag.CHARACTER_DEVICE) !== 0,
     append: (flags & DescriptionFlag.APPEND) !== 0,
     directoryWake: (flags & DescriptionFlag.DIRECTORY_WAKE) !== 0,

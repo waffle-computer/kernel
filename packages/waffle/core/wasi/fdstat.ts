@@ -6,6 +6,7 @@ import { DescriptorSlotChanged } from "../relay/endpoint.js"
 import { FilesystemError, type FileHandle, type FileSystem } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"
 import { EBADF, FT_CHAR, FT_DIR, FT_FILE, FT_SOCKET, FT_UNKNOWN, SUCCESS } from "./constants.js"
+import { inodeFiletype } from "./filestat.js"
 import { Fdstat } from "./layout.js"
 
 /** F_GETFL checks the binding before reading flags. A replaced pipe reports EBADF. */
@@ -29,6 +30,16 @@ function filetypeOf(resource: Resource): number {
   return FT_FILE
 }
 
+/**
+ * A path-only descriptor's filetype is that of the inode it names, which the kernel reported when
+ * the descriptor was bound: reading it needs no right and no call. The page's record of a child's
+ * slot does not know it.
+ */
+function descriptorFiletype(resource: Resource): number {
+  if (resource.kind !== NodeKinds.PATH) return filetypeOf(resource)
+  return resource.target === undefined ? FT_UNKNOWN : inodeFiletype(resource.target)
+}
+
 /** Read live open-description flags for a stream I/O blocking decision (`fd_read` / `fd_write`). */
 export function liveStreamFlags(resource: Resource, fs: FileSystem): number {
   if (
@@ -37,13 +48,14 @@ export function liveStreamFlags(resource: Resource, fs: FileSystem): number {
   ) {
     return statusFlags(fs, resource.kernelHandle) ?? resource.fdflags ?? 0
   }
-  if (resource.kind === NodeKinds.DIRECTORY) return 0
+  if (resource.kind === NodeKinds.DIRECTORY || resource.kind === NodeKinds.PATH) return 0
   return resource.fdflags ?? 0
 }
 
 function readFdflags(entry: Descriptor, fs: FileSystem): number {
   const resource = entry.resource
-  if (resource.kind === NodeKinds.DIRECTORY) return 0
+  // A path-only description keeps no status flags (Linux drops all but `O_PATH_FLAGS`).
+  if (resource.kind === NodeKinds.DIRECTORY || resource.kind === NodeKinds.PATH) return 0
   if (resource.kind === NodeKinds.FILE) {
     const live = statusFlags(fs, resource.handle)
     const base = resource.fdflags ?? 0
@@ -78,7 +90,7 @@ export function writeFdstat(
 ): number {
   const fdflags = readFdflags(entry, fs)
   if (fdflags < 0) return -fdflags
-  view.setUint8(ptr + Fdstat.Filetype, filetypeOf(entry.resource))
+  view.setUint8(ptr + Fdstat.Filetype, descriptorFiletype(entry.resource))
   view.setUint16(ptr + Fdstat.Flags, fdflags, true)
   view.setBigUint64(ptr + Fdstat.RightsBase, entry.rightsBase, true)
   view.setBigUint64(ptr + Fdstat.RightsInheriting, entry.rightsInheriting, true)
@@ -120,6 +132,7 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
     return SUCCESS
   }
   if (resource.kind === NodeKinds.DIRECTORY) return SUCCESS
+  if (resource.kind === NodeKinds.PATH) return EBADF
   if (resource.kind === NodeKinds.TERMINAL) {
     if (flags & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) return ENOTSUP
     if (flags && resource.fdflags === undefined) return ENOTSUP

@@ -19,6 +19,7 @@ import {
   ENOTSUP,
   ENXIO,
 } from "./control/errno.js"
+import { directoryHandle } from "./descriptor-binding.js"
 import type { Descriptor, DescriptorTable } from "./descriptors.js"
 import { createSyntheticFile, NULL_DEVICE_PATH } from "./devices.js"
 import { resolvePath } from "./embedder-paths.js"
@@ -112,6 +113,9 @@ export function reopenDescriptor(
 ): number {
   const source = table.get(fd)
   if (!source) return -EBADF
+  // Linux reopens what an `O_PATH` descriptor names; that upgrade needs the kernel to reopen by
+  // descriptor, so until then the name opens nothing, as Linux answers for a socket's.
+  if (source.resource.kind === NodeKinds.PATH) return -ENXIO
   if (oflags & ~PREVIEW1_OFLAGS || oflags & (O_CREAT | O_EXCL)) return -EINVAL
   const invalidFlags = descriptorFlagError(fdflags)
   if (invalidFlags) return -invalidFlags
@@ -333,14 +337,14 @@ function virtualEntry(table: DescriptorTable, prefix: string): PathEntry | numbe
     return devicePath(prefix) === undefined ? undefined : { prefix, kind: "device" }
   const resource = table.get(source)?.resource
   if (!resource) return 44
+  // A descriptor that names a directory, open or path-only, is one through its name too.
+  const directory = directoryHandle(resource)
+  if (directory !== undefined) return { prefix, source, kind: "directory", handle: directory }
   return {
     prefix,
     source,
-    kind: resource.kind === NodeKinds.DIRECTORY ? "directory" : "file",
-    handle:
-      resource.kind === NodeKinds.DIRECTORY || resource.kind === NodeKinds.FILE
-        ? resource.handle
-        : undefined,
+    kind: "file",
+    handle: resource.kind === NodeKinds.FILE ? resource.handle : undefined,
   }
 }
 
@@ -694,10 +698,12 @@ export function resolveDescriptorPath(
   hasMachineId = fs.machineId !== undefined,
   startHandle?: number,
 ): DescriptorPath | number | undefined {
-  if (directory.resource.kind !== NodeKinds.DIRECTORY) return undefined
-  const allowAbsolute = directory.resource.handle === ROOT_HANDLE
+  // A path-only directory serves as the directory of a `*at` call like an open one.
+  const dirHandle = directoryHandle(directory.resource)
+  if (dirHandle === undefined) return undefined
+  const allowAbsolute = dirHandle === ROOT_HANDLE
   if (!allowAbsolute && path.startsWith("/")) return EPERM
-  const handle = startHandle ?? directory.resource.handle
+  const handle = startHandle ?? dirHandle
   if (!rooted && directory.preopen !== "/" && !isRootHandle(fs, handle)) {
     if (!mentionsSyntheticFile(path)) return undefined
     const resolved = resolvePath(fs, handle, path, finalLink === "follow", false)
