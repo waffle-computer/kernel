@@ -52,7 +52,9 @@ self.onmessage = async ({ data }) => {
 
 The page closes its own root with `await root.close()` when the viewer
 finishes. Disposing the runtime revokes its views. A refused connection
-rejects with `EACCES`.
+rejects with `EACCES`. The filesystem ends with its view, whichever side ends
+it: a viewer that disconnects or is revoked loses the directory in the runtime
+too, even if it kept the port.
 
 ## Share a terminal
 
@@ -93,7 +95,8 @@ The terminal's reader never waits on a view.
   view returns it as its reader takes each chunk. Output that does not fit marks the view behind,
   and it gets nothing more. Once it has read everything it was sent, it gets one reset: `ESC c`,
   then the scrollback from just after its first line feed, so it never starts inside a character or
-  an escape sequence. An attaching view gets the same reset first. Full-screen programs redraw on
+  an escape sequence. An attaching view gets the same reset first, and so does a view that has
+  read everything when one chunk larger than its window arrives. Full-screen programs redraw on
   their next output.
 - **Input.** A view queues at most 16 KiB of input that the terminal has not yet accepted.
   `write` returns how many bytes it took, 0 when the queue is full, and `writable()` resolves once
@@ -104,7 +107,8 @@ The terminal's reader never waits on a view.
 
 The leader page serves its followers on each lease. `serve` takes a function, called with each
 follower view's id, that answers that view's grants. Calling `serve` again grants every attached
-view anew: terminals it no longer grants are removed, new ones are added. `publish` sends a small
+view anew: terminals it no longer grants are removed, new ones are added, and a terminal whose
+`writable` changed is removed and added again, starting over with a reset. `publish` sends a small
 JSON state to every follower view now and to each later one.
 
 ```ts
@@ -122,8 +126,9 @@ revision, and stays the same object while it follows that leader. `view.state` a
   visible. It opens its own `BroadcastChannel`, takes its viewer lock and only then says `ready`.
   The leader sends nothing before that.
 - **Ending.** The leader revokes every view when it parks, loses its workspace or leaves. It
-  revokes one view when that follower's page closes, which it learns from the viewer lock. A hidden
-  follower detaches. Its terminals end, and `onTerminalsChange` hears an empty list.
+  revokes one view when that follower's page closes, which it learns from the viewer lock. If the
+  browser drops a follower's viewer lock while its page lives, the follower attaches a new view. A
+  hidden follower detaches. Its terminals end, and `onTerminalsChange` hears an empty list.
 - **Returning.** When the leader is back and the page is visible, the view attaches again, and
   each terminal starts with a fresh reset. A lease's views end with the lease: call `serve` again on
   the new lease.
@@ -137,7 +142,8 @@ revision, and stays the same object while it follows that leader. `view.state` a
   A read-only grant rejects mutations with `EROFS`. Operations such as
   `open`, `watch`, `rename` and `stageFile` fail with `ENOTSUP`.
 - `terminals` take `{ terminal, writable }` grants of shared terminals and arrive as
-  `RemoteTerminal`s. A grant of a terminal `shareTerminal` did not make refuses the view.
+  `RemoteTerminal`s. A grant of a terminal `shareTerminal` did not make, or one that names a
+  terminal twice, refuses the view.
 - `surfaces` take `SurfaceCapability`s and arrive carrying only their string `id`. Keep
   [canvas presentation](display-and-gpu.md) with its owner. Receiving an id gives the viewer no
   `presentShm` method.

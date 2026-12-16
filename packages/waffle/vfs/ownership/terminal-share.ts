@@ -1,23 +1,19 @@
 /**
  * A leader page's terminal shared with views. `shareTerminal` adopts the terminal's one output
- * reader: the leader's own UI reads `local`, and every view gets a mirror that never holds that
- * reader up. It is also the one place the terminal's size is decided. See
+ * reader: the leader's own UI reads `local`, and every view gets a mirror (terminal-mirror.ts)
+ * that never holds that reader up. It is also the one place the terminal's size is decided. See
  * docs/guides/runtime-views.md.
  */
 import type { BootedTerminal, BootedTerminalReady } from "../../core/terminal-handle.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { SharedTerminal } from "../public/types.js"
-import {
-  LINE_FEED,
-  MIRROR_INPUT_BYTES,
-  MIRROR_WINDOW_BYTES,
-  ViewMessageKind,
-  type LeaderMessage,
-  type TerminalInfo,
-} from "./view-protocol.js"
 
+/** A shared terminal's default scrollback, which is also each view's output window. */
+export const DEFAULT_SCROLLBACK_BYTES = 64 * 1024
 /** The largest scrollback a shared terminal keeps. */
 const MAX_SCROLLBACK_BYTES = 16 * 1024 * 1024
+/** Where a snapshot starts, once the scrollback has dropped bytes: just after a line feed. */
+const LINE_FEED = 0x0a
 
 export interface ShareTerminalOptions {
   /**
@@ -29,17 +25,10 @@ export interface ShareTerminalOptions {
   readonly title?: string
 }
 
-/** What a mirror needs from the view it belongs to. */
-export interface MirrorViewer {
-  send(message: LeaderMessage): void
-  /** End the whole view: the viewer broke the protocol. */
-  refuse(message: string): void
-}
-
 /** A party whose terminal size can win: the leader's UI or one mirror. */
 type Participant = object
 
-interface Size {
+export interface Size {
   readonly cols: number
   readonly rows: number
 }
@@ -137,91 +126,9 @@ export class ScrollbackRing {
   }
 }
 
-/**
- * One view's copy of one shared terminal. Output spends the view's window and the view returns
- * it as it reads. Output that does not fit marks the view behind, and it gets none until it has
- * read everything it was sent; then it gets one `reset` with the scrollback. Nothing here waits,
- * so the terminal's reader never waits on a view.
- */
-export class TerminalMirror {
-  /** Bytes sent and not yet returned. */
-  private outstanding = 0
-  private behind = false
-  /** Input received and not yet acknowledged. */
-  private unacknowledged = 0
-  private closed = false
-
-  constructor(
-    private readonly share: TerminalShare,
-    private readonly viewer: MirrorViewer,
-    readonly writable: boolean,
-  ) {}
-
-  get id(): string {
-    return this.share.id
-  }
-
-  get info(): TerminalInfo {
-    return { id: this.share.id, title: this.share.title, writable: this.writable }
-  }
-
-  /** Replace the view's screen with the scrollback. */
-  reset(): void {
-    if (this.closed) return
-    const snapshot = this.share.snapshot()
-    this.outstanding += snapshot.length
-    this.viewer.send({ kind: ViewMessageKind.Reset, term: this.id, snapshot })
-  }
-
-  output(chunk: Uint8Array): void {
-    if (this.closed || this.behind) return
-    if (this.outstanding + chunk.length > this.share.window) {
-      this.behind = true
-      return
-    }
-    this.outstanding += chunk.length
-    this.viewer.send({ kind: ViewMessageKind.Output, term: this.id, bytes: chunk })
-  }
-
-  credit(bytes: number): void {
-    if (bytes > this.outstanding) {
-      this.viewer.refuse("A view returned more output credit than it was sent")
-      return
-    }
-    this.outstanding -= bytes
-    if (!this.behind || this.outstanding > 0) return
-    this.behind = false
-    this.reset()
-  }
-
-  input(bytes: Uint8Array): void {
-    if (!this.writable) {
-      this.viewer.refuse("A view typed into a terminal it may only watch")
-      return
-    }
-    if (this.unacknowledged + bytes.length > MIRROR_INPUT_BYTES) {
-      this.viewer.refuse("A view sent more input than its window")
-      return
-    }
-    this.unacknowledged += bytes.length
-    this.share.typed(this)
-    void this.share.write(bytes).then((written) => this.acknowledge(written))
-  }
-
-  resize(size: Size): void {
-    if (!this.closed) this.share.resize(this, size)
-  }
-
-  close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.share.leave(this)
-  }
-
-  private acknowledge(bytes: number): void {
-    this.unacknowledged -= bytes
-    if (!this.closed) this.viewer.send({ kind: ViewMessageKind.InputAck, term: this.id, bytes })
-  }
+/** A view's copy of a shared terminal, as the share feeds it. It must never wait. */
+export interface ShareMirror {
+  output(chunk: Uint8Array): void
 }
 
 /** Ends of a shared terminal: an attached view hears when the terminal ends. */
@@ -248,7 +155,7 @@ export class TerminalShare {
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly ring: ScrollbackRing
   private readonly policy: SizePolicy
-  private readonly mirrors = new Set<TerminalMirror>()
+  private readonly mirrors = new Set<ShareMirror>()
   private readonly listeners = new Set<ShareListener>()
   /** The leader's own UI as a party of the size policy. */
   private readonly leader: Participant = {}
@@ -281,11 +188,9 @@ export class TerminalShare {
     return this.ring.snapshot()
   }
 
-  /** A new view of this terminal. It gets nothing until `reset()`. */
-  mirror(viewer: MirrorViewer, writable: boolean): TerminalMirror {
-    const mirror = new TerminalMirror(this, viewer, writable)
+  /** Feed `mirror` every chunk read from now on, until it leaves. */
+  attach(mirror: ShareMirror): void {
     this.mirrors.add(mirror)
-    return mirror
   }
 
   listen(listener: ShareListener): () => void {
@@ -301,7 +206,7 @@ export class TerminalShare {
     this.policy.resize(party, size)
   }
 
-  leave(mirror: TerminalMirror): void {
+  leave(mirror: ShareMirror): void {
     this.mirrors.delete(mirror)
     this.policy.leave(mirror)
   }
@@ -319,7 +224,8 @@ export class TerminalShare {
   private async writeAll(bytes: Uint8Array): Promise<number> {
     let offset = 0
     while (offset < bytes.length && !this.ended) {
-      const count = this.terminal.write(bytes.subarray(offset))
+      const count = this.writeSome(bytes.subarray(offset))
+      if (count === undefined) break
       offset += count
       if (count > 0) continue
       const open = await this.terminal.writable().then(
@@ -329,6 +235,15 @@ export class TerminalShare {
       if (!open) break
     }
     return bytes.length
+  }
+
+  /** Bytes the terminal took, or `undefined` once it refuses input: it is closing. */
+  private writeSome(bytes: Uint8Array): number | undefined {
+    try {
+      return this.terminal.write(bytes)
+    } catch {
+      return undefined
+    }
   }
 
   /** Read the next chunk, record it and hand it to every view, or settle once output ends. */
@@ -403,7 +318,7 @@ export class TerminalShare {
 }
 
 function validScrollback(bytes: number | undefined): number {
-  if (bytes === undefined) return MIRROR_WINDOW_BYTES
+  if (bytes === undefined) return DEFAULT_SCROLLBACK_BYTES
   if (Number.isInteger(bytes) && bytes >= 1 && bytes <= MAX_SCROLLBACK_BYTES) return bytes
   throw new VfsErrnoError(
     Errno.EINVAL,

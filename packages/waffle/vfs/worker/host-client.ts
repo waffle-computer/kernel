@@ -37,8 +37,9 @@ import type {
 import {
   REPLY_SEND_FAILED,
   OpfsLeaseEvent,
-  ViewPortReplyKind,
+  ViewPortMessageKind,
   type ViewPortReply,
+  type ViewPortRevoke,
   STARTUP_STAGE_EVENT,
   type HostStartupStageNotification,
   type PageAnswer,
@@ -91,7 +92,7 @@ import type {
   LazyPathSpec,
 } from "../transport/kernel-lazy-paths.js"
 import { LazyPathsHost } from "./lazy-paths-host.js"
-import type { PortViews } from "../ownership/view-registry.js"
+import type { PortViews, ViewExtras } from "../ownership/view-registry.js"
 
 import type { SocketEpollWakeEntry, SocketEpollWatchResult } from "./socket-epoll-bridge.js"
 
@@ -1341,12 +1342,18 @@ export class VfsWorkerHostClient extends HostPathRequests {
     const root = grants.filesystem ? this.remotes.handleOf(grants.filesystem.root) : undefined
     const view = new MessageChannelConstructor()
     const kernel = new MessageChannelConstructor()
-    const answer = Promise.withResolvers<MessagePort | undefined>()
+    const answer = Promise.withResolvers<ViewExtras>()
     kernel.port2.onmessage = (event: MessageEvent<ViewPortReply>) => {
-      kernel.port2.close()
+      kernel.port2.onmessage = null
       const reply = event.data
-      if (reply.kind === ViewPortReplyKind.Refused) answer.reject(new Error(reply.message))
-      else answer.resolve(reply.fsPort)
+      if (reply.kind === ViewPortMessageKind.Opened && reply.fsPort) {
+        // The kernel's filesystem view lives until the page view ends and says so here.
+        answer.resolve({ fsPort: reply.fsPort, release: () => revokeViewPort(kernel.port2) })
+        return
+      }
+      kernel.port2.close()
+      if (reply.kind === ViewPortMessageKind.Refused) answer.reject(new Error(reply.message))
+      else answer.resolve({})
     }
     void this.call(
       {
@@ -1364,7 +1371,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       answer.reject(error)
     })
     const surfaces = Array.from(grants.surfaces ?? [], (surface) => ({ id: surface.id }))
-    const extras = answer.promise.then((fsPort) => ({ surfaces, ...(fsPort ? { fsPort } : {}) }))
+    const extras = answer.promise.then((granted) => ({ surfaces, ...granted }))
     void this.viewRegistry().then((views) => views.servePort(view.port1, grants, extras))
     return view.port2
   }
@@ -1565,6 +1572,12 @@ export function isAmbiguousWorkerSend(error: unknown): boolean {
     return ambiguousWorkerSends.has(error)
   }
   return false
+}
+
+/** Tell the kernel a view ended, so the filesystem view it opened for that view ends too. */
+function revokeViewPort(port: MessagePort): void {
+  port.postMessage({ kind: ViewPortMessageKind.Revoke } satisfies ViewPortRevoke)
+  port.close()
 }
 
 function disposedError(): VfsErrnoError {

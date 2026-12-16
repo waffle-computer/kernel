@@ -235,24 +235,33 @@ export interface AdmittedGuestLane {
 }
 
 /**
+ * Messages on a `VIEW_PORT` request's port: the kernel's one answer, then, after `Opened` with a
+ * filesystem port, the page's `Revoke` once the view ends.
+ */
+export const ViewPortMessageKind = objectFreeze({
+  /** The view's filesystem port, when the grants named a root. */
+  Opened: "view-opened",
+  /** The kernel refused the grants. */
+  Refused: "view-refused",
+  /** Page to kernel: the view ended, so its filesystem view ends too. */
+  Revoke: "view-revoke",
+} as const)
+
+export type ViewPortReply =
+  | { readonly kind: typeof ViewPortMessageKind.Opened; readonly fsPort?: MessagePort }
+  | { readonly kind: typeof ViewPortMessageKind.Refused; readonly message: string }
+
+export interface ViewPortRevoke {
+  readonly kind: typeof ViewPortMessageKind.Revoke
+}
+
+/**
  * The kernel Worker's exit lock (exit-lock.ts): `holdExitLock` is answered with an `exit-lock`
  * notification once the Worker holds `name` for its life; `releaseExitLock` lets it go when the
  * page disposes a Worker it keeps. Both name the lock, as every reply does, so a page sharing a
  * Worker with an earlier client acts only on its own lock.
  */
 /** The loss the page reports when the kernel Worker's exit lock is gone: exited or taken. */
-/** The kernel's one answer on a `VIEW_PORT` request's port. */
-export const ViewPortReplyKind = objectFreeze({
-  /** The view's filesystem port, when the grants named a root. */
-  Opened: "view-opened",
-  /** The kernel refused the grants. */
-  Refused: "view-refused",
-} as const)
-
-export type ViewPortReply =
-  | { readonly kind: typeof ViewPortReplyKind.Opened; readonly fsPort?: MessagePort }
-  | { readonly kind: typeof ViewPortReplyKind.Refused; readonly message: string }
-
 export const KERNEL_EXITED = "VFS Kernel Worker exited"
 
 export type KernelExitLockMessage =

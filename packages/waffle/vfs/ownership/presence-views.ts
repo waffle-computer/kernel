@@ -7,14 +7,15 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { JsonValue } from "../public/types.js"
 import { holdLock, type HeldLock } from "./leader-liveness.js"
-import { ObservedView, ViewClient } from "./view-client.js"
+import type { ObservedView } from "./observed-view.js"
+import { ViewClient } from "./view-client.js"
 import {
   viewChannelName,
   viewerLockName,
-  ViewRevokeReason,
   type LeaderMessage,
   type ViewerMessage,
 } from "./view-protocol.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 import { ViewRegistry, type ViewGrants } from "./view-registry.js"
 
 /** One end of a channel between pages. */
@@ -26,6 +27,8 @@ export interface PageChannel<Message> {
 /** What views between pages use of the page. */
 export interface ViewHost {
   readonly workspace: string
+  /** The protocol revision leader and follower agreed on the presence channel. */
+  readonly revision: number
   readonly locks: Pick<LockManager, "request">
   /** Open the channel named `name`, calling `receive` with every message another page posts. */
   channel<Message>(name: string, receive: (data: unknown) => void): PageChannel<Message>
@@ -92,7 +95,7 @@ export class LeaderViews {
   private open(viewerId: string, grants: GrantFollower): void {
     let receive: (data: unknown) => void = () => {}
     const channel = this.host.channel<LeaderMessage>(
-      viewChannelName(this.host.workspace, viewerId),
+      viewChannelName(this.host.revision, this.host.workspace, viewerId),
       (data) => receive(data),
     )
     receive = this.registry.attach(
@@ -140,11 +143,13 @@ interface Attachment {
  * A follower's view of the one leader it follows. Attaching opens a fresh channel, takes the
  * viewer liveness lock and only then says `ready`. The view the app keeps outlives attachments:
  * the page detaches while hidden and when the leader revokes it, and attaches again once the
- * leader is ready and the page is visible.
+ * leader is ready and the page is visible. If the browser drops the viewer lock, the leader takes
+ * it and drops the view without a word, so the follower attaches again at once.
  */
 export class FollowerView {
-  readonly view: ObservedView
   private attachment: Attachment | undefined
+  /** Presence wants the view attached: between `attach()` and `detach()`. */
+  private wanted = false
   /** Disposed by presence, or disconnected by the app: it never attaches again. */
   private over = false
 
@@ -152,9 +157,8 @@ export class FollowerView {
     private readonly host: ViewHost,
     /** Say `ready` for `viewerId` to the leader on the presence channel. */
     private readonly announce: (viewerId: string) => void,
-  ) {
-    this.view = new ObservedView(() => this.dispose())
-  }
+    readonly view: ObservedView,
+  ) {}
 
   /**
    * The leader is ready and the page visible: attach, or say `ready` again for an attachment the
@@ -162,6 +166,7 @@ export class FollowerView {
    */
   attach(): void {
     if (this.over) return
+    this.wanted = true
     const current = this.attachment
     if (!current) {
       this.start()
@@ -172,6 +177,7 @@ export class FollowerView {
 
   /** Stop viewing until `attach()`: the page hid. */
   detach(): void {
+    this.wanted = false
     this.attachment?.client.disconnect()
   }
 
@@ -184,7 +190,7 @@ export class FollowerView {
     const viewerId = this.host.newId()
     let receive: (data: unknown) => void = () => {}
     const channel = this.host.channel<ViewerMessage>(
-      viewChannelName(this.host.workspace, viewerId),
+      viewChannelName(this.host.revision, this.host.workspace, viewerId),
       (data) => receive(data),
     )
     const control = new AbortController()
@@ -212,7 +218,15 @@ export class FollowerView {
       return
     }
     attachment.held = held
+    void held.lost.then(() => this.lost(attachment))
     this.announce(attachment.viewerId)
+  }
+
+  /** The browser dropped the viewer lock: the leader drops the view, so attach a new one. */
+  private lost(attachment: Attachment): void {
+    if (this.attachment !== attachment) return
+    attachment.client.disconnect()
+    if (this.wanted && !this.over) this.start()
   }
 
   private ended(attachment: Attachment): void {

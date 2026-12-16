@@ -4,7 +4,7 @@
  * page can tell that a leader exists even when it cannot follow that leader's protocol.
  */
 
-/** This build's presence protocol revision. */
+/** This build's presence protocol revision. It also covers the view messages a leader serves. */
 export const PRESENCE_REVISION = 1
 
 export const PresenceMessageKind = Object.freeze({

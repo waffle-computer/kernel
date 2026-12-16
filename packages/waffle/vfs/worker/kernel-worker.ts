@@ -100,7 +100,8 @@ import {
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
-  ViewPortReplyKind,
+  ViewPortMessageKind,
+  type ViewPortRevoke,
   type ViewPortReply,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
@@ -1104,7 +1105,7 @@ export class VfsKernelWorkerHost {
     req: Extract<KernelWorkerRequest, { readonly type: typeof KernelRequestType.VIEW_PORT }>,
   ): Promise<void> {
     if (req.root === undefined) {
-      req.port.postMessage({ kind: ViewPortReplyKind.Opened } satisfies ViewPortReply)
+      req.port.postMessage({ kind: ViewPortMessageKind.Opened } satisfies ViewPortReply)
       return
     }
     let discard: (() => Promise<void>) | undefined
@@ -1125,25 +1126,31 @@ export class VfsKernelWorkerHost {
         caller: ROOT_CALLER,
       })
       unsentPort = clientPort
+      // The view ends when its root closes or the page revokes it, whichever comes first.
       const unsubscribe = internals.onClose(() => {
-        void this.viewHost.revokeView(viewId)
+        void discard?.()
       })
       discard = async () => {
         unsubscribe()
+        req.port.onmessage = null
+        req.port.close()
         await this.viewHost.revokeView(viewId)
       }
+      req.port.onmessage = (event: MessageEvent<ViewPortRevoke | null>) => {
+        if (event.data?.kind === ViewPortMessageKind.Revoke) void discard?.()
+      }
       req.port.postMessage(
-        { kind: ViewPortReplyKind.Opened, fsPort: clientPort } satisfies ViewPortReply,
+        { kind: ViewPortMessageKind.Opened, fsPort: clientPort } satisfies ViewPortReply,
         [clientPort],
       )
     } catch (err) {
       unsentPort?.close()
-      await discard?.()
       req.port.postMessage({
-        kind: ViewPortReplyKind.Refused,
+        kind: ViewPortMessageKind.Refused,
         message: err instanceof Error ? err.message : String(err),
       } satisfies ViewPortReply)
       req.port.close()
+      await discard?.()
     }
   }
 

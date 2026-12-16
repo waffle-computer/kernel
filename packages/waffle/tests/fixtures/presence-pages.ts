@@ -150,6 +150,7 @@ export class TestPage {
   suspended = false
   closed = false
   private resumeLocks: (() => void) | undefined
+  private ids = 0
 
   constructor(
     readonly world: PresenceWorld,
@@ -165,7 +166,8 @@ export class TestPage {
         locks: (options.locks ?? ((locks) => locks))(world.locks.manager(name)),
         lifecycle: this.lifecycle,
         channel: (channel, receive) => world.channels.open(this, channel, receive),
-        newId: () => name,
+        // The page's own id is its name; each view it opens later gets a fresh one.
+        newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
         revision: options.revision ?? PRESENCE_REVISION,
         probeWindowMs: 30,
         suspendedLeaderMs: 150,

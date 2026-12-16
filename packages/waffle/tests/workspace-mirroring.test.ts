@@ -3,12 +3,8 @@ import { StorageParkPolicy, PageSignal } from "../vfs/ownership/page-lifecycle.j
 import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
 import { shareTerminal } from "../vfs/ownership/terminal-share.js"
-import {
-  TERMINAL_RESET,
-  ViewMessageKind,
-  ViewRevokeReason,
-  viewerLockName,
-} from "../vfs/ownership/view-protocol.js"
+import { TERMINAL_RESET, ViewMessageKind, viewerLockName } from "../vfs/ownership/view-protocol.js"
+import { ViewRevokeReason } from "../vfs/ownership/view-revoke.js"
 import type { RemoteTerminal, RuntimeView } from "../vfs/public/types.js"
 import { OwnerLossReason } from "../vfs/runtime-error.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
@@ -190,7 +186,7 @@ test("parking the leader revokes its followers' views", async () => {
   expect(next.done).toBe(true)
 })
 
-test("a leader superseded while parked revokes its followers' views", async () => {
+test("a leader superseded while it serves revokes its followers' views", async () => {
   const origin = world()
   const leader = origin.open("a")
   const { terminal } = await serving(leader)
@@ -297,3 +293,40 @@ test("a page hears it follows with its view already in place", async () => {
   await follows(follower, leader)
   expect(seen).toEqual([true])
 })
+
+/** Locks for a page whose viewer locks the test can make the browser drop while held. */
+function droppableViewerLocks() {
+  const drops: (() => void)[] = []
+  const wrap = (locks: Pick<LockManager, "request">): Pick<LockManager, "request"> => ({
+    request: ((name: string, options: LockOptions, callback: LockGrantedCallback) => {
+      if (!name.startsWith("waffle-viewer-")) return locks.request(name, options, callback)
+      return locks.request(name, options, (lock) => {
+        const dropped = Promise.withResolvers<never>()
+        drops.push(() => dropped.reject(new DOMException("The lock was dropped", "AbortError")))
+        return Promise.race([callback(lock), dropped.promise])
+      })
+    }) as LockManager["request"],
+  })
+  const drop = () => {
+    for (const dropHeld of drops.splice(0)) dropHeld()
+  }
+  return { wrap, drop }
+}
+
+test("a follower whose viewer lock the browser dropped attaches again", async () => {
+  const origin = world()
+  const leader = origin.open("a")
+  const { terminal } = await serving(leader)
+  const locks = droppableViewerLocks()
+  const follower = origin.open("b", { locks: locks.wrap })
+  await follows(follower, leader)
+  const first = await attached(follower)
+
+  locks.drop()
+  await until(() => {
+    const now = viewOf(follower).terminals[0]
+    return now !== undefined && now !== first
+  }, "the follower attaches a new view")
+  terminal.emit("after the drop\n")
+  await readUntil(viewOf(follower).terminals[0]!, "after the drop\n")
+}, 20_000)

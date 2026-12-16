@@ -122,18 +122,22 @@ filesystem port.
   channel, naming the leader. The leader sends nothing on the view channel before that `ready`.
 - The leader serves views per lease with `lease.serve(grants)`. A view that says `ready` earlier
   waits for it. The leader requests each viewer's liveness lock; a grant means the follower's page
-  closed, and that view is revoked. Parking, loss of the workspaces and `leave()` revoke every
-  view of the lease, before its signal aborts.
+  closed, and that view is revoked. A follower whose page lives but whose lock the browser
+  dropped notices and attaches a new view. Parking, loss of the workspaces and `leave()` revoke
+  every view of the lease, before its signal aborts.
+- The view messages share the presence revision: the `ready` that starts a view travels on the
+  presence channel, and the view channel's name carries the revision both pages agreed on.
 - The same protocol serves `createViewPort` views in the leader's own page, and one registry ends
-  either kind. Output flows within a per-terminal window equal to the scrollback (64 KiB by
+  either kind. Ending a port view also revokes the kernel's filesystem view behind it. Output flows within a per-terminal window equal to the scrollback (64 KiB by
   default). A view that falls behind gets one framed reset once it has drained: `ESC c` and the
   scrollback from its first line feed. Input is bounded to 16 KiB unacknowledged per terminal.
   The terminal's reader never waits on a view.
 - `shareTerminal` alone decides the terminal's size: attaching never resizes it, and the party
   that typed last wins.
 
-The view protocol, the registry and terminal sharing load only from
-`@waffle-os/runtime/workspaces`, or when a page first connects or issues a view port.
+`shareTerminal` loads with `@waffle-os/runtime/workspaces`. The view protocol, the registry, the
+client and the follower views load only when a page first connects or issues a view port, when a
+leader first serves, publishes or hears `ready`, or when a follower first attaches.
 
 ## Alternatives considered
 

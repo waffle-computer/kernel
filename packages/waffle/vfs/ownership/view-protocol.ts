@@ -5,19 +5,20 @@
  * view's life. See docs/guides/runtime-views.md.
  */
 import type { JsonValue } from "../public/types.js"
+import { PRESENCE_REVISION } from "./presence-protocol.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 
-/** This build's view protocol revision. Followers attach only to a leader of their revision. */
-export const VIEW_REVISION = 1
-/** Bytes of output a viewer may hold unread per terminal, and the default scrollback. */
-export const MIRROR_WINDOW_BYTES = 64 * 1024
+/**
+ * This build's view protocol revision. A follower's `ready` travels on the presence channel, so
+ * views share presence's one revision: bump `PRESENCE_REVISION` for any change to these messages.
+ */
+export const VIEW_REVISION = PRESENCE_REVISION
 /** Bytes of input a viewer may send per terminal before the leader acknowledges them. */
 export const MIRROR_INPUT_BYTES = 16 * 1024
 /** `ESC c`: a full terminal reset, sent ahead of every snapshot. */
 export const TERMINAL_RESET = Uint8Array.of(0x1b, 0x63)
-/** Where a snapshot starts, once the scrollback has dropped bytes: just after a line feed. */
-export const LINE_FEED = 0x0a
 
-export const ViewMessageKind = Object.freeze({
+export const ViewMessageKind = {
   // viewer → leader
   /** The viewer listens: the leader may send. Carries the protocol revision. */
   Ready: "ready",
@@ -43,25 +44,8 @@ export const ViewMessageKind = Object.freeze({
   State: "state",
   /** The view ends; the leader sends nothing more. */
   Revoked: "revoked",
-} as const)
+} as const
 export type ViewMessageKind = (typeof ViewMessageKind)[keyof typeof ViewMessageKind]
-
-/** Why a view ended. */
-export const ViewRevokeReason = Object.freeze({
-  /** The leader's runtime let go of storage while its page is hidden. */
-  Parked: "parked",
-  /** The leader's runtime lost its workspaces to another owner, or their storage is gone. */
-  Superseded: "superseded",
-  /** The leader's runtime or its presence ended. */
-  Shutdown: "shutdown",
-  /** The viewer went away: its page closed, or it detached. */
-  Gone: "gone",
-  /** The viewer broke the protocol, as by sending more than its window. */
-  Protocol: "protocol",
-  /** The leader refused the grants. */
-  Refused: "refused",
-} as const)
-export type ViewRevokeReason = (typeof ViewRevokeReason)[keyof typeof ViewRevokeReason]
 
 /** A terminal as a viewer first learns of it. */
 export interface TerminalInfo {
@@ -124,9 +108,12 @@ export interface ViewLink<Out> {
   close(): void
 }
 
-/** The channel a follower's view talks on, one per attach. */
-export const viewChannelName = (workspace: string, viewerId: string): string =>
-  `waffle-view:${VIEW_REVISION}:${workspace}:${viewerId}`
+/**
+ * The channel a follower's view talks on, one per attach, in the revision the leader and
+ * follower agreed on the presence channel.
+ */
+export const viewChannelName = (revision: number, workspace: string, viewerId: string): string =>
+  `waffle-view:${revision}:${workspace}:${viewerId}`
 
 /**
  * The viewer liveness lock: a follower holds it while its view is attached, and the leader waits
@@ -143,7 +130,8 @@ const isCount = (value: unknown): value is number =>
 const isDimension = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffff
 const isBytes = (value: unknown): value is Uint8Array => value instanceof Uint8Array
-const revokeReasons: ReadonlySet<unknown> = new Set(Object.values(ViewRevokeReason))
+const isRevokeReason = (value: unknown): value is ViewRevokeReason =>
+  Object.values<unknown>(ViewRevokeReason).includes(value)
 
 function isTerminalInfo(value: unknown): value is TerminalInfo {
   if (typeof value !== "object" || value === null) return false
@@ -176,7 +164,7 @@ const leaderShapes: Readonly<Record<LeaderMessage["kind"], (fields: Fields) => b
   [ViewMessageKind.InputAck]: ({ term, bytes }) => isText(term) && isCount(bytes),
   [ViewMessageKind.State]: ({ state }) => state !== undefined,
   [ViewMessageKind.Revoked]: ({ reason, message }) =>
-    revokeReasons.has(reason) && typeof message === "string",
+    isRevokeReason(reason) && typeof message === "string",
 }
 
 function decodeWith<Message>(

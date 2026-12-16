@@ -23,14 +23,9 @@ import {
   type HereMessage,
   type PresenceMessage,
 } from "./presence-protocol.js"
-import {
-  FollowerView,
-  LeaderViews,
-  type GrantFollower,
-  type PageChannel,
-  type ViewHost,
-} from "./presence-views.js"
-import { ViewRevokeReason } from "./view-protocol.js"
+import type { GrantFollower, PageChannel, ViewHost } from "./presence-views.js"
+import { LazyFollowerView, LazyLeaderViews } from "./view-loader.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 
 /** What this page is to the workspace. */
 export const PresenceRole = Object.freeze({
@@ -225,7 +220,7 @@ interface Leadership {
 /** The leader a follower views. */
 interface Followed {
   readonly leaderId: string
-  readonly view: FollowerView
+  readonly view: LazyFollowerView
   /** The leader announced a ready runtime. */
   ready: boolean
 }
@@ -233,7 +228,7 @@ interface Followed {
 /** One tenure's lease and the follower views it serves. */
 interface Tenure {
   readonly abort: AbortController
-  readonly views: LeaderViews
+  readonly views: LazyLeaderViews
   readonly lease: LeaderLease
 }
 
@@ -292,6 +287,7 @@ export class PagePresence implements WorkspacePresence {
     this.liveness = leaderLockName(workspace)
     this.views = {
       workspace,
+      revision: host.revision,
       locks: host.locks,
       channel: (name, receive) => host.channel(name, receive),
       newId: () => host.newId(),
@@ -390,7 +386,7 @@ export class PagePresence implements WorkspacePresence {
     const { leaderId } = message
     this.followed ??= {
       leaderId,
-      view: new FollowerView(this.views, (viewerId) => this.announceView(leaderId, viewerId)),
+      view: new LazyFollowerView(this.views, (viewerId) => this.announceView(leaderId, viewerId)),
       ready: false,
     }
     this.followed.ready = message.phase === LeaderPhase.Ready
@@ -590,7 +586,7 @@ export class PagePresence implements WorkspacePresence {
   /** A new lease, serving nothing until the app calls `serve` on it. */
   private tenure(): Tenure {
     const abort = new AbortController()
-    const views = new LeaderViews(this.views)
+    const views = new LazyLeaderViews(this.views)
     const lease: LeaderLease = Object.freeze({
       signal: abort.signal,
       serve: (grants: GrantFollower) => views.serve(grants),

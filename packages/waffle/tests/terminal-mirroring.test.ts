@@ -1,98 +1,42 @@
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import type { RemoteTerminal, RuntimeView } from "../vfs/public/types.js"
+import { Errno } from "../vfs/errno.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
-import { shareTerminal } from "../vfs/ownership/terminal-share.js"
-import { connectPortView, ObservedView, ViewClient } from "../vfs/ownership/view-client.js"
+import { ObservedView } from "../vfs/ownership/observed-view.js"
+import { connectPortView, ViewClient } from "../vfs/ownership/view-client.js"
 import {
   decodeLeaderMessage,
   MIRROR_INPUT_BYTES,
   TERMINAL_RESET,
   VIEW_REVISION,
   ViewMessageKind,
-  ViewRevokeReason,
   type LeaderMessage,
   type ViewerMessage,
   type ViewLink,
 } from "../vfs/ownership/view-protocol.js"
+import { ViewRevokeReason } from "../vfs/ownership/view-revoke.js"
 import { PortViews, ViewRegistry, type ViewGrants } from "../vfs/ownership/view-registry.js"
-import { FakeTerminal } from "./fixtures/fake-terminal.js"
+import {
+  collect,
+  isReset,
+  leaderTerminal as sharedTerminal,
+  only,
+  portView as servedPortView,
+  settle,
+  type Cleanup,
+} from "./fixtures/mirror-views.js"
 import { until } from "./fixtures/presence-pages.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
-const cleanup: (() => unknown)[] = []
+const cleanup: Cleanup = []
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).toReversed()) await step()
 })
 
-/** Let queued port messages and tasks run. */
-const settle = (turns = 5) =>
-  (async () => {
-    for (let turn = 0; turn < turns; turn++) await new Promise((done) => setTimeout(done, 0))
-  })()
-
-const isReset = (chunk: Uint8Array) =>
-  chunk[0] === TERMINAL_RESET[0] && chunk[1] === TERMINAL_RESET[1]
-
-/** Every chunk a stream yields, read as fast as it comes while `reading` is set. */
-function collect(stream: ReadableStream<Uint8Array>) {
-  const chunks: Uint8Array[] = []
-  const reader = stream.getReader()
-  const state = { reading: true, done: false }
-  const wake = { resume: () => {} }
-  void (async () => {
-    for (;;) {
-      if (!state.reading) await new Promise<void>((resume) => (wake.resume = resume))
-      const next = await reader.read()
-      if (next.done) break
-      chunks.push(next.value)
-    }
-    state.done = true
-  })()
-  return {
-    chunks,
-    get text() {
-      return chunks.map((chunk) => dec.decode(chunk)).join("")
-    },
-    get done() {
-      return state.done
-    },
-    pause() {
-      state.reading = false
-    },
-    resume() {
-      state.reading = true
-      wake.resume()
-    },
-  }
-}
-
-/** A shared terminal whose leader UI reads every chunk at once. */
-function leaderTerminal(scrollbackBytes?: number) {
-  const terminal = new FakeTerminal()
-  const shared = shareTerminal(terminal, scrollbackBytes ? { scrollbackBytes } : {})
-  const local = collect(shared.local.output)
-  cleanup.push(() => terminal.close())
-  return { terminal, shared, local }
-}
-
-/** Serve one `createViewPort`-style view of `grants` over a real `MessageChannel`. */
-async function portView(grants: ViewGrants, views = new PortViews()): Promise<RuntimeView> {
-  const channel = new MessageChannel()
-  views.servePort(channel.port1, grants, Promise.resolve({ surfaces: [] }))
-  const view = await connectPortView(channel.port2, () => {
-    throw new Error("No filesystem was granted")
-  })
-  cleanup.push(() => view.disconnect())
-  return view
-}
-
-function only(view: RuntimeView): RemoteTerminal {
-  expect(view.terminals).toHaveLength(1)
-  return view.terminals[0]!
-}
+const leaderTerminal = (scrollbackBytes?: number) => sharedTerminal(cleanup, scrollbackBytes)
+const portView = (grants: ViewGrants, views?: PortViews) => servedPortView(cleanup, grants, views)
 
 test("a view hears nothing before it says ready, then init and a reset of each terminal", async () => {
   const { terminal, shared, local } = leaderTerminal()
@@ -120,9 +64,9 @@ test("a view hears nothing before it says ready, then init and a reset of each t
     terminals: [{ id: shared.id, title: "", writable: true }],
   })
   expect(reset).toMatchObject({ kind: ViewMessageKind.Reset, term: shared.id })
-  expect(dec.decode((reset as Extract<LeaderMessage, { kind: "reset" }>).snapshot)).toBe(
-    "before\nstill nobody\n",
-  )
+  expect(
+    dec.decode((reset as Extract<LeaderMessage, { kind: typeof ViewMessageKind.Reset }>).snapshot),
+  ).toBe("before\nstill nobody\n")
 })
 
 test("the live terminal list adds and removes terminals as grants and terminals change", async () => {
@@ -348,5 +292,65 @@ test("a refused grant rejects the connection with EACCES", async () => {
   const refused = await connectPortView(channel.port2, () => {
     throw new Error("No filesystem was granted")
   }).catch((error: unknown) => error)
-  expect(refused).toMatchObject({ errno: 13 })
+  expect(refused).toMatchObject({ errno: Errno.EACCES })
+})
+
+/** A port view driven by hand: it says `ready`, and `heard` collects what the leader sends. */
+async function rawPortView(grants: ViewGrants) {
+  const channel = new MessageChannel()
+  const heard: LeaderMessage[] = []
+  channel.port2.onmessage = (event: MessageEvent) => heard.push(decodeLeaderMessage(event.data)!)
+  cleanup.push(() => channel.port2.close())
+  new PortViews().servePort(channel.port1, grants, Promise.resolve({}))
+  channel.port2.postMessage({ kind: ViewMessageKind.Ready, rev: VIEW_REVISION, viewerId: "port" })
+  await until(() => heard.length >= 2, "the view is served")
+  const revoked = async () => {
+    await until(() => heard.at(-1)?.kind === ViewMessageKind.Revoked, "the view is revoked")
+    return heard.at(-1)
+  }
+  return { viewer: channel.port2, heard, revoked }
+}
+
+test("a caught-up view gets a reset for one chunk larger than its window, then live output", async () => {
+  const window = 1024
+  const { terminal, shared } = leaderTerminal(window)
+  const view = await portView({ terminals: [{ terminal: shared, writable: false }] })
+  const viewer = collect(only(view).output)
+  await until(() => viewer.chunks.length === 1, "the view gets its attach reset")
+
+  // A PTY read hands over up to 16 KiB at once, more than this window.
+  const burst = Array.from({ length: 30 }, (_, index) => `${index}`.padEnd(99, "#") + "\n").join("")
+  terminal.emit(burst)
+  terminal.emit("after\n")
+  await until(() => viewer.text.endsWith("after\n"), "live output follows the oversized chunk")
+  const resets = viewer.chunks.filter(isReset)
+  expect(resets).toHaveLength(2)
+  const snapshot = dec.decode(resets[1]!.subarray(TERMINAL_RESET.length))
+  expect(snapshot.length).toBeLessThanOrEqual(window)
+  expect(burst.endsWith(snapshot)).toBe(true)
+})
+
+test("a view that returns more output credit than it was sent is revoked", async () => {
+  const { terminal, shared } = leaderTerminal()
+  terminal.emit("some output\n")
+  const { viewer, revoked } = await rawPortView({
+    terminals: [{ terminal: shared, writable: false }],
+  })
+  viewer.postMessage({ kind: ViewMessageKind.Credit, term: shared.id, bytes: 1_000_000 })
+  expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
+})
+
+test("a view that sends more input than its window is revoked, and nothing is typed", async () => {
+  const { terminal, shared } = leaderTerminal()
+  const { viewer, revoked } = await rawPortView({
+    terminals: [{ terminal: shared, writable: true }],
+  })
+  viewer.postMessage({
+    kind: ViewMessageKind.Input,
+    term: shared.id,
+    bytes: new Uint8Array(MIRROR_INPUT_BYTES + 1),
+  })
+  expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
+  await settle()
+  expect(terminal.input).toEqual([])
 })

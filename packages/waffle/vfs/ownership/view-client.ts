@@ -10,18 +10,19 @@ import type {
   RuntimeView,
   SurfaceView,
 } from "../public/types.js"
+import { ObservedView } from "./observed-view.js"
 import {
   decodeLeaderMessage,
   MIRROR_INPUT_BYTES,
   TERMINAL_RESET,
   VIEW_REVISION,
   ViewMessageKind,
-  ViewRevokeReason,
   type LeaderMessage,
   type TerminalInfo,
   type ViewerMessage,
   type ViewLink,
 } from "./view-protocol.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 
 const CLOSED = "The view of this terminal is closed"
 
@@ -309,46 +310,6 @@ export class ViewClient {
   }
 }
 
-/**
- * A `RuntimeView` that apps keep: the attachments under it come and go, and it reports their
- * terminals and the leader's state. `disconnect` ends it for good.
- */
-export class ObservedView implements RuntimeView {
-  terminals: readonly RemoteTerminal[] = []
-  surfaces: readonly SurfaceView[] = []
-  state: JsonValue | undefined
-  filesystem?: RootedFilesystem
-  onTerminalsChange: ((terminals: readonly RemoteTerminal[]) => void) | undefined
-  onStateChange: ((state: JsonValue) => void) | undefined
-
-  constructor(private readonly disconnected: () => void) {}
-
-  disconnect(): void {
-    this.disconnected()
-  }
-
-  terminalsChanged(terminals: readonly RemoteTerminal[]): void {
-    this.terminals = terminals
-    notify(this.onTerminalsChange, terminals)
-  }
-
-  stateChanged(state: JsonValue): void {
-    this.state = state
-    notify(this.onStateChange, state)
-  }
-}
-
-/** Call an app's callback without letting its error break the view. */
-function notify<T>(callback: ((value: T) => void) | undefined, value: T): void {
-  try {
-    callback?.(value)
-  } catch (error) {
-    queueMicrotask(() => {
-      throw error
-    })
-  }
-}
-
 /** A view's filesystem, served on the port the kernel issued for it. */
 export interface PortFilesystem {
   readonly root: RootedFilesystem
@@ -371,14 +332,12 @@ export async function connectPortView(
     },
   }
   let served: PortFilesystem | undefined
-  const view = new ObservedView(() => {
-    client.disconnect()
-    served?.close()
-  })
+  const view = new ObservedView(() => client.disconnect())
   const client: ViewClient = new ViewClient(link, {
     terminals: (terminals) => view.terminalsChanged(terminals),
     state: (state) => view.stateChanged(state),
-    ended: () => {},
+    // The view's filesystem ends with it, whichever side ended it.
+    ended: () => served?.close(),
   })
   port.onmessage = (event: MessageEvent) => client.receive(event.data)
   link.post({ kind: ViewMessageKind.Ready, rev: VIEW_REVISION, viewerId: "port" })
@@ -387,6 +346,8 @@ export async function connectPortView(
   if (init.fsPort) {
     served = filesystem(init.fsPort)
     view.filesystem = served.root
+    // It may have ended while `init` was being delivered.
+    if (client.ended) served.close()
   }
   return view
 }

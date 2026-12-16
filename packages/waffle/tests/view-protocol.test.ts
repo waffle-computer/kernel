@@ -3,8 +3,8 @@ import {
   decodeLeaderMessage,
   decodeViewerMessage,
   ViewMessageKind,
-  ViewRevokeReason,
 } from "../vfs/ownership/view-protocol.js"
+import { ViewRevokeReason } from "../vfs/ownership/view-revoke.js"
 import { ScrollbackRing } from "../vfs/ownership/terminal-share.js"
 
 const bytes = new TextEncoder().encode("ls\n")

@@ -5,30 +5,35 @@
  */
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { JsonValue, SurfaceView, TerminalGrant } from "../public/types.js"
-import {
-  terminalShareOf,
-  type MirrorViewer,
-  type TerminalMirror,
-  type TerminalShare,
-} from "./terminal-share.js"
+import { TerminalMirror, type MirrorViewer } from "./terminal-mirror.js"
+import { terminalShareOf, type TerminalShare } from "./terminal-share.js"
 import {
   decodeViewerMessage,
+  VIEW_REVISION,
   ViewMessageKind,
-  ViewRevokeReason,
   type LeaderMessage,
   type ViewerMessage,
   type ViewLink,
 } from "./view-protocol.js"
+import { ViewRevokeReason } from "./view-revoke.js"
 
 /** What a view may use. */
 export interface ViewGrants {
   readonly terminals?: readonly TerminalGrant[]
 }
 
-/** What a view's `init` carries besides its terminals. */
+/** What a view's `init` carries besides its terminals, and how to take it back. */
 export interface ViewExtras {
   readonly surfaces?: readonly SurfaceView[]
   readonly fsPort?: MessagePort
+  /** Revoke what was granted beside the terminals, such as the kernel's filesystem view. */
+  readonly release?: () => void
+}
+
+/** Give back what a view was granted but never received, or no longer has. */
+function releaseExtras(extras: ViewExtras): void {
+  extras.fsPort?.close()
+  extras.release?.()
 }
 
 interface Grant {
@@ -36,12 +41,25 @@ interface Grant {
   readonly writable: boolean
 }
 
-/** Resolve grants to the shares behind them, refusing a terminal `shareTerminal` did not make. */
+/** Why a view gets nothing. */
+interface Refusal {
+  readonly reason: ViewRevokeReason
+  readonly message: string
+}
+
+/**
+ * Resolve grants to the shares behind them, refusing a terminal `shareTerminal` did not make and
+ * a terminal named twice, whose two grants could disagree.
+ */
 function resolveGrants(grants: ViewGrants): Grant[] {
+  const seen = new Set<TerminalShare>()
   return Array.from(grants.terminals ?? [], ({ terminal, writable }) => {
     const share = terminalShareOf(terminal)
     if (!share)
       throw new VfsErrnoError(Errno.EINVAL, "A view can only be granted a shared terminal")
+    if (seen.has(share))
+      throw new VfsErrnoError(Errno.EINVAL, `Terminal ${share.id} is granted more than once`)
+    seen.add(share)
     return { share, writable: Boolean(writable) }
   }).filter(({ share }) => !share.done)
 }
@@ -50,6 +68,7 @@ function resolveGrants(grants: ViewGrants): Grant[] {
 class ServedView implements MirrorViewer {
   private readonly mirrors = new Map<string, TerminalMirror>()
   private readonly unlisten = new Map<string, () => void>()
+  private release: (() => void) | undefined
   private over = false
 
   constructor(
@@ -62,6 +81,7 @@ class ServedView implements MirrorViewer {
   start(grants: readonly Grant[], extras: ViewExtras, state: JsonValue | undefined): void {
     const mirrors = grants.map((grant) => this.add(grant))
     const { fsPort } = extras
+    this.release = extras.release
     this.send(
       {
         kind: ViewMessageKind.Init,
@@ -75,10 +95,14 @@ class ServedView implements MirrorViewer {
     for (const mirror of mirrors) mirror.reset()
   }
 
-  /** Bring the view's terminals in line with `grants`. */
+  /**
+   * Bring the view's terminals in line with `grants`. A terminal whose writability changed is
+   * removed and added again, so the view starts over with what it may now do.
+   */
   update(grants: readonly Grant[]): void {
-    const wanted = new Set(grants.map(({ share }) => share.id))
-    for (const id of Array.from(this.mirrors.keys())) if (!wanted.has(id)) this.remove(id)
+    const wanted = new Map(grants.map((grant) => [grant.share.id, grant.writable]))
+    for (const [id, mirror] of Array.from(this.mirrors))
+      if (wanted.get(id) !== mirror.writable) this.remove(id)
     for (const grant of grants) {
       if (this.mirrors.has(grant.share.id)) continue
       const mirror = this.add(grant)
@@ -112,12 +136,16 @@ class ServedView implements MirrorViewer {
     this.registry.revoke(this.id, ViewRevokeReason.Protocol, message)
   }
 
-  /** End the view: close every mirror, tell the viewer why unless it left, close the link. */
+  /**
+   * End the view: close every mirror, revoke what came with `init`, tell the viewer why unless it
+   * left, and close the link.
+   */
   end(reason: ViewRevokeReason, message: string, tell: boolean): void {
     if (this.over) return
     if (tell) this.send({ kind: ViewMessageKind.Revoked, reason, message })
     this.over = true
     for (const id of Array.from(this.mirrors.keys())) this.drop(id)
+    this.release?.()
     this.link.close()
   }
 
@@ -143,7 +171,7 @@ class ServedView implements MirrorViewer {
   }
 
   private add({ share, writable }: Grant): TerminalMirror {
-    const mirror = share.mirror(this, writable)
+    const mirror = new TerminalMirror(share, this, writable)
     this.mirrors.set(share.id, mirror)
     this.unlisten.set(share.id, share.listen({ ended: () => this.remove(share.id) }))
     return mirror
@@ -177,7 +205,7 @@ class ServedView implements MirrorViewer {
 export class ViewRegistry {
   private readonly views = new Map<string, ServedView>()
   private state: JsonValue | undefined
-  private closed: { readonly reason: ViewRevokeReason; readonly message: string } | undefined
+  private closed: Refusal | undefined
 
   /** `forgotten` hears each view that ended, for whatever reason. */
   constructor(private readonly forgotten: (id: string) => void = () => {}) {}
@@ -202,17 +230,11 @@ export class ViewRegistry {
     extras: ViewExtras = {},
   ): (data: unknown) => void {
     const view = new ServedView(id, link, this)
-    if (this.closed) {
-      extras.fsPort?.close()
-      view.end(this.closed.reason, this.closed.message, true)
-      return () => {}
-    }
-    let resolved: Grant[]
-    try {
-      resolved = resolveGrants(grants())
-    } catch (error) {
-      extras.fsPort?.close()
-      view.end(ViewRevokeReason.Refused, messageOf(error), true)
+    const resolved = this.resolve(grants)
+    if (!Array.isArray(resolved)) {
+      releaseExtras(extras)
+      view.end(resolved.reason, resolved.message, true)
+      this.forgotten(id)
       return () => {}
     }
     this.views.get(id)?.end(ViewRevokeReason.Gone, "Replaced by a newer view", true)
@@ -224,14 +246,9 @@ export class ViewRegistry {
   /** Grant each view what `grants` answers for it now, adding and removing terminals. */
   update(grants: (viewer: { readonly id: string }) => ViewGrants): void {
     for (const [id, view] of Array.from(this.views)) {
-      let resolved: Grant[]
-      try {
-        resolved = resolveGrants(grants({ id }))
-      } catch (error) {
-        this.revoke(id, ViewRevokeReason.Refused, messageOf(error))
-        continue
-      }
-      view.update(resolved)
+      const resolved = this.resolve(() => grants({ id }))
+      if (Array.isArray(resolved)) view.update(resolved)
+      else this.revoke(id, resolved.reason, resolved.message)
     }
   }
 
@@ -240,6 +257,16 @@ export class ViewRegistry {
     this.state = state
     for (const view of Array.from(this.views.values()))
       view.send({ kind: ViewMessageKind.State, state })
+  }
+
+  /** What `grants` answers now, or why a view gets nothing. */
+  private resolve(grants: () => ViewGrants): Grant[] | Refusal {
+    if (this.closed) return this.closed
+    try {
+      return resolveGrants(grants())
+    } catch (error) {
+      return { reason: ViewRevokeReason.Refused, message: messageOf(error) }
+    }
   }
 
   revoke(id: string, reason: ViewRevokeReason, message: string, tell = true): void {
@@ -261,6 +288,19 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Tell a viewer that was never served why, and close its link. */
+function refuseLink(
+  link: ViewLink<LeaderMessage>,
+  reason: ViewRevokeReason,
+  message: string,
+): void {
+  link.post({ kind: ViewMessageKind.Revoked, reason, message })
+  link.close()
+}
+
+const wrongRevision = (rev: number): string =>
+  `The view speaks protocol revision ${rev}; this runtime speaks ${VIEW_REVISION}`
+
 const PORT_VIEWS_ENDED = "The runtime that issued this view ended"
 const PORT_VIEWS_SUPERSEDED = "The runtime that issued this view lost its workspaces"
 
@@ -272,6 +312,11 @@ export class PortViews {
   private readonly registry = new ViewRegistry()
   private next = 0
 
+  /**
+   * Serve `port` once its viewer says `ready` in this build's revision and `extras` settle.
+   * Nothing goes to the viewer before `ready`, a refusal included; whatever `extras` granted is
+   * released if the view is refused.
+   */
   servePort(port: MessagePort, grants: ViewGrants, extras: Promise<ViewExtras>): void {
     const id = `port-${++this.next}`
     const link: ViewLink<LeaderMessage> = {
@@ -281,30 +326,28 @@ export class PortViews {
         port.close()
       },
     }
-    const ready = Promise.withResolvers<void>()
+    extras.catch(() => {})
     let receive: ((data: unknown) => void) | undefined
     port.onmessage = (event: MessageEvent) => {
-      if (receive) receive(event.data)
-      else if (decodeViewerMessage(event.data)?.kind === ViewMessageKind.Ready) ready.resolve()
-    }
-    // Nothing goes to the viewer before `ready`, a refusal included; a refusal that comes
-    // first waits for it.
-    extras.catch(() => {})
-    void ready.promise
-      .then(() => extras)
-      .then(
+      if (receive) {
+        receive(event.data)
+        return
+      }
+      const ready = decodeViewerMessage(event.data)
+      if (ready?.kind !== ViewMessageKind.Ready) return
+      receive = () => {}
+      if (ready.rev !== VIEW_REVISION) {
+        refuseLink(link, ViewRevokeReason.Protocol, wrongRevision(ready.rev))
+        void extras.then(releaseExtras, () => {})
+        return
+      }
+      void extras.then(
         (resolved) => {
           receive = this.registry.attach(id, link, () => grants, resolved)
         },
-        (error: unknown) => {
-          link.post({
-            kind: ViewMessageKind.Revoked,
-            reason: ViewRevokeReason.Refused,
-            message: messageOf(error),
-          })
-          link.close()
-        },
+        (error: unknown) => refuseLink(link, ViewRevokeReason.Refused, messageOf(error)),
       )
+    }
   }
 
   end(superseded: boolean): void {
