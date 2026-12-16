@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
 import { VerificationMode, verifyWasiGuest } from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { cargo, type Project } from "./cargo.ts"

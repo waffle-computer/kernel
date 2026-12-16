@@ -24,7 +24,7 @@ import {
   wasiSysrootCommand,
   type WasiBuildRecipe,
 } from "./program-build-tools.ts"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
 import { PAGE_BYTES } from "../packages/waffle/memory/wasm-pages.ts"
 import { fixtureArchives } from "./wasi-sysroot-fixture.ts"
 import {

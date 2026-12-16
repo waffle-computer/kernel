@@ -27,6 +27,12 @@ import {
   WasmSection,
 } from "./wasm-format.ts"
 import {
+  admittedMaximumPages,
+  PROGRAM_MAX_MEMORY_PAGES,
+  SHARED_MEMORY_MAX_PAGES,
+  THREAD_DEFAULT_MEMORY_PAGES,
+} from "./shared-memory-limits.ts"
+import {
   programBytesIdentity,
   transformationProvenance,
   validateProgramDerivation,
@@ -114,10 +120,9 @@ export const rustProcessLink = "--config=" + resolve(import.meta.dirname, "waffl
 export const wasiTarget = DEFAULT_WASI_TARGET
 export { ForkProfileMode, WASI_THREADS_TARGET }
 
-/** Default program limit. A threaded recipe can require a lower maximum. */
-export const PROGRAM_MAX_MEMORY_BYTES = 268_435_456
 const WASM_PAGE_BYTES = 65_536
-const PROGRAM_MAX_MEMORY_PAGES = PROGRAM_MAX_MEMORY_BYTES / WASM_PAGE_BYTES
+/** Default program limit. A shared-memory recipe can declare another admitted maximum. */
+export const PROGRAM_MAX_MEMORY_BYTES = PROGRAM_MAX_MEMORY_PAGES * WASM_PAGE_BYTES
 
 /** Limits flag bits of a memory type: core's maximum bit and the threads proposal's shared bit. */
 const MemoryLimitsFlag = { HasMaximum: 1, Shared: 2 } as const
@@ -255,8 +260,7 @@ function recipeEnvironment(recipe: WasiBuildRecipe): Environment {
 const SysrootAction = { Prepare: "--prepare", CheckLocal: "--check-local" } as const
 const CPP_OPTION = "--cpp"
 const PTHREAD = "-pthread"
-// The packaged tools are standalone. The recipe tests check this against the runtime limit.
-const THREAD_MAX_MEMORY_BYTES = 512 * WASM_PAGE_BYTES
+const THREAD_MAX_MEMORY_BYTES = THREAD_DEFAULT_MEMORY_PAGES * WASM_PAGE_BYTES
 
 function commandFlags(
   target: WasiTarget,
@@ -1148,14 +1152,24 @@ function verifyMissingScanner(
 
 interface MemoryLimits {
   readonly flags: number
+  readonly initial: number
   readonly maximum: number | undefined
 }
 
 function readLimits(reader: Reader): MemoryLimits {
   const flags = reader.integer()
-  reader.integer() // Minimum.
+  const initial = reader.integer()
   const maximum = flags & MemoryLimitsFlag.HasMaximum ? reader.integer() : undefined
-  return { flags, maximum }
+  return { flags, initial, maximum }
+}
+
+/** The runtime runs a shared memory with exactly the maximum it declares. */
+function verifyAdmittedMaximum(path: string, memory: MemoryLimits, threaded: boolean) {
+  assert.equal(
+    admittedMaximumPages(memory.initial, memory.maximum ?? 0, threaded),
+    memory.maximum,
+    `${path}: the runtime substitutes its default for a ${memory.maximum}-page maximum unless initial memory exceeds that default (docs/shared-memory.md)`,
+  )
 }
 
 /** Skip one import descriptor; return its limits when it imports a memory. */
@@ -1242,6 +1256,7 @@ function verifyThreadedMemory(
     `${path}: threaded guest memory must be shared with a maximum`,
   )
   assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
+  verifyAdmittedMaximum(path, memory, true)
   assert.ok(
     WebAssembly.Module.imports(module).some(
       (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
@@ -1281,6 +1296,7 @@ function verifySharedMemory(
     `${path}: shared-memory guest memory must be shared with a maximum`,
   )
   assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
+  verifyAdmittedMaximum(path, memory, false)
   assert.ok(
     !WebAssembly.Module.imports(module).some(
       (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
@@ -1308,7 +1324,7 @@ function verifyProgramMemory(
     )
     const maximum = options.threadMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
     assert.ok(
-      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= PROGRAM_MAX_MEMORY_PAGES,
+      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= SHARED_MEMORY_MAX_PAGES,
       `${path}: invalid threaded cap ${maximum}`,
     )
     verifyThreadedMemory(path, bytes, module, maximum)
@@ -1322,7 +1338,7 @@ function verifyProgramMemory(
   if (options.sharedMemory || options.sharedMemoryMaximumPages !== undefined) {
     const maximum = options.sharedMemoryMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
     assert.ok(
-      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= PROGRAM_MAX_MEMORY_PAGES,
+      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= SHARED_MEMORY_MAX_PAGES,
       `${path}: invalid shared-memory cap ${maximum}`,
     )
     verifySharedMemory(path, bytes, module, maximum)

@@ -35,6 +35,10 @@ C and C++ executables get the `.wasm` suffix. For projects with a minimum CMake
 version below 3.24, `CMP0137=NEW` passes the toolchain inputs to whole-project
 `try_compile` checks. Use a fresh build directory when switching targets.
 
+To run one of the project's executables as a code generator during the build, set
+`CMAKE_CROSSCOMPILING_EMULATOR` to the
+[command runner](contributor/program-builds.md#run-a-command-on-the-build-host).
+
 | Cache variable | Default | Effect |
 | --- | --- | --- |
 | `WAFFLE_SDK_PATH` | `$WASI_SDK_PATH` | Directory containing `bin/clang`, `clang++`, `llvm-ar` and `llvm-ranlib` |
@@ -81,6 +85,11 @@ For `wasm32-wasip1-threads`, add `-pthread` to both commands and replace the
 The shared maximum is 32 MiB (512 pages). The exports keep the `wasi.thread-spawn`
 import and `wasi_thread_start` entry point even if the command never starts a thread.
 The [thread launcher](host-abi.md#threaded-program-imports) requires both.
+
+A program that needs a larger heap, up to 3.75 GiB, raises `--max-memory` and
+also sets `-Wl,--initial-memory=` above the default maximum (32 MiB threaded,
+256 MiB otherwise). Without the larger initial size the runtime runs it with the
+default maximum. [Shared memory](shared-memory.md) has the full rule.
 
 ## Runtime behavior
 

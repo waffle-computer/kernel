@@ -14,12 +14,6 @@ export function pages(value: number): WasmPages {
   if (value > 65_536) throw new RangeError("pages exceed wasm32 memory")
   return integer(value, "pages") as WasmPages
 }
-/** Default maximum memory linked for an unchanged threaded SDK build (32 MiB). */
-export const THREAD_DEFAULT_MEMORY_PAGES = pages(512)
-/** Maximum memory admitted for a non-threaded shared-memory command (256 MiB). */
-export const PROGRAM_MAX_MEMORY_PAGES = pages(4096)
-/** Runtime admission ceiling for a supervised threaded command, bounded by the page ledger (256 MiB). */
-export const THREAD_ADMISSION_MAX_MEMORY_PAGES = PROGRAM_MAX_MEMORY_PAGES
 
 export interface CountedKinds {
   readonly fixedBuffer: boolean
