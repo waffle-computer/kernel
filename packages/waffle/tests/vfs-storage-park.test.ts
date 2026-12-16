@@ -1,9 +1,9 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { DrivenPage } from "./fixtures/driven-page.js"
 import {
   PageLifecycle,
   PageSignal,
-  type PageLifecycleSource,
   type StorageParkPolicy,
 } from "../vfs/ownership/page-lifecycle.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
@@ -40,23 +40,6 @@ const WRITES: readonly OpfsIoKind[] = [
   OpfsIoKind.PUBLISH_ROOT,
 ]
 
-/** A page whose visibility the test drives. */
-class FakePage implements PageLifecycleSource {
-  private listener: ((signal: PageSignal) => void) | undefined
-  constructor(private hiddenNow = false) {}
-  listen(listener: (signal: PageSignal) => void): void {
-    this.listener = listener
-  }
-  hidden(): boolean {
-    return this.hiddenNow
-  }
-  emit(signal: PageSignal): void {
-    if (signal === PageSignal.Hidden || signal === PageSignal.Visible)
-      this.hiddenNow = signal === PageSignal.Hidden
-    this.listener?.(signal)
-  }
-}
-
 /** An OPFS I/O Worker that keeps every engine it attaches, and can hold one request kind. */
 class HeldOpfsWorker extends TestOpfsWorker {
   readonly engines: OpfsIoWorkerEngine[] = []
@@ -89,7 +72,7 @@ class HeldOpfsWorker extends TestOpfsWorker {
 
 interface ParkedPage {
   readonly fs: SharedFilesystem
-  readonly page: FakePage
+  readonly page: DrivenPage
   readonly io: HeldOpfsWorker[]
   readonly losses: OwnerLoss[]
 }
@@ -117,14 +100,14 @@ function open(
     policy = "hidden",
     Kernel = defaultKernel,
     onBusy = "error",
-    page = new FakePage(),
+    page = new DrivenPage(),
     lifecycle = new PageLifecycle(page),
     onReleaseRequest,
   }: {
     policy?: StorageParkPolicy
     Kernel?: ReturnType<typeof kernelWorkerClass>
     onBusy?: "error" | "wait"
-    page?: FakePage
+    page?: DrivenPage
     lifecycle?: Pick<PageLifecycle, "watch">
     onReleaseRequest?: WorkspaceReleaseHandler
   } = {},
@@ -435,7 +418,7 @@ test("an uncertain close at DETACH is a fault, and the lock outlives the I/O Wor
 
 test("a filesystem opened on a hidden page abandons its start and leaves the lifecycle", async () => {
   const storage = withBrowserStorage()
-  const page = new FakePage(true)
+  const page = new DrivenPage(true)
   const lifecycle = new PageLifecycle(page)
   let watching = 0
   const counted: Pick<PageLifecycle, "watch"> = {

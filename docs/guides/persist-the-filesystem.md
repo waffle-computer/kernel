@@ -45,6 +45,11 @@ if no other tab wrote the workspace meanwhile. Otherwise `runtime.filesystem.onO
 reports `superseded` and the app should start a new runtime. See
 [Park a hidden page](../storage.md#park-a-hidden-page).
 
+To let a second tab follow the first and take over when it closes, join the workspace's presence
+with `joinWorkspace` from `@waffle-os/runtime/workspaces` instead of creating the runtime directly.
+Presence starts a runtime only in a visible tab with no leader, and restarts it after a
+`superseded` loss. See [Workspace presence](../storage.md#workspace-presence).
+
 ## Unsupported formats
 
 Workspaces saved by a newer or unsupported format are not read or migrated. Opening one fails with
