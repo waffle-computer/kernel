@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
@@ -322,6 +323,7 @@ async function runRestoreControlCase(mode: ControlFault) {
   }
   const ownerHarness = buildRestoreOwnerWorker(mode)
   const ownerHost = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => ownerHarness.worker,
     allocate: (length) => new SharedArrayBuffer(length),
@@ -376,6 +378,7 @@ async function runRestoreControlCase(mode: ControlFault) {
   const images = new ProcessImages(
     { table, filesystem, registry, reservations },
     {
+      bootEpochNs: bootEpochNs(),
       transport,
       workers: new ReadyWorkerPool(),
       pipes,

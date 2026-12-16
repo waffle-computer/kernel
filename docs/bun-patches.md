@@ -960,4 +960,4 @@ Adapted upstream file:
 [Linux](https://github.com/torvalds/linux/blob/007722b8211f7b34fdf21b1e6a9c32497633ea29/kernel/sched/loadavg.c)
 and its [load-average header](https://github.com/torvalds/linux/blob/007722b8211f7b34fdf21b1e6a9c32497633ea29/include/linux/sched/loadavg.h).
 Waffle computes decay weights from the three time windows and samples process rows on its
-kernel clock. It has no scheduler run queues or interrupt ticks. No Linux source was copied.
+boot clock. It has no scheduler run queues or interrupt ticks. No Linux source was copied.

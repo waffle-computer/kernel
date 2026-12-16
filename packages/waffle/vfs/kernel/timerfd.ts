@@ -1,9 +1,4 @@
-import {
-  CLOCK_MONOTONIC,
-  CLOCK_REALTIME,
-  monotonicOriginNs,
-  nowNs,
-} from "../../core/wasi/constants.js"
+import { CLOCK_MONOTONIC, CLOCK_REALTIME, nowNs } from "../../core/wasi/constants.js"
 import {
   TIMERFD_CREATE_KNOWN_FLAGS,
   TIMERFD_SETTIME_KNOWN_FLAGS,
@@ -15,7 +10,6 @@ import {
   computePeriodicAdvance,
   nextChunkDelayMs,
   nsToTimespec,
-  translateMonoNs,
   validateItimerspec,
   type ItimerspecParts,
 } from "../../core/wasi/timer-math.js"
@@ -26,14 +20,12 @@ type TimerfdHandle = ReturnType<typeof setTimeout>
 
 export interface TimerfdClockHooks {
   readonly nowNs: (clockId: typeof CLOCK_REALTIME | typeof CLOCK_MONOTONIC) => bigint
-  readonly monotonicOriginNs: () => bigint
   readonly setTimer: (cb: () => void, ms: number) => TimerfdHandle
   readonly clearTimer: (handle: TimerfdHandle) => void
 }
 
 const defaultTimerfdClockHooks: TimerfdClockHooks = {
   nowNs: (clockId) => nowNs(clockId),
-  monotonicOriginNs,
   setTimer: (cb, ms) => setTimeout(cb, ms),
   clearTimer: (handle) => clearTimeout(handle),
 }
@@ -175,7 +167,6 @@ export function timerfdSettime(
   timer: TimerfdState,
   flags: number,
   next: ItimerspecParts,
-  callerMonoOriginNs: bigint,
 ): ItimerspecParts {
   if (!Number.isInteger(flags) || (flags & ~TIMERFD_SETTIME_KNOWN_FLAGS) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Invalid timerfd_settime flags")
@@ -202,15 +193,7 @@ export function timerfdSettime(
   }
 
   const isAbstime = (flags & TimerfdSettimeFlag.ABSTIME) !== 0
-  let deadlineNs: bigint
-  if (isAbstime) {
-    deadlineNs =
-      timer.clockId === CLOCK_MONOTONIC
-        ? translateMonoNs(validated.valueNs, callerMonoOriginNs, timer.clock.monotonicOriginNs())
-        : validated.valueNs
-  } else {
-    deadlineNs = now + validated.valueNs
-  }
+  const deadlineNs = isAbstime ? validated.valueNs : now + validated.valueNs
 
   timer.armed = true
   timer.deadlineNs = deadlineNs

@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../../core/control/boot-clock.js"
 import { PARK_LANE_BYTES, parkLaneStopAck, ParkLaneWord } from "../../core/control/park-lane.js"
 import {
   allocateOwnerRequestArea,
@@ -343,7 +344,11 @@ export async function withTtyLanes(
     owner.send({ type: OwnerControlType.RETIRE_IMAGE, key: MAIN_IMAGE })
     return owner.settled()
   }
-  owner.send({ type: OwnerControlType.DOORBELL, doorbell: shared.doorbell })
+  owner.send({
+    type: OwnerControlType.DOORBELL,
+    doorbell: shared.doorbell,
+    bootEpochNs: bootEpochNs(),
+  })
   owner.send({
     type: OwnerControlType.ROOT,
     key: ROOT_KEY,

@@ -643,6 +643,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
         reservations,
         processesPrivate: () => !processesHandedOut,
         hostIdentity,
+        bootEpochNs: filesystem.bootEpochNs,
         filesystem: {
           connect: (identity, park) => filesystem.connect(identity, park),
           connectSibling: (identity, park, creator) =>
