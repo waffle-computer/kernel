@@ -13,8 +13,8 @@
 #include <unistd.h>
 
 #define HIGH_ADDRESS 0x80000000u
-// With 1 GiB already in memory, a 1.5 GiB block ends past 2 GiB.
-#define BLOCK_BYTES (1536u << 20)
+// Wherever the heap starts in the first GiB, a 2.25 GiB block ends past 2 GiB.
+#define BLOCK_BYTES (2304u << 20)
 #define SCRATCH_BYTES (64u << 10)
 #define FIRST "hello "
 #define SECOND "above 2 GiB\n"
