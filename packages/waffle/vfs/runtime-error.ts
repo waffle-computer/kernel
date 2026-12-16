@@ -2,27 +2,64 @@ export type VfsErrorCode =
   | "INVALID_VFS_SETTINGS"
   | "STORAGE_UNAVAILABLE"
   | "WORKSPACE_BUSY"
+  | "STORAGE_HANDOFF_TIMEOUT"
   | "UNSUPPORTED_FORMAT"
   | "OWNER_LOST"
   | "IO_ERROR"
 
+/** The `vfs` of errors raised by OPFS-backed storage. */
+export const OPFS_VFS = "waffle-vfs-opfs"
+
+/** The browser's own report of a storage failure, kept so the app can show it. */
+export interface StorageErrorDetail {
+  /** The `DOMException` name, such as `NoModificationAllowedError`. */
+  readonly name: string
+  readonly message: string
+  /** The OPFS path the failed operation targeted, such as `waffle-disks/<workspace>/meta`. */
+  readonly file: string
+}
+
+export interface VfsErrorOptions extends ErrorOptions {
+  readonly detail?: StorageErrorDetail
+}
+
 export class VfsError extends Error {
   override readonly name: string = "VfsError"
+  readonly detail: StorageErrorDetail | undefined
   constructor(
     readonly code: VfsErrorCode,
     readonly vfs: string,
     message: string,
-    options?: ErrorOptions,
+    options?: VfsErrorOptions,
   ) {
     super(message, options)
+    this.detail = options?.detail
   }
 }
 
 export class StorageUnavailableError extends VfsError {
   override readonly name = "StorageUnavailableError"
-  constructor(message: string, vfs = "waffle-vfs-opfs", options?: ErrorOptions) {
+  constructor(message: string, vfs = OPFS_VFS, options?: ErrorOptions) {
     super("STORAGE_UNAVAILABLE", vfs, message, options)
   }
+}
+
+/** A `VfsError` as it crosses a Worker boundary. */
+export interface WireVfsError {
+  readonly code: VfsErrorCode
+  readonly vfs: string
+  readonly detail?: StorageErrorDetail
+}
+
+export function wireVfsError(error: VfsError): WireVfsError {
+  return error.detail
+    ? { code: error.code, vfs: error.vfs, detail: error.detail }
+    : { code: error.code, vfs: error.vfs }
+}
+
+export function vfsErrorFromWire(wire: WireVfsError, message: string): VfsError {
+  if (wire.code === "STORAGE_UNAVAILABLE") return new StorageUnavailableError(message, wire.vfs)
+  return new VfsError(wire.code, wire.vfs, message, wire.detail ? { detail: wire.detail } : {})
 }
 
 export class UnsupportedFormatError extends Error {

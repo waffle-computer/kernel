@@ -1,6 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { createRuntime, type Runtime } from "../index.js"
 import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import { opfsIoError } from "../vfs/diskfs/opfs-io-errors.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { OpfsIoWorkerEngine, type OpfsHandoffWindows } from "../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
@@ -16,9 +17,6 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const FAST_HANDOFF: OpfsHandoffWindows = { metaMs: 60, extentMs: 60 }
-/** Chromium's text for `base::File::FILE_ERROR_FAILED`, which Blink raises as InvalidStateError. */
-const CHROMIUM_FILE_ERROR_FAILED =
-  "An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk."
 
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
@@ -81,7 +79,7 @@ function failSyncHandle(
   }
 }
 
-test("a meta InvalidStateError under the workspace lock keeps its text and is never WORKSPACE_BUSY", async () => {
+test("a final meta InvalidStateError is EIO with the browser text, never a busy verdict", async () => {
   const storage = withBrowserStorage()
   failSyncHandle(
     storage,
@@ -89,22 +87,10 @@ test("a meta InvalidStateError under the workspace lock keeps its text and is ne
     () => new DOMException("x-invalid-state", "InvalidStateError"),
   )
   const err = await rejection(namedRootRuntime("invalid-state-ws").filesystem.ready())
-  expect(err).not.toMatchObject({ code: "WORKSPACE_BUSY" })
-  const detail = err instanceof VfsError ? JSON.stringify(err.detail) : ""
-  expect(`${String(err)} ${detail}`).toContain("x-invalid-state")
-})
-
-test("Chromium's generic InvalidStateError on meta fails EIO with its text, not a handoff timeout", async () => {
-  const storage = withBrowserStorage()
-  failSyncHandle(
-    storage,
-    "waffle-disks/chromium-failed-ws/meta",
-    () => new DOMException(CHROMIUM_FILE_ERROR_FAILED, "InvalidStateError"),
-  )
-  const err = await rejection(namedRootRuntime("chromium-failed-ws").filesystem.ready())
   expect(err).toBeInstanceOf(VfsErrnoError)
   expect(err).toMatchObject({ errno: Errno.EIO })
-  expect(String(err)).toContain(CHROMIUM_FILE_ERROR_FAILED)
+  expect(String(err)).toContain("InvalidStateError: x-invalid-state")
+  expect(String(err)).toContain("waffle-disks/invalid-state-ws/meta")
 })
 
 test("meta contention that outlasts the handoff window with the lock free is STORAGE_HANDOFF_TIMEOUT", async () => {
@@ -202,4 +188,35 @@ test("extent contention after the handoff window fails PROVISION and WRITE_RUNS 
   })
   storage.hooks.onOpenSyncAccessHandle = undefined
   expect(await send({ id: 6, incarnation: 1, kind: OpfsIoKind.CLOSE })).toMatchObject({ ok: true })
+})
+
+test("catalog slot contention past its window is EIO with detail, never a workspace verdict", async () => {
+  const storage = withBrowserStorage()
+  failSyncHandle(
+    storage,
+    "waffle-workspace-catalog/slot-0.bin",
+    () => new DOMException("catalog slot held", "NoModificationAllowedError"),
+  )
+  const io = new OpfsIoWorkerEngine(undefined, FAST_HANDOFF)
+  const { response } = await io.handle({
+    id: 1,
+    incarnation: 0,
+    kind: OpfsIoKind.CATALOG_WRITE,
+    slot: 0,
+    bytes: new ArrayBuffer(8),
+  })
+  expect(response).toMatchObject({
+    ok: false,
+    code: "EIO",
+    detail: {
+      name: "NoModificationAllowedError",
+      message: "catalog slot held",
+      file: "waffle-workspace-catalog/slot-0.bin",
+    },
+  })
+  if (response.ok) return
+  const error = opfsIoError(response)
+  expect(error).toBeInstanceOf(VfsErrnoError)
+  expect(error).toMatchObject({ errno: Errno.EIO })
+  expect(String(error)).toContain("catalog slot held")
 })

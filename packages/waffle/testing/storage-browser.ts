@@ -330,11 +330,20 @@ async function remountAfterFailedClose(
 
     releaseMeta = await holdOpfsMetaHandle(workspace(0))
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
-    check(
+    const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
+    const handoffTimeout =
       contention instanceof VfsError &&
-        contention.code === "WORKSPACE_BUSY" &&
-        /retry/i.test(contention.message),
-      `Expected retryable workspace contention while the old handle is held, got ${String(contention)}`,
+      contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
+      contention.detail?.file === metaPath
+    // WebKit reports contention as InvalidStateError, which never proves contention on its own.
+    const invalidStateEio =
+      isVfsErrnoError(contention) &&
+      contention.errno === Errno.EIO &&
+      contention.message.includes(metaPath) &&
+      contention.message.includes("InvalidStateError")
+    check(
+      handoffTimeout || invalidStateEio,
+      `Expected the held meta handle to fail the open with its browser error, got ${String(contention)}`,
     )
 
     stopTimer = setTimeout(stopMeta, 2_200)
