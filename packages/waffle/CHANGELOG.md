@@ -1,5 +1,13 @@
 # @waffle-os/runtime
 
+## 0.0.192
+
+### Patch Changes
+
+- 1c20f8a: Inherit `commandGraphics` from booted PID 1 into children and descendants spawned under `runtime.boot(..., { graphics })` while preserving per-command `hostGraphics` isolation under synthetic library roots.
+- 7652f0e: Wait for any in-flight non-threaded continuation `runStagePhase` before running rollback resource release and context fencing so an asynchronous page refusal (`ENOMEM`/`EAGAIN`) cannot race ahead of `stageContext` and leak a staged child context or pipe writer hold.
+- a7217e7: Pin `waffle-computer/wasi-libc` `waffle-v0.4.27` (exposing `<sys/epoll.h>`, `<sys/eventfd.h>`, `<sys/timerfd.h>`, `<sys/signalfd.h>`, `POLLRDHUP`, `CLOCK_BOOTTIME`/`_ALARM`, and sealed `memfd` flags), add command-harness stubs for the new `runtime_proc` event and epoll imports, and add Rust `libc` ABI parity and compiled C differential Linux-parity coverage.
+
 ## 0.0.191
 
 ### Patch Changes
