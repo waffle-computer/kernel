@@ -240,6 +240,11 @@ function workerFailure(
   return { code: OpfsIoErrorCode.EIO }
 }
 
+/** A committed block the extent file is too short to hold. */
+function shortBlockRead(bytes: number, extent: number, block: number): CorruptDiskError {
+  return new CorruptDiskError("CORRUPT_DISK", `Short block read (${bytes}) at e${extent}:${block}`)
+}
+
 function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
   const s0 = decodeSuperblockSlot(new Uint8Array(slot0))
   const s1 = decodeSuperblockSlot(new Uint8Array(slot1))
@@ -590,12 +595,28 @@ export class OpfsIoWorkerEngine {
     await this.dirHandle!.getFileHandle(opfsExtentFileName(extent), { create: false })
   }
 
+  /**
+   * The extent a block read targets. Diskfs reads only blocks it committed, so a missing file is
+   * damage; a failure to open one that exists keeps its own error.
+   */
+  private async readableExtent(extent: number): Promise<ExtentHandleSlot> {
+    try {
+      return await this.reserveAndAcquireExtent(extent, false)
+    } catch (error) {
+      if (domErrorName(error) !== "NotFoundError") throw error
+      throw new CorruptDiskError(
+        "CORRUPT_DISK",
+        `OPFS extent ${this.volumePath}/${opfsExtentFileName(extent)} is missing`,
+      )
+    }
+  }
+
   private async readBlock(extent: number, block: number): Promise<ArrayBuffer> {
     if (block < 0 || block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-    const slot = await this.reserveAndAcquireExtent(extent, false)
+    const slot = await this.readableExtent(extent)
     const buf = new Uint8Array(BLOCK_SIZE)
     const n = slot.handle.read(buf, { at: block * BLOCK_SIZE })
-    if (n !== BLOCK_SIZE) throw new Error(`Short block read (${n}) at e${extent}:${block}`)
+    if (n !== BLOCK_SIZE) throw shortBlockRead(n, extent, block)
     return buf.buffer
   }
 
@@ -606,12 +627,10 @@ export class OpfsIoWorkerEngine {
     for (let i = 0; i < addresses.length; i++) {
       const addr = addresses[i]!
       if (addr.block < 0 || addr.block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-      const slot = await this.reserveAndAcquireExtent(addr.extent, false)
+      const slot = await this.readableExtent(addr.extent)
       const slice = out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE)
       const n = slot.handle.read(slice, { at: addr.block * BLOCK_SIZE })
-      if (n !== BLOCK_SIZE) {
-        throw new Error(`Short block read (${n}) at e${addr.extent}:${addr.block}`)
-      }
+      if (n !== BLOCK_SIZE) throw shortBlockRead(n, addr.extent, addr.block)
     }
     return out.buffer
   }
@@ -622,14 +641,14 @@ export class OpfsIoWorkerEngine {
     maxBlocks: number,
   ): Promise<ArrayBuffer> {
     if (startBlock < 0 || startBlock >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-    const slot = await this.reserveAndAcquireExtent(extent, false)
+    const slot = await this.readableExtent(extent)
     const totalBlocks = Math.floor(slot.handle.getSize() / BLOCK_SIZE)
     const avail = totalBlocks - startBlock
-    if (avail <= 0) throw new Error(`Short block read (0) at e${extent}:${startBlock}`)
+    if (avail <= 0) throw shortBlockRead(0, extent, startBlock)
     const count = Math.min(Math.max(1, maxBlocks), BLOCKS_PER_EXTENT - startBlock, avail)
     const out = new Uint8Array(count * BLOCK_SIZE)
     const n = slot.handle.read(out, { at: startBlock * BLOCK_SIZE })
-    if (n < BLOCK_SIZE) throw new Error(`Short block read (${n}) at e${extent}:${startBlock}`)
+    if (n < BLOCK_SIZE) throw shortBlockRead(n, extent, startBlock)
     const wholeBytes = Math.floor(n / BLOCK_SIZE) * BLOCK_SIZE
     return wholeBytes === out.byteLength ? out.buffer : out.slice(0, wholeBytes).buffer
   }

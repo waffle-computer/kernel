@@ -239,9 +239,11 @@ function isCorrupt(error: unknown): boolean {
 
 /**
  * Erase the named root `id` if its mount fails `CORRUPT_DISK`, while the caller holds its exclusive
- * workspace lock. The volume is first opened the way a boot opens it, so a volume that opens fails
- * `EINVAL`, a newer build's volume fails `UNSUPPORTED_FORMAT`, and any other failure propagates,
- * each leaving the volume in place. A volume that does not exist is already erased.
+ * workspace lock. The volume is first opened the way a boot opens it, crash recovery included, so a
+ * volume that opens fails `EINVAL`, a newer build's volume fails `UNSUPPORTED_FORMAT`, and any other
+ * failure, a failed read among them, propagates, each leaving the volume in place. Only
+ * `CorruptDiskError("CORRUPT_DISK")`, raised from what was read, erases. A volume that does not
+ * exist is already erased.
  */
 export async function eraseCorruptVolume(
   id: WorkspaceId,

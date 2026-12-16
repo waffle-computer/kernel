@@ -113,11 +113,16 @@ const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } }
 
 `eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
 Holding the lock, it opens the volume the way a boot does and deletes
-`<OPFS root>/waffle-disks/<name>` only if that open fails `CORRUPT_DISK`. A volume that opens fails
-`EINVAL`, a newer build's volume fails `UNSUPPORTED_FORMAT`, and any other failure, such as
-`STORAGE_HANDOFF_TIMEOUT`, propagates; each leaves the volume untouched. A catalog id fails `EINVAL`:
-catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A name with no
-volume resolves without doing anything. `createWorkspacesApi` without OPFS fails `ENOTSUP`.
+`<OPFS root>/waffle-disks/<name>` only if that open fails `CORRUPT_DISK`. That verdict comes only
+from what the volume holds: a superblock, record or page that fails its checks, an extent file
+that is missing or too short for a committed block, or extent files with no `meta`. A failed read
+keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
+failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing is deleted. A
+newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
+`EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
+`EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
+name with no volume resolves without doing anything. `createWorkspacesApi` without OPFS fails
+`ENOTSUP`.
 
 ## Consenting to a takeover
 

@@ -10,7 +10,6 @@ import {
 import type { ExtentDisk } from "./disk.js"
 import {
   BLOCKS_PER_EXTENT,
-  CorruptDiskError,
   NULL_PBN,
   decodeSuperblockSlot,
   packPbn,
@@ -295,9 +294,7 @@ async function readAndTraceSuperblockSlot(
     if (isFallback) {
       return { valid: false, damagedFallback: true }
     }
-    throw err instanceof CorruptDiskError
-      ? err
-      : new CorruptDiskError("CORRUPT_DISK", `Active root trace failed: ${String(err)}`)
+    throw err
   }
 }
 
