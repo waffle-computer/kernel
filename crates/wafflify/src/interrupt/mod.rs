@@ -197,14 +197,24 @@ pub fn instrument(
     options: &InterruptOptions,
     hints: &[FunctionHints],
 ) -> Result<Instrumented, InterruptError> {
-    if options.interval == 0 || options.interval > MAX_INTERVAL {
-        return Err(InterruptError::new("interval must be a positive i32"));
-    }
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(InterruptError::new(alloc::format!(
             "input of {} bytes exceeds the {MAX_INPUT_BYTES}-byte limit",
             bytes.len()
         )));
+    }
+    instrument_transformed(bytes, options, hints)
+}
+
+/// [`instrument`] on the fork transform's output, which is not held to the input limit: the
+/// transform can grow a module that was within it to several times its size.
+pub(crate) fn instrument_transformed(
+    bytes: &[u8],
+    options: &InterruptOptions,
+    hints: &[FunctionHints],
+) -> Result<Instrumented, InterruptError> {
+    if options.interval == 0 || options.interval > MAX_INTERVAL {
+        return Err(InterruptError::new("interval must be a positive i32"));
     }
     validate(bytes).map_err(|reason| {
         InterruptError::new(alloc::format!(

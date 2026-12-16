@@ -6,6 +6,7 @@ import {
   deviceUnitOf,
   HostStreamUnit,
   PipeDirection,
+  pipeEndpointId,
   runtimeTerminalOf,
 } from "../../core/slot-kind.js"
 import { syntheticFileFromCode } from "../../core/synthetic-files.js"
@@ -76,11 +77,6 @@ let nextPipeId = 1
 export function allocatePipeId(): number {
   if (nextPipeId > MAX_PIPE_ID) throw new VfsErrnoError(Errno.ENFILE, "Pipe ids exhausted")
   return nextPipeId++
-}
-
-/** The endpoint id of pipe `pipeId`'s end in `direction`. */
-export function pipeEndpointId(pipeId: number, direction: PipeDirection): number {
-  return pipeId * 2 + (direction === PipeDirection.WRITE ? 1 : 0)
 }
 
 function requireEndpointId(endpointId: number): number {

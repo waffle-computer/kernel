@@ -108,3 +108,19 @@ export function runtimeTerminalOf(
 /** The end of a pipe an endpoint holds; the write end is the pipe's secondary endpoint. */
 export const PipeDirection = objectFreeze({ READ: "read", WRITE: "write" } as const)
 export type PipeDirection = (typeof PipeDirection)[keyof typeof PipeDirection]
+
+/** The endpoint id of pipe `pipeId`'s end in `direction`: `2 * id` reads and `2 * id + 1` writes. */
+export function pipeEndpointId(pipeId: number, direction: PipeDirection): number {
+  return pipeId * 2 + (direction === PipeDirection.WRITE ? 1 : 0)
+}
+
+/**
+ * The inode number a pipe or socket end reports, as `st_ino` and as the `N` of its `pipe:[N]` or
+ * `socket:[N]` link text: a pipe's id, which both its ends share, or a socket's own endpoint id.
+ * Both are non-zero. Any other slot kind has no such number and reports 0.
+ */
+export function endpointInode(slotKind: number, endpointId: number): number {
+  if (slotKind === SlotKind.PIPE) return endpointId >>> 1
+  if (slotKind === SlotKind.SOCKET) return endpointId
+  return 0
+}

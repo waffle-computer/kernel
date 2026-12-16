@@ -115,6 +115,11 @@ impl<'a> Input<'a> {
         self.ranges[section as usize].clone()
     }
 
+    /// The section's length in bytes, or 0 when it is absent.
+    fn length(&self, section: u8) -> usize {
+        self.range(section).map_or(0, |range| range.len())
+    }
+
     /// A reader over the section's contents, at its absolute position; an absent section reads
     /// as an empty vector.
     fn reader(&self, section: u8) -> BinaryReader<'a> {
@@ -153,26 +158,43 @@ impl Output {
         self.rewritten[section as usize] = Some(data);
     }
 
+    /// The module, in one allocation of its exact size: on a module of hundreds of megabytes a
+    /// growing buffer would briefly hold the output almost three times over.
     fn finish(self, input: &Input<'_>, hints: &[FunctionHints]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(input.bytes.len() + 256);
+        let mut hint_section = Vec::new();
+        if !hints.is_empty() {
+            hints::section(hints).append_to(&mut hint_section);
+        }
+        let sections: Vec<(u8, &[u8])> = ORDER
+            .iter()
+            .filter_map(|&section| match &self.rewritten[section as usize] {
+                Some(data) => Some((section, data.as_slice())),
+                None => input.data(section).map(|data| (section, data)),
+            })
+            .collect();
+        let length = sections
+            .iter()
+            .fold(HEADER_BYTES + hint_section.len(), |sum, (_, data)| {
+                sum + 1 + leb_len(data.len()) + data.len()
+            });
+        let mut out = Vec::with_capacity(length);
         out.extend_from_slice(&input.bytes[..HEADER_BYTES]);
-        for section in ORDER {
-            let data = match &self.rewritten[section as usize] {
-                Some(data) => data.as_slice(),
-                None => match input.data(section) {
-                    Some(data) => data,
-                    None => continue,
-                },
-            };
-            if section == id::CODE && !hints.is_empty() {
-                hints::section(hints).append_to(&mut out);
+        for (section, data) in sections {
+            if section == id::CODE {
+                out.extend_from_slice(&hint_section);
             }
             out.push(section);
             data.len().encode(&mut out);
             out.extend_from_slice(data);
         }
+        debug_assert_eq!(out.len(), length);
         out
     }
+}
+
+/// The bytes of `value` as an unsigned LEB128.
+fn leb_len(value: usize) -> usize {
+    (usize::BITS - (value | 1).leading_zeros()).div_ceil(7) as usize
 }
 
 /// A vector's count, re-encoded, then the rest of the section `reader` is in.
@@ -443,7 +465,8 @@ fn element_section(
     }
     let mut reader = input.reader(id::ELEMENT);
     let count = reader.read_var_u32()?;
-    let mut out = Vec::new();
+    // Shifted function indices grow only where a shift crosses a LEB128 boundary.
+    let mut out = Vec::with_capacity(input.length(id::ELEMENT));
     count.encode(&mut out);
     for _ in 0..count {
         element_segment(input.bytes, &mut reader, &mut out, context, stats)?;
@@ -506,7 +529,8 @@ fn data_section(
     }
     let mut reader = input.reader(id::DATA);
     let count = reader.read_var_u32()?;
-    let mut out = Vec::new();
+    // Segments and their offsets are copied unchanged, so the section is at most the input's.
+    let mut out = Vec::with_capacity(input.length(id::DATA));
     count.encode(&mut out);
     for _ in 0..count {
         let flags = reader.read_var_u32()?;
@@ -576,6 +600,10 @@ fn push_body(out: &mut Vec<u8>, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
+/// Instrumentation grew the code of measured real programs by 5% to 13%. A quarter of headroom
+/// keeps a code section of hundreds of megabytes from doubling its buffer while it is written.
+const CODE_GROWTH_HEADROOM: usize = 4;
+
 /// The rewritten code section, and the hints moved with their functions.
 struct Code {
     section: Vec<u8>,
@@ -609,7 +637,8 @@ fn code_section(
     let start_gate = code::host_check(fatal);
     let mut pending = code_input.hints;
     let mut moved = Vec::new();
-    let mut out = Vec::with_capacity(input.range(id::CODE).map_or(0, |range| range.len()));
+    let length = input.length(id::CODE);
+    let mut out = Vec::with_capacity(length + length / CODE_GROWTH_HEADROOM);
     (bodies + added).encode(&mut out);
     let mut body = Vec::new();
     for index in 0..bodies {

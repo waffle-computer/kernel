@@ -7,6 +7,13 @@ export const SyntheticName = objectFreeze({
   STDERR: "stderr",
 } as const)
 
+/**
+ * The caller's descriptor directory. devfs's `/dev/fd` links here and `/dev/stdin`, `/dev/stdout`
+ * and `/dev/stderr` to its entries `0`, `1` and `2`; the names themselves resolve in the guest's
+ * own descriptor table (core/fd-reopen.ts).
+ */
+export const DESCRIPTOR_DIRECTORY = "/proc/self/fd"
+
 /** The synthetic resource kinds staged opens, transfers and terminals tag a node with. A
  * synthetic file is one entry of the `/etc` table in core/synthetic-files.ts. */
 export const SyntheticKind = objectFreeze({

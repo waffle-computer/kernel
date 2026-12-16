@@ -498,10 +498,7 @@ async function handleMemfdCreate(
   let committed = false
   try {
     const file = host.engine.createMemfd(req.caller, allowSealing, nameBytes, noexecSeal)
-    openedOfd = new CanonicalOfd(
-      { kind: OfdResourceKind.VFS, file },
-      { label: `memfd:${file.inode}` },
-    )
+    openedOfd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file })
     if (!host.canAdmit() || !proc.alive) {
       throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during memfd_create")
     }

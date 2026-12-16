@@ -302,7 +302,6 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
     openedOfd = new CanonicalOfd(
       { kind: "vfs", file },
       {
-        label: `vfs:${file.mountId}:${file.inode}`,
         nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
       },
     )
@@ -410,7 +409,6 @@ async function handleOpenAtVfsDir(
     openedOfd = new CanonicalOfd(
       { kind: "vfs", file },
       {
-        label: `vfs:${file.mountId}:${file.inode}`,
         nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
       },
     )

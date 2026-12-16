@@ -7,7 +7,6 @@ import {
   EpollCreateFlag,
   EpollCtlOp,
   EpollWaitPollFlag,
-  EventFdProcLabel,
   EventfdFlag,
   SIGNALFD_KNOWN_FLAGS,
   SignalfdFlag,
@@ -147,10 +146,7 @@ function handleEventfdCreate(host: EventOpsHost, state: AttachedLaneState, req: 
   const nonBlock = (req.flags & EventfdFlag.NONBLOCK) !== 0
   const cloexec = (req.flags & EventfdFlag.CLOEXEC) !== 0
   const evState = createEventfdState(initval, req.flags)
-  const ofd = new CanonicalOfd(
-    { kind: OfdResourceKind.EVENTFD, state: evState },
-    { label: EventFdProcLabel.EVENTFD, nonBlock },
-  )
+  const ofd = new CanonicalOfd({ kind: OfdResourceKind.EVENTFD, state: evState }, { nonBlock })
   evState.onNotify = (mask) => host.epoll.notifyOfd(ofd, mask)
   installCreatedEventFd(host, state, ofd, cloexec)
 }
@@ -212,10 +208,7 @@ function handleTimerfdCreate(host: EventOpsHost, state: AttachedLaneState, req: 
   const nonBlock = (req.flags & TimerfdCreateFlag.NONBLOCK) !== 0
   const cloexec = (req.flags & TimerfdCreateFlag.CLOEXEC) !== 0
   const tfdState = createTimerfdState(clockId, req.flags, host.timerfdClock)
-  const ofd = new CanonicalOfd(
-    { kind: OfdResourceKind.TIMERFD, state: tfdState },
-    { label: EventFdProcLabel.TIMERFD, nonBlock },
-  )
+  const ofd = new CanonicalOfd({ kind: OfdResourceKind.TIMERFD, state: tfdState }, { nonBlock })
   tfdState.onNotify = (mask) => host.epoll.notifyOfd(ofd, mask)
   installCreatedEventFd(host, state, ofd, cloexec)
 }
@@ -284,7 +277,6 @@ async function handleSignalfdCreate(
   const ofd = new CanonicalOfd(
     { kind: OfdResourceKind.SIGNALFD, state: sfdState },
     {
-      label: EventFdProcLabel.SIGNALFD,
       nonBlock,
       onFinalRelease: (released) => releaseSignalfdState(released.id, sfdState, bridge),
     },
@@ -502,10 +494,7 @@ function handleEpollCreate(host: EventOpsHost, state: AttachedLaneState, req: Re
   }
   const cloexec = (req.flags & EpollCreateFlag.CLOEXEC) !== 0
   const epState = createEpollState(req.flags)
-  const ofd = new CanonicalOfd(
-    { kind: OfdResourceKind.EPOLL, state: epState },
-    { label: EventFdProcLabel.EPOLL, nonBlock: false },
-  )
+  const ofd = new CanonicalOfd({ kind: OfdResourceKind.EPOLL, state: epState }, { nonBlock: false })
   host.epoll.bindEpollOfd(ofd)
   installCreatedEventFd(host, state, ofd, cloexec)
 }

@@ -742,12 +742,15 @@ rights and the requested inheriting rights. A missing descriptor returns `ENOENT
 `O_CREAT | O_DIRECTORY` returns `EINVAL` (28) here as on every name. An open without the follow
 flag finds the link, unless a trailing slash follows it, and fails as it does on any
 [final link](#symbolic-links): `ENOTDIR` (54) with `O_DIRECTORY` and `ELOOP` (32) otherwise.
-`path_filestat_get` asks the filesystem first. When the filesystem has no entry for one of these
-names, a stat with the follow flag reports what `fd_filestat_get` reports for the descriptor, as
-following Linux's `/proc/self/fd` links reaches the open file. A stat without the follow flag
-does not reach the descriptor unless a trailing slash follows the name. Because `path_open` checks
-these names before the filesystem, a filesystem entry at one of them answers `stat` but not an
-open. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+`path_filestat_get` with the follow flag looks a name up as `path_open` does and reports what
+`fd_filestat_get` reports for the descriptor, as following Linux's `/proc/self/fd` links reaches
+the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
+(below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
+follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
+or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
+`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
+the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
@@ -763,8 +766,16 @@ stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC`
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
 `path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`. These are WASI-only virtual names: the filesystem does not
-install per-process entries or symlinks.
+zeros from `/dev/zero` and `/dev/full`.
+
+Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`
+and an unfollowed stat see them, and procfs's `/proc/<pid>/fd/N` links behind them, whose text names
+the open file as Linux's does ([`/proc` and `/dev`](reference/procfs-devfs.md)). Every lookup that
+follows one resolves the descriptor in the calling process's table as above, however the name was
+reached: spelled out, mid-path or as a user symlink's target. The kernel never follows a descriptor
+link for a guest, and a walk through `/dev/fd` treats it as the descriptor directory, not as a link
+it follows.
 
 `Wasi` neither checks an open's access nor truncates for an `O_TRUNC` open itself. A `FileSystem`
 given to `new Wasi({ fs })`, such as one an embedder passes through
@@ -2798,7 +2809,8 @@ differ in `dev`. A device has no inode of its own: its devfs node is the inode b
 name and an fstat of an open descriptor report, so `fd_filestat_get` of `/dev/null`, `/dev/ptmx`,
 `/dev/tty` or `/dev/pts/N` agrees with `path_filestat_get` of the name. Pipes and sockets report
 device 0, which no filesystem takes, so they never match a file. Linux instead gives them nonzero
-devices on its own pipe and socket filesystems.
+devices on its own pipe and socket filesystems. Each pipe and socket has its own non-zero `ino`,
+which both ends of a pipe share and its `pipe:[N]` or `socket:[N]` link text names.
 
 Every devfs device, such as `/dev/null`, `/dev/zero`, `/dev/urandom` or a terminal, reports
 filetype 2 (`CHARACTER_DEVICE`) in `fd_fdstat_get`, `fd_filestat_get`, `path_filestat_get` and its
@@ -2844,8 +2856,10 @@ pathname from `dirfd` in one VFS call. `dirfd` must be an open directory with
 When the underlying filesystem does not implement `access`, `path_access` returns `ENOSYS`.
 Inside VFS, `F_OK` verifies existence and ancestor search permissions, and `R_OK`/`W_OK`/`X_OK`
 check the target inode's mode bits and resolved mount flags (`W_OK` on a read-only mount returns
-`EROFS`). Only when VFS returns `ENOENT` does the adapter check the synthetic `/etc` files
-(`F_OK`/`R_OK` allowed, `W_OK` returns `EROFS`, `X_OK` returns `EACCES`). On success, `dirfd`'s
+`EROFS`). Only when VFS returns `ENOENT` or `EACCES` does the adapter ask the lookup `path_open`
+uses: a synthetic `/etc` file allows `F_OK`/`R_OK` (`W_OK` returns `EROFS`, `X_OK` returns
+`EACCES`), and descriptor names and `/dev/null` answer as
+[descriptor path behaviour](#descriptor-path-behaviour) says. On success, `dirfd`'s
 inheriting rights are checked (`RIGHT_FD_READDIR` for directories and `RIGHT_FD_READ` for
 non-directories on `R_OK`, `RIGHT_FD_WRITE` on `W_OK`, returning `EACCES` when absent). Because
 VFS runs before inheriting-rights attenuation, a read-only mount still reports `EROFS` even when

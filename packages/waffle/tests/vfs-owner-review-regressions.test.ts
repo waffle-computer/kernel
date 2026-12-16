@@ -1,4 +1,5 @@
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { fileURLToPath } from "node:url"
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { SharedFilesystem, type SharedFilesystemOptions } from "../browser/shared-fs.js"
@@ -856,7 +857,7 @@ const { port1, port2 } = new MessageChannel();
 port2.onmessage = (event) => {
   if (event.data.kind === "open") port2.postMessage({ id: event.data.id, ok: true });
 };
-const disk = await OpfsExtentDisk.open({ port: port1, dirName: "lost", incarnation: 1, maxHandles: 2 });
+const disk = await OpfsExtentDisk.open({ port: port1, dirName: "lost", incarnation: 1, maxHandles: 2, handoffMs: 0 });
 const pending = settle(disk.read({ extent: 0, block: 0 }, new Uint8Array(4096)));
 port1.dispatchEvent(new MessageEvent("messageerror"));
 const results = [await pending];
@@ -3745,6 +3746,7 @@ test("OPFS disposal cancels hung open lookup, hung bootstrap, and cancelled hand
       port: ch.port1,
       dirName: `opfs-cancel-${i}`,
       maxHandles: 2,
+      handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
       incarnation: 1,
       signal: ac.signal,
     })
@@ -3764,6 +3766,7 @@ test("OPFS disposal cancels hung open lookup, hung bootstrap, and cancelled hand
     port: okChannel.port1,
     dirName: "opfs-healthy-after-cancels",
     maxHandles: 2,
+    handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
     incarnation: 1,
   })
   await disk.close()
@@ -3803,6 +3806,7 @@ test("OPFS disposal cancels hung open lookup, hung bootstrap, and cancelled hand
     port: verifyChannel.port1,
     dirName: "opfs-after-boot-io-cancel",
     maxHandles: 2,
+    handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
     incarnation: 1,
   })
   await healthyAfterBootCancel.close()

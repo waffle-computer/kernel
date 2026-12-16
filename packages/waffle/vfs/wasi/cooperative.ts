@@ -1,4 +1,4 @@
-import { sameInode } from "../../core/fd-reopen.js"
+import { descriptorPath, sameInode, VIRTUAL_DIRECTORIES } from "../../core/fd-reopen.js"
 import {
   FilesystemError,
   retainCooperativePath,
@@ -22,13 +22,6 @@ import {
 } from "../../core/synthetic-names.js"
 import { servedSyntheticFile, SyntheticDirectory } from "../../core/synthetic-files.js"
 
-const VIRTUAL_DIRECTORIES: readonly string[] = [
-  "/dev",
-  "/dev/fd",
-  "/proc",
-  "/proc/self",
-  "/proc/self/fd",
-]
 const MAX_SYMLINK_EXPANSIONS = 40
 const MAX_LOGICAL_FD = 0xffff_ffff
 
@@ -53,17 +46,12 @@ interface ReservedParents {
   etc?: DirIdentity
 }
 
-/** Direct logical alias spelling without `..`, trailing slash, or symlink hops. */
+/** The descriptor a direct spelling names: no `..`, trailing slash, or symlink hops. */
 function directLogicalAlias(path: string): number | undefined {
   const parts = path.split("/")
   const last = parts[parts.length - 1]
   if (!last || last === "." || last === ".." || parts.includes("..")) return undefined
-  const normalized = parts.filter((part) => part && part !== ".").join("/")
-  if (normalized === `dev/${last}`) return stdioFdForName(last)
-  if (normalized === `dev/fd/${last}` || normalized === `proc/self/fd/${last}`) {
-    return descriptorForName(last)
-  }
-  return undefined
+  return descriptorPath(`/${parts.filter((part) => part && part !== ".").join("/")}`)
 }
 
 /**
@@ -445,6 +433,7 @@ class CooperativeWalk {
     link: FileHandle,
     stat: FileStat,
   ): CooperativePathLease | number | undefined {
+    if (prefix === "/dev/fd" && stat.devFd && !this.final()) return this.stepDevFd()
     if (prefix === "/proc/self" && stat.procSelf && !this.final()) {
       const procSelf = this.stepProcSelf(link)
       if (procSelf !== undefined) return procSelf === 0 ? undefined : procSelf
@@ -461,6 +450,17 @@ class CooperativeWalk {
     if (target.startsWith("/")) this.restart(this.root)
     this.pending = target.split("/").concat(rest)
     this.offset = 0
+    return undefined
+  }
+
+  /**
+   * devfs's `/dev/fd` link names the caller's descriptor directory. Step it as the logical
+   * `/dev/fd` directory, not a user symlink, so `dev/fd/N` stays a direct alias. It has no
+   * physical path: a name that is no descriptor number is missing there.
+   */
+  private stepDevFd(): undefined {
+    this.parents.push(this.current)
+    this.current = { prefix: "/dev/fd", kind: NodeKinds.DIRECTORY }
     return undefined
   }
 

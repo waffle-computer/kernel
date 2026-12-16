@@ -10,8 +10,10 @@ import {
 /** The failure codes an OPFS I/O Worker answers with. */
 export const OpfsIoErrorCode = Object.freeze({
   STORAGE_UNAVAILABLE: "STORAGE_UNAVAILABLE",
-  /** A sync handle stayed held by another handle for the whole handoff window. */
+  /** A sync handle stayed held by another handle for the whole handoff budget. */
   STORAGE_HANDOFF_TIMEOUT: "STORAGE_HANDOFF_TIMEOUT",
+  /** The disk stopped a handoff wait before its budget ran out. */
+  ECANCELED: "ECANCELED",
   /** The volume directory holds extent files but no `meta`, as a partial clear leaves it. */
   CORRUPT_DISK: "CORRUPT_DISK",
   ESTALE: "ESTALE",
@@ -29,6 +31,7 @@ export interface OpfsIoFailure {
 }
 
 const ERRNO_BY_CODE = Object.freeze({
+  [OpfsIoErrorCode.ECANCELED]: Errno.ECANCELED,
   [OpfsIoErrorCode.ESTALE]: Errno.ESTALE,
   [OpfsIoErrorCode.ENOENT]: Errno.ENOENT,
   [OpfsIoErrorCode.ENOSPC]: Errno.ENOSPC,

@@ -20,11 +20,19 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
-import { SyntheticName } from "../core/synthetic-names.js"
-import { DeviceNumber, ptsDeviceNumber, ReservedDevice, TtyDeviceKind } from "../core/filesystem.js"
+import { DESCRIPTOR_DIRECTORY, SyntheticName } from "../core/synthetic-names.js"
+import {
+  DEVFS_FD_LINK_INO,
+  DeviceNumber,
+  ptsDeviceNumber,
+  ReservedDevice,
+  TtyDeviceKind,
+} from "../core/filesystem.js"
 
 const utf8Encoder = new TextEncoder()
 const MAX_CRYPTO_CHUNK = 65_536
+/** devfs's link to the caller's descriptor directory. */
+const FD_NAME = "fd"
 
 const INO_ROOT = 1n
 const INO_NULL = 2n
@@ -37,6 +45,10 @@ const INO_FULL = 8n
 const INO_RANDOM = 9n
 const INO_SHM_DIR = 10n
 const INO_CONSOLE = 11n
+const INO_FD = DEVFS_FD_LINK_INO
+const INO_STDIN = 13n
+const INO_STDOUT = 14n
+const INO_STDERR = 15n
 
 /** The byte devices' names, which are also their device ids. */
 const ByteDevice = {
@@ -48,7 +60,8 @@ const ByteDevice = {
 
 /**
  * A devfs node's type. A device always carries its id and its number, so its stat (which goes by
- * `rdev`) and its directory entry (which goes by `kind`) both call it a character device.
+ * `rdev`) and its directory entry (which goes by `kind`) both call it a character device. A link
+ * names a descriptor directory entry, as udev's `/dev/fd` and `/dev/std*` links do on Linux.
  */
 type DevNode =
   | { readonly kind: typeof NodeKinds.DIRECTORY }
@@ -58,6 +71,7 @@ type DevNode =
       /** The device's Linux number. */
       readonly rdev: bigint
     }
+  | { readonly kind: typeof NodeKinds.SYMLINK; readonly target: Uint8Array }
 
 const DIRECTORY_NODE: DevNode = { kind: NodeKinds.DIRECTORY }
 
@@ -70,6 +84,15 @@ type StaticDevEntry = DevNode & {
 }
 
 const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
+  {
+    nameBytes: utf8Encoder.encode(FD_NAME),
+    ino: INO_FD,
+    kind: NodeKinds.SYMLINK,
+    mode: 0o777,
+    nlink: 1n,
+    target: utf8Encoder.encode(DESCRIPTOR_DIRECTORY),
+    versionTag: "dev:fd",
+  },
   {
     nameBytes: utf8Encoder.encode(ByteDevice.FULL),
     ino: INO_FULL,
@@ -125,6 +148,33 @@ const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
     mode: 0o1777,
     nlink: 2n,
     versionTag: "dev:shm",
+  },
+  {
+    nameBytes: utf8Encoder.encode(SyntheticName.STDERR),
+    ino: INO_STDERR,
+    kind: NodeKinds.SYMLINK,
+    mode: 0o777,
+    nlink: 1n,
+    target: utf8Encoder.encode(`${DESCRIPTOR_DIRECTORY}/2`),
+    versionTag: "dev:stderr",
+  },
+  {
+    nameBytes: utf8Encoder.encode(SyntheticName.STDIN),
+    ino: INO_STDIN,
+    kind: NodeKinds.SYMLINK,
+    mode: 0o777,
+    nlink: 1n,
+    target: utf8Encoder.encode(`${DESCRIPTOR_DIRECTORY}/0`),
+    versionTag: "dev:stdin",
+  },
+  {
+    nameBytes: utf8Encoder.encode(SyntheticName.STDOUT),
+    ino: INO_STDOUT,
+    kind: NodeKinds.SYMLINK,
+    mode: 0o777,
+    nlink: 1n,
+    target: utf8Encoder.encode(`${DESCRIPTOR_DIRECTORY}/1`),
+    versionTag: "dev:stdout",
   },
   {
     nameBytes: utf8Encoder.encode("tty"),
@@ -223,7 +273,8 @@ function validateTtyTableResolver(
 
 let nextDevfsId = 1
 
-/** Virtual /dev filesystem: null, zero, full, random, urandom, static /dev/{ptmx,pts,tty}, and generation-bound /dev/pts/N lookup/stat. */
+/** Virtual /dev filesystem: null, zero, full, random, urandom, static /dev/{ptmx,pts,tty}, the
+ * /dev/fd and /dev/std* links, and generation-bound /dev/pts/N lookup/stat. */
 export class DevfsDriver implements FilesystemDriver {
   readonly kind = DriverKind.DEVFS
   readonly volumeId: VolumeId
@@ -388,8 +439,10 @@ export class DevfsDriver implements FilesystemDriver {
     )
   }
 
-  async readlink(): Promise<ReadlinkResult> {
-    throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
+  async readlink(_context: CallerContext, inode: InodeId): Promise<ReadlinkResult> {
+    const def = STATIC_BY_INO.get(inode)
+    if (def?.kind !== NodeKinds.SYMLINK) throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
+    return { target: new Uint8Array(def.target), magicLink: false }
   }
 
   async readPages(): Promise<readonly Uint8Array[]> {
@@ -472,11 +525,13 @@ export class DevfsDriver implements FilesystemDriver {
     return undefined
   }
 
-  async getParentLinks(): Promise<{
+  /** Every node has the one name it is listed under, which `/proc/<pid>/fd` link text shows. */
+  async getParentLinks(inode: InodeId): Promise<{
     readonly links: readonly ParentLink[]
     readonly truncated: boolean
   }> {
-    return { links: [], truncated: false }
+    const link = parentLinkOf(inode)
+    return { links: link ? [link] : [], truncated: false }
   }
 
   async release(): Promise<void> {
@@ -513,7 +568,7 @@ export class DevfsDriver implements FilesystemDriver {
       uid,
       gid,
       nlink,
-      size: 0n,
+      size: node.kind === NodeKinds.SYMLINK ? BigInt(node.target.byteLength) : 0n,
       blocks: 0n,
       atimeNs: this.bootTimeNs,
       mtimeNs: this.bootTimeNs,
@@ -527,6 +582,16 @@ export class DevfsDriver implements FilesystemDriver {
       ...(node.kind === NodeKinds.DEVICE ? { deviceId: node.deviceId, rdev: node.rdev } : {}),
     }
   }
+}
+
+/** The name `inode` is listed under in its devfs directory, if it is a live devfs node. */
+function parentLinkOf(inode: InodeId): ParentLink | undefined {
+  const def = STATIC_BY_INO.get(inode)
+  if (def) return { parent: INO_ROOT, name: new Uint8Array(def.nameBytes) }
+  if (inode === INO_CONSOLE) return { parent: INO_ROOT, name: new Uint8Array(CONSOLE_NAME_BYTES) }
+  const pts = decodePtsIno(inode)
+  if (!pts) return undefined
+  return { parent: INO_PTS_DIR, name: utf8Encoder.encode(String(pts.ptsId)) }
 }
 
 function fillRandomBounded(target: Uint8Array): void {
