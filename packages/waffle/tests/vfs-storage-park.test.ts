@@ -639,6 +639,119 @@ test("every mounted volume parks, or none does", async () => {
   expect(await text(fs, "/mnt/child.txt")).toBe("child")
 })
 
+/** A runtime with a root and a workspace on `/mnt`, and the I/O Worker engine of each. */
+async function openWithChild(storage: FakeBrowserStorage, name: string, parkBudgetMs?: number) {
+  const Kernel = uncataloguedKernel(parkBudgetMs === undefined ? {} : { parkBudgetMs })
+  const opened = open(storage, name, { Kernel })
+  const { fs, io } = opened
+  await fs.ready()
+  await fs.writeFile("/root.txt", "root")
+  const spec = diskMount(`${name}-child`)
+  const { id } = await fs.mounts.mount(spec)
+  await fs.writeFile("/mnt/child.txt", "child")
+  await fs.sync()
+  const child = io.at(-1)!
+  const unmount = () => fs.mounts.unmount(id)
+  const holdChild = (kinds: readonly OpfsIoKind[]) => child.hold(kinds, child.engines.at(-1))
+  return { ...opened, spec, unmount, holdChild }
+}
+
+/** The runtime kept its root, and the unmounted child is free to mount again with its data. */
+async function expectOnlyChildGone(
+  storage: FakeBrowserStorage,
+  { fs, losses, spec }: Awaited<ReturnType<typeof openWithChild>>,
+): Promise<void> {
+  expect(losses).toEqual([])
+  expect(fs.ownershipLost).toBe(false)
+  expect(diskLocksHeld(storage)).toHaveLength(1)
+  expect(await text(fs, "/root.txt")).toBe("root")
+  await fs.mounts.mount(spec)
+  expect(await text(fs, "/mnt/child.txt")).toBe("child")
+}
+
+test("a workspace unmounted behind its closed gate leaves the park to the others", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-gate", SUBPROCESS_TEST_MS)
+  const { fs, page, io } = opened
+  // The first park loads the park code, so the next one closes the child's gate at once.
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  const held = io[0]!.hold(WRITES)
+  const write = fs.writeFile("/root.txt", "root").then(() => fs.sync())
+  await held.entered
+  page.emit(PageSignal.Hidden)
+  await outlastBudget()
+  await opened.unmount()
+
+  held.release()
+  await write
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await expectOnlyChildGone(storage, opened)
+})
+
+test("a workspace unmounted while it detaches leaves the park to the others", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-detach")
+  const { fs, page } = opened
+  const held = opened.holdChild([OpfsIoKind.DETACH])
+  page.emit(PageSignal.Hidden)
+  await held.entered
+  await opened.unmount()
+
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await expectOnlyChildGone(storage, opened)
+})
+
+test("a workspace unmounted while parked does not hold up the reattach", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-parked")
+  const { fs, page } = opened
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  await opened.unmount()
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await expectOnlyChildGone(storage, opened)
+})
+
+test("a workspace unmounted while another reattaches does not take its lock back", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-other")
+  const { fs, page, io } = opened
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const held = io[0]!.hold([OpfsIoKind.OPEN])
+  page.emit(PageSignal.Visible)
+  await held.entered
+  await opened.unmount()
+  held.release()
+  await unparked(fs)
+  await expectOnlyChildGone(storage, opened)
+})
+
+test("a workspace unmounted while it reattaches frees its lock", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-reattach")
+  const { fs, page } = opened
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const held = opened.holdChild([OpfsIoKind.OPEN])
+  page.emit(PageSignal.Visible)
+  await held.entered
+  // The unmount stops the I/O Worker, which never gets to the held `OPEN`.
+  await opened.unmount()
+  await unparked(fs)
+  await expectOnlyChildGone(storage, opened)
+})
+
 test("a diskfs mount while parked waits for the reattach", async () => {
   const storage = withBrowserStorage()
   const { fs, page } = open(storage, "park-mount-late", { Kernel: uncataloguedKernel() })

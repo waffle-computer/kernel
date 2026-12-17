@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import type { DiskfsDriver } from "../vfs/diskfs/engine.js"
-import type { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
+import { ReattachVerdict, type OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { StoragePark, type ParkableVolume } from "../vfs/ownership/storage-park.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -16,6 +16,10 @@ class ScriptedVolume {
   faulted = false
   /** How many more attempts find the volume busy. */
   busy = 0
+  /** Runs when the volume's gate closes, which then waits for what it answers. */
+  onGate: () => Promise<void> | void = () => {}
+  /** Runs while the volume's lock is being taken back. */
+  onRelock: () => void = () => {}
   /** Runs when the volume commits between two attempts. */
   onCommit: () => void = () => {}
 
@@ -56,10 +60,17 @@ class ScriptedVolume {
       get closing() {
         return closing()
       },
-      closeGate: async () => void this.calls.push("gate closed"),
+      closeGate: async () => {
+        this.calls.push("gate closed")
+        await this.onGate()
+      },
       reopenGate: () => void this.calls.push("gate open"),
       failGate: () => void this.calls.push("gate failed"),
       detach: async () => void this.calls.push("detach"),
+      reattach: async () => {
+        this.calls.push("reattach")
+        return ReattachVerdict.RESUMED
+      },
     } as unknown as OpfsExtentDisk
   }
 }
@@ -68,7 +79,11 @@ function parkOf(volumes: readonly ScriptedVolume[], mounting = new Set<Promise<v
   return new StoragePark({
     volumes: () => volumes.map(({ volume }) => volume),
     mounting: () => mounting,
-    relock: async () => undefined,
+    relock: async (volume) => {
+      const scripted = volumes.find((one) => one.volume === volume)
+      scripted?.onRelock()
+      return () => void scripted?.calls.push("unlock")
+    },
     lost: () => {},
     budgetMs: PARK_BUDGET_MS,
     shutdown: new AbortController().signal,
@@ -109,6 +124,37 @@ test("a page that comes back between two attempts ends the park", async () => {
   await back
   expect(park.parked).toBe(false)
   expect(scripted.calls).not.toContain("detach")
+})
+
+test("a page that comes back while a gate is closing ends the park", async () => {
+  const scripted = new ScriptedVolume()
+  const closing = Promise.withResolvers<void>()
+  const drained = Promise.withResolvers<void>()
+  scripted.onGate = () => {
+    closing.resolve()
+    return drained.promise
+  }
+  const park = parkOf([scripted])
+  const parking = park.park()
+  await closing.promise
+  const back = park.reattach()
+  drained.resolve()
+  expect(await parking).toBe(false)
+  await back
+  expect(scripted.calls).toEqual(["gate closed", "gate open"])
+})
+
+test("a volume unmounted while its lock is taken back lets the lock go again", async () => {
+  const scripted = new ScriptedVolume()
+  scripted.onRelock = () => {
+    scripted.closing = true
+  }
+  const park = parkOf([scripted])
+  expect(await park.park()).toBe(true)
+  await park.reattach()
+  expect(park.parked).toBe(false)
+  expect(scripted.calls).not.toContain("reattach")
+  expect(scripted.calls.filter((call) => call === "unlock")).toHaveLength(2)
 })
 
 test("shutdown between two attempts ends the park", async () => {

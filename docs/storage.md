@@ -167,8 +167,9 @@ no lock, so another owner can open the workspace.
 A runtime with several workspaces parks all of them or none. A busy workspace parks later: the
 kernel keeps trying while the page stays hidden, and programs keep running meanwhile. One attempt
 holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
-a workspace mount under way, and a workspace mount requested while parked waits until storage is
-back. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
+a workspace mount under way, even one waiting for another owner's lock, and a workspace mount
+requested while parked waits until storage is back. Unmounting a workspace during a park or a return
+does not affect the others. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
 its workspaces, or when there is nothing it can park. Closing the handles takes tens of milliseconds
 each in Firefox, so a workspace with many open files parks more slowly there.
 
