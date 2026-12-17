@@ -7,6 +7,7 @@ import {
   successorCode,
   successorPath,
   terminalSuccessor,
+  wakingSiblingExec,
 } from "./fixtures/thread-exec.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE, RIGHT_POLL_FD_READWRITE } from "../core/rights.js"
 
@@ -22,6 +23,14 @@ for (const secondary of [false, true]) {
     expect(result.exit).toMatchObject({ kind: "exited", code: successorCode })
   }, 30000)
 }
+
+test("a sibling that keeps waking from short waits does not end the process an exec replaces", async () => {
+  const command = await program.start(wakingSiblingExec(), undefined, [
+    { path: successorPath, source: async () => execSuccessor() },
+  ])
+  const result = await program.settled(command)
+  expect(result.exit).toMatchObject({ kind: "exited", code: successorCode })
+}, 30000)
 
 test("a parked main replaces three sleeping siblings and returns only the successor's status", async () => {
   const { parkedExec } = await import("./fixtures/parked-exec.js")
