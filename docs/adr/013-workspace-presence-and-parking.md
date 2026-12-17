@@ -45,6 +45,18 @@ until an attempt succeeds, the page returns, or the filesystem shuts down or los
 attempt waits for a workspace mount under way, so the new volume parks with the others. A park that
 cannot succeed, with no volume to park or with one that has faulted, ends at once.
 
+A workspace can be unmounted while a park or a reattach is under way. It then leaves through its own
+close, which stops its I/O Worker before its lock goes, and the other volumes carry on. The reattach
+never asks for the lock of an unmounted volume, and lets go at once of one it was already taking. So
+the workspace can be opened elsewhere or removed once the unmount is done. A fault of its I/O Worker
+while it closes costs the others nothing. Only a volume that is still mounted, or one that lost its
+storage while mounted, can cost the runtime its workspaces.
+
+A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means no lock is
+held. That close never ends by itself if the browser refuses to stop the I/O Worker, so a page that
+returns, or a disposal, ends the wait. The unmounted volume then keeps its lock until the page has
+stopped its Worker.
+
 The kernel owns the retry because it knows when the commit chain and the mounts are free, and
 because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a
 dedicated Worker's timer on time. The page asks once and hears one answer, so observers are told
@@ -221,8 +233,11 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - Another tab can open a workspace whose owner is hidden on iOS or touch-only Android, and the
   owner resumes in place when nobody wrote meanwhile.
 - A returning owner that was superseded loses its in-memory processes and must boot again.
-- Parking commits on every hide. A busy workspace parks later, not never: other tabs wait until its
-  work leaves room for the park. On iOS a page frozen before then still holds the workspace.
+- Parking commits on every hide. A workspace busy with its own work parks once that work leaves
+  room. On iOS a page frozen before then still holds the workspace.
+- A park also waits for a workspace mount under way, and that mount can be waiting for a lock
+  another owner holds. Until that owner lets go, the hidden page keeps its other workspaces. Two
+  hidden pages that each wait for a workspace the other holds never park.
 - Firefox records each closed handle in a database on disk, so there a park takes tens of
   milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
   next owner waits for the same work.
