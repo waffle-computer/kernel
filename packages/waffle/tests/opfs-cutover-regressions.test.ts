@@ -39,7 +39,7 @@ async function rejection(work: Promise<unknown>): Promise<unknown> {
   )
 }
 
-describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage mode validation, and mixed mounts", () => {
+describe("PR 2 OPFS cutover regressions: STORAGE_UNAVAILABLE, storage mode validation, and mixed mounts", () => {
   let storage: FakeBrowserStorage
   const cleanups: (() => unknown)[] = []
 
@@ -54,57 +54,6 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
         .catch(() => {})
     }
     storage.restore()
-  })
-
-  test("active and idle OPFS requestTakeover return identical CommitReceipt fields for both catalog workspaces and named roots", async () => {
-    const api = createBrowserWorkspacesApi()
-    const created = await api.create({ name: "takeover-parity" })
-    const Kernel = kernelWorkerClass()
-
-    // 1. Catalog workspace: active runtime takeover vs subsequent idle OPFS takeover
-    const runtime = createRuntime({
-      mounts: [{ at: "/", type: "diskfs", workspace: created.id }],
-      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
-    })
-    cleanups.push(() => runtime.dispose())
-    await runtime.filesystem.ready()
-    await runtime.filesystem.writeFileDurable("/data.txt", encoder.encode("catalog-bytes"))
-
-    const activeCatalog = await api.requestTakeover(created.id, { timeoutMs: 2_000 })
-    expect(activeCatalog.status).toBe("released")
-    if (activeCatalog.status !== "released") throw new Error("expected active release")
-
-    const idleCatalog = await api.requestTakeover(created.id, { timeoutMs: 2_000 })
-    expect(idleCatalog.status).toBe("released")
-    if (idleCatalog.status !== "released") throw new Error("expected idle release")
-
-    expect(activeCatalog.lastCommit.volume).toBe(diskVolumeId(created.id))
-    expect(idleCatalog.lastCommit).toEqual(activeCatalog.lastCommit)
-    await runtime.dispose()
-
-    // 2. Non-catalog named OPFS root: active runtime takeover vs subsequent idle OPFS takeover
-    const namedId = "named-opfs-takeover-root"
-    const namedFs = new SharedFilesystem({
-      storage: "opfs",
-      name: namedId,
-      worker: () => new Kernel() as unknown as Worker,
-      opfsIo: testOpfsWorker,
-    })
-    cleanups.push(() => namedFs.dispose())
-    await namedFs.ready()
-    await namedFs.writeFileDurable("/named.txt", encoder.encode("named-bytes"))
-
-    const activeNamed = await api.requestTakeover(namedId, { timeoutMs: 2_000 })
-    expect(activeNamed.status).toBe("released")
-    if (activeNamed.status !== "released") throw new Error("expected active named release")
-
-    const idleNamed = await api.requestTakeover(namedId, { timeoutMs: 2_000 })
-    expect(idleNamed.status).toBe("released")
-    if (idleNamed.status !== "released") throw new Error("expected idle named release")
-
-    expect(activeNamed.lastCommit.volume).toBe(diskVolumeId(namedId))
-    expect(idleNamed.lastCommit).toEqual(activeNamed.lastCommit)
-    await namedFs.dispose()
   })
 
   test("orphaned OPFS I/O worker holding meta SAH makes remove fail STORAGE_HANDOFF_TIMEOUT without tombstoning the catalog", async () => {
@@ -138,11 +87,11 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     expect(await api.remove(created.id)).toEqual({ status: "deleted" })
   })
 
-  test("STORAGE_UNAVAILABLE propagates end-to-end across denied locks, missing SAH, denied OPFS, and escapes requestTakeover; retry on memory succeeds touching zero OPFS/locks", async () => {
+  test("STORAGE_UNAVAILABLE propagates end-to-end across denied locks, missing SAH, and denied OPFS; retry on memory succeeds touching zero OPFS/locks", async () => {
     const api = createBrowserWorkspacesApi()
     const created = await api.create({ name: "denied-target" })
 
-    // 1. Denied Web Locks -> StorageUnavailableError on create, remove, and requestTakeover
+    // 1. Denied Web Locks -> StorageUnavailableError on create and remove
     const origRequest = storage.locks.request.bind(storage.locks)
     storage.locks.request = () =>
       Promise.reject(new DOMException("Web Locks denied in sandboxed iframe", "SecurityError"))
@@ -150,8 +99,6 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
       StorageUnavailableError,
     )
     expect(await rejection(api.remove(created.id))).toBeInstanceOf(StorageUnavailableError)
-    // Must escape requestTakeover instead of collapsing to { status: "busy", reason: "unresponsive" }!
-    expect(await rejection(api.requestTakeover(created.id))).toBeInstanceOf(StorageUnavailableError)
     storage.locks.request = origRequest
 
     // 2. Denied OPFS getDirectory -> StorageUnavailableError on workspaces & runtime startup

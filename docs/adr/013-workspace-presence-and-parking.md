@@ -9,7 +9,7 @@ Accepted. Extends [ADR 002](002-page-owns-one-runtime.md) and [ADR 011](011-opfs
 A runtime that owns a persistent workspace holds its Web Lock and, through its OPFS I/O Worker,
 synchronous access handles on the volume's files. iOS freezes a hidden page and its workers almost
 at once, and touch-only Android does the same after a while. A frozen owner cannot answer a
-`requestTakeover`, and it keeps the lock and the handles, so every other tab waits behind it until
+`requestTakeover` (an API since removed, see [Parking](#parking)), and it keeps the lock and the handles, so every other tab waits behind it until
 the page is discarded. Asynchronous work in `pagehide` does not reliably finish on Safari, so the
 owner must let go while it is still running, not on its way out.
 
@@ -55,9 +55,14 @@ storage. Disposing a parked runtime fails the waiting requests with `ECANCELED` 
 the park committed; work applied in memory since then is dropped, as a crash would drop it.
 Disposal that begins during a reattach owns the outcome: the volumes stay parked, and a late
 answer neither resumes them nor reports a loss.
-A takeover and a park never overlap. A runtime answering `requestTakeover` does not park, and a
-park that has not released its locks gives way to a takeover that arrives. A park past `DETACH`
-holds no lock, so the runtime answers no takeover and the requester takes the free lock.
+
+Removed on 2026-12-17: this record also ordered a park against a takeover, where one page asked
+another through `requestTakeover` to give up its workspace. A runtime answering a request did not
+park, and a park that had not released its locks gave way to one. That API is gone, along with its
+`onReleaseRequest` handler. Presence gives a workspace one leader that the other pages follow, and
+parking frees a hidden owner's workspace without being asked, so nothing used it any more. An
+owner without a handler also granted every request, which let any page of the origin end another
+page's session.
 
 One page-wide controller is the only listener for `visibilitychange`, `pagehide` and `pageshow`.
 A filesystem that registers on a page already hidden counts as hidden at once. The controller

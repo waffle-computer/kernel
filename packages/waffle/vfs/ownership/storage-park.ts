@@ -37,8 +37,6 @@ export interface StorageParkHost {
   volumes(): readonly ParkableVolume[]
   /** A diskfs mount is under way: parking now would leave its volume holding storage. */
   mounting(): boolean
-  /** A takeover is handing the workspaces to another owner, and closes them itself. */
-  handingOver(): boolean
   /**
    * Take `volume`'s workspace lock again, only if it is free and the workspace is still
    * eligible (a catalog row still `ACTIVE`). Answers the lock's release.
@@ -98,14 +96,6 @@ export class StoragePark {
     return this.mounts.pass(() => Promise.resolve())
   }
 
-  /**
-   * A takeover began: a park that has not sent `DETACH` yet gives way, and none starts until the
-   * takeover ends. A park past `DETACH` holds no lock, so no takeover asks this runtime.
-   */
-  handOver(): void {
-    this.parking?.abort(new VfsErrnoError(Errno.ECANCELED, PARK_CANCELLED))
-  }
-
   /** Take storage back, cancelling a park that has not sent `DETACH` yet. */
   reattach(): Promise<void> {
     this.parkWanted = false
@@ -140,7 +130,7 @@ export class StoragePark {
     if (this.held) return true
     const volumes = this.host.volumes().filter((volume) => !volume.disk.closing)
     if (!this.parkWanted || volumes.length === 0) return false
-    if (this.host.mounting() || this.host.handingOver()) return false
+    if (this.host.mounting()) return false
     void this.mounts.close()
     if (!(await this.closeGates(volumes))) {
       this.mounts.open()

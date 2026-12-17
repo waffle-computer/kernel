@@ -48,12 +48,11 @@ export function assertNotStranded(workspace: string): void {
   if (stranded.has(workspace)) throw unprovenStopError()
 }
 
-/** Canonical `VolumeId` shared by kernel mounts, workspace sessions, and takeover receipts. */
+/** Canonical `VolumeId` shared by kernel mounts and workspace sessions. */
 export const diskVolumeId = (workspace: string): string => `diskfs:${workspace}`
 
 /**
- * Every workspace an owner of this origin holds exclusively now. A shared hold is a probe asking
- * whether the workspace is free, never an owner. Requests no lock. A query the browser denies
+ * Every workspace an owner of this origin holds now. Requests no lock. A query the browser denies
  * fails `STORAGE_UNAVAILABLE`, any other failure `EIO`.
  */
 export async function heldWorkspaceLocks(): Promise<ReadonlySet<string>> {
@@ -69,7 +68,7 @@ export async function heldWorkspaceLocks(): Promise<ReadonlySet<string>> {
   const { held = [] } = snapshot
   return new Set(
     held.flatMap((lock) =>
-      lock.mode === "exclusive" && lock.name?.startsWith(WORKSPACE_LOCK_PREFIX)
+      lock.name?.startsWith(WORKSPACE_LOCK_PREFIX)
         ? [lock.name.slice(WORKSPACE_LOCK_PREFIX.length)]
         : [],
     ),

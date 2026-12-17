@@ -525,23 +525,23 @@ test("a release wake prunes a retired fatal signal even with no new process or b
   await close()
 })
 
-test("a sealed takeover drain aborts a pending stage without waiting for the owner to collect", async () => {
-  const { env, spawn, parked, child, parent, close } = await setup()
+test("a sealed shutdown drain aborts a pending stage without waiting for the owner to collect", async () => {
+  const { env, spawn, parked, child, kernel, close } = await setup()
   const wait = parked()
   const stage = spawn([open("/p", OpenAccess.READ), marker("/never", 1)])
   await wait
   await env.dispatcher.drain()
   expect(env.processTable.getProcess(child)).toBeDefined()
-  env.dispatcher.sealAdmission(true)
-  try {
-    env.dispatcher.interruptActiveRequests()
-    await env.dispatcher.drain()
-    expect(env.processTable.getProcess(child)).toBeUndefined()
-  } finally {
-    env.dispatcher.sealAdmission(false)
-  }
+  env.dispatcher.sealAdmission()
+  env.dispatcher.interruptActiveRequests()
+  await env.dispatcher.drain()
+  expect(env.processTable.getProcess(child)).toBeUndefined()
+  const root = await env.engine.openRoot("/")
+  await expect(root.stat("never")).rejects.toMatchObject({ errno: Errno.ENOENT })
+  await root.close()
+  // A sealed kernel answers no collection: the owner's spawn ends when the kernel stops.
+  await kernel.stopped()
   expect(await stage).toBeLessThan(0)
-  await expect(parent.client.stat("/never")).rejects.toMatchObject({ errno: Errno.ENOENT })
   await close()
 })
 
