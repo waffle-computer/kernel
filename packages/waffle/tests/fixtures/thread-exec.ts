@@ -90,7 +90,7 @@ export const sealedGate = 120
 /** The old image stores 1 here when it runs on after the owner refused its request. */
 export const ranOn = 124
 /** What a thread of the old image asks the process to end with. The exec must win over it. */
-export const overtakenCode = 99
+const overtakenCode = 99
 const THREAD_ID_OF = 3
 const I32_LT_S = 0x48
 const I32_GT_S = 0x4a

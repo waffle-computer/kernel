@@ -107,9 +107,9 @@ test(
   async () => {
     const images = new ThreadImageWorkers()
     const started = Promise.withResolvers<ThreadedCommand>()
-    const killed = Promise.withResolvers<void>()
+    const killed = Promise.withResolvers<unknown>()
     atSeal(images, () => {
-      killed.resolve(started.promise.then((command) => command.kill(Signal.SIGKILL)))
+      killed.resolve(started.promise.then((command) => command.kill()))
     })
     images.install()
     const source = runningSiblingExec(overtakenEnds["calls proc_exit"])
