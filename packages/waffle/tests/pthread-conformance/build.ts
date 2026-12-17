@@ -16,6 +16,10 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
+const signalWait = "sigwait"
+const maskedWait = "maskwait"
+/** Programs that call `pthread_exit` link libc's unwinding. */
+const unwinding: readonly string[] = [explicitExit, signalWait, maskedWait]
 const cancelProbe = "cancel"
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
@@ -69,7 +73,14 @@ const cases = {
     kill: 0,
     resume: 0,
     default: 0,
+    caught: 0,
+    pending: 0,
+    canceled: 0,
+    worker: 0,
+    race: 0,
   },
+  [signalWait]: { wait: 0 },
+  [maskedWait]: { ppoll: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
@@ -135,7 +146,7 @@ function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   if (threaded)
     assert.equal(
       inspectStaticCommand(wasm, true)?.sections.has(WasmSection.Tag),
-      program === explicitExit || Object.hasOwn(cancelCases, program),
+      unwinding.includes(program) || Object.hasOwn(cancelCases, program),
       program,
     )
 }
