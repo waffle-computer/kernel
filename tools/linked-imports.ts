@@ -404,8 +404,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-fork-limits"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc:
-        "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
+      runtime_proc: "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_write poll_oneoff proc_exit",
     },
@@ -441,7 +440,8 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["thread-signal-mask"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc: "job_of poll release_start_status signal signal_mask spawn start_status thread_exit waitid",
+      runtime_proc:
+        "job_of poll release_start_status signal signal_mask spawn start_status thread_exit waitid",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_seek fd_write proc_exit sched_yield",
