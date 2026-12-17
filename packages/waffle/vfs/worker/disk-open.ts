@@ -2,7 +2,11 @@ import type { ExtentDisk } from "../diskfs/disk.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
-import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import {
+  acquireWorkspaceLock,
+  strandWorkspaceLock,
+  WorkspaceBusy,
+} from "../diskfs/workspace-lock.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   OPFS_VFS,
@@ -231,8 +235,7 @@ export interface OpfsVolumeOpen {
   readonly create: boolean
   readonly spec: KernelWorkerMountConfig
   readonly openSignal: AbortSignal
-  /** The workspace lock the kernel took, shared with the volume: whoever ends it clears `release`. */
-  readonly lock: WorkspaceLockHold
+  readonly releaseLock: (() => void) | undefined
   readonly onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
 }
 
@@ -245,7 +248,7 @@ export async function openOpfsVolume(
   host: OpfsVolumeHost,
   request: OpfsVolumeOpen,
 ): Promise<OpenedDisk> {
-  const { workspace, create, spec, openSignal, lock, onHandoffWait } = request
+  const { workspace, create, spec, openSignal, releaseLock, onHandoffWait } = request
   if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
   const io = await host.page.volume(spec.opfs, openSignal)
   if (io.ownerRuntimeId !== host.ownerRuntimeId) {
@@ -270,24 +273,26 @@ export async function openOpfsVolume(
   const control = pageOpfsControl(io.opfsControl, onLost, () => {
     disk?.markRetired()
   })
-  let workerStopped = false
   const close = async () => {
     retiring = true
     try {
       await disk?.close()
     } finally {
       io.opfsPort.close()
-      await control.retire()
-      workerStopped = true
+      // A stop the page cannot prove strands the lock: it stays held until this Worker exits.
+      await control.retire().catch((error: unknown) => {
+        strandWorkspaceLock(workspace)
+        throw error
+      })
     }
   }
+  const lock: WorkspaceLockHold = { release: releaseLock }
   let closing: Promise<void> | undefined
   // The volume's one close, whoever asks first: the lock goes only once the page has proven the
-  // I/O Worker, and with it every handle on the volume, stopped. A stop it cannot prove keeps the
-  // lock until this kernel Worker exits.
+  // I/O Worker, and with it every handle on the volume, stopped.
   const closeDisk = () =>
     (closing ??= close().finally(() => {
-      if (workerStopped) lock.release?.()
+      lock.release?.()
       lock.release = undefined
     }))
   // The I/O Worker found the volume's storage gone. Close the volume so its I/O Worker stops, its
@@ -316,7 +321,7 @@ export async function openOpfsVolume(
       signal,
     })
   } catch (error) {
-    await closeDisk().catch(() => {})
+    await close().catch(() => {})
     throw error
   }
   return {

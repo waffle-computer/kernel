@@ -75,7 +75,7 @@ import {
   type OpenedDisk,
   type OpfsVolumeHost,
 } from "./disk-open.js"
-import type { ParkableVolume, StoragePark, WorkspaceLockHold } from "../ownership/storage-park.js"
+import type { ParkableVolume, StoragePark } from "../ownership/storage-park.js"
 import {
   HOST_CREATE_CALLER,
   listFilesRecursive,
@@ -218,7 +218,7 @@ export interface KernelWorkerHostOptions {
     create: boolean,
     spec: KernelWorkerMountConfig,
     signal: AbortSignal,
-    lock: WorkspaceLockHold,
+    releaseLock: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
@@ -1282,8 +1282,6 @@ export class VfsKernelWorkerHost {
       report && (() => report({ stage: RuntimeStartupStage.LockWaiting })),
     )
     report?.({ stage: RuntimeStartupStage.LockAcquired })
-    // Shared with the volume, which clears it once it releases the lock or must keep it.
-    const lock: WorkspaceLockHold = { release: releaseLock }
     let opened: OpenedDisk | undefined
     let driver: DiskfsDriver | undefined
     let openingDriver: Promise<DiskfsDriver> | undefined
@@ -1301,7 +1299,7 @@ export class VfsKernelWorkerHost {
         target.create,
         spec,
         openSignal,
-        lock,
+        releaseLock,
         report && ((detail) => report({ stage: RuntimeStartupStage.StorageHandoff, detail })),
       )
       const disk = opened.disk
@@ -1354,7 +1352,7 @@ export class VfsKernelWorkerHost {
           () => {},
         )
       await opened?.close().catch(() => {})
-      lock.release?.()
+      releaseLock?.()
       throw error
     }
   }
@@ -1374,7 +1372,7 @@ export class VfsKernelWorkerHost {
     create: boolean,
     spec: KernelWorkerMountConfig,
     openSignal: AbortSignal,
-    lock: WorkspaceLockHold,
+    releaseLock: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
     return openOpfsVolume(this.opfsVolumeHost(), {
@@ -1382,7 +1380,7 @@ export class VfsKernelWorkerHost {
       create,
       spec,
       openSignal,
-      lock,
+      releaseLock,
       onHandoffWait,
     })
   }

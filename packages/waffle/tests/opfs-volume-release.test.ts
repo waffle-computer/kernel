@@ -4,7 +4,12 @@ import { OpfsExtentDisk, pageOpfsControl } from "../vfs/diskfs/opfs-disk.js"
 import { createPageOpfsIo, OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
-import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
+import {
+  acquireWorkspaceLock,
+  strandWorkspaceLock,
+  WorkspaceBusy,
+  workspaceLockName,
+} from "../vfs/diskfs/workspace-lock.js"
 import { VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import {
@@ -14,7 +19,11 @@ import {
 import { openOpfsVolume, type OpfsVolumeHost } from "../vfs/worker/disk-open.js"
 import type { PageRequests } from "../vfs/worker/page-request.js"
 import type { KernelWorkerMountConfig } from "../vfs/worker/protocol.js"
-import { DriverKind, StorageBackend } from "../vfs/types.js"
+import { BLOCK_SIZE, DriverKind, StorageBackend } from "../vfs/types.js"
+import {
+  createOpfsWorkspacesApi,
+  type OpfsWorkspacesTestOptions,
+} from "../vfs/public/browser-workspaces.js"
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
@@ -108,6 +117,156 @@ test("workspaces.open close reports a lost I/O Worker once and still releases th
   expect(storage.locks.held(workspaceLockName(id))).toBe(false)
 })
 
+/**
+ * A Worker whose `terminate()` throws while `stuck` is on and it still holds a handle it never
+ * closed, as a volume's Worker does: catalog Workers, which close theirs, stop normally.
+ */
+let stuck = false
+class StuckVolumeWorker extends TestOpfsWorker {
+  override terminate(): void {
+    if (stuck && this.holdsHandles) throw new Error("terminate failed")
+    super.terminate()
+  }
+}
+
+/** The workspace locks this page holds exclusively. */
+async function heldWorkspaces(): Promise<string[]> {
+  const { held = [] } = await storage.locks.query()
+  return held.flatMap((lock) => (lock.name?.startsWith(workspaceLockName("")) ? [lock.name] : []))
+}
+
+function stuckWorkspaces(options: OpfsWorkspacesTestOptions = {}) {
+  stuck = false
+  cleanup.push(() => (stuck = false))
+  return createOpfsWorkspacesApi({
+    ...options,
+    channelName: `stuck-${crypto.randomUUID()}`,
+    opfsHost: new OpfsIoHost(),
+    opfsSource: { opfsIo: () => new StuckVolumeWorker().asWorker() },
+  })
+}
+
+test("a failed open whose I/O Worker stop is unproven reports both and keeps the lock", async () => {
+  const id = "failed-open"
+  const error = await openWorkspaceDisk(id, {
+    create: false,
+    readOnly: false,
+    wait: false,
+    host: new OpfsIoHost(),
+    source: { opfsIo: () => new StuckOpfsWorker().asWorker() },
+  }).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  )
+  expect(error).toBeInstanceOf(AggregateError)
+  const [opening, stopping] = (error as AggregateError).errors
+  expect((opening as VfsErrnoError).errno).toBe(Errno.ENOENT)
+  expect(String(stopping)).toContain("stop is unproven")
+  await settle()
+  expect(storage.locks.held(workspaceLockName(id))).toBe(true)
+})
+
+test("workspaces.create keeps the lock when formatting ends in an unproven stop", async () => {
+  const workspaces = stuckWorkspaces()
+  stuck = true
+  expect(await outcome(workspaces.create({ name: "stuck-create" }))).toContain("stop is unproven")
+  await settle()
+  // The draft's cleanup failed at once on the stranded workspace; its lock stays held.
+  expect(await heldWorkspaces()).toHaveLength(1)
+})
+
+test("a draft cleanup keeps the lock and the volume when authorizing meta ends in an unproven stop", async () => {
+  let draft: string | undefined
+  const workspaces = stuckWorkspaces({
+    onDraftStage(stage, id) {
+      if (stage !== "after-format") return
+      draft = id
+      stuck = true
+      throw new Error("publish failed")
+    },
+  })
+  expect(await outcome(workspaces.create({ name: "stuck-cleanup" }))).toBe("publish failed")
+  await settle()
+  expect(storage.locks.held(workspaceLockName(draft!))).toBe(true)
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  expect(await exists(disks as unknown as FileSystemDirectoryHandle, draft!)).toBe(true)
+})
+
+test("workspaces.import keeps the lock when its draft ends in an unproven stop", async () => {
+  const workspaces = stuckWorkspaces()
+  const source = await workspaces.create({ name: "source" })
+  const archive = await new Response(workspaces.export(source.id)).arrayBuffer()
+  stuck = true
+  const imported = workspaces.import(new Blob([archive]).stream(), { name: "stuck-import" })
+  expect(await outcome(imported)).toContain("stop is unproven")
+  await settle()
+  expect(await heldWorkspaces()).toHaveLength(1)
+})
+
+test("workspaces.remove keeps the lock and the volume when releasing meta ends in an unproven stop", async () => {
+  const workspaces = stuckWorkspaces()
+  const info = await workspaces.create({ name: "stuck-remove" })
+  stuck = true
+  expect(await outcome(workspaces.remove(info.id))).toContain("stop is unproven")
+  await settle()
+  expect(storage.locks.held(workspaceLockName(info.id))).toBe(true)
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  expect(await exists(disks as unknown as FileSystemDirectoryHandle, info.id)).toBe(true)
+})
+
+test("workspaces.eraseCorrupt never erases or lets go of a volume whose I/O Worker stop is unproven", async () => {
+  const workspaces = stuckWorkspaces()
+  const id = "corrupt-root"
+  const formatted = await openWorkspaceDisk(id, {
+    create: true,
+    readOnly: false,
+    wait: false,
+    host: new OpfsIoHost(),
+    source: { opfsIo: () => new TestOpfsWorker().asWorker() },
+  })
+  await formatted.close()
+  const volume = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!.peekDirectory(id)!
+  const meta = await volume.getFileHandle(DISKFS_OPFS_META)
+  const handle = await meta.createSyncAccessHandle()
+  handle.write(new Uint8Array(2 * BLOCK_SIZE).fill(0x5a), { at: 0 })
+  handle.close()
+  stuck = true
+  const error = await workspaces.eraseCorrupt(id).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  )
+  expect(String((error as AggregateError).errors?.[1])).toContain("stop is unproven")
+  await settle()
+  expect(storage.locks.held(workspaceLockName(id))).toBe(true)
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  expect(await exists(disks as unknown as FileSystemDirectoryHandle, id)).toBe(true)
+})
+
+test("no release of a stranded workspace's lock lets it go, whoever holds it", async () => {
+  const id = "stranded"
+  const release = await acquireWorkspaceLock(id, WorkspaceBusy.ERROR, undefined)
+  strandWorkspaceLock(id)
+  release()
+  await settle()
+  expect(storage.locks.held(workspaceLockName(id))).toBe(true)
+  // Nor may a new hold, or a page open under one, wait out handles that may never go.
+  expect(await outcome(acquireWorkspaceLock(id, WorkspaceBusy.WAIT, undefined))).toContain(
+    "stop is unproven",
+  )
+  expect(
+    await outcome(
+      openWorkspaceDisk(id, {
+        create: true,
+        readOnly: false,
+        wait: false,
+        heldLock: true,
+        host: new OpfsIoHost(),
+        source: { opfsIo: () => new TestOpfsWorker().asWorker() },
+      }),
+    ),
+  ).toContain("stop is unproven")
+})
+
 test("a stop whose exit proof is lost tells the kernel instead of leaving retire pending", async () => {
   const locks = new FakeLocks()
   const listeners = new Map<string, Set<(event: Event) => void>>()
@@ -158,7 +317,7 @@ test("a stop whose exit proof is lost tells the kernel instead of leaving retire
 })
 
 /** Open a kernel OPFS volume over a scripted page: its control peer answers RETIRE with `reply`. */
-async function kernelVolume(reply: string) {
+async function kernelVolume(reply: string, workspace: string) {
   const io = new MessageChannel()
   io.port2.onmessage = (event: MessageEvent<{ readonly id: number; readonly kind: string }>) => {
     if (event.data.kind === "open") io.port2.postMessage({ id: event.data.id, ok: true })
@@ -186,34 +345,33 @@ async function kernelVolume(reply: string) {
     retiring: () => false,
     lost() {},
   }
-  let released = 0
-  const lock = { release: () => void released++ }
+  const releaseLock = await acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, undefined)
   const spec: KernelWorkerMountConfig = {
     at: "/",
     type: DriverKind.DISKFS,
     backend: StorageBackend.OPFS,
-    workspace: "kernel-volume",
+    workspace,
   } as KernelWorkerMountConfig
   const opened = await openOpfsVolume(host, {
-    workspace: "kernel-volume",
+    workspace,
     create: true,
     spec,
     openSignal: new AbortController().signal,
-    lock,
+    releaseLock,
     onHandoffWait: undefined,
   })
-  return { opened, lock, released: () => released }
+  return { opened, releaseLock }
 }
 
 test("a kernel volume releases its lock once the page proves its I/O Worker stopped", async () => {
-  const volume = await kernelVolume(OpfsMessage.RETIRED)
+  const volume = await kernelVolume(OpfsMessage.RETIRED, "kernel-retired")
   await volume.opened.close()
-  expect(volume.released()).toBe(1)
-  expect(volume.lock.release).toBeUndefined()
+  await settle()
+  expect(storage.locks.held(workspaceLockName("kernel-retired"))).toBe(false)
 })
 
 test("a kernel volume whose I/O Worker stop is unproven fails its close and keeps the lock", async () => {
-  const volume = await kernelVolume(OpfsMessage.UNPROVEN)
+  const volume = await kernelVolume(OpfsMessage.UNPROVEN, "kernel-unproven")
   const closing = volume.opened.close()
   const error = await closing.then(
     () => undefined,
@@ -222,9 +380,10 @@ test("a kernel volume whose I/O Worker stop is unproven fails its close and keep
   expect(error).toBeInstanceOf(VfsErrnoError)
   expect((error as VfsErrnoError).errno).toBe(Errno.EIO)
   expect(String(error)).toContain("stop is unproven")
-  // Neither the volume nor the mount that opened it may release the lock now.
-  expect(volume.released()).toBe(0)
-  expect(volume.lock.release).toBeUndefined()
+  // Neither the volume nor the mount that opened it, which releases after a failed open, lets go.
+  volume.releaseLock()
+  await settle()
+  expect(storage.locks.held(workspaceLockName("kernel-unproven"))).toBe(true)
 })
 
 /** A disk over a scripted I/O Worker that answers its open. */

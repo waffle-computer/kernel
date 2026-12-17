@@ -163,9 +163,11 @@ A close ends the volume's disk after its final commit and fails any I/O still pe
 close the OPFS handles one by one: the page stops the volume's OPFS I/O worker, and the browser
 frees every handle the worker held when it exits. The workspace lock stays held until the page
 proves that exit, so the next owner never opens the volume while the old worker still holds its
-handles. When the page cannot prove it, the close fails with `EIO` and the lock stays held until
-the kernel worker exits. The volume's share of the runtime OPFS handle budget stays reserved until
-the same point.
+handles. When the page cannot prove it, the close fails with `EIO` and the workspace is stranded:
+no hold of its lock in that realm (the kernel worker, or the page for its own opens such as
+`workspaces.create`, `import`, `remove` and `eraseCorrupt`) lets go any more, and the browser frees
+the lock with the realm. Later page opens and removals of a stranded workspace fail with `EIO` at
+once. The volume's share of the runtime OPFS handle budget stays reserved until the same point.
 
 After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it

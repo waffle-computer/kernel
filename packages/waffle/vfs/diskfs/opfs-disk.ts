@@ -18,6 +18,7 @@ import {
   type OpfsNotice,
 } from "./opfs-messages.js"
 import { StorageGate, StorageGateState } from "./storage-gate.js"
+import { unprovenStopError } from "./workspace-lock.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /** A request as a disk method builds it: the disk numbers it and stamps its incarnation. */
@@ -603,15 +604,6 @@ export interface PageOpfsControl {
    * with it.
    */
   retire(): Promise<void>
-}
-
-/** The I/O Worker's stop cannot be proven, so its handles, and the workspace lock, stay held. */
-export function unprovenStopError(cause?: unknown): VfsErrnoError {
-  const reason = cause instanceof Error ? `: ${cause.message}` : ""
-  return new VfsErrnoError(
-    Errno.EIO,
-    `OPFS I/O Worker stop is unproven${reason}; its handles may still be open, so the workspace stays locked`,
-  )
 }
 
 /**

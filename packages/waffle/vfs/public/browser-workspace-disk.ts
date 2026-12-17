@@ -1,6 +1,6 @@
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { CorruptDiskError, isAllZeroBytes, selectSuperblock } from "../diskfs/format.js"
-import { OpfsExtentDisk, pageOpfsControl, unprovenStopError } from "../diskfs/opfs-disk.js"
+import { OpfsExtentDisk, pageOpfsControl } from "../diskfs/opfs-disk.js"
 import { retryHandoff } from "../diskfs/opfs-handoff.js"
 import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_ROOT } from "../diskfs/opfs-layout.js"
@@ -10,7 +10,14 @@ import {
   requireOpfsRoot,
   storageErrorDetail,
 } from "../diskfs/storage-availability.js"
-import { acquireWorkspaceLock, diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import {
+  acquireWorkspaceLock,
+  assertNotStranded,
+  diskVolumeId,
+  strandWorkspaceLock,
+  unprovenStopError,
+  WorkspaceBusy,
+} from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   OPFS_VFS,
@@ -49,9 +56,25 @@ interface RawOpfsLease {
   readonly disk: OpfsExtentDisk
   /**
    * End the disk and stop its I/O Worker, whose exit frees every handle on the volume. Rejects when
-   * the stop cannot be proven: the handles may still be open, so the caller keeps the lock.
+   * the stop cannot be proven, after stranding the workspace's lock: the handles may still be open.
    */
   close(): Promise<void>
+}
+
+/**
+ * What a failed open throws once its I/O Worker was stopped: `error`, or, when that stop could not
+ * be proven, both errors, so no caller mistakes the volume for one it may erase or let go of.
+ */
+async function afterClose(
+  error: unknown,
+  close: (() => Promise<void>) | undefined,
+): Promise<unknown> {
+  const stop = await close?.().then(
+    () => undefined,
+    (failure: unknown) => failure,
+  )
+  if (stop === undefined) return error
+  return new AggregateError([error, stop], "OPFS open failed, and its I/O Worker stop is unproven")
 }
 
 async function openRawOpfsDisk(
@@ -65,32 +88,34 @@ async function openRawOpfsDisk(
     readonly source: OpfsSource
   },
 ): Promise<RawOpfsLease> {
+  assertNotStranded(id)
   const owner = options.host.owner(options.source)
   const lease = options.metaOnly ? await owner.openMetadataOnly() : await owner.open()
   const lost = new AbortController()
   const combined = options.signal ? AbortSignal.any([options.signal, lost.signal]) : lost.signal
   let disk: OpfsExtentDisk | undefined
-  let retiring = false
   const onLost = (unavailable: boolean): void => {
     const error = unavailable
       ? new StorageUnavailableError("OPFS storage or Web Locks permission was denied")
       : new VfsErrnoError(Errno.EIO, "OPFS I/O worker failed")
     lost.abort(error)
     disk?.fail(error)
-    if (retiring || disk?.closing) return
   }
   pageOpfsControl(lease.opfsControl, onLost)
   let closed = false
   const close = async (): Promise<void> => {
     if (closed) return
     closed = true
-    retiring = true
     // A lost disk already failed every request it had; ending it adds nothing to report.
     await disk?.close().catch(() => {})
+    // A Worker that already exited left the owner, which then closes neither port.
+    lease.opfsPort.close()
+    lease.opfsControl.close()
     // This page owns the Worker: stop it directly and wait for the proof of its exit.
     try {
       await owner.stop(false)
     } catch (error) {
+      strandWorkspaceLock(id)
       throw unprovenStopError(error)
     }
   }
@@ -108,8 +133,7 @@ async function openRawOpfsDisk(
     })
     return { disk, close }
   } catch (error) {
-    await close().catch(() => {})
-    throw error
+    throw await afterClose(error, close)
   }
 }
 
@@ -151,13 +175,10 @@ export async function openWorkspaceDisk(
     raw.disk.endStartup()
   } catch (error) {
     if (driver) await driver.release().catch(() => {})
-    // The I/O Worker may still hold the volume's handles after a stop it cannot prove: keep the lock.
-    const stopped = await (raw?.close() ?? Promise.resolve()).then(
-      () => true,
-      () => false,
-    )
-    if (stopped) releaseLock?.()
-    throw error
+    const failure = await afterClose(error, raw?.close)
+    // A no-op once a stop that could not be proven stranded the workspace's lock.
+    releaseLock?.()
+    throw failure
   }
   const activeDriver = driver
   const activeRaw = raw
@@ -174,11 +195,12 @@ export async function openWorkspaceDisk(
       try {
         await activeRaw.close()
       } catch (error) {
-        // The I/O Worker may still hold the volume's handles: the lock stays held.
         if (!released) throw error
         throw new AggregateError([released.error, error], "Workspace close failed")
+      } finally {
+        // A no-op once a stop that could not be proven stranded the workspace's lock.
+        releaseLock?.()
       }
-      releaseLock?.()
       if (released) throw released.error
     },
   }
@@ -251,8 +273,7 @@ export async function authorizeWorkspaceMeta(
     checkRemovalSuperblockFormat(slot0, slot1, options.allowUnformatted)
     return () => raw.close()
   } catch (error) {
-    await raw.close().catch(() => {})
-    throw error
+    throw await afterClose(error, raw.close)
   }
 }
 
@@ -308,6 +329,7 @@ function publicFormatError(error: unknown): unknown {
  * `handoffMs`, as an open does, then fails `STORAGE_HANDOFF_TIMEOUT`.
  */
 export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: number): Promise<void> {
+  assertNotStranded(id)
   const root = await requireOpfsRoot("OPFS workspace storage is unavailable")
   let disksDir: FileSystemDirectoryHandle
   try {

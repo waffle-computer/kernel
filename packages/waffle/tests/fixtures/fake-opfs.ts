@@ -61,6 +61,16 @@ export class SyncHandleOwner {
     this.releases.add(release)
   }
 
+  /** A handle closed itself: the agent no longer holds it. */
+  forget(release: () => void): void {
+    this.releases.delete(release)
+  }
+
+  /** Whether the agent still holds a handle it never closed. */
+  get holding(): boolean {
+    return this.releases.size > 0
+  }
+
   release(): void {
     for (const release of this.releases) release()
     this.releases.clear()
@@ -86,7 +96,8 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
     file.locked = false
     return true
   }
-  syncHandleOwners.getStore()?.adopt(release)
+  const owner = syncHandleOwners.getStore()
+  owner?.adopt(release)
   return {
     getSize(): number {
       hooks.read?.(name)
@@ -116,7 +127,9 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
     },
     flush: () => hooks.flush?.(name),
     close: () => {
-      if (release()) hooks.close?.(name)
+      if (!release()) return
+      owner?.forget(release)
+      hooks.close?.(name)
     },
   }
 }

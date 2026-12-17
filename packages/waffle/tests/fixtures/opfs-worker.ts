@@ -33,6 +33,11 @@ export class TestOpfsWorker extends EventTarget {
     this.engine = engine
   }
 
+  /** Whether this Worker still holds a sync handle it never closed. */
+  get holdsHandles(): boolean {
+    return this.handles.holding
+  }
+
   /** The Worker stops: the browser releases every sync handle it held. */
   exit(): void {
     this.handles.release()

@@ -13,7 +13,12 @@ import {
   withOriginCatalogLock,
   type OpfsCatalogStorage,
 } from "../diskfs/workspace-catalog.js"
-import { diskVolumeId, heldWorkspaceLocks, workspaceLockName } from "../diskfs/workspace-lock.js"
+import {
+  diskVolumeId,
+  heldWorkspaceLocks,
+  workspaceLockName,
+  workspaceLockReleasable,
+} from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   cleanupDraftLocked,
@@ -95,9 +100,11 @@ function lockWorkspace(
         return
       }
       options.onLocked?.()
-      acquired.resolve(() => {
+      acquired.resolve(async () => {
+        // An I/O Worker that may still hold the workspace's handles keeps the lock held.
+        if (!workspaceLockReleasable(id)) return
         released.resolve()
-        return done.then(() => undefined)
+        await done
       })
       return released.promise
     },

@@ -196,7 +196,8 @@ while the underlying behavior persists.
 - **Site.** Closing a volume never closes its OPFS sync access handles one by one: the kernel ends
   the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
   and handle reservation are held until that Worker's exit is proven. A stop the page cannot prove
-  fails the close with `EIO` and keeps the lock. The browser may release a stopped Worker's handles
+  fails the close with `EIO` and strands the workspace in that realm: no hold of its lock lets go
+  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). The browser may release a stopped Worker's handles
   a moment after its exit is proven, so removing a volume directory waits out
   `NoModificationAllowedError` within the handoff budget, as a sync handle open does.
   [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts),
