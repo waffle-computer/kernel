@@ -3,13 +3,16 @@
 #include <signal.h>
 
 #ifdef __wasi__
-// The pinned libc has no pthread_kill. The worker is the first thread after main, local ID 2.
-enum { worker_id = 2 };
+// The pinned libc has no pthread_kill. Main's local ID is 1, and the worker, the first thread
+// after it, has 2.
+enum { main_thread = 1, worker_id = 2 };
 __attribute__((import_module("runtime_proc"), import_name("thread_kill"))) int
 thread_kill(int thread, int signal);
 static int signal_worker(pthread_t worker, int signal) { return thread_kill(worker_id, signal); }
+static int signal_main(int signal) { return thread_kill(main_thread, signal); }
 #else
 static int signal_worker(pthread_t worker, int signal) { return pthread_kill(worker, signal); }
+static int signal_main(int signal) { return pthread_kill(pthread_self(), signal); }
 #endif
 
 // A secondary thread replaces the program. The new image starts with that thread's signal state.
@@ -113,6 +116,8 @@ int main(int argc, char **argv) {
   } else if (!strcmp(mode, "pending")) {
     REQUIRE(signal(SIGUSR1, handled) != SIG_ERR);
     set_mask(set_of(SIGUSR1, SIGTERM));
+    // Pending on main alone, so it ends with main. The worker leaves it unblocked.
+    REQUIRE(!signal_main(SIGTERM));
     start(with_pending, NULL);
   } else if (!strcmp(mode, "actions")) {
     REQUIRE(signal(SIGHUP, handled) != SIG_ERR && signal(SIGTERM, SIG_IGN) != SIG_ERR);

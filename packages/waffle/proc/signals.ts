@@ -253,8 +253,9 @@ function deliverCell(
     const fatal = !protectedInit && claimsDefaultAction(signal, updated)
     const stop = !protectedInit && !fatal && claimsStopAction(signal, updated)
     const next = fatal || stop ? updated & ~SIGNAL_ANY_PENDING : updated
-    if (next === previous || controlCasCommitted(state, signal, previous, next))
-      return { previous, next, fatal, stop }
+    // A claim can put back the very value it read. It still needs the CAS, which orders it
+    // against every other writer of the cell.
+    if (controlCasCommitted(state, signal, previous, next)) return { previous, next, fatal, stop }
   }
 }
 /** Clear only `SIGNAL_PENDING` on one signal cell (e.g. opposing stop/continue generation). */

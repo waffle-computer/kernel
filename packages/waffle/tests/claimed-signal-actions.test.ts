@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { SignalDispatchKind } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
+import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { FORK_LANDING_PENDING } from "../proc/abi/temporary-mask.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
@@ -21,6 +21,7 @@ import {
   setSignalDisposition,
   SignalDisposition,
   SignalMaskHow,
+  type SignalView,
 } from "../proc/signals.js"
 import { ProcessErrno, Signal } from "../proc/types.js"
 import { TestVfs } from "./vfs-test-fs.js"
@@ -109,6 +110,17 @@ function forkChild(onDispatch: (abi: ProcessABI) => void = unused) {
     jobOf: unused,
     defaultSignal: unused,
   } satisfies ProcessService
+  const signalView: SignalView = {
+    signals,
+    spawnDiagnostic: "",
+    physicalOutcome: signals.outcome,
+    physicalInterrupt: signals.interrupt,
+    onTerminalSignal: unused,
+  }
+  const signalDispatcher = new SignalDispatcher({
+    signalView: () => signalView,
+    checkFatal: () => {},
+  })
   const abi: ProcessABI = new ProcessABI({
     processIdentity: { pid: 7, parentPid: 0 },
     memory,
@@ -116,20 +128,13 @@ function forkChild(onDispatch: (abi: ProcessABI) => void = unused) {
     fs: new TestVfs(),
     pid: 7,
     signals,
-    signalView: {
-      signals,
-      spawnDiagnostic: "",
-      physicalOutcome: signals.outcome,
-      onTerminalSignal: unused,
-    },
-    signalDispatcher: {
-      dispatchPendingSignals: () => {
-        onDispatch(abi)
-        return { kind: SignalDispatchKind.NONE }
-      },
-      dispatchAfterEffect: () => {},
-    },
+    signalView,
+    signalDispatcher,
     service,
+  })
+  signalDispatcher.bind(() => {
+    onDispatch(abi)
+    return 0
   })
   abi.enterChildMode({
     childPid: 77,
