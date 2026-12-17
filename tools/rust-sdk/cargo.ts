@@ -1,4 +1,5 @@
 import { startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import { BUILD_CAP_MS } from "./caps.ts"
 import type { Library } from "./library.ts"
 import type { Selection } from "./options.ts"
 import type { platforms } from "./platform.ts"
@@ -43,7 +44,7 @@ export async function cargo(
     cwd,
     env,
     signal,
-    timeoutMs: 1_800_000,
+    timeoutMs: BUILD_CAP_MS,
     output: "pipe",
     onStdout,
     onStderr: diagnosticsOnFailureOnly ? undefined : forward,
@@ -53,7 +54,7 @@ export async function cargo(
     if (stderr && !diagnostics) process.stderr.write(stderr)
     throw new CargoFailure(
       exitCode || 1,
-      `Cargo ${args.find((arg) => !arg.startsWith("-"))} failed (${exitCode})`,
+      `Cargo ${args.find((arg) => !arg.startsWith("-"))} failed (${exitCode}${stopped ? ", stopped" : ""})`,
     )
   }
   return stdout

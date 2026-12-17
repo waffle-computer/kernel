@@ -1,6 +1,7 @@
 import { build } from "./build.ts"
 import { CargoFailure } from "./cargo.ts"
 import { Profile } from "./link.ts"
+import { withStopSignal } from "./stop-signal.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
 const usage = `Usage: cargo waffle build [--target wasm32-unknown-waffle[-threads]] [Cargo build options]
@@ -17,22 +18,9 @@ async function main() {
   )
     return console.log(usage)
   if (command !== "build") throw new Error(usage)
-  const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.on("SIGINT", stop)
-  process.on("SIGTERM", stop)
-  try {
-    await build({
-      executable,
-      args,
-      cwd: process.cwd(),
-      profile: Profile.Std,
-      signal: controller.signal,
-    })
-  } finally {
-    process.off("SIGINT", stop)
-    process.off("SIGTERM", stop)
-  }
+  await withStopSignal((signal) =>
+    build({ executable, args, cwd: process.cwd(), profile: Profile.Std, signal }),
+  )
 }
 
 try {

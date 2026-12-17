@@ -4,6 +4,7 @@ import { cp, copyFile, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "bun:test"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import {
   inspectThreadSource,
   parseModuleMemory,
@@ -43,20 +44,24 @@ async function runCommand(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 for (const target of WASI_TARGETS) {
-  test(`mixed Unix command runs with both cc-rs locks on ${target}`, async () => {
-    const scratch = await mkdtemp(join(tmpdir(), "waffle-mixed-"))
-    try {
-      const project = join(scratch, "mixed")
-      const base = await fixture(scratch, target)
-      await cp(join(import.meta.dir, "mixed"), project, { recursive: true })
-      for (const lock of ["Cargo.lock", "cc-1.2.62.lock"]) {
-        await copyFile(join(import.meta.dir, "mixed", lock), join(project, "Cargo.lock"))
-        const bytes = await commandBytes({ ...base, cwd: project, profile: Profile.Mixed })
-        verifyCommand(bytes, target)
-        await runCommand(bytes)
+  test(
+    `mixed Unix command runs with both cc-rs locks on ${target}`,
+    async () => {
+      const scratch = await mkdtemp(join(tmpdir(), "waffle-mixed-"))
+      try {
+        const project = join(scratch, "mixed")
+        const base = await fixture(scratch, target, testDeadline())
+        await cp(join(import.meta.dir, "mixed"), project, { recursive: true })
+        for (const lock of ["Cargo.lock", "cc-1.2.62.lock"]) {
+          await copyFile(join(import.meta.dir, "mixed", lock), join(project, "Cargo.lock"))
+          const bytes = await commandBytes({ ...base, cwd: project, profile: Profile.Mixed })
+          verifyCommand(bytes, target)
+          await runCommand(bytes)
+        }
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
       }
-    } finally {
-      await rm(scratch, { recursive: true, force: true })
-    }
-  }, 900_000)
+    },
+    TEST_CAP_MS,
+  )
 }
