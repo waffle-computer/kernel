@@ -10,6 +10,8 @@ import { PATH_MAX } from "../vfs/types.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const encoder = new TextEncoder()
+/** A hang cap for the property run, whose time follows host load. */
+const PROPERTY_HANG_CAP_MS = 60_000
 
 /** Raw link targets, including escaped bytes that are not UTF-8, spelled as canonical paths. */
 const targets = [
@@ -75,37 +77,47 @@ test("empty, NUL-bearing and over-PATH_MAX link targets are refused without an e
   }
 })
 
-test("symlink size charges each escaped byte once alongside UTF-8 scalars", () => {
-  const scalar = fc.oneof(
-    fc.integer({ min: 1, max: 0xd7ff }),
-    fc.integer({ min: 0xe000, max: 0x10ffff }),
-  )
-  const text = fc.array(scalar, { maxLength: 32 }).map((points) => String.fromCodePoint(...points))
-  const escaped = fc.integer({ min: 0xdc80, max: 0xdcff })
-  fc.assert(
-    fc.property(text, escaped, text, (before, unit, after) => {
-      const fs = new TestVfs()
-      try {
-        const target = before + String.fromCharCode(unit) + after
-        expect(link(fs, "l", target)).toBe(0)
-        const handle = linkHandle(fs, "l")
-        expect(fs.stat(handle).size).toBe(encoder.encode(before + after).length + 1)
-        expect(fs.readlink(handle)).toBe(target)
-      } finally {
-        fs.close()
-      }
-    }),
-    {
-      seed: 68,
-      numRuns: 384,
-      examples: Array.from({ length: 128 }, (_, i): [string, number, string] => [
-        "😀",
-        0xdc80 + i,
-        "",
-      ]),
-    },
-  )
-})
+test(
+  "symlink size charges each escaped byte once alongside UTF-8 scalars",
+  () => {
+    const scalar = fc.oneof(
+      fc.integer({ min: 1, max: 0xd7ff }),
+      fc.integer({ min: 0xe000, max: 0x10ffff }),
+    )
+    const text = fc
+      .array(scalar, { maxLength: 32 })
+      .map((points) => String.fromCodePoint(...points))
+    const escaped = fc.integer({ min: 0xdc80, max: 0xdcff })
+    // One filesystem holds every case's link under its own name: starting a filesystem per case
+    // made the run's time depend on host load rather than on the property.
+    const fs = new TestVfs()
+    let cases = 0
+    try {
+      fc.assert(
+        fc.property(text, escaped, text, (before, unit, after) => {
+          const name = `l${cases++}`
+          const target = before + String.fromCharCode(unit) + after
+          expect(link(fs, name, target)).toBe(0)
+          const handle = linkHandle(fs, name)
+          expect(fs.stat(handle).size).toBe(encoder.encode(before + after).length + 1)
+          expect(fs.readlink(handle)).toBe(target)
+        }),
+        {
+          seed: 68,
+          numRuns: 384,
+          examples: Array.from({ length: 128 }, (_, i): [string, number, string] => [
+            "😀",
+            0xdc80 + i,
+            "",
+          ]),
+        },
+      )
+    } finally {
+      fs.close()
+    }
+  },
+  PROPERTY_HANG_CAP_MS,
+)
 
 test("file and directory sizing keeps logical file sizes", () => {
   const fs = new TestVfs()

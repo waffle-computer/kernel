@@ -1,5 +1,16 @@
 # @waffle-os/runtime
 
+## 0.0.200
+
+### Patch Changes
+
+- 47759c0: The CMake toolchain now passes the Waffle ABI flags (`-fwasm-exceptions` or `-fno-exceptions`, the Wasm setjmp/longjmp flags, and `-pthread` on `wasm32-wasip1-threads`) as mandatory compiler arguments instead of with `add_compile_options()`. A project that assigns a target's `COMPILE_OPTIONS` property outright, as OpenColorIO does, or that sets `CMAKE_C_FLAGS` or `CMAKE_CXX_FLAGS` on the command line, still compiles every source with them. Before, such targets lost Wasm exception handling, so their `catch` clauses never ran and a throw ended the program with `Uncaught WebAssembly.Exception`. C and C++ link lines now carry the flags once instead of repeating `-pthread` and the exception mode.
+
+  Configuring an existing build directory with a different `WAFFLE_TARGET` or `WAFFLE_EXCEPTIONS` now stops with an error that asks for a fresh build directory, because CMake keeps the compiler arguments it recorded first.
+
+- 066e6b2: After Chromium clears every storage type for the site, one create, sync handle open or removal through a handle from before the clear breaks the site's OPFS until the browser restarts. A volume now checks its storage before each retry of a contended file open, not only before the first attempt, an open waiting for a held `meta` stops with `storage-lost` once `meta` is gone, and a workspace catalog operation waiting for a held slot rejects with `OWNER_LOST` once the slot is gone. An `InvalidStateError` while resolving a volume's directories or `meta`, or the workspace catalog, now fails, through `workspaces` calls too, with the new `VfsError` code `STORAGE_RESTART_REQUIRED` and the browser's error in `detail`, instead of a generic I/O error. Retrying cannot clear it, so an application can tell the user to close every tab of the site and restart the browser.
+- 65764cc: Add `runtime_proc.thread_exit`, which libc calls before it wakes `pthread_join`. An announced thread stops counting against its process's 32-thread limit at once, so a program that joins every thread at its limit can start as many again. The announcement also ends the thread's signal life: signals still pending on it are dropped and no handler runs on it afterwards. A spawn past a limit fails with `EAGAIN` at once. A spawn that finds no room for its image, under the page's 64-image limit or in the memory ledger, waits at most 5 seconds in total while an exiting image's Worker stops, and fails at once when none is stopping.
+
 ## 0.0.199
 
 ### Patch Changes

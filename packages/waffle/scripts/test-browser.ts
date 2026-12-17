@@ -155,6 +155,13 @@ const timingSensitiveIsolatedTasks: SuiteTask[] = [
     engines: [],
     targetEngines: ["chromium"],
   },
+  // 200,000 relay handoffs, each needing the helper Worker scheduled: alone, so their pace
+  // depends on this runner rather than on the suites beside it.
+  {
+    runner: "tests/notification-race-browser-runner.ts",
+    engines: ["webkit"],
+    targetEngines: ["webkit"],
+  },
 ]
 const serialRuntime: SuiteBatch[] = [
   { concurrency: 3, tasks: webkitTasks },
