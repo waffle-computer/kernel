@@ -352,7 +352,8 @@ The process owner serves the send in one turn, in Linux's order:
   or once it has started a thread. They too stay the main thread's: no secondary takes them, and an
   `exec` by a secondary drops them. A main image that has started no thread and does not block the
   signal delivers it to itself without the owner, with a sender of `SI_USER` and process ID `0`. A
-  signal already pending keeps its first sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  signal already pending keeps its first sender. `SIGKILL` and `SIGSTOP` act on the whole process
+  wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
@@ -1669,9 +1670,9 @@ raising `SIGPIPE`, and terminal background checks treat a secondary as blocking 
 
 When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
 the signals pending on the thread join those pending on the process, as on Linux. Signals pending
-on the old main image alone (`thread_kill(1, sig)`, or its own `raise`) end with it. All of this takes effect as the
-exec closes the old image, so a signal sent before the new program starts already meets its mask.
-A handler due on the thread runs before the exec begins.
+on the old main image alone (`thread_kill(1, sig)`, or its own `raise`) end with it. All of this takes
+effect as the exec closes the old image, so a signal sent before the new program starts already
+meets its mask. A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member
 creates. Both always report every catchable signal blocked: blocking more succeeds and trying to
