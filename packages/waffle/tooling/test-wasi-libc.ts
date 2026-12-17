@@ -1366,6 +1366,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/dns-relay-libc.test.ts",
           "./tests/lookup-parity-libc.test.ts",
           "./tests/linux-parity-libc.test.ts",
+          "./tests/popen-libc.test.ts",
         ],
         { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
       ),
@@ -1486,6 +1487,15 @@ async function runVerificationPhase(): Promise<void> {
             "firefox",
             "webkit",
           ],
+          {
+            ...process.env,
+            WAFFLE_LIBC_FIXTURES: fixtures,
+            WASI_LIBC_SCRATCH_ROOT: scratch,
+          },
+        ),
+      () =>
+        run(
+          ["bun", join(repo, "tests/popen-libc-browser-runner.ts"), "chromium", "firefox", "webkit"],
           {
             ...process.env,
             WAFFLE_LIBC_FIXTURES: fixtures,
