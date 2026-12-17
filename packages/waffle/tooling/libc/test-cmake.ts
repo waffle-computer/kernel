@@ -157,6 +157,10 @@ async function buildVariant(
   ])
   const verbose = await run(["cmake", "--build", build, "--verbose"], directory)
   checkCommands(verbose, config, ["pure.dir/", "simple.dir/", "clobbered.dir/", "nest.dir/"])
+  const clobbered = verbose
+    .split("\n")
+    .find((line) => line.includes("clobbered.dir/simple.cpp") && line.includes(" -c "))
+  assert(clobbered?.includes(" -Wall ") && clobbered.includes(" -Wextra "), clobbered)
   await execute(await compareGuest(build, config, exceptions), exceptions)
   await execute(readFileSync(join(build, "clobbered.wasm")), exceptions)
 }

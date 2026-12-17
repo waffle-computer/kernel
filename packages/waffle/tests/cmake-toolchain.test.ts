@@ -141,3 +141,21 @@ test.skipIf(!hasCmake331())(
     }
   },
 )
+
+test.skipIf(!hasCmake331())("a build directory rejects a changed target or exception mode", () => {
+  const root = mkdtempSync(join(tmpdir(), "waffle-cmake-abi-"))
+  try {
+    for (const change of ["-DWAFFLE_EXCEPTIONS=OFF", "-DWAFFLE_TARGET=wasm32-wasip1-threads"]) {
+      const build = change.slice(2)
+      expect(probeToolchain(root, build, []).status).toBe(0)
+      expect(probeToolchain(root, build, ["-DWAFFLE_EXCEPTIONS=ON"]).status).toBe(0)
+      const result = probeToolchain(root, build, [change])
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain(
+        "This build directory was configured for wasm32-wasip1 -fwasm-exceptions",
+      )
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

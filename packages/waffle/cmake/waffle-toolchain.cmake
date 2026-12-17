@@ -97,6 +97,13 @@ if(WAFFLE_EXCEPTIONS)
 else()
   set(_waffle_mode -fno-exceptions)
 endif()
+# CMake keeps the compiler arguments it found first, so a changed ABI would compile stale flags.
+set(_waffle_abi "${WAFFLE_TARGET} ${_waffle_mode}")
+if(DEFINED CACHE{WAFFLE_CONFIGURED_ABI} AND NOT WAFFLE_CONFIGURED_ABI STREQUAL _waffle_abi)
+  message(FATAL_ERROR "This build directory was configured for ${WAFFLE_CONFIGURED_ABI}. "
+    "Use a fresh build directory to change WAFFLE_TARGET or WAFFLE_EXCEPTIONS")
+endif()
+set(WAFFLE_CONFIGURED_ABI "${_waffle_abi}" CACHE INTERNAL "Waffle target and exception mode")
 
 # The ABI flags are mandatory compiler arguments, which CMake places in front of every compile,
 # link and probe, so no project flag or target property can drop them. The links use only -pthread

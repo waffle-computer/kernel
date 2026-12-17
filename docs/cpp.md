@@ -39,7 +39,9 @@ The toolchain sets the flags the Waffle ABI needs (the exception mode, Wasm
 setjmp/longjmp, and `-pthread` on the threads target) as arguments of the
 compiler itself. They reach every compile, link and `try_compile` check.
 `CMAKE_<LANG>_FLAGS` and a target's `COMPILE_OPTIONS` add to them but cannot
-replace them.
+replace them. CMake records these arguments when it first finds the compiler, so
+configuring an existing build directory with a different `WAFFLE_TARGET` or
+`WAFFLE_EXCEPTIONS` stops with an error. Use a fresh build directory instead.
 
 To run one of the project's executables as a code generator during the build, set
 `CMAKE_CROSSCOMPILING_EMULATOR` to the
