@@ -54,8 +54,9 @@ export class FakeLocks {
   }
 
   /** A `LockManager` whose requests all come from `client`, as one page's would. */
-  manager(client: string): Pick<LockManager, "request"> {
+  manager(client: string): Pick<LockManager, "request" | "query"> {
     return {
+      query: () => this.query(),
       request: ((name: string, options: Options, callback: (lock: Lock | null) => unknown) =>
         this.as(client, () => this.request(name, options, callback))) as LockManager["request"],
     }

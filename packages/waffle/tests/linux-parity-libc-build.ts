@@ -12,10 +12,17 @@ import { startOwned } from "../scripts/owned-command.ts"
 const PACKAGE_ROOT = resolve(import.meta.dir, "..")
 const THREADS_TARGET: WasiTarget = "wasm32-wasip1-threads"
 
-export const LINUX_EVENTS_FIXTURES = ["libc-memfd-seals", "libc-linux-events"] as const
-export type LinuxEventsFixtureName = (typeof LINUX_EVENTS_FIXTURES)[number]
+export const LINUX_PARITY_FIXTURES = [
+  "libc-memfd-seals",
+  "libc-linux-events",
+  "libc-opath-parity",
+  "libc-statfs-parity",
+  "libc-signals-parity",
+  "libc-clock-parity",
+] as const
+export type LinuxParityFixtureName = (typeof LINUX_PARITY_FIXTURES)[number]
 
-export const LINUX_EVENTS_TARGETS: readonly WasiTarget[] = [
+export const LINUX_PARITY_TARGETS: readonly WasiTarget[] = [
   "wasm32-wasip1",
   "wasm32-wasip1-threads",
 ]
@@ -31,8 +38,34 @@ export const NEW_EVENT_RUNTIME_PROC_IMPORTS = [
   "epoll_pwait",
 ] as const
 
-export function expectedFixtureOutput(fixtureName: LinuxEventsFixtureName): string {
+export function expectedFixtureOutput(fixtureName: LinuxParityFixtureName): string {
   return readFileSync(join(import.meta.dir, `fixtures/${fixtureName}.expected`), "utf8")
+}
+
+/** Each Rust parity mode and the C fixture whose `.expected` it prints. */
+export const RUST_PARITY_MODES = {
+  opath: "libc-opath-parity",
+  statfs: "libc-statfs-parity",
+  signals: "libc-signals-parity",
+  clock: "libc-clock-parity",
+  pty: "libc-pty-parity",
+} as const
+export type RustParityMode = keyof typeof RUST_PARITY_MODES
+
+// The pty fixture's forked children need the continuation-fork profile, which the shared
+// threads target the Rust crate builds for does not have.
+const FORK_ONLY_LINE = /^(login_tty|forkpty|daemon)[ :]/
+
+/** The lines the Rust crate prints in `mode`: its C fixture's, without the forked children. */
+export function rustParityExpected(mode: RustParityMode): string {
+  const text = readFileSync(
+    join(import.meta.dir, `fixtures/${RUST_PARITY_MODES[mode]}.expected`),
+    "utf8",
+  )
+  return text
+    .split("\n")
+    .filter((line) => !FORK_ONLY_LINE.test(line))
+    .join("\n")
 }
 
 interface CompileOptions {
@@ -47,7 +80,7 @@ async function compileWaffleC(options: CompileOptions): Promise<Uint8Array<Array
   const sysroot =
     developmentSysroot(options.target) ?? (await pinnedFixtureSysroot(options.target, undefined))
   const scratchRoot = process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir()
-  const scratchDir = mkdtempSync(join(scratchRoot, "waffle-linux-events-build-"))
+  const scratchDir = mkdtempSync(join(scratchRoot, "waffle-linux-parity-build-"))
   const outPath = join(scratchDir, options.outputName)
   const clang = join(sdk, "bin/clang")
   const libDir = join(sysroot.path, "lib", options.target)
@@ -88,8 +121,8 @@ async function compileWaffleC(options: CompileOptions): Promise<Uint8Array<Array
   }
 }
 
-export function compileLinuxEventsFixture(
-  fixtureName: LinuxEventsFixtureName,
+export function compileLinuxParityFixture(
+  fixtureName: LinuxParityFixtureName,
   target: WasiTarget,
 ): Promise<Uint8Array<ArrayBuffer>> {
   return compileWaffleC({

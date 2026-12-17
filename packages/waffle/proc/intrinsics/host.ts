@@ -384,6 +384,18 @@ const arrayBufferByteLength = (buffer: ArrayBuffer): number =>
   apply(arrayBufferByteLengthGetter, buffer, noArguments)
 export const ArrayBufferConstructor = ArrayBuffer
 export const RangeErrorConstructor = RangeError
+const rangeErrorPrototype = RangeError.prototype
+/** What Firefox throws, as a plain string, when an allocation runs out of memory. */
+const FIREFOX_OUT_OF_MEMORY = "out of memory"
+/**
+ * Whether `error` is what an engine throws for an allocation it cannot make. Only the error's own
+ * prototype counts: guest code can put `RangeError.prototype` behind any other error's prototype.
+ */
+export function isFailedAllocation(error: unknown): boolean {
+  if (error === FIREFOX_OUT_OF_MEMORY) return true
+  if (typeof error !== "object" || error === null) return false
+  return objectGetPrototypeOf(error) === rangeErrorPrototype
+}
 /** The native byte length of a genuine non-shared ArrayBuffer, or undefined for anything else. */
 export function arrayBufferLength(value: unknown): number | undefined {
   try {

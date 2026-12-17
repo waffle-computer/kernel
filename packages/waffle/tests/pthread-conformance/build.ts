@@ -16,6 +16,49 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
+const threadExec = "exec"
+/** Programs that call `pthread_exit` link libc's unwinding. */
+const unwinding: readonly string[] = [explicitExit, threadExec]
+const cancelProbe = "cancel"
+// Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
+const openPosix = join(import.meta.dir, "vendor", "open-posix")
+// Canceled threads end by unwinding, so these programs carry the exception tag.
+const cancelCases = {
+  slots: { joined: 0, detached: 0, reaped: 0, pair: 0, canceled: 0 },
+  [cancelProbe]: {
+    pipe: 0,
+    futex: 0,
+    sleep: 0,
+    poll: 0,
+    socket: 0,
+    signal: 0,
+    lifo: 0,
+    disabled: 0,
+    committed: 0,
+    exited: 0,
+    main: 0,
+    "main-sigwait": 0,
+  },
+  // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
+  // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
+  // cancellation acts only at points.
+  "posix-cancel-1-1": { run: 0 },
+  "posix-cancel-1-2": { run: 0 },
+  "posix-cancel-1-3": { run: 0 },
+  "posix-cancel-2-1": { run: 0 },
+  "posix-cancel-2-2": { run: 0 },
+  "posix-cancel-2-3": { run: 0 },
+  "posix-cancel-4-1": { run: 0 },
+  "posix-cancel-5-1": { run: 0 },
+  "posix-cancel-5-2": { run: 0 },
+  "posix-setcancelstate-1-1": { run: 0 },
+  "posix-setcancelstate-1-2": { run: 0 },
+  "posix-setcancelstate-2-1": { run: 0 },
+  "posix-setcanceltype-1-2": { run: 0 },
+  "posix-setcanceltype-2-1": { run: 0 },
+  "posix-testcancel-1-1": { run: 0 },
+  "posix-testcancel-2-1": { run: 0 },
+} as const
 const cases = {
   [singleton]: { cleanup: 0 },
   [explicitExit]: {
@@ -30,11 +73,32 @@ const cases = {
     resume: 0,
     default: 0,
   },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
-  slots: { joined: 0, detached: 0, pair: 0 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
+  kill: {
+    self: 0,
+    sibling: 0,
+    main: 0,
+    exited: 0,
+    zero: 0,
+    invalid: 0,
+    esrch: 0,
+    raise: 0,
+    mask: 0,
+    wait: 0,
+  },
+  "posix-kill-1-1": { run: 0 },
+  "posix-kill-1-2": { run: 0 },
+  "posix-kill-2-1": { run: 0 },
+  "posix-kill-3-1": { run: 0 },
+  "posix-kill-7-1": { run: 0 },
+  "posix-kill-8-1": { run: 0 },
+  // Only checks that an invalid state is rejected, so it never unwinds.
+  "posix-setcancelstate-3-1": { run: 0 },
+  ...cancelCases,
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }
@@ -61,7 +125,9 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
 
 function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   const module = new WebAssembly.Module(wasm)
-  const threaded = program !== singleton
+  const threaded =
+    program !== singleton &&
+    !["posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].includes(program)
   const spawn = WebAssembly.Module.imports(module).some(
     (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
   )
@@ -73,7 +139,7 @@ function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   if (threaded)
     assert.equal(
       inspectStaticCommand(wasm, true)?.sections.has(WasmSection.Tag),
-      program === explicitExit,
+      unwinding.includes(program) || Object.hasOwn(cancelCases, program),
       program,
     )
 }
@@ -86,29 +152,38 @@ async function compile(directory: string, signal: AbortSignal) {
   const config = wasiBuildConfiguration({ root: resolve(waffle, "../.."), waffle, target, sysroot })
   const fixtures: Fixture[] = []
   for (const [program, modes] of Object.entries(cases)) {
-    const input = join(import.meta.dir, program + ".c")
-    const flags = [
-      "-O2",
-      "-pthread",
-      "-Wall",
-      "-Werror",
-      `-DWAFFLE_MAX_PROCESS_THREADS=${MAX_PROCESS_THREADS}`,
-      input,
-    ]
+    const posix = program.startsWith("posix-")
+    const input = join(posix ? openPosix : import.meta.dir, program + ".c")
+    const flags = posix
+      ? ["-O2", "-pthread", "-std=gnu99", "-w", "-DVERBOSE=0", input]
+      : [
+          "-O2",
+          "-pthread",
+          "-Wall",
+          "-Werror",
+          `-DWAFFLE_MAX_PROCESS_THREADS=${MAX_PROCESS_THREADS}`,
+          input,
+        ]
     const wasmPath = program + ".wasm"
+    // The cancel probe waits in Unix socket calls too.
+    const objects =
+      program === cancelProbe
+        ? [config.processObject, config.socketsObject]
+        : [config.processObject]
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
     // Keep the fixture raw even when Clang finds Binaryen on PATH.
     await invoke(
-      [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(flags, [
-        "--no-wasm-opt",
-        "-Wl,--import-memory",
-        "-Wl,--shared-memory",
-        "-Wl,--max-memory=1073741824",
-        config.processObject,
-        ...(program === explicitExit ? ["-lwaffle-pthread-names"] : []),
-        "-o",
-        wasmPath,
-      ]),
+      [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(
+        flags,
+        [
+          "--no-wasm-opt",
+          "-Wl,--import-memory",
+          "-Wl,--shared-memory",
+          "-Wl,--max-memory=1073741824",
+        ],
+        objects,
+        ["-o", wasmPath],
+      ),
       directory,
       0,
       signal,
@@ -118,7 +193,8 @@ async function compile(directory: string, signal: AbortSignal) {
     const oracle: Oracle[] = []
     for (const [mode, code] of Object.entries(modes)) {
       const stdout = await invoke([join(directory, program), mode], directory, code, signal)
-      if (!stdout.length) throw new Error(`Missing Linux output for ${mode}`)
+      if (!stdout.length && !program.startsWith("posix-"))
+        throw new Error(`Missing Linux output for ${mode}`)
       oracle.push({ mode, code, stdout })
     }
     if (program === explicitExit)

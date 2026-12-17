@@ -1,17 +1,24 @@
 import { expect, test } from "bun:test"
-import { CommandContinuation, type LiveBindings } from "../browser/worker/continuation.js"
+import { capture } from "../browser/worker/capture.js"
+import {
+  CommandContinuation,
+  type LiveBindings,
+  type Runner,
+} from "../browser/worker/continuation.js"
 import { ContinuationFailure } from "../browser/worker/completion.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
-import { ENOMEM, EPERM, EPIPE } from "../core/control/errno.js"
+import { EAGAIN, ENOMEM, EPERM, EPIPE } from "../core/control/errno.js"
 import { ExitCompletionError } from "../core/control/errors.js"
 import { FilesystemError } from "../core/filesystem.js"
+import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { WasmForkImport } from "../memory/wasm-format.js"
 import { ProcessSignalExit } from "../proc/abi.js"
 import { hostErrorErrno } from "../proc/abi/host-error.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 
-// Guest code shares the realm with the host imports, so it can change what `instanceof` answers.
+// Guest code shares the realm with the host imports, so it can change what `instanceof` answers
+// and what any error inherits from.
 const NativeRangeError = RangeError
 const claimsEverything = { value: () => true, configurable: true }
 
@@ -40,16 +47,57 @@ function withHookedError<T>(action: () => T): T {
   }
 }
 
+/** Run `action` while each `[object, prototype]` pair has that prototype, then put them back. */
+function withPrototypes<T>(
+  changes: readonly (readonly [object, object | null])[],
+  action: () => T,
+): T {
+  const before = changes.map(([object]) => Object.getPrototypeOf(object) as object | null)
+  for (const [object, prototype] of changes) Object.setPrototypeOf(object, prototype)
+  try {
+    return action()
+  } finally {
+    for (const [index, [object]] of Array.from(changes.entries()).toReversed())
+      Object.setPrototypeOf(object, before[index]!)
+  }
+}
+
+/** Run `action` after the guest put `RangeError.prototype` behind every Wasm exception. */
+const withRetargetedException = <T>(action: () => T): T =>
+  withPrototypes([[WebAssembly.Exception.prototype, RangeError.prototype]], action)
+
+/** Run `action` after the guest put `RangeError.prototype` behind every other error. */
+const withRetargetedError = <T>(action: () => T): T =>
+  withPrototypes(
+    [
+      [RangeError.prototype, null],
+      [Error.prototype, RangeError.prototype],
+    ],
+    action,
+  )
+
+/** What this engine throws for an allocation it cannot make. */
+function failedAllocation(): unknown {
+  try {
+    return new ArrayBuffer(Number.MAX_SAFE_INTEGER)
+  } catch (error) {
+    return error
+  }
+}
+
 const realms = [
   ["an unchanged realm", <T>(action: () => T) => action()],
   ["a replaced RangeError", withReplacedRangeError],
   ["a hooked Error", withHookedError],
+  ["a retargeted WebAssembly.Exception", withRetargetedException],
+  ["a retargeted Error", withRetargetedError],
 ] as const
 
 const mapped = [
   ["a process error", new ProcessError(ProcessErrno.PERM, "refused"), EPERM],
   ["a filesystem error", new FilesystemError(EPIPE), EPIPE],
-  ["a failed allocation", new NativeRangeError("Array buffer allocation failed"), ENOMEM],
+  ["a failed allocation", failedAllocation(), ENOMEM],
+  ["a failed allocation in Firefox", "out of memory", ENOMEM],
   [
     "a failed exit notice",
     new ExitCompletionError(new Error("revoked"), new FilesystemError(EPIPE)),
@@ -62,6 +110,8 @@ const propagated = [
   ["a siglongjmp", new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])],
   ["a failed continuation", new ContinuationFailure("replay diverged")],
   ["a runtime bug", new TypeError("service went away")],
+  ["a thrown null", null],
+  ["a thrown string", "stop"],
 ] as const
 
 for (const [realm, run] of realms) {
@@ -76,8 +126,54 @@ for (const [realm, run] of realms) {
   })
 }
 
-test("a fork reservation rethrows a failed continuation when the guest replaced RangeError", async () => {
-  const failure = new ContinuationFailure("replay diverged")
+/** The errno `capture` finishes a fork with when publishing its snapshot throws `thrown`. */
+function captureErrno(thrown: unknown): number {
+  const { header, chunk, record, static_arena: region } = ContinuationAbi
+  const memory = new WebAssembly.Memory({ initial: 2 })
+  const view = new DataView(memory.buffer)
+  const capacity = region.bytes - header.bytes
+  const fields = [
+    [header.magic, ContinuationAbi.arena_magic],
+    [header.abi_revision, ContinuationAbi.abi_revision],
+    [header.generation, 1],
+    [header.first_chunk_base, header.bytes],
+    [header.first_chunk_capacity, capacity],
+    [header.top, header.bytes + chunk.bytes + record.trailer_bytes],
+    [header.top_chunk_base, header.bytes],
+    [header.bytes + chunk.capacity, capacity],
+  ] as const
+  for (const [offset, value] of fields) view.setUint32(offset, value, true)
+  let finished = 0
+  const live = {
+    checkActive: () => {},
+    wasi: { state: { rootedSnapshot: {} } },
+    client: {
+      continuationFinish: (_id: number, errno: number) => {
+        finished = errno
+        return 0
+      },
+    },
+  } as unknown as LiveBindings
+  const post = () => {
+    throw thrown
+  }
+  capture({ memory, arena: () => 0 } as unknown as Runner, 1, live, post, true)
+  return finished
+}
+
+for (const [realm, run] of realms) {
+  test(`a fork capture reports ENOMEM only for a failed allocation in ${realm}`, () => {
+    const bug = new TypeError("service went away")
+    const errnos = run(() => [captureErrno(failedAllocation()), captureErrno(bug)])
+    expect(errnos).toEqual([ENOMEM, EAGAIN])
+  })
+}
+
+/** What a fork reservation throws when the owner's reply throws `failure`. */
+async function rethrownReservation(
+  failure: unknown,
+  realm: (action: () => void) => void,
+): Promise<unknown> {
   const bytes = await compileWat(
     "fork-reserve.wat",
     `(module (import "runtime_proc" "${WasmForkImport.Reserve}" (func (result i32))))`,
@@ -104,12 +200,19 @@ test("a fork reservation rethrows a failed continuation when the guest replaced 
   } as unknown as LiveBindings)
   const reserve = imports.runtime_proc![WasmForkImport.Reserve] as () => number
   let caught: unknown
-  withReplacedRangeError(() => {
+  realm(() => {
     try {
       reserve()
     } catch (error) {
       caught = error
     }
   })
-  expect(caught).toBe(failure)
-})
+  return caught
+}
+
+for (const [realm, run] of realms) {
+  test(`a fork reservation rethrows a failed continuation in ${realm}`, async () => {
+    const failure = new ContinuationFailure("replay diverged")
+    expect(await rethrownReservation(failure, run)).toBe(failure)
+  })
+}

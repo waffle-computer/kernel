@@ -13,12 +13,14 @@ import {
   SIGSET_BYTES,
 } from "../packages/waffle/core/control/signal-restart.ts"
 import {
+  applySignalDisposition,
   blockedPendingSignals,
   CATCHABLE_SIGNALS_MASK,
   changeSignalMask,
   createSignalState,
   publishSignal,
-  setSignalDisposition,
+  SignalAction,
+  SignalDispositionOutcome,
   signalDisposition,
   signalMask,
   SignalMaskHow,
@@ -132,6 +134,9 @@ export function stockRuntimeFs(
     mmap_shared_attach: unsupported,
     mmap_shared_detach: unsupported,
     sync: unsupported,
+    fd_statfs: unsupported,
+    path_statfs: unsupported,
+    sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) =>
       writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
@@ -266,11 +271,24 @@ function parseCommandTimeout(view: DataView): CommandTimeoutKind {
   return sec === 0n && nsec === 0 ? CommandTimeout.ZERO : CommandTimeout.POSITIVE
 }
 
+/** `changeSignalMask` for a command: a terminating signal the change makes due ends it. */
+function changeCommandMask(
+  state: ReturnType<typeof createSignalState>,
+  how: number,
+  set: bigint,
+): { readonly previous: bigint; readonly stopped: boolean } {
+  const change = changeSignalMask(state, how, set)
+  if (change.fatal) throw new CommandSignalExit(change.fatal)
+  return { previous: change.previous, stopped: Boolean(change.stop) }
+}
+
 /**
  * `runtime_proc` signal imports (`signal`, `signal_mask`, `signal_pending`, `claim_signal`,
  * `sigsuspend`, `sigtimedwait`) for one command outside Waffle, over the kernel's own signal
  * cells. Waffle's libc links them for `abort()` and the POSIX signal calls. A default action that
- * ends the command throws `CommandSignalExit`.
+ * ends the command throws `CommandSignalExit`. One that stops it returns `-ENOTSUP`, as the kernel
+ * does for a process without job control: nothing here could continue the command. The call's
+ * other effects stay, so an unblocked signal stays unblocked.
  */
 export function commandSignalImports(
   memory: () => WebAssembly.Memory,
@@ -322,13 +340,16 @@ export function commandSignalImports(
           return -EINVAL
         }
         if (baseMode === RuntimeSignalMode.RAISE) {
-          if (publishSignal(state, signal) === "default") throw new CommandSignalExit(signal)
+          const action = publishSignal(state, signal)
+          if (action === SignalAction.DEFAULT) throw new CommandSignalExit(signal)
+          if (action === SignalAction.STOP) return -ENOTSUP
           dispatchStandaloneSignals(getDispatch, counters)
           return 0
         }
         if (baseMode > RuntimeSignalMode.HANDLE) return -EINVAL
-        if (setSignalDisposition(state, signal, baseMode)) throw new CommandSignalExit(signal)
-        return 0
+        const outcome = applySignalDisposition(state, signal, baseMode)
+        if (outcome === SignalDispositionOutcome.FATAL) throw new CommandSignalExit(signal)
+        return outcome === SignalDispositionOutcome.STOP ? -ENOTSUP : 0
       })
     },
     signal_mask(how: number, setPtr: number, oldPtr: number): number {
@@ -339,12 +360,11 @@ export function commandSignalImports(
       if ((oldPtr !== 0 && !old) || (setPtr !== 0 && !set)) return -EFAULT
       return signalResult(() => {
         const change = set
-          ? changeSignalMask(state, baseHow, set.getBigUint64(0, true))
-          : { previous: signalMask(state), fatal: 0 }
+          ? changeCommandMask(state, baseHow, set.getBigUint64(0, true))
+          : { previous: signalMask(state), stopped: false }
         old?.setBigUint64(0, change.previous, true)
-        if (change.fatal) throw new CommandSignalExit(change.fatal)
         if (set && !noDispatch) dispatchStandaloneSignals(getDispatch, counters)
-        return 0
+        return change.stopped ? -ENOTSUP : 0
       })
     },
     signal_pending(ptr: number): number {
@@ -367,17 +387,19 @@ export function commandSignalImports(
       const maskView = len === SIGSET_BYTES ? view(maskPtr, SIGSET_BYTES) : undefined
       if (len === SIGSET_BYTES && !maskView) return -EFAULT
       return signalResult(() => {
-        const oldMask = maskView
-          ? changeSignalMask(state, SignalMaskHow.SETMASK, maskView.getBigUint64(0, true))
-          : undefined
-        if (oldMask?.fatal) throw new CommandSignalExit(oldMask.fatal)
-        dispatchStandaloneSignals(getDispatch, counters)
-        if (oldMask) {
-          const restored = changeSignalMask(state, SignalMaskHow.SETMASK, oldMask.previous)
-          if (restored.fatal) throw new CommandSignalExit(restored.fatal)
+        if (!maskView) {
           dispatchStandaloneSignals(getDispatch, counters)
+          return -EINTR
         }
-        return -EINTR
+        const waiting = changeCommandMask(
+          state,
+          SignalMaskHow.SETMASK,
+          maskView.getBigUint64(0, true),
+        )
+        dispatchStandaloneSignals(getDispatch, counters)
+        const restored = changeCommandMask(state, SignalMaskHow.SETMASK, waiting.previous)
+        dispatchStandaloneSignals(getDispatch, counters)
+        return waiting.stopped || restored.stopped ? -ENOTSUP : -EINTR
       })
     },
     sigtimedwait(setPtr: number, signoPtr: number, infoPtr: number, timeoutPtr: number): number {
@@ -447,6 +469,7 @@ export function commandProcessImports(
     kill: noSystem,
     kill_group: noSystem,
     probe_process: noSystem,
+    sigqueue: noSystem,
     waitid: noSystem,
     job_of: noSystem,
     spawn: noSystem,

@@ -83,7 +83,7 @@ async function lostWithPendingRead() {
     message: "Storage lost",
   })
   const loss = await losing
-  expect(loss).toBe(disk.storageLoss)
+  expect(loss).toBe(disk.loss)
   return { worker, disk, pending, loss }
 }
 

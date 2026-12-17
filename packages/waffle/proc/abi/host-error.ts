@@ -1,7 +1,7 @@
 import { ENOMEM } from "../../core/control/errno.js"
 import { ExitCompletionError } from "../../core/control/errors.js"
 import { FilesystemError } from "../../core/filesystem.js"
-import { isInstance, RangeErrorConstructor } from "../intrinsics.ts"
+import { isFailedAllocation, isInstance } from "../intrinsics.ts"
 import { ProcessError } from "../types.js"
 
 /**
@@ -14,6 +14,6 @@ export function hostErrorErrno(caught: unknown): number | undefined {
   // When both exit completion callbacks fail, the guest sees the notice's errno.
   const error = isInstance(caught, ExitCompletionError) ? caught.notice : caught
   if (isInstance(error, ProcessError) || isInstance(error, FilesystemError)) return error.errno
-  if (isInstance(error, RangeErrorConstructor)) return ENOMEM // Including host buffer allocation.
+  if (isFailedAllocation(error)) return ENOMEM
   return undefined
 }

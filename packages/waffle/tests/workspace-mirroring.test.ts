@@ -11,6 +11,7 @@ import { FakeTerminal } from "./fixtures/fake-terminal.js"
 import {
   follows,
   leads,
+  type PageLocks,
   PresenceWorld,
   soleLeader,
   until,
@@ -297,7 +298,8 @@ test("a page hears it follows with its view already in place", async () => {
 /** Locks for a page whose viewer locks the test can make the browser drop while held. */
 function droppableViewerLocks() {
   const drops: (() => void)[] = []
-  const wrap = (locks: Pick<LockManager, "request">): Pick<LockManager, "request"> => ({
+  const wrap = (locks: PageLocks): PageLocks => ({
+    query: () => locks.query(),
     request: ((
       name: string,
       options: LockOptions,

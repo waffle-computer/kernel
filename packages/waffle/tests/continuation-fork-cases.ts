@@ -21,6 +21,7 @@ export interface ContinuationHost {
   readonly prepared: PreparedReceipt
   readonly raw: Readonly<Record<string, Uint8Array<ArrayBuffer>>>
   readonly fixtures: Readonly<Record<string, WafflifyResult>>
+  readonly transcripts: Readonly<Record<string, string>>
   readonly workers: {
     readonly fs: string
     readonly notification: string

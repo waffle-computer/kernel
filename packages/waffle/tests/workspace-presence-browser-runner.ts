@@ -53,6 +53,26 @@ function join(page: Page, id: string): Promise<void> {
   )
 }
 
+/** Join with a window for `here` that never ends during a test. */
+function joinPatiently(page: Page, id: string): Promise<void> {
+  return page.evaluate(
+    (target) =>
+      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinPatiently(target),
+    id,
+  )
+}
+
+/** Create a workspace and wait until the page that made it holds none of its locks. */
+async function createFreeWorkspace(page: Page, name: string): Promise<string> {
+  const id = await createWorkspace(page, name)
+  await page.evaluate(
+    ([target, cap]) =>
+      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.waitUntilFree(target, cap),
+    [id, ROLE_CAP_MS] as const,
+  )
+  return id
+}
+
 function waitForSettled(page: Page, role: PresenceRole): Promise<PresenceSnapshot> {
   return page.evaluate(
     ([target, cap]) =>
@@ -292,6 +312,28 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
   }
 }
 
+/**
+ * With a window for `here` that never ends, a lone page starts on the browser's word that nobody
+ * holds the workspace, and a page opened while it leads starts nothing and follows it.
+ */
+async function verifyLonePage(context: BrowserContext, origin: string): Promise<void> {
+  const lone = await openReadyPage(context, origin)
+  const second = await openReadyPage(context, origin)
+  try {
+    const id = await createFreeWorkspace(lone, "presence-lone")
+    await joinPatiently(lone, id)
+    const led = await waitForSettled(lone, PresenceRole.Leader)
+    assert(led.starts === 1, `Lone page started ${led.starts} runtimes`)
+    await joinPatiently(second, id)
+    const followed = await waitForSettled(second, PresenceRole.Follower)
+    assertFollows(followed, led, "second page")
+    assert(followed.starts === 0, `Second page started ${followed.starts} runtimes`)
+  } finally {
+    await lone.close()
+    await second.close()
+  }
+}
+
 /** Two pages that join one cold workspace together end with exactly one leader. */
 async function verifyColdRace(context: BrowserContext, origin: string): Promise<void> {
   const first = await openReadyPage(context, origin)
@@ -330,10 +372,11 @@ async function runBrowser(
 ): Promise<void> {
   await withEngineContext(lifecycle, engine, "presence", async (context, browser) => {
     const failoverMs = await verifyFailover(context, origin)
+    await verifyLonePage(context, origin)
     await verifyColdRace(context, origin)
     await verifyMirroring(context, origin)
     console.log(
-      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
+      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
     )
   })
 }
