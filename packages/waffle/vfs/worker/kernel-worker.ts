@@ -148,7 +148,7 @@ interface WorkerMessageScope {
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
 
-/** How long a storage park may take, commit included, before every volume detaches. */
+/** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
 
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
@@ -224,7 +224,7 @@ export interface KernelWorkerHostOptions {
    * join directly.
    */
   readonly joinAdmitted?: (join: () => Promise<void>) => Promise<void>
-  /** How long a storage park may take before it detaches (default 1,500 ms). */
+  /** How long one attempt of a storage park may hold requests (default 1,500 ms). */
   readonly parkBudgetMs?: number
 }
 
@@ -292,8 +292,8 @@ export class VfsKernelWorkerHost {
   /** Loaded with the first park or reattach request. */
   private storagePark: StoragePark | undefined
   private storageParkLoading: Promise<StoragePark> | undefined
-  /** Diskfs mounts under way: a park that finds one keeps storage. */
-  private diskMountsUnderWay = 0
+  /** Diskfs mounts under way, each settled when it ends: a park waits for them. */
+  private readonly diskMounts = new Set<Promise<void>>()
   private disposed = false
   /** The kernel's requests the page answers (`ANSWER_PAGE_REQUEST`). */
   private readonly page = new PageRequests(() => this.emitEvent)
@@ -1233,12 +1233,14 @@ export class VfsKernelWorkerHost {
     spec: KernelWorkerMountConfig,
     config: KernelWorkerInitConfig,
   ): Promise<MountInfo> {
-    this.diskMountsUnderWay += 1
+    const ended = Promise.withResolvers<void>()
+    this.diskMounts.add(ended.promise)
     try {
       await this.storagePark?.admitMount()
       return await this.mountAdmittedDiskfs(spec, config)
     } finally {
-      this.diskMountsUnderWay -= 1
+      this.diskMounts.delete(ended.promise)
+      ended.resolve()
     }
   }
 
@@ -1392,7 +1394,7 @@ export class VfsKernelWorkerHost {
       const park = new StoragePark({
         volumes: () =>
           this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
-        mounting: () => this.diskMountsUnderWay > 0,
+        mounting: () => this.diskMounts,
         relock: (volume, signal) => this.relockDisk(volume, signal),
         lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
         budgetMs: this.parkBudgetMs,

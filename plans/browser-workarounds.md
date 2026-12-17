@@ -220,7 +220,11 @@ while the underlying behavior persists.
   handles free before releasing the lock would mean opening and closing each file, which is the
   per-handle cost this avoids.
   A storage park still closes its handles one by one, so on Firefox a park pays the same per-handle
-  cost.
+  cost. Stopping the I/O Worker at a park was measured and does not help: with 30 handles the park
+  answered in 0.5 to 1.2 s instead of 3.5 to 6.0 s, but the origin's next OPFS call, from the same page
+  or a successor, then waited 2.5 to 4.8 s. Firefox's parent process does the work either way.
+  `FileSystemDataManager::UnlockExclusive` updates the file's usage and ends its tracking, two
+  database writes per handle, on the origin's one I/O queue.
 - **Removal check.** Before closing handles explicitly at volume close, time 33 closes in a
   Firefox Worker on a disk-backed profile and require each to stay under 1 ms, then run
   `bun run bench:vfs --session dispose --browser firefox` against this revision.

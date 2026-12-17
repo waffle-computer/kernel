@@ -66,9 +66,12 @@ export interface StorageParkParticipant {
   starting(): boolean
   /** Abandon the opening with `reason`. */
   abandonStart(reason: Error): void
-  /** Let go of storage while processes stay in memory. Answers whether storage is parked now. */
+  /**
+   * Let go of storage while processes stay in memory, for as long as it takes unless `reattach()`
+   * cancels it. Answers whether storage is parked now.
+   */
   park(): Promise<boolean>
-  /** Take storage back, or cancel a park still within its budget. */
+  /** Take storage back, or cancel a park that still holds it. */
   reattach(): Promise<unknown>
   /** Commit everything acknowledged so far. */
   checkpoint(): Promise<unknown>
@@ -80,8 +83,10 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
  * Runs each lifecycle change through every registered filesystem, in the order the changes
  * arrive. A filesystem whose policy parks lets its storage go on `hidden`; any other syncs. Every
  * policy tries to park on entry to the back/forward cache. `visible` and `pageshow` take storage
- * back. The kernel runs one park or reattach at a time and a reattach that arrives while a park
- * is still within its budget cancels it, so requests sent in arrival order are enough.
+ * back. The kernel runs one park or reattach at a time. It keeps trying a park that finds storage
+ * busy, since it knows when that ends and its timers, unlike the page's, keep their rate while the
+ * page is hidden. A reattach cancels a park that still holds storage, so requests sent in arrival
+ * order are enough.
  *
  * Observers hear visibility, and every park, reattach and end of a registered filesystem's storage
  * once that filesystem has finished it, so presence lets its liveness lock go only after storage.
