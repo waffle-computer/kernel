@@ -219,6 +219,11 @@ export interface ProcessService extends TimerService, LimitService {
    */
   threadKill?(selector: number, signal: number): number
   /**
+   * Whether the main image sends itself this signal with `threadKill`, so that it stays the main
+   * image's own. Without it, or without a process owner, every such signal is delivered locally.
+   */
+  raisesThroughOwner?(signal: number): boolean
+  /**
    * `thread_exit`: the calling secondary announces its exit before libc wakes a joiner, returning
    * 0 or a negated errno. Without it, `thread_exit` returns ENOSYS.
    */

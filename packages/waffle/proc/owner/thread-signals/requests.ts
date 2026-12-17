@@ -105,9 +105,10 @@ function withPid(pids: readonly number[], pid: number): number[] {
 /**
  * Guest `thread_kill(local, sig)`: `tgkill` within the caller's process, in one owner turn. The
  * target is looked up as `thread_id_of` looks it up (`SRCH`); `sig` 0 only probes it. A process
- * that selected exit or sealed an exec takes nothing. To the main image it is process delivery to
- * the caller's own row, and `SIGKILL` and `SIGSTOP` act process-wide wherever they are sent. Any
- * other signal follows Linux's order on the target secondary (`sendToThread`).
+ * that selected its exit takes nothing, and an image of a sealed exec is refused (`SRCH`). To the
+ * main image it is process delivery to the caller's own row, and `SIGKILL` and `SIGSTOP` act
+ * process-wide wherever they are sent. Any other signal follows Linux's order on the target
+ * secondary (`sendToThread`).
  */
 export function serveThreadKill(
   image: OwnerImage,

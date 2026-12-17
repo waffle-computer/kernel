@@ -19,6 +19,8 @@ import { readOutcome } from "../proc/outcome.js"
 import {
   blockedPendingSignals,
   changeSignalMask,
+  requestSelfSignal,
+  SignalAction,
   SignalClaim,
   SignalDisposition,
   signalDisposition,
@@ -105,6 +107,7 @@ async function execProcess() {
     sendThread: (signal: number) => ask(f.main, encodeOwnerThreadKill(SECONDARY_ID, signal)),
     sendMain: (signal: number) =>
       ask(secondary.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, signal)),
+    raiseOnMain: (signal: number) => ask(f.main, encodeOwnerThreadKill(MAIN_THREAD_ID, signal)),
     sendProcess,
     queueProcess: (signal: number) =>
       ask(f.main, encodeOwnerSigqueue(f.child.pid, signal, QUEUED_VALUE)),
@@ -194,6 +197,27 @@ test("a secondary's exec drops the signals pending on main alone", async () => {
   expect(f.commit()).toBe(0)
   expect(f.outcome()).toBeNull()
   expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGUSR1))
+})
+
+test("a secondary's exec drops a caught signal main has not handled yet", async () => {
+  const f = await execProcess()
+  await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+  // What main's `raise` sends once the process has a second thread.
+  await f.raiseOnMain(Signal.SIGUSR1)
+  f.seal(f.secondary.key)
+  expect(f.commit()).toBe(0)
+  expect(f.outcome()).toBeNull()
+  expect(controlLoad(f.signalState, Signal.SIGUSR1)).toBe(SignalDisposition.DEFAULT)
+})
+
+test("a secondary's exec leaves no cell fenced", async () => {
+  const f = await execProcess()
+  await f.setMask(f.secondary.lane, bit(Signal.SIGUSR2))
+  f.seal(f.secondary.key)
+  expect(f.commit()).toBe(0)
+  const { signals } = directoryState(f.child)
+  expect(requestSelfSignal(signals, Signal.SIGWINCH).action).toBe(SignalAction.IGNORE)
+  expect(requestSelfSignal(signals, Signal.SIGUSR2).action).toBe(SignalAction.BLOCKED)
 })
 
 test("main's exec keeps the signals pending on main alone", async () => {

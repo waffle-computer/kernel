@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Wasi, WasiExit, type Stream } from "../core/index.js"
-import { ENOSYS, EPIPE } from "../core/control/errno.js"
+import { EPIPE } from "../core/control/errno.js"
 import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { RIGHT_FD_WRITE } from "../core/rights.js"
 import { NET_MSG_DONTWAIT, NET_MSG_NOSIGNAL } from "../browser/net/socket-lane-layout.js"
@@ -511,12 +511,12 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
     expect(fatalCalls).toBe(1)
   })
 
-  test("a SIGPIPE main blocks stays main's own through the owner, not the process's", () => {
+  test("a SIGPIPE that must stay main's own goes through the owner, not the process's cell", () => {
     const transport = createLocalSignalTransport()
     const signalView = createWorkerSignalView(transport)!
     changeSignalMask(transport.signalState, SignalMaskHow.SETMASK, SIGPIPE_BIT)
     const sent: [number, number][] = []
-    let reply = 0
+    let throughOwner = true
     let fatalChecks = 0
     const raise = createRaiseSigpipe({
       signalClaim: SignalClaim.MAIN,
@@ -528,9 +528,10 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
         fatalChecks++
       },
       runtimeProcess: () => ({
+        raisesThroughOwner: () => throughOwner,
         threadKill: (selector, signal) => {
           sent.push([selector, signal])
-          return reply
+          return 0
         },
       }),
     })
@@ -539,17 +540,11 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
     expect(blockedPendingSignals(transport.signalState)).toBe(0n)
     expect(fatalChecks).toBe(1)
 
-    // Without a process owner the process's own cell holds it, as before.
-    reply = -ENOSYS
+    // Without a process owner the process's own cell holds it.
+    throughOwner = false
     raise()
     expect(blockedPendingSignals(transport.signalState) & SIGPIPE_BIT).toBe(SIGPIPE_BIT)
-
-    // An unblocked SIGPIPE never takes the owner path.
-    sent.length = 0
-    changeSignalMask(transport.signalState, SignalMaskHow.SETMASK, 0n)
-    setSignalDisposition(transport.signalState, Signal.SIGPIPE, SignalDisposition.IGNORE)
-    raise()
-    expect(sent).toEqual([])
+    expect(sent.length).toBe(1)
   })
 
   test("Wasi.fd_write, Wasi.sock_send, ProcessABI.write, and KernelSocketStream enforce exact single-raise boundaries", () => {

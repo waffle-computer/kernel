@@ -347,10 +347,12 @@ The process owner serves the send in one turn, in Linux's order:
   takes it, even while the main thread blocks it. Where the process keeps it pending (blocked, or
   handled), the owner records the sender as `sigqueue` does, and `claim_signal`, `sigtimedwait`
   and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
-  `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
-  blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
-  are sent this way, so they too stay the main thread's. A signal already pending keeps its first
-  sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's own `raise`, and the
+  `SIGPIPE` its write to a pipe with no reader raises, are sent this way while it blocks the signal
+  or once it has started a thread. They too stay the main thread's: no secondary takes them, and an
+  `exec` by a secondary drops them. A main image that has started no thread and does not block the
+  signal delivers it to itself without the owner, with a sender of `SI_USER` and process ID `0`. A
+  signal already pending keeps its first sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
@@ -1667,7 +1669,7 @@ raising `SIGPIPE`, and terminal background checks treat a secondary as blocking 
 
 When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
 the signals pending on the thread join those pending on the process, as on Linux. Signals pending
-on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
+on the old main image alone (`thread_kill(1, sig)`, or its own `raise`) end with it. All of this takes effect as the
 exec closes the old image, so a signal sent before the new program starts already meets its mask.
 A handler due on the thread runs before the exec begins.
 

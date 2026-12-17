@@ -73,7 +73,7 @@ const cases = {
     resume: 0,
     default: 0,
   },
-  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, raised: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
