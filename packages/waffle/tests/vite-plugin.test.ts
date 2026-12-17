@@ -87,34 +87,43 @@ test("an app's split Worker ships as one file with the app's own output options 
   }
 })
 
-test("an app's own Worker at the display service's path ships as one file", async () => {
-  const root = await mkdtemp(join(tmpdir(), "waffle-vite-display-"))
-  try {
-    const directory = join(root, "browser/display")
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(root, "package.json"), JSON.stringify({ name: "app" }))
-    await writeFile(
-      join(root, "main.js"),
-      `new Worker(new ${"URL"}("./browser/display/service-worker.js", import.meta.url), { type: "module" })`,
-    )
-    await writeFile(
-      join(directory, "service-worker.js"),
-      'import("./lazy.js").then(({ run }) => run())',
-    )
-    await writeFile(join(directory, "lazy.js"), "export const run = () => postMessage(42)")
-    const result = await build({
-      configFile: false,
-      root,
-      logLevel: "silent",
-      plugins: [waffle({ isolationHeaders: false })],
-      build: { write: false, rolldownOptions: { input: join(root, "main.js") } },
-    })
-    if (!("output" in result)) throw new Error("Expected one build output")
-    const assets = result.output.filter(({ type }) => type === "asset")
-    expect(assets.map(({ fileName }) => fileName)).toEqual([
-      expect.stringMatching(/^assets\/service-worker-.*\.js$/),
-    ])
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
+test.each([
+  ["a manifest of another package", JSON.stringify({ name: "app" })],
+  ["a manifest with a byte-order mark", `\uFEFF${JSON.stringify({ name: "app" })}`],
+])(
+  "an app's own Worker at the display service's path ships as one file, under %s",
+  async (_name, manifest) => {
+    const root = await mkdtemp(join(tmpdir(), "waffle-vite-display-"))
+    try {
+      // Nested, because the plugin has to be able to read the app's own manifest.
+      const nested = join(root, "nested")
+      const directory = join(nested, "browser/display")
+      await mkdir(directory, { recursive: true })
+      await writeFile(join(root, "package.json"), JSON.stringify({ name: "app" }))
+      await writeFile(join(nested, "package.json"), manifest)
+      await writeFile(
+        join(root, "main.js"),
+        `new Worker(new ${"URL"}("./nested/browser/display/service-worker.js", import.meta.url), { type: "module" })`,
+      )
+      await writeFile(
+        join(directory, "service-worker.js"),
+        'import("./lazy.js").then(({ run }) => run())',
+      )
+      await writeFile(join(directory, "lazy.js"), "export const run = () => postMessage(42)")
+      const result = await build({
+        configFile: false,
+        root,
+        logLevel: "silent",
+        plugins: [waffle({ isolationHeaders: false })],
+        build: { write: false, rolldownOptions: { input: join(root, "main.js") } },
+      })
+      if (!("output" in result)) throw new Error("Expected one build output")
+      const assets = result.output.filter(({ type }) => type === "asset")
+      expect(assets.map(({ fileName }) => fileName)).toEqual([
+        expect.stringMatching(/^assets\/service-worker-.*\.js$/),
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

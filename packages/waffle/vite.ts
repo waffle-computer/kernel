@@ -45,14 +45,22 @@ function dependencyNames(manifest: unknown, field: string): string[] {
 const DISPLAY_WORKER_ENTRY =
   /^(.+?)[\\/](?:dist[\\/])?browser[\\/]display[\\/]service-worker\.[jt]s$/
 
+/** The package name in `directory`, or undefined without a manifest this can read. */
+function packageName(directory: string): unknown {
+  try {
+    const manifest = readManifest(directory)
+    return manifest && typeof manifest === "object" ? Reflect.get(manifest, "name") : undefined
+  } catch {
+    // Vite builds an app whose nested manifest this cannot read, so it must not stop the build.
+    return undefined
+  }
+}
+
 /** Whether `input` is the runtime's own display service, not an app's file at the same path. */
 function isRuntimeDisplay(input: unknown): boolean {
   if (typeof input !== "string") return false
   const root = DISPLAY_WORKER_ENTRY.exec(input)?.[1]
-  if (root === undefined) return false
-  const manifest = readManifest(root)
-  if (!manifest || typeof manifest !== "object") return false
-  return "name" in manifest && manifest.name === RUNTIME_PACKAGE
+  return root !== undefined && packageName(root) === RUNTIME_PACKAGE
 }
 
 /**
