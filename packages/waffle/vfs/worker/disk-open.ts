@@ -240,9 +240,8 @@ export interface OpfsVolumeOpen {
 }
 
 /**
- * An OPFS volume holds the workspace Web Lock for as long as its disk is open, so
- * `workspaces.requestTakeover` and every other owner see it busy. The disk takes over the lock
- * the kernel already holds.
+ * An OPFS volume holds the workspace Web Lock for as long as its disk is open, so every other
+ * owner sees it busy. The disk takes over the lock the kernel already holds.
  */
 export async function openOpfsVolume(
   host: OpfsVolumeHost,

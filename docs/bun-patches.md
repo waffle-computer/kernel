@@ -957,10 +957,7 @@ Adapted upstream file:
 
 ## Open POSIX thread tests
 
-`packages/waffle/tests/pthread-conformance/vendor/open-posix/` copies programs from the Open POSIX Test Suite's `conformance/interfaces/pthread_*` directories, with `include/posixtest.h` and the `pthread_kill` copies of `testfrmw.c` and `testfrmw.h`. The pthread conformance runner builds each one natively as the Linux oracle and for Wasm. Local changes:
-
-- Thread start routines, cleanup handlers and signal handlers defined with an empty parameter list get their real parameters, because Wasm traps on an indirect call whose signature does not match.
-- `posix-kill-8-1m.c` and `posix-cancel-5-2m.c` leave `SIGUSR1` and `SIGUSR2` unblocked in the main thread, because only the main image takes a process-directed catchable signal. `posix-kill-8-1.c` is the unchanged original and is not built.
+`packages/waffle/tests/pthread-conformance/vendor/open-posix/` copies programs from the Open POSIX Test Suite's `conformance/interfaces/pthread_*` directories, with `include/posixtest.h` and the `pthread_kill` copies of `testfrmw.c` and `testfrmw.h`. The pthread conformance runner builds each one natively as the Linux oracle and for Wasm. One local change: thread start routines, cleanup handlers and signal handlers defined with an empty parameter list get their real parameters, because Wasm traps on an indirect call whose signature does not match.
 
 The directory's `README.md` maps each file to its upstream path, and its `COPYING` is the suite's licence, GPL-2.0, from the same revision.
 

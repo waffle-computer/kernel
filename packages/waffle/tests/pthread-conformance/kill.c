@@ -198,6 +198,30 @@ static int mask(void) {
   return pthread_join(thread, NULL) ? 2 : 0;
 }
 
+// sigwaitinfo on a secondary takes the signal sent to it while it blocks it.
+static void *sigwait_here(void *arg) {
+  (void)arg;
+  sigset_t usr1;
+  sigemptyset(&usr1);
+  sigaddset(&usr1, SIGUSR1);
+  pthread_sigmask(SIG_BLOCK, &usr1, NULL);
+  __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+  siginfo_t info;
+  int got = sigwaitinfo(&usr1, &info);
+  printf("waited %d own-pid %d hits %d\n", got, info.si_pid == getpid(), (int)hits);
+  return NULL;
+}
+
+static int wait_private(void) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, sigwait_here, NULL)) return 2;
+  while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) tick();
+  int sent = pthread_kill(thread, SIGUSR1);
+  if (pthread_join(thread, NULL)) return 2;
+  printf("sent %d\n", sent);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   if (argc != 2 || install()) return 2;
@@ -211,5 +235,6 @@ int main(int argc, char **argv) {
   if (!strcmp(mode, "esrch")) return esrch();
   if (!strcmp(mode, "raise")) return raise_secondary();
   if (!strcmp(mode, "mask")) return mask();
+  if (!strcmp(mode, "wait")) return wait_private();
   return 2;
 }

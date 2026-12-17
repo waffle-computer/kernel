@@ -271,8 +271,13 @@ int main ( int argc, char * argv[] )
 		UNRESOLVED( ret, "Unable to add SIGUSR1 or 2 to a signal set" );
 	}
 
-	/* Variant: main leaves SIGUSR1 and SIGUSR2 unblocked, so the main image
-	 * takes the process-directed signals. */
+	/* We now block the signals SIGUSR1 and SIGUSR2 for this THREAD */
+	ret = pthread_sigmask( SIG_BLOCK, &usersigs, NULL );
+
+	if ( ret != 0 )
+	{
+		UNRESOLVED( ret, "Unable to block SIGUSR1 and SIGUSR2 in main thread" );
+	}
 
 #ifdef WITH_SYNCHRO
 	if ( sem_init( &semsig1, 0, 1 ) )

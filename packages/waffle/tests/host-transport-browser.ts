@@ -137,22 +137,23 @@ async function groupRoundTrip(): Promise<void> {
   }
 }
 
-async function workspaceCoordination(): Promise<void> {
+async function workspacePresence(): Promise<void> {
   const NativeChannel = globalThis.BroadcastChannel
   Reflect.set(
     globalThis,
     "BroadcastChannel",
     class {
       constructor() {
-        throw new Error("guest BroadcastChannel used by workspace transport")
+        throw new Error("guest BroadcastChannel used by workspace presence")
       }
     },
   )
   try {
-    const { broadcastCoordination } = await import("../vfs/ownership/takeover.js")
-    const channel = broadcastCoordination(`waffle-conformance-${crypto.randomUUID()}`)
-    check(channel, "missing workspace coordination channel")
-    channel.close()
+    const { joinWorkspace } = await import("../vfs/ownership/presence.js")
+    const presence = joinWorkspace(`waffle-conformance-${crypto.randomUUID()}`, {
+      start: () => Promise.reject(new Error("workspace presence started a runtime")),
+    })
+    await presence.leave()
   } finally {
     globalThis.BroadcastChannel = NativeChannel
   }
@@ -181,7 +182,7 @@ export async function hostTransportUsesNativeChannels(): Promise<void> {
     await notificationRoundTrip()
     await listenRoundTrip(runtime)
     await groupRoundTrip()
-    await workspaceCoordination()
+    await workspacePresence()
     const display = await runtime.display()
     const grant = display.grant({ surfaces: [], gpu: false })
     grant.connection.port.close()

@@ -38,8 +38,7 @@ const cancelCases = {
   },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
-  // cancellation acts only at points. 5-2m leaves main's mask open so the main image takes the
-  // process-directed signals.
+  // cancellation acts only at points.
   "posix-cancel-1-1": { run: 0 },
   "posix-cancel-1-2": { run: 0 },
   "posix-cancel-1-3": { run: 0 },
@@ -48,7 +47,7 @@ const cancelCases = {
   "posix-cancel-2-3": { run: 0 },
   "posix-cancel-4-1": { run: 0 },
   "posix-cancel-5-1": { run: 0 },
-  "posix-cancel-5-2m": { run: 0 },
+  "posix-cancel-5-2": { run: 0 },
   "posix-setcancelstate-1-1": { run: 0 },
   "posix-setcancelstate-1-2": { run: 0 },
   "posix-setcancelstate-2-1": { run: 0 },
@@ -69,10 +68,12 @@ const cases = {
     peer: 0,
     kill: 0,
     resume: 0,
+    default: 0,
   },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
+  signals: { any: 0, unblock: 0, wait: 0, raise: 0 },
   kill: {
     self: 0,
     sibling: 0,
@@ -83,13 +84,14 @@ const cases = {
     esrch: 0,
     raise: 0,
     mask: 0,
+    wait: 0,
   },
   "posix-kill-1-1": { run: 0 },
   "posix-kill-1-2": { run: 0 },
   "posix-kill-2-1": { run: 0 },
   "posix-kill-3-1": { run: 0 },
   "posix-kill-7-1": { run: 0 },
-  "posix-kill-8-1m": { run: 0 },
+  "posix-kill-8-1": { run: 0 },
   // Only checks that an invalid state is rejected, so it never unwinds.
   "posix-setcancelstate-3-1": { run: 0 },
   ...cancelCases,

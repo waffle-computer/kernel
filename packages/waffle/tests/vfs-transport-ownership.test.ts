@@ -21,10 +21,7 @@ import type { CatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import {
   RuntimeViewClient,
   RuntimeViewHost,
-  TakeoverCoordinator,
   removeWorkspace,
-  type CoordinationChannel,
-  type CoordinationMessage,
   type WorkspaceRemovalOps,
 } from "../vfs/ownership/index.js"
 import { beginLaneAttach } from "../vfs/runtime-bridge.js"
@@ -150,34 +147,6 @@ function attachGuest(
     caller,
   })
   return { laneId: lane.view.laneId, ctrl: lane.view.ctrl, guest }
-}
-
-function createInMemoryCoordinationBus(): () => CoordinationChannel {
-  const subscribers = new Set<(msg: CoordinationMessage) => void>()
-  return () => {
-    const local = new Set<(msg: CoordinationMessage) => void>()
-    return {
-      postMessage(msg) {
-        queueMicrotask(() => {
-          for (const fn of Array.from(subscribers)) {
-            if (!local.has(fn)) fn(msg)
-          }
-        })
-      },
-      subscribe(fn) {
-        local.add(fn)
-        subscribers.add(fn)
-        return () => {
-          local.delete(fn)
-          subscribers.delete(fn)
-        }
-      },
-      close() {
-        for (const fn of local) subscribers.delete(fn)
-        local.clear()
-      },
-    }
-  }
 }
 
 test("a guest filesystem request rings the native port with no atomic waiter", async () => {
@@ -900,48 +869,8 @@ describe("VFS Phase 1 Transport & Ownership", () => {
     }
   })
 
-  test("ownership: cooperative takeover, two-slot tombstone removal, and scoped RuntimeView", async () => {
-    // 1. Cooperative takeover: owner releases meta LAST -> successor acquires with watermark; frozen owner -> EBUSY (no steal!)
-    const mkChan = createInMemoryCoordinationBus()
-    const tkOwner = new TakeoverCoordinator(mkChan())
-    const tkNext = new TakeoverCoordinator(mkChan())
-    let lockedBy: string | null = "owner-1"
-    const events: string[] = []
-
-    tkOwner.registerOwner({
-      ownerId: "owner-1",
-      ownsVolume: (id) => id === "vol-1",
-      drainAndRelease: async () => {
-        events.push("drain-sync-close-extents")
-        lockedBy = null
-        events.push("release-meta-last")
-        return { kind: "durable", volume: "vol-1", commit: 99n, throughMutation: 99n }
-      },
-    })
-    const taken = await tkNext.requestRelease("vol-1", "owner-2", async () => {
-      if (lockedBy !== null) throw new VfsErrnoError(Errno.EBUSY, "locked")
-    })
-    expect(lockedBy).toBeNull()
-    expect(taken.released?.commit).toBe(99n)
-    expect(events).toEqual(["drain-sync-close-extents", "release-meta-last"])
-
-    // Frozen owner (no responder releasing) MUST fail with EBUSY after grace (never steals!)
-    lockedBy = "frozen-owner"
-    await expectErrno(
-      tkNext.requestRelease(
-        "vol-frozen",
-        "owner-3",
-        async () => {
-          if (lockedBy !== null) throw new VfsErrnoError(Errno.EBUSY, "locked")
-        },
-        { graceMs: 40, retryIntervalMs: 10 },
-      ),
-      Errno.EBUSY,
-    )
-    tkOwner.close()
-    tkNext.close()
-
-    // 2. Two-slot physically authorized OPFS removal (with partial-failure resume!)
+  test("ownership: two-slot tombstone removal and scoped RuntimeView", async () => {
+    // 1. Two-slot physically authorized OPFS removal (with partial-failure resume!)
     const wsInfo = {
       id: "ws-rm",
       name: "ws-rm",
@@ -1021,7 +950,7 @@ describe("VFS Phase 1 Transport & Ownership", () => {
     expect(slotRows[1].state).toBe("deleted")
     expect(removalLog[removalLog.length - 1]).toBe("unlock")
 
-    // 3. Scoped RuntimeView MessagePorts: readOnly enforced, confined to rootPath, revoked on terminateOwner
+    // 2. Scoped RuntimeView MessagePorts: readOnly enforced, confined to rootPath, revoked on terminateOwner
     const viewEngine = new VfsEngine()
     await viewEngine.mount({
       at: "/",

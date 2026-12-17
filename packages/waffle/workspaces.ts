@@ -1,8 +1,4 @@
-export {
-  createBrowserWorkspacesApi,
-  workspaces,
-  type BrowserWorkspacesOptions,
-} from "./vfs/public/browser-workspaces.js"
+export { createBrowserWorkspacesApi, workspaces } from "./vfs/public/browser-workspaces.js"
 export { MAX_WORKSPACE_METADATA_BYTES } from "./vfs/public/workspace-metadata.js"
 export {
   joinWorkspace,
@@ -27,7 +23,6 @@ export {
   type WorkspaceCatalogStore,
   type WorkspaceRemover,
   type WorkspacesBackendDeps,
-  type WorkspaceTakeoverDeps,
 } from "./vfs/public/workspaces.js"
 export type {
   ArchiveLimits,
@@ -41,9 +36,6 @@ export type {
   WorkspaceListing,
   WorkspaceMetadata,
   WorkspaceReadOptions,
-  WorkspaceReleaseHandler,
-  WorkspaceReleaseOptions,
-  WorkspaceReleaseRequest,
   WorkspaceRemovalResult,
   SharedTerminal,
   TerminalGrant,
@@ -67,11 +59,5 @@ export type {
   ReadlinkResult,
 } from "./vfs/types.js"
 export type { FilesystemUsage } from "./vfs/kernel/statfs.js"
-export type {
-  CoordinationChannel,
-  CoordinationMessage,
-  Refusal,
-  WireCommitReceipt,
-} from "./vfs/ownership/takeover.js"
 export type { ArchiveMetadata } from "./vfs/archive/format.js"
 export type { ResolvedEntry } from "./browser/shared-fs.js"
