@@ -15,8 +15,12 @@ import {
 import { namedWasiFixture } from "./program-symbols-fixture.ts"
 import { preparedFixture } from "./program-derivation-fixture.ts"
 import { wasmFunctionImports } from "./wasm-function-imports.ts"
+import { ENOTSUP } from "../packages/waffle/core/control/errno.ts"
+import { RuntimeSignalMode } from "../packages/waffle/core/control/signal-restart.ts"
+import { Signal } from "../packages/waffle/proc/types.ts"
 import {
   commandProcessImports,
+  commandSignalImports,
   ENOSYS,
   stockRuntimeFs,
   stockRuntimeNet,
@@ -307,6 +311,94 @@ test("the command harness serves waffle-locks.o's flock and fcntl locks as Linux
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+})
+
+// Each line is a call that stops the process on Linux, then one that shows what it left behind.
+const STOP_PROGRAM = `#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+static volatile sig_atomic_t handled;
+static void on_signal(int sig) { handled = sig; }
+static void report(const char *call, int result) {
+  printf("%s: %s\\n", call, result == 0 ? "ok" : strerror(errno));
+}
+int main(void) {
+  sigset_t stops, pending, none, mask;
+  sigemptyset(&none);
+  sigemptyset(&stops);
+  sigaddset(&stops, SIGTSTP);
+  report("raise SIGSTOP", raise(SIGSTOP));
+  report("raise SIGTSTP", raise(SIGTSTP));
+  sigprocmask(SIG_BLOCK, &stops, 0);
+  report("raise blocked SIGTSTP", raise(SIGTSTP));
+  report("unblock SIGTSTP", sigprocmask(SIG_UNBLOCK, &stops, 0));
+  sigprocmask(SIG_BLOCK, 0, &mask);
+  sigpending(&pending);
+  printf("blocked %d pending %d\\n", sigismember(&mask, SIGTSTP), sigismember(&pending, SIGTSTP));
+  sigprocmask(SIG_BLOCK, &stops, 0);
+  raise(SIGTSTP);
+  sigsuspend(&none);
+  printf("sigsuspend: %s\\n", strerror(errno));
+  sigprocmask(SIG_BLOCK, 0, &mask);
+  printf("blocked %d\\n", sigismember(&mask, SIGTSTP));
+  signal(SIGTSTP, on_signal);
+  raise(SIGTSTP);
+  sigprocmask(SIG_UNBLOCK, &stops, 0);
+  printf("handled %d\\n", handled == SIGTSTP);
+  signal(SIGTSTP, SIG_IGN);
+  report("raise ignored SIGTSTP", raise(SIGTSTP));
+  return 0;
+}
+`
+
+test("the command harness refuses a stop it cannot carry out instead of dropping it", () => {
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-stop-"))
+  try {
+    const source = resolve(scratch, "stop.c")
+    const program = resolve(scratch, "stop.wasm")
+    writeFileSync(source, STOP_PROGRAM)
+    execFileSync(
+      config.linker,
+      [`--target=${config.target}`, `--sysroot=${config.sysroot}`, source].concat(
+        config.cLinkFlags,
+        "-o",
+        program,
+      ),
+    )
+    const output = execFileSync(
+      "node",
+      ["--disable-warning=ExperimentalWarning", harness, "--", program],
+      { encoding: "utf8", timeout: 30_000 },
+    )
+    assert.deepEqual(output.trimEnd().split("\n"), [
+      "raise SIGSTOP: Not supported",
+      "raise SIGTSTP: Not supported",
+      "raise blocked SIGTSTP: ok",
+      "unblock SIGTSTP: Not supported",
+      "blocked 0 pending 0",
+      "sigsuspend: Not supported",
+      "blocked 1",
+      "handled 1",
+      "raise ignored SIGTSTP: ok",
+    ])
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test("the command harness reports a stop that a disposition change makes due", () => {
+  const signals = commandSignalImports(() => new WebAssembly.Memory({ initial: 1 }))
+  const { HANDLE, RAISE, DEFAULT, QUERY } = RuntimeSignalMode
+  // Without a dispatcher the handled signal stays pending, and the default action takes it.
+  assert.equal(signals.signal(Signal.SIGTSTP, HANDLE), 0)
+  assert.equal(signals.signal(Signal.SIGTSTP, RAISE), 0)
+  assert.equal(signals.signal(Signal.SIGTSTP, DEFAULT), -ENOTSUP)
+  assert.equal(signals.signal(Signal.SIGTSTP, QUERY), DEFAULT)
+  assert.equal(signals.signal(Signal.SIGTSTP, DEFAULT), 0)
 })
 
 test("the stock process profile preserves descriptor errors and sleep fallback", () => {

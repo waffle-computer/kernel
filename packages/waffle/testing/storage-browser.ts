@@ -38,6 +38,7 @@ import {
   clearWhileExtentReclaimWaits,
   clearWhileVolumeRemovalWaits,
 } from "./storage-cleared-removal.js"
+import { startGuestWriter } from "./storage-guest-writer.js"
 import { clearSiteData } from "./storage-runner-request.js"
 import { firstMessage, holdOpfsFile } from "./storage-sync-hold.js"
 
@@ -875,6 +876,11 @@ const workspaceCases: readonly WorkspaceCase[] = [
     run: parkAndReattach,
   },
   {
+    label: "a page hidden while a guest writes parks, and the next owner takes the workspace",
+    workspaces: 1,
+    run: parkWhileGuestWrites,
+  },
+  {
     label: "storage removed under a live runtime is storage-lost, never a silent checkpoint",
     workspaces: 1,
     run: storageRemovedUnderLiveRuntime,
@@ -975,6 +981,48 @@ async function parkAndReattach(
   check(loss.reason === OwnerLossReason.Superseded, `Reattach reported ${loss.reason}`)
   await first.dispose().catch(() => {})
   check(await workspaceLockFree(workspace(0)), "A superseded owner kept the lock")
+}
+
+/** Writes the guest finishes before each hide, so the volume has work under way. */
+const GUEST_WRITES = 50
+
+/**
+ * A guest process writes without a pause while its page is hidden. The park still succeeds without
+ * the page hiding again, the guest carries on in place when the page returns, and after the next
+ * hide another owner opens the workspace and finds the guest's files.
+ */
+async function parkWhileGuestWrites(
+  open: OpenWorkspace,
+  _physical: (index: number) => Promise<number>,
+  workspace: (index: number) => string,
+): Promise<void> {
+  const page = new DrivenPage()
+  const first = await open(0, undefined, {
+    lifecycle: new PageLifecycle(page),
+    park: StorageParkPolicy.Hidden,
+  })
+  const guest = startGuestWriter(first.fork())
+  try {
+    await guest.writes(GUEST_WRITES)
+    page.emit(PageSignal.Hidden)
+    await parkedState(first, true)
+    check(await workspaceLockFree(workspace(0)), "A parked workspace kept its lock")
+
+    page.emit(PageSignal.Visible)
+    await parkedState(first, false)
+    await guest.writes(GUEST_WRITES)
+    page.emit(PageSignal.Hidden)
+    await parkedState(first, true)
+    const second = await open(0)
+    const { path, text } = guest.firstFile
+    check((await second.readText(path)) === text, "The next owner missed the guest's writes")
+    await second.writeFile("/second.txt", "second")
+    await second.dispose()
+  } finally {
+    await guest.stop()
+  }
+  await first.dispose().catch(() => {})
+  check(await workspaceLockFree(workspace(0)), "The hidden owner kept the lock")
 }
 
 /**
