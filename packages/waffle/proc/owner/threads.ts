@@ -165,6 +165,8 @@ export function announceThreadExit(image: ExitingImage, current: boolean): numbe
 export interface ThreadGate {
   allocateTaskId(): number
   jobStopped(logicalPid: number): boolean
+  /** Secondary threads the process may run under its `RLIMIT_NPROC`. Absent: `MAX_PROCESS_THREADS`. */
+  threadLimit?(logicalPid: number): number
   armCopyTimeout?(expire: () => void): () => void
   /** Hold the image's settlement even if its physical stop arrives before retirement. */
   holdForCopy?(key: number, released: Promise<void>): void
@@ -797,7 +799,8 @@ export class OwnerThreads {
     const set = this.#processes.get(handle.pid)
     if (!set || set.epoch !== epoch || !epochOpen(liveRow(handle), epoch))
       throw new ProcessError(ProcessErrno.AGAIN, "process no longer admits threads")
-    if (this.#threadCount(set) >= MAX_PROCESS_THREADS || set.nextTid >= THREAD_ID_LIMIT)
+    const limit = this.gate.threadLimit?.(set.logicalPid) ?? MAX_PROCESS_THREADS
+    if (this.#threadCount(set) >= limit || set.nextTid >= THREAD_ID_LIMIT)
       throw new ProcessError(ProcessErrno.AGAIN, "process thread limit reached")
     return set
   }

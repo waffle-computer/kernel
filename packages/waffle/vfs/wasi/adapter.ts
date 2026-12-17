@@ -93,6 +93,7 @@ import {
   preopenPath,
   querySystemInfo,
   querySystemLoad,
+  exchangeFileLimitViaClient,
   splitParentAndLeaf,
   statfsAtViaClient,
   statfsDescriptorViaClient,
@@ -112,6 +113,7 @@ import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-r
 import { readFdflags, writeFdflags } from "./status-flags.js"
 import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
+import type { ResourceLimit } from "../../core/control/resource-limits.js"
 
 /** A slot a released handle frees, with the release a held endpoint's close may call for. */
 interface FreedSlot extends SlotClose {
@@ -1009,6 +1011,10 @@ export class VfsWasiFileSystem implements FileSystem {
 
   umask(mask: number): number {
     return this.client.umaskSync(mask)
+  }
+
+  exchangeFileLimit(next?: ResourceLimit): ResourceLimit | number {
+    return exchangeFileLimitViaClient(this.client, next)
   }
 
   private unsupportedMode(handle: FileHandle, mode: number): number {

@@ -401,6 +401,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-fork-limits"],
+    {
+      runtime_fs: "cwd_route getcwd",
+      runtime_proc:
+        "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get environ_get environ_sizes_get fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["procfs-comm"],
     {
       runtime_fs: "cwd_route fd_filestat_ext getcwd path_open_mode path_truncate",
@@ -648,6 +658,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
         "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait eventfd fd_cloexec fd_dup job_of pipe2 poll release_start_status signal signal_mask signalfd spawn start_status timerfd_create timerfd_gettime timerfd_settime waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_res_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-resource-limits"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
+      runtime_proc:
+        "clock_nanosleep dup exec fd_cloexec fd_dup job_of poll prlimit release_start_status signal spawn start_status waitid",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_write poll_oneoff proc_exit",
     },
   ],
 ]

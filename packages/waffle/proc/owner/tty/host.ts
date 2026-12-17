@@ -2,12 +2,27 @@ import { spawnError } from "../../start-failure.js"
 import { HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY } from "../../tty/caller.js"
 import type { TtyParkContext } from "../../tty/controller.js"
 import { ProcessErrno } from "../../types.js"
-import { type OwnerControlType, OwnerPageType } from "../message-types.js"
+import { OwnerControlType, OwnerPageType } from "../message-types.js"
 import type { OwnerControlMessage, OwnerPage } from "../service.js"
 import type { OwnerRoot } from "../spawn.js"
 
 const WASI_EIO = 29
 const EMPTY_TTY_REPLY = new Uint8Array(0)
+
+/** The page's requests on a host-held PTY master. */
+type HostTtyMessage = Extract<
+  OwnerControlMessage,
+  {
+    type:
+      | typeof OwnerControlType.HOST_TTY_OPEN
+      | typeof OwnerControlType.HOST_TTY_WRITE
+      | typeof OwnerControlType.HOST_TTY_READ
+      | typeof OwnerControlType.HOST_TTY_READ_CANCEL
+      | typeof OwnerControlType.HOST_TTY_RESIZE
+      | typeof OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN
+      | typeof OwnerControlType.HOST_TTY_CLOSE
+  }
+>
 
 /** Owns host-held PTY master open/read/write/resize/cancel forwarding on `ProcessOwnerService`. */
 export class OwnerHostTtyBridge {
@@ -17,6 +32,26 @@ export class OwnerHostTtyBridge {
     private readonly getRoot: (key: number) => OwnerRoot | undefined,
     private readonly page: OwnerPage,
   ) {}
+
+  /** Serve one of the page's host PTY master requests. */
+  handle(message: HostTtyMessage): void {
+    switch (message.type) {
+      case OwnerControlType.HOST_TTY_OPEN:
+        return this.open(message)
+      case OwnerControlType.HOST_TTY_WRITE:
+        return this.write(message)
+      case OwnerControlType.HOST_TTY_READ:
+        return this.read(message)
+      case OwnerControlType.HOST_TTY_READ_CANCEL:
+        return this.cancelRead(message)
+      case OwnerControlType.HOST_TTY_RESIZE:
+        return this.resize(message)
+      case OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN:
+        return this.closeAndDrain(message)
+      case OwnerControlType.HOST_TTY_CLOSE:
+        this.getRoot(message.root)?.ttys.closeHold(HOST_TTY_IMAGE_KEY, message.endpointId)
+    }
+  }
 
   cancelRoot(root: number): void {
     for (const [id, entry] of Array.from(this.reads)) {

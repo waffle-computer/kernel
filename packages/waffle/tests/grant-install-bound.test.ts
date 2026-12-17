@@ -10,7 +10,8 @@ import {
   RIGHT_SOCK_SHUTDOWN,
 } from "../core/rights.js"
 import { WASI_GRANT_ALL } from "../vfs/kernel/grant.js"
-import { CanonicalOfd, ProcessFdTable, openRightsForAccess } from "../vfs/kernel/ofd.js"
+import { CanonicalOfd, ProcessFdTable } from "../vfs/kernel/ofd.js"
+import { openRightsForAccess } from "../vfs/kernel/ofd-metadata.js"
 import type { VfsOpenFile } from "../vfs/ofd.js"
 import {
   FD_RIGHT_POLL,

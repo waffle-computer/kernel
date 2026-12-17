@@ -465,6 +465,7 @@ function writeStageAction(cursor: BinaryCursor, action: StageFileAction): void {
       cursor.writeU8(StageActionTag.DUP2)
       cursor.writeI32(action.oldFd)
       cursor.writeI32(action.newFd)
+      writeOptionalI32(cursor, action.guestFd)
       return
     case StageActionKind.CHDIR:
       cursor.writeU8(StageActionTag.CHDIR)
@@ -538,8 +539,17 @@ function readStageAction(cursor: BinaryCursor): StageFileAction {
     }
     case StageActionTag.CLOSE:
       return { kind: StageActionKind.CLOSE, fd: cursor.readI32() }
-    case StageActionTag.DUP2:
-      return { kind: StageActionKind.DUP2, oldFd: cursor.readI32(), newFd: cursor.readI32() }
+    case StageActionTag.DUP2: {
+      const oldFd = cursor.readI32()
+      const newFd = cursor.readI32()
+      const guestFd = readOptionalI32(cursor, "guestFd")
+      return {
+        kind: StageActionKind.DUP2,
+        oldFd,
+        newFd,
+        ...(guestFd !== undefined ? { guestFd } : {}),
+      }
+    }
     case StageActionTag.CHDIR: {
       const rootFd = readOptionalI32(cursor, "rootFd")
       const path = cursor.readString()
