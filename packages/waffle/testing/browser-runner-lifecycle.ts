@@ -163,6 +163,7 @@ export class BrowserRunnerLifecycle {
     private cleanupTimeoutMs = 10_000,
     private observeBrowserClose?: ResourceCloseObserver,
     private readonly interruption: "standalone" | "caller" = "standalone",
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {
     if (interruption === "caller") return
     for (const signal of SIGNALS) process.on(signal, this.interrupted)
@@ -323,6 +324,18 @@ export class BrowserRunnerLifecycle {
     this.assertLive()
     return context
   }
+  /**
+   * What a browser needs in its environment to keep all its storage in `profile`. Playwright's
+   * macOS WebKit keeps OPFS under the user's home, where every profile on the machine shares it.
+   * With the profile as its home, OPFS is kept, reopened and removed with the profile.
+   */
+  private profileEnvironment(
+    name: keyof typeof engines,
+    profile: string,
+  ): Readonly<Record<string, string>> {
+    if (name !== "webkit" || this.platform !== "darwin") return {}
+    return { CFFIXED_USER_HOME: profile }
+  }
   /** `env` adds to this process's environment for the browser, never replaces it. */
   async persistent(
     name: keyof typeof engines,
@@ -332,7 +345,7 @@ export class BrowserRunnerLifecycle {
   ): Promise<BrowserContext> {
     this.assertLive()
     const options = {
-      ...this.launchOptions(env),
+      ...this.launchOptions({ ...this.profileEnvironment(name, profile), ...env }),
       ...(args === undefined ? {} : { args: Array.from(args) }),
     }
     const { creation, processes } = launchTracked(name, options, (tagged) =>
