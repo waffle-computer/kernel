@@ -254,8 +254,8 @@ class KindAudit {
 }
 
 /** Tracks every writer's stream. Each byte names its writer (top two bits) and that writer's
- * byte counter (low six), so `take` proves one read holds bytes of exactly one write, in that
- * writer's order, and `pending` counts committed bytes nobody has read. */
+ * byte counter (low six), so `take` proves a read holds each writer's bytes in order, and
+ * `pending` counts committed bytes nobody has read. */
 export class PipeStreams {
   readonly written = [0, 0, 0, 0]
   readonly read = [0, 0, 0, 0]
@@ -274,13 +274,13 @@ export class PipeStreams {
     const buffer = new Uint8Array(length)
     const count = endpoint.tryRead([buffer])
     if (count <= 0) return count
-    const writer = buffer[0]! >> 6
-    for (let index = 0; index < count; index++) {
-      const expected = (writer << 6) | ((this.read[writer]! + index) & 63)
-      if (buffer[index] !== expected)
-        throw new Error(`writer ${writer} byte ${this.read[writer]! + index} is ${buffer[index]}`)
+    for (const byte of buffer.subarray(0, count)) {
+      const writer = byte >> 6
+      const expected = (writer << 6) | (this.read[writer]! & 63)
+      if (byte !== expected)
+        throw new Error(`writer ${writer} byte ${this.read[writer]!} is ${byte}`)
+      this.read[writer]!++
     }
-    this.read[writer]! += count
     return count
   }
   get pending(): number {

@@ -173,11 +173,11 @@ test("competing readers cannot use a stale pin to skip another writer's ticket",
   expect(first.tryWrite([input[0]!])).toBe(1024)
   expect(producer.settled).toBe(true)
   expect(second.tryWrite([input[2]!])).toBe(1024)
-  const selected = state.source(false)!
+  const selected = state.sources.pin(false)!
   const output = new Uint8Array(1024)
   expect(reader.tryRead([output])).toBe(1024)
   expect(output).toEqual(input[0]!)
-  expect(state.consume(selected, [output], false)).toBe(-PipeErrno.AGAIN)
+  expect(state.sources.takeFrom(selected, [output], 1024, false)).toBe(-PipeErrno.AGAIN)
   expect(output).toEqual(input[0]!)
   expect(reader.tryRead([output])).toBe(1024)
   expect(output).toEqual(input[1]!)

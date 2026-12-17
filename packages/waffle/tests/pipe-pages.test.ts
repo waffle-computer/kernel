@@ -39,6 +39,8 @@ function traffic<T>(
 class Streams {
   private readonly written: number[]
   private readonly read: number[]
+  /** The writes not read yet, in the order the pipe accepted them. */
+  private readonly unread: { readonly writer: number; left: number }[] = []
   constructor(writers: number) {
     this.written = Array.from({ length: writers }, () => 0)
     this.read = Array.from({ length: writers }, () => 0)
@@ -51,6 +53,7 @@ class Streams {
   }
   wrote(writer: number, count: number): void {
     this.written[writer]! += count
+    this.unread.push({ writer, left: count })
   }
   write(endpoint: PipeEndpoint, writer: number, length: number, atomic = PIPE_BUF): void {
     const count = endpoint.tryWrite([this.payload(writer, length)])
@@ -59,17 +62,17 @@ class Streams {
       throw new Error(`writer ${writer} accepted ${count} of ${length} bytes`)
     this.wrote(writer, count)
   }
-  /** One read returns bytes of exactly one write, in that writer's order. */
+  /** Each write comes back whole, in the order the pipe accepted them, however reads cut them. */
   check(bytes: Uint8Array): void {
-    const writer = bytes[0]! >> 6
-    let counter = this.read[writer]!
-    if (writer >= this.written.length || counter + bytes.length > this.written[writer]!)
-      throw new Error(`read beyond writer ${writer}'s accepted bytes`)
-    for (let index = 0; index < bytes.length; index++, counter++) {
-      if (bytes[index] === ((writer << 6) | (counter & 63))) continue
-      throw new Error(`byte ${index} of a ${bytes.length}-byte read is ${bytes[index]}`)
+    for (const [index, byte] of bytes.entries()) {
+      const write = this.unread[0]
+      if (!write) throw new Error("read beyond the accepted bytes")
+      const { writer } = write
+      if (byte !== ((writer << 6) | (this.read[writer]! & 63)))
+        throw new Error(`byte ${index} of a ${bytes.length}-byte read is ${byte}`)
+      this.read[writer]!++
+      if (--write.left === 0) this.unread.shift()
     }
-    this.read[writer] = counter
   }
   get pending(): number {
     return this.written.reduce((total, count, writer) => total + count - this.read[writer]!, 0)

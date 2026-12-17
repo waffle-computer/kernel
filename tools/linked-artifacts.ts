@@ -186,6 +186,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     target: "wasm32-wasip1-threads",
   },
   {
+    id: "waffle-pipe-reads",
+    packageName: "waffle",
+    commands: ["pipe-reads"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
     id: "waffle-signal-pthreads",
     packageName: "waffle",
     commands: ["signal-pthreads"],

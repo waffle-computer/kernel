@@ -5,6 +5,7 @@ import {
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
+  mathMin,
   pipePause,
   typedArrayLength,
   typedArraySet,
@@ -14,9 +15,21 @@ import type { PipeState } from "../pipes.js"
 import { NO_DEMAND, PipeControl, PipeErrno } from "./control.js"
 import { low, recordCounter, stopped } from "./cursor-word.js"
 import { Section, type HeldSection, type Ring } from "./ring.js"
+import type { PipeSource } from "./source.js"
 import { ringForEach, ringSome } from "./ring-list.js"
 
 const INFLIGHT = 1 << 30
+
+/** What `stageDelivery` has ready. `ALL` is everything the pipe holds after the last close. */
+const Staged = { NOTHING: 0, SOME: 1, ALL: 2 } as const
+type Staged = (typeof Staged)[keyof typeof Staged]
+
+/** The one delivery a reader has not finished: its ring and how many bytes it got. */
+interface Delivery {
+  readonly ring: Ring
+  readonly incarnation: number
+  readonly bytes: number
+}
 
 /** Created only on promotion. The supervisor owns the staged tail and the one outstanding delivery. */
 export class PipeDelivery {
@@ -24,7 +37,11 @@ export class PipeDelivery {
   private pending?: Uint8Array
   private pendingAt = 0
   private pendingTicket = 0n
-  private delivery?: { ring: Ring; incarnation: number }
+  private delivery?: Delivery
+  /** How often an unread delivery was taken back since a reader last consumed anything. */
+  private takenBack = 0
+  /** Pumps for which the outstanding delivery stays with its reader though another one asks. */
+  private patience = 0
   constructor(
     private readonly state: PipeState,
     private readonly reopenable: boolean,
@@ -50,7 +67,7 @@ export class PipeDelivery {
   private deliveryEnded(): boolean {
     return !this.pending && this.state.eof() && this.state.relayTotal() === 0
   }
-  private recoverDelivery(delivery: { ring: Ring; incarnation: number }): boolean {
+  private recoverDelivery(delivery: Delivery): boolean {
     const ring = delivery.ring
     const section = ring.enter(delivery.incarnation, this.state.reservationOwner)
     if (section === Section.NONE) {
@@ -58,7 +75,7 @@ export class PipeDelivery {
       return true
     }
     try {
-      return this.recoverEntered(ring)
+      return this.recoverEntered(delivery)
     } finally {
       ring.leave(section)
     }
@@ -69,17 +86,35 @@ export class PipeDelivery {
     if (ring.sweep(true)) this.state.signal()
     return true
   }
-  private recoverEntered(ring: Ring): boolean {
-    if (!ring.available) return this.retire(ring)
-    const alive = this.state.readerAlive(ring)
-    const otherDemand = ringSome(
+  /**
+   * Whether the outstanding delivery stays with its live reader. The reader may ask to swap it for
+   * a larger one, which it gets at once. When another reader asks instead, the first swap is
+   * immediate too, so a reader that stopped reading never holds bytes back. Each further one
+   * without any byte consumed waits a pump longer. Readers that keep asking for the same bytes
+   * therefore cannot take them from each other for ever: one of them gets the time to read.
+   */
+  private stays(ring: Ring): boolean {
+    if (atomicsLoad(ring.demand, 0) > NO_DEMAND) return false
+    const contested = ringSome(
       this.state.readers,
       (candidate) =>
         candidate !== ring &&
         this.state.readerAlive(candidate) &&
         atomicsLoad(candidate.demand, 0) > NO_DEMAND,
     )
-    if (alive && !otherDemand) return false
+    if (!contested) return true
+    if (this.patience === 0) return false
+    this.patience--
+    // The asking reader only waits, so this is what runs the next pump.
+    this.state.signal()
+    return true
+  }
+  private recoverEntered({ ring, bytes }: Delivery): boolean {
+    const unread = ring.available
+    if (unread < bytes) this.takenBack = 0
+    if (!unread) return this.retire(ring)
+    const alive = this.state.readerAlive(ring)
+    if (alive && this.stays(ring)) return false
     pipePause("relay.recover")
     if (!alive) {
       ring.freezeWriter()
@@ -92,25 +127,22 @@ export class PipeDelivery {
     // The owner won the race to this record. Retire a drained ring; otherwise keep it as the
     // outstanding delivery, so no later delivery overtakes the bytes it still holds.
     if (count <= 0) return ring.available ? false : this.retire(ring)
+    this.takenBack++
     if (!ring.available) this.retire(ring)
     this.state.signal()
     return true
   }
   /** Take a delivery ring's head record back, ahead of any staged bytes. */
   private reclaimHead(ring: Ring, head: NonNullable<ReturnType<Ring["head"]>>): number {
-    const copy = new Uint8ArrayConstructor(Math.min(head.remaining, 65536))
+    const copy = new Uint8ArrayConstructor(head.remaining)
     const count = ring.read([copy], true)
     if (count <= 0) return count
-    const tail = this.pending
-      ? typedArraySubarray(this.pending, this.pendingAt)
-      : new Uint8ArrayConstructor()
+    const tail = this.staged()
     const recovered = new Uint8ArrayConstructor(count + typedArrayLength(tail))
     typedArraySet(recovered, typedArraySubarray(copy, 0, count))
     typedArraySet(recovered, tail, count)
-    this.pending = recovered
-    this.pendingAt = 0
     this.pendingTicket = head.ticket
-    atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(recovered))
+    this.hold(recovered)
     return count
   }
   /** Run one move of bytes between the places `relayAvailable` sums as a handoff. Readers whose
@@ -161,43 +193,69 @@ export class PipeDelivery {
       return 0
     return atomicsCompareExchange(ring.demand, 0, demand, demand | INFLIGHT) === demand ? demand : 0
   }
-  private stageDelivery(budget: number): boolean {
-    if (this.pending) return true
-    const source = this.state.source(true)
-    if (!source) return false
-    const count = this.handoff(() => this.stage(source, budget))
-    if (count <= 0) return false
+  /** The bytes taken from the writers and not delivered yet. */
+  private staged(): Uint8Array {
+    return this.pending
+      ? typedArraySubarray(this.pending, this.pendingAt)
+      : new Uint8ArrayConstructor()
+  }
+  private hold(pending: Uint8Array): void {
+    this.pending = pending
+    this.pendingAt = 0
+    atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending))
+  }
+  /**
+   * Stage `budget` bytes, or all the pipe holds if that is less. After the last close stage
+   * everything, and return the writers' pages, so no delivery is cut short for want of pages.
+   */
+  private stageDelivery(budget: number): Staged {
+    const source = this.state.sources.pin(true)
+    // Most deliveries are one write, which needs no count of the rest and no look for a close.
+    const size = source?.record.remaining ?? 0
+    if (source && !this.pending && size <= budget && this.state.sources.isNewest(source))
+      return this.stage(source, 0, size) ? Staged.SOME : Staged.NOTHING
+    const held = typedArrayLength(this.staged())
+    const ended = this.state.eof()
+    const queued = source ? this.state.queued() : 0
+    const count = ended ? queued : mathMin(budget - held, queued)
+    const staged = source !== undefined && count > 0 && this.stage(source, held, count)
+    if (staged && ended)
+      ringForEach(this.state.writers, (ring) => ring.sweepEnded(this.state.reservationOwner))
+    if (!staged && !held) return Staged.NOTHING
+    return ended ? Staged.ALL : Staged.SOME
+  }
+  private stage(source: PipeSource, held: number, count: number): boolean {
+    if (this.handoff(() => this.moveToStage(source, held, count)) <= 0) return false
     this.state.signal()
     return true
   }
-  private stage(source: NonNullable<ReturnType<PipeState["source"]>>, budget: number): number {
-    const chunk = new Uint8ArrayConstructor(Math.min(source.record.remaining, budget, 65536))
-    const count = this.state.consume(source, [chunk], true)
-    if (count <= 0) return count
+  /** Append up to `count` bytes, from `source` on, to the `held` staged ones. */
+  private moveToStage(source: PipeSource, held: number, count: number): number {
+    const pending = new Uint8ArrayConstructor(held + count)
+    const into = held ? typedArraySubarray(pending, held) : pending
+    const taken = this.state.sources.takeFrom(source, [into], count, true)
+    if (taken <= 0) return taken
     pipePause("relay.staged")
-    this.pending = typedArraySubarray(chunk, 0, count)
-    this.pendingAt = 0
-    this.pendingTicket = source.record.ticket
-    atomicsStore(this.state.control, PipeControl.STAGED, count)
-    return count
+    typedArraySet(pending, this.staged())
+    if (!held) this.pendingTicket = source.record.ticket
+    this.hold(typedArraySubarray(pending, 0, held + taken))
+    return taken
   }
   private deliver(destination: { ring: Ring; incarnation: number; budget: number }): boolean {
     const ring = destination.ring
-    if (!this.stageDelivery(destination.budget)) {
+    const staged = this.stageDelivery(destination.budget)
+    if (staged === Staged.NOTHING) {
       atomicsStore(ring.demand, 0, destination.budget)
       return false
     }
     const pending = this.pending!
-    const piece = typedArraySubarray(
-      pending,
-      this.pendingAt,
-      this.pendingAt + Math.min(destination.budget, 65536),
-    )
+    const piece = typedArraySubarray(pending, this.pendingAt, this.pendingAt + destination.budget)
     pipePause("relay.deliver")
-    const delivered = this.handoff(() => this.publish(destination, pending, piece))
+    const delivered = this.handoff(() => this.publish(destination, pending, piece, staged))
     if (delivered <= 0) return delivered !== -PipeErrno.AGAIN
     if (this.pendingAt === typedArrayLength(pending)) this.pending = undefined
-    this.delivery = { ring, incarnation: destination.incarnation }
+    this.delivery = { ring, incarnation: destination.incarnation, bytes: delivered }
+    this.patience = this.takenBack
     this.state.signal()
     return true
   }
@@ -206,6 +264,7 @@ export class PipeDelivery {
     destination: { ring: Ring; incarnation: number; budget: number },
     pending: Uint8Array,
     piece: Uint8Array,
+    staged: Staged,
   ): number {
     const ring = destination.ring
     const delivered = ring.write(
@@ -218,8 +277,12 @@ export class PipeDelivery {
     )
     // The outer section also fences demand and delivery bookkeeping after Ring.write leaves.
     // AGAIN means no shared page was free: keep the reader's demand and wait for a release.
-    atomicsStore(ring.demand, 0, delivered === -PipeErrno.AGAIN ? destination.budget : NO_DEMAND)
-    if (delivered <= 0) return delivered
+    if (delivered <= 0) {
+      atomicsStore(ring.demand, 0, delivered === -PipeErrno.AGAIN ? destination.budget : NO_DEMAND)
+      return delivered
+    }
+    const all = staged === Staged.ALL && delivered < typedArrayLength(piece)
+    ring.answer(all ? delivered : 0)
     this.pendingAt += delivered
     atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending) - this.pendingAt)
     return delivered
@@ -251,7 +314,7 @@ export class PipeDelivery {
         stopped(consumed) ||
         low(published) !== low(consumed) ||
         recordCounter(published) !== recordCounter(consumed) ||
-        atomicsLoad(ring.demand, 0) & INFLIGHT ||
+        atomicsLoad(ring.demand, 0) >= INFLIGHT ||
         !this.state.readerAlive(ring)
       )
         return

@@ -43,7 +43,7 @@ export const WRITER_MASK_AT = 48
 export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 6
+const PIPE_LAYOUT_VERSION = 7
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
 export const RING_HEADER = 56
@@ -568,6 +568,30 @@ export function length(chunks: readonly Uint8Array[]): number {
   for (let index = 0; index < chunks.length; index++) total += typedArrayLength(chunks[index]!)
   return total
 }
+/** `Ring.readWhole`: the ring holds some bytes, but fewer than asked for. No errno. */
+export const HELD_LESS = -0x4000_0000
+
+/** Copy `count` bytes of `copy` into `chunks`, after the first `skip` bytes they hold. */
+function copyInto(
+  chunks: readonly Uint8Array[],
+  skip: number,
+  copy: Uint8Array,
+  count: number,
+): void {
+  let at = 0
+  for (let index = 0; at < count; index++) {
+    const chunk = chunks[index]!
+    const size = typedArrayLength(chunk)
+    if (skip >= size) {
+      skip -= size
+      continue
+    }
+    const take = mathMin(size - skip, count - at)
+    typedArrayCopy(chunk, skip, copy, at, at + take)
+    at += take
+    skip = 0
+  }
+}
 function distance(written: bigint, read: bigint): number {
   return (low(written) - low(read)) >>> 0
 }
@@ -597,6 +621,7 @@ export type RingBindKind = (typeof RingBindKind)[keyof typeof RingBindKind]
 export class Ring {
   readonly refs: Int32Array
   readonly pid: Int32Array
+  /** Bytes this reader asks the relay for, `NO_DEMAND`, or a negative `answer`. */
   readonly demand: Int32Array
   private readonly localPublished: BigInt64Array
   private readonly localConsumed: BigInt64Array
@@ -994,18 +1019,34 @@ export class Ring {
     if (this.registry) atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, UNMAPPED, RELAY_LOCAL)
     this.freezeReader()
   }
+  /** Ask the relay for `count` bytes, or raise an earlier ask it has not taken up. Returns
+   * whether the ask changed. */
   request(count: number): boolean {
-    return (
-      atomicsCompareExchange(this.demand, 0, NO_DEMAND, mathMin(count, this.capacity)) === NO_DEMAND
-    )
+    const wanted = mathMin(count, this.capacity)
+    for (;;) {
+      const asked = atomicsLoad(this.demand, 0)
+      if (asked >= wanted) return false
+      if (atomicsCompareExchange(this.demand, 0, asked, wanted) === asked) return true
+    }
+  }
+  /** The relay's answer to an ask. A `count` says those bytes were all it could deliver after the
+   * last close, though the pipe holds more. */
+  answer(count: number): void {
+    atomicsStore(this.demand, 0, NO_DEMAND - count)
+  }
+  /** Whether the relay said the `held` unread bytes were all it could deliver. */
+  deliveredAll(held: number): boolean {
+    return atomicsLoad(this.demand, 0) === NO_DEMAND - held
   }
   head(): PipeRecord | undefined {
-    const words = splitWord(this.load(1))
+    const consumed = this.load(1)
+    const words = splitWord(consumed)
     const position = words[LOW]!,
       index = (words[HIGH]! >>> 2) & RECORD_MASK
     if (index === recordCounter(this.load(0))) return undefined
     const slot = this.recordSlot(index)
-    if (slot < 0) return undefined
+    // No slot means another reader consumed the record meanwhile: look at the one after it.
+    if (slot < 0) return this.load(1) === consumed ? undefined : this.head()
     const end = this.space.ends[slot * RecordStride.Words + RecordWord.End]!
     return {
       index,
@@ -1101,6 +1142,19 @@ export class Ring {
     if (this.sweep(true)) this.wake()
     return 0
   }
+  /** A closed writer ring's fenced sweep, for the relay once it has read the ring empty: the
+   * section keeps the slot from a new writer, and a closed ring admits no write. */
+  sweepEnded(imageOwner: number): void {
+    if (!this.closed) return
+    const section = this.enter(this.incarnation, imageOwner)
+    if (section === Section.NONE) return
+    try {
+      if (!this.closed || this.available || low(atomicsLoad(this.epoch, 0)) & EPOCH_WRITING) return
+      if (this.sweep(true)) this.wake()
+    } finally {
+      this.leave(section)
+    }
+  }
   /** Return every page outside this ring's unread window. `fenced` asserts that no producer
    * can write the ring now: its own producer calling, the relay on a delivery ring it is
    * recovering, or a slot reclaim that advanced the incarnation. Returns whether it freed;
@@ -1148,11 +1202,29 @@ export class Ring {
     }
     return true
   }
-  read(chunks: readonly Uint8Array[], supervisor = false, expectedRecord?: number): number {
+  /**
+   * Take bytes from the head record, or from `expected` only. `filled` bytes of `chunks` already
+   * hold what came just before `expected`, so then no other consumer may have taken any of it.
+   */
+  read(
+    chunks: readonly Uint8Array[],
+    supervisor = false,
+    expected?: PipeRecord,
+    filled = 0,
+  ): number {
     // Hold the consumed cell from its load to the consuming CAS.
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, supervisor, this.cursor(1, mapped), expectedRecord)
+      return this.readHeld(chunks, supervisor, this.cursor(1, mapped), expected, filled)
+    } finally {
+      this.drop(mapped)
+    }
+  }
+  /** `read` without a record in mind, or `HELD_LESS` if it would return fewer than `least` bytes. */
+  readWhole(chunks: readonly Uint8Array[], least: number): number {
+    const mapped = this.hold(1)
+    try {
+      return this.readHeld(chunks, false, this.cursor(1, mapped), undefined, 0, least)
     } finally {
       this.drop(mapped)
     }
@@ -1161,7 +1233,9 @@ export class Ring {
     chunks: readonly Uint8Array[],
     supervisor: boolean,
     consumption: BigInt64Array,
-    expectedRecord?: number,
+    expected: PipeRecord | undefined,
+    filled: number,
+    least = 0,
   ): number {
     const consumed = atomicsLoad(consumption, 0)
     const consumedWords = splitWord(consumed)
@@ -1169,7 +1243,7 @@ export class Ring {
       flags = consumedWords[HIGH]!
     if (!supervisor && flags & 1) return -PipeErrno.AGAIN
     const record = (flags >>> 2) & RECORD_MASK
-    if (expectedRecord !== undefined && record !== expectedRecord) return -PipeErrno.AGAIN
+    if (expected && record !== expected.index) return -PipeErrno.AGAIN
     const publishedWords = splitWord(this.load(0))
     const written = publishedWords[LOW]!,
       writtenFlags = publishedWords[HIGH]!
@@ -1179,9 +1253,11 @@ export class Ring {
     if (slot < 0) return -PipeErrno.AGAIN
     const remaining =
       (this.space.ends[slot * RecordStride.Words + RecordWord.End]! - position) >>> 0
+    if (filled && remaining !== expected!.remaining) return -PipeErrno.AGAIN
     // A stale view can read a reused record; clamp so it never copies past committed bytes.
-    const count = mathMin(length(chunks), remaining, (written - position) >>> 0)
+    const count = mathMin(length(chunks) - filled, remaining, (written - position) >>> 0)
     if (!count) return -PipeErrno.AGAIN
+    if (count < least) return HELD_LESS
     pipePause("read.loaded")
     // Copy before the CAS: a consumer that loses the race must leave the caller's buffer alone.
     const copy = scratchFor(count)
@@ -1196,14 +1272,7 @@ export class Ring {
     pipePause("read.committed")
     this.bytes.release(position, count)
     if (complete) this.records.release(record, 1)
-    let at = 0
-    for (let index = 0; index < chunks.length; index++) {
-      const chunk = chunks[index]!
-      const take = mathMin(typedArrayLength(chunk), count - at)
-      typedArrayCopy(chunk, 0, copy, at, at + take)
-      at += take
-      if (at === count) break
-    }
+    copyInto(chunks, filled, copy, count)
     return count
   }
 }

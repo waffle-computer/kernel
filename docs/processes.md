@@ -93,8 +93,19 @@ interrupts during execution and during teardown.
 
 ## Pipes and `AF_UNIX` stream sockets
 
-- **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
+- **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. A read goes on across writes until its buffer is full or the pipe is empty. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
 - **Unix-domain sockets:** Guests in the same runtime can listen on and connect to pathname stream sockets (real VFS nodes like `/tmp/app.sock`) and Linux abstract names (`\0worker.sock`). Bytes travel over the same in-memory stream rings as loopback TCP. See [Unix-domain stream sockets](unix-sockets.md).
+
+Pipe and FIFO reads differ from Linux in two cases, because Waffle takes no lock where Linux holds
+the pipe's mutex:
+
+- While another thread reads the same end, a read can return early. Its bytes are still
+  consecutive: it stops at the first byte the other thread took.
+- Once more than one process has held the read end, a relay hands each reader its bytes. While a
+  writer is still open, a read returns what the relay already delivered, which can be less than
+  the pipe holds. After the last writer closed, a read never returns less than that: it waits for
+  a full delivery, or returns `EAGAIN` on a nonblocking end until that delivery makes the end
+  readable again, also for an `EPOLLET` watch.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
 Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at
