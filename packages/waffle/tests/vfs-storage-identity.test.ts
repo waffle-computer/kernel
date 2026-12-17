@@ -1,14 +1,18 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { createRuntime } from "../index.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
-import { OwnerLossReason } from "../vfs/runtime-error.js"
+import { Errno } from "../vfs/errno.js"
+import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
+import { breakOrigin, holdFile, volumeDir as makeVolumeDir } from "./fixtures/cleared-origin.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import {
@@ -17,6 +21,8 @@ import {
   openOpfsVolume,
   type OpenVolume,
 } from "./fixtures/opfs-volume.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -348,15 +354,153 @@ test("storage-lost releases the workspace lock", async () => {
   await lockReleased(storage, workspaceLockName(volume.dir))
 })
 
-test("storage lost while the filesystem starts rejects its startup with OWNER_LOST", async () => {
-  const storage = withBrowserStorage()
+/** Lose the volume's storage while it opens: its `meta` is gone by the time it is read back. */
+function loseAtStartup(storage: FakeBrowserStorage, lost?: () => void): void {
   storage.hooks.onReadFile = (path) => {
     if (!isVolumeMeta(path)) return
+    lost?.()
     throw new DOMException("A requested file could not be found", "NotFoundError")
   }
-  const volume = open("identity-startup")
+}
 
-  const error = await rejection(volume.fs.ready())
+test("storage lost while the filesystem starts rejects its startup with OWNER_LOST", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const volume = open("identity-startup")
+  const order: string[] = []
+  volume.fs.onOwnershipLost = (loss) => {
+    order.push("lost")
+    volume.losses.push(loss)
+  }
+
+  const error = await rejection(
+    volume.fs.ready().catch((reason: unknown) => {
+      order.push("rejected")
+      throw reason
+    }),
+  )
   expect(error).toBeInstanceOf(VfsOwnerLostError)
-  expect((error as Error).message).toContain("is gone")
+  const { message } = error as Error
+  expect(message).toContain("is gone")
+  expect(order).toEqual(["lost", "rejected"])
+  expect(volume.losses).toEqual([{ reason: OwnerLossReason.StorageLost, message }])
+  expect(volume.fs.ownershipLost).toBe(true)
+  // The kernel closed the volume before it reported the loss, so the workspace is free.
+  expect(storage.locks.held(workspaceLockName(await volumeName(storage)))).toBe(false)
+
+  const late: OwnerLoss[] = []
+  volume.fs.onOwnershipLost = (loss) => late.push(loss)
+  await volume.fs.dispose()
+  expect(late).toEqual([])
+  expect(volume.losses).toHaveLength(1)
+})
+
+test("a runtime whose storage is lost while it starts reports the loss once and disposes", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const Kernel = kernelWorkerClass()
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name: "identity-startup-runtime" },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+  })
+  cleanup.push(() => runtime.dispose())
+  const losses: OwnerLoss[] = []
+  runtime.filesystem.onOwnershipLost = (loss) => losses.push(loss)
+
+  expect(await rejection(runtime.filesystem.ready())).toBeInstanceOf(VfsOwnerLostError)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(runtime.filesystem.ownershipLost).toBe(true)
+  await runtime.dispose()
+  expect(losses).toHaveLength(1)
+})
+
+/** A budget short enough that a handle held for good fails the startup quickly. */
+const FAST_HANDOFF_MS = 60
+const STARTUP_WORKSPACE = "identity-refused"
+
+test.each<[string, (storage: FakeBrowserStorage) => unknown, object]>([
+  [
+    "a corrupt disk",
+    async (storage) =>
+      (await makeVolumeDir(storage, STARTUP_WORKSPACE)).setFile(
+        DISKFS_OPFS_META,
+        new Uint8Array(META_SIZE).fill(0xaa),
+      ),
+    { code: VfsErrorCode.CorruptDisk },
+  ],
+  [
+    "a busy workspace lock",
+    (storage) => mounted(storage, STARTUP_WORKSPACE),
+    { code: VfsErrorCode.WorkspaceBusy },
+  ],
+  [
+    "a handoff timeout",
+    async (storage) =>
+      holdFile(cleanup, await makeVolumeDir(storage, STARTUP_WORKSPACE), DISKFS_OPFS_META),
+    { code: VfsErrorCode.StorageHandoffTimeout },
+  ],
+  ["a broken origin", breakOrigin, { code: VfsErrorCode.StorageRestartRequired }],
+  [
+    "an I/O error",
+    (storage) => {
+      storage.hooks.onOpenSyncAccessHandle = () => {
+        throw new DOMException("The disk failed", "UnknownError")
+      }
+    },
+    { errno: Errno.EIO },
+  ],
+])("a startup that fails on %s reports no loss", async (_, refuse, expected) => {
+  const storage = withBrowserStorage()
+  await refuse(storage)
+  const volume = openOpfsVolume(cleanup, STARTUP_WORKSPACE, {
+    onBusy: "error",
+    reloadGraceMs: 0,
+    handoffTimeoutMs: FAST_HANDOFF_MS,
+  })
+
+  expect(await rejection(volume.fs.ready())).toMatchObject(expected)
+  expect(volume.fs.ownershipLost).toBe(false)
+  await volume.fs.dispose()
+  expect(volume.losses).toEqual([])
+  expect(volume.fs.ownershipLost).toBe(false)
+})
+
+test("disposing from the loss a startup reports neither repeats it nor changes why ready() rejects", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const volume = open("identity-startup-dispose")
+  let disposal: Promise<void> | undefined
+  volume.fs.onOwnershipLost = (loss) => {
+    volume.losses.push(loss)
+    disposal = volume.fs.dispose()
+  }
+
+  expect(await rejection(volume.fs.ready())).toBeInstanceOf(VfsOwnerLostError)
+  await disposal
+  expect(volume.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+})
+
+test.each<[string, (volume: OpenVolume, abort: AbortController) => unknown]>([
+  ["disposal", (volume) => volume.fs.dispose()],
+  ["an aborted startup", (_, abort) => abort.abort(new Error("left"))],
+])("storage lost under %s is reported at most once, and never after disposal", async (_, stop) => {
+  const storage = withBrowserStorage()
+  const abort = new AbortController()
+  const volume = openOpfsVolume(cleanup, "identity-startup-race", { signal: abort.signal })
+  const stopped = Promise.withResolvers<void>()
+  loseAtStartup(storage, () => {
+    void stop(volume, abort)
+    stopped.resolve()
+  })
+
+  expect(await rejection(volume.fs.ready())).toBeInstanceOf(Error)
+  await stopped.promise
+  await volume.fs.dispose()
+  const reported = volume.losses.length
+  expect(reported).toBeLessThanOrEqual(1)
+
+  // A report the kernel posted before it was stopped can still reach the page.
+  volume.deliver({ type: "owner-lost", message: "late", reason: OwnerLossReason.StorageLost })
+  await Bun.sleep(0)
+  expect(volume.losses).toHaveLength(reported)
 })

@@ -213,6 +213,12 @@ an `OwnerLoss` with one of these reasons:
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.     |
 | `"fault"`        | A storage Worker failed, or a volume could not let go of its storage cleanly.                |
 
+Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is
+`true` and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same
+error. A startup that fails for another reason, such as a damaged volume, a busy workspace or a
+storage handoff that runs out, only rejects `ready()`. Set `onOwnershipLost` right after
+`createRuntime()`: it runs once, and a listener set after the loss is not called.
+
 Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
 does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
 owner writes a random 16-byte open-intent token into `meta` before its first change, and a parked

@@ -290,8 +290,11 @@ export class VfsKernelWorkerHost {
   private initPromise: Promise<void> | undefined
   /** Where the diskfs root at `/` is stored, once it mounted. */
   private rootBackend: "opfs" | "memory" | undefined
-  /** An OPFS I/O Worker lost before startup finished; `init` fails with it. */
-  private startupLoss: Error | undefined
+  /**
+   * A volume lost before startup finished; `init` fails with its error. `reason` is set when the
+   * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
+   */
+  private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
   /** A takeover is settling which disks it closes: no further diskfs mount attaches. */
   private mountsHeld = false
   private readonly attachingMounts = new Set<Promise<MountInfo>>()
@@ -1179,20 +1182,29 @@ export class VfsKernelWorkerHost {
       if (!mounts.some((m) => m.at === "/tmp")) {
         await mkdirPath(this.engine, "/tmp", true, 0o1777).catch(() => {})
       }
-      if (this.startupLoss) throw this.startupLoss
+      if (this.startupLoss) throw this.startupLoss.error
     } catch (error) {
-      const failure = this.startupLoss ?? error
-      if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
-      try {
-        await this.retireHostMounts()
-      } catch (cleanup) {
-        const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
-        if (isVfsErrnoError(failure)) throw new VfsErrnoError(failure.errno, message)
-        throw new AggregateError([failure, cleanup], message)
-      }
+      const loss = this.startupLoss
+      const failure = await this.retireFailedInit(loss?.error ?? error)
+      // Sent before the reply that fails `init`, so the page records the loss before `ready()`
+      // rejects. Cleanup is over by then: the page stops this Worker as soon as it hears.
+      if (loss?.reason) this.reportOwnerLost(failure.message, loss.reason)
       throw failure
     }
     this.initialized = true
+  }
+
+  /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
+  private async retireFailedInit(failure: unknown): Promise<Error> {
+    if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+    try {
+      await this.retireHostMounts()
+    } catch (cleanup) {
+      const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
+      if (isVfsErrnoError(failure)) return new VfsErrnoError(failure.errno, message)
+      return new AggregateError([failure, cleanup], message)
+    }
+    return failure instanceof Error ? failure : new Error(String(failure))
   }
 
   private async mountOne(
@@ -1399,7 +1411,7 @@ export class VfsKernelWorkerHost {
           return
         }
         // A startup mount still waiting on a workspace lock fails with the same error.
-        this.startupLoss ??= error
+        this.startupLoss ??= reason ? { error, reason } : { error }
         this.lifetime.abort(error)
       },
     }
