@@ -224,6 +224,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["epoll_create1", fn([I32])],
   ["epoll_ctl", fn([I32, I32, I32, I32])],
   ["epoll_pwait", fn([I32, I32, I32, I64, I32, I32])],
+  ["ppoll", fn([I32, I32, I32, I32, I32])],
 ])
 
 /** Kernel socket imports supplied by `browser/worker/socket-abi.ts` via `process-bindings.ts`. */

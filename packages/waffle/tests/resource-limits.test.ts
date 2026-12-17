@@ -127,6 +127,16 @@ describe("the process owner's limit store", () => {
     limits.exchange(PID, Resource.NPROC, limit(0n, 0n))
     expect(limits.threadLimit(PID)).toBe(0)
   })
+
+  test("keeps RLIMIT_SIGPENDING per process, readable by the owner that will queue signals", () => {
+    const limits = new OwnerLimits()
+    limits.exchange(PID, Resource.SIGPENDING, limit(2n, 8n))
+    limits.inherit(PID, PID + 1)
+    limits.exchange(PID + 1, Resource.SIGPENDING, limit(1n, 8n))
+    expect(limits.get(PID, Resource.SIGPENDING)).toEqual(limit(2n, 8n))
+    expect(limits.get(PID + 1, Resource.SIGPENDING)).toEqual(limit(1n, 8n))
+    expect(limits.get(PID + 2, Resource.SIGPENDING)).toEqual(limit(RLIM_INFINITY, RLIM_INFINITY))
+  })
 })
 
 describe("the limit frames", () => {

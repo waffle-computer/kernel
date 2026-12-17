@@ -1,0 +1,240 @@
+import { expect, test } from "bun:test"
+import { EINTR, EINVAL, EIO, EPERM, EPIPE, SUCCESS } from "../core/control/errno.js"
+import {
+  SignalDispatchKind,
+  type SignalDispatchResult,
+  type SignalDispatcherHandle,
+} from "../core/control/signal-restart.js"
+import type { Stream } from "../core/descriptors.js"
+import { FilesystemError } from "../core/filesystem.js"
+import { Wasi } from "../core/index.js"
+import { RIGHTS_ALL } from "../core/rights.js"
+import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import {
+  EVENTTYPE_CLOCK,
+  EventRecord,
+  SubscriptionClock,
+  SubscriptionFdReadwrite,
+  SubscriptionRecord,
+} from "../core/wasi/poll-layout.js"
+import { pollOneoff } from "../core/wasi/poll-locks.js"
+import { runMaskedPoll } from "../proc/abi/ppoll.js"
+import { FORK_LANDING_PENDING } from "../proc/abi/temporary-mask.js"
+import { ProcessErrno, ProcessError } from "../proc/types.js"
+import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
+
+// `runtime_proc.ppoll`'s exits that the guest probes cannot force: a handler's `siglongjmp`, a
+// fork landing, host failures in the wait or the restore, and an interrupt another thread takes.
+
+const SUBS = 0
+const OUT = 256
+const NEVENTS = 512
+const SIGMASK = 520
+const MASK = 0b10n
+const PREVIOUS = 0b1n
+const CLOCK_MONOTONIC = 1
+const NEVER_NS = 60_000_000_000n
+const USERDATA = 7n
+
+interface PollHarness {
+  readonly wasi: Wasi
+  readonly view: DataView
+  readonly log: string[]
+  readonly diagnostics: string[]
+}
+
+interface HarnessOptions {
+  readonly interruptPending?: () => boolean
+  readonly dispatch?: () => SignalDispatchResult
+}
+
+const decoder = new TextDecoder()
+
+function harness(options: HarnessOptions): PollHarness {
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const log: string[] = []
+  const diagnostics: string[] = []
+  const dispatch = options.dispatch
+  const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
+    dispatchPendingSignals: () => {
+      log.push("dispatch")
+      return dispatch()
+    },
+    dispatchAfterEffect: () => {},
+  }
+  const wasi = new Wasi({
+    fs: {} as never,
+    args: ["masked-poll-wait"],
+    env: {},
+    preopens: {},
+    stdout: () => {},
+    stderr: () => {},
+    diagnostic: (data) => diagnostics.push(decoder.decode(data)),
+    sleep: () => {},
+    interruptPending: options.interruptPending ?? (() => false),
+    signalDispatcher,
+  })
+  wasi.bindMemory(memory)
+  const view = new DataView(memory.buffer)
+  view.setBigUint64(SIGMASK, MASK, true)
+  return { wasi, view, log, diagnostics }
+}
+
+function writeClock(view: DataView, timeoutNs: bigint) {
+  view.setBigUint64(SUBS, USERDATA, true)
+  view.setUint8(SUBS + SubscriptionRecord.Type, EVENTTYPE_CLOCK)
+  view.setUint32(SUBS + SubscriptionClock.Id, CLOCK_MONOTONIC, true)
+  view.setBigUint64(SUBS + SubscriptionClock.Timeout, timeoutNs, true)
+}
+
+/** A read subscription on a stream that never becomes ready and logs its wake release. */
+function writeIdleStream(h: PollHarness, readiness: Stream["readiness"]) {
+  const stream: Stream = {
+    kind: "pipe",
+    read: () => 0,
+    write: () => 0,
+    readiness,
+    unwatchReadiness: () => h.log.push("unwatch"),
+  }
+  const fd = h.wasi.descriptors.open(stream, RIGHTS_ALL, RIGHTS_ALL)
+  h.view.setBigUint64(SUBS, USERDATA, true)
+  h.view.setUint8(SUBS + SubscriptionRecord.Type, EVENTTYPE_FD_READ)
+  h.view.setUint32(SUBS + SubscriptionFdReadwrite.Fd, fd, true)
+}
+
+const idle = () => ({ readable: false, writable: false, hangup: false })
+
+function maskBackend(h: PollHarness, landing: () => boolean = () => false) {
+  return stubSignalBackend({
+    hasPendingLanding: landing,
+    swapTemporaryMask: (mask) => {
+      h.log.push(`swap ${mask}`)
+      return { result: 0, previous: PREVIOUS }
+    },
+    restoreTemporaryMask: (mask) => {
+      h.log.push(`restore ${mask}`)
+      return 0
+    },
+    dispatchIfDeliverable: () => h.log.push("deliver"),
+  })
+}
+
+function maskedPoll(h: PollHarness, backend = maskBackend(h)) {
+  return runMaskedPoll(h.wasi.state, backend, SUBS, OUT, 1, NEVENTS, SIGMASK)
+}
+
+const handlerRan = (): SignalDispatchResult => ({
+  kind: SignalDispatchKind.dispatched,
+  handlersRun: 1,
+  allRestart: false,
+})
+
+test("a handler's siglongjmp keeps the temporary mask but releases the wait's registrations", () => {
+  const unwind = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+  let checks = 0
+  const h = harness({
+    // The signal arrives after the first scan has registered the stream's wake.
+    interruptPending: () => ++checks > 1,
+    dispatch: () => {
+      throw unwind
+    },
+  })
+  writeIdleStream(h, idle)
+  let thrown: unknown
+  try {
+    maskedPoll(h)
+  } catch (error) {
+    thrown = error
+  }
+  expect(thrown).toBe(unwind)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch", "dispatch"])
+})
+
+test("an interrupted wait with a fork landing returns 1 and leaves the mask to the landing", () => {
+  let landing = false
+  const h = harness({
+    interruptPending: () => true,
+    dispatch: () => {
+      landing = true
+      return handlerRan()
+    },
+  })
+  writeClock(h.view, NEVER_NS)
+  const backend = maskBackend(h, () => landing)
+  expect(maskedPoll(h, backend)).toBe(FORK_LANDING_PENDING)
+  expect(h.log).toEqual([`swap ${MASK}`, "dispatch"])
+})
+
+test("an interrupted wait whose handler ran restores the mask and returns EINTR", () => {
+  const h = harness({ interruptPending: () => true, dispatch: handlerRan })
+  writeClock(h.view, NEVER_NS)
+  expect(maskedPoll(h)).toBe(-EINTR)
+  expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
+})
+
+test("a filesystem error in the wait restores the mask and returns its errno", () => {
+  const h = harness({})
+  writeIdleStream(h, () => {
+    throw new FilesystemError(EPIPE)
+  })
+  expect(maskedPoll(h)).toBe(-EPIPE)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch", `restore ${PREVIOUS}`, "deliver"])
+})
+
+test("a process error in the wait restores the mask and returns its errno", () => {
+  const h = harness({
+    interruptPending: () => true,
+    dispatch: () => {
+      throw new ProcessError(ProcessErrno.PERM, "dispatch refused")
+    },
+  })
+  writeClock(h.view, NEVER_NS)
+  expect(maskedPoll(h)).toBe(-EPERM)
+  expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
+})
+
+test("any other host failure in the wait restores the mask and returns EIO with a diagnostic", () => {
+  const h = harness({})
+  writeIdleStream(h, () => {
+    throw new TypeError("service went away")
+  })
+  expect(maskedPoll(h)).toBe(-EIO)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch", `restore ${PREVIOUS}`, "deliver"])
+  expect(h.diagnostics).toEqual([
+    "[wasi] runtime_proc.ppoll failed: TypeError: service went away\n",
+  ])
+})
+
+test("a refused restore after a ready wait returns the restore's errno", () => {
+  const h = harness({})
+  writeClock(h.view, 0n)
+  const backend = maskBackend(h)
+  backend.restoreTemporaryMask = () => {
+    throw new ProcessError(ProcessErrno.INVAL, "mask refused")
+  }
+  expect(maskedPoll(h, backend)).toBe(-EINVAL)
+  expect(h.log).toEqual([`swap ${MASK}`])
+})
+
+// Another thread claims the signal after the wait saw it pending. No handler runs here, so the
+// wait resumes instead of returning EINTR without one.
+const pollers = [
+  ["poll_oneoff", (h: PollHarness) => pollOneoff(h.wasi.state, SUBS, OUT, 1, NEVENTS)],
+  ["ppoll", (h: PollHarness) => maskedPoll(h)],
+] as const
+
+for (const [name, poll] of pollers) {
+  test(`${name} resumes its wait when another thread took the interrupting signal`, () => {
+    let checks = 0
+    const h = harness({
+      interruptPending: () => ++checks === 1,
+      dispatch: () => ({ kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: false }),
+    })
+    writeClock(h.view, 0n)
+    expect(poll(h)).toBe(SUCCESS)
+    expect(h.log).toContain("dispatch")
+    expect(h.view.getUint32(NEVENTS, true)).toBe(1)
+    expect(h.view.getBigUint64(OUT, true)).toBe(USERDATA)
+    expect(h.view.getUint16(OUT + EventRecord.Error, true)).toBe(SUCCESS)
+  })
+}

@@ -475,68 +475,12 @@ test(
   PROBE_TEST_TIMEOUT_MS,
 )
 
-test.each([
-  ["page-close-send-error", { result: Errno.EIO, listed: false, heldAfter: false, stopped: true }],
-  ["page-close-withheld-reply", { result: "ok", listed: false, heldAfter: false, stopped: true }],
-  ["kernel-close-loss", { result: Errno.EIO, terminateCalls: 1 }],
-] as const)(
-  "OPFS close retires its worker and releases the lease: %s",
-  async (scenario, expected) => {
-    expect(await runOpfsProbe(scenario)).toEqual(expected)
-  },
-  PROBE_TEST_TIMEOUT_MS,
-)
-
-test.each([
-  ["unmount", Errno.EIO, false],
-  ["dispose", Errno.EIO, false],
-  ["takeover", "flush-failed", true],
-] as const)(
-  "an unanswered OPFS close retires the worker and releases the lease: %s",
-  async (scenario, result, ownerLost) => {
-    expect(await runOpfsProbe(scenario)).toEqual({
-      result,
-      heldBefore: true,
-      heldAfter: false,
-      ownerLost,
-      terminateCalls: 1,
-    })
-  },
-  PROBE_TEST_TIMEOUT_MS,
-)
-
 test(
-  "a detached OPFS close timeout preserves an acknowledged write on a healthy workspace",
-  async () => {
-    expect(await runOpfsProbe("detached")).toEqual({
-      closed: `${Errno.EIO}: OPFS I/O worker close timed out`,
-      rootHandleReleased: true,
-      write: {
-        durable: false,
-        file: expect.any(String),
-        contentVersion: expect.any(String),
-      },
-      commitsBeforeClose: 0,
-      committed: true,
-      flushed: "ok",
-      text: "kept",
-      heldBefore: true,
-      heldAfter: false,
-      healthyLeaseHeld: true,
-      healthyWorkerRunning: true,
-      ownerLost: false,
-      terminateCalls: 1,
-    })
-  },
-  PROBE_TEST_TIMEOUT_MS,
-)
-
-test(
-  "a workspace lock waits for the page to stop an I/O Worker whose close timed out",
+  "a workspace lock waits for the page to stop the closed volume's I/O Worker",
   async () => {
     expect(await runOpfsProbe("handoff")).toEqual({
       whileRetireHeld: { events: [], lockHeld: true, unmountSettled: false },
-      result: Errno.EIO,
+      result: "ok",
       events: ["old worker terminated", "successor granted"],
       text: "kept",
       ownerLost: false,
@@ -545,13 +489,14 @@ test(
   PROBE_TEST_TIMEOUT_MS,
 )
 
-test.each(["after-deadline", "mid-close", "last-volume"] as const)(
-  "an I/O Worker lost while its volume closes ends only that volume: %s",
+test.each(["detached", "last-volume"] as const)(
+  "an I/O Worker lost while its volume retires ends only that volume: %s",
   async (mode) => {
     expect(await runOpfsProbe(mode)).toEqual({
       // The page's stop after the loss confirms retirement, so the lock is free once it lands.
       afterLoss: { closeSettled: true, lockHeld: false, ownerLost: false },
-      closed: Errno.EIO,
+      // The volume committed before it closed: losing its retiring Worker loses nothing.
+      closed: "ok",
       heldAfter: false,
       ownerLost: false,
       write: "ok",
@@ -564,8 +509,8 @@ test.each(["after-deadline", "mid-close", "last-volume"] as const)(
 
 test.each([
   [
-    "budget-timeout",
-    // The timed-out Worker may still hold every handle until the page retires it.
+    "budget-held",
+    // The Worker still holds every handle until the page retires it.
     { reserved: 2, mount: Errno.EMFILE },
     "ok",
   ],
@@ -576,12 +521,12 @@ test.each([
     "mounted",
   ],
 ] as const)(
-  "an unanswered OPFS close keeps its handle reservation until the Worker retires: %s",
+  "a closed OPFS volume keeps its handle reservation until the Worker retires: %s",
   async (mode, whileRetireHeld, afterRetired) => {
     expect(await runOpfsProbe(mode)).toEqual({
       beforeClose: Errno.EMFILE,
       whileRetireHeld,
-      unmounted: Errno.EIO,
+      unmounted: "ok",
       afterRetired,
       reserved: 2,
       text: "fresh",

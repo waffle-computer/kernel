@@ -59,6 +59,7 @@ const runners = [
   "tests/memfd-parity-browser-runner.ts",
   "tests/s2-event-fds-browser-runner.ts",
   "tests/s3-epoll-browser-runner.ts",
+  "tests/masked-poll-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
@@ -153,6 +154,13 @@ const timingSensitiveIsolatedTasks: SuiteTask[] = [
     runner: "tests/notification-fairness-browser-runner.ts",
     engines: [],
     targetEngines: ["chromium"],
+  },
+  // 200,000 relay handoffs, each needing the helper Worker scheduled: alone, so their pace
+  // depends on this runner rather than on the suites beside it.
+  {
+    runner: "tests/notification-race-browser-runner.ts",
+    engines: ["webkit"],
+    targetEngines: ["webkit"],
   },
 ]
 const serialRuntime: SuiteBatch[] = [

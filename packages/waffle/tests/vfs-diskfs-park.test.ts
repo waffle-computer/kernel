@@ -79,8 +79,17 @@ async function owner(): Promise<{
   return { owner: opfs, lease: await opfs.open(4) }
 }
 
+/** Each open disk's owner, which retires the disk's I/O Worker. */
+const owners = new Map<OpfsExtentDisk, OpfsOwner>()
+
+/** Close `disk` and retire its I/O Worker, whose exit releases the volume's handles. */
+async function retire(disk: OpfsExtentDisk): Promise<void> {
+  await disk.close()
+  await owners.get(disk)?.stop(false)
+}
+
 async function openDisk(options: { create?: boolean; readOnly?: boolean } = {}) {
-  const { lease } = await owner()
+  const { owner: opfs, lease } = await owner()
   const disk = await OpfsExtentDisk.open({
     port: lease.opfsPort,
     dirName,
@@ -90,7 +99,11 @@ async function openDisk(options: { create?: boolean; readOnly?: boolean } = {}) 
     maxHandles: lease.maxHandles,
     handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
   })
-  cleanup.push(() => disk.close())
+  owners.set(disk, opfs)
+  cleanup.push(() => {
+    owners.delete(disk)
+    return disk.close()
+  })
   return disk
 }
 
@@ -104,12 +117,12 @@ async function mount(options: { create?: boolean; readOnly?: boolean } = {}): Pr
   return { disk, driver }
 }
 
-/** A mounted volume written, released and closed: a formatted workspace at rest. */
+/** A mounted volume written, released and retired: a formatted workspace at rest. */
 async function formatWithFiles(files: number): Promise<void> {
   const { disk, driver } = await mount({ create: true })
   for (let i = 0; i < files; i++) await commitFile(driver, i)
   await driver.release()
-  await disk.close()
+  await retire(disk)
 }
 
 async function park({ disk, driver }: Volume): Promise<void> {
@@ -180,7 +193,7 @@ describe("the open-intent token", () => {
     flushed.length = 0
     expect(await answer(io, { ...provision, id: 3, extent: 10 })).toMatchObject({ ok: true })
     expect(flushed).not.toContain(DISKFS_OPFS_META)
-    await answer(io, { id: 4, incarnation: 1, kind: OpfsIoKind.CLOSE })
+    await answer(io, { id: 4, incarnation: 1, kind: OpfsIoKind.DETACH, stamp: false })
   })
 
   test("a read-only OPEN and DETACH without stamp leave meta byte-identical", async () => {
@@ -237,7 +250,7 @@ describe("the open-intent token", () => {
       new Uint8Array(OPEN_INTENT_BYTES).fill(3),
     )
     expect(live).toBe(1)
-    await answer(io, { id: 5, incarnation: 2, kind: OpfsIoKind.CLOSE })
+    await answer(io, { id: 5, incarnation: 2, kind: OpfsIoKind.DETACH, stamp: false })
   })
 })
 
@@ -268,7 +281,7 @@ describe("a parked volume resumes only when nobody wrote it", () => {
     const parked = readMeta()!
     const reader = await mount({ readOnly: true })
     await reader.driver.release()
-    await reader.disk.close()
+    await retire(reader.disk)
     expect(readMeta()).toEqual(parked)
     expect(await reattach(volume)).toBe(ReattachVerdict.RESUMED)
     await commitFile(volume.driver, 1)
@@ -283,13 +296,13 @@ describe("a parked volume resumes only when nobody wrote it", () => {
     const foreign = await openDisk({ create: false })
     await foreign.provisionExtent(9)
     await foreign.write({ extent: 9, block: 0 }, new Uint8Array(BLOCK_SIZE).fill(9))
-    await foreign.close()
+    await retire(foreign)
     expect(readMeta()!.subarray(0, OPEN_INTENT_OFFSET)).toEqual(
       parked.subarray(0, OPEN_INTENT_OFFSET),
     )
     expect(tokenOf(readMeta())).not.toEqual(tokenOf(parked))
     expect(await reattach(volume)).toBe(ReattachVerdict.SUPERSEDED)
-    await volume.disk.close()
+    await retire(volume.disk)
     // The volume reopens from its committed root, as after a crash.
     const reopened = await mount({ create: false })
     await commitFile(reopened.driver, 2)
@@ -337,7 +350,7 @@ describe("a parked volume resumes only when nobody wrote it", () => {
       await park(volume)
       expect(await reattach(volume)).toBe(ReattachVerdict.RESUMED)
       await volume.driver.release()
-      await volume.disk.close()
+      await retire(volume.disk)
       expect(readMeta()).toEqual(before)
     })
   }

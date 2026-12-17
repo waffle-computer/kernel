@@ -30,7 +30,7 @@ export interface WorkspaceRemovalOps {
   /**
    * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`), verify v1 format via
    * `selectSuperblock` (throwing `UnsupportedFormatError` on newer format before changing the
-   * catalog), and return a release callback that closes `meta` and retires its worker.
+   * catalog), and return a release callback that stops its worker, whose exit frees `meta`.
    * A `meta` handle a closed page's worker still holds fails `STORAGE_HANDOFF_TIMEOUT` after the
    * handoff window. When `allowUnformatted` is true (strictly for unissued `draft` cleanup), missing,
    * zero, torn or v1 `meta`, and extent files left without `meta`, are permitted, while a held
@@ -63,8 +63,8 @@ export interface RemovalResult {
  * 2. If not yet durably authorized (`active`, `draft`, or `{ deleting, authorized: false }`):
  *    acquire exclusive `meta` SAH, verify v1 format (refusing `UNSUPPORTED_FORMAT` untouched),
  *    then while STILL holding `meta` SAH write `{ deleting, authorized: false }` (if needed)
- *    and `{ deleting, authorized: true }`, then close `meta` SAH.
- * 3. With `meta` SAH closed and `workspace` Web Lock still held, remove the OPFS volume directory
+ *    and `{ deleting, authorized: true }`, then stop the worker holding `meta` SAH.
+ * 3. With that worker's exit proven and `workspace` Web Lock still held, remove the OPFS volume directory
  *    idempotently (`NotFoundError` = ok).
  * 4. Write `{ deleted }` to both catalog slots so both durably agree `deleted` and retain the ID
  *    anchor permanently.
@@ -137,7 +137,7 @@ export async function removeWorkspace(
  * 2. If `"active"`, `"deleted"`, missing, or indeterminate -> abort untouched!
  * 3. If `"deleting"` -> hand off to normal removal completion.
  * 4. Strictly if `"draft"` -> acquire `meta` SAH (`allowUnformatted: true`, still refusing a held
- *    `meta` handle with `STORAGE_HANDOFF_TIMEOUT` and newer `UNSUPPORTED_FORMAT`), close `meta`,
+ *    `meta` handle with `STORAGE_HANDOFF_TIMEOUT` and newer `UNSUPPORTED_FORMAT`), release `meta`,
  *    remove volume directory, and remove draft row.
  */
 export async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalOps): Promise<void> {

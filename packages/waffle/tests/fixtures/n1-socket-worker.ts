@@ -51,6 +51,7 @@ import {
 } from "../../vfs/transport/lane-layout.js"
 import { guestModule } from "./publication-wasm.js"
 import { GateState, OpenGate } from "./sibling-open-gate.js"
+import { WaitStat } from "./wait-stat.js"
 
 const wasiSocketModule = guestModule("wasi_snapshot_preview1", [
   { name: "fd_close", parameters: ["i32"] },
@@ -304,7 +305,6 @@ function buildSignalTransport(init: SocketWorkerInit["signals"]): SignalTranspor
 }
 
 const POLL_GATE_TIMEOUT_MS = 20_000
-const WaitStat = { ENTERED: 0, WOKEN: 1, CHANGED: 2, TIMED_OUT: 3, WORDS: 4 } as const
 
 function waitAfterWake(
   gate: Int32Array,

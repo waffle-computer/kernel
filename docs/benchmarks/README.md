@@ -80,11 +80,12 @@ be added to this transfer.
 stock preview1 guest (`tooling/vfs-guest.ts`) in a guest Worker over a real guest lane. Every
 session uses a fresh browser profile on the scratch disk, so storage writes reach the real disk.
 
-Each run executes five sessions, each in its own profile. `project` chains `install`,
-`vite`, `scan` and `reopen`, which build on each other. `edit`, `hot` and `save` each start on an
-empty volume. These isolated cells make up the headline and the comparison gate, because nothing
-one workload leaves in OPFS can move another. The fifth session, `mixed`, runs every workload back
-to back in one profile, the way a user session does, and is reported separately from the headline.
+Each run executes six sessions, each in its own profile. `project` chains `install`,
+`vite`, `scan` and `reopen`, which build on each other. `edit`, `hot`, `save` and `dispose` each
+start on an empty volume. These isolated cells make up the headline and the comparison gate,
+because nothing one workload leaves in OPFS can move another. The sixth session, `mixed`, runs
+every workload but `dispose` back to back in one profile, the way a user session does, and is
+reported separately from the headline. `--session dispose,save` runs only the sessions named.
 
 | Workload  | What it does                                                                                                                                                      |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -95,9 +96,10 @@ to back in one profile, the way a user session does, and is reported separately 
 | `edit`    | 32 scattered 4 KiB writes to a 64 MiB file the reopened kernel has never read, then fsync                                                                         |
 | `hot`     | 2,000 stats and 1 KiB reads and 1,000 appends on files the kernel holds                                                                                           |
 | `save`    | 40 editor saves: write a 16 KiB temporary file, fsync it, rename it over the target, fsync the directory                                                          |
+| `dispose` | Write a 64 MiB file and make it durable, so the I/O Worker holds a handle on every extent, then dispose the kernel                                                 |
 
 Times are the guest's view of each workload, except `reopen`, which the page times from kernel
-start. `settle` is the time a following whole-runtime sync takes to make the workload durable, and
+start, and `dispose`, which the page times until `dispose()` settles. `settle` is the time a following whole-runtime sync takes to make the workload durable, and
 `+settle` is the median of workload plus settle, so a commit that moves across the workload's end
 stays visible. Neither is part of the headline. `save` also reports its write, fsync, rename and
 directory-sync phases. The headline is the geometric mean of the isolated OPFS workload medians.
@@ -107,7 +109,7 @@ its profile and scratch directory before it exits.
 Compare two revisions in one session with `--base <checkout>`: the bench builds the kernel Worker
 and its page and guest code from each checkout, alternates their order run by run, checks that both
 made the same preview1 calls and moved the same bytes, and reports each workload's median of paired ratios, their range and
-their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--browser`, `--port` and `--json`.
+their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--session`, `--browser`, `--port` and `--json`.
 
 ## Large modules
 
