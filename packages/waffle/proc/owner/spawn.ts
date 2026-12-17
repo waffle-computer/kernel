@@ -88,7 +88,7 @@ import {
   type SpawnStartReceiptStore,
 } from "./sigchld.js"
 import type { OwnerTimerStore } from "./timers.js"
-import type { OwnerLimits } from "./limits/store.js"
+import type { ChangedLimits, OwnerLimits } from "./limits/store.js"
 import type { OwnerThreads } from "./threads.js"
 import { checkedRequest } from "./spawn-validate.js"
 import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
@@ -155,6 +155,8 @@ export interface OwnerForkReservation {
   readonly childContextKey?: ContextKey
   /** Child-opened TTY holds acquired during this fork reservation (`endpointId -> refCount`). */
   readonly childTtyHolds: Map<number, number>
+  /** The child's own resource limits once it changed one; `undefined` while they are its parent's. */
+  limits?: ChangedLimits
 }
 
 export const ContinuationKind = {
@@ -1510,7 +1512,6 @@ function registerSpawnProcessTty(
   prepared: PreparedSpawn,
 ): void {
   if (prepared.processKind !== "process") return
-  image.root.limits.inherit(parent.processIdentity.pid, prepared.pid)
   image.root.ttys.onSpawnProcess(
     parent.processIdentity.pid,
     prepared.pid,
@@ -1578,6 +1579,9 @@ function commit(
       },
     )
     registerSpawnProcessTty(image, parent, prepared)
+    // After the last refusal: a spawn that fails leaves no limits behind.
+    if (prepared.processKind === "process")
+      image.root.limits.adopt(prepared.pid, image.root.limits.snapshot(parent.processIdentity.pid))
     const transport = buildOwnerLaunchTransport(
       image,
       reserved,

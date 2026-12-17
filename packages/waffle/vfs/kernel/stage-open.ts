@@ -176,6 +176,7 @@ export async function applyStageOpen(
         `Staged process ${staged.contextKey} retired during open`,
       )
     }
+    staged.fds.requireBelowLimit(action.guestFd ?? action.targetFd)
     staged.fds.installAt(action.targetFd, ofd, {
       cloexec: action.cloexec,
       rights,
@@ -261,6 +262,7 @@ async function installStageFifo(
     authorize: () => ({ base, inheriting: 0n }),
     commit(ofd, options) {
       if (!staged.alive || !parent.alive) throw new VfsErrnoError(Errno.ESRCH)
+      staged.fds.requireBelowLimit(action.guestFd ?? action.targetFd)
       return staged.fds.installAt(action.targetFd, ofd, {
         ...options,
         rights: options.rights! & rights,

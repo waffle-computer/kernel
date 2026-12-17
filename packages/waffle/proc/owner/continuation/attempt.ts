@@ -45,6 +45,7 @@ import {
   type PreparedStage,
 } from "../spawn.js"
 import { isBootAdmissionOpen } from "../../directory/boot-state.js"
+import type { ChangedLimits } from "../limits/store.js"
 import { forkCallerInterrupted, captureForkSignalSnapshot } from "../signals.js"
 import { isLogicalProcessStopped } from "../stop.js"
 import { ThreadImagePhase, type ThreadImage } from "../threads.js"
@@ -224,6 +225,8 @@ class Attempt {
   private readonly cancel = new AbortController()
   private sent = false
   private signals?: ReturnType<typeof captureForkSignalSnapshot>
+  /** The parent's limits at the cut where the child's descriptor table was cloned. */
+  private limits?: ChangedLimits
   private publishReply?: (pid: number) => void
   private staging?: Promise<void>
   private copying?: Promise<PreparedRestore>
@@ -278,6 +281,7 @@ class Attempt {
       }
       if (this.phase !== Phase.STAGING) return
       if (!liveParent(parent)) return void this.retire()
+      this.limits = parent.root.limits.snapshot(parent.handle.pid)
       await this.attach(this.materialize(stage), Phase.STAGING)
     }
     if (this.phase !== Phase.STAGING) return
@@ -328,6 +332,7 @@ class Attempt {
     signal.throwIfAborted()
     const launch = this.materialize(stage)
     this.signals = captureForkSignalSnapshot(this.parent)
+    this.limits = this.parent.root.limits.snapshot(this.parent.handle.pid)
     await this.ticket!.shared!.copy()
     return launch
   }
@@ -456,7 +461,7 @@ class Attempt {
     this.close(undefined)
     try {
       this.publishReply!(child.pid)
-      parent.root.limits.inherit(parent.handle.pid, child.pid)
+      parent.root.limits.adopt(child.pid, this.limits)
       parent.root.ttys.onSpawnProcess(parent.handle.pid, child.pid, false)
       install()
       ticket.adopt(child)

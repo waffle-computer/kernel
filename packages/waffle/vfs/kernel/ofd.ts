@@ -1032,10 +1032,10 @@ export class ProcessFdTable {
     call?: DescriptorBorrow,
   ): number {
     const src = this.requireGrant(oldFd, undefined, options?.expectedSrcIncarnation, call)
-    // Linux's F_DUPFD: a minimum at or above RLIMIT_NOFILE is EINVAL. A plain dup asks for 0
-    // and, like Linux's, fails EMFILE when nothing below the limit is free.
-    const minFd = options?.minFd ?? 0
-    if (minFd > 0 && minFd >= this.openEnd) {
+    // Linux's F_DUPFD: a minimum at or above RLIMIT_NOFILE is EINVAL, even 0. A plain dup has no
+    // minimum and fails EMFILE when nothing below the limit is free.
+    const minFd = options?.minFd
+    if (minFd !== undefined && minFd >= this.openEnd) {
       throw new VfsErrnoError(Errno.EINVAL, "Minimum descriptor is past RLIMIT_NOFILE")
     }
     const attenuate = options?.attenuateWasiBase
@@ -1046,7 +1046,7 @@ export class ProcessFdTable {
     const grant =
       attenuate === undefined ? src.grant : narrowGrant(src.grant, attenuate, src.grant.inheriting)
     return this.install(src.ofd, {
-      minFd: options?.minFd ?? 0,
+      minFd,
       cloexec: options?.cloexec ?? false,
       rights,
       grant: withoutPreopen(grant),
@@ -1065,6 +1065,8 @@ export class ProcessFdTable {
       readonly expectedDestIncarnation?: number
       /** Close `oldFd` in the same turn: `fd_renumber` and exact placement. */
       readonly move?: boolean
+      /** `false` places an inherited descriptor, which may lie past `RLIMIT_NOFILE`. */
+      readonly limited?: boolean
     },
   ): number {
     const src = this.require(oldFd)
@@ -1090,8 +1092,9 @@ export class ProcessFdTable {
     }
     if (options?.move) return this.move(src, newFd)
     // EMFILE, like Linux's expand_files: EBADF here means a stale source, which the guest's
-    // table evicts. `dupTo` and `dup2ForSpawn` report this one as dup2's EBADF.
-    if (newFd >= this.openEnd && newFd < this.maxFds) {
+    // table evicts. `dupTo` reports this one as dup2's EBADF.
+    const limited = options?.limited ?? true
+    if (limited && newFd >= this.openEnd && newFd < this.maxFds) {
       throw new VfsErrnoError(Errno.EMFILE, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
     }
     return this.installAt(newFd, src.ofd, {
@@ -1151,7 +1154,17 @@ export class ProcessFdTable {
     this.trackReclaim(src.ofd.drop())
   }
 
-  /** POSIX `posix_spawn_file_actions_adddup2`: clears `FD_CLOEXEC` even when `oldFd === newFd`. */
+  /** `dup2`'s and `addopen`'s target check: a number at or above `RLIMIT_NOFILE` is `EBADF`. */
+  requireBelowLimit(fd: number): void {
+    if (fd < this.openEnd) return
+    throw new VfsErrnoError(Errno.EBADF, `Target descriptor ${fd} is past RLIMIT_NOFILE`)
+  }
+
+  /**
+   * POSIX `posix_spawn_file_actions_adddup2`: clears `FD_CLOEXEC` even when `oldFd === newFd`.
+   * `RLIMIT_NOFILE` is the caller's to check (`requireBelowLimit`): exact staging places a guest's
+   * target in a kernel slot with another number until the child binds it.
+   */
   dup2ForSpawn(oldFd: number, newFd: number): ProcessFdEntry {
     const src = this.require(oldFd)
     if (oldFd === newFd) {
@@ -1159,10 +1172,12 @@ export class ProcessFdTable {
       this.syncSlot(src)
       return src
     }
-    if (newFd >= this.openEnd) {
-      throw new VfsErrnoError(Errno.EBADF, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
-    }
-    this.dup2(oldFd, newFd, { cloexec: false })
+    this.installAt(newFd, src.ofd, {
+      cloexec: false,
+      rights: src.rights,
+      grant: withoutPreopen(src.grant),
+      retain: true,
+    })
     return this.require(newFd)
   }
 

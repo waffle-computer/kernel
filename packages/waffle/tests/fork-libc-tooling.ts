@@ -25,6 +25,7 @@ export interface ForkToolRunner {
 export const forkProcFixtures: readonly string[] = [
   "libc-fork-proc",
   "libc-fork-self",
+  "libc-fork-limits",
   "procfs-comm",
 ]
 

@@ -42,7 +42,7 @@ export interface ResourceLimit {
 
 /** Linux's `struct rlimit64` in guest memory: `cur` then `max`, little-endian u64 each. */
 export const RLIMIT_RECORD_BYTES = 16
-const RLIMIT_MAX_OFFSET = 8
+export const RLIMIT_MAX_OFFSET = 8
 
 const UNLIMITED: ResourceLimit = Object.freeze({ cur: RLIM_INFINITY, max: RLIM_INFINITY })
 

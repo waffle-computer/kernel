@@ -11,7 +11,7 @@ import {
   Resource,
   type ResourceLimit,
 } from "../core/control/resource-limits.ts"
-import { EFAULT, ENOSYS } from "../core/control/errno.ts"
+import { EFAULT } from "../core/control/errno.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import { RIGHT_FD_READ } from "../core/rights.ts"
 import { SlotKind } from "../core/slot-kind.ts"
@@ -107,11 +107,11 @@ describe("the process owner's limit store", () => {
   test("a child starts with its parent's limits and drops them when it dies", () => {
     const limits = new OwnerLimits()
     limits.exchange(PID, Resource.NPROC, limit(4n, 8n))
-    limits.inherit(PID, PID + 1)
+    limits.adopt(PID + 1, limits.snapshot(PID))
     expect(limits.get(PID + 1, Resource.NPROC)).toEqual(limit(4n, 8n))
     limits.exchange(PID + 1, Resource.NPROC, limit(2n, 2n))
     expect(limits.get(PID, Resource.NPROC)).toEqual(limit(4n, 8n))
-    limits.inherit(PID + 5, PID + 1)
+    limits.adopt(PID + 1, limits.snapshot(PID + 5))
     expect(limits.get(PID + 1, Resource.NPROC)).toEqual(DEFAULT_TASK_LIMIT)
     limits.exchange(PID + 2, Resource.CORE, limit(0n, 0n))
     limits.reconcileDeadProcesses(new Set([PID]))
@@ -131,7 +131,7 @@ describe("the process owner's limit store", () => {
   test("keeps RLIMIT_SIGPENDING per process, readable by the owner that will queue signals", () => {
     const limits = new OwnerLimits()
     limits.exchange(PID, Resource.SIGPENDING, limit(2n, 8n))
-    limits.inherit(PID, PID + 1)
+    limits.adopt(PID + 1, limits.snapshot(PID))
     limits.exchange(PID + 1, Resource.SIGPENDING, limit(1n, 8n))
     expect(limits.get(PID, Resource.SIGPENDING)).toEqual(limit(2n, 8n))
     expect(limits.get(PID + 1, Resource.SIGPENDING)).toEqual(limit(1n, 8n))
@@ -175,13 +175,22 @@ describe("RLIMIT_NOFILE in the descriptor table", () => {
     fds.close(first)
     expect(pipeEnd(fds)).toBe(0)
     expectErrno(() => fds.dup2(first, 3), Errno.EMFILE)
-    expectErrno(() => fds.dup2ForSpawn(first, 3), Errno.EBADF)
+    expectErrno(() => fds.requireBelowLimit(3), Errno.EBADF)
     expectErrno(() => fds.dup(first, { minFd: 2 }), Errno.EINVAL)
     expect(fds.fileLimit.exchange(limit(4n, 4n))).toEqual(limit(2n, 4n))
     expect(fds.dup2(first, 3)).toBe(3)
     expectErrno(() => fds.dup(first, { minFd: 1 }), Errno.EMFILE)
     fds.close(second)
     expect(fds.dup(first, { minFd: 1 })).toBe(1)
+    await fds.closeAll()
+  })
+
+  test("with a soft limit of 0, F_DUPFD from 0 is EINVAL and dup is EMFILE", async () => {
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 1 })
+    const open = pipeEnd(fds)
+    fds.fileLimit.exchange(limit(0n, 4n))
+    expectErrno(() => fds.dup(open, { minFd: 0 }), Errno.EINVAL)
+    expectErrno(() => fds.dup(open), Errno.EMFILE)
     await fds.closeAll()
   })
 
@@ -196,7 +205,9 @@ describe("RLIMIT_NOFILE in the descriptor table", () => {
 })
 
 describe("runtime_proc.prlimit", () => {
-  function host(options: { readonly childMode?: boolean } = {}) {
+  const OTHER_LIVE_PID = PID + 1
+
+  function host() {
     const memory = new ArrayBuffer(64)
     const owner = new OwnerLimits()
     let fileLimit = DEFAULT_FILE_LIMIT
@@ -209,6 +220,10 @@ describe("runtime_proc.prlimit", () => {
           calls.push(resource)
           return owner.exchange(pid, resource, next)
         },
+        getsid: (_caller, pid) => {
+          if (pid !== OTHER_LIVE_PID) throw new ProcessError(ProcessErrno.SRCH, "unknown process")
+          return PID
+        },
       },
       fs: {
         exchangeFileLimit: (next) => {
@@ -217,7 +232,6 @@ describe("runtime_proc.prlimit", () => {
           return previous
         },
       },
-      inChildMode: () => options.childMode === true,
       view: (ptr, length) => {
         if (ptr + length > memory.byteLength) throw new ProcessError(EFAULT, "fault")
         return new DataView(memory, ptr, length)
@@ -256,19 +270,14 @@ describe("runtime_proc.prlimit", () => {
   test("refuses another process, an unknown resource and a bad span before any change", () => {
     const h = host()
     h.write(NEW, limit(1n, 1n))
-    expect(runPrlimit(h.prlimitHost, PID + 1, Resource.CORE, NEW, OLD)).toBe(-ProcessErrno.PERM)
+    const on = (pid: number, resource: number) => () =>
+      runPrlimit(h.prlimitHost, pid, resource, NEW, OLD)
+    expect(on(OTHER_LIVE_PID, Resource.CORE)()).toBe(-ProcessErrno.PERM)
+    // Linux looks the process up before it checks the resource.
+    expect(on(-1, 16)()).toBe(-ProcessErrno.SRCH)
+    expectProcessErrno(on(OTHER_LIVE_PID + 1, 16), ProcessErrno.SRCH)
     expect(runPrlimit(h.prlimitHost, 0, 16, NEW, OLD)).toBe(-ProcessErrno.INVAL)
     expect(() => runPrlimit(h.prlimitHost, 0, Resource.CORE, NEW, 60)).toThrow(ProcessError)
     expect(h.calls).toEqual([])
-  })
-
-  test("a fork-to-exec child reads its parent's limits but cannot change them", () => {
-    const h = host({ childMode: true })
-    expect(runPrlimit(h.prlimitHost, 0, Resource.NPROC, 0, OLD)).toBe(0)
-    expect(h.read(OLD)).toEqual(DEFAULT_TASK_LIMIT)
-    h.write(NEW, limit(1n, 1n))
-    expect(runPrlimit(h.prlimitHost, 0, Resource.NPROC, NEW, OLD)).toBe(-ENOSYS)
-    expect(runPrlimit(h.prlimitHost, 0, Resource.NOFILE, NEW, OLD)).toBe(0)
-    expect(h.fileLimit()).toEqual(limit(1n, 1n))
   })
 })

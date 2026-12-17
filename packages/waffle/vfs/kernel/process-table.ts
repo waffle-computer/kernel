@@ -432,12 +432,12 @@ export class FsContextTable {
     const source = exec.source
     const slots = exec.populate(child.fds)
     child.fds.finishExecHolds()
+    child.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     if (!slots) {
       child.exec = { source, explicitEntries: exec.explicitEntries() }
       return
     }
     child.caller = cloneCaller(source.caller, contextKey)
-    child.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     const previous = child.cwdRef
     child.cwdRef = source.cwdRef ? this.engine.cloneRetainedDirectory(source.cwdRef) : undefined
     child.cwdGeneration++
@@ -737,6 +737,8 @@ export class FsContextTable {
         runState.wasiRightsByKfd.delete(action.fd)
         return
       case StageActionKind.DUP2: {
+        if (action.oldFd !== action.newFd)
+          staged.fds.requireBelowLimit(action.guestFd ?? action.newFd)
         staged.fds.dup2ForSpawn(action.oldFd, action.newFd)
         if (action.oldFd === action.newFd) return
         const inherited = runState.wasiRightsByKfd.get(action.oldFd)
@@ -759,6 +761,7 @@ export class FsContextTable {
         runState.guestFds.delete(action.fd)
         return
       case StageActionKind.GUEST_DUP2:
+        staged.fds.requireBelowLimit(action.newFd)
         applyGuestDup2(runState.guestFds, action.oldFd, action.newFd, action.kernelFd)
         return
       case StageActionKind.GUEST_CLOSE_FROM:

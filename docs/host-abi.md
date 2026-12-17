@@ -692,11 +692,11 @@ below that limit and keeps the numbers above it for the runtime's own descriptor
 calls cannot reach. A descriptor table without a kernel numbers up to `0x7fffffff`.
 
 `fd_dup` uses bit 1, EXACT, to choose between two forms. Without EXACT it binds the lowest free
-descriptor at or above `target`, as `F_DUPFD` does. A `target` above the process's highest
-descriptor number returns `-EINVAL`, and a valid `target` with no free descriptor at or above it returns `-EMFILE`
+descriptor at or above `target`, as `F_DUPFD` does. A `target` at or above `RLIMIT_NOFILE`'s soft
+limit, even 0, returns `-EINVAL`, where `runtime_proc.dup` returns `-EMFILE`, and a valid `target` with no free descriptor at or above it returns `-EMFILE`
 (`-33`). With EXACT it binds exactly `target`, as `dup3` does. The new binding is in place at
 `target` before the replaced binding's close cleanup and release run; both always run, and a
-failure in either goes to the table's teardown owner and does not fail the call. An EXACT `target` above the highest descriptor number returns `-EBADF` (`-8`), and `target == fd` returns
+failure in either goes to the table's teardown owner and does not fail the call. An EXACT `target` at or above the soft limit returns `-EBADF` (`-8`), and `target == fd` returns
 `-EINVAL`, because a same-number `dup2` changes nothing and libc answers it itself. The new
 binding has the flag only when bit 0 is set. It shares the source's description and rights,
 but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bits return
@@ -3252,10 +3252,11 @@ the call replaces the limit, and with `old_ptr` it writes the limit as it was be
 Both spans are checked before anything changes, so a refused or faulting call changes nothing.
 It returns 0 or a negative errno:
 
+- a `pid` that names no process, or is negative, is `-71` (`ESRCH`), checked before the resource;
+- a `pid` of another live process is `-63` (`EPERM`). Linux lets a process with the same
+  credentials change another's limits; Waffle has no use for that yet;
 - a `resource` outside Linux's 0 to 15 is `-28` (`EINVAL`), as is a soft limit above its hard
   limit;
-- a `pid` other than 0 or the caller's own is `-63` (`EPERM`). Linux lets a process with the
-  same credentials change another's limits; Waffle has no use for that yet;
 - raising a hard limit is `-63` (`EPERM`), since no Waffle process holds `CAP_SYS_RESOURCE`.
   Lowering one is allowed and cannot be undone, as on Linux.
 
@@ -3263,23 +3264,32 @@ It returns 0 or a negative errno:
 | -------- | ------------------------- | -------- |
 | `RLIMIT_NOFILE` (7) | 4096, the descriptor table's size; a hard limit above it is `EPERM` | yes |
 | `RLIMIT_NPROC` (6) | 33: the main thread and the 32 secondary threads of [Thread limits](#thread-limits) | yes, per process |
-| `RLIMIT_STACK` (3) | `RLIM_INFINITY`; libc reports the smaller of this and the stack the program was linked with | no |
+| `RLIMIT_STACK` (3) | `RLIM_INFINITY`. libc does not read it: a program's stack is fixed when it is linked, so libc keeps this limit with the program, starting at that size | no; stored and reported |
 | every other resource | `RLIM_INFINITY` | no; stored and reported |
 
 `RLIMIT_NOFILE` lives in the filesystem kernel beside the descriptor table it bounds. A new
 descriptor, from `open`, `dup`, `pipe`, `socket` or any other call, takes the lowest free number
 below the soft limit, and none free is `EMFILE`. `dup2` and `dup3` onto a number at or above it
-are `EBADF`, and `fcntl(F_DUPFD)` from such a number is `EINVAL`. Lowering the limit leaves
-descriptors above it open and usable.
+are `EBADF`, and `fcntl(F_DUPFD)` from such a number is `EINVAL`. At a soft limit of 0 that
+includes `F_DUPFD` from 0, while `dup` is `EMFILE`. Lowering the limit leaves descriptors above
+it open and usable, and a child inherits them.
+
+A `posix_spawn` file action's target is bounded the same way: `adddup2` or `addopen` at or above
+the limit the child starts with fails the spawn with `EBADF`. The actions run in order, so an
+earlier action's error comes first, and `addopen` reports a path it cannot open before its
+target.
 
 `RLIMIT_NPROC` counts the tasks of the calling process only, where Linux counts every task of
 the user: a thread spawn that would make the process's main thread and secondary threads exceed
-the soft limit returns `-EAGAIN` (`-6`) at once. The page-wide image limit still applies.
+the soft limit returns `-EAGAIN` (`-6`) at once. It limits `pthread_create` only: `fork` and
+`posix_spawn` start a process with a count of its own, so they never fail because of it, as they
+can on Linux. The page-wide image limit still applies.
 
 A child created by `spawn`, `posix_spawn` or `fork` starts with its parent's limits, and `exec`
-keeps them. Between `fork` and `exec`, a child that runs on its parent's Worker reads its
-parent's limits, which are its own until `exec`; a change other than `RLIMIT_NOFILE` there
-returns `-52` (`ENOSYS`), as arming a timer does.
+keeps them. A fork of a threaded program takes every limit at one moment, while its other
+threads are stopped. A child can change its limits between `fork` and `exec`, as a shell's
+`(ulimit -c 0; exec program)` does: the new program keeps the change, and the parent never sees
+it.
 
 Linking without the Waffle process profile leaves `getrlimit`, `setrlimit` and `prlimit` in libc
 returning `ENOSYS`.

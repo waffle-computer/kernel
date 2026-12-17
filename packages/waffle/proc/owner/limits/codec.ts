@@ -12,7 +12,11 @@ import {
   Uint8ArrayConstructor,
 } from "../../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../../types.ts"
-import { RLIMIT_RECORD_BYTES, type ResourceLimit } from "../../../core/control/resource-limits.ts"
+import {
+  RLIMIT_MAX_OFFSET,
+  RLIMIT_RECORD_BYTES,
+  type ResourceLimit,
+} from "../../../core/control/resource-limits.ts"
 
 const REQUEST_VERSION = 1
 const U64_BITS = 64
@@ -33,7 +37,6 @@ const PrlimitFrame = objectFreeze({
   MAX: 18,
   BYTES: 26,
 } as const)
-const RECORD_MAX_OFFSET = 8
 
 export interface DecodedLimitOwnerRequest {
   readonly kind: typeof LimitOwnerRequestKind.PRLIMIT
@@ -95,7 +98,7 @@ export function decodeLimitReply(bytes: Uint8Array): ResourceLimit {
   const view = frameView(bytes)
   return {
     cur: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, 0, true)),
-    max: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, RECORD_MAX_OFFSET, true)),
+    max: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, RLIMIT_MAX_OFFSET, true)),
   }
 }
 
@@ -104,6 +107,6 @@ export function encodeLimitReply(limit: ResourceLimit): Uint8Array {
   const bytes = new Uint8ArrayConstructor(RLIMIT_RECORD_BYTES)
   const view = frameView(bytes)
   dataViewSetBigInt64(view, 0, limit.cur, true)
-  dataViewSetBigInt64(view, RECORD_MAX_OFFSET, limit.max, true)
+  dataViewSetBigInt64(view, RLIMIT_MAX_OFFSET, limit.max, true)
   return bytes
 }

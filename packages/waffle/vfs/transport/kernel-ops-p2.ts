@@ -166,8 +166,13 @@ function handleFileLimit(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): void {
+  if ((req.flags & ~FileLimitFlagBit.SET) !== 0)
+    throw new VfsErrnoError(Errno.EINVAL, `Unknown FILE_LIMIT flags ${req.flags}`)
+  // A lane argument arrives signed, and RLIM_INFINITY is all ones.
   const next =
-    (req.flags & FileLimitFlagBit.SET) === 0 ? undefined : { cur: req.arg0, max: req.arg1 }
+    (req.flags & FileLimitFlagBit.SET) === 0
+      ? undefined
+      : { cur: BigInt.asUintN(64, req.arg0), max: BigInt.asUintN(64, req.arg1) }
   const previous = host.processTable.exchangeFileLimit(contextKey, next)
   const payload = host.getPayloadView()
   writeLimitRecord(
@@ -225,6 +230,7 @@ function dup2Into(
     cloexec,
     isDup3,
     move,
+    limited: (req.flags & Dup2Flag.UNLIMITED) === 0,
     ...(expectedSrcIncarnation !== undefined ? { expectedSrcIncarnation } : {}),
     ...(expectedDestIncarnation !== undefined ? { expectedDestIncarnation } : {}),
   })

@@ -835,6 +835,23 @@ test("a duplicate refused by RLIMIT_NOFILE leaves its source open", () => {
   })
 })
 
+test("a process starts with descriptors above its lowered RLIMIT_NOFILE, shared or not", () => {
+  withWasiHarness((h) => {
+    const fd = h.openFile("/inherited.txt", "data")
+    const soft = fd + 1
+    h.fs.exchangeFileLimit({ cur: BigInt(soft), max: BigInt(soft) })
+    const source = h.wasi.descriptors.get(fd)!
+    h.wasi.descriptors.inherit(soft + 1, source)
+    h.wasi.descriptors.restore(soft + 2, source)
+    for (const inherited of [soft + 1, soft + 2]) {
+      const kernelFd = descriptorKernelFd(h.wasi.descriptors.get(inherited)!)!
+      expect(kernelFd).toBe(inherited)
+      expect(h.fs.client.readSlot(kernelFd)).toBeDefined()
+    }
+    expect(h.wasi.descriptors.dupTo(soft + 1, soft + 3, false)).toBe(-EBADF)
+  })
+})
+
 test("exportBindings preserves per-slot kernel rights differences in both sibling orderings", async () => {
   await withAsyncWasiHarness(async (parent) => {
     const fdWritable = parent.openFile("/rights-transfer.txt", "01234567")

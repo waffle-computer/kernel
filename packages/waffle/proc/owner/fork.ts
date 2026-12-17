@@ -67,6 +67,7 @@ import { type OwnerControlType, OwnerPageType } from "./message-types.js"
 import { requestNeedsAttachment } from "./attachment.js"
 import { isBootAdmissionOpen } from "../directory/boot-state.js"
 import { addLogicalMember, isOrphanedProcessGroupLive, requestLogicalStop } from "./stop.js"
+import type { ChangedLimits } from "./limits/store.js"
 import { ResourceKind } from "./resource-kind.js"
 
 /** Whether a request body needs a launch attachment before Turn P. */
@@ -578,6 +579,7 @@ export async function serveForkExec(
       prepared,
       resolved.effectiveCwd,
       stage,
+      reservation.limits,
     )
     transport = committed.transport
     publishedStamp = committed.stamp
@@ -643,6 +645,7 @@ function commitForkExec(
   prepared: PreparedSpawn,
   effectiveCwd: string,
   stage: PreparedStage,
+  limits: ChangedLimits | undefined,
 ): { readonly transport: OwnerLaunchTransport; readonly stamp: DirectoryStampUnit } {
   const parent = checkSource(image)
   joinedJob(image, parent.job)
@@ -661,7 +664,7 @@ function commitForkExec(
       checkParent: (liveParent) => checkLiveParent(image, liveParent, false, true),
     },
   )
-  image.root.limits.inherit(parent.processIdentity.pid, pid)
+  image.root.limits.adopt(pid, limits ?? image.root.limits.snapshot(parent.processIdentity.pid))
   image.root.ttys.onSpawnProcess(parent.processIdentity.pid, pid, false)
   const transport = buildOwnerLaunchTransport(
     image,

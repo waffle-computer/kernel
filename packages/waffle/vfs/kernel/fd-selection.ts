@@ -80,6 +80,8 @@ export function exportsBySlot(source: ProcessFdTable, entry: ProcessFdEntry): bo
  */
 export class OpenFileLimit {
   #limit: ResourceLimit = DEFAULT_FILE_LIMIT
+  /** The soft limit as a plain number, for the descriptor allocator. */
+  #end = MAX_OPEN_FDS_PER_PROCESS
 
   get limit(): ResourceLimit {
     return this.#limit
@@ -93,17 +95,18 @@ export class OpenFileLimit {
     if (refusal === LimitRefusal.NOT_PERMITTED)
       throw new VfsErrnoError(Errno.EPERM, "RLIMIT_NOFILE hard limit cannot rise")
     const previous = this.#limit
-    this.#limit = next
+    this.inherit(next)
     return previous
   }
 
   /** A new process's limit: a spawned or forked child's parent's, an exec successor's source's. */
   inherit(limit: ResourceLimit): void {
     this.#limit = limit
+    this.#end = softLimitCount(limit, MAX_OPEN_FDS_PER_PROCESS)
   }
 
   /** The first number a new descriptor may not take in a table of `capacity` descriptors. */
   end(capacity: number): number {
-    return softLimitCount(this.#limit, capacity)
+    return Math.min(this.#end, capacity)
   }
 }

@@ -633,6 +633,18 @@ export const EndpointReadiness = objectFreeze({
 /** `ENDPOINT_IO` `POLL` packs the readable byte count above the readiness bits. */
 export const ENDPOINT_POLL_NBYTES_SHIFT = 8n
 
+/** `DUP` flag bits. */
+export const DupFlag = objectFreeze({
+  CLOEXEC: 1,
+  /** `arg2` narrows the new slot's WASI rights base. */
+  ATTENUATE: 2,
+  /**
+   * `F_DUPFD`: `arg0`'s high half is the lowest fd the new slot may take, even 0. A minimum at or
+   * above `RLIMIT_NOFILE` is `EINVAL`, where a plain `dup` with no free fd is `EMFILE`.
+   */
+  MINIMUM: 4,
+} as const)
+
 /** `DUP2` flag bits, beside `OpenFlagBit.CLOEXEC`. */
 export const Dup2Flag = objectFreeze({
   /** `dup3`: refuse `oldFd === newFd`. */
@@ -649,6 +661,11 @@ export const Dup2Flag = objectFreeze({
    * `CLOSE`; the reply's `ReplyFlagBit.RELEASE_HERE` covers the replaced end.
    */
   REPLACED_HELD: 8,
+  /**
+   * Place a descriptor the process starts with. `RLIMIT_NOFILE` bounds the descriptors a process
+   * asks for, not the ones it inherits, which may lie above a lowered limit.
+   */
+  UNLIMITED: 16,
 } as const)
 
 export const NarrowGrantFlag = objectFreeze({

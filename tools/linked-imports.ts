@@ -401,6 +401,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-fork-limits"],
+    {
+      runtime_fs: "cwd_route getcwd",
+      runtime_proc:
+        "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get environ_get environ_sizes_get fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["procfs-comm"],
     {
       runtime_fs: "cwd_route fd_filestat_ext getcwd path_open_mode path_truncate",
@@ -655,7 +665,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
       runtime_proc:
-        "clock_nanosleep exec fd_cloexec fd_dup job_of poll prlimit release_start_status signal spawn start_status waitid",
+        "clock_nanosleep dup exec fd_cloexec fd_dup job_of poll prlimit release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_write poll_oneoff proc_exit",
     },

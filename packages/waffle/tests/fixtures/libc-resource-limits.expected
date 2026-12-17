@@ -2,11 +2,28 @@ initial soft<=hard: 1
 lowered nofile=8/16
 raise hard: -1 EPERM
 soft above hard: -1 EINVAL
+infinite hard: -1 EPERM
+infinite soft: -1 EINVAL
+infinite both: -1 EPERM
+after refusals nofile=8/16
 unknown resource: -1 EINVAL
+negative pid: -1 ESRCH
+missing pid: -1 ESRCH
+missing pid, unknown resource: -1 ESRCH
 fill: errno EMFILE, all below soft=1
 dup2 past soft: -1 EBADF
 F_DUPFD past soft: -1 EINVAL
+F_DUPFD 0 at soft 0: -1 EINVAL
+dup at soft 0: -1 EMFILE
 write above lowered soft: ok
+redirected child runs
+adddup2 below soft: ok
+redirected child runs
+addopen below soft: ok
+adddup2 at soft: EBADF
+adddup2 past soft: EBADF
+addopen at soft: EBADF
+addopen past soft: EBADF
 core=0/0
 spawned core=0/0
 spawned nofile=8/16

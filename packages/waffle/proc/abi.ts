@@ -536,10 +536,7 @@ export class ProcessABI {
             () => -EINTR,
           ),
         ),
-      dup: (fd) => {
-        this.assertNotLanding()
-        return options.descriptors.dup(fd! >>> 0)
-      },
+      dup: (fd) => this.result(() => options.descriptors.dup(fd! >>> 0)),
       fd_dup: (fd, target, flags) => this.result(() => this.fdDup(fd!, target!, flags!)),
       fd_cloexec: (fd, mode) => this.result(() => this.fdCloexec(fd!, mode!)),
       fill_stdio: (fd) => this.result(() => this.fillStdio(fd! >>> 0)),
@@ -1193,7 +1190,6 @@ export class ProcessABI {
       pid: this.options.pid,
       service: this.options.service,
       fs: this.options.fs,
-      inChildMode: () => this.childMode !== undefined,
       view: (ptr, length) => this.view(ptr, length),
     }
   }

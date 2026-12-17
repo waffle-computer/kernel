@@ -691,8 +691,8 @@ export interface DescriptorControl {
   /** `releaseHandle` each of `handles`, closing the kernel slots they free in one kernel call. */
   releaseHandles(handles: readonly FileHandle[]): void
   /**
-   * Duplicate `srcHandle`'s kernel fd to the lowest free fd at or above `minFd` (default `0`), into
-   * a new owned `FileHandle`. Negative = -WASI errno.
+   * Duplicate `srcHandle`'s kernel fd to the lowest free fd, into a new owned `FileHandle`: at or
+   * above `minFd` for `F_DUPFD`, any for a plain `dup` without one. Negative = -WASI errno.
    */
   dupHandle(
     srcHandle: FileHandle,
@@ -707,7 +707,8 @@ export interface DescriptorControl {
    * Place `srcHandle`'s slot at fd `target`, replacing any slot there (`DUP2`). A copy binds a new
    * owned `FileHandle`; `move` closes the source slot in the same kernel turn and re-points
    * `srcHandle` at `target`. `replaced`, the handle bound to the slot `target` held, is forgotten
-   * without a close. Negative = -WASI errno.
+   * without a close. `limited` is a guest's own `dup2`: a copy at or above `RLIMIT_NOFILE` is
+   * -EMFILE. Bindings a process starts with are placed without it. Negative = -WASI errno.
    */
   placeHandle(
     srcHandle: FileHandle,
@@ -715,6 +716,7 @@ export interface DescriptorControl {
     options: {
       readonly cloexec: boolean
       readonly move: boolean
+      readonly limited: boolean
       readonly replaced?: FileHandle
     },
   ): KernelBinding | number

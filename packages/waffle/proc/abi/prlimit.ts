@@ -1,6 +1,7 @@
 import {
   isResource,
   Resource,
+  RLIMIT_MAX_OFFSET,
   RLIMIT_RECORD_BYTES,
   type ResourceLimit,
 } from "../../core/control/resource-limits.js"
@@ -10,7 +11,6 @@ import { bigIntAsUintN, dataViewGetBigInt64, dataViewSetBigInt64 } from "../intr
 import { ProcessErrno } from "../types.js"
 
 const U64_BITS = 64
-const RECORD_MAX_OFFSET = 8
 
 /** The process owner's half of `prlimit`: every resource but `RLIMIT_NOFILE`. */
 export interface LimitService {
@@ -19,6 +19,8 @@ export interface LimitService {
    * it first. Returns the limit before the call; throws a `ProcessError`.
    */
   prlimit?(pid: number, resource: number, next?: ResourceLimit): ResourceLimit
+  /** The session of `pid` as the caller `callerPid` sees it; throws `SRCH` for no such process. */
+  getsid?(callerPid: number, pid: number): number
 }
 
 export interface PrlimitHost {
@@ -28,8 +30,6 @@ export interface PrlimitHost {
   readonly pid: number
   readonly service: LimitService
   readonly fs: Pick<FileSystem, "exchangeFileLimit">
-  /** A fork-to-exec child, running on its parent's owner record until it execs. */
-  readonly inChildMode: () => boolean
   /** A view of guest memory; a span outside it throws `EFAULT`. */
   readonly view: (ptr: number, length: number) => DataView
 }
@@ -47,8 +47,8 @@ export function runPrlimit(
   newPtr: number,
   oldPtr: number,
 ): number {
+  if (pid !== 0 && pid !== host.guestPid()) return -otherProcessErrno(host, pid)
   if (!isResource(resource)) return -ProcessErrno.INVAL
-  if (pid !== 0 && pid !== host.guestPid()) return -ProcessErrno.PERM
   const next = newPtr === 0 ? undefined : readRecord(host.view(newPtr, RLIMIT_RECORD_BYTES))
   const out = oldPtr === 0 ? undefined : host.view(oldPtr, RLIMIT_RECORD_BYTES)
   const previous =
@@ -60,16 +60,23 @@ export function runPrlimit(
   return 0
 }
 
+/** `PERM` for another live process, whose limits Waffle does not let a process reach; else `SRCH`. */
+function otherProcessErrno(host: PrlimitHost, pid: number): number {
+  if (pid < 0 || !host.service.getsid) return ProcessErrno.SRCH
+  host.service.getsid(host.pid, pid)
+  return ProcessErrno.PERM
+}
+
 function readRecord(view: DataView): ResourceLimit {
   return {
     cur: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, 0, true)),
-    max: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, RECORD_MAX_OFFSET, true)),
+    max: bigIntAsUintN(U64_BITS, dataViewGetBigInt64(view, RLIMIT_MAX_OFFSET, true)),
   }
 }
 
 function writeRecord(view: DataView, limit: ResourceLimit): void {
   dataViewSetBigInt64(view, 0, limit.cur, true)
-  dataViewSetBigInt64(view, RECORD_MAX_OFFSET, limit.max, true)
+  dataViewSetBigInt64(view, RLIMIT_MAX_OFFSET, limit.max, true)
 }
 
 function exchangeFileLimit(
@@ -86,8 +93,5 @@ function exchangeOwnerLimit(
   next: ResourceLimit | undefined,
 ): ResourceLimit | number {
   if (!host.service.prlimit) return ENOSYS
-  // Between fork and exec the child has no owner record of its own. Its limits are the parked
-  // parent's, so a read answers from the parent; a change has nowhere to live until exec.
-  if (host.inChildMode() && next) return ENOSYS
   return host.service.prlimit(host.pid, resource, next)
 }
