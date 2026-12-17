@@ -95,7 +95,7 @@ import { syntheticFileText } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 import type { TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { ResourceKind } from "./resource-kind.js"
-import type { ThreadSignals } from "./thread-signals/pending.ts"
+import type { SharedDefaultAction, ThreadSignals } from "./thread-signals/pending.ts"
 export { checkedRequest }
 
 /** One process directory the page adopted, with the shared allocators its spawns draw from. */
@@ -142,10 +142,13 @@ export interface OwnerRoot {
    */
   readonly onSignalRouted?: (pid: number, signal: number) => void
   /**
-   * Invoked when routing ran `signal`'s terminating default because a secondary left it unblocked,
-   * so the page revokes `fatalPids`. It may run inside another owner turn.
+   * Ends or stops `row`'s process on the default of a signal routing took from it, because a
+   * secondary left the signal unblocked. It may run inside another owner turn.
    */
-  readonly onSignalFatal?: (fatalPids: readonly number[], signal: number) => void
+  readonly runSharedDefault?: (
+    row: ReturnType<typeof directoryState>,
+    action: SharedDefaultAction,
+  ) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */

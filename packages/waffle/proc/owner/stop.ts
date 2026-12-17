@@ -52,6 +52,7 @@ import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
 import {
   discardThreadSignals,
+  type SharedDefaultAction,
   sweepThreadDisposition,
   type ThreadDelivery,
 } from "./thread-signals/pending.ts"
@@ -992,6 +993,21 @@ export function stopForDelivery(root: OwnerRoot, selfRow: DirectoryProcess, sign
   const pgid = controlLoad(selfRow.membership, 0)
   if (signal === Signal.SIGSTOP || !isOrphanedProcessGroupLive(root.directory, sid, pgid))
     requestLogicalStop(root, logicalPid, signal, allRows)
+}
+
+/**
+ * End or stop `row`'s process on a default routing took for it (`OwnerRoot.runSharedDefault`),
+ * and tell the page of a stop. Returns the fatal pids to report.
+ */
+export function runSharedDefault(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  { signal, stop }: SharedDefaultAction,
+): number[] {
+  if (!stop) return terminateForDelivery(root, row, signal, [])
+  stopForDelivery(root, row, signal)
+  root.onSignalRouted?.(row.pid, signal)
+  return []
 }
 
 function claimSiblingFatal(

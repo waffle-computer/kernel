@@ -371,10 +371,8 @@ describe("a default that ends or stops the process", () => {
       kind: ProcessExitKind.SIGNALED,
       code: Signal.SIGTERM,
     })
-    await eventually(
-      () => f.noticesSince(noticed).some((m) => m.fatalPids.includes(f.child.pid)),
-      true,
-    )
+    const pageHears = () => f.noticesSince(noticed).some((m) => m.fatalPids.includes(f.child.pid))
+    await eventually(pageHears, true)
   })
 
   test("a stop signal is taken for the process, not left pending", async () => {

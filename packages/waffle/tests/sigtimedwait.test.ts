@@ -432,7 +432,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       claimQueuedSignal: (_pid, signo) => {
         claimed.push(signo)
         Atomics.store(hint, 0, NO_THREAD_SIGNAL)
-        return { code: SiCode.SI_USER, pid: 3, status: 0 }
+        return { code: SiCode.SI_TKILL, pid: 3, uid: 0, value: 0 }
       },
     })
     let handled = 0

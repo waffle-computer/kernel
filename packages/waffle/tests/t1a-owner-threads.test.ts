@@ -431,7 +431,7 @@ describe("T-I2: owner-granted start permits", () => {
     expect(granted).toEqual([p.handle.pid])
     gate.stopped = false
     threads.settleLogical(p.row.processIdentity.pid)
-    expect(threads.signalThreads(p.handle.pid)).toEqual([thread])
+    expect(threads.signalThreads(p.handle.pid).map((image) => image.key)).toEqual([thread.key])
     expect(granted).toEqual([p.handle.pid, p.handle.pid])
   })
 

@@ -118,6 +118,7 @@ import {
   isOrphanedProcessGroupLive,
   reconcilePendingLogicalStops,
   removeLogicalMember,
+  runSharedDefault,
   serveGuestDefaultStop,
   serveGuestSignalDisposition,
   serveGuestSignalMask,
@@ -398,12 +399,13 @@ export class ProcessOwnerService {
               signalNoticeMessage(message.key, { pids: [pid], fatalPids: [], signal }),
             )
           },
-          // Reconciling waits for the turn that routed to finish.
-          onSignalFatal: (fatalPids, signal) => {
-            queueMicrotask(() => {
-              const owner = this.roots.get(message.key)
-              if (owner) this.handleOwnerFatal(owner, fatalPids, signal)
-            })
+          runSharedDefault: (row, action) => {
+            const owner = this.roots.get(message.key)
+            if (!owner) return
+            const fatalPids = runSharedDefault(owner, row, action)
+            // Reconciling waits for the turn that routed to finish.
+            if (fatalPids.length > 0)
+              queueMicrotask(() => this.handleOwnerFatal(owner, fatalPids, action.signal))
           },
           ...(message.machineId === undefined ? {} : { machineId: message.machineId }),
           ...(message.acknowledgeSignals ? { acknowledgeSignals: true } : {}),

@@ -10,7 +10,6 @@ import {
 } from "../../signals.js"
 import { Signal } from "../../types.js"
 import type { OwnerRoot } from "../spawn.ts"
-import { stopForDelivery, terminateForDelivery } from "../stop.ts"
 import type { SignalThread } from "../threads.ts"
 import { type ClaimedQueuedSignal, type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
 import {
@@ -128,19 +127,12 @@ function actOnSharedDefault(
   store: SharedSignalStore,
   threads: readonly SignalThread[],
 ): boolean {
-  if (isProtectedInit(root, row.processIdentity.pid)) return false
+  if (!root.runSharedDefault || isProtectedInit(root, row.processIdentity.pid)) return false
   const shared = sharedPendingSignals(row, store)
   const action = sharedDefaultAction(threads, row.signals.signalState, shared)
   if (!action || !takeSharedSignal(store, row, action.signal)) return false
-  if (action.stop) {
-    // The stop's own discard routes the rest again.
-    stopForDelivery(root, row, action.signal)
-    root.onSignalRouted?.(row.pid, action.signal)
-    return false
-  }
-  const fatalPids = terminateForDelivery(root, row, action.signal, [])
-  if (fatalPids.length > 0) root.onSignalFatal?.(fatalPids, action.signal)
-  return true
+  root.runSharedDefault(row, action)
+  return !action.stop
 }
 
 function receiverOf(threads: readonly SignalThread[], signal: number): SignalThread | undefined {

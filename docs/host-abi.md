@@ -1646,7 +1646,10 @@ main image's `pthread_exit`. While every thread blocks it, it stays pending in t
 owner checks again whenever it chooses a thread, and each time it routes a signal published
 outside a send (a timer expiry, a child's exit, or a terminal job-control signal) it wakes the
 chosen thread. A process-directed signal whose disposition ignores it is discarded as before.
-Logical PID 1 is never ended or stopped this way. Unblocking a signal pending on the
+Logical PID 1 is never ended or stopped this way. libc parks a main thread that
+called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that mask
+leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
+live thread. Unblocking a signal pending on the
 secondary delivers it at once: unless
 `NO_DISPATCH` is set its handler runs before `signal_mask` returns, a terminating default ends
 the process, a stopping default stops it, and an ignoring default discards it. A secondary's
