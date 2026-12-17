@@ -21,6 +21,7 @@ export const nativeComparedFixtures = [
   "libc-signals-parity",
   "libc-clock-parity",
   "libc-resource-limits",
+  "libc-ppoll",
 ] as const
 
 // Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
@@ -155,6 +156,7 @@ export const linkedInventoryFixtures = [
   "libc-device-plain.wasm",
   "thread-signal-mask.wasm",
   "thread-kill-signals.wasm",
+  "libc-ppoll-threads.wasm",
   "libc-memfd-seals.wasm",
   "libc-linux-events.wasm",
   "libc-resource-limits.wasm",
