@@ -1,6 +1,6 @@
 import { checkCache } from "./external-cache.ts"
 import assert from "node:assert/strict"
-import { afterAll, beforeAll, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -17,23 +17,28 @@ import {
   threadsTarget,
   type Project,
 } from "./external-project.ts"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { install } from "./install.ts"
 import { selection } from "./options.ts"
 import { acceptsLibc } from "./requirements.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
-const cap = 1_200_000
 const scratch = await mkdtemp(join(tmpdir(), "waffle external "))
 const env = { ...process.env }
 delete env.CARGO_TARGET_DIR
 delete env.WAFFLE_SDK_ROOT
-const input = (name: string): Project => ({ cwd: join(scratch, name), env })
+let signal: AbortSignal
+const input = (name: string): Project => ({ cwd: join(scratch, name), env, signal })
 
 beforeAll(async () => {
-  const host = process.env.WAFFLE_TEST_HOST ?? (await install(join(scratch, "install")))
+  const host =
+    process.env.WAFFLE_TEST_HOST ?? (await install(join(scratch, "install"), testDeadline()))
   env.PATH = dirname(host) + ":" + env.PATH
-}, cap)
-afterAll(() => rm(scratch, { recursive: true, force: true }), cap)
+}, TEST_CAP_MS)
+beforeEach(() => {
+  signal = testDeadline()
+})
+afterAll(() => rm(scratch, { recursive: true, force: true }), TEST_CAP_MS)
 
 test(
   "the guide builds and runs both command profiles outside the checkout",
@@ -61,7 +66,7 @@ test(
       await execute(path, "hello\n", target === threadsTarget)
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 const workspace = `[workspace]
@@ -112,7 +117,7 @@ test(
   "parallel commands, workspace selection, renamed libc, example and fresh hits",
   async () => {
     const base = input("space in project")
-    const ws = { cwd: join(base.cwd, "workspace"), env }
+    const ws = { ...base, cwd: join(base.cwd, "workspace") }
     await createWorkspace(ws.cwd)
     const args = ["--workspace", "--bins", "-j", "4", json]
     const bins = commands(await invoke(ws, args))
@@ -145,14 +150,14 @@ test(
     assert.match(result.stderr, /instead of locked 0.2.189/)
     await execute(join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm"), "42\n")
     for (const cwd of [ws.cwd, join(ws.cwd, "app")])
-      await invoke({ cwd, env }, ["--features", "probe", "--locked"])
+      await invoke({ ...base, cwd }, ["--features", "probe", "--locked"])
     const threaded = await run(base, example.concat("--target", threadsTarget))
     assert.match(threaded.stderr, /Verified/)
     await execute(join(base.cwd, "out", threadsTarget, "debug/examples/probe.wasm"), "42\n", true)
     await invoke(ws, ["-pother", "-Fprobe"], /other requires libc =0.2.189/)
     assert.equal(await readFile(lock, "utf8"), before)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -204,7 +209,7 @@ bridge = { path = "bridge" }`,
     await project(helper, "helper", `${linux}\nlibc = "=0.2.189"`)
     await invoke(sample, [], /helper requires libc =0.2.189/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -229,7 +234,7 @@ test(
     await file(sample.cwd, config, "[malformed")
     await invoke(sample, [], /TOML parse error/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -274,7 +279,7 @@ test(
     }
     assert.equal(acceptsLibc("||"), false)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -309,7 +314,7 @@ libc="=0.2.189"`,
       await invoke(sample, [], /native requires libc =0.2.189/)
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -340,7 +345,7 @@ test(
       else assert.equal(failed.stdout, "")
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -404,7 +409,7 @@ test(
     assert.deepEqual(commands(result), [])
     assert.ok(result.stdout.includes(join(sample.cwd, "custom")))
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -428,7 +433,7 @@ test(
       assert.ok(WebAssembly.Module.imports(module).some((entry) => entry.name === "fd_prestat_get"))
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -448,13 +453,13 @@ test(
     const failed = await invoke(sample, [json], /could not compile/)
     assert.match(failed.stdout, /__main_void|__main_argc_argv/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
   "interrupted and concurrent cold installs publish once and relink on changed inputs",
   () => checkCache(input("cache")),
-  cap,
+  TEST_CAP_MS,
 )
 
 test("option forwarding stops at the Cargo separator and keeps the order of repeated selections", () => {

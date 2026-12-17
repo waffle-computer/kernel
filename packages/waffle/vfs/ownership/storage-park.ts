@@ -18,7 +18,7 @@ export interface ParkableStorage {
   readonly disk: OpfsExtentDisk
   readonly lock: WorkspaceLockHold
   /**
-   * The volume's one close: once its I/O Worker closed every handle, or the page confirmed it
+   * The volume's one close: once the page proved its I/O Worker, and with it every handle,
    * stopped, the lock goes. Later calls join the first.
    */
   readonly close: () => Promise<void>

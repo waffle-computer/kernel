@@ -2,6 +2,7 @@ import type { Wasi } from "../../core/index.js"
 import { BigIntConstructor } from "../../proc/intrinsics.ts"
 import { createSignalHandlers, type SignalHandlerBackend } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
+import { runMaskedPoll } from "../../proc/abi/ppoll.js"
 import type { WorkerForkController } from "./fork-controller.js"
 
 const WASI_ENOSYS = 52
@@ -95,6 +96,21 @@ export function createStandaloneProcImports(
       forkController.assertNotLanding()
       checkActive()
       return options.wasi()!.descriptors.kind(fd! >>> 0)
+    },
+    ppoll: (inPtr, outPtr, nsubs, neventsPtr, sigmaskPtr) => {
+      forkController.assertNotLanding()
+      checkActive()
+      const result = runMaskedPoll(
+        options.wasi()!.state,
+        signalBackend,
+        inPtr! >>> 0,
+        outPtr! >>> 0,
+        nsubs! >>> 0,
+        neventsPtr! >>> 0,
+        sigmaskPtr! >>> 0,
+      )
+      checkActive()
+      return result
     },
     inherited_fd: (index) => {
       forkController.assertNotLanding()

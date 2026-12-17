@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -1722,6 +1722,39 @@ time against `CLOCK_MONOTONIC` and returns `-6` (`EAGAIN`) on expiry. An unblock
 outside `set` interrupts a blocking wait under `NOHAND` (never restarted by `SA_RESTART`) and
 returns `-27` (`EINTR`), or `+1` if a Phase 1 fork landing became pending.
 
+### Masked poll
+
+`runtime_proc.ppoll(in: u32, out: u32, nsubscriptions: u32, nevents: u32, sigmask: u32) -> i32`
+is `poll_oneoff` under a temporary signal mask, which libc's `ppoll` and `pselect` need. The
+first four arguments are `poll_oneoff`'s: the same subscription records, including the
+`FD_STATE` and `FD_RDHUP` tags, and the same event records and readiness flags, from the same
+code. `sigmask` points at an 8-byte set in the format of [`signal_mask`](#signal-mask), or is `0`.
+The import takes Linux's name for the call it serves, like `epoll_pwait` and `sigtimedwait`; it
+takes `poll_oneoff`'s records rather than `pollfd`, because libc's `poll` already builds them.
+
+The call validates everything before it changes the mask or waits. Records that do not fit in
+memory, or no records at all, return `-28` (`EINVAL`), as `poll_oneoff` returns `EINVAL`; event
+or count output outside memory returns `-21` (`EFAULT`), and so does a mask that does not fit.
+Then, as Linux's `ppoll` does:
+
+- The mask replaces the caller's mask for the whole wait: the process mask on the main image, the
+  thread's own on a shared secondary. `SIGKILL` and `SIGSTOP` stay unblocked.
+- A signal the mask lets in ends the wait. Its handler runs under the temporary mask, and the
+  call returns `-27` (`EINTR`) whatever `SA_RESTART` says (`NOHAND`). A signal blocked before
+  the call and pending when it starts ends the wait the same way, so the "block, check, wait
+  with the old mask" pattern loses no signal.
+- A signal the mask blocks stays pending and leaves the wait running.
+- On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
+  mask comes back, and a signal it lets through runs its handler before the call returns. A
+  host failure returns its errno as `poll_oneoff` would, `-29` (`EIO`) for an unclassified one.
+  A `siglongjmp` out of a handler skips the restore, as on Linux.
+
+The call returns `0` with the events written, a negative WASI errno, or `+1` when a Phase 1 fork
+landing became pending. A `sigmask` of `0` behaves exactly as `poll_oneoff` does, with negative
+errnos. A non-zero mask on an executor without a runtime process returns `-52` (`ENOSYS`). An
+own-memory member blocks every catchable signal, so a mask that unblocks one returns `-28`
+(`EINVAL`) there, before any wait.
+
 ### Host-driven signal dispatch and syscall restart
 
 If a guest exports `__waffle_signal_dispatch() -> i32`, the worker bootstrap captures it once
@@ -1729,7 +1762,7 @@ after instantiation before `_start()` runs. The host invokes it iteratively acro
 delivery points:
 
 1. Interrupted blocking imports (`Wasi` `fd_read`/`fd_write`/`fd_pread`/`fd_pwrite`/`poll_oneoff`,
-   `runtime_fs.fd_flock`/`fd_lock`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`,
+   `runtime_fs.fd_flock`/`fd_lock`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
    owner-backed `runtime_proc.exec_access`, `runtime_proc.spawn` unclaimed cancellation, and
    `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
    results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
@@ -1747,7 +1780,7 @@ delivery points:
    defer dispatch.
 
 A secondary of a process row takes only the signals sent to it, at points 1, 3, 4 and 5 and in
-`clock_nanosleep` and `epoll_pwait`.
+`clock_nanosleep`, `epoll_pwait` and `ppoll`.
 
 A supervised memory wait can return a spurious success. The guest rechecks its condition and
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
@@ -1759,9 +1792,10 @@ Memory waits never return `EINTR` or a signal number.
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 `CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
-executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, generic or
+executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
-`runtime_proc.poll`) whenever any handler ran. Raw Wasm guests that do not export
+`runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
+signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 

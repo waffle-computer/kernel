@@ -12,7 +12,7 @@ import { fingerprint, root } from "./cache.ts"
 import { commands, invoke, json, project, type Project } from "./external-project.ts"
 
 async function isolate(input: Project) {
-  const { cwd } = input
+  const { cwd, signal } = input
   const sdk = join(cwd, "sdk")
   const physical = join(cwd, "physical $& $$ sysroot")
   const dev = join(cwd, "dev")
@@ -21,12 +21,12 @@ async function isolate(input: Project) {
   for (const name of ["packages", "node_modules"]) await symlink(join(root, name), join(sdk, name))
   const source =
     developmentSysroot(DEFAULT_WASI_TARGET) ??
-    (await pinnedFixtureSysroot(DEFAULT_WASI_TARGET, undefined))
+    (await pinnedFixtureSysroot(DEFAULT_WASI_TARGET, signal))
   await cp(source.path, physical, { recursive: true })
   await mkdir(dev)
   await symlink(physical, join(dev, DEFAULT_WASI_TARGET))
   const env = { ...input.env, WAFFLE_SDK_ROOT: sdk, WAFFLE_DEV_SYSROOT: dev }
-  return { caller: { env, cwd }, sdk, physical, cache: join(sdk, ".build/rust-sdk") }
+  return { caller: { env, cwd, signal }, sdk, physical, cache: join(sdk, ".build/rust-sdk") }
 }
 
 function entries(parent: string) {
@@ -38,7 +38,7 @@ async function interrupt(caller: Project, cache: string) {
   const controller = new AbortController()
   const child = startOwned(["cargo-waffle", "build"], {
     ...caller,
-    signal: controller.signal,
+    signal: AbortSignal.any([caller.signal, controller.signal]),
     timeoutMs: 60_000,
     output: "pipe",
   })

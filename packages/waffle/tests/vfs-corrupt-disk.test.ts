@@ -125,7 +125,9 @@ test("a reclaim that cannot remove its extent file fails, and succeeds once the 
     expect(reclaimed).toMatchObject({ ok: true })
   }
   expect(peekVolume(storage, "reclaim-ws")?.hasFile(opfsExtentFileName(1))).toBe(false)
-  expect(await send({ id: 6, incarnation: 1, kind: OpfsIoKind.CLOSE })).toMatchObject({ ok: true })
+  expect(
+    await send({ id: 6, incarnation: 1, kind: OpfsIoKind.DETACH, stamp: false }),
+  ).toMatchObject({ ok: true })
 })
 
 async function withDiskfs<T>(

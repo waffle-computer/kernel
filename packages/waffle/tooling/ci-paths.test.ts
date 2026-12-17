@@ -22,6 +22,7 @@ import {
   NODE_HOST_LIBC_FIXTURES,
 } from "../tests/node-host/cases.ts"
 import "../scripts/wafflify-ci.test.ts"
+import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
 import { workerOracleFixtureArgs } from "./test-wasi-libc.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1762,11 +1763,19 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const wafflifyTests = extractStepTestFiles(wafflifySteps)
   expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
 
+  const webkitRuns = browserWebkitSteps.map((step) => stringField(step.run)).join("\n")
+  expect(webkitRuns).toContain("bun run test:rust-sdk")
+  expect(rootScripts["test:rust-sdk"]).toBe("bun tools/rust-sdk/install.ts")
+  expect(webkitRuns).toContain("bun run test:wayland-sdk")
+  const waylandSdkTests = extractTestFiles(String(rootScripts["test:wayland-sdk"]))
+
   const buckets: readonly [string, readonly string[]][] = [
     ["core:test:ci", coreCiImports],
     ["core:test:tools", coreToolTests],
     ["program-smoke", programSdkTests],
     ["wafflify", wafflifyTests],
+    ["browser-webkit:test:rust-sdk", RUST_SDK_SUITES],
+    ["browser-webkit:test:wayland-sdk", waylandSdkTests],
   ]
   const owners = new Map<string, string>()
   for (const [bucket, files] of buckets) {
@@ -1778,9 +1787,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     }
   }
   const trackedTests = ["tools", "scripts"].flatMap((dir) =>
-    readdirSync(join(repositoryRoot, dir))
-      .filter((name) => name.endsWith(".test.ts"))
-      .map((name) => `${dir}/${name}`),
+    Array.from(new Glob(`${dir}/**/*.test.ts`).scanSync({ cwd: repositoryRoot })),
   )
   expect(Array.from(owners.keys()).toSorted()).toEqual(trackedTests.toSorted())
 })

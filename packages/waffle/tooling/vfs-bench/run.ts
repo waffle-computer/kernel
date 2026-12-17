@@ -3,7 +3,7 @@
  * from a stock preview1 guest in a real browser, on OPFS. See docs/benchmarks/README.md for what
  * each workload does and how to compare two revisions.
  *
- *   bun run bench:vfs [--runs 5] [--warmup 1] [--backend opfs]
+ *   bun run bench:vfs [--runs 5] [--warmup 1] [--backend opfs] [--session project,...]
  *     [--browser chromium] [--base <waffle checkout>] [--port 0] [--json <file>]
  */
 import { existsSync } from "node:fs"
@@ -27,10 +27,17 @@ const PACKAGE = resolve(import.meta.dir, "../..")
 const BENCH = import.meta.dir
 type BrowserName = keyof typeof engines
 
+/**
+ * Each session gets its own profile, so no storage-engine state (OPFS)
+ * passes between workloads that the comparison gates. `mixed` keeps the back-to-back sequence.
+ */
+const SESSIONS: readonly Session[] = ["project", "edit", "hot", "save", "dispose", "mixed"]
+
 interface Options {
   runs: number
   warmup: number
   backends: Backend[]
+  sessions: Session[]
   browsers: BrowserName[]
   base: string | undefined
   port: number
@@ -42,6 +49,7 @@ function parseOptions(args: readonly string[]): Options {
     runs: 5,
     warmup: 1,
     backends: [StorageBackend.OPFS],
+    sessions: SESSIONS.slice(),
     browsers: ["chromium"],
     base: undefined,
     port: 0,
@@ -54,6 +62,7 @@ function parseOptions(args: readonly string[]): Options {
     if (flag === "--runs") options.runs = Number(value)
     else if (flag === "--warmup") options.warmup = Number(value)
     else if (flag === "--backend") options.backends = value.split(",") as Backend[]
+    else if (flag === "--session") options.sessions = value.split(",") as Session[]
     else if (flag === "--browser") options.browsers = value.split(",") as BrowserName[]
     else if (flag === "--base") options.base = packageRoot(resolve(value))
     else if (flag === "--port") options.port = Number(value)
@@ -65,6 +74,9 @@ function parseOptions(args: readonly string[]): Options {
     throw new Error("--warmup must be >= 0")
   for (const backend of options.backends) {
     if (backend !== StorageBackend.OPFS) throw new Error(`Unknown backend ${backend}`)
+  }
+  for (const session of options.sessions) {
+    if (!SESSIONS.includes(session)) throw new Error(`Unknown session ${session}`)
   }
   for (const browser of options.browsers) {
     if (!(browser in engines)) throw new Error(`Unknown browser ${browser}`)
@@ -147,12 +159,6 @@ async function runPage(page: Page, request: BenchRequest): Promise<WorkloadSampl
   }, request)
 }
 
-/**
- * Each session gets its own profile, so no storage-engine state (OPFS)
- * passes between workloads that the comparison gates. `mixed` keeps the back-to-back sequence.
- */
-const SESSIONS: readonly Session[] = ["project", "edit", "hot", "save", "mixed"]
-
 /** One session in a fresh persistent profile on the scratch disk, so storage is real. */
 async function runSession(
   lifecycle: BrowserRunnerLifecycle,
@@ -180,12 +186,12 @@ async function runArm(
   browser: BrowserName,
   arm: Arm,
   run: number,
-  backends: readonly Backend[],
+  options: Options,
 ): Promise<RunRecord[]> {
   const records: RunRecord[] = []
   // Alternate backend and session order between runs, as arms alternate.
-  const order = run % 2 ? backends.toReversed() : backends
-  const sessions = run % 2 ? SESSIONS.toReversed() : SESSIONS
+  const order = run % 2 ? options.backends.toReversed() : options.backends
+  const sessions = run % 2 ? options.sessions.toReversed() : options.sessions
   for (const backend of order) {
     for (const session of sessions) {
       const tag = `${arm.name}-${run}-${backend}-${session}`
@@ -203,6 +209,8 @@ function report(
   cells: readonly Cell[],
   arms: readonly Arm[],
 ): Record<string, number> {
+  // A run limited by `--session` may leave a table with nothing to show.
+  if (cells.length === 0) return {}
   console.log(`\n${title}\n`)
   const format = (value: number | undefined) => (value === undefined ? "-" : value.toFixed(1))
   const compare = arms.length === 2
@@ -264,7 +272,7 @@ async function runBrowser(
     // A/B, then B/A: alternate arm order so drift does not favour either arm.
     const order = run % 2 ? arms.toReversed() : arms
     for (const arm of order) {
-      const results = await runArm(lifecycle, origin, browser, arm, run, options.backends)
+      const results = await runArm(lifecycle, origin, browser, arm, run, options)
       if (run >= 0) records.push(...results)
       const line = results.map(
         (r) =>

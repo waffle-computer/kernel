@@ -207,7 +207,10 @@ export class SharedFilesystem {
   ownershipLost = false
   /** The process owner's authority lanes, woken on loss; each stays until its fence proves it gone. */
   private readonly authorityLanes: AuthorityLanePool
-  /** Called once when the runtime loses its workspaces, with why. */
+  /**
+   * Called once when the runtime loses its workspaces, with why. A loss during startup calls it
+   * before `ready()` rejects. A listener set after the loss is not called; read `ownershipLost`.
+   */
   onOwnershipLost?: (loss: OwnerLoss) => void
   onStateChange?: SharedFilesystemStateObserver
 
@@ -1478,7 +1481,8 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    this.onOwnershipLost?.(loss)
+    // A kernel report still on its way when disposal finished tells the page nothing.
+    if (this._state.status !== SharedFilesystemStatus.Disposed) this.onOwnershipLost?.(loss)
   }
 
   /** Run one host operation under admission: refused once sealed, joined by `drain`. */
