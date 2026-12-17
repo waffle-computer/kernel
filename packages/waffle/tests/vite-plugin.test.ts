@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createServer, resolveConfig } from "vite"
+import { build, createServer } from "vite"
 import { waffle } from "../vite.js"
 
 test("the Vite plugin keeps package workers out of optimizeDeps and sets isolation on 304", async () => {
@@ -34,7 +34,6 @@ test("the Vite plugin keeps package workers out of optimizeDeps and sets isolati
       ]),
     )
     expect(server.config.worker.format).toBe("es")
-    expect(server.config.worker.rolldownOptions.output).toMatchObject({ codeSplitting: false })
     const url = new URL("/main.ts", server.resolvedUrls!.local[0])
     const asset = await fetch(url)
     expect(asset.status).toBe(200)
@@ -52,17 +51,37 @@ test("the Vite plugin keeps package workers out of optimizeDeps and sets isolati
   }
 })
 
-test("single-file workers can be disabled without dropping Vite's existing worker output", async () => {
-  const output = { codeSplitting: true, compact: true }
-  const config = await resolveConfig(
-    {
+test("an app's split Worker ships as one file with the app's own output options and plugins", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-vite-worker-"))
+  try {
+    await writeFile(
+      join(root, "main.js"),
+      'new Worker(new URL("./job-worker.js", import.meta.url), { type: "module" })',
+    )
+    await writeFile(join(root, "job-worker.js"), 'import("./job.js").then(({ run }) => run())')
+    await writeFile(join(root, "job.js"), "export const run = () => postMessage(APP_ANSWER)")
+    const result = await build({
       configFile: false,
-      root: import.meta.dir,
-      plugins: [waffle({ singleFileWorkers: false, isolationHeaders: false })],
-      worker: { rolldownOptions: { output } },
-    },
-    "build",
-  )
-  expect(config.worker.format).toBe("iife")
-  expect(config.worker.rolldownOptions.output).toMatchObject(output)
+      root,
+      logLevel: "silent",
+      plugins: [waffle({ isolationHeaders: false })],
+      worker: {
+        plugins: () => [{ name: "app-worker", banner: () => "/*! app banner */" }],
+        rolldownOptions: {
+          transform: { define: { APP_ANSWER: "42" } },
+          output: { codeSplitting: true, entryFileNames: "workers/[name].js" },
+        },
+      },
+      build: { write: false, rolldownOptions: { input: join(root, "main.js") } },
+    })
+    if (!("output" in result)) throw new Error("Expected one build output")
+    const workers = result.output.filter(({ fileName }) => fileName.includes("job"))
+    expect(workers.map(({ fileName }) => fileName)).toEqual(["workers/job-worker.js"])
+    const [worker] = workers
+    if (worker?.type !== "asset") throw new Error("Expected Vite to emit the Worker as an asset")
+    expect(String(worker.source)).toContain("postMessage(42)")
+    expect(String(worker.source)).toStartWith("/*! app banner */")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

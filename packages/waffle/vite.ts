@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import type { Plugin, PreviewServer, ResolvedConfig, ViteDevServer } from "vite"
+import type { Plugin, PreviewServer, ViteDevServer } from "vite"
 
 export interface WaffleViteOptions {
   readonly isolationHeaders?: boolean
-  readonly singleFileWorkers?: boolean
   readonly excludeOptimizeDeps?: readonly string[]
 }
 
@@ -39,15 +38,31 @@ function dependencyNames(manifest: unknown, field: string): string[] {
   return dependencies && typeof dependencies === "object" ? Object.keys(dependencies) : []
 }
 
-function singleFileWorkers({ worker }: ResolvedConfig): void {
-  // Vite 8 resolves Rolldown options and exposes Rollup options as a deprecated alias.
-  const rolldown = Object.hasOwn(worker, "rolldownOptions")
-  const bundler = rolldown ? worker.rolldownOptions : worker.rollupOptions
-  const singleFile = rolldown ? { codeSplitting: false as const } : { inlineDynamicImports: true }
-  const output = bundler.output
-  bundler.output = Array.isArray(output)
-    ? output.map((options) => ({ ...options, ...singleFile }))
-    : { ...output, ...singleFile }
+/** The runtime's own display service entry, as source or as the prepared Node build. */
+const DISPLAY_WORKER_ENTRY = /[\\/]browser[\\/]display[\\/]service-worker\.[jt]s$/
+
+/**
+ * Emits a Worker as one file. Every command, fork child and thread starts a new Worker, and a split
+ * one loads its chunks again in stages. The display service starts once per page and keeps its
+ * chunks, so its WebGPU replay loads only when a guest opens the GPU.
+ *
+ * Vite asks for fresh plugins for each Worker it bundles, so an instance sees one entry.
+ */
+function workerOutput(): Plugin {
+  let split = false
+  return {
+    name: "waffle:worker-output",
+    options({ input }) {
+      split = typeof input === "string" && DISPLAY_WORKER_ENTRY.test(input)
+    },
+    outputOptions(options) {
+      if (split) return
+      // Rolldown renamed the option. Vite 8 bundles Workers with Rolldown, earlier versions with Rollup.
+      const singleFile =
+        "rolldownVersion" in this.meta ? { codeSplitting: false } : { inlineDynamicImports: true }
+      return { ...options, ...singleFile }
+    },
+  }
 }
 
 function addIsolationHeaders({ middlewares }: ViteDevServer | PreviewServer): void {
@@ -69,11 +84,8 @@ export function waffle(options: WaffleViteOptions = {}): Plugin {
       )
       return {
         optimizeDeps: { exclude: Array.from(new Set(exclude)) },
-        ...(options.singleFileWorkers === false ? {} : { worker: { format: "es" } }),
+        worker: { format: "es", plugins: () => [workerOutput()] },
       }
-    },
-    configResolved(config) {
-      if (options.singleFileWorkers !== false) singleFileWorkers(config)
     },
     configureServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,
     configurePreviewServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,
