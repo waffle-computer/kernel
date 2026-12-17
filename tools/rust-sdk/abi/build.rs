@@ -80,7 +80,7 @@ impl Oracle {
         let check = format!("CHECK_TYPE(&{name}, {});\n", declarations::prototype(&sig));
         match name.as_str() {
             // Taking their address would turn the ABI probe into a continuation command.
-            "fork" | "forkpty" => {
+            "fork" | "forkpty" | "daemon" => {
                 writeln!(self.prototypes, "#ifndef RUST_ATOMICS\n{check}#endif").unwrap()
             }
             _ => {
@@ -92,6 +92,8 @@ impl Oracle {
 
     fn symbol(&mut self, item: ForeignItem) {
         match item {
+            // A private declaration adapts C's calling convention for a checked Rust wrapper.
+            ForeignItem::Fn(item) if !matches!(item.vis, Visibility::Public(_)) => {}
             ForeignItem::Fn(item) => self.function(item.sig),
             ForeignItem::Static(item) if matches!(item.vis, Visibility::Public(_)) => {
                 let name = item.ident;

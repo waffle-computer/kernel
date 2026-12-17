@@ -42,9 +42,6 @@ export function expectedFixtureOutput(fixtureName: LinuxParityFixtureName): stri
   return readFileSync(join(import.meta.dir, `fixtures/${fixtureName}.expected`), "utf8")
 }
 
-/** The Rust parity crate, which prints the C fixtures' lines through the `libc` crate. */
-export const RUST_PARITY_CRATE = join(import.meta.dir, "fixtures/linux-parity-rust")
-
 /** Each Rust parity mode and the C fixture whose `.expected` it prints. */
 export const RUST_PARITY_MODES = {
   opath: "libc-opath-parity",

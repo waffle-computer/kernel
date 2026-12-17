@@ -153,10 +153,6 @@ const startCommandExpected = readFileSync(
   resolve(import.meta.dirname, "fixtures/libc-fork-start-command.expected"),
   "utf8",
 )
-const ptyExpected = readFileSync(
-  resolve(import.meta.dirname, "fixtures/libc-pty-parity.expected"),
-  "utf8",
-)
 
 interface BrowserCase {
   readonly file: string
@@ -186,7 +182,6 @@ const cases: readonly BrowserCase[] = [
     args: ["--enoexec-targets", "/bin/no-start", "/bin/bad-wasm"],
     expected: startCommandExpected,
   },
-  { file: "libc-pty-parity.wasm", args: [], expected: ptyExpected },
 ]
 
 const binaries = new Map<string, Uint8Array<ArrayBuffer>>()

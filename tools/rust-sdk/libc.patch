@@ -1619,10 +1619,10 @@ index 0000000..b675fe7
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..92b1020
+index 0000000..500860c
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,280 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1793,6 +1793,10 @@ index 0000000..92b1020
 +const WAIT_CODE_SHIFT: u32 = 8;
 +
 +f! {
++    pub unsafe fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_int {
++        __sigqueue(pid, sig, &value)
++    }
++
 +    pub safe fn SIGRTMIN() -> c_int {
 +        unsafe { __libc_current_sigrtmin() }
 +    }
@@ -1864,11 +1868,15 @@ index 0000000..92b1020
 +    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
 +    pub fn signal(sig: c_int, handler: sighandler_t) -> sighandler_t;
 +    pub fn raise(sig: c_int) -> c_int;
-+    pub fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_int;
++    // C passes `union sigval` by reference on wasm32. Rust would pass this one-field struct as a
++    // scalar.
++    #[link_name = "sigqueue"]
++    fn __sigqueue(pid: pid_t, sig: c_int, value: *const sigval) -> c_int;
 +    pub fn __libc_current_sigrtmin() -> c_int;
 +    pub fn __libc_current_sigrtmax() -> c_int;
 +    // Every number fails with ENOSYS.
 +    pub fn syscall(num: c_long, ...) -> c_long;
++    #[cfg(not(target_feature = "atomics"))]
 +    pub fn daemon(nochdir: c_int, noclose: c_int) -> c_int;
 +    pub fn sigaction(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int;
 +    pub fn sigemptyset(set: *mut sigset_t) -> c_int;

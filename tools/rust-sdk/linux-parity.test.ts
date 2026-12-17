@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import {
-  RUST_PARITY_CRATE,
   RUST_PARITY_MODES,
   rustParityExpected,
   type RustParityMode,
@@ -14,6 +13,8 @@ import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { Profile } from "./link.ts"
 import { commandBytes, fixture } from "./std.ts"
 
+/** Prints the C parity fixtures' lines through the `libc` crate. */
+const crate = join(import.meta.dir, "../../packages/waffle/tests/fixtures/linux-parity-rust")
 const command = "/bin/linux-parity-rust"
 const modes = Object.keys(RUST_PARITY_MODES) as RustParityMode[]
 const decoder = new TextDecoder()
@@ -22,7 +23,7 @@ const decoder = new TextDecoder()
 async function checkNative(directory: string) {
   const target = join(directory, "native")
   await runOwned(["cargo", "build", "--locked", "--release"], {
-    cwd: RUST_PARITY_CRATE,
+    cwd: crate,
     env: { ...process.env, CARGO_TARGET_DIR: target },
   })
   for (const mode of modes) {
@@ -60,7 +61,7 @@ test.skipIf(process.platform !== "linux")(
       const bytes = await commandBytes({
         ...base,
         args: base.args.concat("--release"),
-        cwd: RUST_PARITY_CRATE,
+        cwd: crate,
         profile: Profile.Std,
       })
       await checkWaffle(bytes)

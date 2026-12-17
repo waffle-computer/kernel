@@ -26,7 +26,6 @@ export const forkProcFixtures: readonly string[] = [
   "libc-fork-proc",
   "libc-fork-self",
   "procfs-comm",
-  "libc-pty-parity",
 ]
 
 export const forkVerifiedArtifacts: readonly string[] = [
