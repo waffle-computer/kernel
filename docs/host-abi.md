@@ -1113,8 +1113,7 @@ the page budget until the old Workers stop. Near the limit, `exec` can return
 `-ENOMEM` even if the new program would fit on its own. The old program can
 keep running and try again.
 
-The process owner commits to one caller and closes thread admission. A
-`thread-spawn` that loses admission returns `-EAGAIN`. The runtime stops the
+The process owner commits to one caller and closes thread admission. The runtime stops the
 other threads and waits for their in-flight filesystem operations to commit or
 cancel. Exact exec takes its descriptor table and working directory from the
 kernel at that point. For example, a sibling's committed `dup2` during lookup
@@ -1124,11 +1123,15 @@ The new program starts with one main thread, even when another thread called
 `exec`.
 
 Once the owner commits, another thread cannot end the process by exiting. If it
-calls `proc_exit`, returns from `main` or traps, only that thread ends, and the new
-program still starts. If the owner refuses one of its requests because of the
-`exec`, the thread ends inside the call and never sees the error. Linux does the
-same. A signal that terminates the process still wins over the `exec`. If the
-`exec` fails after the commit, `SIGKILL` ends the process.
+calls `proc_exit`, returns from `main` or traps, or if its Worker fails, only that
+thread ends, and the new program still starts. Linux does the same. A signal that
+terminates the process still wins over the `exec`.
+
+From then on the owner refuses the requests of the other threads. A call that would
+return an error ends its thread instead. That includes a `thread-spawn` that loses
+admission or was still waiting for room, which would otherwise return `-EAGAIN`. The
+thread leaves the guest through a JavaScript exception, so code with a Wasm `catch_all`
+around the call can still run until the runtime stops its Worker.
 
 A process created with `processKind: "thread"` has its own memory. Such a
 member, or a leader with another such member, gets `-ENOTSUP` before commit.
@@ -1145,11 +1148,15 @@ returns `-ENOSYS`. A missing common wake or revocation registration returns
 return negative WASI errno with the caller's threads and locks intact. Each
 attempt clears the previous diagnostic. Read `spawn_error(0, ...)` for details.
 
-After commit a failure to stop an old Worker, settle an operation or acquire
-the successor ends the process with `SIGKILL` unless another terminal result
-already won. A custom launcher can still refuse resources at this stage.
-Once the Worker launches, errors in adapter setup or guest instantiation
-produce exit status 126 and a host diagnostic.
+A failure after the commit ends the process, unless another terminal result already
+won. Its status depends on how far the `exec` got:
+
+- **Before the new Worker launches, `SIGKILL`.** The caller's Worker failed, an old
+  Worker did not stop or could not release its resources, an operation did not settle,
+  or the new program could not be acquired. A custom launcher can still refuse
+  resources at this stage.
+- **Once it launched, exit status 126** and a host diagnostic. Adapter setup or guest
+  instantiation failed.
 
 The old main thread can no longer take catchable signals after commit.
 Signals can still arrive. Once all old Workers have stopped, the owner resets
@@ -3305,8 +3312,8 @@ that second. A spawn that finds no room for its image, under the page limit or i
 waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
 since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
 is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
-when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, returns
-`-EAGAIN`.
+when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
+refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
 
 A pool that joins all its threads and starts as many again briefly holds both sets of images,
 so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
