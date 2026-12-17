@@ -253,7 +253,7 @@ test("an open aborted while queued for the workspace lock withdraws its lock req
     expect(storage.locks.held(lock)).toBe(false)
     expect(storage.openedSyncHandles.length).toBe(disksOpened)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -359,7 +359,7 @@ async function browserSweep(
     }
     return Array.from(seen).toSorted()
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 }
 
@@ -431,7 +431,7 @@ test("open() reads each option once and rejects, never throws, when reading one 
     const created = await api.create({ name: "browser-options" })
     await expectOptionContract(api, created.id)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -453,7 +453,7 @@ test("the browser API gives way to an abort before a missing workspace settles",
     }
     expect(Array.from(seen).toSorted()).toEqual(["pending", "rejected"])
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -533,7 +533,7 @@ test("an abort that already fired wins over an option getter that throws", async
     expectEintr(await rejection(api.open(created.id, abortedWithThrowingGetter())))
     expect(storage.locks.held(`waffle-diskfs-lock-${created.id}`)).toBe(false)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -631,7 +631,7 @@ test("the browser API rejects a signal that is not an AbortSignal with only a Ty
     })
     expect(unhandled).toEqual([])
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 

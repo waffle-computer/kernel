@@ -8,6 +8,7 @@ import {
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsIoHost, runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import {
   OpfsWorkspaceCatalog,
   WORKSPACE_CATALOG_LOCK_NAME,
@@ -28,6 +29,7 @@ import type { WorkspaceInfo } from "../vfs/public/types.js"
 import { UnsupportedFormatError } from "../vfs/worker/protocol.js"
 import {
   installFakeBrowserStorage,
+  ROOT_LOOKUP,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
@@ -511,13 +513,77 @@ describe("FaultingOpfsCatalog Step 0 durable re-flush barrier & bootstrap recove
   })
 })
 
+/**
+ * I/O Workers that run on after `terminate()`, as a browser's may. Those stopped while `id` has a
+ * catalog row exit at once; the first one stopped after that waits for the test.
+ */
+class LingeringWorkers {
+  private lingering = true
+  private readonly workers: TestOpfsWorker[] = []
+  private readonly last = Promise.withResolvers<TestOpfsWorker>()
+
+  constructor(private readonly id: string) {
+    this.last.promise.catch(() => {})
+  }
+
+  readonly launch = (): Worker => {
+    const worker = new TestOpfsWorker()
+    worker.delayExit = this.lingering
+    this.workers.push(worker)
+    worker.stopping.promise.then(() => this.stopped(worker)).catch(this.last.reject)
+    return worker.asWorker()
+  }
+
+  /** The Worker that deleted the row, stopped and still running. */
+  afterDelete(): Promise<TestOpfsWorker> {
+    return this.last.promise
+  }
+
+  /** Every Worker exits: a stopped one now, any other as soon as it is stopped. */
+  exitAll(): void {
+    this.lingering = false
+    for (const worker of this.workers) {
+      worker.delayExit = false
+      if (worker.terminated) worker.exit()
+    }
+  }
+
+  private async stopped(worker: TestOpfsWorker): Promise<void> {
+    if (await readCatalogRow(this.id)) worker.exit()
+    else this.last.resolve(worker)
+  }
+}
+
+/** Leave `id` in the catalog as a draft whose creator is gone. */
+async function abandonDraft(id: string): Promise<void> {
+  await new OpfsWorkspaceCatalog(createBrowserCatalogStorage()).transact(() => ({
+    kind: "set",
+    id,
+    row: { state: "draft", info: sampleInfo(id, "abandoned") },
+    result: undefined,
+  }))
+}
+
+/** Start `storage.retire()`, and answer with what it first waits for: nothing if it never waits. */
+async function retireWaiting(storage: FakeBrowserStorage) {
+  const waiting = Promise.withResolvers<readonly string[]>()
+  const retired = storage.retire(waiting.resolve)
+  const work = await Promise.race([waiting.promise, retired.then(() => [])])
+  return { work, retired }
+}
+
 describe("continuous creator lock, draft sweeps, and concurrent cross-page catalog mutations", () => {
   let storage: FakeBrowserStorage
 
   beforeEach(() => {
     storage = installFakeBrowserStorage()
   })
-  afterEach(() => storage.retire(), SUBPROCESS_TEST_MS)
+  /** What a test holds back, let go before its storage retires, even if the test failed. */
+  const releases: (() => void)[] = []
+  afterEach(async () => {
+    for (const release of releases.splice(0)) release()
+    await storage.retire()
+  }, SUBPROCESS_TEST_MS)
 
   test("continuous creator lock blocks competing list() sweep at both after-draft-row and after-format gaps", async () => {
     const stagesSeen: string[] = []
@@ -1072,24 +1138,12 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
    */
   async function sweepHoldingCatalog(): Promise<{ readonly finish: () => void }> {
     const id = crypto.randomUUID()
-    await new OpfsWorkspaceCatalog(createBrowserCatalogStorage()).transact(() => ({
-      kind: "set",
-      id,
-      row: { state: "draft", info: sampleInfo(id, "abandoned") },
-      result: undefined,
-    }))
-    const deleted = Promise.withResolvers<TestOpfsWorker>()
-    const opfsIo = () => {
-      const worker = new TestOpfsWorker()
-      worker.delayExit = true
-      void worker.stopping.promise.then(async () => {
-        if (await readCatalogRow(id)) worker.exit()
-        else deleted.resolve(worker)
-      })
-      return worker.asWorker()
-    }
-    expect(await createOpfsWorkspacesApi({ opfsSource: { opfsIo } }).list()).toEqual([])
-    const last = await deleted.promise
+    await abandonDraft(id)
+    const workers = new LingeringWorkers(id)
+    releases.push(() => workers.exitAll())
+    const api = createOpfsWorkspacesApi({ opfsSource: { opfsIo: workers.launch } })
+    expect(await api.list()).toEqual([])
+    const last = await workers.afterDelete()
     expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
     expect(runtimeOpfsIoHost.reservedHandles).toBe(1)
     return { finish: () => last.exit() }
@@ -1106,18 +1160,44 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
 
   test("a fake browser goes away only once its background sweep has let go of the shared host", async () => {
     const sweep = await sweepHoldingCatalog()
-    let gone = false
-    const retiring = storage.retire().then(() => void (gone = true))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    const early = gone
+    const { work, retired } = await retireWaiting(storage)
+    const locksWhileWaiting: unknown = navigator.locks
+    const { locks } = storage
     sweep.finish()
-    await retiring
+    await retired
     storage = installFakeBrowserStorage()
-    expect(early).toBe(false)
+    expect(work).toContain(WORKSPACE_CATALOG_LOCK_NAME)
+    expect(locksWhileWaiting).toBe(locks)
     expect(runtimeOpfsIoHost.reservedHandles).toBe(0)
     expect(await createOpfsWorkspacesApi().create({ name: "next" })).toMatchObject({
       name: "next",
     })
+  })
+
+  test("a fake browser goes away only once the scan a create() started has read the catalog", async () => {
+    const id = crypto.randomUUID()
+    const first = storage
+    await abandonDraft(id)
+    const scanning = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    releases.push(gate.resolve)
+    // `create()` holds its workspace's lock throughout, so the first lookup under no lock is the scan's.
+    first.setGetDirectory(async () => {
+      if (first.locks.heldNames().length > 0) return first.opfs
+      scanning.resolve()
+      await gate.promise
+      return first.opfs
+    })
+    await createOpfsWorkspacesApi().create({ name: "created" })
+    await scanning.promise
+    const { work, retired } = await retireWaiting(first)
+    gate.resolve()
+    await retired
+    storage = installFakeBrowserStorage()
+    expect(work).toEqual([ROOT_LOOKUP])
+    // The scan went on to sweep the draft in the browser it read, under that browser's locks.
+    expect(first.locks.requested).toContain(workspaceLockName(id))
+    expect(first.locks.heldNames()).toEqual([])
   })
 
   test("interleaved cross-page removals and concurrent ifVersion metadata updates serialize cleanly", async () => {
