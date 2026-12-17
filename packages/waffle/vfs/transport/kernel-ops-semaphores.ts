@@ -25,10 +25,10 @@ async function attachSemaphore(
   fd: number,
 ): Promise<number> {
   const { ofd, rights } = proc.fds.requireOpened(fd, state.descriptors)
-  if (ofd.resource.kind !== OfdResourceKind.VFS)
-    throw new VfsErrnoError(Errno.EINVAL, "A semaphore needs a regular file")
   if ((rights & ATTACH_RIGHTS) !== ATTACH_RIGHTS)
     throw new VfsErrnoError(Errno.EACCES, "A semaphore needs a readable and writable descriptor")
+  if (ofd.resource.kind !== OfdResourceKind.VFS)
+    throw new VfsErrnoError(Errno.EINVAL, "A semaphore needs a regular file")
   proc.semaphores ??= new ProcessSemaphores(host.engine)
   return proc.semaphores.attach(ofd.resource.file)
 }

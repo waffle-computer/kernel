@@ -10,6 +10,8 @@ import type { InodeSemaphore } from "./tmpfs-semaphore.js"
 type TmpfsMounts = Pick<VfsEngine, "retainTmpfsMountRef" | "releaseTmpfsMountRef">
 
 const FIRST_SEMAPHORE_ID = 1
+/** Ids travel as u32, so the process stops handing them out past this one. */
+export const LAST_SEMAPHORE_ID = 0xffff_ffff
 
 /**
  * One open named semaphore of one process. It holds the file's inode and mount and no
@@ -35,9 +37,11 @@ export class ProcessSemaphores {
     private nextId: number = FIRST_SEMAPHORE_ID,
   ) {}
 
-  async attach(file: VfsOpenFile): Promise<number> {
+  async attach(file: Pick<VfsOpenFile, "mountId" | "inode">): Promise<number> {
     if (this.attachments.size >= SEM_NSEMS_MAX)
       throw new VfsErrnoError(Errno.EMFILE, "Too many open semaphores")
+    if (this.nextId > LAST_SEMAPHORE_ID)
+      throw new VfsErrnoError(Errno.EMFILE, "The process has used every semaphore id")
     const { mountId, inode } = file
     const driver = this.mounts.retainTmpfsMountRef(mountId)
     if (!driver) throw new VfsErrnoError(Errno.ENOTSUP, "A semaphore needs a tmpfs file")

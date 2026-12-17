@@ -1,6 +1,7 @@
 import { SignalDispatchKind, type SignalDispatchResult } from "../../core/control/signal-restart.js"
 import { releaseOriginOfd } from "../../core/open-file.js"
-import { RIGHTS_ALL } from "../../core/rights.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { RIGHT_FD_READ, RIGHTS_ALL } from "../../core/rights.js"
 import { CLOCK_REALTIME, nowNs } from "../../core/wasi/constants.js"
 import { installLibcProfile } from "../../core/wasi/libc-profile.js"
 import { SemWaitMode } from "../../core/wasi/semaphore-constants.js"
@@ -26,7 +27,7 @@ export interface TestHandler {
 }
 
 export type SemaphoreCommand =
-  | { readonly op: "open"; readonly path: string }
+  | { readonly op: "open"; readonly path: string; readonly directory?: boolean }
   | { readonly op: "attach"; readonly fd: number; readonly out?: number }
   | { readonly op: "detach" | "post"; readonly id: number }
   | { readonly op: "value"; readonly id: number; readonly out?: number }
@@ -111,13 +112,16 @@ function createGuest({ connection, park, cells, thread }: SemaphoreWorkerInit) {
   const semPost = guestFunction(instance, "sem_post")
   const semGetvalue = guestFunction(instance, "sem_getvalue")
 
-  function open(path: string): number {
+  /** Open `path` as a file with every right, or as a directory that only reads. */
+  function open(path: string, directory = false): number {
     const resolved = client.resolve(client.preopen("/"), path, true, true)
     if (typeof resolved === "number" || resolved.node === undefined)
       throw new Error(`cannot open ${path}`)
     client.retain(resolved.node)
-    const resource = { kind: "file" as const, handle: resolved.node, append: false, fdflags: 0 }
-    return wasi.descriptors.open(resource, RIGHTS_ALL, 0n, () => releaseOriginOfd(client, resource))
+    const kind = directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
+    const resource = { kind, handle: resolved.node, append: false, fdflags: 0 }
+    const rights = directory ? RIGHT_FD_READ : RIGHTS_ALL
+    return wasi.descriptors.open(resource, rights, 0n, () => releaseOriginOfd(client, resource))
   }
 
   /** The errno, and the word a successful call wrote. */
@@ -162,7 +166,7 @@ function createGuest({ connection, park, cells, thread }: SemaphoreWorkerInit) {
   return (command: SemaphoreCommand): unknown => {
     switch (command.op) {
       case "open":
-        return open(command.path)
+        return open(command.path, command.directory)
       case "attach":
         return outcome(semAttach(command.fd, command.out ?? OUT), command.out ?? OUT)
       case "detach":

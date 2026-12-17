@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { FileSeal } from "../core/wasi/memfd-seals.js"
 import { SEM_FILE_BYTES, SEM_NSEMS_MAX, SEM_VALUE_MAX } from "../core/wasi/semaphore-constants.js"
 import { Errno } from "../vfs/errno.js"
+import { LAST_SEMAPHORE_ID, ProcessSemaphores } from "../vfs/shared/process-semaphores.js"
 import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
 import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import type { VfsGuestClient } from "../vfs/transport/index.js"
@@ -388,6 +389,32 @@ describe("the tmpfs file of a semaphore", () => {
     expect(() => driver.semaphores.attach(inode)).toThrow(
       expect.objectContaining({ errno: Errno.EPERM }),
     )
+  })
+
+  test("stops at the last id a word can carry, without holding the mount", async () => {
+    const { driver, inode } = await semaphoreOn(new TmpfsBudget(FILE_PAGES * BLOCK_SIZE))
+    const mounts = { held: 0 }
+    const engine = {
+      retainTmpfsMountRef: () => {
+        mounts.held++
+        return driver
+      },
+      releaseTmpfsMountRef: async () => {
+        mounts.held--
+      },
+    }
+    const file = { mountId: "tmp", inode }
+    const table = new ProcessSemaphores(engine, LAST_SEMAPHORE_ID)
+    expect(await table.attach(file)).toBe(LAST_SEMAPHORE_ID)
+    expect(mounts.held).toBe(1)
+
+    await expect(table.attach(file)).rejects.toMatchObject({ errno: Errno.EMFILE })
+    expect(mounts.held).toBe(1)
+    await table.detach(LAST_SEMAPHORE_ID)
+    expect(mounts.held).toBe(0)
+    // Only the attachment the helper made is left on the file.
+    driver.semaphores.release(inode)
+    expect(() => driver.semaphores.count(inode)).toThrow()
   })
 
   test("is freed when the last process closes the semaphore", async () => {

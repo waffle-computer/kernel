@@ -46,8 +46,8 @@ export function semAttach(state: WasiState, fd: number, outId: number): number {
   if (!writesWord(state, outId)) return EFAULT
   const entry = openedDescriptor(state.descriptors, fd >>> 0)
   if (!entry) return EBADF
-  if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   if ((entry.rightsBase & ATTACH_RIGHTS) !== ATTACH_RIGHTS) return EACCES
+  if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
   const attached = semaphores.attach(entry.resource.handle)
   if ("error" in attached) return attached.error
   state.memory.view().setUint32(outId, attached.id, true)
@@ -114,8 +114,9 @@ function waitForUnit(
     deadlineNs,
     probe: () => {
       const errno = semaphores.take(id, watchToken)
-      // Taking a unit also ends the enrollment.
-      enrolled = errno !== SUCCESS
+      // Only a wait for a unit enrolls, and taking one ends the enrollment.
+      if (errno === EAGAIN) enrolled = true
+      if (errno === SUCCESS) enrolled = false
       if (errno !== EAGAIN) return { kind: WaitProbeKind.READY, value: errno }
       return { kind: WaitProbeKind.PENDING }
     },

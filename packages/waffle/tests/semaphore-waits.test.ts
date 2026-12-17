@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import { EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ETIMEDOUT } from "../core/control/errno.js"
+import { EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, ETIMEDOUT } from "../core/control/errno.js"
 import { SEM_FILE_BYTES, SemWaitMode } from "../core/wasi/semaphore-constants.js"
 import type { VfsConnection, VfsIdentity } from "../vfs/runtime-bridge.js"
 import {
@@ -172,6 +172,15 @@ async function expectBlocked(waiting: Promise<unknown>): Promise<void> {
   expect(await Promise.race([waiting, settle().then(() => pending)])).toBe(pending)
 }
 
+/** Wait for `condition`, bounded by the hang cap. */
+async function until(condition: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + HANG_CAP_MS
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`${what} did not happen`)
+    await settle(1)
+  }
+}
+
 describe("the semaphore imports", () => {
   test("check their arguments", async () => {
     const { guest, id } = await user()
@@ -179,6 +188,9 @@ describe("the semaphore imports", () => {
     expect(await guest.attach(fd, MEMORY_BYTES - 3)).toEqual({ errno: EFAULT })
     expect(await guest.attach(fd, -1)).toEqual({ errno: EFAULT })
     expect(await guest.attach(fd + 1)).toEqual({ errno: EBADF })
+    // A read-only directory fails on its rights first, as it does in the kernel.
+    const directory = await guest.call({ op: "open", path: ".", directory: true })
+    expect(await guest.attach(directory)).toEqual({ errno: EACCES })
     expect(await guest.value(id, MEMORY_BYTES - 3)).toEqual({ errno: EFAULT })
     expect(await guest.value(id, MEMORY_BYTES - 4)).toEqual({ errno: 0, value: 0 })
     expect(await guest.call({ op: "wait", id, mode: SemWaitMode.UNTIL + 1 })).toBe(EINVAL)
@@ -309,8 +321,8 @@ describe("a signal handler", () => {
     const waiting = guest.wait(id, { restart: true })
     await expectBlocked(waiting)
     guest.signal()
+    await until(() => guest.handled === 1, "the handler")
     await expectBlocked(waiting)
-    expect(guest.handled).toBe(1)
     expect(await poster.guest.post(poster.id)).toBe(0)
     expect(await waiting).toBe(0)
   })
