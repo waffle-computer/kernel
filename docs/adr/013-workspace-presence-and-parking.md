@@ -31,14 +31,14 @@ parks on engines that freeze hidden pages, detected by feature (`-webkit-touch-c
 `(any-hover: none)`), never by user agent. Every policy tries to park on entry to the back/forward
 cache. Waffle never parks on the Page Lifecycle `freeze` event, which fires too late to do I/O.
 
-A park is the commit path a retiring volume takes, without retiring it. Each volume gets one turn
-on its commit chain: wait for the barrier, commit if dirty, and close the disk gate, so later
-requests wait at the gate and no collection starts. Within a 1.5-second budget every volume of the
-runtime reaches that point or every gate reopens with nothing lost. Then each I/O Worker detaches:
-it checks that the volume's storage is still its own, flushes the extents it touched and closes its
-handles, `meta` last. The check comes first because in a Chromium profile on disk, closing a handle
-after the site's data was cleared never returns. Only then are the workspace
-locks released. The runtime's status stays `"ready"` with `parked` set.
+A park is the commit path a retiring volume takes, without retiring it. Each volume gets one turn on
+its commit chain: wait for the barrier, commit if dirty, and close the disk gate, so later requests
+wait at the gate and no collection starts. Within a 1.5-second budget every volume of the runtime
+reaches that point or every gate reopens with nothing lost. Then each I/O Worker detaches: it checks
+that the volume's storage is still its own, flushes the extents it touched and closes its handles,
+`meta` last. The check comes first because in a Chromium profile on disk, closing a handle after the
+site's data was cleared never returns. Only then are the workspace locks released. The runtime's
+status stays `"ready"` with `parked` set.
 
 A volume can be busy for longer than the budget, for example while it collects garbage after an
 install. The budget bounds how long requests may wait at a closed gate, not the park: the kernel
@@ -57,9 +57,9 @@ storage while mounted, can cost the runtime its workspaces.
 A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means that the
 park's volumes hold no lock. A volume whose close began before the park is not among them, and can
 keep its lock for a moment after the page reports `parked`. Its handles are never open without that
-lock. The close of a volume unmounted during the park never ends by itself if the browser refuses to stop the I/O Worker, so a page that
-returns, or a disposal, ends the wait. The unmounted volume then keeps its lock until the page has
-stopped its Worker.
+lock. The close of a volume unmounted during the park never ends by itself if the browser refuses to
+stop the I/O Worker, so a page that returns, or a disposal, ends the wait. The unmounted volume then
+keeps its lock until the page has stopped its Worker.
 
 The kernel owns the retry because it knows when the commit chain and the mounts are free, and
 because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a
@@ -76,18 +76,17 @@ sequence before touching the filesystem. Opening a volume only reads the token, 
 changed nothing leaves it alone, and a read-only volume never writes it. A parked writable volume
 stamps its token at detach.
 
-When the page becomes visible, the kernel takes each lock back without waiting, reopens each
-volume without creating it, and compares tokens. It resumes in place only when every volume still
-holds the token it left. Otherwise the runtime has lost its workspaces: waiting requests fail
-`OWNER_LOST`, each volume closes and releases its lock only once its I/O Worker is done with
-the files, all before the page hears, and
-`filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed workspace or a foreign
-token), `storage-lost` (the volume is gone) or `fault`. After `superseded` the page boots a new
-runtime from storage; after `storage-lost` it needs a reload first
-(see [After the site's data is cleared](#after-the-sites-data-is-cleared)). Disposing a parked runtime fails the waiting requests with `ECANCELED` and keeps what
-the park committed; work applied in memory since then is dropped, as a crash would drop it.
-Disposal that begins during a reattach owns the outcome: the volumes stay parked, and a late
-answer neither resumes them nor reports a loss.
+When the page becomes visible, the kernel takes each lock back without waiting, reopens each volume
+without creating it, and compares tokens. It resumes in place only when every volume still holds the
+token it left. Otherwise the runtime has lost its workspaces: waiting requests fail `OWNER_LOST`,
+each volume closes and releases its lock only once its I/O Worker is done with the files, all before
+the page hears, and `filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed
+workspace or a foreign token), `storage-lost` (the volume is gone) or `fault`. After `superseded`
+the page boots a new runtime from storage; after `storage-lost` it needs a reload first (see [After
+the site's data is cleared](#after-the-sites-data-is-cleared)). Disposing a parked runtime fails the
+waiting requests with `ECANCELED` and keeps what the park committed; work applied in memory since
+then is dropped, as a crash would drop it. Disposal that begins during a reattach owns the outcome:
+the volumes stay parked, and a late answer neither resumes them nor reports a loss.
 
 Removed on 2026-12-17: this record also ordered a park against a takeover, where one page asked
 another through `requestTakeover` to give up its workspace. A runtime answering a request did not
@@ -164,10 +163,10 @@ Chromium splits the site in two when its data is cleared while a page is open. P
 and Workers started later by any page, get a new lock manager and an empty OPFS. Pages from before
 keep the old locks, and their open sync access handles keep reaching the deleted files. Both sides
 still hear each other on a `BroadcastChannel`. Neither side's locks keep the other from leading, and
-two owners are not harmless. In a profile on disk, Chromium deletes every file of the site's new OPFS,
-even files that are open, and reports nothing, when an old page's last open handle closes, or when an
-old page with open handles reads one of its files by name. So the old leader has to let go before a
-new page writes.
+two owners are not harmless. In a profile on disk, Chromium deletes every file of the site's new
+OPFS, even files that are open, and reports nothing, when an old page's last open handle closes, or
+when an old page with open handles reads one of its files by name. So the old leader has to let go
+before a new page writes.
 
 - A follower that finds its leader's liveness lock free posts `unseen` with the leader's id. It
   starts nothing and attaches no view.
@@ -180,10 +179,10 @@ new page writes.
   - The storage is gone. The leader says `lost`, its runtime ends on the usual `storage-lost` path,
     and it says `released` once that runtime is disposed. Until then it still answers `probe`, so
     pages that open meanwhile wait too.
-- `released` means every handle on the workspace is closed. Losing storage terminates the I/O Worker instead of
-  closing its handles, and disposal waits for proof that the Worker exited. A disposal that fails
-  has no such proof, so nothing is said. Parking and every other end of a leadership also say
-  `released`, for a follower that found the lock free because the leader was just letting go.
+- `released` means every handle on the workspace is closed. Losing storage terminates the I/O Worker
+  instead of closing its handles, and disposal waits for proof that the Worker exited. A disposal
+  that fails has no such proof, so nothing is said. Parking and every other end of a leadership also
+  say `released`, for a follower that found the lock free because the leader was just letting go.
 - A parked leader holds no handles, so a new page leads at once, and the old page's return leaves
   the new files alone. Its reattach would wait for files the new leader keeps open, so a page shown
   while parked sends `probe`. If a leader answers whose lock does not show and whose storage is
@@ -218,10 +217,10 @@ memory, so the view carries the leader's shared terminals and a small published 
 filesystem port.
 
 - A follower attaches while the leader's runtime is ready, the leader's liveness lock shows and its
-  own page is visible. It opens
-  the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id, takes the viewer liveness
-  lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts `ready` on the presence
-  channel, naming the leader. The leader sends nothing on the view channel before that `ready`.
+  own page is visible. It opens the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id,
+  takes the viewer liveness lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts
+  `ready` on the presence channel, naming the leader. The leader sends nothing on the view channel
+  before that `ready`.
 - The leader serves views per lease with `lease.serve(grants)`. A view that says `ready` earlier
   waits for it. The leader requests each viewer's liveness lock; a grant means the follower's page
   closed, and that view is revoked. A follower whose page lives but whose lock the browser
