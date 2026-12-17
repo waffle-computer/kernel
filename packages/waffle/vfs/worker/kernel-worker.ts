@@ -140,7 +140,12 @@ import {
   isSocketScopeRequest,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
-import { closeDisks, type MountedDiskHandle } from "./mounted-disks.js"
+import {
+  closeDisks,
+  closeUnmountedDisk,
+  throwFailures,
+  type MountedDiskHandle,
+} from "./mounted-disks.js"
 
 const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
@@ -250,7 +255,9 @@ export class VfsKernelWorkerHost {
   private tmpfsBudget = new TmpfsBudget(DEFAULT_TMPFS_BUDGET_BYTES)
   private readonly mountedDisks: MountedDiskHandle[] = []
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
-  private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
+  private readonly retiringDisks = new Map<MountedDiskHandle, Promise<readonly unknown[]>>()
+  /** Why volumes that closed after their unmount returned may lack writes; `dispose` reports it. */
+  private readonly detachedFailures: unknown[] = []
   private readonly lockDisk: typeof lockEligibleDisk
   private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
@@ -1028,7 +1035,8 @@ export class VfsKernelWorkerHost {
    * visible write survives. A volume still held by a detached mount's open reference keeps its
    * disk until that reference retires the driver; only then do the disk and its I/O transport
    * close. Only an unmount that released the driver itself waits for the disk to close: one
-   * that left it to a detached reference returns at once, and `dispose` closes what remains.
+   * that left it to a detached reference returns at once, and `dispose` closes what remains and
+   * reports what failed, since the closer of that reference may have nobody to tell.
    */
   private async unmountById(mountId: string, detach: boolean): Promise<void> {
     const driver = this.engine.getDriverForMount(mountId)
@@ -1058,14 +1066,19 @@ export class VfsKernelWorkerHost {
       const index = this.mountedDisks.indexOf(mounted)
       if (index === -1 || this.isMounted(mounted.driver)) return
       this.mountedDisks.splice(index, 1)
-      retired = mounted.driver
-        .whenReleased()
-        .then(() => mounted.closeDisk())
-        .finally(() => this.retiringDisks.delete(mounted))
+      retired = closeUnmountedDisk(mounted)
       this.retiringDisks.set(mounted, retired)
     }
-    if (waitForClose && mounted.driver.isReleased) return retired
-    void retired.catch(() => {})
+    if (waitForClose && mounted.driver.isReleased) {
+      const failures = await retired
+      this.retiringDisks.delete(mounted)
+      return throwFailures(failures, "Volume close failed")
+    }
+    // Recorded before the entry goes, so a disposal finds one or the other.
+    void retired.then((failures) => {
+      this.detachedFailures.push(...failures)
+      this.retiringDisks.delete(mounted)
+    })
   }
 
   private isMounted(driver: DiskfsDriver): boolean {
@@ -1519,7 +1532,7 @@ export class VfsKernelWorkerHost {
   /**
    * Seal admission, interrupt guest requests still waiting, join every admitted host and guest
    * request, then release descriptors, run the final persistence barrier and close the disks.
-   * Barrier and close failures reject.
+   * Barrier and close failures reject, including those of volumes detached earlier.
    */
   async dispose(): Promise<void> {
     if (this.disposed) return
@@ -1561,8 +1574,8 @@ export class VfsKernelWorkerHost {
     if (this.initialized && !this.storagePark?.parked) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, "VFS kernel disposal failed")
+    failures.push(...this.detachedFailures)
+    throwFailures(failures, "VFS kernel disposal failed")
   }
 }
 

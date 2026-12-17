@@ -246,6 +246,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
   private readonly retirement = Promise.withResolvers<void>()
+  private skippedCommitFault: Error | undefined
 
   private constructor(
     disk: ExtentDisk,
@@ -962,6 +963,14 @@ export class DiskfsDriver implements FilesystemDriver {
     this.relinquished = true
   }
 
+  /**
+   * The earlier fault that made `release()` skip the final commit: writes the volume acknowledged
+   * may be unsaved. `release()` itself rejects only for a commit it tried.
+   */
+  get releaseFault(): Error | undefined {
+    return this.skippedCommitFault
+  }
+
   /** Resolves once `release()` has closed the disk, whichever reference released it last. */
   whenReleased(): Promise<void> {
     return this.retirement.promise
@@ -1004,7 +1013,11 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private async flushBeforeRelease(): Promise<void> {
     this.syncDiskFault()
-    if (this.readOnlyDriver || this.publicationFaulted || this.relinquished) return
+    if (this.readOnlyDriver || this.relinquished) return
+    if (this.publicationFaulted) {
+      this.skippedCommitFault = publicationFault(this.disk)
+      return
+    }
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
     // one mutation, even on a clean volume.
