@@ -45,6 +45,11 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-poll-fd-state",
       "libc-memfd-seals",
       "libc-linux-events",
+      "libc-opath-parity",
+      "libc-statfs-parity",
+      "libc-signals-parity",
+      "libc-clock-parity",
+      "libc-resource-limits",
     ],
   },
   {
@@ -102,10 +107,17 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     packageName: "waffle",
     commands: ["continuation-fork", "continuation-fork-fixed"],
   },
+  { id: "waffle-libc-pty-parity", packageName: "waffle", commands: ["libc-pty-parity"] },
   {
     id: "waffle-libc-fork-start-command",
     packageName: "waffle",
-    commands: ["libc-fork-start-command", "libc-fork-proc", "libc-fork-self", "procfs-comm"],
+    commands: [
+      "libc-fork-start-command",
+      "libc-fork-proc",
+      "libc-fork-self",
+      "libc-fork-limits",
+      "procfs-comm",
+    ],
   },
   {
     id: "waffle-libc-sockets",

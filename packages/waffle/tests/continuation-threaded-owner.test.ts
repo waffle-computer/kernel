@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { EAGAIN, ENOSYS } from "../core/control/errno.js"
+import { Resource, type ResourceLimit } from "../core/control/resource-limits.js"
 import {
   COPY_CONTROL_BYTES,
   CopyWord,
@@ -18,6 +19,7 @@ import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { MAIN_THREAD_ID, claimArbiterExecing } from "../proc/directory/arbiter.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
+import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import {
   encodeOwnerRequest,
@@ -123,6 +125,35 @@ test("only the granted caller can finish, with its entry and a cut after reserve
   expect(await result(child, reserve(child))).toBe(-ENOSYS)
   const phaseOne = child.publishFixed(writeOwnerForkReserveFixed(child.scratch), false)
   expect(await result(child, phaseOne)).toBe(-ENOSYS)
+})
+
+test("a fork copies every resource limit inside the copy fence", async () => {
+  const { main, lane, env, rootKey, tickets, hooks, doorbell } = await threadedOwner()
+  const exchange = async (caller: OwnerRequestLane, next?: ResourceLimit) => {
+    const id = caller.publish(encodeOwnerPrlimit(Resource.CORE, next))
+    expect(await result(caller, id)).toBe(0)
+    return decodeLimitReply(caller.reply(id))
+  }
+  const atFork: ResourceLimit = { cur: 10n, max: 100n }
+  const afterFork: ResourceLimit = { cur: 1n, max: 2n }
+  await exchange(main.lane, atFork)
+  env.processTable.exchangeFileLimit(rootKey, atFork)
+  hooks.prepare = async () => {
+    // The parent's threads run again here, before the child is published.
+    env.processTable.exchangeFileLimit(rootKey, afterFork)
+    expect(await exchange(main.lane, afterFork)).toEqual(atFork)
+  }
+  const id = reserve(lane)
+  expect(await result(lane, id)).toBe(0)
+  const reply = finish(lane, id)
+  const ticket = tickets[0]!
+  const ready = await ticket.ready
+  ready()
+  expect(await result(lane, reply)).toBe(ticket.reservation.pid)
+  const child = new OwnerRequestLane(ticket.child, doorbell)
+  expect(await exchange(child)).toEqual(atFork)
+  expect(env.processTable.exchangeFileLimit(ticket.reservation.contextKey)).toEqual(atFork)
+  expect(await exchange(main.lane)).toEqual(afterFork)
 })
 
 test("a demux peer can settle its owner lane and stop while the main fork is acquiring", async () => {

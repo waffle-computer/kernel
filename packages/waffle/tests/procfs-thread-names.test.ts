@@ -1,6 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { RIGHT_FD_WRITE } from "../core/rights.js"
+import { ProcessExitKind } from "../proc/types.js"
+import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { createRuntime, type Runtime } from "../runtime.js"
+import { DriverKind } from "../vfs/types.js"
 import { Gate, LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
@@ -23,6 +28,7 @@ import {
   threaded,
 } from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+import { compileInlineCProbe } from "./linux-parity-libc-build.js"
 
 let launch: LaunchObserver
 beforeEach(() => {
@@ -108,3 +114,80 @@ test(
   },
   TEST_CAP_MS,
 )
+
+const CAN_COMPILE_LIBC = Boolean(process.env.WASI_SDK_PATH)
+const THREAD_NAMES = "/bin/libc-thread-names"
+const DECODER = new TextDecoder()
+/** Compiling the guest on first use shares the hang cap with its run. */
+const LIBC_CAP_MS = 180_000
+
+/** Run the compiled libc naming guest in `mode`, after `prepare` has shaped the filesystem. */
+async function runThreadNames(
+  wasm: Uint8Array<ArrayBuffer>,
+  mode: string,
+  prepare: (runtime: Runtime) => Promise<void>,
+): Promise<string> {
+  const runtime = createRuntime({
+    filesystem: { storage: "memory" },
+    workers: {
+      fs: new URL("../browser/fs-worker.ts", import.meta.url),
+      processOwner: new URL("../browser/process-owner-worker.ts", import.meta.url),
+    },
+  })
+  try {
+    // Installing waits for the filesystem, so the mount table is current when `prepare` reads it.
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "libc-thread-names",
+        programs: [{ path: THREAD_NAMES, source: async () => wasm }],
+      }),
+    ])
+    await prepare(runtime)
+    const result = await runtime.run(THREAD_NAMES, [mode], { deadlineMs: 60_000 })
+    expect(DECODER.decode(result.stderr.bytes)).toBe("")
+    expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
+    return DECODER.decode(result.stdout.bytes)
+  } finally {
+    await runtime.dispose()
+  }
+}
+
+/** Replace procfs with an empty world-writable tmpfs, so a guest can plant its own comm. */
+async function withoutProcfs(runtime: Runtime): Promise<void> {
+  const procfs = runtime.mounts.list().find(({ type }) => type === DriverKind.PROCFS)
+  if (!procfs) throw new Error("the default layout has no procfs")
+  await runtime.mounts.unmount(procfs.id)
+  await runtime.mounts.mount({ at: "/proc", type: DriverKind.TMPFS, rootMode: 0o1777 })
+}
+
+describe.skipIf(!CAN_COMPILE_LIBC)("libc pthread_setname_np and pthread_getname_np", () => {
+  let wasm: Promise<Uint8Array<ArrayBuffer>> | undefined
+  const guest = () => {
+    wasm ??= compileInlineCProbe(
+      "libc-thread-names",
+      readFileSync(new URL("./fixtures/libc-thread-names.c", import.meta.url), "utf8"),
+      "wasm32-wasip1-threads",
+    )
+    return wasm
+  }
+
+  test(
+    "names reach procfs from any directory and close every descriptor they open",
+    async () => {
+      expect(await runThreadNames(await guest(), "procfs", async () => {})).toBe(
+        "procfs names agree with comm and close every descriptor\n",
+      )
+    },
+    LIBC_CAP_MS,
+  )
+
+  test(
+    "without procfs a missing comm, a planted file, a FIFO and symbolic links are refused",
+    async () => {
+      expect(await runThreadNames(await guest(), "no-procfs", withoutProcfs)).toBe(
+        "missing procfs, planted file, FIFO and symbolic links refused\n",
+      )
+    },
+    LIBC_CAP_MS,
+  )
+})

@@ -68,6 +68,7 @@ export const atomicsWait: typeof Atomics.wait = (
 export const BigInt64ArrayConstructor = BigInt64Array
 export const BigIntConstructor = BigInt
 export const bigIntAsIntN = BigInt.asIntN
+export const bigIntAsUintN = BigInt.asUintN
 export const NumberConstructor = Number
 export const numberIsInteger = Number.isInteger
 export const numberIsSafeInteger = Number.isSafeInteger

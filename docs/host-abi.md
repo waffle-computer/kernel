@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -695,11 +695,11 @@ below that limit and keeps the numbers above it for the runtime's own descriptor
 calls cannot reach. A descriptor table without a kernel numbers up to `0x7fffffff`.
 
 `fd_dup` uses bit 1, EXACT, to choose between two forms. Without EXACT it binds the lowest free
-descriptor at or above `target`, as `F_DUPFD` does. A `target` above the process's highest
-descriptor number returns `-EINVAL`, and a valid `target` with no free descriptor at or above it returns `-EMFILE`
+descriptor at or above `target`, as `F_DUPFD` does. A `target` at or above `RLIMIT_NOFILE`'s soft
+limit, even 0, returns `-EINVAL`, where `runtime_proc.dup` returns `-EMFILE`, and a valid `target` with no free descriptor at or above it returns `-EMFILE`
 (`-33`). With EXACT it binds exactly `target`, as `dup3` does. The new binding is in place at
 `target` before the replaced binding's close cleanup and release run; both always run, and a
-failure in either goes to the table's teardown owner and does not fail the call. An EXACT `target` above the highest descriptor number returns `-EBADF` (`-8`), and `target == fd` returns
+failure in either goes to the table's teardown owner and does not fail the call. An EXACT `target` at or above the soft limit returns `-EBADF` (`-8`), and `target == fd` returns
 `-EINVAL`, because a same-number `dup2` changes nothing and libc answers it itself. The new
 binding has the flag only when bit 0 is set. It shares the source's description and rights,
 but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bits return
@@ -1701,21 +1701,24 @@ own-memory members and the secondaries they create with `-28` (`EINVAL`). On a s
 process row, `claim_signal` takes the lowest caught, unblocked signal pending on that thread or
 given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
 returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
-with `thread_kill` writes `code = SI_TKILL` (`-6`) and `pid` = the process ID; one from the
-process writes what the main image's claim would. `runtime_proc.interrupted() -> i32` takes the
-same signal without writing a record: the lowest deliverable handled signal of the process on the
-main image, the lowest caught, unblocked signal sent or given to the thread on a secondary, and
-`0` on an own-memory member and the secondaries it creates. On the main image, `claim_signal` validates
-a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
-`val_lo`, `val_hi`, `overrun`) before consuming any signal, checks job-stop and fatal outcomes,
+with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and `uid` = the sender's
+uid; one from the process writes what the main image's claim would.
+`runtime_proc.interrupted() -> i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
+process on the main image, the lowest caught, unblocked signal sent or given to the thread on a
+secondary, and `0` on an own-memory member and the secondaries it creates. On the main image,
+`claim_signal` validates a 28-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
+`val_lo`, `val_hi`, `overrun`, `uid`, little-endian 32-bit words at offsets 0 to 24) before
+consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
 fork landing is pending), writes the coherent metadata record, and returns the claimed signal
 number. Standard deliveries write `code = SI_USER` (`0`) or `CLD_*` (`SIGCHLD` child metadata).
 POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `status = 0`,
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
-`sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the value
-in `val_lo`, and zero elsewhere. The record has no sender uid; `signalfd` reports it.
+`sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the
+sender's uid in `uid`, the value in `val_lo`, and zero elsewhere. Every field a claim does not name
+is zero. libc's `<wasi/waffle_siginfo.h>` declares the record, and its size is
+`WAFFLE_RAW_SIGINFO_SIZE`.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1731,7 +1734,7 @@ and returns `-27` (`EINTR`).
 implements POSIX `sigtimedwait`, `sigwaitinfo`, and `sigwait`. `set_ptr` points to an 8-byte
 little-endian signal bitmask (`SIGKILL` and `SIGSTOP` bits are silently masked off), `signo_ptr`
 points to a 4-byte `i32` output receiving the dequeued signal number (`1..64`), `info_ptr` is an
-optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_signal`, and
+optional (`0` for null) 28-byte `waffle_raw_siginfo` record matching `claim_signal`, and
 `timeout_ptr` is an optional (`0` for null, infinite wait) 16-byte `raw_timespec` (`tv_sec: i64`,
 `tv_nsec: i32`, `pad: i32`). All non-null spans and timeout fields (`tv_sec >= 0`,
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
@@ -1771,7 +1774,8 @@ Then, as Linux's `ppoll` does:
 - A signal the mask lets in ends the wait. Its handler runs under the temporary mask, and the
   call returns `-27` (`EINTR`) whatever `SA_RESTART` says (`NOHAND`). A signal blocked before
   the call and pending when it starts ends the wait the same way, so the "block, check, wait
-  with the old mask" pattern loses no signal.
+  with the old mask" pattern loses no signal. A descriptor that is already ready wins: the call
+  returns its events and leaves the signal pending. The signal wins over an expired clock.
 - A signal the mask blocks stays pending and leaves the wait running.
 - On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
   mask comes back, and a signal it lets through runs its handler before the call returns. A
@@ -1975,8 +1979,10 @@ stop cancel every active timer handle.
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
   Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
-  and optional atomic `sigmask_ptr` swap (restored on normal return only; bypassed on `siglongjmp`
-  unwind).
+  and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
+  it lets through, including a host failure during the wait, which returns its errno. A
+  `siglongjmp` out of a handler skips the restore. Under a `sigmask_ptr`, events that are already
+  ready win over a pending signal, which stays pending, as on Linux.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
@@ -3276,6 +3282,57 @@ whose budget does not cover that, the new spawns wait for the stops instead of f
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
+
+### Resource limits
+
+`runtime_proc.prlimit(pid: i32, resource: i32, new_ptr: u32, old_ptr: u32) -> i32` is Linux's
+`prlimit64` on the calling process. `new_ptr` and `old_ptr` each name a 16-byte little-endian
+`struct rlimit64` (`cur: u64`, `max: u64`, `RLIM_INFINITY` is all ones) or are 0. With `new_ptr`
+the call replaces the limit, and with `old_ptr` it writes the limit as it was before the call.
+Both spans are checked before anything changes, so a refused or faulting call changes nothing.
+It returns 0 or a negative errno:
+
+- a `pid` that names no process, or is negative, is `-71` (`ESRCH`), checked before the resource;
+- a `pid` of another live process is `-63` (`EPERM`). Linux lets a process with the same
+  credentials change another's limits; Waffle has no use for that yet;
+- a `resource` outside Linux's 0 to 15 is `-28` (`EINVAL`), as is a soft limit above its hard
+  limit;
+- raising a hard limit is `-63` (`EPERM`), since no Waffle process holds `CAP_SYS_RESOURCE`.
+  Lowering one is allowed and cannot be undone, as on Linux.
+
+| Resource | Starts at (soft and hard) | Enforced |
+| -------- | ------------------------- | -------- |
+| `RLIMIT_NOFILE` (7) | 4096, the descriptor table's size; a hard limit above it is `EPERM` | yes |
+| `RLIMIT_NPROC` (6) | 33: the main thread and the 32 secondary threads of [Thread limits](#thread-limits) | yes, per process |
+| `RLIMIT_STACK` (3) | `RLIM_INFINITY`. libc does not read it: a program's stack is fixed when it is linked, so libc keeps this limit with the program, starting at that size | no; stored and reported |
+| every other resource | `RLIM_INFINITY` | no; stored and reported |
+
+`RLIMIT_NOFILE` lives in the filesystem kernel beside the descriptor table it bounds. A new
+descriptor, from `open`, `dup`, `pipe`, `socket` or any other call, takes the lowest free number
+below the soft limit, and none free is `EMFILE`. `dup2` and `dup3` onto a number at or above it
+are `EBADF`, and `fcntl(F_DUPFD)` from such a number is `EINVAL`. At a soft limit of 0 that
+includes `F_DUPFD` from 0, while `dup` is `EMFILE`. Lowering the limit leaves descriptors above
+it open and usable, and a child inherits them.
+
+A `posix_spawn` file action's target is bounded the same way: `adddup2` or `addopen` at or above
+the limit the child starts with fails the spawn with `EBADF`. The actions run in order, so an
+earlier action's error comes first, and `addopen` reports a path it cannot open before its
+target.
+
+`RLIMIT_NPROC` counts the tasks of the calling process only, where Linux counts every task of
+the user: a thread spawn that would make the process's main thread and secondary threads exceed
+the soft limit returns `-EAGAIN` (`-6`) at once. It limits `pthread_create` only: `fork` and
+`posix_spawn` start a process with a count of its own, so they never fail because of it, as they
+can on Linux. The page-wide image limit still applies.
+
+A child created by `spawn`, `posix_spawn` or `fork` starts with its parent's limits, and `exec`
+keeps them. A fork of a threaded program takes every limit at one moment, while its other
+threads are stopped. A child can change its limits between `fork` and `exec`, as a shell's
+`(ulimit -c 0; exec program)` does: the new program keeps the change, and the parent never sees
+it.
+
+Linking without the Waffle process profile leaves `getrlimit`, `setrlimit` and `prlimit` in libc
+returning `ENOSYS`.
 
 ## Canonical path query
 

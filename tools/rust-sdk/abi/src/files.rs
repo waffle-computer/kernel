@@ -152,11 +152,13 @@ fn temporary_file() {
         assert_eq!(st.st_size, 1);
         assert_eq!(st.st_mtim.tv_sec, AFTER_2038);
         assert_eq!(st.st_mtim.tv_nsec, 123456000);
-        let mut stats = core::mem::MaybeUninit::uninit();
-        assert_eq!(statvfs(path, stats.as_mut_ptr()), -1);
-        assert_eq!(*__errno_location(), ENOSYS);
-        assert_eq!(fstatvfs(fd, stats.as_mut_ptr()), -1);
-        assert_eq!(*__errno_location(), ENOSYS);
+        let mut by_path: statvfs = core::mem::zeroed();
+        assert_eq!(statvfs(path, &mut by_path), 0);
+        assert!(by_path.f_bsize > 0 && by_path.f_frsize > 0);
+        let mut by_fd: statvfs = core::mem::zeroed();
+        assert_eq!(fstatvfs(fd, &mut by_fd), 0);
+        assert_eq!(by_fd.f_fsid, by_path.f_fsid);
+        assert_eq!(by_fd.f_namemax, by_path.f_namemax);
         assert_eq!(close(fd), 0);
         assert_eq!(unlink(path), 0);
         let mut otemp = *b"ofile-XXXXXX\0";

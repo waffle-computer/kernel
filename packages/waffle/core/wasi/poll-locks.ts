@@ -633,6 +633,13 @@ type PollEvent = {
 type PollClock = { userdata: bigint; deadline: bigint; clock: SupportedClock }
 type PollSub = { userdata: bigint; type: number; fd: number }
 
+interface PollScan {
+  /** Time to the next clock, `0` when one has expired. */
+  readonly waitMs: number
+  /** How many of the ready events are clocks. */
+  readonly expiredClocks: number
+}
+
 function scanPollOneoff(
   state: WasiState,
   clocks: readonly PollClock[],
@@ -640,12 +647,15 @@ function scanPollOneoff(
   ready: PollEvent[],
   watched: Stream[],
   watchedMap: Map<Stream, true>,
-): number {
+): PollScan {
   let waitMs = Infinity
+  let expiredClocks = 0
   for (let i = 0; i < clocks.length; i++) {
     const c = clocks[i]!
     const remaining = c.deadline - nowNs(c.clock)
     if (remaining <= 0n) {
+      waitMs = 0
+      expiredClocks++
       arrayAppend(ready, {
         userdata: c.userdata,
         type: EVENTTYPE_CLOCK,
@@ -661,7 +671,7 @@ function scanPollOneoff(
     const event = pollFdEvent(state, subscriptions[i]!, watched, watchedMap)
     if (event) arrayAppend(ready, event)
   }
-  return waitMs
+  return { waitMs, expiredClocks }
 }
 
 function runPollOneoffAttempt(
@@ -669,6 +679,7 @@ function runPollOneoffAttempt(
   clocks: readonly PollClock[],
   subscriptions: readonly PollSub[],
   ready: PollEvent[],
+  readyBeforeSignal: boolean,
 ): number {
   const watched: Stream[] = []
   const watchedMap = new MapConstructor<Stream, true>()
@@ -703,10 +714,20 @@ function runPollOneoffAttempt(
     checkFatal: state.opts.checkFatal ?? state.opts.checkActive,
     parkIfStopped: state.opts.parkIfJobStopped,
     isInterrupted: () => isInterruptPending(state.opts),
+    readyBeforeSignal,
     probe: () => {
       bindingsChangedDuringPass = false
-      const waitMs = scanPollOneoff(state, clocks, subscriptions, ready, watched, watchedMap)
-      if (ready.length > 0) return { kind: WaitProbeKind.READY, value: SUCCESS }
+      const { waitMs, expiredClocks } = scanPollOneoff(
+        state,
+        clocks,
+        subscriptions,
+        ready,
+        watched,
+        watchedMap,
+      )
+      if (ready.length > expiredClocks) return { kind: WaitProbeKind.READY, value: SUCCESS }
+      // An expired clock alone is this call's timeout, so a pending signal goes first. Without
+      // one the loop times out at once, and `ready` already holds the clock's event.
       return { kind: WaitProbeKind.PENDING, waitMs, hasUnregisteredAdapter }
     },
     wait: state.opts.wait,
@@ -791,6 +812,11 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
   output.setUint32(prepared.neventsPtr, events.length, true)
 }
 
+export interface PreparedPollOptions extends InterruptibleImportOptions {
+  /** Ready descriptors win over a pending signal, as under `ppoll`'s temporary mask. */
+  readonly readyBeforeSignal?: boolean
+}
+
 /**
  * Wait for a prepared poll and write its events. A handler that runs ends the wait with `EINTR`
  * (`NOHAND`). `postEffect: false` leaves delivery after a result to the caller, which
@@ -799,7 +825,7 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
 export function waitPreparedPoll(
   state: WasiState,
   prepared: PreparedPoll,
-  options?: InterruptibleImportOptions,
+  options?: PreparedPollOptions,
 ): number {
   return runInterruptibleImport(
     state.opts.signalDispatcher,
@@ -813,6 +839,7 @@ export function waitPreparedPoll(
         prepared.clocks,
         prepared.subscriptions,
         attemptReady,
+        options?.readyBeforeSignal === true,
       )
       // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
       // a handler (EINTR) and resuming the wait, even when another thread took the signal first.

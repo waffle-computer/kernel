@@ -1,0 +1,4 @@
+monotonic: non-negative=1 never-decreases=1 boottime>=monotonic=1 resolution=1
+realtime: after-2020=1
+uptime: agrees-with-boottime=1 idle-non-negative=1
+sleep: relative-at-least=1 absolute-at-least=1 past=0 invalid-nsec=EINVAL

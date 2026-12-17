@@ -41,7 +41,7 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.ts"
-import { compileInlineCProbe } from "./linux-events-libc-build.ts"
+import { compileInlineCProbe } from "./linux-parity-libc-build.ts"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -266,13 +266,13 @@ describe("process owner sigqueue", () => {
 
 const GUEST_OUTPUT = [
   "probe: self ok, missing ESRCH, pid<=0 ESRCH, bad signal EINVAL",
-  "sigtimedwait: code=SI_QUEUE pid=self value=0x1234",
+  "sigtimedwait: code=SI_QUEUE pid=self uid=self value=0x1234",
   "pending keeps first: value=0x1234",
   "kill stays SI_USER",
   "ignore drops the value: next value=0x5678",
   `real-time signal ${QUEUED_RT_SIGNAL}: value=-7`,
   `signalfd: code=SI_QUEUE pid=self uid=${SENDER_UID} int=0x55aa`,
-  "handler: code=SI_QUEUE pid=self",
+  "handler: code=SI_QUEUE pid=self uid=self value=77",
   "child: kill and sigqueue to its parent both EPERM",
   "child: value=9 from parent",
   "parent: probe and sigqueue to its child ok",

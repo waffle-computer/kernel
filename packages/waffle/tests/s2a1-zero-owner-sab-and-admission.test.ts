@@ -88,7 +88,8 @@ test("Gate 1: pre-import SharedArrayBuffer interceptor + positive control proves
     } = await import(${JSON.stringify(`${procDir}/directory.ts`)});
     const { ProcessIdentityAllocator } = await import(${JSON.stringify(`${procDir}/identity.ts`)});
     const { allocateOwnerRequestArea, OwnerLaneView } = await import(${JSON.stringify(`${procDir}/owner/lane.ts`)});
-    const { OwnerPipeDirectory } = await import(${JSON.stringify(`${procDir}/owner/pipe-directory.ts`)});
+    const { OwnerPipeDirectory } = await import(${JSON.stringify(`${procDir}/owner/pipes/directory.ts`)});
+    const { OwnerLimits } = await import(${JSON.stringify(`${procDir}/owner/limits/store.ts`)});
     const { PipePublicationRegistry } = await import(${JSON.stringify(`${procDir}/pipe/registry.ts`)});
     const { serveSpawn } = await import(${JSON.stringify(`${procDir}/owner/spawn.ts`)});
     const { createWorkerProcessTransport } = await import(${JSON.stringify(`${procDir}/worker-client.ts`)});
@@ -136,6 +137,7 @@ test("Gate 1: pre-import SharedArrayBuffer interceptor + positive control proves
         pipeRegistry: pipes.handle(),
         pipeDirectory,
         vfsAllocator,
+        limits: new OwnerLimits(),
         ttyTable,
         ttys,
         jobControl: createLogicalStopStore(),

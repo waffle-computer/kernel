@@ -15,10 +15,12 @@ import { OpenAccess } from "../core/open-access.js"
 import {
   RIGHTS_ALL,
   RIGHTS_PATH_ONLY,
+  RIGHTS_SET_MODE,
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_READ,
   RIGHT_FD_READDIR,
   RIGHT_FD_WRITE,
+  RIGHT_PATH_FILESTAT_SET_MODE,
 } from "../core/rights.js"
 import { SlotKind } from "../core/slot-kind.js"
 import { Wasi } from "../core/wasi.js"
@@ -461,6 +463,18 @@ describe("path-only open", () => {
     expect(stat.base & OPEN_AND_IO_RIGHTS).toBe(0n)
     expect(stat.base & ~RIGHTS_PATH_ONLY).toBe(0n)
     expect(stat.base & RIGHT_FD_FILESTAT_GET).toBe(RIGHT_FD_FILESTAT_GET)
+  })
+
+  test("asked for every right, keeps the path mode right and not the descriptor one", () => {
+    const guest = createGuest()
+    createFile(guest, "file", "data")
+    const base = RIGHTS_ALL | RIGHTS_SET_MODE
+    const opened = fdstat(guest, open(guest, "file", { base }))
+    expect(opened.errno).toBe(SUCCESS)
+    expect(opened.base & RIGHTS_SET_MODE).toBe(RIGHTS_SET_MODE)
+    const pathOnly = fdstat(guest, openPath(guest, "file", { base }))
+    expect(pathOnly.errno).toBe(SUCCESS)
+    expect(pathOnly.base & RIGHTS_SET_MODE).toBe(RIGHT_PATH_FILESTAT_SET_MODE)
   })
 
   test("refuses every other operation with EBADF before its rights", () => {

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/reboot.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -75,6 +76,26 @@ static int run_broadcaster(void) {
   return 0;
 }
 
+// A path-only console changes no mode through its descriptor, and fchmodat
+// through a path-only /dev keeps the owner-or-root rule, as on Linux. Setting
+// the current mode changes nothing even where the rule allows it.
+static void check_path_only_console(void) {
+  int fd = open("/dev/console", O_PATH | O_CLOEXEC);
+  if (fd < 0) die("open(/dev/console, O_PATH) failed", 51);
+  errno = 0;
+  if (fchmod(fd, 0600) != -1 || errno != EBADF) die("path-only console fchmod != EBADF", 52);
+  close(fd);
+  int dev = open("/dev", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  struct stat info;
+  if (dev < 0 || fstatat(dev, "console", &info, 0) != 0) die("stat console via /dev", 53);
+  int result = fchmodat(dev, "console", info.st_mode & 07777, 0);
+  int allowed = geteuid() == 0 || info.st_uid == geteuid();
+  if (allowed ? result != 0 : result != -1 || errno != EPERM) {
+    die("fchmodat(console) breaks the owner-or-root rule", 54);
+  }
+  close(dev);
+}
+
 static int run_init(const char *self) {
   if (getpid() != 1) die("init getpid() != 1", 41);
   if (getppid() != 0) die("init getppid() != 0", 42);
@@ -86,6 +107,7 @@ static int run_init(const char *self) {
     die("write(/dev/console) failed", 44);
   }
   close(cfd);
+  check_path_only_console();
 
   sync();
 

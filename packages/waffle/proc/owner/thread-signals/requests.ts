@@ -25,7 +25,7 @@ import {
   type GuestSignalOutcome,
   queueJobControlForMain,
 } from "../signals.ts"
-import { OwnerFaulted } from "../pipe-fence.ts"
+import { OwnerFaulted } from "../pipes/fence.ts"
 import type { OwnerImage, OwnerRoot } from "../spawn.ts"
 import {
   continueForThread,
