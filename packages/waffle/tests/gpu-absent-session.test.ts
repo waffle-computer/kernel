@@ -50,7 +50,11 @@ const report = `
     (if (call $write (i32.const 1)(i32.const 0)(i32.const 1)(i32.const 12)) (then unreachable)))`
 
 const print = (call: string) => `(call $report ${call})`
-const openGpu = print("(call $open (i32.const 0)(i32.const 64))")
+/** Open the GPU and print the status. The output word must keep the value it held before. */
+const openGpu = `
+  (i32.store (i32.const 64) (i32.const 1234))
+  ${print("(call $open (i32.const 0)(i32.const 64))")}
+  (if (i32.ne (i32.load (i32.const 64)) (i32.const 1234)) (then unreachable))`
 
 /** Every call that names a connection, made with IDs no `open` returned, and what it reports. */
 const unopened: readonly (readonly [call: string, status: number])[] = [
