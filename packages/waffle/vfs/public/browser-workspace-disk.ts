@@ -323,6 +323,12 @@ function publicFormatError(error: unknown): unknown {
   return error
 }
 
+/** The directory holding every volume, looked up from a fresh OPFS root and never created. */
+async function currentDisksDirectory(): Promise<FileSystemDirectoryHandle> {
+  const root = await requireOpfsRoot("OPFS workspace storage is unavailable")
+  return root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
+}
+
 /**
  * Idempotently delete `<OPFS root>/waffle-disks/<id>` (`NotFoundError` = ok). A handle still open
  * below it refuses the removal with `NoModificationAllowedError`: the removal waits it out for
@@ -330,16 +336,9 @@ function publicFormatError(error: unknown): unknown {
  */
 export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: number): Promise<void> {
   assertNotStranded(id)
-  const root = await requireOpfsRoot("OPFS workspace storage is unavailable")
-  let disksDir: FileSystemDirectoryHandle
-  try {
-    disksDir = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "NotFoundError") return
-    throw error
-  }
   const path = `${DISKFS_OPFS_ROOT}/${id}`
   try {
+    let disksDir = await currentDisksDirectory()
     const remove = () =>
       disksDir.removeEntry(id, { recursive: true }).then(
         () => ({ value: undefined }),
@@ -357,8 +356,11 @@ export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: numb
           `OPFS directory ${path} is still held by another handle after the handoff budget`,
           { detail: storageErrorDetail(error, path) },
         ),
-      // Removal never creates, and a directory cleared meanwhile ends it as NotFoundError.
-      beforeRetry: undefined,
+      // Never retry through a handle Clear site data may have outdated. Cleared storage has no
+      // such directory, which ends the removal as NotFoundError.
+      beforeRetry: async () => {
+        disksDir = await currentDisksDirectory()
+      },
     })
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return

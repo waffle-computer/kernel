@@ -369,11 +369,14 @@ handle from before the clear fails with `NotFoundError`, and it also breaks OPFS
 site until the browser restarts: every directory create after it waits about 12 seconds and then
 fails with `InvalidStateError`. The volume therefore checks its storage before each of these
 calls, including each retry while it waits for a file another handle holds, and the open waiting
-for `meta` stops once `meta` is gone. A workspace catalog operation that waits for a held catalog
+for `meta` stops once `meta` is gone. `workspaces.remove` and `eraseCorrupt`, while they wait for a
+volume's files, look its directory up again from a fresh OPFS root before each retry, and a volume
+the clear took counts as removed. A workspace catalog operation that waits for a held catalog
 slot stops the same way once the slot is gone and rejects with `OWNER_LOST`, and
-`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose own code keeps such a handle across the
-clear, or a clear that lands between a check and its call, can still break the site. A runtime
-that opens in a broken site fails with `VfsError` code `STORAGE_RESTART_REQUIRED`.
+`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose
+own code keeps such a handle across the clear, or a clear that lands between a check and its call,
+can still break the site. A runtime that opens in a broken site fails with `VfsError` code
+`STORAGE_RESTART_REQUIRED`.
 
 Chromium also splits Web Locks when it clears every storage type: code that ran before the clear
 and Workers started after it see different locks. A runtime the same page creates after such a

@@ -197,9 +197,11 @@ while the underlying behavior persists.
   the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
   and handle reservation are held until that Worker's exit is proven. A stop the page cannot prove
   fails the close with `EIO` and strands the workspace in that realm: no hold of its lock lets go
-  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). Firefox may release a stopped Worker's handles
-  a moment after its exit is proven, so removing a volume directory or a reclaimed extent waits out
-  `NoModificationAllowedError` within the handoff budget, as a sync handle open does. The browser
+  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). Firefox
+  may release a stopped Worker's handles a moment after its exit is proven, so removing a volume
+  directory or a reclaimed extent waits out `NoModificationAllowedError` within the handoff budget,
+  as a sync handle open does. Each retry first checks that Clear site data did not take the
+  storage: in Chromium a removal through an older handle would then break the site's OPFS. The
   storage harness changes OPFS files after a dispose through the same wait.
   [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts),
   [volume open](../packages/waffle/vfs/worker/disk-open.ts) and

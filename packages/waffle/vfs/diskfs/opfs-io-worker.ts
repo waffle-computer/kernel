@@ -23,7 +23,6 @@ import {
   OPEN_INTENT_OFFSET,
 } from "./format.js"
 import {
-  CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
@@ -34,6 +33,12 @@ import {
 import { MetaImage } from "./opfs-identity.js"
 import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
+import {
+  classifyOpenFailure,
+  OpenFailure,
+  probeContentionName,
+  type ContentionName,
+} from "./opfs-contention.js"
 import { retryHandoff, type HandoffAttempt } from "./opfs-handoff.js"
 import {
   classifySyncAccessHandleError,
@@ -197,50 +202,6 @@ const ANSWERED_AFTER_LOSS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.CATALOG_WRITE,
   OpfsIoKind.CATALOG_FLUSH,
 ])
-
-/** What one failed `createSyncAccessHandle()` says about its file. */
-const OpenFailure = Object.freeze({
-  /** Another handle holds the file, such as a predecessor still shutting down. */
-  CONTENDED: "contended",
-  /** Worth retrying, but no proof of another handle. */
-  TRANSIENT: "transient",
-  /** The file cannot be opened: fail `EIO` naming it and the browser's error. */
-  FAILED: "failed",
-  /** Not the open's own failure, such as denied storage: rethrown for the caller to classify. */
-  FATAL: "fatal",
-} as const)
-type OpenFailure = (typeof OpenFailure)[keyof typeof OpenFailure]
-
-/**
- * The error name this engine gives a second sync handle on a held file, or undefined when the
- * second open succeeds.
- */
-type ContentionName = string | undefined
-
-/**
- * Learn how this engine reports contention: hold one sync handle on a fresh scratch file and try
- * a second. It runs in place of an open that just failed, on that open's handle permit. Any
- * failure, including removing the scratch file, rejects.
- */
-async function probeContentionName(): Promise<ContentionName> {
-  const root = await requireOpfsRoot("OPFS storage is unavailable")
-  const name = `${CONTENTION_PROBE_PREFIX}${crypto.randomUUID()}`
-  const file = await root.getFileHandle(name, { create: true })
-  try {
-    requireSyncAccessHandleCapable(file)
-    const held = await file.createSyncAccessHandle()
-    try {
-      return await file.createSyncAccessHandle().then(
-        (second) => void second.close(),
-        (error: unknown) => domErrorName(error),
-      )
-    } finally {
-      held.close()
-    }
-  } finally {
-    await root.removeEntry(name)
-  }
-}
 
 /** What a sync handle open that could not wait out another handle reports. */
 type HandleOpenCode =
@@ -684,7 +645,7 @@ export class OpfsIoWorkerEngine {
       deadline: performance.now() + budgetMs,
       aborted: () => this.handoffAborted,
       retry: async (error) => {
-        const failure = await this.classifyOpenFailure(file, error)
+        const failure = await classifyOpenFailure(file, error, () => this.contention())
         if (failure === OpenFailure.FATAL) throw error
         const detail = storageErrorDetail(error, path)
         if (failure === OpenFailure.FAILED) {
@@ -703,28 +664,6 @@ export class OpfsIoWorkerEngine {
         ),
       beforeRetry,
     })
-  }
-
-  /**
-   * Chromium and Firefox report contention as `NoModificationAllowedError`. WebKit reports it as
-   * `InvalidStateError`, which Chromium also raises for unrelated failures (`FILE_ERROR_FAILED`),
-   * so `InvalidStateError` counts as contention only on an engine whose probe shows that name,
-   * and only while the file stays readable. Reading the file takes no sync access lock.
-   */
-  private async classifyOpenFailure(
-    file: OpfsSyncFileHandle,
-    error: unknown,
-  ): Promise<OpenFailure> {
-    const name = domErrorName(error)
-    if (name === "NoModificationAllowedError") return OpenFailure.CONTENDED
-    if (name === "NotReadableError") return OpenFailure.TRANSIENT
-    if (name !== "InvalidStateError") return OpenFailure.FATAL
-    if ((await this.contention()) !== name) return OpenFailure.FAILED
-    const readable = await file.getFile().then(
-      () => true,
-      () => false,
-    )
-    return readable ? OpenFailure.CONTENDED : OpenFailure.FAILED
   }
 
   /** The probe's answer, probing once per engine. A failed probe answers undefined, kept for none. */
@@ -1132,8 +1071,7 @@ export class OpfsIoWorkerEngine {
       )
     }
     // A stopped owner's handle on the file can outlive the proof that its Worker exited: wait for
-    // the browser to let it go, as an open does. Removal never creates, so nothing runs between
-    // attempts, and a file Clear site data took ends it as NotFoundError.
+    // the browser to let it go, as an open does, checking the storage again before each retry.
     const remove = () =>
       this.dirHandle!.removeEntry(fileName).then(
         () => ({ value: undefined }),
@@ -1147,7 +1085,7 @@ export class OpfsIoWorkerEngine {
         if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)
       },
       expired: failed,
-      beforeRetry: undefined,
+      beforeRetry: () => this.verifyStorage(),
     })
   }
 

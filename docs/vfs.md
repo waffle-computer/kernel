@@ -164,11 +164,16 @@ close the OPFS handles one by one: the page stops the volume's OPFS I/O worker, 
 frees every handle the worker held once it exits. The workspace lock stays held until the page
 proves that exit. Firefox can finish freeing the handles a moment after that proof, so every OPFS
 access Waffle makes on the volume after a lock handoff waits out a handle still held, as described
-below. Code outside Waffle that changes a volume's files directly must wait the same way. When the page cannot prove it, the close fails with `EIO` and the workspace is stranded:
-no hold of its lock in that realm (the kernel worker, or the page for its own opens such as
+below. Code outside Waffle that changes a volume's files directly must wait the same way.
+
+When the page cannot prove the exit, the close fails with `EIO` and the workspace is stranded: no
+hold of its lock in that realm (the kernel worker, or the page for its own opens such as
 `workspaces.create`, `import`, `remove` and `eraseCorrupt`) lets go any more, and the browser frees
-the lock with the realm. Later page opens and removals of a stranded workspace fail with `EIO` at
-once. The volume's share of the runtime OPFS handle budget stays reserved until the same point.
+the lock with the realm. In the realm that stranded it, later opens, `remove` and `eraseCorrupt`
+fail with `EIO` at once, while `list` and `inspect` keep working. Every other realm, including the
+page when the kernel worker stranded the workspace, finds it open elsewhere, so `remove` and
+`eraseCorrupt` there fail with `EBUSY`. The volume's share of the runtime OPFS handle budget stays
+reserved until the stranding realm ends.
 
 After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it

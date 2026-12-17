@@ -275,6 +275,50 @@ test("no release of a stranded workspace's lock lets it go, whoever holds it", a
   ).toContain("stop is unproven")
 })
 
+const errnoOf = (promise: Promise<unknown>) =>
+  promise.then(
+    () => undefined,
+    (error: unknown) => (error as VfsErrnoError).errno,
+  )
+
+test("removing or erasing a workspace this page stranded fails EIO at once, not EBUSY", async () => {
+  const workspaces = stuckWorkspaces()
+  const info = await workspaces.create({ name: "stranded-removal" })
+  stuck = true
+  expect(await outcome(workspaces.remove(info.id))).toContain("stop is unproven")
+  stuck = false
+  expect(storage.locks.held(workspaceLockName(info.id))).toBe(true)
+
+  expect(await errnoOf(workspaces.remove(info.id))).toBe(Errno.EIO)
+  expect(await errnoOf(workspaces.eraseCorrupt(info.id))).toBe(Errno.EIO)
+})
+
+test("list and inspect still work when a stranded workspace has an incomplete publication", async () => {
+  let interrupt = false
+  let halfPublished: string | undefined
+  const workspaces = stuckWorkspaces({
+    onDraftStage(stage, id) {
+      if (stage !== "between-publish-slots" || !interrupt) return
+      halfPublished = id
+      throw new Error("publish interrupted")
+    },
+  })
+  // Created first: a later catalog write would complete the interrupted publication.
+  const other = await workspaces.create({ name: "other" })
+  interrupt = true
+  expect(await outcome(workspaces.create({ name: "half" }))).toBe("publish interrupted")
+  const lockName = workspaceLockName(halfPublished!)
+  const release = await acquireWorkspaceLock(halfPublished!, WorkspaceBusy.ERROR, undefined)
+  strandWorkspaceLock(halfPublished!)
+  release()
+  expect(storage.locks.held(lockName)).toBe(true)
+
+  // The row waits for a page that can take its lock, as one another owner holds does.
+  expect((await workspaces.list()).map((listed) => listed.id)).toEqual([other.id])
+  expect((await workspaces.inspect(other.id)).id).toBe(other.id)
+  expect(await errnoOf(workspaces.inspect(halfPublished!))).toBe(Errno.ENOENT)
+})
+
 test("a stop whose exit proof is lost tells the kernel instead of leaving retire pending", async () => {
   const locks = new FakeLocks()
   const listeners = new Map<string, Set<(event: Event) => void>>()

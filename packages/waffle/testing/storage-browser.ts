@@ -23,7 +23,7 @@ import {
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { ClearSiteData, ClearStorageTypes, type ListedTests } from "./page-runner/storage-worker.js"
+import { ClearStorageTypes, type ListedTests } from "./page-runner/storage-worker.js"
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
@@ -33,6 +33,13 @@ import {
   withStorageCleanup,
   type StorageAllocationHooks,
 } from "./storage-allocation.js"
+import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
+import {
+  clearWhileExtentReclaimWaits,
+  clearWhileVolumeRemovalWaits,
+} from "./storage-cleared-removal.js"
+import { clearSiteData } from "./storage-runner-request.js"
+import { firstMessage, holdOpfsFile } from "./storage-sync-hold.js"
 
 /** One browser storage case. `run()` owns every workspace it allocates. */
 export interface BrowserStorageTest {
@@ -246,42 +253,6 @@ function instrumentWorker(workerURL: string | URL, probe: string): string[] {
   return [URL.createObjectURL(new Blob([entry], { type: "text/javascript" })), probeURL]
 }
 
-async function holdOpfsMetaHandle(workspaceName: string): Promise<() => void> {
-  const source = `
-    (async () => {
-      try {
-        const root = await navigator.storage.getDirectory();
-        const disks = await root.getDirectoryHandle(${JSON.stringify(DISKFS_OPFS_ROOT)});
-        const dir = await disks.getDirectoryHandle(${JSON.stringify(workspaceName)});
-        const meta = await dir.getFileHandle(${JSON.stringify(DISKFS_OPFS_META)});
-        globalThis.__heldMeta = await meta.createSyncAccessHandle();
-        self.postMessage({ ok: true });
-      } catch (error) {
-        self.postMessage({ ok: false, name: error?.name, message: String(error) });
-      }
-    })();
-  `
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }))
-  const worker = new Worker(url, { type: "module" })
-  const release = () => {
-    worker.terminate()
-    URL.revokeObjectURL(url)
-  }
-  try {
-    const reply = await firstMessage<{
-      readonly ok: boolean
-      readonly name?: string
-      readonly message?: string
-    }>(worker, 10_000)
-    if (reply && !reply.ok) throw new DOMException(reply.message ?? "", reply.name)
-    check(reply?.ok, "Holding the OPFS metadata handle timed out")
-    return release
-  } catch (error) {
-    release()
-    throw error
-  }
-}
-
 const MIB = 1024 * 1024
 /** Files that together fill several extents, so the I/O Worker holds a handle on each. */
 const SPREAD_FILES = 4
@@ -341,18 +312,13 @@ async function remountAfterOpfsExit(
 ): Promise<void> {
   const NativeWorker = globalThis.Worker
   let held: (() => void) | undefined
-  let releaseMeta: (() => void) | undefined
+  let releaseMeta: (() => Promise<void>) | undefined
   let selected = false
   let stopTimer: ReturnType<typeof setTimeout> | undefined
   const terminateRequested = Promise.withResolvers<void>()
   const stopHeld = () => {
     const stop = held
     held = undefined
-    stop?.()
-  }
-  const stopMeta = () => {
-    const stop = releaseMeta
-    releaseMeta = undefined
     stop?.()
   }
   globalThis.Worker = class extends NativeWorker {
@@ -397,7 +363,7 @@ async function remountAfterOpfsExit(
     await unmounting
     check(first.mounts.list().length === 0, "Unmount left the old root mounted")
 
-    releaseMeta = await afterHandoff(() => holdOpfsMetaHandle(workspace(0)))
+    releaseMeta = await holdOpfsFile(workspace(0), DISKFS_OPFS_META)
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
@@ -408,29 +374,16 @@ async function remountAfterOpfsExit(
       `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
 
-    stopTimer = setTimeout(stopMeta, STALE_META_HOLD_MS)
+    // The final release below reports a failure of this one.
+    stopTimer = setTimeout(() => void releaseMeta?.().catch(() => {}), STALE_META_HOLD_MS)
     const successor = await open(0)
     check((await successor.readText("/handoff.txt")) === "kept", "Remount lost committed data")
   } finally {
     clearTimeout(stopTimer)
     stopHeld()
-    stopMeta()
     globalThis.Worker = NativeWorker
+    await releaseMeta?.()
   }
-}
-
-/** The first message on `target`, or undefined after `ms`. */
-function firstMessage<T>(
-  target: { onmessage: ((event: MessageEvent<T>) => void) | null },
-  ms: number,
-): Promise<T | undefined> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms)
-    target.onmessage = (event: MessageEvent<T>) => {
-      clearTimeout(timer)
-      resolve(event.data)
-    }
-  })
 }
 
 const REPLACEMENT_ROUNDS = 30
@@ -575,7 +528,10 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
       const name = workspace(0)
       const volume = await opfsVolumeDirectory(name)
       check(volume, `No OPFS volume for ${name}`)
-      await afterHandoff(() => damage(volume))
+      await afterHandoff(
+        () => opfsVolumeDirectory(name),
+        async (found) => found && damage(found),
+      )
       const before = await entryNames(volume)
       const refused: unknown = await open(0).then(
         (filesystem) => filesystem.dispose().then(() => undefined),
@@ -940,6 +896,19 @@ const workspaceCases: readonly WorkspaceCase[] = [
     profileOnDisk: true,
     run: staleCreateAfterClearAll,
   },
+  {
+    label: "clearing all site data while a volume removal waits leaves OPFS working in a new page",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) =>
+      clearWhileVolumeRemovalWaits(workspace(0), removeOpfsVolumeDirectory),
+  },
+  {
+    label: "clearing all site data while an extent reclaim waits leaves OPFS working in a new page",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) => clearWhileExtentReclaimWaits(workspace(0)),
+  },
 ]
 
 /** A page lifecycle the case drives, standing in for the document's visibility. */
@@ -1025,21 +994,6 @@ async function removeLiveVolume(workspace: string): Promise<boolean> {
     check(name === "NoModificationAllowedError", `Removing a live volume failed with ${name}`)
     return false
   }
-}
-
-/** Ask the runner to clear the origin's `storageTypes`, as Clear site data does; false when it cannot. */
-function clearSiteData(storageTypes: ClearStorageTypes): Promise<boolean> {
-  const answered = Promise.withResolvers<boolean>()
-  const receive = (event: MessageEvent) => {
-    const data = event.data as { kind?: string; cleared?: boolean; error?: string } | undefined
-    if (data?.kind !== ClearSiteData.RESULT) return
-    globalThis.removeEventListener("message", receive)
-    if (data.error === undefined) answered.resolve(data.cleared === true)
-    else answered.reject(new Error(data.error))
-  }
-  globalThis.addEventListener("message", receive)
-  globalThis.postMessage({ clearSiteData: storageTypes })
-  return answered.promise
 }
 
 /**

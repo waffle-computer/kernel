@@ -1,6 +1,7 @@
 import { retryHandoff } from "../vfs/diskfs/opfs-handoff.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { domErrorName } from "../vfs/diskfs/storage-availability.js"
 
 export const STORAGE_ALLOCATION_PREFIX = "waffle-"
 export const OPFS_TEST_PREFIX = `${STORAGE_ALLOCATION_PREFIX}opfs-test-`
@@ -69,52 +70,68 @@ async function childDirectory(
   }
 }
 
+/** Every engine refuses to remove a file, or a directory above one, while a sync handle is open. */
+function isRemovalContention(error: unknown): boolean {
+  return domErrorName(error) === "NoModificationAllowedError"
+}
+
 /**
  * Change OPFS entries a disposed runtime used, as Waffle does after a lock handoff: a stopped I/O
  * Worker's handles can outlive the proof of its exit, so contention is waited out for the default
- * handoff budget, and then fails with the browser's error.
+ * handoff budget, and then fails with the browser's error. Each attempt changes what `lookup` found
+ * just before it, never a handle from before a clear.
  */
-export function afterHandoff<T>(change: () => Promise<T>): Promise<T> {
+export async function afterHandoff<Found, T>(
+  lookup: () => Promise<Found>,
+  change: (found: Found) => Promise<T>,
+  contended: (error: unknown, found: Found) => boolean | Promise<boolean> = isRemovalContention,
+): Promise<T> {
+  let found = await lookup()
   const attempt = () =>
-    change().then(
+    change(found).then(
       (value) => ({ value }),
       (error: unknown) => ({ error }),
     )
   return retryHandoff(attempt, {
     deadline: performance.now() + DEFAULT_HANDOFF_TIMEOUT_MS,
-    retry: (error) => {
-      if (!(error instanceof DOMException && error.name === "NoModificationAllowedError"))
-        throw error
+    retry: async (error) => {
+      if (!(await contended(error, found))) throw error
     },
     expired: (error) => error,
-    // Each change starts from its own lookup, so no handle from before a clear is reused.
-    beforeRetry: undefined,
+    beforeRetry: async () => {
+      found = await lookup()
+    },
   })
 }
 
-async function removeIfPresent(parent: FileSystemDirectoryHandle, name: string): Promise<void> {
+async function removeIfPresent(
+  parent: () => Promise<FileSystemDirectoryHandle | undefined>,
+  name: string,
+): Promise<void> {
   try {
-    await afterHandoff(() => parent.removeEntry(name, { recursive: true }))
+    await afterHandoff(parent, async (dir) => dir?.removeEntry(name, { recursive: true }))
   } catch (error) {
     if (!isNotFound(error)) throw error
   }
 }
 
+const disksDirectory = async () =>
+  childDirectory(await navigator.storage.getDirectory(), DISKFS_OPFS_ROOT)
+
 /** The diskfs volume directory an `opfs-directory` entry names, or undefined when absent. */
 export async function opfsVolumeDirectory(
   name: string,
 ): Promise<FileSystemDirectoryHandle | undefined> {
-  const disks = await childDirectory(await navigator.storage.getDirectory(), DISKFS_OPFS_ROOT)
+  const disks = await disksDirectory()
   return disks && childDirectory(disks, name)
 }
 
 /** Delete what an `opfs-directory` entry owns, `<name>` and its diskfs volume, and verify both are gone. */
 export async function removeOpfsDirectoryEntry(name: string): Promise<void> {
-  const root = await navigator.storage.getDirectory()
+  const root = () => navigator.storage.getDirectory()
   await removeIfPresent(root, name)
-  const disks = await childDirectory(root, DISKFS_OPFS_ROOT)
-  if (disks) await removeIfPresent(disks, name)
-  if (await childDirectory(root, name)) throw new Error(`OPFS directory remains: ${name}`)
+  await removeIfPresent(disksDirectory, name)
+  if (await childDirectory(await root(), name)) throw new Error(`OPFS directory remains: ${name}`)
   if (await opfsVolumeDirectory(name))
     throw new Error(`OPFS volume remains: ${DISKFS_OPFS_ROOT}/${name}`)
 }

@@ -14,6 +14,7 @@ import {
   type OpfsCatalogStorage,
 } from "../diskfs/workspace-catalog.js"
 import {
+  assertNotStranded,
   diskVolumeId,
   heldWorkspaceLocks,
   workspaceLockName,
@@ -76,7 +77,8 @@ async function retention(): Promise<WorkspaceInfo["retention"]> {
 }
 
 /**
- * Take the workspace's exclusive Web Lock, failing EBUSY at once unless `wait`.
+ * Take the workspace's exclusive Web Lock, failing EBUSY at once unless `wait`, and EIO at once
+ * for a workspace this page stranded, whose lock it still holds and never lets go.
  * Missing or denied Web Locks fails closed with `StorageUnavailableError`.
  */
 function lockWorkspace(
@@ -85,6 +87,7 @@ function lockWorkspace(
 ): Promise<() => Promise<void>> {
   let locks: LockManager
   try {
+    assertNotStranded(id)
     locks = requireWebLocks("Web Locks API is unavailable for workspace ownership")
   } catch (error) {
     return Promise.reject(error as Error)
@@ -254,6 +257,8 @@ function createCatalogStore(
   }
 
   const tryCompletePublication = async (id: WorkspaceId): Promise<WorkspaceInfo | undefined> => {
+    // This page holds a stranded workspace's lock for good: its row waits, as a busy one's does.
+    if (!workspaceLockReleasable(id)) return undefined
     let releaseLock: (() => Promise<void>) | undefined
     try {
       releaseLock = await lockWorkspace(id, { wait: false })
