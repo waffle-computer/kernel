@@ -22,11 +22,7 @@ import {
   type ProcessObserver,
 } from "../proc/observation.js"
 import type { GraphicsConnection } from "./display/protocol.js"
-import {
-  allocateSharedControl,
-  createSharedControlAllocator,
-  installSharedControlAllocator,
-} from "../memory/control.js"
+import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
   attachWorkerSockets,
@@ -72,6 +68,7 @@ import {
 } from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { startPermitted } from "./worker/start-permit.js"
+import { captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
 import {
   attachGroupMember,
   createJobStopController,
@@ -159,7 +156,6 @@ import {
   observeWorkerWrites,
   workerWrites,
   Int32ArrayConstructor,
-  SharedArrayBufferConstructor,
   typedArrayLength,
   typedArrayBuffer,
   reflectApply,
@@ -183,7 +179,6 @@ import {
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
-  type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
   type RuntimeWorkerState,
   type SleepMode,
@@ -215,27 +210,6 @@ function logicalProcessIdentity(state: RuntimeWorkerState | null) {
 
 // Keep the native clock before an executor can install guest-side globals.
 const perfNow = performance.now.bind(performance)
-// The default Worker host is guest-visible. Capture its native hooks at module load;
-// explicit embedding hosts supply trusted callbacks, captured once at bootstrap entry.
-const defaultPostMessage = globalThis.postMessage
-const defaultAddEventListener = globalThis.addEventListener
-const defaultRemoveEventListener = globalThis.removeEventListener
-
-function createSleepCell(host: RuntimeWorkerHost): Int32Array | null {
-  if (!host.crossOriginIsolated || typeof SharedArrayBufferConstructor !== "function") return null
-  return new Int32ArrayConstructor(allocateSharedControl(Int32ArrayConstructor.BYTES_PER_ELEMENT))
-}
-
-function captureWorkerHost(host: RuntimeWorkerHost) {
-  const postMethod = host === globalThis ? defaultPostMessage : host.postMessage
-  const addListener = host === globalThis ? defaultAddEventListener : host.addEventListener
-  const removeListener = host === globalThis ? defaultRemoveEventListener : host.removeEventListener
-  const postToHost = (message: RuntimeWorkerMessage, transfer?: Transferable[]) => {
-    reflectApply(postMethod, host, transfer ? [message, transfer] : [message])
-  }
-  return { postToHost, addListener, removeListener }
-}
-
 function startupControl(connection: NotificationConnection | undefined, fs: FilesystemClient) {
   const cancellation = new AbortController()
   const notifications = connection ? new NotificationWaitScope(connection, fs) : undefined
