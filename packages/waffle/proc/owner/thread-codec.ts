@@ -13,6 +13,8 @@ import {
   typedArrayBuffer,
   typedArrayByteLength,
   typedArrayByteOffset,
+  typedArraySet,
+  typedArraySubarray,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
@@ -146,24 +148,25 @@ export interface ThreadSignalWaitClaim {
 
 export function encodeThreadSignalWaitReply(claim: ThreadSignalWaitClaim): Uint8Array {
   const info = encodeClaimQueuedSignalReply(claim.info)
-  const bytes = new Uint8ArrayConstructor(WAIT_REPLY_INFO + info.length)
+  const bytes = new Uint8ArrayConstructor(WAIT_REPLY_INFO + typedArrayByteLength(info))
   const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, WAIT_REPLY_INFO)
   dataViewSetInt32(view, WAIT_REPLY_SIGNAL, claim.signal, true)
-  bytes.set(info, WAIT_REPLY_INFO)
+  typedArraySet(bytes, info, WAIT_REPLY_INFO)
   return bytes
 }
 
 /** The claim in a `THREAD_SIGNAL_WAIT` reply, or none for an empty reply. */
 export function decodeThreadSignalWaitReply(bytes: Uint8Array): ThreadSignalWaitClaim | undefined {
-  if (bytes.length === 0) return undefined
-  if (bytes.length < WAIT_REPLY_INFO) throw malformed()
+  const length = typedArrayByteLength(bytes)
+  if (length === 0) return undefined
+  if (length < WAIT_REPLY_INFO) throw malformed()
   const view = new DataViewConstructor(
     typedArrayBuffer(bytes),
     typedArrayByteOffset(bytes),
     WAIT_REPLY_INFO,
   )
   const signal = dataViewGetInt32(view, WAIT_REPLY_SIGNAL, true)
-  return { signal, info: decodeClaimQueuedSignalReply(bytes.subarray(WAIT_REPLY_INFO)) }
+  return { signal, info: decodeClaimQueuedSignalReply(typedArraySubarray(bytes, WAIT_REPLY_INFO)) }
 }
 
 export function isThreadOwnerRequestKind(kind: number): kind is ThreadOwnerRequestKind {
