@@ -1,5 +1,6 @@
 initial soft<=hard: 1
 lowered nofile=8/16
+sysconf open max=8
 raise hard: -1 EPERM
 soft above hard: -1 EINVAL
 infinite hard: -1 EPERM

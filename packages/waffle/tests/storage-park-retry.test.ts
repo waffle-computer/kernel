@@ -1,7 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import type { DiskfsDriver } from "../vfs/diskfs/engine.js"
-import type { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
+import { ReattachVerdict, type OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { StoragePark, type ParkableVolume } from "../vfs/ownership/storage-park.js"
+import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -14,8 +16,16 @@ class ScriptedVolume {
   readonly calls: string[] = []
   closing = false
   faulted = false
+  /** Why the volume answers nothing any more. */
+  loss: Error | undefined
   /** How many more attempts find the volume busy. */
   busy = 0
+  /** Runs when the volume's gate closes, which then waits for what it answers. */
+  onGate: () => Promise<void> | void = () => {}
+  /** Runs when the volume is told to let go of its files. */
+  onDetach: () => void = () => {}
+  /** Runs while the volume's lock is being taken back. */
+  onRelock: () => void = () => {}
   /** Runs when the volume commits between two attempts. */
   onCommit: () => void = () => {}
 
@@ -52,24 +62,46 @@ class ScriptedVolume {
 
   private disk(): OpfsExtentDisk {
     const closing = () => this.closing
+    const loss = () => this.loss
     return {
+      get loss() {
+        return loss()
+      },
       get closing() {
         return closing()
       },
-      closeGate: async () => void this.calls.push("gate closed"),
+      closeGate: async () => {
+        this.calls.push("gate closed")
+        await this.onGate()
+      },
       reopenGate: () => void this.calls.push("gate open"),
       failGate: () => void this.calls.push("gate failed"),
-      detach: async () => void this.calls.push("detach"),
+      detach: async () => {
+        this.calls.push("detach")
+        this.onDetach()
+      },
+      reattach: async () => {
+        this.calls.push("reattach")
+        return ReattachVerdict.RESUMED
+      },
     } as unknown as OpfsExtentDisk
   }
 }
 
-function parkOf(volumes: readonly ScriptedVolume[], mounting = new Set<Promise<void>>()) {
+function parkOf(
+  volumes: readonly ScriptedVolume[],
+  mounting = new Set<Promise<void>>(),
+  losses: OwnerLoss[] = [],
+) {
   return new StoragePark({
     volumes: () => volumes.map(({ volume }) => volume),
     mounting: () => mounting,
-    relock: async () => undefined,
-    lost: () => {},
+    relock: async (volume) => {
+      const scripted = volumes.find((one) => one.volume === volume)
+      scripted?.onRelock()
+      return () => void scripted?.calls.push("unlock")
+    },
+    lost: (loss) => void losses.push(loss),
     budgetMs: PARK_BUDGET_MS,
     shutdown: new AbortController().signal,
   })
@@ -109,6 +141,52 @@ test("a page that comes back between two attempts ends the park", async () => {
   await back
   expect(park.parked).toBe(false)
   expect(scripted.calls).not.toContain("detach")
+})
+
+test("a page that comes back while a gate is closing ends the park", async () => {
+  const scripted = new ScriptedVolume()
+  const closing = Promise.withResolvers<void>()
+  const drained = Promise.withResolvers<void>()
+  scripted.onGate = () => {
+    closing.resolve()
+    return drained.promise
+  }
+  const park = parkOf([scripted])
+  const parking = park.park()
+  await closing.promise
+  const back = park.reattach()
+  drained.resolve()
+  expect(await parking).toBe(false)
+  await back
+  expect(scripted.calls).toEqual(["gate closed", "gate open"])
+})
+
+test("a volume unmounted while its lock is taken back lets the lock go again", async () => {
+  const scripted = new ScriptedVolume()
+  scripted.onRelock = () => {
+    scripted.closing = true
+  }
+  const park = parkOf([scripted])
+  expect(await park.park()).toBe(true)
+  await park.reattach()
+  expect(park.parked).toBe(false)
+  expect(scripted.calls).not.toContain("reattach")
+  expect(scripted.calls.filter((call) => call === "unlock")).toHaveLength(2)
+})
+
+test("a volume that closes because its storage is gone costs the runtime its workspaces", async () => {
+  const gone = new ScriptedVolume()
+  const other = new ScriptedVolume()
+  gone.onDetach = () => {
+    gone.closing = true
+    gone.loss = new VfsOwnerLostError("storage was cleared")
+    throw gone.loss
+  }
+  const losses: OwnerLoss[] = []
+  const parking = parkOf([gone, other], new Set(), losses).park()
+  expect(await parking.catch((error: unknown) => error)).toBeInstanceOf(VfsOwnerLostError)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Fault])
+  expect(other.calls).toEqual(["gate closed", "detach", "gate failed", "relinquish", "close"])
 })
 
 test("shutdown between two attempts ends the park", async () => {

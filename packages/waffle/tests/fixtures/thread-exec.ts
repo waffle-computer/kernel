@@ -6,7 +6,9 @@ import {
   notify,
   store,
   wait32,
+  wait32Result,
   wait64,
+  whileTrue,
   type GuestFunctionImport,
 } from "../threads-guest-module.js"
 
@@ -17,6 +19,7 @@ const DROP = 0x1a
 const REQUEST = 512
 const READY = 32
 const PARKED = 64
+const NAP_NS = 1_000_000n
 const imports: GuestFunctionImport[] = [
   { module: "wasi", name: "thread-spawn", params: [0x7f] },
   { name: "proc_exit", params: [0x7f], result: false },
@@ -62,6 +65,18 @@ export function threadExec(secondary: boolean) {
     imports,
     initial: spawn.concat(secondary ? ready.concat(wait64(PARKED)) : wait32(READY).concat(replace)),
     secondary: secondary ? wait32(READY).concat(replace) : ready.concat(wait32(PARKED)),
+  })
+}
+
+/** Main execs while its sibling wakes about every millisecond, at any point of the exec. */
+export function wakingSiblingExec() {
+  const { write, invoke } = replacement()
+  const spawn = i32(0).concat(call(SPAWN), [DROP])
+  const nap = wait32Result(PARKED, NAP_NS).concat([DROP])
+  return guestModule({
+    imports,
+    initial: spawn.concat(wait32(READY), write, invoke),
+    secondary: store(READY, i32(1)).concat(notify(READY), whileTrue(i32(1), nap)),
   })
 }
 
