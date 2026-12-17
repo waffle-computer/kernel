@@ -7,8 +7,10 @@ import { reserveOwnerChild } from "../owner-harness.ts"
 import { mountOwnerRoot } from "./owner-root.ts"
 import { eventually } from "./relay-lanes.ts"
 
-const ROOT_KEY = 1
-const LEADER_IMAGE = 1
+/** The key of the root `ownerWithThreads` mounts. */
+export const ROOT_KEY = 1
+/** The owner key of the session leader's image. */
+export const LEADER_IMAGE = 1
 const MAIN_IMAGE = 2
 /** The owner key of the first secondary `ownerWithThread` admits; later ones count up. */
 export const THREAD_IMAGE = 10

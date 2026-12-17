@@ -5,9 +5,11 @@ import { PageLifecycle, PageSignal, StorageParkPolicy } from "../vfs/ownership/p
 import { PresenceRole, PagePresence, type PresenceStartup } from "../vfs/ownership/presence.js"
 import { PRESENCE_REVISION } from "../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { catalogMountHarness } from "./fixtures/catalog-mount-harness.js"
 import { DrivenPage } from "./fixtures/driven-page.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { loseAtStartup } from "./fixtures/opfs-volume.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { ChannelHub, until } from "./fixtures/presence-pages.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -142,4 +144,14 @@ test("a parked leader that nobody replaced reattaches in place and leads again",
   expect(a.started).toHaveLength(1)
   expect(a.filesystem!.state).toMatchObject({ status: SharedFilesystemStatus.Ready, parked: false })
   expect(await text(a.filesystem!, "/late.txt")).toBe("late")
+})
+
+test("storage lost while a leader starts ends presence with the loss after one start", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const page = new StoragePage(storage, new ChannelHub(), "a", StorageParkPolicy.Never)
+  await until(() => page.presence.state.role === PresenceRole.Ended, "presence ends")
+  expect(page.presence.state.error).toBeInstanceOf(VfsOwnerLostError)
+  expect(page.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(page.started).toHaveLength(1)
 })

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
 import { commandBytes, fixture } from "./std.ts"
 import { Profile } from "./link.ts"
@@ -19,8 +20,8 @@ async function checkAbi(bytes: Uint8Array<ArrayBuffer>) {
   })
 }
 
-async function buildAbi(directory: string, target: WasiTarget) {
-  const base = await fixture(directory, target)
+async function buildAbi(directory: string, target: WasiTarget, deadline: AbortSignal) {
+  const base = await fixture(directory, target, deadline)
   const request = { ...base, cwd: join(import.meta.dir, "abi"), profile: Profile.Core }
   await checkAbi(await commandBytes({ ...request, args: base.args.concat("--release") }))
   const bytes = await commandBytes(request)
@@ -30,11 +31,16 @@ async function buildAbi(directory: string, target: WasiTarget) {
   await checkAbi(await commandBytes(request))
 }
 
-test("Rust libc matches the installed C ABI on private and threaded Workers", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "waffle-abi-"))
-  try {
-    for (const target of WASI_TARGETS) await buildAbi(scratch, target)
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-}, 1_200_000)
+test(
+  "Rust libc matches the installed C ABI on private and threaded Workers",
+  async () => {
+    const deadline = testDeadline()
+    const scratch = await mkdtemp(join(tmpdir(), "waffle-abi-"))
+    try {
+      for (const target of WASI_TARGETS) await buildAbi(scratch, target, deadline)
+    } finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+  TEST_CAP_MS,
+)

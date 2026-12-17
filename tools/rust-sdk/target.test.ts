@@ -11,6 +11,7 @@ import {
   WASI_THREADS_TARGET,
   type WasiTarget,
 } from "../wasi-libc-install.ts"
+import { PROBE, TEST_CAP_MS } from "./caps.ts"
 import { assertTargetSchema, RUST_NIGHTLY, writeWaffleTarget } from "./target.ts"
 
 type Spec = Record<string, unknown>
@@ -19,7 +20,7 @@ function print(target: string, output: string): string {
   return execFileSync(
     "rustup",
     ["run", RUST_NIGHTLY, "rustc", "-Zunstable-options", "--target", target, "--print", output],
-    { encoding: "utf8" },
+    { encoding: "utf8", ...PROBE },
   )
 }
 
@@ -105,46 +106,60 @@ function assertCfg(path: string, cTarget: WasiTarget) {
 }
 
 for (const cTarget of WASI_TARGETS) {
-  test(`${cTarget} preserves the compiler ABI and exposes the Waffle Unix cfg`, async () => {
-    const scratch = await mkdtemp(join(tmpdir(), "waffle-rust-target-"))
+  test(
+    `${cTarget} preserves the compiler ABI and exposes the Waffle Unix cfg`,
+    { timeout: TEST_CAP_MS },
+    async () => {
+      const scratch = await mkdtemp(join(tmpdir(), "waffle-rust-target-"))
+      try {
+        const stem =
+          cTarget === WASI_THREADS_TARGET
+            ? "wasm32-unknown-waffle-threads"
+            : "wasm32-unknown-waffle"
+        const directory = join(scratch, "targets")
+        const path = await writeWaffleTarget(relative(process.cwd(), directory), cTarget)
+        assert.equal(path, resolve(directory, `${stem}.json`))
+        const spec: Spec = JSON.parse(await readFile(path, "utf8"))
+        const base: Spec = JSON.parse(print(cTarget, "target-spec-json"))
+        assertAllowedDiff(base, spec, cTarget, stem)
+        assertCfg(path, cTarget)
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
+    },
+  )
+}
+
+test(
+  "rustc's schema rejects invalid CRT policy and unknown target fields",
+  { timeout: TEST_CAP_MS },
+  () => {
+    const spec: Spec = JSON.parse(print(DEFAULT_WASI_TARGET, "target-spec-json"))
+    assert.throws(
+      () => assertTargetSchema({ ...spec, "crt-objects-fallback": false }),
+      /crt-objects-fallback/,
+    )
+    assert.throws(
+      () => assertTargetSchema({ ...spec, "unexpected-field": true }),
+      /additional properties/,
+    )
+  },
+)
+
+test(
+  "private cfg rejects a schema-valid target with atomics enabled",
+  { timeout: TEST_CAP_MS },
+  async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "waffle-rust-atomics-"))
     try {
-      const stem =
-        cTarget === WASI_THREADS_TARGET ? "wasm32-unknown-waffle-threads" : "wasm32-unknown-waffle"
-      const directory = join(scratch, "targets")
-      const path = await writeWaffleTarget(relative(process.cwd(), directory), cTarget)
-      assert.equal(path, resolve(directory, `${stem}.json`))
+      const path = await writeWaffleTarget(scratch, DEFAULT_WASI_TARGET)
       const spec: Spec = JSON.parse(await readFile(path, "utf8"))
-      const base: Spec = JSON.parse(print(cTarget, "target-spec-json"))
-      assertAllowedDiff(base, spec, cTarget, stem)
-      assertCfg(path, cTarget)
+      const withAtomics = { ...spec, features: "+atomics,+exception-handling" }
+      assertTargetSchema(withAtomics)
+      await writeFile(path, JSON.stringify(withAtomics))
+      assert.throws(() => assertCfg(path, DEFAULT_WASI_TARGET), /atomics must match/)
     } finally {
       await rm(scratch, { recursive: true, force: true })
     }
-  })
-}
-
-test("rustc's schema rejects invalid CRT policy and unknown target fields", () => {
-  const spec: Spec = JSON.parse(print(DEFAULT_WASI_TARGET, "target-spec-json"))
-  assert.throws(
-    () => assertTargetSchema({ ...spec, "crt-objects-fallback": false }),
-    /crt-objects-fallback/,
-  )
-  assert.throws(
-    () => assertTargetSchema({ ...spec, "unexpected-field": true }),
-    /additional properties/,
-  )
-})
-
-test("private cfg rejects a schema-valid target with atomics enabled", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "waffle-rust-atomics-"))
-  try {
-    const path = await writeWaffleTarget(scratch, DEFAULT_WASI_TARGET)
-    const spec: Spec = JSON.parse(await readFile(path, "utf8"))
-    const withAtomics = { ...spec, features: "+atomics,+exception-handling" }
-    assertTargetSchema(withAtomics)
-    await writeFile(path, JSON.stringify(withAtomics))
-    assert.throws(() => assertCfg(path, DEFAULT_WASI_TARGET), /atomics must match/)
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
+  },
+)

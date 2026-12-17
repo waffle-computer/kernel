@@ -9,7 +9,7 @@ import type { Stream } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
 import { Wasi } from "../core/index.js"
 import { RIGHTS_ALL } from "../core/rights.js"
-import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import { EVENTTYPE_FD_READ, type WasiOptions } from "../core/wasi/constants.js"
 import {
   EVENTTYPE_CLOCK,
   EventRecord,
@@ -47,6 +47,9 @@ interface PollHarness {
 interface HarnessOptions {
   readonly interruptPending?: () => boolean
   readonly dispatch?: () => SignalDispatchResult
+  /** The word a secondary sleeps on, and its sleep. */
+  readonly park?: Int32Array
+  readonly wait?: WasiOptions["wait"]
 }
 
 const decoder = new TextDecoder()
@@ -74,6 +77,7 @@ function harness(options: HarnessOptions): PollHarness {
     sleep: () => {},
     interruptPending: options.interruptPending ?? (() => false),
     signalDispatcher,
+    ...(options.park ? { park: options.park, wait: options.wait } : {}),
   })
   wasi.bindMemory(memory)
   const view = new DataView(memory.buffer)
@@ -235,6 +239,48 @@ test("a refused restore after a ready wait returns the restore's errno", () => {
   }
   expect(maskedPoll(h, backend)).toBe(-EINVAL)
   expect(h.log).toEqual([`swap ${MASK}`])
+})
+
+// On a secondary, each owner reply (the mask swap, or a request a readiness check sends) advances
+// the park word the wait sleeps on. Those wakes must not keep it awake, and a signal that comes
+// before the sleep must not be slept through.
+function secondaryPoll(signalDuringProbe: boolean) {
+  const park = new Int32Array(new SharedArrayBuffer(4))
+  const ownerReplies = () => Atomics.add(park, 0, 1)
+  let signaled = false
+  let sleeps = 0
+  let skipped = 0
+  const h = harness({
+    park,
+    interruptPending: () => signaled,
+    dispatch: handlerRan,
+    wait: (word, expected) => {
+      if (Atomics.load(word as Int32Array, 0) === expected) sleeps++
+      else skipped++
+      if (sleeps + skipped > 100) throw new Error("the wait never slept")
+      signaled ||= sleeps > 0
+    },
+  })
+  writeStream(h, () => {
+    signaled ||= signalDuringProbe
+    ownerReplies()
+    return idle()
+  })
+  const backend = maskBackend(h)
+  const swap = backend.swapTemporaryMask!
+  backend.swapTemporaryMask = (mask) => {
+    ownerReplies()
+    return swap(mask)
+  }
+  return { result: maskedPoll(h, backend), sleeps, skipped }
+}
+
+test("a secondary's wait sleeps at once though owner replies advance its park word", () => {
+  expect(secondaryPoll(false)).toEqual({ result: -EINTR, sleeps: 1, skipped: 0 })
+})
+
+test("a signal that reaches a secondary during the readiness check ends the wait unslept", () => {
+  expect(secondaryPoll(true)).toEqual({ result: -EINTR, sleeps: 0, skipped: 0 })
 })
 
 // Another thread claims the signal after the wait saw it pending. No handler runs here, so the

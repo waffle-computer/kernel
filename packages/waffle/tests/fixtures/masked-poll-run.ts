@@ -19,6 +19,8 @@ export const MaskedPollGuest = {
   ERRORS: "errors",
   /** The unblocking case on a secondary thread, sent with `thread_kill`. */
   THREAD: "thread",
+  /** The same wait, for a signal sent to the process that every other mask blocks. */
+  THREAD_PROCESS: "thread-process",
 } as const
 export type MaskedPollGuest = (typeof MaskedPollGuest)[keyof typeof MaskedPollGuest]
 
@@ -61,6 +63,7 @@ const hostActions: Readonly<Record<MaskedPollGuest, HostAction>> = {
   [MaskedPollGuest.NULL_MASK]: HostAction.NONE,
   [MaskedPollGuest.ERRORS]: HostAction.NONE,
   [MaskedPollGuest.THREAD]: HostAction.NONE,
+  [MaskedPollGuest.THREAD_PROCESS]: HostAction.NONE,
 }
 
 /** A guest's outcome: `failed` names the check that failed, if one did. */

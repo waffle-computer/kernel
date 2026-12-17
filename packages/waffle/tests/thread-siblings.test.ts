@@ -9,6 +9,7 @@ import {
 } from "../core/rights.js"
 import { WASI_AT_FDCWD } from "../core/wasi/constants.js"
 import { O_CREAT } from "../core/wasi/preview1-flags.js"
+import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { SignalMaskHow } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import { eventually } from "./fixtures/relay-lanes.js"
@@ -16,7 +17,6 @@ import {
   GO,
   DONE,
   READY,
-  MAIN_READY,
   NEVER,
   WORD64,
   PATHS,
@@ -76,6 +76,8 @@ const TIMED_OUT = 2
 const ONE_MS_NS = 1_000_000
 const OPEN_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET
 const sigbit = (signal: number) => 1n << BigInt(signal - 1)
+
+const THREAD_KILL = `(import "runtime_proc" "thread_kill" (func $thread_kill (param i32 i32) (result i32)))`
 
 const guests = new SiblingGuests()
 afterEach(() => guests.dispose())
@@ -340,9 +342,6 @@ test("a signal pending for main is never claimed by its running thread, whatever
           `(call $signal_mask (i32.const ${SignalMaskHow.BLOCK}) (i32.const ${SIGSET}) (i32.const 0))`,
         ),
         spawnThread(),
-        awaitWord(READY),
-        set(MAIN_READY),
-        awaitWord(GO),
         awaitWord(DONE),
         keep(3, `(call $signal_pending (i32.const ${MAIN_PENDING}))`),
         // Unblocked, the pending SIGUSR1 takes its default action and ends the process.
@@ -357,26 +356,47 @@ test("a signal pending for main is never claimed by its running thread, whatever
         storeMask(NESTED_SIGSET, 0n),
         changeMask(5, SignalMaskHow.SETMASK, NESTED_SIGSET),
         queryMask(NESTED_EMPTY),
-        set(READY),
-        awaitWord(GO),
+        keep(6, `(call $thread_kill (i32.const ${MAIN_THREAD_ID}) (i32.const ${Signal.SIGUSR1}))`),
         keep(1, `(call $claim_signal (i32.const ${SIGINFO}))`),
         keep(2, `(call $signal_pending (i32.const ${THREAD_PENDING}))`),
       ].join("\n"),
+      THREAD_KILL,
     ),
   )
-  await eventually(() => guests.workers.memories.size === 1 && word(MAIN_READY), 1)
-  await command.signal(Signal.SIGUSR1)
-  guests.workers.signal(GO)
   const { exit } = await guests.program.settled(command)
   expect(exit).toMatchObject({ kind: "signaled", code: Signal.SIGUSR1 })
-  // The thread's claim takes nothing: the signal was sent to the process, not to it.
-  expect(answers(6)).toEqual([0, 0, 0, 0, word(answer(4)), 0])
+  // The thread's claim takes nothing: the signal was sent to main, not to it.
+  expect(answers(7)).toEqual([0, 0, 0, 0, word(answer(4)), 0, 0])
   expect(readMask(THREAD_MASK)).toBe(sigbit(Signal.SIGUSR1))
   expect(readMask(NESTED_EMPTY)).toBe(0n)
   // signal_pending reports the pending signals the caller's own mask blocks, as Linux's
   // sigpending does: main blocks SIGUSR1 and the thread no longer does.
   expect(BigInt(word(MAIN_PENDING) >>> 0) & sigbit(Signal.SIGUSR1)).toBe(sigbit(Signal.SIGUSR1))
   expect(BigInt(word(THREAD_PENDING) >>> 0) & sigbit(Signal.SIGUSR1)).toBe(0n)
+})
+
+test("a process signal's terminating default acts once the running thread unblocks it, though main blocks it", async () => {
+  const command = await start(
+    await threaded(
+      [
+        storeMask(SIGSET, sigbit(Signal.SIGUSR1)),
+        changeMask(0, SignalMaskHow.BLOCK),
+        spawnThread(),
+        awaitWord(NEVER),
+      ].join("\n"),
+      [
+        storeMask(NESTED_SIGSET, 0n),
+        changeMask(1, SignalMaskHow.SETMASK, NESTED_SIGSET),
+        set(READY),
+        awaitWord(NEVER),
+      ].join("\n"),
+    ),
+  )
+  await eventually(() => guests.workers.memories.size === 1 && word(READY), 1)
+  await command.signal(Signal.SIGUSR1)
+  const { exit } = await guests.program.settled(command)
+  expect(exit).toMatchObject({ kind: "signaled", code: Signal.SIGUSR1 })
+  expect(answers(2)).toEqual([0, 0])
 })
 
 test("a catchable signal a thread raises is discarded", async () => {

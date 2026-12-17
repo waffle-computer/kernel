@@ -907,6 +907,29 @@ export function waitablePendingSignalBits(state: ControlCells): bigint {
   }
   return bits
 }
+/** A process's waitable pending signals by where their siginfo lives (`pendingDeliveries`). */
+export interface PendingDeliveries {
+  /** Catchable signals with a standard pending delivery, whose siginfo the cell implies. */
+  readonly standard: bigint
+  /** Catchable signals whose only pending delivery is queued with the process owner. */
+  readonly queued: bigint
+}
+/**
+ * The process's waitable pending signals, blocked or not and whatever their disposition: what
+ * any of its threads may take, before the owner sets aside a `thread_kill` to the main image.
+ */
+export function pendingDeliveries(state: ControlCells): PendingDeliveries {
+  let standard = 0n
+  let queued = 0n
+  for (let signal = 1; signal <= 64; signal++) {
+    if (!signalCell(signal) || !isCatchableSignal(signal)) continue
+    const cell = controlLoad(state, signal)
+    if (!isWaitablePendingCell(cell)) continue
+    if ((cell & SIGNAL_PENDING) !== 0) standard |= signalBit(signal)
+    else queued |= signalBit(signal)
+  }
+  return { standard, queued }
+}
 /** The checked scans' predicate, without per-cell validity and identity decoding. Loads are
  * full-width atomics like every writer's CAS. Validity is checked again after the pass, so a
  * collection during it fails as the checked read would instead of reading as "none". */
@@ -1173,7 +1196,7 @@ export function requestSignal(
 
 /**
  * Whether the whole process is being killed: a `SIGKILL` request or a signal's outcome. Every
- * thread of the process observes it, unlike a catchable signal, which only its main thread takes.
+ * thread of the process observes it, unlike a catchable signal, which one thread takes.
  */
 export function processKillPending(transport: SignalTransport): boolean {
   return (
@@ -1211,16 +1234,15 @@ export function threadSignalSet(transport: SignalTransport): bigint {
 
 /**
  * Which pending signals an image observes, fixed when its front-end and transports are built.
- * Only a process's main image claims process-directed catchable signals.
+ * Only a process's main image claims from the process's cells.
  */
 export const SignalClaim = objectFreeze({
   /** The process's main image: a pending catchable signal interrupts its waits with `EINTR`. */
   MAIN: "main",
   /**
-   * A shared secondary thread, which takes no process-directed catchable signal: process-wide
-   * work (a kill, a stop and its continue, an exec's quiesce) and the signals directed at this
-   * thread (`threadSignalPending`) end or park its waits, and a process-directed catchable
-   * signal stays for the main image.
+   * A shared secondary thread, which never claims from the process's cells: process-wide work
+   * (a kill, a stop and its continue, an exec's quiesce) and the signals its owner holds for it
+   * (`threadSignalPending`: sent to it, or the process's routed to it) end or park its waits.
    */
   PROCESS_WIDE: "process-wide",
   /** A separate-memory member cannot publish handlers in the leader's libc table either. */

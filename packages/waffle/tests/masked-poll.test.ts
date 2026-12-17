@@ -36,6 +36,10 @@ const cases: readonly [MaskedPollGuest, string][] = [
   [MaskedPollGuest.NULL_MASK, "a NULL mask answers as poll_oneoff does"],
   [MaskedPollGuest.ERRORS, "bad records or a mask outside memory fail before the mask changes"],
   [MaskedPollGuest.THREAD, "a secondary thread's wait takes the signal thread_kill sends it"],
+  [
+    MaskedPollGuest.THREAD_PROCESS,
+    "a signal sent to the process reaches the one wait that lets it in",
+  ],
 ]
 
 for (const [guest, title] of cases) {

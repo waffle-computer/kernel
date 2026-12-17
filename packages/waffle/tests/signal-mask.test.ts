@@ -8,6 +8,7 @@ import { outcomeWord, readOutcome } from "../proc/outcome.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
 import { SiCode } from "../proc/owner/timer-codec.js"
+import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import {
   CATCHABLE_SIGNALS_MASK,
   SignalClaim,
@@ -355,7 +356,10 @@ function processABI(
   signalClaim: SignalClaim = SignalClaim.MAIN,
   kill?: (pid: number, signal: number) => void,
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
-  threadSignals: Pick<ProcessService, "claimQueuedSignal" | "threadSignalPending"> = {},
+  threadSignals: Pick<
+    ProcessService,
+    "claimQueuedSignal" | "threadSignalPending" | "threadKill" | "signalDisposition" | "isBooted"
+  > = {},
   parkIfStopped?: () => void,
 ) {
   const hint = new Int32Array(new SharedArrayBuffer(4))
@@ -441,8 +445,9 @@ test("a member always blocks catchable signals and cannot write the leader mask"
   }
 })
 
-// A thread other than its process's main image takes no process-directed catchable signal
-// (SignalClaim.PROCESS_WIDE): only those the process owner holds for it.
+// A thread other than its process's main image (SignalClaim.PROCESS_WIDE) never takes a signal
+// from the process's cells: it takes what the process owner holds for it, the signals sent to it
+// and the process's that the owner routes to it.
 const SIGUSR1 = 10
 const SIGUSR2 = 12
 const SIGKILL = 9
@@ -527,7 +532,7 @@ test("a member raises, claims and waits for no catchable signal", () => {
   }
 })
 
-test("a thread image raises no catchable signal and claims only the signals sent to it", () => {
+test("a thread image raises no catchable signal and claims only what its owner holds for it", () => {
   const claims: number[][] = []
   const thread = processABI(SignalClaim.PROCESS_WIDE, undefined, undefined, {
     // The owner takes the hinted signal from the thread's set and rewrites the hint.
@@ -544,7 +549,7 @@ test("a thread image raises no catchable signal and claims only the signals sent
       setSignalDisposition(f.signals.signalState, SIGUSR1, HANDLE, f.signals.interrupt)
     expect(thread.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
     expect(controlLoad(thread.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
-    // A signal sent to the process stays pending for its main image.
+    // A signal in the process's cells is not the thread's to take from them.
     for (const f of [thread, main]) requestSignal(f.signals, SIGUSR1)
     expect(thread.abi.imports.interrupted!()).toBe(0)
     // The thread claims the signal its hint names, once, as sent by its own process.
@@ -621,5 +626,90 @@ test("a thread image sends a raised job-control signal to its whole process", ()
       expect(controlLoad(thread.signals.signalState, signal) & SIGNAL_PENDING).toBe(0)
   } finally {
     thread.descriptors.dispose()
+  }
+})
+
+test("the main image raises a signal it blocks as a thread_kill to itself", () => {
+  const sent: number[][] = []
+  const main = processABI(SignalClaim.MAIN, undefined, undefined, {
+    threadKill: (selector, signal) => {
+      sent.push([selector, signal])
+      return 0
+    },
+  })
+  try {
+    setSignalDisposition(main.signals.signalState, SIGUSR1, HANDLE, main.signals.interrupt)
+    main.words[MASK_IN / 8] = set(SIGUSR1)
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    // The owner keeps it the main image's own, so no secondary takes it from the process.
+    expect(main.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(sent).toEqual([[MAIN_THREAD_ID, SIGUSR1]])
+    expect(controlLoad(main.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
+    // One it leaves unblocked is its own delivery at once, with no owner turn.
+    expect(main.abi.imports.signal_mask!(UNBLOCK, MASK_IN, 0)).toBe(0)
+    expect(main.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(sent.length).toBe(1)
+    expect(main.abi.imports.interrupted!()).toBe(SIGUSR1)
+  } finally {
+    main.descriptors.dispose()
+  }
+})
+
+test("a blocked raise stays the main image's in a booted runtime, for SIGCHLD and job control", () => {
+  const sent: number[][] = []
+  const killed: number[] = []
+  const main = processABI(SignalClaim.MAIN, (_pid, signal) => killed.push(signal), undefined, {
+    threadKill: (selector, signal) => {
+      sent.push([selector, signal])
+      return 0
+    },
+    signalDisposition: () => 0,
+    isBooted: () => true,
+  })
+  const raised = [SIGUSR1, Signal.SIGCHLD, Signal.SIGTSTP]
+  try {
+    for (const signal of raised)
+      setSignalDisposition(main.signals.signalState, signal, HANDLE, main.signals.interrupt)
+    main.words[MASK_IN / 8] = set(...raised)
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    // `kill` would make each one the process's, for a secondary to take.
+    for (const signal of raised)
+      expect(main.abi.imports.signal!(signal, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(sent).toEqual(raised.map((signal) => [MAIN_THREAD_ID, signal]))
+    expect(killed).toEqual([])
+    // One the main image leaves unblocked is its own whichever way it is sent.
+    expect(main.abi.imports.signal_mask!(UNBLOCK, MASK_IN, 0)).toBe(0)
+    expect(main.abi.imports.signal!(Signal.SIGCHLD, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(killed).toEqual([Signal.SIGCHLD])
+    expect(sent.length).toBe(raised.length)
+  } finally {
+    main.descriptors.dispose()
+  }
+})
+
+test("the main image's local block of a pending signal asks its owner to route it", () => {
+  const asked: (readonly [number, bigint | undefined])[] = []
+  const main = processABI(SignalClaim.MAIN, undefined, (_pid, how, mask) => {
+    asked.push([how, mask])
+    return 0n
+  })
+  try {
+    setSignalDisposition(main.signals.signalState, SIGUSR1, HANDLE, main.signals.interrupt)
+    requestSignal(main.signals, SIGUSR1)
+    // Blocking a signal that is not pending changes nothing the owner routes.
+    main.words[MASK_IN / 8] = set(SIGUSR2)
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    expect(asked).toEqual([])
+    // Blocking the pending one leaves it to a secondary that does not block it: an empty BLOCK
+    // through the owner routes it.
+    main.words[MASK_IN / 8] = set(SIGUSR1)
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    expect(asked).toEqual([[BLOCK, 0n]])
+    // Blocking it again is no change.
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    expect(asked.length).toBe(1)
+    expect(signalMask(main.signals.signalState)).toBe(set(SIGUSR1, SIGUSR2))
+  } finally {
+    main.descriptors.dispose()
   }
 })

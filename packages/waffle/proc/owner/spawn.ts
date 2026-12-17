@@ -95,7 +95,7 @@ import { syntheticFileText } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 import type { TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { ResourceKind } from "./resource-kind.js"
-import type { ThreadSignals } from "./thread-signals/pending.ts"
+import type { SharedDefaultAction, ThreadSignals } from "./thread-signals/pending.ts"
 export { checkedRequest }
 
 /** One process directory the page adopted, with the shared allocators its spawns draw from. */
@@ -136,6 +136,19 @@ export interface OwnerRoot {
   bootOutcome?: BootOutcome
   /** Invoked whenever `ProcessOwner` publishes a waitable signal `signal` on logical `pid`. */
   readonly onSignalPublished?: (pid: number, signal: number) => void
+  /**
+   * Invoked when a secondary of row `pid` gained a process signal, the lowest `signal`, or a
+   * process stopped on one, so the page wakes its supervised waits.
+   */
+  readonly onSignalRouted?: (pid: number, signal: number) => void
+  /**
+   * Ends or stops `row`'s process on the default of a signal routing took from it, because a
+   * secondary left the signal unblocked. It may run inside another owner turn.
+   */
+  readonly runSharedDefault?: (
+    row: ReturnType<typeof directoryState>,
+    action: SharedDefaultAction,
+  ) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */
