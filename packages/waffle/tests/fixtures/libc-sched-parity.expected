@@ -1,0 +1,40 @@
+initial: process=0/0 thread=0/0
+bounds other: 0..0 ok ok
+bounds fifo: 1..99 ok ok
+bounds rr: 1..99 ok ok
+bounds batch: 0..0 ok ok
+bounds idle: 0..0 ok ok
+bounds deadline: 0..0 ok ok
+bounds unknown: -1..-1 EINVAL EINVAL
+bounds negative: -1..-1 EINVAL EINVAL
+set other/0: process=ok thread=ok
+set other/1: process=EINVAL thread=EINVAL
+set other/-1: process=EINVAL thread=EINVAL
+set fifo/0: process=EINVAL thread=EINVAL
+set fifo/1: process=EPERM thread=EPERM
+set fifo/99: process=EPERM thread=EPERM
+set fifo/100: process=EINVAL thread=EINVAL
+set rr/0: process=EINVAL thread=EINVAL
+set rr/1: process=EPERM thread=EPERM
+set rr/99: process=EPERM thread=EPERM
+set rr/100: process=EINVAL thread=EINVAL
+set batch/1: process=EINVAL thread=EINVAL
+set idle/1: process=EINVAL thread=EINVAL
+set deadline/0: process=EINVAL thread=EINVAL
+set unknown/0: process=EINVAL thread=EINVAL
+set negative/0: process=EINVAL thread=EINVAL
+set fifo|reset/0: process=EINVAL thread=EINVAL
+set fifo|reset/1: process=EPERM thread=EPERM
+priority -1: process=EINVAL thread=EINVAL
+priority 0: process=ok thread=ok
+priority 1: process=EINVAL thread=EINVAL
+after changes: process=0/0 thread=0/0
+own pid: policy=ok get=ok set=ok
+own tid: policy=ok get=ok set=ok
+negative pid: policy=EINVAL get=EINVAL set=EINVAL
+missing pid: policy=ESRCH get=ESRCH set=ESRCH
+missing pid, unknown policy: ESRCH
+null parameters: get=EINVAL set=EINVAL
+attributes initial: explicit=0 0/0
+attributes stored: explicit=1 2/7
+attributes unknown inherit: EINVAL

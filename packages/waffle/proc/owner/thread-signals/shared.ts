@@ -11,7 +11,7 @@ import {
 import { Signal } from "../../types.js"
 import type { OwnerRoot } from "../spawn.ts"
 import type { SignalThread } from "../threads.ts"
-import { type ClaimedQueuedSignal, type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
+import { type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
 import {
   claimThreadSignal,
   lowestSignal,
@@ -19,42 +19,20 @@ import {
   sharedDefaultActions,
   type SignalTarget,
   ThreadSignalFate,
-  type ThreadSignalStore,
 } from "./pending.ts"
+import type { PendingSignals } from "./store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
 /**
- * The owner's store as the process's shared set reads it: every secondary's own set, and the
- * process queue that holds the siginfo of queued shared signals.
+ * The process's shared pending signals, whatever their dispositions or the main thread's mask:
+ * every waitable standard delivery in its cells, and every waitable queued one the store holds for
+ * the process. The main thread's own are not among them.
  */
-export interface SharedSignalStore extends ThreadSignalStore {
-  /** Whether `signo`'s oldest queued siginfo is a `thread_kill` to the main image. */
-  mainDirected(logicalPid: number, signo: number): boolean
-  claimQueuedSignal(
-    logicalPid: number,
-    targetRow: DirectoryProcess,
-    signo: number,
-    allowBlocked?: boolean,
-  ): ClaimedQueuedSignal | null
-}
-
-/**
- * The process's shared pending signals: every waitable pending signal in its cells, whatever its
- * disposition or the main image's mask, except one whose only delivery is a `thread_kill` to the
- * main image. Those are the main image's own, as Linux keeps `tgkill`'s in the task's private set.
- */
-export function sharedPendingSignals(row: DirectoryProcess, store: SharedSignalStore): bigint {
+export function sharedPendingSignals(row: DirectoryProcess, store: PendingSignals): bigint {
   const { standard, queued } = pendingDeliveries(row.signals.signalState)
-  const logicalPid = row.processIdentity.pid
-  let shared = standard
-  for (let rest = queued; rest !== 0n;) {
-    const signal = lowestSignal(rest)
-    const bit = signalBit(signal)
-    rest &= ~bit
-    if (!store.mainDirected(logicalPid, signal)) shared |= bit
-  }
-  return shared
+  if (queued === 0n) return standard
+  return standard | (queued & store.sharedPending(row.processIdentity.pid))
 }
 
 /** The siginfo a standard delivery implies: `kill`'s `SI_USER`, or the child's for `SIGCHLD`. */
@@ -67,11 +45,11 @@ function standardInfo(signal: number, sigchldInfoWord: bigint): ClaimedSignalInf
 /**
  * Take shared `signal` from the process for a secondary, whatever the main image's mask: a
  * standard delivery through the same CAS the main image's claim uses, so a racing main claim
- * wins or loses it cleanly, or else the oldest queued siginfo. Nothing when it is gone or is
- * the main image's own.
+ * wins or loses it cleanly, or else the oldest the store holds for the process. Nothing when it
+ * is gone or is the main thread's own.
  */
 export function takeSharedSignal(
-  store: SharedSignalStore,
+  store: PendingSignals,
   row: DirectoryProcess,
   signal: number,
 ): ClaimedSignalInfo | undefined {
@@ -85,9 +63,7 @@ export function takeSharedSignal(
   )
   if (taken.signal === 0) return undefined
   if (taken.source === PendingSource.STANDARD) return standardInfo(signal, taken.sigchldInfoWord)
-  const logicalPid = row.processIdentity.pid
-  if (store.mainDirected(logicalPid, signal)) return undefined
-  return store.claimQueuedSignal(logicalPid, row, signal, true) ?? undefined
+  return store.claimShared(row, signal) ?? undefined
 }
 
 /**
@@ -100,7 +76,7 @@ export function takeSharedSignal(
  * wakes every image of the process, so a secondary in `sigtimedwait` sees it.
  */
 export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, published = 0): void {
-  const store = root.timers
+  const store = root.pendingSignals
   const threads = root.threads?.signalThreads(row.pid)
   if (!store || !threads || threads.length === 0) return
   if (actOnSharedDefaults(root, row, store, threads)) return
@@ -125,7 +101,7 @@ export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, publ
 function actOnSharedDefaults(
   root: OwnerRoot,
   row: DirectoryProcess,
-  store: SharedSignalStore,
+  store: PendingSignals,
   threads: readonly SignalThread[],
 ): boolean {
   if (!root.runSharedDefault) return false
@@ -149,7 +125,7 @@ function actOnSharedDefaults(
 }
 
 /** Take every remaining delivery of a shared `signal` that does nothing: several may be queued. */
-function dropSharedSignal(store: SharedSignalStore, row: DirectoryProcess, signal: number): void {
+function dropSharedSignal(store: PendingSignals, row: DirectoryProcess, signal: number): void {
   while (takeSharedSignal(store, row, signal)) continue
 }
 
@@ -180,7 +156,7 @@ export function routeRowSignals(root: OwnerRoot, pid: number, published = 0): vo
  */
 export function claimRoutedSignal(
   root: OwnerRoot,
-  store: SharedSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   row: DirectoryProcess,
   signal: number,

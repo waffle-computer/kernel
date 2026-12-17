@@ -44,6 +44,15 @@ connection ends: on guest close, exit or exec, on revocation and on display shut
 Spawn passes eligibility to children. Exec retires the old connection and rechecks
 eligibility. Session revocation closes all of its images' ports, including pending opens.
 
+A registered program that imports `runtime_gpu` also starts without a graphics session, as a
+Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
+resolve in every thread image and in the images it spawns, forks or execs. `open` returns
+`-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
+`payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
+unopened connection of a session. A direct grant without `gpu` behaves the same. The display
+worker does not start. An executable file that imports `runtime_gpu` and was not registered as
+a program still needs a session: without one its launch fails with `ENOEXEC`.
+
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
 connection. Dispose it before rebinding a resized window. A direct grant lists its initial
@@ -336,7 +345,8 @@ sends to itself is taken at its next delivery point, like one from another threa
 | Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                    |
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
 | `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
-| The process selected its exit or sealed an exec                                    | `0`, nothing is sent         |
+| The process selected its exit                                                      | `0`, nothing is sent         |
+| The process sealed an exec                                                         | `-ESRCH`                     |
 | No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                     |
 | Otherwise                                                                          | `0`                          |
 
@@ -348,17 +358,20 @@ The process owner serves the send in one turn, in Linux's order:
   and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
   `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
-  are sent this way, so they too stay the main thread's. A signal already pending keeps its first
-  sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
+  the first sender. While the main thread blocks the signal, one sent to the process beside it is a
+  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
+  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
+  the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
-  store that holds `sigqueue` values, and drops them when the thread announces its exit or its
-  image retires. A signal the target
-  does not block and whose disposition ignores it is discarded at send. Any other signal becomes
-  pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
-  and no other thread ever takes it.
+  store that holds the process's and the main thread's, and drops them when the thread announces
+  its exit or its image retires. A signal the target does not block and whose disposition ignores
+  it is discarded at send. Any other signal becomes pending on the target. Repeated sends while it
+  is pending coalesce and keep the first sender, and no other thread ever takes it.
 - When the target does not block the signal, a handler runs on the target thread at its next
   delivery point, a terminating default ends the whole process, and a stopping default stops it
   (`SIGTSTP`, `SIGTTIN` and `SIGTTOU` are discarded in an orphaned process group). The main
@@ -1497,9 +1510,10 @@ Signal numbers use Linux numbering: `1..31` and `34..64`; `32` and `33` are inva
 Stop signals `19..22` (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) and `SIGCONT` (`18`) are
 supported across process-owner logical processes. All `runtime_proc` errors, including `signal`
 registration, use negative WASI errno: `-28` (`EINVAL`) for invalid numbers/dispositions (including
-setting `SIGKILL` or `SIGSTOP` to ignore/handle) and `-58` (`ENOTSUP`) when `default_signal`
-(or Phase 1 fork-child self `SIGSTOP`) cannot perform a stop action on an ownerless process or
-a hidden Phase 1 fork child.
+setting `SIGKILL` or `SIGSTOP` to ignore/handle) and `-58` (`ENOTSUP`) when a stop action cannot
+be performed on an ownerless process or a hidden Phase 1 fork child: from `default_signal`, from a
+fork child's own `SIGSTOP`, or from a `signal` or `signal_mask` call that makes a pending stop
+signal due.
 An executor without a signal adapter returns `-52` (`ENOSYS`), not a Linux errno.
 `signal(0,0)` dequeues a handled signal; `signal(0,4)` checks fatal state without
 consuming a delivery. Modes `0`, `1`, `2`, `3` select default, ignore, handler and
@@ -1575,8 +1589,10 @@ as Linux `rt_sigqueueinfo` names no process groups. The process owner records th
 logical PID and uid itself; only the value comes from the caller. Where the target keeps the
 signal pending (blocked, or handled), the owner queues the sender and value beside it and
 delivers them as `SI_QUEUE` (`-1`) through `claim_signal`, `sigtimedwait` and `signalfd`. A
-signal that is already pending keeps its first delivery, so a second `sigqueue` of it changes
-nothing: Waffle keeps one pending delivery per signal, real-time signals (`34..64`) included.
+signal already pending on the process keeps its first delivery, so a second `sigqueue` of it
+changes nothing: Waffle keeps one pending delivery per signal there, real-time signals (`34..64`)
+included. One pending on a single thread (`thread_kill`) and a timer's expiry are separate
+deliveries.
 Every other outcome (a default action, an ignored signal, a job-control signal) is `kill`'s. The
 owner drops a queued value when the signal is discarded (ignored, or consumed by a stop or
 continue) and when the process exits; across `exec` the signal stays pending as an ordinary one,
@@ -1662,6 +1678,12 @@ own mask blocks, as Linux's `sigpending` does. A secondary's write to a pipe wit
 raising `SIGPIPE`, and terminal background checks treat a secondary as blocking `SIGTTIN` and
 `SIGTTOU`, whatever its mask holds. A child's starting mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement).
+
+When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
+the signals pending on the thread join those pending on the process, as on Linux. Signals pending
+on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
+exec closes the old image, so a signal sent before the new program starts already meets its mask.
+A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member
 creates. Both always report every catchable signal blocked: blocking more succeeds and trying to
@@ -1779,12 +1801,14 @@ Then, as Linux's `ppoll` does:
 - A signal the mask blocks stays pending and leaves the wait running.
 - On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
   mask comes back, and a signal it lets through runs its handler before the call returns. A
-  host failure returns its errno as `poll_oneoff` would, `-29` (`EIO`) for an unclassified one.
-  A `siglongjmp` out of a handler skips the restore, as on Linux.
+  host failure returns its errno, `-48` (`ENOMEM`) for a failed host allocation. An error without
+  an errno fails the Worker instead of returning: a fault in the runtime, or the loss of the
+  filesystem's owner (`OWNER_LOST`), for example when another tab takes the workspace. A
+  `siglongjmp` out of a handler skips the restore, as on Linux.
 
 The call returns `0` with the events written, a negative WASI errno, or `+1` when a Phase 1 fork
-landing became pending. A `sigmask` of `0` behaves exactly as `poll_oneoff` does, with negative
-errnos. A non-zero mask on an executor without a runtime process returns `-52` (`ENOSYS`). An
+landing became pending. A `sigmask` of `0` waits exactly as `poll_oneoff` does, with negative
+errnos and the host failures above. A non-zero mask on an executor without a runtime process returns `-52` (`ENOSYS`). An
 own-memory member blocks every catchable signal, so a mask that unblocks one returns `-28`
 (`EINVAL`) there, before any wait.
 
@@ -1922,10 +1946,11 @@ stop cancel every active timer handle.
   `SIGEV_SIGNAL` timer reads 1 ns until ProcessOwner processes the expiration, and a periodic
   `SIGEV_NONE` timer reads the time to its next period. Each timer queues at most one
   pending `SI_TIMER` notification; additional expirations before claim accumulate in the overrun
-  counter (clamped to `DELAYTIMER_MAX`), while ignored or default-ignore dispositions reject
-  notification without altering `overrunLast`. Timer-generated `SIGCONT` always resumes a stopped
-  process immediately at expiration even when `SIGCONT` is blocked, ignored, or default. Rearming
-  or disarming marks an already-queued notification orphaned (delivered with `overrun == 0`);
+  counter (clamped to `DELAYTIMER_MAX`). Expiry follows ordinary signal rules: a blocked signal
+  stays pending even when ignored, and an unblocked ignored one is discarded without altering the
+  overrun count. Timer-generated `SIGCONT` always resumes a stopped process immediately at
+  expiration even when `SIGCONT` is blocked, ignored, or default. Rearming or disarming discards a
+  notification already pending and resets the overrun count, as on Linux;
   `runtime_proc.timer_delete(timer_id: i32) -> i32` cancels the timer and removes any queued
   notification. `runtime_proc.timer_getoverrun(timer_id: i32) -> i32` returns the overrun count
   committed by the most recent delivered `SI_TIMER` for that timer. All four return `-EINVAL` in

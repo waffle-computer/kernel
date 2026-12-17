@@ -7,6 +7,7 @@ import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { VfsEngine } from "../engine.js"
+import { throwFailures } from "../shared/failures.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -140,7 +141,12 @@ import {
   isSocketScopeRequest,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
-import { closeDisks, type MountedDiskHandle } from "./mounted-disks.js"
+import {
+  closeDisks,
+  closeUnmountedDisk,
+  releaseRejectedWith,
+  type MountedDiskHandle,
+} from "./mounted-disks.js"
 
 const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
@@ -148,7 +154,7 @@ interface WorkerMessageScope {
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
 
-/** How long a storage park may take, commit included, before every volume detaches. */
+/** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
 
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
@@ -224,7 +230,7 @@ export interface KernelWorkerHostOptions {
    * join directly.
    */
   readonly joinAdmitted?: (join: () => Promise<void>) => Promise<void>
-  /** How long a storage park may take before it detaches (default 1,500 ms). */
+  /** How long one attempt of a storage park may hold requests (default 1,500 ms). */
   readonly parkBudgetMs?: number
 }
 
@@ -251,6 +257,11 @@ export class VfsKernelWorkerHost {
   private readonly mountedDisks: MountedDiskHandle[] = []
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
   private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
+  /**
+   * What failed as each unmounted volume closed. An unmount that tells its caller takes the
+   * volume's whole record; `dispose` reports those left.
+   */
+  private readonly closeFailures = new Map<MountedDiskHandle, readonly unknown[]>()
   private readonly lockDisk: typeof lockEligibleDisk
   private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
@@ -292,8 +303,8 @@ export class VfsKernelWorkerHost {
   /** Loaded with the first park or reattach request. */
   private storagePark: StoragePark | undefined
   private storageParkLoading: Promise<StoragePark> | undefined
-  /** Diskfs mounts under way: a park that finds one keeps storage. */
-  private diskMountsUnderWay = 0
+  /** Diskfs mounts under way, each settled when it ends: a park waits for them. */
+  private readonly diskMounts = new Set<Promise<void>>()
   private disposed = false
   /** The kernel's requests the page answers (`ANSWER_PAGE_REQUEST`). */
   private readonly page = new PageRequests(() => this.emitEvent)
@@ -1028,7 +1039,8 @@ export class VfsKernelWorkerHost {
    * visible write survives. A volume still held by a detached mount's open reference keeps its
    * disk until that reference retires the driver; only then do the disk and its I/O transport
    * close. Only an unmount that released the driver itself waits for the disk to close: one
-   * that left it to a detached reference returns at once, and `dispose` closes what remains.
+   * that left it to a detached reference returns at once, and `dispose` closes what remains and
+   * reports what failed, since the closer of that reference may have nobody to tell.
    */
   private async unmountById(mountId: string, detach: boolean): Promise<void> {
     const driver = this.engine.getDriverForMount(mountId)
@@ -1039,33 +1051,44 @@ export class VfsKernelWorkerHost {
       ...(commit ? { beforeDriverRelease: commit } : {}),
     })
     if (!mounted) return unmounting
-    return unmounting.then(
-      () => this.retireUnmountedDisk(mounted, !detach),
-      async (error: unknown) => {
-        // The mount can disappear before the driver's close reports its error.
-        await this.retireUnmountedDisk(mounted, true).catch(() => {})
-        throw error
-      },
-    )
+    try {
+      await unmounting
+    } catch (error) {
+      // The mount can disappear before the driver's close reports its error.
+      this.retireUnmountedDisk(mounted)
+      // `EBUSY`, `ENOENT` and the like say nothing of the volume: its record stays for `dispose`.
+      if (await releaseRejectedWith(mounted.driver, error)) await this.reportClose(mounted)
+      throw error
+    }
+    this.retireUnmountedDisk(mounted)
+    if (!detach) await this.reportClose(mounted)
   }
 
-  private async retireUnmountedDisk(
-    mounted: MountedDiskHandle,
-    waitForClose: boolean,
-  ): Promise<void> {
-    let retired = this.retiringDisks.get(mounted)
-    if (!retired) {
-      const index = this.mountedDisks.indexOf(mounted)
-      if (index === -1 || this.isMounted(mounted.driver)) return
-      this.mountedDisks.splice(index, 1)
-      retired = mounted.driver
-        .whenReleased()
-        .then(() => mounted.closeDisk())
-        .finally(() => this.retiringDisks.delete(mounted))
-      this.retiringDisks.set(mounted, retired)
-    }
-    if (waitForClose && mounted.driver.isReleased) return retired
-    void retired.catch(() => {})
+  /** Start closing a volume that just lost its last mount. */
+  private retireUnmountedDisk(mounted: MountedDiskHandle): void {
+    const index = this.mountedDisks.indexOf(mounted)
+    if (index === -1 || this.isMounted(mounted.driver)) return
+    this.mountedDisks.splice(index, 1)
+    this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
+  }
+
+  /** Never rejects. A disposal finds the failures recorded or the volume still retiring. */
+  private async closeUnmounted(mounted: MountedDiskHandle): Promise<void> {
+    const failures = await closeUnmountedDisk(mounted)
+    if (failures.length > 0) this.closeFailures.set(mounted, failures)
+    this.retiringDisks.delete(mounted)
+  }
+
+  /**
+   * Wait for an unmounted volume to close, and reject with what failed, taking its record. Returns
+   * at once while a reference still holds the volume: nobody may ever drop it.
+   */
+  private async reportClose(mounted: MountedDiskHandle): Promise<void> {
+    if (!mounted.driver.isReleased) return
+    await this.retiringDisks.get(mounted)
+    const failures = this.closeFailures.get(mounted) ?? []
+    this.closeFailures.delete(mounted)
+    throwFailures(failures, "Volume close failed")
   }
 
   private isMounted(driver: DiskfsDriver): boolean {
@@ -1233,12 +1256,14 @@ export class VfsKernelWorkerHost {
     spec: KernelWorkerMountConfig,
     config: KernelWorkerInitConfig,
   ): Promise<MountInfo> {
-    this.diskMountsUnderWay += 1
+    const ended = Promise.withResolvers<void>()
+    this.diskMounts.add(ended.promise)
     try {
       await this.storagePark?.admitMount()
       return await this.mountAdmittedDiskfs(spec, config)
     } finally {
-      this.diskMountsUnderWay -= 1
+      this.diskMounts.delete(ended.promise)
+      ended.resolve()
     }
   }
 
@@ -1392,7 +1417,7 @@ export class VfsKernelWorkerHost {
       const park = new StoragePark({
         volumes: () =>
           this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
-        mounting: () => this.diskMountsUnderWay > 0,
+        mounting: () => this.diskMounts,
         relock: (volume, signal) => this.relockDisk(volume, signal),
         lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
         budgetMs: this.parkBudgetMs,
@@ -1519,7 +1544,7 @@ export class VfsKernelWorkerHost {
   /**
    * Seal admission, interrupt guest requests still waiting, join every admitted host and guest
    * request, then release descriptors, run the final persistence barrier and close the disks.
-   * Barrier and close failures reject.
+   * Barrier and close failures reject, including those of volumes detached earlier.
    */
   async dispose(): Promise<void> {
     if (this.disposed) return
@@ -1561,8 +1586,8 @@ export class VfsKernelWorkerHost {
     if (this.initialized && !this.storagePark?.parked) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, "VFS kernel disposal failed")
+    failures.push(...Array.from(this.closeFailures.values()).flat())
+    throwFailures(failures, "VFS kernel disposal failed")
   }
 }
 

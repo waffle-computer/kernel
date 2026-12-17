@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { DrivenPage } from "./fixtures/driven-page.js"
 import {
@@ -8,15 +8,19 @@ import {
 } from "../vfs/ownership/page-lifecycle.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
+import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
+import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -25,7 +29,7 @@ const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
 const dec = new TextDecoder()
 const enc = new TextEncoder()
 const DISK_LOCK_PREFIX = workspaceLockName("")
-/** Short enough that a park held up for good gives up at once. */
+/** Short enough that an attempt held up by a request opens its gates again at once. */
 const SHORT_PARK_BUDGET_MS = 50
 type OpfsIoKind = (typeof OpfsIoKind)[keyof typeof OpfsIoKind]
 /** Requests that change a volume: one of them must reach the disk before a write is synced. */
@@ -35,9 +39,28 @@ const WRITES: readonly OpfsIoKind[] = [
   OpfsIoKind.PUBLISH_ROOT,
 ]
 
+/** Requests that read file data from a volume. */
+const READS: readonly OpfsIoKind[] = [OpfsIoKind.READ, OpfsIoKind.READ_BATCH, OpfsIoKind.READ_AHEAD]
+
 /** An OPFS I/O Worker that keeps every engine it attaches, and can hold one request kind. */
 class HeldOpfsWorker extends TestOpfsWorker {
   readonly engines: OpfsIoWorkerEngine[] = []
+  /** Report an error while the Worker is being stopped, so its volume is closed by then. */
+  errorOnStop = false
+  /** `terminate()` throws, and the Worker runs on. */
+  refuseStop = false
+
+  override terminate(): void {
+    if (this.refuseStop) {
+      this.stopping.resolve()
+      throw new Error("terminate refused")
+    }
+    const failing = this.errorOnStop
+    this.errorOnStop = false
+    if (failing) this.dispatchEvent(new Event("error"))
+    super.terminate()
+  }
+
   override postMessage(message: Parameters<TestOpfsWorker["postMessage"]>[0]): void {
     super.postMessage(message)
     if (this.engine && !this.engines.includes(this.engine)) this.engines.push(this.engine)
@@ -295,23 +318,96 @@ test("visible before DETACH cancels the park with nothing lost", async () => {
   expect(fs.ownershipLost).toBe(false)
 })
 
-test("a park that outruns its budget keeps the volume mounted with nothing lost", async () => {
-  const storage = withBrowserStorage()
+/** More than a volume keeps in memory as it mounts. */
+const COLD_TEXT = "cold".repeat(256 * 1024)
+
+/** A filesystem whose `/cold.txt` is on disk only, so reading it sends the I/O Worker a request. */
+async function openCold(storage: FakeBrowserStorage, name: string): Promise<ParkedPage> {
+  const first = open(storage, name, { policy: "never" })
+  await first.fs.ready()
+  await first.fs.writeFile("/cold.txt", COLD_TEXT)
+  await first.fs.dispose()
   const Kernel = kernelWorkerClass({ host: { parkBudgetMs: SHORT_PARK_BUDGET_MS } })
-  const { fs, io } = open(storage, "park-budget", { Kernel })
-  await fs.ready()
-  await fs.writeFile("/before.txt", "kept")
-  const held = io[0]!.hold(WRITES)
-  const write = fs.writeFile("/held.txt", "held").then(() => fs.sync())
+  const opened = open(storage, name, { Kernel })
+  await opened.fs.ready()
+  return opened
+}
+
+/** Wait until an attempt to park a busy volume has given up. */
+const outlastBudget = () => new Promise((resolve) => setTimeout(resolve, 2 * SHORT_PARK_BUDGET_MS))
+
+/** Count how often `fs` reports its storage parked. */
+function countParks(fs: SharedFilesystem): () => number {
+  let parks = 0
+  let before = fs.state.parked
+  fs.onStateChange = ({ parked: now }) => {
+    if (now && !before) parks += 1
+    before = now
+  }
+  return () => parks
+}
+
+test("a page that stays hidden parks once its volume is free", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, io } = await openCold(storage, "park-budget")
+  const parks = countParks(fs)
+  const held = io[0]!.hold(READS)
+  const read = text(fs, "/cold.txt")
   await held.entered
-  expect(await fs.host.parkStorage()).toBe(false)
-  held.release()
-  await write
-  await fs.writeFile("/after.txt", "written")
-  await fs.sync()
+
+  // The read in flight keeps the gate from closing for longer than the budget.
+  page.emit(PageSignal.Hidden)
+  await outlastBudget()
+  const write = fs.writeFile("/meanwhile.txt", "written")
+  expect(parks()).toBe(0)
   expect(diskLocksHeld(storage)).toHaveLength(1)
-  expect(await text(fs, "/before.txt")).toBe("kept")
-  expect(await text(fs, "/after.txt")).toBe("written")
+
+  held.release()
+  expect(await read).toBe(COLD_TEXT)
+  await write
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  expect(parks()).toBe(1)
+  expect(await text(fs, "/meanwhile.txt")).toBe("written")
+})
+
+test("disposal ends a park that is still trying", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, io } = await openCold(storage, "park-busy-dispose")
+  const parks = countParks(fs)
+  const held = io[0]!.hold(READS)
+  const read = text(fs, "/cold.txt").catch(() => {})
+  await held.entered
+  page.emit(PageSignal.Hidden)
+  await outlastBudget()
+
+  const disposed = fs.dispose()
+  held.release()
+  await disposed
+  await read
+  expect(parks()).toBe(0)
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("a lost I/O Worker ends a park that is still trying", async () => {
+  const storage = withBrowserStorage()
+  const { fs, io, losses } = await openCold(storage, "park-busy-lost")
+  const parks = countParks(fs)
+  const held = io[0]!.hold(READS)
+  const read = text(fs, "/cold.txt").catch(() => {})
+  await held.entered
+  const parking = fs.host.parkStorage()
+  await outlastBudget()
+
+  io[0]!.exit()
+  expect(await parking.catch(() => false)).toBe(false)
+  await failed(fs)
+  held.release()
+  await read
+  expect(parks()).toBe(0)
+  expect(losses).toHaveLength(1)
 })
 
 test("disposal while a write waits at a parked gate ends the wait and stops the kernel", async () => {
@@ -377,6 +473,79 @@ test("disposing a parked runtime drops writes it applied in memory while parked"
   const again = open(storage, "park-dispose-cached", { policy: "never" })
   await again.fs.ready()
   expect(await text(again.fs, "/a.txt")).toBe("committed")
+})
+
+/** A parked runtime whose detached volume took a write the park did not commit. */
+async function parkedWithDetachedWrite(
+  storage: FakeBrowserStorage,
+  name: string,
+  Kernel = defaultKernel,
+) {
+  const { id } = await createBrowserWorkspacesApi().create({ name })
+  const opened = open(storage, `${name}-root`, { Kernel })
+  const { fs, page } = opened
+  await fs.ready()
+  const mount = await fs.mounts.mount(diskMount(id))
+  const root = await fs.root("/mnt")
+  const file = await root.open("a.txt", { access: "readwrite", create: true })
+  await file.write(enc.encode("committed"), { offset: 0n })
+  await file.sync()
+  await root.close()
+  await fs.mounts.unmount(mount.id, { detach: true })
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  await file.write(enc.encode("in memory"), { offset: 0n })
+  return { ...opened, id, file }
+}
+
+test("disposing a parked runtime drops a detached volume's write, whose close waits, without failing", async () => {
+  const storage = withBrowserStorage()
+  const { fs, file, id } = await parkedWithDetachedWrite(storage, "park-detached")
+  // The last reference: the volume's final commit waits at the parked gate.
+  const closing = rejection(file.close())
+  await settle()
+  await fs.dispose()
+  // The closer still hears that its write was not saved.
+  expect(await closing).toMatchObject({ errno: Errno.ECANCELED })
+  expect(diskLocksHeld(storage)).toEqual([])
+  const next = await createBrowserWorkspacesApi().open(id, { writable: false })
+  cleanup.push(() => next.close())
+  expect(dec.decode((await next.filesystem.readFile("a.txt")).bytes)).toBe("committed")
+})
+
+/** A kernel told that the I/O Worker of a volume mounted after startup cannot be proven stopped. */
+class UnprovenStopKernel extends defaultKernel {
+  override postMessage(message: KernelWorkerRequest): void {
+    super.postMessage(withUnprovenStop(message))
+  }
+}
+
+function withUnprovenStop(message: KernelWorkerRequest): KernelWorkerRequest {
+  if (message.type !== KernelRequestType.ANSWER_PAGE_REQUEST || !message.answer.ok) return message
+  const { answer } = message
+  if (!answer.transfer) return message
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = (event) => {
+    if (event.data === OpfsMessage.RETIRE) port1.postMessage(OpfsMessage.UNPROVEN)
+  }
+  cleanup.push(() => port1.close())
+  return { ...message, answer: { ...answer, value: { ...answer.value, opfsControl: port2 } } }
+}
+
+test("disposing a parked runtime still reports a detached volume whose I/O Worker did not stop", async () => {
+  const storage = withBrowserStorage()
+  const { fs, file } = await parkedWithDetachedWrite(
+    storage,
+    "park-detached-stuck",
+    UnprovenStopKernel,
+  )
+  const closing = rejection(file.close())
+  await settle()
+  expect(await rejection(fs.dispose())).toMatchObject({
+    errno: Errno.EIO,
+    message: expect.stringContaining("stop is unproven"),
+  })
+  expect(await closing).toMatchObject({ errno: Errno.ECANCELED })
 })
 
 test("an uncertain close at DETACH is a fault, and the lock outlives the I/O Worker", async () => {
@@ -544,13 +713,14 @@ test("every mounted volume parks, or none does", async () => {
   const held = child.hold(WRITES, child.engines.at(-1))
   const write = fs.writeFile("/mnt/held.txt", "held").then(() => fs.sync())
   await held.entered
-  expect(await fs.host.parkStorage()).toBe(false)
-  held.release()
-  await write
+  page.emit(PageSignal.Hidden)
+  await outlastBudget()
+  expect(fs.state.parked).not.toBe(true)
   expect(diskLocksHeld(storage)).toHaveLength(2)
   expect(await text(fs, "/root.txt")).toBe("root")
 
-  page.emit(PageSignal.Hidden)
+  held.release()
+  await write
   await parked(fs)
   expect(diskLocksHeld(storage)).toEqual([])
   const late = fs.writeFile("/mnt/late.txt", "late")
@@ -560,6 +730,261 @@ test("every mounted volume parks, or none does", async () => {
   expect(diskLocksHeld(storage)).toHaveLength(2)
   expect(await text(fs, "/mnt/late.txt")).toBe("late")
   expect(await text(fs, "/mnt/child.txt")).toBe("child")
+})
+
+/** A runtime with a root and a workspace on `/mnt`, and the I/O Worker engine of each. */
+async function openWithChild(storage: FakeBrowserStorage, name: string, parkBudgetMs?: number) {
+  const Kernel = uncataloguedKernel(parkBudgetMs === undefined ? {} : { parkBudgetMs })
+  const opened = open(storage, name, { Kernel })
+  const { fs, io } = opened
+  await fs.ready()
+  await fs.writeFile("/root.txt", "root")
+  const spec = diskMount(`${name}-child`)
+  const { id } = await fs.mounts.mount(spec)
+  await fs.writeFile("/mnt/child.txt", "child")
+  await fs.sync()
+  const child = io.at(-1)!
+  const unmount = () => fs.mounts.unmount(id)
+  const detach = () => fs.mounts.unmount(id, { detach: true })
+  const holdChild = (kinds: readonly OpfsIoKind[]) => child.hold(kinds, child.engines.at(-1))
+  return { ...opened, spec, child, unmount, detach, holdChild }
+}
+
+/** How the unmounted workspace's own close goes. */
+const CHILD_CLOSES = [
+  { errorOnStop: false, how: "" },
+  { errorOnStop: true, how: " though its I/O Worker fails as it stops" },
+]
+
+/** The next disk whose gate closes, once it has. */
+function nextClosedGate(): Promise<OpfsExtentDisk> {
+  const closed = Promise.withResolvers<OpfsExtentDisk>()
+  const closeGate = OpfsExtentDisk.prototype.closeGate
+  const spy = spyOn(OpfsExtentDisk.prototype, "closeGate").mockImplementation(async function (
+    this: OpfsExtentDisk,
+    signal,
+  ) {
+    await closeGate.call(this, signal)
+    closed.resolve(this)
+  })
+  cleanup.push(() => spy.mockRestore())
+  return closed.promise
+}
+
+/** The runtime kept its root, and the unmounted child is free to mount again with its data. */
+async function expectOnlyChildGone(
+  storage: FakeBrowserStorage,
+  { fs, losses, spec }: Awaited<ReturnType<typeof openWithChild>>,
+): Promise<void> {
+  expect(losses).toEqual([])
+  expect(fs.ownershipLost).toBe(false)
+  expect(diskLocksHeld(storage)).toHaveLength(1)
+  expect(await text(fs, "/root.txt")).toBe("root")
+  await fs.mounts.mount(spec)
+  expect(await text(fs, "/mnt/child.txt")).toBe("child")
+}
+
+/** Run `close`, which ends the child, between its own gate's closing and the root's. */
+async function closeBehindGate(
+  { fs, page, io, child }: Awaited<ReturnType<typeof openWithChild>>,
+  errorOnStop: boolean,
+  close: () => Promise<unknown>,
+): Promise<void> {
+  child.errorOnStop = errorOnStop
+  const held = io[0]!.hold(WRITES)
+  const write = fs.writeFile("/root.txt", "root").then(() => fs.sync())
+  await held.entered
+  // The root's write in flight keeps its own gate open, so the first gate to close is the child's.
+  const closed = nextClosedGate()
+  page.emit(PageSignal.Hidden)
+  const disk = await closed
+  expect(disk.holding).toBe(true)
+  await close()
+  expect(disk.closing).toBe(true)
+  held.release()
+  await write
+}
+
+test.each(CHILD_CLOSES)(
+  "a workspace unmounted behind its closed gate leaves the park to the others$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-unmount-gate", SUBPROCESS_TEST_MS)
+    const { fs, page } = opened
+    await closeBehindGate(opened, errorOnStop, opened.unmount)
+    await parked(fs)
+    expect(diskLocksHeld(storage)).toEqual([])
+    page.emit(PageSignal.Visible)
+    await unparked(fs)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test.each(CHILD_CLOSES)(
+  "a detached workspace whose last file closes behind its closed gate leaves the park to the others$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-detached-gate", SUBPROCESS_TEST_MS)
+    const { fs, page } = opened
+    const root = await fs.root("/mnt")
+    const file = await root.open("child.txt", { access: "read" })
+    await root.close()
+    await opened.detach()
+    await closeBehindGate(opened, errorOnStop, () => file.close())
+    await parked(fs)
+    expect(diskLocksHeld(storage)).toEqual([])
+    page.emit(PageSignal.Visible)
+    await unparked(fs)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test.each(CHILD_CLOSES)(
+  "a workspace unmounted while it detaches leaves the park to the others$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-unmount-detach")
+    opened.child.errorOnStop = errorOnStop
+    const { fs, page } = opened
+    const held = opened.holdChild([OpfsIoKind.DETACH])
+    page.emit(PageSignal.Hidden)
+    await held.entered
+    await opened.unmount()
+
+    await parked(fs)
+    expect(diskLocksHeld(storage)).toEqual([])
+    page.emit(PageSignal.Visible)
+    await unparked(fs)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test.each(CHILD_CLOSES)(
+  "a workspace unmounted while parked does not hold up the reattach$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-unmount-parked")
+    opened.child.errorOnStop = errorOnStop
+    const { fs, page } = opened
+    page.emit(PageSignal.Hidden)
+    await parked(fs)
+    await opened.unmount()
+    page.emit(PageSignal.Visible)
+    await unparked(fs)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test.each(CHILD_CLOSES)(
+  "a workspace unmounted while another reattaches does not take its lock back$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-unmount-other")
+    opened.child.errorOnStop = errorOnStop
+    const { fs, page, io } = opened
+    page.emit(PageSignal.Hidden)
+    await parked(fs)
+    const held = io[0]!.hold([OpfsIoKind.OPEN])
+    page.emit(PageSignal.Visible)
+    await held.entered
+    await opened.unmount()
+    const childLock = workspaceLockName(opened.spec.workspace)
+    const childRequests = () => storage.locks.requested.filter((name) => name === childLock).length
+    const before = childRequests()
+    held.release()
+    await unparked(fs)
+    expect(childRequests()).toBe(before)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test.each(CHILD_CLOSES)(
+  "a workspace unmounted while it reattaches frees its lock$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-unmount-reattach")
+    opened.child.errorOnStop = errorOnStop
+    const { fs, page } = opened
+    page.emit(PageSignal.Hidden)
+    await parked(fs)
+    const held = opened.holdChild([OpfsIoKind.OPEN])
+    page.emit(PageSignal.Visible)
+    await held.entered
+    // The unmount stops the I/O Worker, which never gets to the held `OPEN`.
+    await opened.unmount()
+    await unparked(fs)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
+
+test("a workspace unmounted while another reattaches can be opened and removed at once", async () => {
+  const storage = withBrowserStorage()
+  const workspaces = createBrowserWorkspacesApi()
+  const { id } = await workspaces.create({ name: "child" })
+  const retaken = Promise.withResolvers<void>()
+  const checked = Promise.withResolvers<void>()
+  releases.push(checked.resolve)
+  let unmounted = false
+  // Were the child's lock taken back, it would stay held until the checks below are done.
+  const Kernel = kernelWorkerClass({
+    host: {
+      lockDisk: async (workspace, ...rest) => {
+        const locked = await lockEligibleDisk(workspace, ...rest)
+        if (!unmounted || workspace !== id) return locked
+        retaken.resolve()
+        await checked.promise
+        return locked
+      },
+    },
+  })
+  const { fs, page, io, losses } = open(storage, "park-unmount-remove", { Kernel })
+  await fs.ready()
+  const mounted = await fs.mounts.mount(diskMount(id))
+  await fs.writeFile("/mnt/child.txt", "child")
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const held = io[0]!.hold([OpfsIoKind.OPEN])
+  page.emit(PageSignal.Visible)
+  await held.entered
+  await fs.mounts.unmount(mounted.id)
+  unmounted = true
+  held.release()
+  await Promise.race([unparked(fs), retaken.promise])
+
+  const other = open(storage, "park-unmount-remove-other")
+  await other.fs.ready()
+  const elsewhere = await other.fs.mounts.mount(diskMount(id))
+  expect(await text(other.fs, "/mnt/child.txt")).toBe("child")
+  await other.fs.mounts.unmount(elsewhere.id)
+  expect(await workspaces.remove(id)).toEqual({ status: "deleted" })
+  checked.resolve()
+  await unparked(fs)
+  expect(losses).toEqual([])
+})
+
+test("a page comes back though an unmounted workspace's I/O Worker cannot be stopped", async () => {
+  const storage = withBrowserStorage()
+  const opened = await openWithChild(storage, "park-unmount-stuck")
+  const { fs, page, child, losses } = opened
+  child.refuseStop = true
+  const held = opened.holdChild([OpfsIoKind.DETACH])
+  page.emit(PageSignal.Hidden)
+  await held.entered
+  const unmounting = opened.unmount().catch(() => {})
+  await child.stopping.promise
+  const write = fs.writeFile("/late.txt", "late").then(() => fs.sync())
+  page.emit(PageSignal.Visible)
+  await write
+  expect(await text(fs, "/late.txt")).toBe("late")
+  expect(losses).toEqual([])
+  // Its Worker may still have the files open, so the lock stays until the page stops it.
+  const childLock = workspaceLockName(opened.spec.workspace)
+  expect(storage.locks.held(childLock)).toBe(true)
+
+  child.refuseStop = false
+  await fs.dispose()
+  await unmounting
+  expect(diskLocksHeld(storage)).toEqual([])
 })
 
 test("a diskfs mount while parked waits for the reattach", async () => {
@@ -597,7 +1022,7 @@ test("disposal fails a diskfs mount waiting on parked storage", async () => {
   expect(diskLocksHeld(storage)).toEqual([])
 })
 
-test("a park that finds a diskfs mount under way keeps storage", async () => {
+test("a park waits for a diskfs mount under way and then parks its volume too", async () => {
   const storage = withBrowserStorage()
   const Kernel = uncataloguedKernel()
   const { fs, page } = open(storage, "park-mount-busy", { Kernel, onBusy: "wait" })
@@ -610,14 +1035,20 @@ test("a park that finds a diskfs mount under way keeps storage", async () => {
   const mounting = fs.mounts.mount(diskMount("park-mount-busy-child"))
   await storage.locks.whenQueued(childLock)
 
-  expect(await fs.host.parkStorage()).toBe(false)
+  page.emit(PageSignal.Hidden)
+  await fs.writeFile("/root.txt", "root")
+  await fs.sync()
+  expect(fs.state.parked).not.toBe(true)
   expect(storage.locks.held(rootLock!)).toBe(true)
+
   other.resolve()
   await mounting
-  await fs.writeFile("/mnt/child.txt", "child")
-  page.emit(PageSignal.Hidden)
   await parked(fs)
   expect(diskLocksHeld(storage)).toEqual([])
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await fs.writeFile("/mnt/child.txt", "child")
+  expect(await text(fs, "/mnt/child.txt")).toBe("child")
 })
 
 test("a page hidden while its filesystem opens abandons the opening", async () => {

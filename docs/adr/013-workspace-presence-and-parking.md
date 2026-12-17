@@ -38,6 +38,34 @@ runtime reaches that point or every gate reopens with nothing lost. Then each I/
 it flushes the extents it touched and closes its handles, `meta` last. Only then are the workspace
 locks released. The runtime's status stays `"ready"` with `parked` set.
 
+A volume can be busy for longer than the budget, for example while it collects garbage after an
+install. The budget bounds how long requests may wait at a closed gate, not the park: the kernel
+lets guests run for 250 ms, commits with no gate closed for as long as that takes, and tries again,
+until an attempt succeeds, the page returns, or the filesystem shuts down or loses its storage. An
+attempt waits for a workspace mount under way, so the new volume parks with the others. A park that
+cannot succeed, with no volume to park or with one that has faulted, ends at once.
+
+A workspace can be unmounted while a park or a reattach is under way. It then leaves through its own
+close, which stops its I/O Worker before its lock goes, and the other volumes carry on. The reattach
+never asks for the lock of an unmounted volume, and lets go at once of one it was already taking. So
+the workspace can be opened elsewhere or removed once the unmount is done. A fault of its I/O Worker
+while it closes costs the others nothing. Only a volume that is still mounted, or one that lost its
+storage while mounted, can cost the runtime its workspaces.
+
+A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means no lock is
+held. That close never ends by itself if the browser refuses to stop the I/O Worker, so a page that
+returns, or a disposal, ends the wait. The unmounted volume then keeps its lock until the page has
+stopped its Worker.
+
+The kernel owns the retry because it knows when the commit chain and the mounts are free, and
+because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a
+dedicated Worker's timer on time. The page asks once and hears one answer, so observers are told
+about a park once, after it is true. Linux splits the work the same way. `freeze_super()` waits
+without a limit for writers to leave and then syncs, and undoes the freeze when that fails.
+`try_to_freeze_tasks()` asks tasks again and again until all have stopped or a wakeup cancels it.
+Unlike suspend, a park has no overall limit, because giving up would leave the workspace held for as
+long as the page stays hidden.
+
 Each owner proves exclusive use with a 16-byte random open-intent token in `meta`, written and
 flushed before its first change to the volume, as ext4's multi-mount protection writes a fresh
 sequence before touching the filesystem. Opening a volume only reads the token, so a reader that
@@ -77,9 +105,20 @@ workspace's presence. The leader is the page whose runtime holds the workspace l
 separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>` with two
 messages, `probe` and `here`, and each message carries the protocol revision.
 
-- A joining page posts `probe` and listens for 250 ms. A visible page that hears no `here` calls
-  `start`, which creates its runtime with `onBusy: "wait"` and the `signal` presence passes. A
-  hidden page waits until it is shown, so a background tab never takes the workspace.
+- A joining page posts `probe` and asks `navigator.locks.query()` who holds the workspace lock and
+  the leader liveness lock. If nobody does, nobody runs the workspace and a visible page starts at
+  once. If either is held, or the query fails, the page listens for 250 ms for `here` and starts if
+  it hears none. Starting means calling `start`, which creates its runtime with `onBusy: "wait"` and
+  the `signal` presence passes. A hidden page waits until it is shown, so a background tab never
+  takes the workspace.
+- The query only decides when to start. It takes no lock, so it cannot disturb an owner or a page
+  waiting in line, and its answer may be stale: a page that starts on a wrong answer waits on the
+  workspace lock like any other and yields to the first `here`. An answer that arrives after a
+  `here`, the end of the window, another join or `leave()` does nothing. A shared hold of the
+  liveness lock does not count, since that is a follower learning that its leader is gone.
+- A page that has started and then hears `here` stops asking and waits the window on every later
+  join. Chromium gives a page opened after the site's data was cleared a lock manager of its own,
+  where the old leader's locks never show; without this, each join would cost an aborted start.
 - A page leads from the moment its runtime holds the workspace lock (`LockAcquired`). It then
   takes the leader liveness lock `waffle-leader-<id>` exclusively and announces `here`: at once,
   again when the runtime is ready, and in answer to every `probe`. Only a page whose runtime holds
@@ -149,8 +188,17 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 
 ## Alternatives considered
 
+- **Always wait the window for `here`.** This was the first version. It added 250 ms to every start
+  of a page with no other page open, the usual case.
+- **Take a lock to learn whether it is free**, with `ifAvailable`. A page testing the workspace lock
+  could make another page's start find it held, and a shared test of the liveness lock could delay
+  the leader that is taking it.
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
+- **Retry from the page.** It would need the kernel to explain why a park failed, and a hidden
+  page's timers are slowed or stopped.
+- **Raise the budget.** Requests would wait longer at closed gates, and a longer commit would still
+  end the park for good.
 - **Park on `freeze`.** The event fires just before task queues stop, with no time for I/O.
 - **Trust the volume on return, or compare sizes and modification times.** Neither catches a
   writer that left the same sizes, nor blocks a returning owner's pinned revisions now freed by
@@ -185,8 +233,14 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - Another tab can open a workspace whose owner is hidden on iOS or touch-only Android, and the
   owner resumes in place when nobody wrote meanwhile.
 - A returning owner that was superseded loses its in-memory processes and must boot again.
-- Parking commits on every hide, so a workspace whose commit does not finish within the budget
-  stays held, and other tabs keep waiting for that owner.
+- Parking commits on every hide. A workspace busy with its own work parks once that work leaves
+  room. On iOS a page frozen before then still holds the workspace.
+- A park also waits for a workspace mount under way, and that mount can be waiting for a lock
+  another owner holds. Until that owner lets go, the hidden page keeps its other workspaces. Two
+  hidden pages that each wait for a workspace the other holds never park.
+- Firefox records each closed handle in a database on disk, so there a park takes tens of
+  milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
+  next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
 - With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the
   workspace from disk when the first closes. The first tab's running processes do not move.

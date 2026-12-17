@@ -25,7 +25,6 @@ import {
   SiCode,
   type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
-import { createOwnerTimerStore, type OwnerTimerStore } from "../proc/owner/timers.js"
 import {
   blockedPendingSignals,
   createSignalState,
@@ -39,7 +38,7 @@ import {
 import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
-import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { installOwnerTimers, makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.ts"
 import { compileInlineCProbe } from "./linux-parity-libc-build.ts"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
@@ -98,12 +97,11 @@ function createAbi(service: Partial<ProcessService>) {
 
 function createOwnerEnv(uid = SENDER_UID) {
   const env = makeS2a2OwnerEnv()
-  const timers: OwnerTimerStore = createOwnerTimerStore(() => env.image.root)
-  ;(env.image.root as { timers?: OwnerTimerStore }).timers = timers
+  const { timers, pending } = installOwnerTimers(env.image)
   cleanups.push(() => timers.dispose())
   const image = { ...env.image, caller: { ...env.image.caller, uid } }
   const row = directoryState(env.image.handle)
-  return { image, timers, row, logicalPid: row.processIdentity.pid }
+  return { image, pending, row, logicalPid: row.processIdentity.pid }
 }
 
 function expectErrno(fn: () => unknown, errno: number): void {
@@ -157,25 +155,25 @@ describe("runtime_proc.sigqueue import", () => {
 
 describe("process owner sigqueue", () => {
   test("the owner names the sender; the value rides the claim", () => {
-    const { image, timers, row, logicalPid } = createOwnerEnv()
+    const { image, pending, row, logicalPid } = createOwnerEnv()
     serveGuestSignalDisposition(image, Signal.SIGUSR1, SignalDisposition.HANDLE)
     serveGuestSigqueue(image, image.handle.pid, Signal.SIGUSR1, QUEUED_VALUE)
     serveGuestSigqueue(image, image.handle.pid, Signal.SIGUSR1, LATER_VALUE)
     const taken = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
     expect(taken.source).toBe(PendingSource.QUEUED)
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toEqual({
+    expect(pending.claim(row, Signal.SIGUSR1)).toEqual({
       code: SiCode.SI_QUEUE,
       pid: logicalPid,
       uid: SENDER_UID,
       value: QUEUED_VALUE,
     })
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toBeNull()
+    expect(pending.claim(row, Signal.SIGUSR1)).toBeNull()
     expect(takeSignalWithInfo(row.signals.signalState, row.signals.interrupt).signal).toBe(0)
-    expect(timers.activeProcessCount).toBe(0)
+    expect(pending.activeProcessCount).toBe(0)
   })
 
   test("pid <= 0 fails ESRCH and signal 0 probes without queuing", () => {
-    const { image, timers } = createOwnerEnv()
+    const { image, pending } = createOwnerEnv()
     expectErrno(() => serveGuestSigqueue(image, 0, Signal.SIGUSR1, QUEUED_VALUE), ProcessErrno.SRCH)
     expectErrno(
       () => serveGuestSigqueue(image, -1, Signal.SIGUSR1, QUEUED_VALUE),
@@ -183,30 +181,30 @@ describe("process owner sigqueue", () => {
     )
     expect(serveGuestSigqueue(image, image.handle.pid, 0, QUEUED_VALUE).pids).toEqual([])
     expect(serveGuestKillPid(image, image.handle.pid, 0).pids).toEqual([])
-    expect(timers.activeProcessCount).toBe(0)
+    expect(pending.activeProcessCount).toBe(0)
   })
 
   test("an ignored signal drops its value, and a later value is not shadowed", () => {
-    const { image, timers, row, logicalPid } = createOwnerEnv()
+    const { image, pending, row } = createOwnerEnv()
     serveGuestSignalMask(image, SignalMaskHow.BLOCK, signalBit(QUEUED_RT_SIGNAL))
     serveGuestSigqueue(image, image.handle.pid, QUEUED_RT_SIGNAL, QUEUED_VALUE)
     expect(blockedPendingSignals(row.signals.signalState)).toBe(signalBit(QUEUED_RT_SIGNAL))
     serveGuestSignalDisposition(image, QUEUED_RT_SIGNAL, SignalDisposition.IGNORE)
     expect(blockedPendingSignals(row.signals.signalState)).toBe(0n)
-    expect(timers.activeProcessCount).toBe(0)
+    expect(pending.activeProcessCount).toBe(0)
     serveGuestSignalDisposition(image, QUEUED_RT_SIGNAL, SignalDisposition.DEFAULT)
     serveGuestSigqueue(image, image.handle.pid, QUEUED_RT_SIGNAL, LATER_VALUE)
-    expect(timers.claimQueuedSignal(logicalPid, row, QUEUED_RT_SIGNAL, true)).toMatchObject({
+    expect(pending.claim(row, QUEUED_RT_SIGNAL, true)).toMatchObject({
       code: SiCode.SI_QUEUE,
       value: LATER_VALUE,
     })
   })
 
   test("an unblocked default action is kill's: the process dies and nothing is queued", () => {
-    const { image, timers, row } = createOwnerEnv()
+    const { image, pending, row } = createOwnerEnv()
     const outcome = serveGuestSigqueue(image, image.handle.pid, Signal.SIGTERM, QUEUED_VALUE)
     expect(outcome.fatalPids).toEqual([image.handle.pid])
-    expect(timers.activeProcessCount).toBe(0)
+    expect(pending.activeProcessCount).toBe(0)
     expect(readOutcome(row.signals.outcome)).toMatchObject({
       kind: ProcessExitKind.SIGNALED,
       code: Signal.SIGTERM,
@@ -214,11 +212,11 @@ describe("process owner sigqueue", () => {
   })
 
   test("exec keeps the signal pending as an ordinary one and drops its value", () => {
-    const { image, timers, row, logicalPid } = createOwnerEnv()
+    const { image, pending, row } = createOwnerEnv()
     serveGuestSignalMask(image, SignalMaskHow.BLOCK, signalBit(Signal.SIGUSR2))
     serveGuestSigqueue(image, image.handle.pid, Signal.SIGUSR2, QUEUED_VALUE)
-    timers.clearQueuedOnExec(logicalPid, row)
-    expect(timers.activeProcessCount).toBe(0)
+    pending.demoteForExec(row)
+    expect(pending.activeProcessCount).toBe(0)
     const taken = takeMaskedPendingSignalWithInfo(
       row.signals.signalState,
       signalBit(Signal.SIGUSR2),
