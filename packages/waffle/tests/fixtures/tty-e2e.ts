@@ -1,3 +1,5 @@
+import type { RuntimeTerminal } from "../../core/terminal-handle.js"
+import { TTY_MASTER_INGRESS_CAP, TTY_READABLE_CAP } from "../../proc/tty/table.js"
 import { createRuntime, type Runtime, type WorkerSource } from "../../runtime.js"
 import { TTY, TTY_SCENARIOS } from "./tty-paths.js"
 
@@ -15,6 +17,16 @@ export type TtyReports = Record<string, readonly number[]>
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
+
+/** A raw-mode slave that reads nothing holds its master ingress ring plus its readable queue. */
+const TTY_INPUT_CAPACITY = TTY_MASTER_INGRESS_CAP + TTY_READABLE_CAP
+const INPUT_BLOCK_BYTES = 4096
+const INPUT_BLOCK_BYTE = 97
+const SENTINEL_BYTE = 33
+/** Ends a wait that must settle with a clear error instead of hanging the page. */
+const HANG_CAP_MS = 30_000
+/** Gives a premature `writable()` wake time to show; a slow host only keeps it pending longer. */
+const PENDING_WRITABLE_WINDOW_MS = 50
 
 async function createTtyRuntime(options: TtyRunOptions): Promise<Runtime> {
   const runtime = createRuntime({
@@ -142,6 +154,33 @@ async function waitSettle(ms: number): Promise<"timeout"> {
   return new Promise((resolve) => setTimeout(() => resolve("timeout"), ms))
 }
 
+async function withinHangCap<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cap = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not settle`)), HANG_CAP_MS)
+  })
+  try {
+    return await Promise.race([promise, cap])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Write until the slave's input queues are full. Below capacity a refused write only means
+ * the owner has not yet acknowledged earlier writes, which still count against the master
+ * ingress ring, so writable() must resolve. No wall-clock window decides how much is accepted.
+ */
+async function fillTerminalInput(tty: RuntimeTerminal, block: Uint8Array): Promise<number> {
+  let accepted = 0
+  while (accepted < TTY_INPUT_CAPACITY) {
+    const written = tty.write(block)
+    accepted += written
+    if (written === 0) await withinHangCap(tty.writable(), "writable() below input capacity")
+  }
+  return accepted
+}
+
 async function runHostBackpressureScenario(options: TtyRunOptions): Promise<number[]> {
   const runtime = await createTtyRuntime(options)
   try {
@@ -173,28 +212,21 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
     const delayed = runtime.spawn(TTY.hostDelayedReader, [], { terminal: tty2 })
     await readUntilText(reader2, acc, "HOLD\r\n")
 
-    const block = new Uint8Array(4096).fill(97)
-    let accepted = 0
-    let writableBlocked = false
-    let pendingWritable: Promise<void> | undefined
-    for (let rounds = 0; rounds < 64; rounds++) {
-      const n = tty2.write(block)
-      if (n > 0) {
-        accepted += n
-        continue
-      }
-      const probe = tty2.writable()
-      const race = await Promise.race([probe.then(() => "ready" as const), waitSettle(40)])
-      if (race === "timeout") {
-        writableBlocked = true
-        pendingWritable = probe
-        break
-      }
-    }
+    const block = new Uint8Array(INPUT_BLOCK_BYTES).fill(INPUT_BLOCK_BYTE)
+    const accepted = await fillTerminalInput(tty2, block)
+    // Full: write refuses, and writable() stays pending until the guest reads. A correct
+    // terminal never resolves it here, so the window cannot fail on a slow host.
+    const refusedAtCapacity = tty2.write(block) === 0
+    let writableSettled = false
+    const pendingWritable = tty2.writable().then(() => {
+      writableSettled = true
+    })
+    await waitSettle(PENDING_WRITABLE_WINDOW_MS)
+    const writableBlocked = refusedAtCapacity && !writableSettled
     // Release the guest to start draining fd 0 -> pending tty.writable() must resolve!
     await runtime.filesystem.writeFile("/go", new Uint8Array([1]))
-    if (pendingWritable) await pendingWritable
-    const afterResume = tty2.write(new Uint8Array([33])) // sentinel '!'
+    await withinHangCap(pendingWritable, "writable() after the guest read")
+    const afterResume = tty2.write(new Uint8Array([SENTINEL_BYTE]))
     await readUntilText(reader2, acc, "DONE\r\n")
     const delayedRes = await delayed.result
     tty2.close()
@@ -204,7 +236,7 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
       stalledWhileUnread ? 1 : 0,
       totalRead,
       floodRes.exit?.kind === "exited" ? floodRes.exit.code : -1,
-      accepted >= 131_072 ? 1 : 0,
+      accepted === TTY_INPUT_CAPACITY ? 1 : 0,
       writableBlocked ? 1 : 0,
       afterResume,
       delayedRes.exit?.kind === "exited" ? delayedRes.exit.code : -1,
