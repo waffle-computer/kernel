@@ -4,6 +4,7 @@ import { receiveMessageOnPort, type MessagePort as NodePort } from "node:worker_
 import { controlLoad } from "../core/control/cells.ts"
 import { ENOSYS } from "../core/control/errno.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
+import { DEFAULT_TASK_LIMIT, Resource } from "../core/control/resource-limits.ts"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.ts"
 import { directoryJob, directoryState, reserveDirectoryProcess } from "../proc/directory.ts"
 import { JobLifetimeWord } from "../proc/directory/admission.ts"
@@ -14,6 +15,7 @@ import {
   OwnerLaneView,
   OwnerRequestLane,
 } from "../proc/owner/lane.ts"
+import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.ts"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
 import {
   decodeOwnerRequestFrame,
@@ -351,6 +353,28 @@ describe("owner thread-spawn", () => {
     expect(payload).toBeUndefined()
     expect(await owner.result(owner.main, id)).toBe(-ProcessErrno.AGAIN)
     expect(owner.launches()).toHaveLength(launched)
+  })
+
+  test("a lowered RLIMIT_NPROC refuses the spawn past it, counting the main thread", async () => {
+    const owner = mountOwner()
+    const lowered = owner.main.publish(
+      encodeOwnerPrlimit(Resource.NPROC, { cur: 2n, max: DEFAULT_TASK_LIMIT.max }),
+    )
+    expect(await owner.result(owner.main, lowered)).toBe(0)
+    expect(decodeLimitReply(owner.main.reply(lowered))).toEqual(DEFAULT_TASK_LIMIT)
+    const { id, payload } = await owner.spawn(owner.main)
+    owner.admit(payload!, THREAD_IMAGE)
+    owner.service.handle({ type: OwnerControlType.THREAD_READY, key: THREAD_IMAGE })
+    expect(await owner.result(owner.main, id)).toBe(payload!.tid)
+    const refused = await owner.spawn(owner.main)
+    expect(refused.payload).toBeUndefined()
+    expect(await owner.result(owner.main, refused.id)).toBe(-ProcessErrno.AGAIN)
+    const raised = owner.main.publish(encodeOwnerPrlimit(Resource.NPROC, { cur: 3n, max: 3n }))
+    expect(await owner.result(owner.main, raised)).toBe(0)
+    const rising = owner.main.publish(encodeOwnerPrlimit(Resource.NPROC, { cur: 3n, max: 4n }))
+    expect(await owner.result(owner.main, rising)).toBe(-ProcessErrno.PERM)
+    const admitted = await owner.spawn(owner.main)
+    expect(admitted.payload).toBeDefined()
   })
 
   test("a process with a live thread forks from none of its images", async () => {

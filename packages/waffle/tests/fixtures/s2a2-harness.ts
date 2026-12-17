@@ -1,3 +1,4 @@
+import { OwnerLimits } from "../../proc/owner/limits/store.js"
 import { bootEpochNs } from "../../core/control/boot-clock.js"
 import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import {
@@ -9,7 +10,7 @@ import {
 import { LaneKernel } from "../../proc/owner/kernel-lane.js"
 import { directoryState } from "../../proc/directory.js"
 import { ProcessIdentityAllocator } from "../../proc/identity.js"
-import { OwnerPipeDirectory } from "../../proc/owner/pipe-directory.js"
+import { OwnerPipeDirectory } from "../../proc/owner/pipes/directory.js"
 import { ProcessOwnerService, type OwnerPageMessage } from "../../proc/owner/service.js"
 import type { OwnerImage } from "../../proc/owner/spawn.js"
 import { createSpawnStartReceiptStore } from "../../proc/owner/sigchld.js"
@@ -104,6 +105,7 @@ export function makeS2a2OwnerEnv(
       ttys,
       jobControl: createLogicalStopStore(),
       spawnStartReceipts: createSpawnStartReceiptStore(),
+      limits: new OwnerLimits(),
     },
     handle: { directory: root.directory, slot: root.slot, pid: root.pid },
     generation: 1,

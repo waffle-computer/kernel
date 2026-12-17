@@ -16,6 +16,7 @@ export const nativeComparedFixtures = [
   "libc-poll-fd-state",
   "libc-memfd-seals",
   "libc-linux-events",
+  "libc-resource-limits",
 ] as const
 
 // Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
@@ -152,4 +153,5 @@ export const linkedInventoryFixtures = [
   "thread-kill-signals.wasm",
   "libc-memfd-seals.wasm",
   "libc-linux-events.wasm",
+  "libc-resource-limits.wasm",
 ]
