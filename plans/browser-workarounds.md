@@ -197,9 +197,10 @@ while the underlying behavior persists.
   the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
   and handle reservation are held until that Worker's exit is proven. A stop the page cannot prove
   fails the close with `EIO` and strands the workspace in that realm: no hold of its lock lets go
-  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). The browser may release a stopped Worker's handles
-  a moment after its exit is proven, so removing a volume directory waits out
-  `NoModificationAllowedError` within the handoff budget, as a sync handle open does.
+  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). Firefox may release a stopped Worker's handles
+  a moment after its exit is proven, so removing a volume directory or a reclaimed extent waits out
+  `NoModificationAllowedError` within the handoff budget, as a sync handle open does. The browser
+  storage harness changes OPFS files after a dispose through the same wait.
   [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts),
   [volume open](../packages/waffle/vfs/worker/disk-open.ts) and
   [handoff wait](../packages/waffle/vfs/diskfs/opfs-handoff.ts).
@@ -212,7 +213,10 @@ while the underlying behavior persists.
   the runtime, `bun run bench:vfs --session dispose` measured a Firefox dispose of a 64 MiB volume
   at 1.4 to 1.6 s with per-handle closes and about 150 ms without. Scope on macOS Safari, iOS
   Simulator Safari and physical iPhone is unknown.
-- **Cost.** None: the handles' lifetime is the Worker's, and the lock already waited on its exit.
+- **Cost.** A successor can meet the stopped Worker's handles for a moment after the lock handoff,
+  on Firefox under load. Every Waffle access waits that out within the handoff budget. Proving the
+  handles free before releasing the lock would mean opening and closing each file, which is the
+  per-handle cost this avoids.
   A storage park still closes its handles one by one, so on Firefox a park pays the same per-handle
   cost.
 - **Removal check.** Before closing handles explicitly at volume close, time 33 closes in a

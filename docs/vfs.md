@@ -161,9 +161,10 @@ the mount never opens a removed workspace.
 
 A close ends the volume's disk after its final commit and fails any I/O still pending. It does not
 close the OPFS handles one by one: the page stops the volume's OPFS I/O worker, and the browser
-frees every handle the worker held when it exits. The workspace lock stays held until the page
-proves that exit, so the next owner never opens the volume while the old worker still holds its
-handles. When the page cannot prove it, the close fails with `EIO` and the workspace is stranded:
+frees every handle the worker held once it exits. The workspace lock stays held until the page
+proves that exit. Firefox can finish freeing the handles a moment after that proof, so every OPFS
+access Waffle makes on the volume after a lock handoff waits out a handle still held, as described
+below. Code outside Waffle that changes a volume's files directly must wait the same way. When the page cannot prove it, the close fails with `EIO` and the workspace is stranded:
 no hold of its lock in that realm (the kernel worker, or the page for its own opens such as
 `workspaces.create`, `import`, `remove` and `eraseCorrupt`) lets go any more, and the browser frees
 the lock with the realm. Later page opens and removals of a stranded workspace fail with `EIO` at
@@ -178,7 +179,8 @@ starts, the first contention on a file is reported as the `storage-handoff` star
 the browser's error as `detail`. Aborting `workspaceOwnership.signal`, disposing the runtime, or
 closing the volume ends the wait at once. Removing a workspace's directory, in `workspaces.remove`
 or `workspaces.eraseCorrupt`, waits out a handle still open below it for the default 20 seconds the
-same way, then fails `STORAGE_HANDOFF_TIMEOUT`.
+same way, then fails `STORAGE_HANDOFF_TIMEOUT`. Removing an extent file the volume reclaims waits
+for the volume's handoff budget, then fails `EIO`.
 
 Holding the lock means no live owner can hold these files, so contention here is a predecessor
 still releasing its handles, never another tab. Chromium and Firefox report contention as

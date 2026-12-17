@@ -27,6 +27,7 @@ import { ClearSiteData, ClearStorageTypes, type ListedTests } from "./page-runne
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
+  afterHandoff,
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
   withStorageCleanup,
@@ -256,7 +257,7 @@ async function holdOpfsMetaHandle(workspaceName: string): Promise<() => void> {
         globalThis.__heldMeta = await meta.createSyncAccessHandle();
         self.postMessage({ ok: true });
       } catch (error) {
-        self.postMessage({ ok: false, message: String(error) });
+        self.postMessage({ ok: false, name: error?.name, message: String(error) });
       }
     })();
   `
@@ -267,11 +268,13 @@ async function holdOpfsMetaHandle(workspaceName: string): Promise<() => void> {
     URL.revokeObjectURL(url)
   }
   try {
-    const reply = await firstMessage<{ readonly ok: boolean; readonly message?: string }>(
-      worker,
-      10_000,
-    )
-    check(reply?.ok, `Failed to hold OPFS metadata handle: ${reply?.message ?? "timed out"}`)
+    const reply = await firstMessage<{
+      readonly ok: boolean
+      readonly name?: string
+      readonly message?: string
+    }>(worker, 10_000)
+    if (reply && !reply.ok) throw new DOMException(reply.message ?? "", reply.name)
+    check(reply?.ok, "Holding the OPFS metadata handle timed out")
     return release
   } catch (error) {
     release()
@@ -394,7 +397,7 @@ async function remountAfterOpfsExit(
     await unmounting
     check(first.mounts.list().length === 0, "Unmount left the old root mounted")
 
-    releaseMeta = await holdOpfsMetaHandle(workspace(0))
+    releaseMeta = await afterHandoff(() => holdOpfsMetaHandle(workspace(0)))
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
@@ -572,7 +575,7 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
       const name = workspace(0)
       const volume = await opfsVolumeDirectory(name)
       check(volume, `No OPFS volume for ${name}`)
-      await damage(volume)
+      await afterHandoff(() => damage(volume))
       const before = await entryNames(volume)
       const refused: unknown = await open(0).then(
         (filesystem) => filesystem.dispose().then(() => undefined),

@@ -12,6 +12,8 @@ export class TestOpfsWorker extends EventTarget {
   readonly stopping = Promise.withResolvers<void>()
   terminated = false
   delayExit = false
+  /** Lock checks each handle still fails after the exit, as Firefox frees them late. */
+  releaseLag = 0
 
   override addEventListener(type: string, listener: EventListener): void {
     if (type === "close") this.exits.add(listener)
@@ -40,7 +42,7 @@ export class TestOpfsWorker extends EventTarget {
 
   /** The Worker stops: the browser releases every sync handle it held. */
   exit(): void {
-    this.handles.release()
+    this.handles.release(this.releaseLag)
     this.port?.close()
     this.trims?.close()
     for (const listener of this.exits) listener({ isTrusted: true } as Event)

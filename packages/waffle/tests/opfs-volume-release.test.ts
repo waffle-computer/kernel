@@ -2,8 +2,15 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { OpfsExtentDisk, pageOpfsControl } from "../vfs/diskfs/opfs-disk.js"
 import { createPageOpfsIo, OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
+import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
+import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  OpfsIoKind,
+  opfsExtentFileName,
+} from "../vfs/diskfs/opfs-layout.js"
+import { MIN_RUNTIME_OPFS_HANDLES, OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import {
   acquireWorkspaceLock,
   strandWorkspaceLock,
@@ -29,6 +36,7 @@ import {
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
+import { SyncHandleOwner, syncHandleOwners } from "./fixtures/fake-opfs.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 
 /**
@@ -468,4 +476,64 @@ test("removing a volume directory fails at once on an error that is not contenti
   const started = performance.now()
   expect(await outcome(removeOpfsVolumeDirectory("refused", 60_000))).toBe("refused")
   expect(performance.now() - started).toBeLessThan(30_000)
+})
+
+/** Lock checks a stopped Worker's handles still fail, as Firefox frees them after the exit proof. */
+const RELEASE_LAG = 3
+
+test("a workspace removed right after its I/O Worker stopped waits for the browser to free the handles", async () => {
+  const workspaces = createOpfsWorkspacesApi({
+    channelName: `lag-${crypto.randomUUID()}`,
+    opfsHost: new OpfsIoHost(),
+    opfsSource: {
+      opfsIo: () => {
+        const worker = new TestOpfsWorker()
+        worker.releaseLag = RELEASE_LAG
+        return worker.asWorker()
+      },
+    },
+  })
+  const info = await workspaces.create({ name: "late-release" })
+  // Formatting and the removal's own meta check each stop a Worker whose handles linger.
+  expect(await outcome(workspaces.remove(info.id))).toBe("resolved")
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  expect(await exists(disks as unknown as FileSystemDirectoryHandle, info.id)).toBe(false)
+})
+
+/** One I/O Worker engine's requests, numbered in order, run as `owner`'s handles when given. */
+function engineRequests(owner?: SyncHandleOwner) {
+  const engine = new OpfsIoWorkerEngine()
+  let id = 0
+  return async (body: Record<string, unknown>) => {
+    const request = { id: ++id, incarnation: 1, ...body } as OpfsIoRequest
+    const handled = owner
+      ? syncHandleOwners.run(owner, () => engine.handle(request))
+      : engine.handle(request)
+    return (await handled).response
+  }
+}
+
+const openVolume = (dirName: string) => ({
+  kind: OpfsIoKind.OPEN,
+  dirName,
+  create: true,
+  readOnly: false,
+  maxHandles: MIN_RUNTIME_OPFS_HANDLES + 1,
+  handoffMs: 5_000,
+  openToken: new Uint8Array(OPEN_INTENT_BYTES).fill(1).buffer,
+})
+
+test("a successor reclaims an extent whose handle a stopped owner's Worker still holds", async () => {
+  const owner = new SyncHandleOwner()
+  const first = engineRequests(owner)
+  expect(await first(openVolume("reclaim-late"))).toMatchObject({ ok: true })
+  expect(await first({ kind: OpfsIoKind.PROVISION, extent: 0 })).toMatchObject({ ok: true })
+  // The owner's Worker stops without closing anything; the browser frees its handles late.
+  owner.release(RELEASE_LAG)
+
+  const next = engineRequests()
+  expect(await next(openVolume("reclaim-late"))).toMatchObject({ ok: true })
+  expect(await next({ kind: OpfsIoKind.RECLAIM_EXTENT, extent: 0 })).toMatchObject({ ok: true })
+  const volume = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!.peekDirectory("reclaim-late")!
+  expect(volume.hasFile(opfsExtentFileName(0))).toBe(false)
 })

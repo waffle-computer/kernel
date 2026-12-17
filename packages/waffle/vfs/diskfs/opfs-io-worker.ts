@@ -1123,13 +1123,31 @@ export class OpfsIoWorkerEngine {
       this.closeExtent(existing)
     }
     // A file left behind keeps the extent RECLAIMING, and the next mount's recovery retries it.
-    await this.dirHandle!.removeEntry(fileName).catch((error: unknown) => {
-      if (domErrorName(error) === "NotFoundError") return
-      const { name, message, file } = storageErrorDetail(error, `${this.volumePath}/${fileName}`)
-      throw new VfsErrnoError(
+    const path = `${this.volumePath}/${fileName}`
+    const failed = (error: unknown) => {
+      const { name, message, file } = storageErrorDetail(error, path)
+      return new VfsErrnoError(
         Errno.EIO,
         `OPFS file ${file} could not be removed (${name}: ${message})`,
       )
+    }
+    // A stopped owner's handle on the file can outlive the proof that its Worker exited: wait for
+    // the browser to let it go, as an open does. Removal never creates, so nothing runs between
+    // attempts, and a file Clear site data took ends it as NotFoundError.
+    const remove = () =>
+      this.dirHandle!.removeEntry(fileName).then(
+        () => ({ value: undefined }),
+        (error: unknown) =>
+          domErrorName(error) === "NotFoundError" ? { value: undefined } : { error },
+      )
+    await retryHandoff(remove, {
+      deadline: performance.now() + this.handoffMs,
+      aborted: () => this.handoffAborted,
+      retry: (error) => {
+        if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)
+      },
+      expired: failed,
+      beforeRetry: undefined,
     })
   }
 

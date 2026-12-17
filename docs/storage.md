@@ -179,8 +179,9 @@ had not synced may be lost. Raise it for a workspace whose final flush takes lon
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
-and releases the workspace lock only once the Worker's exit is proven, so the next owner opens every
-file. Closing the handles one by one would cost Firefox a storage round trip for each.
+and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
+the handles a moment later, so the next owner's opens and removals wait for them within the handoff
+budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
 ## Park a hidden page
 

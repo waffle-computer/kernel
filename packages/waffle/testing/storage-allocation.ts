@@ -1,4 +1,6 @@
+import { retryHandoff } from "../vfs/diskfs/opfs-handoff.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 
 export const STORAGE_ALLOCATION_PREFIX = "waffle-"
 export const OPFS_TEST_PREFIX = `${STORAGE_ALLOCATION_PREFIX}opfs-test-`
@@ -67,9 +69,32 @@ async function childDirectory(
   }
 }
 
+/**
+ * Change OPFS entries a disposed runtime used, as Waffle does after a lock handoff: a stopped I/O
+ * Worker's handles can outlive the proof of its exit, so contention is waited out for the default
+ * handoff budget, and then fails with the browser's error.
+ */
+export function afterHandoff<T>(change: () => Promise<T>): Promise<T> {
+  const attempt = () =>
+    change().then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    )
+  return retryHandoff(attempt, {
+    deadline: performance.now() + DEFAULT_HANDOFF_TIMEOUT_MS,
+    retry: (error) => {
+      if (!(error instanceof DOMException && error.name === "NoModificationAllowedError"))
+        throw error
+    },
+    expired: (error) => error,
+    // Each change starts from its own lookup, so no handle from before a clear is reused.
+    beforeRetry: undefined,
+  })
+}
+
 async function removeIfPresent(parent: FileSystemDirectoryHandle, name: string): Promise<void> {
   try {
-    await parent.removeEntry(name, { recursive: true })
+    await afterHandoff(() => parent.removeEntry(name, { recursive: true }))
   } catch (error) {
     if (!isNotFound(error)) throw error
   }
