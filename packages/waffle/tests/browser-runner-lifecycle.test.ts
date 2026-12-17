@@ -183,7 +183,13 @@ test.skipIf(process.platform === "win32")(
 for (const engine of ["chromium", "firefox", "webkit"] as const) {
   for (const args of [undefined, swiftShaderArgs] as const) {
     test(`persistent ${engine} preserves profile and owned paths with ${args ? "explicit" : "default"} args`, async () => {
-      const lifecycle = new BrowserRunnerLifecycle()
+      const lifecycle = new BrowserRunnerLifecycle(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "linux",
+      )
       // Placeholders only: the launch is mocked, so neither path is created.
       lifecycle.scratch = resolve(tmpdir(), "gpu-async-launch")
       const exactProfile = resolve(tmpdir(), "exact-profile")
@@ -229,6 +235,36 @@ for (const engine of ["chromium", "firefox", "webkit"] as const) {
       }
     })
   }
+}
+
+for (const { name, engine, env, home } of [
+  { name: "WebKit's home is its profile", engine: "webkit", env: undefined, home: "profile" },
+  {
+    name: "a caller's home replaces WebKit's profile",
+    engine: "webkit",
+    env: { CFFIXED_USER_HOME: "caller" },
+    home: "caller",
+  },
+  { name: "Chromium keeps the user's home", engine: "chromium", env: undefined, home: undefined },
+  { name: "Firefox keeps the user's home", engine: "firefox", env: undefined, home: undefined },
+] as const) {
+  test(`persistent on macOS: ${name}`, async () => {
+    const lifecycle = new BrowserRunnerLifecycle(60_000, 5000, undefined, "caller", "darwin")
+    const launch = spyOn(engines[engine], "launchPersistentContext").mockRejectedValue(
+      new Error("launch boundary"),
+    )
+    try {
+      await expect(lifecycle.persistent(engine, "profile", undefined, env)).rejects.toThrow(
+        "launch boundary",
+      )
+      const launched = launch.mock.calls[0]?.[1]?.env
+      expect(launched?.CFFIXED_USER_HOME).toBe(home ?? process.env.CFFIXED_USER_HOME)
+      expect(launched?.PATH).toBe(process.env.PATH)
+    } finally {
+      await expect(lifecycle.close()).rejects.toThrow("cleanup failed")
+      launch.mockRestore()
+    }
+  })
 }
 
 test("embedded ownership leaves signal listeners and both process fences to the caller", async () => {
