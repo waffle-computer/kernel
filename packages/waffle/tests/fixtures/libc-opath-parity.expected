@@ -1,0 +1,13 @@
+O_PATH file: same-inode=1 read=EBADF write=EBADF fchmod=EBADF getfl-path=1
+O_SEARCH file: same-inode=1 read=EBADF write=EBADF fchmod=EBADF getfl-path=1
+O_EXEC file: same-inode=1 read=EBADF write=EBADF fchmod=EBADF getfl-path=1
+mode-0000 file: path-only=ok
+fifo: path-only=ok fifo=1
+directory: openat=ok content=1
+/dev/ptmx path-only: allocated=0 TIOCGPTN=EBADF TIOCGPTLCK=EBADF fchmod=EBADF
+/dev/pts/ptmx path-only: allocated=0 TIOCGPTN=EBADF TIOCGPTLCK=EBADF fchmod=EBADF
+/dev/pts/N path-only: fchmod=EBADF
+/dev/ptmx path-only: fchmod=EBADF
+/dev/pts/ptmx path-only: fchmod=EBADF
+opened slave: fchmod=ok
+fchmodat pts/N: follows-owner-rule=1

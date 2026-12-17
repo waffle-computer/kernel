@@ -16,6 +16,7 @@ import {
 } from "../core/control/errno.ts"
 import { FDFLAG_APPEND, FDFLAG_DSYNC, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { ReservedDevice } from "../core/filesystem.js"
+import { NodeKinds } from "../core/node-kinds.js"
 import {
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_FILESTAT_SET_MODE,
@@ -34,6 +35,7 @@ import {
   O_DIRECTORY,
   O_EXCL,
   O_NOCTTY,
+  O_PATH,
   type TtyDevices,
 } from "../core/wasi/constants.js"
 import { installLibcProfile } from "../core/wasi/libc-profile.js"
@@ -666,6 +668,27 @@ describe("devfs TTY device-open boundary", () => {
       expect(new TtyTableView(user.table).readSlot(0).generation).toBe(0)
     } finally {
       user.close()
+    }
+  })
+
+  test("root's path-only open of either multiplexer node allocates no terminal", () => {
+    const root = createHarness(makeCaller({ uid: 0, gid: 0 }))
+    try {
+      for (const node of ["dev/ptmx", "dev/pts/ptmx"]) {
+        const { err, fd } = root.openMode(node, { oflags: O_PATH })
+        expect([node, err]).toEqual([node, SUCCESS])
+        expect(root.wasi.descriptors.get(fd)!.resource.kind).toBe(NodeKinds.PATH)
+        expect(root.pathStat("dev/pts/0").err).toBe(ENOENT)
+        expect(root.p1Call("fd_close", fd)).toBe(SUCCESS)
+      }
+      // The first real open still takes the first slot.
+      const { err, fd } = root.openMode("dev/pts/ptmx", { oflags: O_NOCTTY })
+      expect(err).toBe(SUCCESS)
+      expect(unlockMaster(root.wasi, fd)).toBe(0)
+      expect(root.pathStat("dev/pts/0").err).toBe(SUCCESS)
+      expect(root.p1Call("fd_close", fd)).toBe(SUCCESS)
+    } finally {
+      root.close()
     }
   })
 

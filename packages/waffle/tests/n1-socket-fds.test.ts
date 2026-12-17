@@ -35,7 +35,7 @@ import { exportExactExecBindings, prepareExactExec } from "../proc/owner/exact-b
 import { LaneKernel } from "../proc/owner/kernel-lane.js"
 import { decodeOwnerRequest, encodeOwnerRequest } from "../proc/owner/request-codec.js"
 import type { OwnerSpawnRequest } from "../proc/owner/spawn.js"
-import { resolveSpawnSources } from "../proc/client-fork.js"
+import { resolveSpawnSources } from "../proc/client/fork.js"
 import { ProcessErrno, ProcessError } from "../proc/types.js"
 import {
   WorkerProcessClient,
@@ -1229,6 +1229,7 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         fs.descriptorControl.placeHandle(src1Handle, sDst!.fd, {
           cloexec: false,
           move: false,
+          limited: true,
           replaced: dstHandle,
         }),
       ).toBe(-8)
@@ -1245,6 +1246,7 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         fs.descriptorControl.placeHandle(src2Handle, sDst!.fd, {
           cloexec: false,
           move: false,
+          limited: true,
           replaced: dstHandle,
         }),
       ).toBe(-8)

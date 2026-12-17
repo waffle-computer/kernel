@@ -14,6 +14,7 @@ import {
   FcntlLockCmd,
   NAMESPACE_EPOCH_DISABLED,
   Dup2Flag,
+  DupFlag,
   OpenFlagBit,
   openOptionFlags,
   ReplyFlagBit,
@@ -81,7 +82,7 @@ export interface GuestDupOptions {
   readonly expectedSrcIncarnation?: number
   /** Narrow the new slot's WASI rights base to this mask in the same kernel turn. */
   readonly attenuateWasiBase?: bigint
-  /** The lowest fd the new slot may take (`F_DUPFD`); `0` when absent. */
+  /** `F_DUPFD`: the lowest fd the new slot may take. Absent, this is a plain `dup`. */
   readonly minFd?: number
 }
 
@@ -91,7 +92,11 @@ export function encodeDupSource(fd: number, options?: GuestDupOptions): bigint {
 }
 
 export function encodeDupFlags(options?: GuestDupOptions): number {
-  return (options?.cloexec ? 1 : 0) | (options?.attenuateWasiBase !== undefined ? 2 : 0)
+  return (
+    (options?.cloexec ? DupFlag.CLOEXEC : 0) |
+    (options?.attenuateWasiBase !== undefined ? DupFlag.ATTENUATE : 0) |
+    (options?.minFd !== undefined ? DupFlag.MINIMUM : 0)
+  )
 }
 
 /** `DUP2` request flags: dup3 semantics and close-on-exec on the new slot. */

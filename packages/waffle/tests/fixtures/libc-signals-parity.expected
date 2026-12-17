@@ -1,0 +1,5 @@
+range: rtmin<rtmax=1 rtmax=64 below=EINVAL first=ok last=ok above=EINVAL
+queue: pending=1 rt-value=1 sender=1 rt-after=EAGAIN usr1-first-value=1 usr1-after=EAGAIN
+handler: queued=1 value=41 sender=1
+sigqueue: probe=ok invalid=EINVAL pid0=ESRCH
+syscall: unknown=ENOSYS

@@ -53,7 +53,9 @@
         "packages/waffle/tooling/program/**"
       ],
       "tools": ["codequality"]
-    }
+    },
+    // Copied third-party sources keep upstream's text, its repeated boilerplate included.
+    { "paths": ["**/vendor/**"], "tools": ["dupes"] }
   ],
   "oxlint": {
     "optIn": ["string-keyed-reflection"],

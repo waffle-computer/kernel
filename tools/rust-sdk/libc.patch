@@ -1039,12 +1039,12 @@ index 0000000..48af439
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..cd3e57e
+index 0000000..c32562d
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,251 @@
 +use crate::prelude::*;
-+use crate::{dev_t, mode_t, off_t, size_t, timeval};
++use crate::{dev_t, mode_t, off_t, size_t, ssize_t, timeval};
 +
 +pub type fsblkcnt_t = u64;
 +pub type fsfilcnt_t = u64;
@@ -1066,7 +1066,96 @@ index 0000000..cd3e57e
 +        pub f_type: c_uint,
 +        __reserved: Padding<[c_int; 5]>,
 +    }
++
++    pub struct fsid_t {
++        __val: [c_int; 2],
++    }
++
++    pub struct statfs {
++        pub f_type: c_ulong,
++        pub f_bsize: c_ulong,
++        pub f_blocks: fsblkcnt_t,
++        pub f_bfree: fsblkcnt_t,
++        pub f_bavail: fsblkcnt_t,
++        pub f_files: fsfilcnt_t,
++        pub f_ffree: fsfilcnt_t,
++        pub f_fsid: fsid_t,
++        pub f_namelen: c_ulong,
++        pub f_frsize: c_ulong,
++        pub f_flags: c_ulong,
++        pub f_spare: [c_ulong; 4],
++    }
++
++    pub struct sysinfo {
++        pub uptime: c_ulong,
++        pub loads: [c_ulong; 3],
++        pub totalram: c_ulong,
++        pub freeram: c_ulong,
++        pub sharedram: c_ulong,
++        pub bufferram: c_ulong,
++        pub totalswap: c_ulong,
++        pub freeswap: c_ulong,
++        pub procs: c_ushort,
++        pub pad: c_ushort,
++        pub totalhigh: c_ulong,
++        pub freehigh: c_ulong,
++        pub mem_unit: c_uint,
++        pub __reserved: [c_char; 256],
++    }
 +}
++
++pub const SI_LOAD_SHIFT: c_uint = 16;
++
++pub const MS_RDONLY: c_ulong = 1;
++pub const MS_NOSUID: c_ulong = 2;
++pub const MS_NODEV: c_ulong = 4;
++pub const MS_NOEXEC: c_ulong = 8;
++pub const MS_SYNCHRONOUS: c_ulong = 16;
++pub const MS_REMOUNT: c_ulong = 32;
++pub const MS_MANDLOCK: c_ulong = 64;
++pub const MS_DIRSYNC: c_ulong = 128;
++pub const MS_NOSYMFOLLOW: c_ulong = 256;
++pub const MS_NOATIME: c_ulong = 1024;
++pub const MS_NODIRATIME: c_ulong = 2048;
++pub const MS_BIND: c_ulong = 4096;
++pub const MS_MOVE: c_ulong = 8192;
++pub const MS_REC: c_ulong = 16384;
++pub const MS_SILENT: c_ulong = 32768;
++pub const MS_POSIXACL: c_ulong = 1 << 16;
++pub const MS_UNBINDABLE: c_ulong = 1 << 17;
++pub const MS_PRIVATE: c_ulong = 1 << 18;
++pub const MS_SLAVE: c_ulong = 1 << 19;
++pub const MS_SHARED: c_ulong = 1 << 20;
++pub const MS_RELATIME: c_ulong = 1 << 21;
++pub const MS_KERNMOUNT: c_ulong = 1 << 22;
++pub const MS_I_VERSION: c_ulong = 1 << 23;
++pub const MS_STRICTATIME: c_ulong = 1 << 24;
++pub const MS_LAZYTIME: c_ulong = 1 << 25;
++pub const MS_NOREMOTELOCK: c_ulong = 1 << 27;
++pub const MS_NOSEC: c_ulong = 1 << 28;
++pub const MS_BORN: c_ulong = 1 << 29;
++pub const MS_ACTIVE: c_ulong = 1 << 30;
++pub const MS_NOUSER: c_ulong = 1 << 31;
++pub const MS_RMT_MASK: c_ulong =
++    MS_RDONLY | MS_SYNCHRONOUS | MS_MANDLOCK | MS_I_VERSION | MS_LAZYTIME;
++pub const MS_MGC_VAL: c_ulong = 0xc0ed0000;
++pub const MS_MGC_MSK: c_ulong = 0xffff0000;
++pub const MNT_FORCE: c_int = 1;
++pub const MNT_DETACH: c_int = 2;
++pub const MNT_EXPIRE: c_int = 4;
++pub const UMOUNT_NOFOLLOW: c_int = 8;
++
++// The <linux/magic.h> values statfs reports for Waffle's filesystems.
++pub const TMPFS_MAGIC: c_ulong = 0x01021994;
++pub const PROC_SUPER_MAGIC: c_ulong = 0x9fa0;
++pub const DEVPTS_SUPER_MAGIC: c_ulong = 0x1cd1;
++pub const PIPEFS_MAGIC: c_ulong = 0x50495045;
++pub const SOCKFS_MAGIC: c_ulong = 0x534f434b;
++pub const ANON_INODE_FS_MAGIC: c_ulong = 0x09041934;
++
++pub const GRND_NONBLOCK: c_uint = 0x0001;
++pub const GRND_RANDOM: c_uint = 0x0002;
++pub const GRND_INSECURE: c_uint = 0x0004;
 +
 +pub const ST_RDONLY: c_ulong = 1;
 +pub const ST_NOSUID: c_ulong = 2;
@@ -1166,6 +1255,21 @@ index 0000000..cd3e57e
 +    pub fn mkostemp(template: *mut c_char, flags: c_int) -> c_int;
 +    pub fn statvfs(path: *const c_char, buf: *mut statvfs) -> c_int;
 +    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
++    pub fn statfs(path: *const c_char, buf: *mut statfs) -> c_int;
++    pub fn fstatfs(fd: c_int, buf: *mut statfs) -> c_int;
++    pub fn sysinfo(info: *mut sysinfo) -> c_int;
++    pub fn get_nprocs() -> c_int;
++    pub fn get_nprocs_conf() -> c_int;
++    pub fn mount(
++        source: *const c_char,
++        target: *const c_char,
++        fstype: *const c_char,
++        flags: c_ulong,
++        data: *const c_void,
++    ) -> c_int;
++    pub fn umount(target: *const c_char) -> c_int;
++    pub fn umount2(target: *const c_char, flags: c_int) -> c_int;
++    pub fn getrandom(buf: *mut c_void, buflen: size_t, flags: c_uint) -> ssize_t;
 +    pub fn mkdtemp(template: *mut c_char) -> *mut c_char;
 +    pub fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
 +    pub fn shm_open(name: *const c_char, oflag: c_int, mode: mode_t) -> c_int;
@@ -1269,10 +1373,10 @@ index 0000000..7587ad1
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..e4124c9
+index 0000000..d2f679f
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,101 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1325,6 +1429,8 @@ index 0000000..e4124c9
 +pub const UIO_MAXIOV: c_int = IOV_MAX;
 +pub const O_CLOEXEC: c_int = 0x20000000;
 +pub const O_NOCTTY: c_int = 0x40000000;
++// Path-only descriptors take O_SEARCH's bit, as O_SEARCH and O_EXEC do in musl on Linux.
++pub const O_PATH: c_int = 0x08000000;
 +pub const F_DUPFD: c_int = 5;
 +pub const F_DUPFD_CLOEXEC: c_int = 6;
 +pub const F_GETLK: c_int = 7;
@@ -1348,6 +1454,9 @@ index 0000000..e4124c9
 +pub const TIOCSCTTY: c_int = 0x540e;
 +pub const TIOCGWINSZ: c_int = 0x5413;
 +pub const TIOCSWINSZ: c_int = 0x5414;
++pub const TIOCGPTN: c_int = 0x80045430u32 as c_int;
++pub const TIOCSPTLCK: c_int = 0x40045431;
++pub const TIOCGPTLCK: c_int = 0x80045439u32 as c_int;
 +pub const POLLPRI: c_short = 0x0200;
 +pub const POLLRDHUP: c_short = 0x0400;
 +
@@ -1510,10 +1619,10 @@ index 0000000..b675fe7
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..1855ae0
+index 0000000..500860c
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,280 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1524,6 +1633,11 @@ index 0000000..1855ae0
 +s! {
 +    pub struct sigset_t {
 +        __bits: [c_ulong; 128 / size_of::<c_ulong>()],
++    }
++
++    // A union of an int and a pointer, both 32 bits here.
++    pub struct sigval {
++        pub sival_ptr: *mut c_void,
 +    }
 +}
 +
@@ -1551,6 +1665,8 @@ index 0000000..1855ae0
 +    const SI_PID_OFFSET: usize = 16;
 +    const SI_UID_OFFSET: usize = 20;
 +    const SI_STATUS_OFFSET: usize = 24;
++    // The value shares its slot with the status, as in musl's union.
++    const SI_VALUE_OFFSET: usize = 24;
 +
 +    pub unsafe fn si_pid(&self) -> pid_t {
 +        unsafe {
@@ -1568,6 +1684,16 @@ index 0000000..1855ae0
 +                .cast::<u8>()
 +                .add(Self::SI_UID_OFFSET)
 +                .cast::<uid_t>()
++                .read()
++        }
++    }
++
++    pub unsafe fn si_value(&self) -> sigval {
++        unsafe {
++            core::ptr::from_ref(self)
++                .cast::<u8>()
++                .add(Self::SI_VALUE_OFFSET)
++                .cast::<sigval>()
 +                .read()
 +        }
 +    }
@@ -1624,6 +1750,14 @@ index 0000000..1855ae0
 +pub const SA_RESTART: c_int = 0x10000000;
 +pub const SA_SIGINFO: c_int = 4;
 +
++pub const SI_USER: c_int = 0;
++pub const SI_QUEUE: c_int = -1;
++pub const SI_TIMER: c_int = -2;
++pub const SI_MESGQ: c_int = -3;
++pub const SI_ASYNCIO: c_int = -4;
++pub const SI_SIGIO: c_int = -5;
++pub const SI_TKILL: c_int = -6;
++
 +pub const SA_NOCLDSTOP: c_int = 1;
 +pub const SA_NOCLDWAIT: c_int = 2;
 +pub const SA_NODEFER: c_int = 0x40000000;
@@ -1659,6 +1793,18 @@ index 0000000..1855ae0
 +const WAIT_CODE_SHIFT: u32 = 8;
 +
 +f! {
++    pub unsafe fn sigqueue(pid: pid_t, sig: c_int, value: sigval) -> c_int {
++        __sigqueue(pid, sig, &value)
++    }
++
++    pub safe fn SIGRTMIN() -> c_int {
++        unsafe { __libc_current_sigrtmin() }
++    }
++
++    pub safe fn SIGRTMAX() -> c_int {
++        unsafe { __libc_current_sigrtmax() }
++    }
++
 +    pub const safe fn WEXITSTATUS(status: c_int) -> c_int {
 +        (status >> WAIT_CODE_SHIFT) & WAIT_CODE
 +    }
@@ -1722,6 +1868,16 @@ index 0000000..1855ae0
 +    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
 +    pub fn signal(sig: c_int, handler: sighandler_t) -> sighandler_t;
 +    pub fn raise(sig: c_int) -> c_int;
++    // C passes `union sigval` by reference on wasm32. Rust would pass this one-field struct as a
++    // scalar.
++    #[link_name = "sigqueue"]
++    fn __sigqueue(pid: pid_t, sig: c_int, value: *const sigval) -> c_int;
++    pub fn __libc_current_sigrtmin() -> c_int;
++    pub fn __libc_current_sigrtmax() -> c_int;
++    // Every number fails with ENOSYS.
++    pub fn syscall(num: c_long, ...) -> c_long;
++    #[cfg(not(target_feature = "atomics"))]
++    pub fn daemon(nochdir: c_int, noclose: c_int) -> c_int;
 +    pub fn sigaction(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int;
 +    pub fn sigemptyset(set: *mut sigset_t) -> c_int;
 +    pub fn sigfillset(set: *mut sigset_t) -> c_int;
@@ -1730,6 +1886,13 @@ index 0000000..1855ae0
 +    pub fn sigismember(set: *const sigset_t, sig: c_int) -> c_int;
 +    pub fn sigpending(set: *mut sigset_t) -> c_int;
 +    pub fn sigsuspend(set: *const sigset_t) -> c_int;
++    pub fn sigwait(set: *const sigset_t, sig: *mut c_int) -> c_int;
++    pub fn sigwaitinfo(set: *const sigset_t, info: *mut siginfo_t) -> c_int;
++    pub fn sigtimedwait(
++        set: *const sigset_t,
++        info: *mut siginfo_t,
++        timeout: *const timespec,
++    ) -> c_int;
 +    pub fn sigprocmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int;
 +    pub fn pthread_sigmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int;
 +    pub fn sem_init(sem: *mut sem_t, pshared: c_int, value: c_uint) -> c_int;
@@ -1827,10 +1990,10 @@ index 0000000..535b853
 +}
 diff --git a/src/new/waffle/terminal.rs b/src/new/waffle/terminal.rs
 new file mode 100644
-index 0000000..3d33de1
+index 0000000..06acd88
 --- /dev/null
 +++ b/src/new/waffle/terminal.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,216 @@
 +use crate::prelude::*;
 +use crate::{pid_t, size_t, winsize};
 +
@@ -2032,6 +2195,20 @@ index 0000000..3d33de1
 +        t: *const termios,
 +        size: *const winsize,
 +    ) -> c_int;
++    // Only private commands can be prepared for continuation fork.
++    #[cfg(not(target_feature = "atomics"))]
++    pub fn forkpty(
++        master: *mut c_int,
++        name: *mut c_char,
++        t: *const termios,
++        size: *const winsize,
++    ) -> pid_t;
++    pub fn login_tty(fd: c_int) -> c_int;
++    pub fn posix_openpt(flags: c_int) -> c_int;
++    pub fn grantpt(fd: c_int) -> c_int;
++    pub fn unlockpt(fd: c_int) -> c_int;
++    pub fn ptsname(fd: c_int) -> *mut c_char;
++    pub fn ptsname_r(fd: c_int, buf: *mut c_char, len: size_t) -> c_int;
 +}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
 index 32878dc..4406aba 100644

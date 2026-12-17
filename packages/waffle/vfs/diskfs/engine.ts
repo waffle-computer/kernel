@@ -958,6 +958,12 @@ export class DiskfsDriver implements FilesystemDriver {
     })
   }
 
+  /** A failed flush or commit barrier, or lost storage: nothing commits until the next mount. */
+  get isFaulted(): boolean {
+    this.syncDiskFault()
+    return this.publicationFaulted
+  }
+
   get isReleased(): boolean {
     return this.released
   }

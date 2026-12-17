@@ -169,11 +169,16 @@ processes stay in memory. `workspaceOwnership.park` picks when:
 Every policy also tries to park when the page enters the back/forward cache. A park commits what the
 kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and releases the workspace
 locks. Filesystem requests that arrive while parked wait, and no background collection starts.
-`runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with several
-workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every workspace
-stays open and the page keeps its locks. A runtime with a workspace mount under way does not park
-either, and a workspace mount requested while parked waits until storage is back. A parked runtime
-holds no lock, so another owner can open the workspace.
+`runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A parked runtime holds
+no lock, so another owner can open the workspace.
+
+A runtime with several workspaces parks all of them or none. A busy workspace parks later: the
+kernel keeps trying while the page stays hidden, and programs keep running meanwhile. One attempt
+holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
+a workspace mount under way, and a workspace mount requested while parked waits until storage is
+back. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
+its workspaces, or when there is nothing it can park. Closing the handles takes tens of milliseconds
+each in Firefox, so a workspace with many open files parks more slowly there.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
@@ -255,8 +260,8 @@ what it created before it rejects. Every page passes the same workspace name to 
 
 | `role`       | Meaning                                                                                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"joining"`  | Asking for 250 ms whether another page leads.                                                                                                              |
-| `"starting"` | Nobody answered and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
+| `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, else within 250 ms.                                                        |
+| `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
 | `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
 | `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |

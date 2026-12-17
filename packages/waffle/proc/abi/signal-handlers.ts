@@ -1,6 +1,7 @@
 import { EAGAIN, EFAULT, EINTR, ENOSYS } from "../../core/control/errno.js"
 import {
   RAW_SIGINFO_BYTES,
+  RawSiginfoOffset,
   RestartClass,
   RestartError,
   runInterruptibleImport,
@@ -46,8 +47,8 @@ import {
   PendingSource,
   pendingSignalBits,
   processKillPending,
+  requestSelfSignal,
   requestSignal,
-  setSignalDisposition,
   signalDisposition,
   signalMask,
   SignalMaskHow,
@@ -117,22 +118,26 @@ export interface SignalHandlerBackend {
   dispatchIfDeliverable?(): void
 }
 
-/** Write the 24-byte `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
-function writeRawSiginfo(
-  view: DataView,
-  code: number = SiCode.SI_USER,
-  pid = 0,
-  status = 0,
-  valLo = 0,
-  valHi = 0,
-  overrun = 0,
-): void {
-  dataViewSetInt32(view, 0, code | 0, true)
-  dataViewSetInt32(view, 4, pid | 0, true)
-  dataViewSetInt32(view, 8, status | 0, true)
-  dataViewSetUint32(view, 12, valLo >>> 0, true)
-  dataViewSetUint32(view, 16, valHi >>> 0, true)
-  dataViewSetInt32(view, 20, overrun | 0, true)
+/** One claimed signal's fields; each one the claim does not name is zero. */
+interface RawSiginfoFields {
+  readonly code?: number
+  readonly pid?: number
+  readonly status?: number
+  readonly valLo?: number
+  readonly valHi?: number
+  readonly overrun?: number
+  readonly uid?: number
+}
+
+/** Write the `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
+function writeRawSiginfo(view: DataView, fields: RawSiginfoFields = {}): void {
+  dataViewSetInt32(view, RawSiginfoOffset.CODE, (fields.code ?? SiCode.SI_USER) | 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.PID, (fields.pid ?? 0) | 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.STATUS, (fields.status ?? 0) | 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_LO, (fields.valLo ?? 0) >>> 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHi ?? 0) >>> 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.OVERRUN, (fields.overrun ?? 0) | 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.UID, (fields.uid ?? 0) >>> 0, true)
 }
 
 /** Validate and split `runtime_proc.signal(signal, mode)` into `(baseMode, chldFlags)`. */
@@ -212,25 +217,28 @@ interface ClaimedManagedQueuedSignal {
 
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
-/** Today's 24-byte record carries the sender and value; the sender uid reaches only `signalfd`. */
+/**
+ * A claimed signal's record: a queued sender's pid, uid and value, a timer's id, value and overrun,
+ * or the code, pid and status of a standard delivery a secondary took.
+ */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
   if (isStandardClaim(queued)) {
-    writeRawSiginfo(view, queued.code, queued.pid, queued.status)
+    const { code, pid, status } = queued
+    writeRawSiginfo(view, { code, pid, status })
     return
   }
   if (queued.code !== SiCode.SI_TIMER) {
-    writeRawSiginfo(view, queued.code, queued.pid, 0, queued.value)
+    const { code, pid, uid, value } = queued
+    writeRawSiginfo(view, { code, pid, uid, valLo: value })
     return
   }
-  writeRawSiginfo(
-    view,
-    queued.code,
-    queued.timerId,
-    0,
-    queued.sivalLo,
-    queued.sivalHi,
-    queued.overrun,
-  )
+  writeRawSiginfo(view, {
+    code: queued.code,
+    pid: queued.timerId,
+    valLo: queued.sivalLo,
+    valHi: queued.sivalHi,
+    overrun: queued.overrun,
+  })
 }
 
 function writeClaimedSiginfo(
@@ -245,7 +253,7 @@ function writeClaimedSiginfo(
   }
   if (claimed.signal === Signal.SIGCHLD) {
     const info = unpackSigchldInfo(claimed.sigchldInfoWord)
-    writeRawSiginfo(view, info.code, info.pid, info.status)
+    writeRawSiginfo(view, { code: info.code, pid: info.pid, status: info.status })
     return
   }
   writeRawSiginfo(view)
@@ -448,7 +456,9 @@ function applyManagedMaskSet(
   if (oldView) dataViewSetBigUint64(oldView, 0, change.previous, true)
   if (change.fatal) return { result: defaultSignal(change.fatal), previous: change.previous }
   if (set !== undefined) retargetNewlyBlocked(host, set & ~change.previous)
-  if (!host.inChildMode() && change.stop) {
+  if (change.stop && host.inChildMode())
+    return { result: defaultSignal(change.stop), previous: change.previous }
+  if (change.stop) {
     requestSignal(host.signalView.signals, change.stop, false)
     host.notifySignalPublished?.(change.stop)
     host.notifyLocalWake()
@@ -666,7 +676,9 @@ export function createManagedSignalBackend(
     const localScope =
       host.signalView.onTerminalSignal === undefined &&
       isLocalSignalScopeFor(host.service, host.pid)
-    const result = requestSignal(host.signalView.signals, sig, localScope)
+    const result = requestSelfSignal(host.signalView.signals, sig, localScope)
+    // An exec is sealed: refused, as the owner refuses every request of this image now.
+    if (result.action === SignalAction.FENCED) return -ProcessErrno.SRCH
     if (
       result.action === SignalAction.DEFAULT &&
       result.outcome?.kind === ProcessExitKind.SIGNALED
@@ -719,17 +731,13 @@ export function createManagedSignalBackend(
         host.afterJobControlAction()
         return 0
       }
-      if (
-        setSignalDisposition(
-          host.signalView.signals.signalState,
-          sig,
-          parsed.baseMode,
-          host.signalView.signals.interrupt,
-        )
-      ) {
-        return defaultSignal(sig)
-      }
-      return 0
+      const outcome = applySignalDisposition(
+        host.signalView.signals.signalState,
+        sig,
+        parsed.baseMode,
+        host.signalView.signals.interrupt,
+      )
+      return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
   const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>

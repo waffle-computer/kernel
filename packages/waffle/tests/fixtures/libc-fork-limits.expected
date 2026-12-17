@@ -1,0 +1,13 @@
+child raise hard: -1 EPERM
+child core=0/0
+child nofile=8/16
+child as=1099511627776/2199023255552
+execed core=0/0
+execed nofile=8/16
+execed as=1099511627776/2199023255552
+parent core=1024/4096
+parent nofile=32/64
+parent as=4398046511104/8796093022208
+next child core=1024/4096
+next child nofile=32/64
+next child as=4398046511104/8796093022208

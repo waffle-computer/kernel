@@ -76,6 +76,7 @@ import {
   type TaskBinding,
 } from "./task-binding.js"
 import { checkImage, resolvedImage, type ImageRecord } from "./image-record.js"
+import type { ResourceLimit } from "../../core/control/resource-limits.js"
 export {
   StageForkResourceKind,
   StageGuestFdFlag,
@@ -431,6 +432,7 @@ export class FsContextTable {
     const source = exec.source
     const slots = exec.populate(child.fds)
     child.fds.finishExecHolds()
+    child.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     if (!slots) {
       child.exec = { source, explicitEntries: exec.explicitEntries() }
       return
@@ -735,6 +737,8 @@ export class FsContextTable {
         runState.wasiRightsByKfd.delete(action.fd)
         return
       case StageActionKind.DUP2: {
+        if (action.oldFd !== action.newFd)
+          staged.fds.requireBelowLimit(action.guestFd ?? action.newFd)
         staged.fds.dup2ForSpawn(action.oldFd, action.newFd)
         if (action.oldFd === action.newFd) return
         const inherited = runState.wasiRightsByKfd.get(action.oldFd)
@@ -757,6 +761,7 @@ export class FsContextTable {
         runState.guestFds.delete(action.fd)
         return
       case StageActionKind.GUEST_DUP2:
+        staged.fds.requireBelowLimit(action.newFd)
         applyGuestDup2(runState.guestFds, action.oldFd, action.newFd, action.kernelFd)
         return
       case StageActionKind.GUEST_CLOSE_FROM:
@@ -1081,6 +1086,15 @@ export class FsContextTable {
     const previous = proc.caller.umask
     proc.caller = { ...proc.caller, umask: mask & 0o777 }
     return previous
+  }
+
+  /**
+   * `getrlimit`/`setrlimit(RLIMIT_NOFILE)` of a process: the one limit its threads share. With
+   * `next`, replace it under Linux's rule; return the limit it had.
+   */
+  exchangeFileLimit(contextKey: ContextKey, next?: ResourceLimit): ResourceLimit {
+    const fds = this.requireProcess(contextKey).fds
+    return next ? fds.fileLimit.exchange(next) : fds.fileLimit.limit
   }
 
   /** Pin the live `cwdRef` for a process context, staged context key, or active fork child across an async callback. */
@@ -1514,6 +1528,9 @@ export class FsContextTable {
 
   /** Publish a fully built record: shared by create, fork and spawn. */
   private commitChild(proc: FsContext, sourceContextKey?: ContextKey): FsContext {
+    // Every spawn, fork and exec successor names its source, whose RLIMIT_NOFILE it takes.
+    const source = sourceContextKey === undefined ? undefined : this.processes.get(sourceContextKey)
+    if (source) proc.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     this.processes.set(proc.contextKey, proc)
     adjustCount(this.liveLockOwners, proc.fds.lockOwnerPid, 1)
     if (sourceContextKey !== undefined) this.onContextInherited?.(sourceContextKey, proc.contextKey)
