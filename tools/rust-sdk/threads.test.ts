@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
+import { TEST_CAP_MS } from "./caps.ts"
 import {
   parkLaneStopAck,
   parkLaneWaitCells,
@@ -165,4 +166,4 @@ test("shared Unix std joins pthreads, recovers from refusal and retires interrup
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
-}, 1_200_000)
+}, TEST_CAP_MS)

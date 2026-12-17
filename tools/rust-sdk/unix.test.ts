@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { TEST_CAP_MS } from "./caps.ts"
 import { BrowserProcessBroker } from "../../packages/waffle/browser/process-broker.ts"
 import { ErrnoName } from "../../packages/waffle/core/control/errno-name.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
@@ -171,4 +172,4 @@ test("private Unix std runs locked same-file, walkdir, subprocesses, fork and so
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
-}, 1_200_000)
+}, TEST_CAP_MS)

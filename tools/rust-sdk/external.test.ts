@@ -17,12 +17,12 @@ import {
   threadsTarget,
   type Project,
 } from "./external-project.ts"
+import { TEST_CAP_MS } from "./caps.ts"
 import { install } from "./install.ts"
 import { selection } from "./options.ts"
 import { acceptsLibc } from "./requirements.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
-const cap = 1_200_000
 const scratch = await mkdtemp(join(tmpdir(), "waffle external "))
 const env = { ...process.env }
 delete env.CARGO_TARGET_DIR
@@ -32,8 +32,8 @@ const input = (name: string): Project => ({ cwd: join(scratch, name), env })
 beforeAll(async () => {
   const host = process.env.WAFFLE_TEST_HOST ?? (await install(join(scratch, "install")))
   env.PATH = dirname(host) + ":" + env.PATH
-}, cap)
-afterAll(() => rm(scratch, { recursive: true, force: true }), cap)
+}, TEST_CAP_MS)
+afterAll(() => rm(scratch, { recursive: true, force: true }), TEST_CAP_MS)
 
 test(
   "the guide builds and runs both command profiles outside the checkout",
@@ -61,7 +61,7 @@ test(
       await execute(path, "hello\n", target === threadsTarget)
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 const workspace = `[workspace]
@@ -152,7 +152,7 @@ test(
     await invoke(ws, ["-pother", "-Fprobe"], /other requires libc =0.2.189/)
     assert.equal(await readFile(lock, "utf8"), before)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -204,7 +204,7 @@ bridge = { path = "bridge" }`,
     await project(helper, "helper", `${linux}\nlibc = "=0.2.189"`)
     await invoke(sample, [], /helper requires libc =0.2.189/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -229,7 +229,7 @@ test(
     await file(sample.cwd, config, "[malformed")
     await invoke(sample, [], /TOML parse error/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -274,7 +274,7 @@ test(
     }
     assert.equal(acceptsLibc("||"), false)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -309,7 +309,7 @@ libc="=0.2.189"`,
       await invoke(sample, [], /native requires libc =0.2.189/)
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -340,7 +340,7 @@ test(
       else assert.equal(failed.stdout, "")
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -404,7 +404,7 @@ test(
     assert.deepEqual(commands(result), [])
     assert.ok(result.stdout.includes(join(sample.cwd, "custom")))
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -428,7 +428,7 @@ test(
       assert.ok(WebAssembly.Module.imports(module).some((entry) => entry.name === "fd_prestat_get"))
     }
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
@@ -448,13 +448,13 @@ test(
     const failed = await invoke(sample, [json], /could not compile/)
     assert.match(failed.stdout, /__main_void|__main_argc_argv/)
   },
-  cap,
+  TEST_CAP_MS,
 )
 
 test(
   "interrupted and concurrent cold installs publish once and relink on changed inputs",
   () => checkCache(input("cache")),
-  cap,
+  TEST_CAP_MS,
 )
 
 test("option forwarding stops at the Cargo separator and keeps the order of repeated selections", () => {

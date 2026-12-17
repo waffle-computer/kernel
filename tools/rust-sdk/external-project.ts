@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { parseModuleMemory } from "../../packages/waffle/memory/declarations.ts"
 import { startOwned, type OwnedResult } from "../../packages/waffle/scripts/owned-command.ts"
+import { COMMAND_CAP_MS } from "./caps.ts"
 import { withCommand } from "./command.ts"
 
 export const privateTarget = "wasm32-unknown-waffle"
@@ -39,8 +40,10 @@ ${manifest}
 }
 
 export async function run(input: Project, args: string[], failure?: RegExp) {
-  const result = await startOwned(args, { ...input, output: "pipe", timeoutMs: 600_000 }).result
-  assert.equal(result.stopped, false, args.join(" "))
+  const result = await startOwned(args, { ...input, output: "pipe", timeoutMs: COMMAND_CAP_MS })
+    .result
+  // A stopped command's captured output is the only record of where it hung.
+  assert.equal(result.stopped, false, `${args.join(" ")}\n${result.stderr}${result.stdout}`)
   if (failure) {
     assert.notEqual(result.exitCode, 0, args.join(" "))
     assert.match(result.stderr, failure)

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { TEST_CAP_MS } from "./caps.ts"
 import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
 import { commandBytes, fixture } from "./std.ts"
 import { Profile } from "./link.ts"
@@ -37,4 +38,4 @@ test("Rust libc matches the installed C ABI on private and threaded Workers", as
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
-}, 1_200_000)
+}, TEST_CAP_MS)

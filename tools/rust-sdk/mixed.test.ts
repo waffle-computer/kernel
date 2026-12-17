@@ -4,6 +4,7 @@ import { cp, copyFile, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "bun:test"
+import { TEST_CAP_MS } from "./caps.ts"
 import {
   inspectThreadSource,
   parseModuleMemory,
@@ -58,5 +59,5 @@ for (const target of WASI_TARGETS) {
     } finally {
       await rm(scratch, { recursive: true, force: true })
     }
-  }, 900_000)
+  }, TEST_CAP_MS)
 }
