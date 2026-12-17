@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
+import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
 import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
@@ -85,6 +86,8 @@ interface SigtimedwaitFixtureOptions {
     allowBlocked?: boolean,
   ) => ClaimedQueuedSignal | null
   readonly threadSignalWait?: ProcessService["threadSignalWait"]
+  /** A secondary's park-lane hint, which only a secondary's transport carries. */
+  readonly threadSignal?: Int32Array
 }
 
 function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
@@ -98,6 +101,7 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     outcome: outcomeWord(),
     park,
     sigchldInfo,
+    ...(options?.threadSignal ? { threadSignal: options.threadSignal } : {}),
   }
   const view: SignalView = {
     physicalOutcome: transport.outcome,
@@ -114,6 +118,7 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     signalView: () => view,
     checkFatal: () => {},
     hasPendingLanding: () => landingCheck?.() ?? false,
+    ...(options?.signalClaim ? { signalClaim: options.signalClaim } : {}),
   })
   const abi = new ProcessABI({
     memory: () => memory,
@@ -414,6 +419,56 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EAGAIN)
     // SIGKILL never reaches the owner's set.
     expect(new Set(sets)).toEqual(new Set([sigBit(Signal.SIGCHLD) | sigBit(Signal.SIGUSR1)]))
+  })
+
+  test("a secondary's caught signal outside its set interrupts its wait with -EINTR", () => {
+    const hint = new Int32Array(new SharedArrayBuffer(4))
+    hint[0] = Signal.SIGUSR2
+    const claimed: number[] = []
+    const { dataView, dispatcher, abi } = createSigtimedwaitFixture({
+      signalClaim: SignalClaim.PROCESS_WIDE,
+      threadSignal: hint,
+      threadSignalWait: () => undefined,
+      claimQueuedSignal: (_pid, signo) => {
+        claimed.push(signo)
+        Atomics.store(hint, 0, NO_THREAD_SIGNAL)
+        return { code: SiCode.SI_USER, pid: 3, status: 0 }
+      },
+    })
+    let handled = 0
+    dispatcher.bind(() => {
+      handled = abi.imports.claim_signal!(256)
+      return DispatchFlags.RAN | DispatchFlags.SA_RESTART
+    })
+    const setPtr = 64
+    const signoPtr = 80
+    dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+    // The owner's hint names a caught signal the thread leaves unblocked: its handler runs.
+    expect(abi.imports.sigtimedwait!(setPtr, signoPtr, 0, 0)).toBe(-EINTR)
+    expect(handled).toBe(Signal.SIGUSR2)
+    expect(claimed).toEqual([Signal.SIGUSR2])
+  })
+
+  test("a secondary's finite wait with nothing to take ends with -EAGAIN", () => {
+    let now = 0n
+    let waits = 0
+    const { dataView, abi } = createSigtimedwaitFixture({
+      signalClaim: SignalClaim.PROCESS_WIDE,
+      threadSignal: new Int32Array(new SharedArrayBuffer(4)).fill(NO_THREAD_SIGNAL),
+      threadSignalWait: () => undefined,
+      nowNs: () => now,
+      wait: () => {
+        waits++
+        now += 2_000_000n
+      },
+    })
+    const setPtr = 64
+    const signoPtr = 80
+    const timeoutPtr = 128
+    dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+    writeTimespec(dataView, timeoutPtr, 0n, 5_000_000)
+    expect(abi.imports.sigtimedwait!(setPtr, signoPtr, 0, timeoutPtr)).toBe(-EAGAIN)
+    expect(waits).toBeGreaterThan(0)
   })
 
   test("unblocked handled signal outside set interrupts with -EINTR even when SA_RESTART is set", () => {

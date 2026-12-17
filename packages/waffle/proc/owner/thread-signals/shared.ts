@@ -1,4 +1,5 @@
 import { unpackSigchldInfo } from "../../directory/admission.js"
+import { isProtectedInit } from "../../directory/boot-state.js"
 import { type directoryState, isCollectedProcess, wakeDirectory } from "../../directory.js"
 import {
   pendingDeliveries,
@@ -9,12 +10,14 @@ import {
 } from "../../signals.js"
 import { Signal } from "../../types.js"
 import type { OwnerRoot } from "../spawn.ts"
+import { stopForDelivery, terminateForDelivery } from "../stop.ts"
 import type { SignalThread } from "../threads.ts"
 import { type ClaimedQueuedSignal, type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
 import {
   claimThreadSignal,
   lowestSignal,
   routeSharedSignals,
+  sharedDefaultAction,
   type SignalTarget,
   type ThreadSignalStore,
 } from "./pending.ts"
@@ -88,18 +91,20 @@ export function takeSharedSignal(
 }
 
 /**
- * Route `row`'s shared caught signals to its secondaries (`routeSharedSignals`), rewriting every
- * hint, and wake each thread that gained one: its park word and the root directory's wake word.
- * `published` names a signal just made pending; its receiver is woken even when it already held
- * it, since a wait that ran no handler sleeps on with its hint set. A publication the process
- * blocks already wakes every image of the process, so a secondary in `sigtimedwait` sees it, and
- * its send's notice wakes supervised waits. Any other routing announces itself
- * (`onSignalRouted`), since only the page ends a supervised memory wait.
+ * Route `row`'s shared signals to its secondaries. A default that ends or stops the process acts
+ * first, once a secondary leaves its signal unblocked (`actOnSharedDefault`). Each caught signal
+ * goes to its receiver (`routeSharedSignals`), every hint is rewritten, and each thread that
+ * gained one is woken: its park word, the root directory's wake word, and a notice to the page
+ * (`onSignalRouted`), since only the page ends a supervised memory wait. `published` names a
+ * signal just made pending; its receiver is woken even when it already held it, since a wait
+ * that ran no handler sleeps on with its hint set. A publication the process blocks already
+ * wakes every image of the process, so a secondary in `sigtimedwait` sees it.
  */
 export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, published = 0): void {
   const store = root.timers
   const threads = root.threads?.signalThreads(row.pid)
   if (!store || !threads || threads.length === 0) return
+  if (actOnSharedDefault(root, row, store, threads)) return
   const shared = sharedPendingSignals(row, store)
   const woken: SignalThread[] = routeSharedSignals(store, threads, row.signals.signalState, shared)
   const receiver = published === 0 ? undefined : receiverOf(threads, published)
@@ -107,7 +112,35 @@ export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, publ
   for (const thread of woken) wakeParkWord(thread.park)
   if (woken.length === 0) return
   wakeDirectory(root.directory)
-  if (published === 0) root.onSignalRouted?.(row.pid, lowestSignal(woken[0]!.signals.routed))
+  root.onSignalRouted?.(row.pid, lowestSignal(woken[0]!.signals.routed))
+}
+
+/**
+ * Run the default of a shared signal the main image blocks but a secondary does not, when it
+ * ends or stops the process (`sharedDefaultAction`), as Linux's `complete_signal` does. The
+ * delivery is taken through the CAS the main image's claim uses, so a racing `sigtimedwait` on
+ * the main image wins or loses it cleanly. A protected init keeps it pending. Returns true when
+ * the process is ending, so nothing is left to route.
+ */
+function actOnSharedDefault(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  store: SharedSignalStore,
+  threads: readonly SignalThread[],
+): boolean {
+  if (isProtectedInit(root, row.processIdentity.pid)) return false
+  const shared = sharedPendingSignals(row, store)
+  const action = sharedDefaultAction(threads, row.signals.signalState, shared)
+  if (!action || !takeSharedSignal(store, row, action.signal)) return false
+  if (action.stop) {
+    // The stop's own discard routes the rest again.
+    stopForDelivery(root, row, action.signal)
+    root.onSignalRouted?.(row.pid, action.signal)
+    return false
+  }
+  const fatalPids = terminateForDelivery(root, row, action.signal, [])
+  if (fatalPids.length > 0) root.onSignalFatal?.(fatalPids, action.signal)
+  return true
 }
 
 function receiverOf(threads: readonly SignalThread[], signal: number): SignalThread | undefined {

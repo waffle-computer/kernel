@@ -1,6 +1,5 @@
 import {
   BigInt64ArrayConstructor,
-  BigIntConstructor,
   DataViewConstructor,
   dataViewGetBigUint64,
   dataViewGetInt32,
@@ -36,8 +35,10 @@ const SCALAR_OFFSET = 2
 /** `THREAD_KILL` adds the signal after the selector. */
 const SIGNAL_OFFSET = SCALAR_FRAME_BYTES
 const KILL_BYTES = SIGNAL_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
-/** `THREAD_SIGNAL_WAIT` adds the 64-bit wait set after its zero scalar. */
-const SIGSET_BITS = 64
+/**
+ * `THREAD_SIGNAL_WAIT` adds the 64-bit wait set after its zero scalar. `setBigUint64` keeps its low
+ * 64 bits, as `asUintN` would, without a lookup on the guest-reachable `BigInt`.
+ */
 const WAIT_SET_OFFSET = SCALAR_FRAME_BYTES
 const WAIT_BYTES = WAIT_SET_OFFSET + BigInt64ArrayConstructor.BYTES_PER_ELEMENT
 /** The pending, exit and wait requests carry no scalar argument: it is always zero. */
@@ -136,7 +137,7 @@ export function encodeOwnerThreadExit(): Uint8Array {
 export function encodeOwnerThreadSignalWait(set: bigint): Uint8Array {
   const frame = encodeScalar(ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT, NO_ARGUMENT, WAIT_BYTES)
   const view = new DataViewConstructor(typedArrayBuffer(frame), 0, WAIT_BYTES)
-  dataViewSetBigUint64(view, WAIT_SET_OFFSET, BigIntConstructor.asUintN(SIGSET_BITS, set), true)
+  dataViewSetBigUint64(view, WAIT_SET_OFFSET, set, true)
   return frame
 }
 

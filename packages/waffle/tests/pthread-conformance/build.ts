@@ -33,7 +33,7 @@ const cases = {
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
   slots: { joined: 0, detached: 0, pair: 0 },
-  signals: { any: 0, unblock: 0, wait: 0 },
+  signals: { any: 0, unblock: 0, wait: 0, raise: 0, default: 0 },
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }

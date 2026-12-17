@@ -29,7 +29,6 @@ import { claimOutcome, readOutcome } from "../proc/outcome.ts"
 import { PipePublicationRegistry } from "../proc/pipe/registry.ts"
 import {
   CATCHABLE_SIGNALS_MASK,
-  SIGNAL_BLOCKED,
   SIGNAL_PENDING,
   SignalMaskHow,
   requestSignal,
@@ -558,27 +557,25 @@ describe("a secondary thread's own signal mask", () => {
     expect(await maskOf(owner, thread)).toBe(0n)
   })
 
-  test("unblocking in a thread delivers nothing: a signal main blocks stays pending for main", async () => {
+  test("a thread that unblocks a terminating default main blocks ends the process", async () => {
     const owner = mountOwner()
     const usr1 = sigset(Signal.SIGUSR1)
     await maskRequest(owner, owner.main, SignalMaskHow.BLOCK, usr1)
     const thread = await startedThread(owner, owner.main, THREAD_IMAGE)
     const row = directoryState(owner.child)
     requestSignal(row.signals, Signal.SIGUSR1)
+    // Every thread blocks it: it stays pending.
+    expect(readOutcome(row.signals.outcome)).toBeNull()
+    // As on Linux, the default acts for the whole process once any thread would take it.
     expect(await maskRequest(owner, thread, SignalMaskHow.UNBLOCK, usr1)).toEqual({
       result: 0,
       previous: usr1,
     })
-    expect(await maskRequest(owner, thread, SignalMaskHow.SETMASK, 0n)).toEqual({
-      result: 0,
-      previous: 0n,
+    expect(readOutcome(row.signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: Signal.SIGUSR1,
     })
-    // The default action of SIGUSR1 ends the process once main unblocks it, not before.
-    const pendingBlocked = SIGNAL_BLOCKED | SIGNAL_PENDING
-    expect(controlLoad(row.signals.signalState, Signal.SIGUSR1) & pendingBlocked).toBe(
-      pendingBlocked,
-    )
-    expect(readOutcome(row.signals.outcome)).toBeNull()
+    expect(controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_PENDING).toBe(0)
   })
 
   test("a thread's mask request never waits for another process's caller-fatal cleanup", async () => {

@@ -372,13 +372,18 @@ export class ProcessOwnerService {
               const owner = this.roots.get(message.key)
               return owner ? isLogicalProcessStopped(owner, logicalPid) : false
             },
+            // A shared signal the main image blocks may be the started thread's to take.
+            granted: (pid) => {
+              const owner = this.roots.get(message.key)
+              if (owner) routeRowSignals(owner, pid)
+            },
           }),
           vfsAllocator: message.vfsAllocator,
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
           timers: createOwnerTimerStore(() => this.roots.get(message.key), {
             onFatal: (ownerRoot, fatalPids, signal) =>
-              this.handleTimerFatal(ownerRoot, fatalPids, signal),
+              this.handleOwnerFatal(ownerRoot, fatalPids, signal),
           }),
           bootState:
             directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
@@ -392,6 +397,13 @@ export class ProcessOwnerService {
             this.postPageMessage(
               signalNoticeMessage(message.key, { pids: [pid], fatalPids: [], signal }),
             )
+          },
+          // Reconciling waits for the turn that routed to finish.
+          onSignalFatal: (fatalPids, signal) => {
+            queueMicrotask(() => {
+              const owner = this.roots.get(message.key)
+              if (owner) this.handleOwnerFatal(owner, fatalPids, signal)
+            })
           },
           ...(message.machineId === undefined ? {} : { machineId: message.machineId }),
           ...(message.acknowledgeSignals ? { acknowledgeSignals: true } : {}),
@@ -822,8 +834,6 @@ export class ProcessOwnerService {
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
     threads.settlePermits(main.handle.pid, row)
-    // A shared signal the main image blocks may be the new thread's to take.
-    routeRowSignals(main.root, main.handle.pid)
     this.doorbell.add(message.key, lane, message.kickPort)
   }
 
@@ -927,7 +937,8 @@ export class ProcessOwnerService {
     this.rootUnreferenced(key)
   }
 
-  private handleTimerFatal(root: OwnerRoot, fatalPids: readonly number[], signal: number): void {
+  /** A default the owner ran outside a request's reply (a timer, or routing): the page revokes. */
+  private handleOwnerFatal(root: OwnerRoot, fatalPids: readonly number[], signal: number): void {
     if (this.faulted || !this.live(root)) return
     this.reconcileRootLifecycles(root)
     this.postPageMessage(signalNoticeMessage(root.key, { pids: fatalPids, fatalPids, signal }))

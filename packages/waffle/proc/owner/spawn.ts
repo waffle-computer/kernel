@@ -137,10 +137,15 @@ export interface OwnerRoot {
   /** Invoked whenever `ProcessOwner` publishes a waitable signal `signal` on logical `pid`. */
   readonly onSignalPublished?: (pid: number, signal: number) => void
   /**
-   * Invoked when a secondary of row `pid` gained a process signal, the lowest `signal`, outside a
-   * send (a mask, disposition or thread change), so the page wakes its supervised wait.
+   * Invoked when a secondary of row `pid` gained a process signal, the lowest `signal`, or a
+   * process stopped on one, so the page wakes its supervised waits.
    */
   readonly onSignalRouted?: (pid: number, signal: number) => void
+  /**
+   * Invoked when routing ran `signal`'s terminating default because a secondary left it unblocked,
+   * so the page revokes `fatalPids`. It may run inside another owner turn.
+   */
+  readonly onSignalFatal?: (fatalPids: readonly number[], signal: number) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */

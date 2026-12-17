@@ -11,6 +11,8 @@ import {
   CATCHABLE_SIGNALS_MASK,
   checkedSignalNumber,
   isCatchableSignal,
+  isJobControlSignal,
+  QueuedValueAction,
   signalBit,
   stopsByDefault,
   wakeParkWord,
@@ -21,6 +23,7 @@ import {
   checkSignalCaller,
   deliverToCallerRow,
   type GuestSignalOutcome,
+  queueJobControlForMain,
 } from "../signals.ts"
 import { OwnerFaulted } from "../pipe-fence.ts"
 import type { OwnerImage, OwnerRoot } from "../spawn.ts"
@@ -53,6 +56,7 @@ import {
   isSignalThread,
   type OwnerThreads,
   type SignalThread,
+  type ThreadImage,
 } from "../threads.ts"
 import {
   type DecodedThreadOwnerRequest,
@@ -120,8 +124,10 @@ export function serveThreadKill(
   if (readArbiter(row.signals.arbiter).kind !== ArbiterState.RUNNING) return sweptOnly(preSwept)
   const target = threads.signalTarget(image, selector)
   if (sig === 0) return sweptOnly(preSwept)
-  if (target.tid === MAIN_THREAD_ID || !isCatchableSignal(sig))
-    return deliverToCallerRow(image, row, sig, preSwept)
+  if (!isCatchableSignal(sig)) return deliverToCallerRow(image, row, sig, preSwept)
+  if (target.tid === MAIN_THREAD_ID && isJobControlSignal(sig))
+    return sendJobControlToMain(image, row, target, sig, preSwept)
+  if (target.tid === MAIN_THREAD_ID) return deliverToCallerRow(image, row, sig, preSwept)
   // A member's thread has no mask of its own and blocks every catchable signal for good.
   if (!isSignalThread(target)) return sweptOnly(preSwept)
   return sendToThread(image, row, target, sig, preSwept)
@@ -160,6 +166,32 @@ function sendToThread(
   if (signal === Signal.SIGCONT)
     continueForThread(root, logicalPid, members, caught ? target.key : undefined)
   return actOnDelivery(root, row, target, delivery, caught ? signal : 0, preSwept)
+}
+
+/**
+ * A job-control signal sent to the main image. Linux applies the send-time effects to the
+ * whole process, as `sendToThread` does, then keeps the signal in the main thread's own set. A
+ * caught or blocked one is queued with `tgkill`'s siginfo, which keeps it the main image's; any
+ * other takes the process's job-control path, where its default stops or continues the process.
+ */
+function sendJobControlToMain(
+  image: OwnerImage,
+  row: DirectoryProcess,
+  main: ThreadImage,
+  signal: number,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  const root = image.root
+  const logicalPid = row.processIdentity.pid
+  const members = directoryLogicalMembers(root.directory, logicalPid)
+  if (stopsByDefault(signal)) discardLogicalPending(root, logicalPid, [Signal.SIGCONT], members)
+  const action = queueJobControlForMain(image, row, signal)
+  if (action === QueuedValueAction.REFUSED) return deliverToCallerRow(image, row, signal, preSwept)
+  if (signal === Signal.SIGCONT) {
+    const handled = action === QueuedValueAction.HANDLED ? main.key : undefined
+    continueForThread(root, logicalPid, members, handled)
+  }
+  return { pids: withPid(preSwept, row.pid), fatalPids: preSwept, signal }
 }
 
 /**

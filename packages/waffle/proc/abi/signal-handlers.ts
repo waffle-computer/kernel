@@ -509,8 +509,27 @@ export function createManagedSignalBackend(
     host.exitSignal(winner.code)
   }
 
+  /**
+   * `raise` of a signal the main image blocks, sent through the owner as `thread_kill(1, sig)`:
+   * it stays the main image's own (`SI_TKILL`), so no secondary takes it from the process. Without
+   * a process owner the process has no secondary, and `-ENOSYS` sends it the local way.
+   */
+  const raiseBlockedOnMain = (sig: number): number => {
+    if (host.inChildMode() || !host.service.threadKill) return -ENOSYS
+    if ((controlLoad(host.signalView.signals.signalState, sig) & SIGNAL_BLOCKED) === 0)
+      return -ENOSYS
+    const result = host.service.threadKill(MAIN_THREAD_ID, sig)
+    host.checkFatal()
+    return result
+  }
+
   const jobControlSignal = (signal: number, baseMode: number): number => {
     if (baseMode === RuntimeSignalMode.RAISE) {
+      const directed = raiseBlockedOnMain(signal)
+      if (directed !== -ENOSYS) {
+        host.afterJobControlAction()
+        return directed
+      }
       if (host.service.signalDisposition) {
         host.service.kill(host.pid, signal)
       } else {
@@ -622,21 +641,9 @@ export function createManagedSignalBackend(
     return 0
   }
 
-  /**
-   * `raise` of a signal the main image blocks, sent through the owner as `thread_kill(1, sig)`:
-   * it stays the main image's own (`SI_TKILL`), so no secondary takes it from the process. Without
-   * a process owner the process has no secondary, and `-ENOSYS` sends it the local way.
-   */
-  const raiseBlockedOnMain = (sig: number): number => {
-    if (host.inChildMode() || !host.service.threadKill) return -ENOSYS
-    if ((controlLoad(host.signalView.signals.signalState, sig) & SIGNAL_BLOCKED) === 0)
-      return -ENOSYS
-    const result = host.service.threadKill(MAIN_THREAD_ID, sig)
-    host.checkFatal()
-    return result
-  }
-
   const raiseStandardSignal = (sig: number): number => {
+    const directed = raiseBlockedOnMain(sig)
+    if (directed !== -ENOSYS) return directed
     if (
       !host.inChildMode() &&
       host.service.signalDisposition &&
@@ -647,8 +654,6 @@ export function createManagedSignalBackend(
       dispatchIfDeliverable()
       return 0
     }
-    const directed = raiseBlockedOnMain(sig)
-    if (directed !== -ENOSYS) return directed
     const localScope =
       host.signalView.onTerminalSignal === undefined &&
       isLocalSignalScopeFor(host.service, host.pid)

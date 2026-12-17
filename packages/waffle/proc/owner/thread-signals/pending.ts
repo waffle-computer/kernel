@@ -143,6 +143,34 @@ function caughtSignals(set: bigint, cells: ControlCells): bigint {
   return caught
 }
 
+/** A shared signal whose default the process takes as a whole, and whether that default stops it. */
+export interface SharedDefaultAction {
+  readonly signal: number
+  readonly stop: boolean
+}
+
+/**
+ * The lowest shared signal the main image blocks but some secondary leaves unblocked, under a
+ * default that ends or stops the process. Linux's `complete_signal` runs such a default for the
+ * whole process as soon as any thread would take the signal, whatever the main thread's mask.
+ */
+export function sharedDefaultAction(
+  threads: readonly SignalTarget[],
+  cells: ControlCells,
+  shared: bigint,
+): SharedDefaultAction | undefined {
+  let open = 0n
+  for (const thread of threads) open |= CATCHABLE_SIGNALS_MASK & ~thread.signals.mask
+  for (let rest = shared & open & signalMask(cells); rest !== 0n;) {
+    const signal = lowestSignal(rest)
+    rest &= ~signalBit(signal)
+    const fate = fateOf(cells, signal, false)
+    if (fate === ThreadSignalFate.TERMINATE) return { signal, stop: false }
+    if (fate === ThreadSignalFate.STOP) return { signal, stop: true }
+  }
+  return undefined
+}
+
 /**
  * Rewrite the hint from the pending set, the shared signals routed to the thread, the mask and
  * the dispositions: the lowest of them that is unblocked and caught, or `NO_THREAD_SIGNAL`.

@@ -28,16 +28,21 @@ import {
   decodeClaimQueuedSignalReply,
   encodeClaimQueuedSignalReply,
   encodeOwnerClaimQueuedSignal,
+  encodeOwnerItimerSet,
+  ItimerWhich,
   SiCode,
 } from "../proc/owner/timer-codec.js"
+import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import {
   SIGNAL_ANY_PENDING,
   SignalMaskHow,
   signalBit,
   takeMaskedPendingSignalWithInfo,
 } from "../proc/signals.js"
-import { Signal } from "../proc/types.js"
-import { laneResult, ownerWithThreads } from "./fixtures/owner-thread.ts"
+import { ProcessExitKind, Signal } from "../proc/types.js"
+import { laneResult, ownerWithThreads, ROOT_KEY } from "./fixtures/owner-thread.ts"
+import { eventually } from "./fixtures/relay-lanes.ts"
+import { reserveOwnerChild } from "./owner-harness.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -61,6 +66,9 @@ async function threadedProcess(threads: number) {
     ask(f.main, encodeOwnerSignalDisposition(signal, mode))
   const mainMask = (how: number, set: bigint) => ask(f.main, encodeOwnerSignalMask(how, set))
   const killProcess = (signal: number) => ask(f.main, encodeOwnerKillPid(f.child.pid, signal))
+  /** `kill` from the session leader, which outlives a signal that ends the process. */
+  const killFromLeader = (signal: number) =>
+    ask(f.leaderLane, encodeOwnerKillPid(f.child.pid, signal))
   const thread = (index: number) => {
     const secondary = f.secondaries[index]!
     const hint = parkLaneThreadSignal(secondary.parkLane)
@@ -90,7 +98,20 @@ async function threadedProcess(threads: number) {
   const processPending = (signal: number) =>
     (controlLoad(row().signals.signalState, signal) & SIGNAL_ANY_PENDING) !== 0
   const notices = () => f.pages.filter((m) => m.type === OwnerPageType.SIGNAL_NOTICE)
-  return { ...f, row, ask, dispose, mainMask, killProcess, thread, processPending, notices }
+  const noticesSince = (count: number) => notices().slice(count)
+  return {
+    ...f,
+    row,
+    ask,
+    dispose,
+    mainMask,
+    killProcess,
+    killFromLeader,
+    thread,
+    processPending,
+    notices,
+    noticesSince,
+  }
 }
 
 describe("the THREAD_SIGNAL_WAIT frame and the claim reply", () => {
@@ -271,6 +292,112 @@ describe("a process-directed caught signal", () => {
     expect(f.processPending(Signal.SIGUSR1)).toBe(true)
     await c.mask(SignalMaskHow.SETMASK, 0n)
     expect(await c.claim(Signal.SIGUSR1)).toEqual(USER_INFO)
+  })
+})
+
+describe("a process signal published outside a kill", () => {
+  test("a child's exit reaches the secondary that leaves SIGCHLD unblocked", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    await f.dispose(Signal.SIGCHLD, RuntimeSignalMode.HANDLE)
+    // Main blocks it, so the owner fences SIGCHLD while the exit confirms.
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGCHLD))
+    const grandchild = reserveOwnerChild(f.child)
+    const exited = directoryState(grandchild)
+    claimOutcome(exited.signals.outcome, { kind: ProcessExitKind.EXITED, code: 3 })
+    const noticed = f.notices().length
+    f.service.handle({
+      type: OwnerControlType.CONFIRM_PROCESS,
+      id: 1,
+      root: ROOT_KEY,
+      slot: grandchild.slot,
+      pid: grandchild.pid,
+    })
+    expect(t.hint()).toBe(Signal.SIGCHLD)
+    expect(f.noticesSince(noticed)).toContainEqual(
+      expect.objectContaining({ pids: [f.child.pid], fatalPids: [], signal: Signal.SIGCHLD }),
+    )
+    expect(await t.claim(Signal.SIGCHLD)).toEqual({
+      code: SigchldCode.CLD_EXITED,
+      pid: exited.processIdentity.pid,
+      status: 3,
+    })
+  })
+
+  test("an ITIMER_REAL expiry reaches the secondary, and the page hears of it", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    await f.dispose(Signal.SIGALRM, RuntimeSignalMode.HANDLE)
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGALRM))
+    const noticed = f.notices().length
+    const oneShot = { intervalSec: 0n, intervalUsec: 0n, valueSec: 0n, valueUsec: 1_000n }
+    expect(await f.ask(f.main, encodeOwnerItimerSet(ItimerWhich.REAL, oneShot))).toBe(0)
+    await eventually(() => t.hint(), Signal.SIGALRM)
+    // Only the page ends a supervised memory wait the secondary may be in.
+    expect(f.noticesSince(noticed)).toContainEqual(
+      expect.objectContaining({ pids: [f.child.pid], fatalPids: [], signal: Signal.SIGALRM }),
+    )
+  })
+})
+
+describe("a job-control signal sent to the main image", () => {
+  test("stays the main image's while it blocks it, after its send-time effects", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    await f.dispose(Signal.SIGTSTP, RuntimeSignalMode.HANDLE)
+    await f.dispose(Signal.SIGCONT, RuntimeSignalMode.HANDLE)
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTSTP, Signal.SIGCONT))
+    expect(await f.ask(t.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGTSTP))).toBe(0)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(true)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect(await t.claim(Signal.SIGTSTP)).toBe(0)
+    // SIGCONT discards the pending stop signal and stays the main image's too.
+    expect(await f.ask(t.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGCONT))).toBe(0)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(false)
+    expect(f.processPending(Signal.SIGCONT)).toBe(true)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect((await t.wait(bits(Signal.SIGTSTP, Signal.SIGCONT))).result).toBe(0)
+    expect(f.processPending(Signal.SIGCONT)).toBe(true)
+  })
+})
+
+describe("a default that ends or stops the process", () => {
+  test("acts once a secondary leaves its signal unblocked, though main blocks it", async () => {
+    const f = await threadedProcess(1)
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTERM))
+    const noticed = f.notices().length
+    expect(await f.killFromLeader(Signal.SIGTERM)).toBe(0)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: Signal.SIGTERM,
+    })
+    await eventually(
+      () => f.noticesSince(noticed).some((m) => m.fatalPids.includes(f.child.pid)),
+      true,
+    )
+  })
+
+  test("a stop signal is taken for the process, not left pending", async () => {
+    const f = await threadedProcess(1)
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTSTP))
+    expect(await f.killFromLeader(Signal.SIGTSTP)).toBe(0)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(false)
+    expect(readOutcome(f.row().signals.outcome)).toBeNull()
+  })
+
+  test("waits while every thread blocks it, and acts when one unblocks it", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    await t.mask(SignalMaskHow.BLOCK, bits(Signal.SIGTERM))
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTERM))
+    expect(await f.killFromLeader(Signal.SIGTERM)).toBe(0)
+    expect(f.processPending(Signal.SIGTERM)).toBe(true)
+    expect(readOutcome(f.row().signals.outcome)).toBeNull()
+    await t.mask(SignalMaskHow.UNBLOCK, bits(Signal.SIGTERM))
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: Signal.SIGTERM,
+    })
   })
 })
 

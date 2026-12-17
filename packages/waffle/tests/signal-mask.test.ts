@@ -358,7 +358,7 @@ function processABI(
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
   threadSignals: Pick<
     ProcessService,
-    "claimQueuedSignal" | "threadSignalPending" | "threadKill"
+    "claimQueuedSignal" | "threadSignalPending" | "threadKill" | "signalDisposition" | "isBooted"
   > = {},
   parkIfStopped?: () => void,
 ) {
@@ -650,6 +650,38 @@ test("the main image raises a signal it blocks as a thread_kill to itself", () =
     expect(main.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
     expect(sent.length).toBe(1)
     expect(main.abi.imports.interrupted!()).toBe(SIGUSR1)
+  } finally {
+    main.descriptors.dispose()
+  }
+})
+
+test("a blocked raise stays the main image's in a booted runtime, for SIGCHLD and job control", () => {
+  const sent: number[][] = []
+  const killed: number[] = []
+  const main = processABI(SignalClaim.MAIN, (_pid, signal) => killed.push(signal), undefined, {
+    threadKill: (selector, signal) => {
+      sent.push([selector, signal])
+      return 0
+    },
+    signalDisposition: () => 0,
+    isBooted: () => true,
+  })
+  const raised = [SIGUSR1, Signal.SIGCHLD, Signal.SIGTSTP]
+  try {
+    for (const signal of raised)
+      setSignalDisposition(main.signals.signalState, signal, HANDLE, main.signals.interrupt)
+    main.words[MASK_IN / 8] = set(...raised)
+    expect(main.abi.imports.signal_mask!(BLOCK, MASK_IN, 0)).toBe(0)
+    // `kill` would make each one the process's, for a secondary to take.
+    for (const signal of raised)
+      expect(main.abi.imports.signal!(signal, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(sent).toEqual(raised.map((signal) => [MAIN_THREAD_ID, signal]))
+    expect(killed).toEqual([])
+    // One the main image leaves unblocked is its own whichever way it is sent.
+    expect(main.abi.imports.signal_mask!(UNBLOCK, MASK_IN, 0)).toBe(0)
+    expect(main.abi.imports.signal!(Signal.SIGCHLD, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(killed).toEqual([Signal.SIGCHLD])
+    expect(sent.length).toBe(raised.length)
   } finally {
     main.descriptors.dispose()
   }

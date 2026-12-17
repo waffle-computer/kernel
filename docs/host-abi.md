@@ -345,9 +345,11 @@ The process owner serves the send in one turn, in Linux's order:
 - To local `1` the signal is delivered to the process for the main thread alone: no secondary
   takes it, even while the main thread blocks it. Where the process keeps it pending (blocked, or
   handled), the owner records the sender as `sigqueue` does, and `claim_signal`, `sigtimedwait`
-  and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. The main image's `raise`
-  of a signal it blocks is sent this way, so it too stays the main thread's. A signal already pending keeps its first sender, and a job-control signal
-  reads as `kill`'s. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
+  `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
+  blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
+  are sent this way, so they too stay the main thread's. A signal already pending keeps its first
+  sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
@@ -1636,9 +1638,15 @@ thread blocks it, it stays pending in the process. The owner chooses again whene
 mask, a disposition or the process's threads change, and when the main image's own `SIG_BLOCK`
 blocks a signal already pending. The thread it chooses gets the signal in its hint and is woken,
 and its `claim_signal` takes it from the process with the sender's siginfo. A signal sent to the
-main image with `thread_kill`, or raised by it, is never given to a secondary. A
-process-directed signal whose disposition is the default or ignore is not given to a
-secondary: the process mask alone decides when it acts. Unblocking a signal pending on the
+main image with `thread_kill`, or raised by it, is never given to a secondary. Only a secondary
+whose start the owner has granted takes process signals. A process-directed signal whose
+default terminates or stops acts on the whole process as soon as any thread leaves it unblocked,
+as Linux's `complete_signal` does, so it acts even while the main image blocks it or after the
+main image's `pthread_exit`. While every thread blocks it, it stays pending in the process. The
+owner checks again whenever it chooses a thread, and each time it routes a signal published
+outside a send (a timer expiry, a child's exit, or a terminal job-control signal) it wakes the
+chosen thread. A process-directed signal whose disposition ignores it is discarded as before.
+Logical PID 1 is never ended or stopped this way. Unblocking a signal pending on the
 secondary delivers it at once: unless
 `NO_DISPATCH` is set its handler runs before `signal_mask` returns, a terminating default ends
 the process, a stopping default stops it, and an ignoring default discards it. A secondary's
