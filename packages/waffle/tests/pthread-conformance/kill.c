@@ -80,8 +80,11 @@ static int sibling(void) {
   pthread_t thread;
   if (pthread_create(&thread, NULL, wait_for_signal, NULL)) return 2;
   while (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) tick();
-  printf("sent %d\n", pthread_kill(thread, SIGUSR1));
-  return pthread_join(thread, NULL) ? 2 : 0;
+  int sent = pthread_kill(thread, SIGUSR1);
+  if (pthread_join(thread, NULL)) return 2;
+  // Printed after the join, as the thread's own line can otherwise come first or second.
+  printf("sent %d\n", sent);
+  return 0;
 }
 
 static void *kill_main(void *arg) {
