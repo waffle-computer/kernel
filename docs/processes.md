@@ -101,11 +101,14 @@ the pipe's mutex:
 
 - While another thread reads the same end, a read can return early. Its bytes are still
   consecutive: it stops at the first byte the other thread took.
-- Once more than one process has held the read end, a relay hands each reader its bytes. While a
-  writer is still open, a read returns what the relay already delivered, which can be less than
-  the pipe holds. After the last writer closed, a read never returns less than that: it waits for
-  a full delivery, or returns `EAGAIN` on a nonblocking end until that delivery makes the end
-  readable again, also for an `EPOLLET` watch.
+- Once more than one process has held the read end, or a FIFO's read end was opened again while a
+  writer held it, a relay hands each reader its bytes. While a writer is still open, a read returns
+  what the relay already delivered, which can be less than the pipe holds. After the last writer
+  closed, a read waits for a full delivery instead, or returns `EAGAIN` on a nonblocking end until
+  that delivery makes the end readable again, also for an `EPOLLET` watch. A full delivery holds
+  at most the pipe's capacity, so a larger read returns that much. A writer that stopped for good
+  inside a write keeps the pages it filled; a read then returns what the relay could deliver
+  without them.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
 Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at

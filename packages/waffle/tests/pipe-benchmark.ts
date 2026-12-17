@@ -3,13 +3,15 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { PipeController, type PipeEndpoint } from "../proc/pipes.js"
 import type { PipeBenchmarkTask } from "./fixtures/pipe-benchmark-worker.js"
+import { PipeBenchmarkGate } from "./fixtures/pipe-benchmark-gate.js"
 
 // What a pipe costs with one reader process (direct) and with several (relay), on Bun.
 // The first group calls one endpoint on one thread, so it measures the code alone, in
 // nanoseconds per call. The second runs each process in its own Worker: the time of a 1-byte
 // message there and back, and the rates of one-way streams of 64 KiB and of 64-byte writes into a
 // reader with a 64 KiB buffer.
-// Reports medians over `--runs` runs, and the CPU time of the whole process beside the wall time.
+// Reports medians over `--runs` runs. Each Worker row also gives the median CPU time of one run
+// across all threads, and the totals give the CPU time of the whole process beside the wall time.
 //   bun tests/pipe-benchmark.ts [--runs N] [--ops N] [--messages N] [--megabytes N]
 const args = process.argv.slice(2)
 function count(name: string, fallback: number): number {
@@ -144,7 +146,7 @@ function singleThread(relay: boolean): Record<string, number> {
 /** Run each task in its own Worker while this thread relays, as a page does; returns the longest
  * time any of them took from the common start. */
 async function inWorkers(tasks: readonly Omit<PipeBenchmarkTask, "gate">[]): Promise<number> {
-  const gate = new Int32Array(new SharedArrayBuffer(4))
+  const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const workers = tasks.map(
     () => new Worker(new URL("./fixtures/pipe-benchmark-worker.ts", import.meta.url).href),
   )
@@ -158,8 +160,8 @@ async function inWorkers(tasks: readonly Omit<PipeBenchmarkTask, "gate">[]): Pro
     for (const [index, worker] of workers.entries()) worker.postMessage({ ...tasks[index]!, gate })
     await Promise.all(ready)
     const finished = workers.map(next)
-    Atomics.store(gate, 0, 1)
-    Atomics.notify(gate, 0)
+    Atomics.store(gate, PipeBenchmarkGate.WORD, PipeBenchmarkGate.OPEN)
+    Atomics.notify(gate, PipeBenchmarkGate.WORD)
     return Math.max(...(await Promise.all(finished)).map(Number))
   } finally {
     for (const worker of workers) worker.terminate()
@@ -198,10 +200,21 @@ async function streamRate(relay: boolean, bytes: number, megabytes: number): Pro
   }
 }
 
-async function medianOf(sample: () => Promise<number>): Promise<number> {
+/** The median result of a Worker row, and the median CPU time in milliseconds one run of it
+ * takes across every thread of the process. */
+async function medianOf(sample: () => Promise<number>): Promise<{ median: number; cpuMs: number }> {
   const values: number[] = []
-  for (let run = 0; run < runs; run++) values.push(await sample())
-  return Math.round(median(values) * 10) / 10
+  const cpuMs: number[] = []
+  for (let run = 0; run < runs; run++) {
+    const from = process.cpuUsage()
+    values.push(await sample())
+    const used = process.cpuUsage(from)
+    cpuMs.push((used.user + used.system) / 1000)
+  }
+  return {
+    median: Math.round(median(values) * 10) / 10,
+    cpuMs: Math.round(median(cpuMs) * 10) / 10,
+  }
 }
 
 async function report(relay: boolean) {

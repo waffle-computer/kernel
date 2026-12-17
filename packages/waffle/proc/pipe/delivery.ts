@@ -5,6 +5,7 @@ import {
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
+  mathMax,
   mathMin,
   pipePause,
   typedArrayLength,
@@ -205,8 +206,9 @@ export class PipeDelivery {
     atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending))
   }
   /**
-   * Stage `budget` bytes, or all the pipe holds if that is less. After the last close stage
-   * everything, and return the writers' pages, so no delivery is cut short for want of pages.
+   * Stage `budget` bytes, or all the pipe holds if that is less. After the last close of a pipe no
+   * writer can reopen, stage everything and return the writers' pages, so no delivery is cut short
+   * for want of pages.
    */
   private stageDelivery(budget: number): Staged {
     const source = this.state.sources.pin(true)
@@ -214,15 +216,18 @@ export class PipeDelivery {
     const size = source?.record.remaining ?? 0
     if (source && !this.pending && size <= budget && this.state.sources.isNewest(source))
       return this.stage(source, 0, size) ? Staged.SOME : Staged.NOTHING
-    const held = typedArrayLength(this.staged())
+    const held = this.pending ? typedArrayLength(this.pending) - this.pendingAt : 0
     const ended = this.state.eof()
     const queued = source ? this.state.queued() : 0
-    const count = ended ? queued : mathMin(budget - held, queued)
+    // A FIFO's writer can come back, so its staging takes only what the delivery lacks, as while
+    // a writer is open; otherwise staging would grow by a pipe's worth with every last close.
+    const all = ended && !this.reopenable
+    const count = all ? queued : mathMin(mathMax(budget - held, 0), queued)
     const staged = source !== undefined && count > 0 && this.stage(source, held, count)
-    if (staged && ended)
+    if (staged && all)
       ringForEach(this.state.writers, (ring) => ring.sweepEnded(this.state.reservationOwner))
     if (!staged && !held) return Staged.NOTHING
-    return ended ? Staged.ALL : Staged.SOME
+    return ended && count === queued ? Staged.ALL : Staged.SOME
   }
   private stage(source: PipeSource, held: number, count: number): boolean {
     if (this.handoff(() => this.moveToStage(source, held, count)) <= 0) return false
@@ -236,7 +241,7 @@ export class PipeDelivery {
     const taken = this.state.sources.takeFrom(source, [into], count, true)
     if (taken <= 0) return taken
     pipePause("relay.staged")
-    typedArraySet(pending, this.staged())
+    if (held) typedArraySet(pending, this.staged())
     if (!held) this.pendingTicket = source.record.ticket
     this.hold(typedArraySubarray(pending, 0, held + taken))
     return taken

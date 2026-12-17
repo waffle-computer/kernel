@@ -1241,10 +1241,11 @@ export class PipeEndpoint implements Stream {
     if (section === Section.NONE) return -PipeErrno.BADF
     try {
       if (!this.live) return -PipeErrno.BADF
-      const wanted = mathMin(length(chunks), this.state.capacity)
-      let result = this.ring.readWhole(chunks, wanted)
+      const total = length(chunks)
+      const wanted = mathMin(total, this.state.capacity)
+      let result = this.ring.readWhole(chunks, total, wanted)
       if (result === HELD_LESS)
-        result = this.fallsShort(wanted) ? -PipeErrno.AGAIN : this.ring.read(chunks)
+        result = this.fallsShort(wanted) ? -PipeErrno.AGAIN : this.ring.read(chunks, false, undefined, 0, total)
       if (result > 0) this.state.signal()
       if (result === -PipeErrno.AGAIN) {
         if (this.state.relayDrained(this)) return 0

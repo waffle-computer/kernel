@@ -6,10 +6,13 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -21,13 +24,21 @@
     }                                                                            \
   } while (0)
 
-enum { NUMBERS = 20000, READ_NUMBERS = 16, SETTLE_US = 50000 };
+enum { NUMBERS = 20000, READ_NUMBERS = 16, SLEEP_TIMEOUT_S = 60 };
+enum { SEEN_BYTES = (NUMBERS + 7) / 8 };
 
 struct tally {
   int fd;
   long numbers;
-  long sum;
+  long twice;
   long holes;
+  unsigned char seen[SEEN_BYTES];
+};
+
+struct blocked {
+  int fd;
+  int got;
+  atomic_int tid;
 };
 
 static char *self;
@@ -45,9 +56,33 @@ static int read_bytes(int fd, int count) {
 }
 
 static void *blocked_read(void *argument) {
-  int *fd = argument;
-  *fd = read_bytes(*fd, 64);
+  struct blocked *blocked = argument;
+  atomic_store(&blocked->tid, gettid());
+  blocked->got = read_bytes(blocked->fd, 64);
   return NULL;
+}
+
+static char task_state(int tid) {
+  char path[64], line[512];
+  snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+  FILE *file = fopen(path, "r");
+  CHECK(file != NULL);
+  CHECK(fgets(line, sizeof line, file) != NULL);
+  CHECK(fclose(file) == 0);
+  char *end = strrchr(line, ')');
+  CHECK(end && end[1] == ' ' && end[2]);
+  return end[2];
+}
+
+// Wait until the reader thread sleeps in its read, as the system reports it.
+static void wait_until_asleep(struct blocked *blocked) {
+  int tid;
+  while (!(tid = atomic_load(&blocked->tid))) sched_yield();
+  time_t deadline = time(NULL) + SLEEP_TIMEOUT_S;
+  while (task_state(tid) != 'S') {
+    CHECK(time(NULL) < deadline);
+    sched_yield();
+  }
 }
 
 // The child reads until the pipe ends and reports to `output`, or just exits if that is -1.
@@ -83,13 +118,13 @@ static void sizes(const char *name, int relayed) {
   for (int index = 0; index < 300; index++) write_bytes(ends[1], 1);
   printf("%s: 300 writes of 1, read %d\n", name, read_bytes(ends[0], 512));
 
-  int blocked = ends[0];
+  struct blocked blocked = {.fd = ends[0]};
   pthread_t reader;
   CHECK(pthread_create(&reader, NULL, blocked_read, &blocked) == 0);
-  usleep(SETTLE_US);
+  wait_until_asleep(&blocked);
   write_bytes(ends[1], 10);
   CHECK(pthread_join(reader, NULL) == 0);
-  printf("%s: a blocked read woke with %d\n", name, blocked);
+  printf("%s: a blocked read woke with %d\n", name, blocked.got);
 
   for (int index = 0; index < 3; index++) write_bytes(ends[1], 30);
   CHECK(close(ends[1]) == 0);
@@ -134,7 +169,11 @@ static void *count_numbers(void *argument) {
     if (got == 0) return NULL;
     int count = (int)(got / sizeof(int));
     for (int index = 0; index < count; index++) {
-      tally->sum += numbers[index];
+      int number = numbers[index];
+      CHECK(number >= 0 && number < NUMBERS);
+      unsigned char bit = 1u << (number % 8);
+      tally->twice += (tally->seen[number / 8] & bit) != 0;
+      tally->seen[number / 8] |= bit;
       tally->holes += index > 0 && numbers[index] != numbers[index - 1] + 1;
     }
     tally->numbers += count;
@@ -153,9 +192,17 @@ static void write_numbers(int fd) {
 }
 
 static void report(const char *name, const struct tally *one, const struct tally *two) {
-  long expected = (long)NUMBERS * (NUMBERS - 1) / 2;
-  printf("%s: %ld numbers, %s, %ld holes\n", name, one->numbers + two->numbers,
-         one->sum + two->sum == expected ? "each once" : "not each once", one->holes + two->holes);
+  long missing = 0, twice = one->twice + two->twice;
+  for (int number = 0; number < NUMBERS; number++) {
+    unsigned char bit = 1u << (number % 8);
+    int ones = (one->seen[number / 8] & bit) != 0, twos = (two->seen[number / 8] & bit) != 0;
+    missing += !ones && !twos;
+    twice += ones && twos;
+  }
+  printf("%s: %ld numbers, ", name, one->numbers + two->numbers);
+  if (missing || twice) printf("%ld missing, %ld twice", missing, twice);
+  else printf("each once");
+  printf(", %ld holes\n", one->holes + two->holes);
 }
 
 static void two_threads(void) {

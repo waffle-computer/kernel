@@ -303,3 +303,39 @@ test("a cancelled reopen gives up while the slot refuses it", async () => {
   controller.abort(new Error("cancelled"))
   expect(pending).rejects.toThrow("cancelled")
 })
+
+// Each last close of a FIFO's writer ends what the relay owes its held reader, and the next writer
+// can open again at once. The relay must not stage a pipe's worth more each time: the writer meets
+// backpressure, and the reader still gets every byte in order.
+test("writers that come back one after another meet backpressure, not a growing relay", async () => {
+  const capacity = 65_536
+  const fifo = fifoPipe({ capacity })
+  const { reader, writer: held } = await relayReader(fifo)
+  const accepted: number[] = []
+  const got: number[] = []
+  const one = new Uint8Array(1)
+  let refused = false
+  let writer = held
+  for (let round = 0; round < 8; round++) {
+    const data = Uint8Array.from({ length: capacity }, (_, at) => (round * 31 + at) & 0xff)
+    const written = writer.tryWrite([data])
+    if (written < capacity) refused = true
+    accepted.push(...data.subarray(0, Math.max(0, written)))
+    writer.close()
+    for (let turn = 0; turn < 4 && reader.tryRead([one]) !== 1; turn++) fifo.pipe.pumpRelay()
+    got.push(one[0]!)
+    expect(accepted.length - got.length).toBeLessThanOrEqual(2 * capacity)
+    writer = await open(fifo, PipeDirection.WRITE)
+  }
+  writer.close()
+  expect(refused).toBe(true)
+  const buffer = new Uint8Array(capacity)
+  for (let turn = 0; turn < 64; turn++) {
+    const count = reader.tryRead([buffer])
+    if (count === 0) break
+    if (count > 0) got.push(...buffer.subarray(0, count))
+    else fifo.pipe.pumpRelay()
+  }
+  expect(got.length).toBe(accepted.length)
+  expect(got).toEqual(accepted)
+})

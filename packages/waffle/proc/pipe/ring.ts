@@ -571,26 +571,38 @@ export function length(chunks: readonly Uint8Array[]): number {
 /** `Ring.readWhole`: the ring holds some bytes, but fewer than asked for. No errno. */
 export const HELD_LESS = -0x4000_0000
 
-/** Copy `count` bytes of `copy` into `chunks`, after the first `skip` bytes they hold. */
+/**
+ * Where the last `copyInto` stopped. A read that crosses records fills the same buffers again
+ * from there, so a vector of many small buffers is not walked from its start for every record.
+ */
+const scatter = { chunks: undefined as readonly Uint8Array[] | undefined, filled: 0, index: 0, skip: 0 }
+/** Copy `count` bytes of `copy` into `chunks`, after the first `filled` bytes they hold. */
 function copyInto(
   chunks: readonly Uint8Array[],
-  skip: number,
+  filled: number,
   copy: Uint8Array,
   count: number,
 ): void {
-  let at = 0
-  for (let index = 0; at < count; index++) {
+  const resumes = filled !== 0 && chunks === scatter.chunks && filled === scatter.filled
+  let index = resumes ? scatter.index : 0,
+    skip = resumes ? scatter.skip : filled
+  for (let at = 0; at < count; ) {
     const chunk = chunks[index]!
     const size = typedArrayLength(chunk)
     if (skip >= size) {
       skip -= size
+      index++
       continue
     }
     const take = mathMin(size - skip, count - at)
     typedArrayCopy(chunk, skip, copy, at, at + take)
     at += take
-    skip = 0
+    skip += take
   }
+  scatter.chunks = chunks
+  scatter.filled = filled + count
+  scatter.index = index
+  scatter.skip = skip
 }
 function distance(written: bigint, read: bigint): number {
   return (low(written) - low(read)) >>> 0
@@ -1039,14 +1051,19 @@ export class Ring {
     return atomicsLoad(this.demand, 0) === NO_DEMAND - held
   }
   head(): PipeRecord | undefined {
-    const consumed = this.load(1)
-    const words = splitWord(consumed)
-    const position = words[LOW]!,
-      index = (words[HIGH]! >>> 2) & RECORD_MASK
-    if (index === recordCounter(this.load(0))) return undefined
-    const slot = this.recordSlot(index)
-    // No slot means another reader consumed the record meanwhile: look at the one after it.
-    if (slot < 0) return this.load(1) === consumed ? undefined : this.head()
+    for (;;) {
+      const consumed = this.load(1)
+      const words = splitWord(consumed)
+      const position = words[LOW]!,
+        index = (words[HIGH]! >>> 2) & RECORD_MASK
+      if (index === recordCounter(this.load(0))) return undefined
+      const slot = this.recordSlot(index)
+      if (slot >= 0) return this.recordAt(slot, index, position)
+      // No slot means another reader consumed the record meanwhile: look at the one after it.
+      if (this.load(1) === consumed) return undefined
+    }
+  }
+  private recordAt(slot: number, index: number, position: number): PipeRecord {
     const end = this.space.ends[slot * RecordStride.Words + RecordWord.End]!
     return {
       index,
@@ -1211,26 +1228,31 @@ export class Ring {
     supervisor = false,
     expected?: PipeRecord,
     filled = 0,
+    wanted = length(chunks),
   ): number {
     // Hold the consumed cell from its load to the consuming CAS.
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, supervisor, this.cursor(1, mapped), expected, filled)
+      return this.readHeld(chunks, wanted, supervisor, this.cursor(1, mapped), expected, filled)
     } finally {
       this.drop(mapped)
     }
   }
-  /** `read` without a record in mind, or `HELD_LESS` if it would return fewer than `least` bytes. */
-  readWhole(chunks: readonly Uint8Array[], least: number): number {
+  /**
+   * `read` without a record in mind, or `HELD_LESS` if it would return fewer than `least` bytes.
+   * `wanted` is the length of `chunks`.
+   */
+  readWhole(chunks: readonly Uint8Array[], wanted: number, least: number): number {
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, false, this.cursor(1, mapped), undefined, 0, least)
+      return this.readHeld(chunks, wanted, false, this.cursor(1, mapped), undefined, 0, least)
     } finally {
       this.drop(mapped)
     }
   }
   private readHeld(
     chunks: readonly Uint8Array[],
+    wanted: number,
     supervisor: boolean,
     consumption: BigInt64Array,
     expected: PipeRecord | undefined,
@@ -1255,7 +1277,7 @@ export class Ring {
       (this.space.ends[slot * RecordStride.Words + RecordWord.End]! - position) >>> 0
     if (filled && remaining !== expected!.remaining) return -PipeErrno.AGAIN
     // A stale view can read a reused record; clamp so it never copies past committed bytes.
-    const count = mathMin(length(chunks) - filled, remaining, (written - position) >>> 0)
+    const count = mathMin(wanted - filled, remaining, (written - position) >>> 0)
     if (!count) return -PipeErrno.AGAIN
     if (count < least) return HELD_LESS
     pipePause("read.loaded")

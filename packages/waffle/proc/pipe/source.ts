@@ -102,7 +102,7 @@ export class PipeSources {
     let source: PipeSource | undefined = first
     let taken = 0
     while (source) {
-      const count: number = source.ring.read(chunks, supervisor, source.record, taken)
+      const count: number = source.ring.read(chunks, supervisor, source.record, taken, wanted)
       if (count <= 0) break
       taken += count
       if (taken === wanted || count !== source.record.remaining || this.isNewest(source)) break
@@ -110,9 +110,15 @@ export class PipeSources {
     }
     return taken || -PipeErrno.AGAIN
   }
-  /** Nothing was written after `source`, so it is all the writer rings hold. */
+  /**
+   * Nothing was written after `source`, so it is all the writer rings hold. A ticket is issued
+   * before its record is published, so this holds only while one writer slot was ever used: that
+   * ring's writes are serialized, so no older ticket can still be on its way.
+   */
   isNewest(source: PipeSource): boolean {
-    return source.record.ticket === atomicsLoad(this.sequence, 0)
+    if (source.record.ticket !== atomicsLoad(this.sequence, 0)) return false
+    const mask = atomicsLoad(this.writerMask, 0)
+    return mask !== WRITER_MASK_OVERFLOW && mask !== 0 && (mask & (mask - 1)) === 0
   }
   /** Pin the oldest record, or return the one pinned already. */
   pin(supervisor: boolean): PipeSource | undefined {

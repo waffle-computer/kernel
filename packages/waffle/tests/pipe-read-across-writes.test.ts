@@ -99,6 +99,23 @@ for (const mode of ["direct", "relay"] as const) {
       expect(take(64)).toEqual(numbers(0, 10))
     })
 
+    // A writer's ticket comes before its record is published, so a record can appear behind one
+    // with a newer ticket. After both writers closed, one read still returns all that is left.
+    test("a write published after a newer one is read before the end", () => {
+      const { pipe, writer: newer, take } = pair()
+      const late = pipe.retain(4, WRITE)
+      realms.first.pause("write.copied", () => {
+        expect(newer.tryWrite([bytes(1, 2)])).toBe(2)
+        expect(take(1)).toEqual([1])
+      })
+      expect(realms.first.adopt(late).tryWrite([bytes(3, 2)])).toBe(2)
+      expect(realms.first.settled).toBe(true)
+      late.close()
+      newer.close()
+      expect(take(64)).toEqual([2, 3, 4])
+      expect(take(64)).toEqual([])
+    })
+
     test("a vectored read fills every buffer in turn", () => {
       const { pipe, reader, writer } = pair()
       for (const from of [0, 4, 8]) writer.tryWrite([bytes(from, 4)])
@@ -454,6 +471,24 @@ describe("a relay pipe after its last writer closed", () => {
     expect(read(asking, 64)).toBe(AGAIN)
     pipe.pumpRelay()
     expect(read(asking, 64)).toEqual(numbers(0, 20))
+  })
+
+  // A delivery that stays with its reader for a turn leaves the other one waiting. Nothing else
+  // moves then, so the relay itself must wake the pipe again, or that reader waits for ever.
+  test("a delivery that waits a turn for its reader wakes the pipe", () => {
+    const { pipe, readers, writer } = relayed()
+    const [first, second] = readers
+    writer.tryWrite([bytes(0, 20)])
+    expect(read(first, 64)).toBe(AGAIN)
+    pipe.pumpRelay()
+    // The second reader takes the delivery back once, so the next one waits a turn.
+    expect(read(second, 64)).toBe(AGAIN)
+    pipe.pumpRelay()
+    expect(read(first, 64)).toBe(AGAIN)
+    const before = Atomics.load(pipe.notification, 0)
+    pipe.pumpRelay()
+    expect(Atomics.load(pipe.notification, 0)).not.toBe(before)
+    expect(read(second, 64)).toEqual(numbers(0, 20))
   })
 
   test("random readers, writers and sizes never see a short read at the end", () => {
