@@ -52,6 +52,7 @@ export const OwnerPageType = objectFreeze({
   LAUNCH: "launch",
   RESTORE: "restore",
   THREAD_LAUNCH: "thread-launch",
+  THREAD_EXITING: "thread-exiting",
   REFUSED: "refused",
   FORK_DISPOSED: "fork-disposed",
   IMAGE_SETTLED: "image-settled",

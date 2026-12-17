@@ -158,6 +158,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["thread_id", fn([])],
   ["thread_id_of", fn([I32])],
   ["thread_kill", fn([I32, I32])],
+  ["thread_exit", fn([])],
   ["parent_process_id", fn([])],
   ["exec_access", fn([I32, I32, I32, I32])],
   ["spawn", fn([I32, I32])],

@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -306,15 +306,16 @@ second thread, never the group leader's. The query reads no guest memory.
 | Pending fork landing                                                               | Traps, as every other import does             |
 | Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                                     |
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup                  |
-| No granted, unretired thread with that local ID in the caller's current generation | `-ESRCH`                                      |
+| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                                      |
 | Local `1`                                                                          | The row's execution ID E, the main thread's T |
 | A shared secondary                                                                 | Its T, which `/proc/P/task/T` names           |
 
 The process owner answers in one turn on the caller's own request lane. It checks the
 caller's row incarnation, generation and admitting epoch, so an exec seal or exit ends
 every answer even before the successor starts. A thread can be found once the owner
-grants its start, before its first C instruction. A job stop keeps that binding.
-Retirement ends it before the thread's physical stop. The owner never waits for the
+grants its start, before its first C instruction. A job stop keeps that binding. The
+thread's exit announcement or its retirement ends it before the thread's physical stop. A live
+thread has neither announced its exit nor retired. The owner never waits for the
 target, reserves nothing and posts no attachment refusal. The caller acknowledges a job
 stop while it waits and once the reply is ready, on the same request. A faulted owner
 stays a transport error and never reads as a missing thread.
@@ -336,7 +337,7 @@ sends to itself is taken at its next delivery point, like one from another threa
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
 | `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
 | The process selected its exit or sealed an exec                                    | `0`, nothing is sent         |
-| No granted, unretired thread with that local ID in the caller's current generation | `-ESRCH`                     |
+| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                     |
 | Otherwise                                                                          | `0`                          |
 
 The process owner serves the send in one turn, in Linux's order:
@@ -350,7 +351,8 @@ The process owner serves the send in one turn, in Linux's order:
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
-  store that holds `sigqueue` values, and drops them when the image retires. A signal the target
+  store that holds `sigqueue` values, and drops them when the thread announces its exit or its
+  image retires. A signal the target
   does not block and whose disposition ignores it is discarded at send. Any other signal becomes
   pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
   and no other thread ever takes it.
@@ -361,6 +363,26 @@ The process owner serves the send in one turn, in Linux's order:
 
 A secondary created by an own-memory member blocks every catchable signal for good, so a
 catchable signal sent to it has no effect.
+
+`runtime_proc.thread_exit: () -> i32` announces that the calling secondary thread is exiting.
+libc calls it from `pthread_exit`'s last step, after it takes the thread list lock and before it
+clears the thread's ID and wakes `pthread_join`. In that same owner turn the thread stops counting
+against [the thread limits](#thread-limits) and its task leaves `/proc`. Its signal life ends
+with the announcement: `thread_id_of` and `thread_kill` no longer find it, process-directed
+signals no longer reach it, and the owner drops every signal still pending on it, so a handler
+for a signal queued before the announcement never runs after it. Its own `thread_spawn`, mask,
+pending and claim requests return `-ESRCH`. Its image keeps its Worker, its memory, its place in
+a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
+code that depends on being a member of the process, and libc runs none. The kernel trusts the
+announcement only with its counts and its signals, never with memory or Workers.
+
+| Condition                                                                  | Result                      |
+| -------------------------------------------------------------------------- | --------------------------- |
+| Pending fork landing                                                       | Traps, as every import does |
+| Borrowed fork child, or a host without a process owner                     | `-ENOSYS`                   |
+| The caller is a main thread, already announced, retired or not yet granted | `-ESRCH`                    |
+| The process selected its exit or sealed an exec                            | `-ESRCH`                    |
+| Otherwise                                                                  | `0`                         |
 
 ## Process groups and sessions
 
@@ -3152,6 +3174,40 @@ handler. In an own-memory member it keeps the member's fixed mask, and its `clai
 `sigsuspend` return `-28` (`EINVAL`). Its `sigtimedwait` returns `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
 `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` act on the whole process. A write to a pipe with no
 reader returns `EPIPE` without raising `SIGPIPE`, whatever the thread's mask holds.
+
+### Thread limits
+
+A process runs at most 32 secondary threads at once, and the page at most 64 thread images across
+every process. A thread counts against its process until it announces its exit with
+[`thread_exit`](#process-identity-import), or until the process owner retires it after
+`wasi_thread_start` returns when it never announced. libc announces before it wakes
+`pthread_join`, so a joiner's next `thread-spawn` always finds the joined thread's place free. A
+spawn past the process limit returns `-EAGAIN` (`-6`) at once, as Linux's `pthread_create` does.
+
+Linux takes a thread off its counts in `release_task`, just after the exiting thread's
+`CLONE_CHILD_CLEARTID` wake, in the same exit path. Waffle's retirement crosses from the
+thread's Worker through the page to the owner, so the announcement comes first instead. A
+detached thread has no joiner: like on Linux, it holds its place until its exit reaches the
+kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
+then.
+
+A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
+counts against the page limit and the memory ledger until then. An image is leaving once its
+stop began, and for 1 second after its thread announced its exit, since the Worker stops just
+after the announcement. A thread that announces and keeps running stops counting as leaving after
+that second. A spawn that finds no room for its image, under the page limit or in the ledger,
+waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
+since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
+is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
+when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, returns
+`-EAGAIN`.
+
+A pool that joins all its threads and starts as many again briefly holds both sets of images,
+so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
+whose budget does not cover that, the new spawns wait for the stops instead of failing.
+
+`Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
+retired.
 
 ## Canonical path query
 

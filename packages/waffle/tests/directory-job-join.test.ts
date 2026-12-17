@@ -154,6 +154,7 @@ function ownerImage(caller: WorkerProcessTransport): OwnerImage {
     caller: { contextKey: 1, uid: 0, gid: 0, umask: 0o022 },
     lane: new OwnerLaneView(allocateOwnerRequestArea()),
     retired: false,
+    exited: false,
   }
 }
 
