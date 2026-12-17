@@ -52,6 +52,8 @@ export interface PageOpfsIo {
   readonly retireFailed: Promise<void>
   trim(cap: number, timeout: number): Promise<boolean>
   readonly stopping: boolean
+  /** While a requested stop waits for its proof of exit: settles once it has that, or never can. */
+  readonly exiting: Promise<void> | undefined
   readonly storageUnavailable: boolean
 }
 
@@ -97,6 +99,11 @@ class PageOpfsWorker implements PageOpfsIo {
 
   get stopping(): boolean {
     return this.stopRequested || this.exitOutcome !== ExitOutcome.PENDING
+  }
+
+  get exiting(): Promise<void> | undefined {
+    if (this.exitOutcome !== ExitOutcome.PENDING) return undefined
+    return this.exitWait?.promise
   }
 
   get storageUnavailable(): boolean {
@@ -412,6 +419,28 @@ interface RetiringCatalogWorker {
   timer?: ReturnType<typeof setTimeout>
 }
 
+/** `EMFILE`, with the exits that would return handles this request may use. */
+class HandlesExhausted extends VfsErrnoError {
+  constructor(private readonly exits: readonly Promise<void>[]) {
+    super(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
+  }
+
+  /** Wait for the next of those exits to settle. False when there is none before `deadline`. */
+  async exitBefore(deadline: number): Promise<boolean> {
+    const left = deadline - performance.now()
+    if (!this.exits.length || left <= 0) return false
+    const settled = Promise.withResolvers<boolean>()
+    const timer = setTimeout(() => settled.resolve(false), left)
+    const exited = () => settled.resolve(true)
+    for (const exit of this.exits) exit.then(exited, exited)
+    try {
+      return await settled.promise
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
 /** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
 export class OpfsIoHost {
   private queue = Promise.resolve()
@@ -425,7 +454,10 @@ export class OpfsIoHost {
   constructor(
     private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
     private readonly trimTimeout = OPFS_QUEUE_WAIT_MS,
-    /** How long each sync handle the page opens waits for another handle on its file to let go. */
+    /**
+     * How long each sync handle the page opens waits for another handle on its file to let go, and
+     * a request for handles waits for those a stopping Worker still holds.
+     */
     readonly handoffMs = DEFAULT_HANDOFF_TIMEOUT_MS,
   ) {
     checkLimit(limit)
@@ -456,6 +488,32 @@ export class OpfsIoHost {
       () => {},
     )
     return result
+  }
+
+  /**
+   * Run `take` in the queue. If it finds too few handles while a stopping Worker still holds some,
+   * wait for that exit and try again. The wait leaves the queue free: a catalog write returns its
+   * permit there.
+   */
+  private async borrow<T>(take: () => Promise<T>): Promise<T> {
+    const deadline = performance.now() + this.handoffMs
+    while (true) {
+      try {
+        return await this.serialize(take)
+      } catch (error) {
+        if (!(error instanceof HandlesExhausted) || !(await error.exitBefore(deadline))) throw error
+      }
+    }
+  }
+
+  private borrowCatalogHandle(): Promise<void> {
+    this.locked = true
+    return this.borrow(async () => {
+      await this.retryRetiringCatalogLocked()
+      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+      await this.makeRoom(CATALOG_HANDLE)
+      this.catalog = CATALOG_HANDLE
+    })
   }
 
   /**
@@ -513,13 +571,7 @@ export class OpfsIoHost {
 
   /** Origin catalog writes are exclusive. Release only once the writer has closed its handle. */
   async withCatalogHandle<T>(write: () => Promise<T>): Promise<T> {
-    this.locked = true
-    await this.serialize(async () => {
-      await this.retryRetiringCatalogLocked()
-      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-      await this.makeRoom(CATALOG_HANDLE)
-      this.catalog = CATALOG_HANDLE
-    })
+    await this.borrowCatalogHandle()
     try {
       return await write()
     } finally {
@@ -537,13 +589,7 @@ export class OpfsIoHost {
     run: (client: OpfsCatalogWorkerClient) => Promise<T>,
     source: OpfsSource = {},
   ): Promise<T> {
-    this.locked = true
-    await this.serialize(async () => {
-      await this.retryRetiringCatalogLocked()
-      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-      await this.makeRoom(CATALOG_HANDLE)
-      this.catalog = CATALOG_HANDLE
-    })
+    await this.borrowCatalogHandle()
     let workerExited = false
     let worker: PageOpfsWorker
     try {
@@ -611,7 +657,7 @@ export class OpfsIoHost {
 
   grant(owner: OpfsOwner, volume: Volume, limit?: number, requested?: number): Promise<number> {
     this.locked = true
-    return this.serialize(async () => {
+    return this.borrow(async () => {
       if (volume.io.storageUnavailable) {
         throw new StorageUnavailableError("OPFS storage is unavailable")
       }
@@ -620,7 +666,7 @@ export class OpfsIoHost {
       const needed = requested ?? MIN_RUNTIME_OPFS_HANDLES
       const elastic = requested === undefined
       if (limit !== undefined && elastic) await this.makeRoom(needed, elastic, limit, owner)
-      if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted()
+      if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted(owner)
       await this.makeRoom(needed, elastic)
       if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
       if (volume.io.storageUnavailable) {
@@ -636,8 +682,15 @@ export class OpfsIoHost {
     })
   }
 
-  private exhausted(): VfsErrnoError {
-    return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
+  /** Too few handles for a request, of `owner`'s own when its limit is what refused. */
+  private exhausted(owner?: OpfsOwner): HandlesExhausted {
+    return new HandlesExhausted(this.volumesOf(owner).flatMap(({ io }) => io.exiting ?? []))
+  }
+
+  /** The volumes that hold handles: every one, or only `owner`'s. */
+  private volumesOf(owner?: OpfsOwner): Volume[] {
+    const volumes = Array.from(this.volumes)
+    return owner ? volumes.filter((volume) => volume.owner === owner) : volumes
   }
 
   private async makeRoom(
@@ -648,7 +701,7 @@ export class OpfsIoHost {
   ): Promise<void> {
     const available = () => limit - (owner ?? this).reservedHandles
     if (available() >= needed) return
-    const volumes = Array.from(this.volumes).filter((v) => !owner || v.owner === owner)
+    const volumes = this.volumesOf(owner)
     const candidates = volumes.filter(
       (v) => !v.pinned && !v.io.stopping && v.cap > MIN_RUNTIME_OPFS_HANDLES,
     )
@@ -656,7 +709,7 @@ export class OpfsIoHost {
       (sum, volume) => sum + volume.cap - MIN_RUNTIME_OPFS_HANDLES,
       0,
     )
-    if (available() + reclaimable < needed) throw this.exhausted()
+    if (available() + reclaimable < needed) throw this.exhausted(owner)
     candidates.sort((a, b) => b.cap - a.cap)
     const fair = Math.max(MIN_RUNTIME_OPFS_HANDLES, Math.floor(limit / (volumes.length + 1)))
     for (const volume of candidates) {
@@ -667,7 +720,7 @@ export class OpfsIoHost {
       if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) volume.cap = cap
       else volume.pinned = true
     }
-    if (available() < needed) throw this.exhausted()
+    if (available() < needed) throw this.exhausted(owner)
   }
 }
 
