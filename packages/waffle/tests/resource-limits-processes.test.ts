@@ -96,7 +96,8 @@ describe("posix_spawn file actions under RLIMIT_NOFILE", () => {
     const root = await h.parentVfs.open("/", { access: "read", directory: true })
     const file = await h.parentVfs.open("/file", { access: "readwrite", create: true })
     // Fill the parent's kernel table past the limit: a child's slot numbers are not its fds.
-    for (let fd = file + 1; fd < PAST_LIMIT; fd++) await h.parentVfs.open("/file", {})
+    for (let fd = file + 1; fd < PAST_LIMIT; fd++)
+      await h.parentVfs.open("/file", { access: "read" })
     const request = exactRootSpawnRequest(root)
     request.bindings.push(
       { fd: 4, reference: 1, rightsBase: RIGHTS_ALL, rightsInheriting: 0n },
@@ -115,7 +116,7 @@ describe("posix_spawn file actions under RLIMIT_NOFILE", () => {
   test("a redirect below the limit works whatever kernel slots it uses", async () => {
     const { h, spawn } = await limitedParent(6)
     expect(await spawn(dup2(4, 1), dup2(5, 2), open(0, "/file"))).toBeGreaterThan(0)
-    expect(h.payloads[0]!.transport.bindings.map((binding) => binding.fd).sort()).toEqual([
+    expect(h.payloads[0]!.transport.bindings.map((binding) => binding.fd).toSorted()).toEqual([
       0, 1, 2, 3, 4, 5,
     ])
   })
