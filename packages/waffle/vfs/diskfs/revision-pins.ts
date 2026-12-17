@@ -1,5 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE, type ContentRoot, type InodeId } from "../types.js"
+import type { AllocatorRestoreOptions } from "./allocator.js"
 import { CowBTree } from "./btree.js"
 import { decodeFileBlock, type DiskInode } from "./codec.js"
 import { NULL_PBN, NULL_PHYSICAL_REF, type PhysicalRef } from "./format.js"
@@ -182,7 +183,7 @@ export interface PinnedDiskRevision {
   readonly minHighWaterMark: bigint
 }
 
-export interface PinDiskRevisionInput {
+interface PinDiskRevisionInput {
   readonly node: DiskInode
   readonly contentVersion: string
   readonly fileBlocksRoot: PhysicalRef
@@ -195,13 +196,13 @@ export interface PinDiskRevisionInput {
   readRawBlock(pbn: bigint, pinnedPending: ReadonlyMap<bigint, Uint8Array>): Promise<Uint8Array>
 }
 
-export type ReadPinnedDataBlock = (
+type ReadPinnedDataBlock = (
   ref: PhysicalRef,
   pinnedPending: ReadonlyMap<bigint, Uint8Array>,
 ) => Promise<Uint8Array>
 
 /** Snapshot the file revision; block-backed pins borrow an immutable CoW pending-block snapshot. */
-export function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision {
+function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision {
   const { node } = input
   if (node.inlineData !== undefined) {
     return {
@@ -243,71 +244,6 @@ export function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision
   }
 }
 
-export function hasActiveDiskRevision(
-  revisions: ReadonlyMap<bigint, PinnedDiskRevision>,
-  inode: InodeId,
-): boolean {
-  for (const pinned of revisions.values()) {
-    if (pinned.inode === inode) return true
-  }
-  return false
-}
-
-/**
- * PBNs rollback must never return to the allocator. With any active lease this also covers every
- * block allocated in the uncommitted epoch, including blocks already flushed to disk.
- */
-export function collectPinnedPendingPbns(
-  revisions: ReadonlyMap<bigint, PinnedDiskRevision>,
-  epochAllocatedPbns: readonly ReadonlySet<bigint>[],
-): Set<bigint> {
-  const out = new Set<bigint>()
-  const seenMaps = new Set<ReadonlyMap<bigint, Uint8Array>>()
-  let hasBlockBacked = false
-  for (const rev of revisions.values()) {
-    if (rev.btree !== undefined) hasBlockBacked = true
-    if (rev.pinnedPending.size === 0 || seenMaps.has(rev.pinnedPending)) continue
-    seenMaps.add(rev.pinnedPending)
-    for (const pbn of rev.pinnedPending.keys()) out.add(pbn)
-  }
-  if (!hasBlockBacked) return out
-  for (const owned of epochAllocatedPbns) {
-    for (const pbn of owned) out.add(pbn)
-  }
-  return out
-}
-
-export function minPinnedAllocation(revisions: ReadonlyMap<bigint, PinnedDiskRevision>): {
-  readonly allocatedBlocks: bigint
-  readonly highWaterMark: bigint
-} {
-  let allocatedBlocks = 0n
-  let highWaterMark = 0n
-  for (const rev of revisions.values()) {
-    if (rev.minAllocatedBlocks > allocatedBlocks) allocatedBlocks = rev.minAllocatedBlocks
-    if (rev.minHighWaterMark > highWaterMark) highWaterMark = rev.minHighWaterMark
-  }
-  return { allocatedBlocks, highWaterMark }
-}
-
-export async function readPinnedRevisionPages(
-  revisions: ReadonlyMap<bigint, PinnedDiskRevision>,
-  revision: ContentRoot,
-  startPage: bigint,
-  pageCount: number,
-  readDataBlock: ReadPinnedDataBlock,
-): Promise<readonly Uint8Array[]> {
-  const pinned = revisions.get(revision.revisionToken)
-  if (!pinned || pinned.inode !== revision.inode) {
-    throw new VfsErrnoError(Errno.ESTALE, "Revision lease is not active")
-  }
-  const out: Uint8Array[] = []
-  for (let i = 0; i < pageCount; i++) {
-    out.push(await readPinnedRevisionPage(pinned, startPage + BigInt(i), readDataBlock))
-  }
-  return out
-}
-
 async function readPinnedRevisionPage(
   pinned: PinnedDiskRevision,
   pageIdx: bigint,
@@ -331,7 +267,7 @@ async function readPinnedRevisionPage(
  * Page reads in flight per revision token. A revision released while reads are in flight stays
  * pinned, so collections trace it and rollback preserves it, until the last of them settles.
  */
-export class RevisionReadHolds {
+class RevisionReadHolds {
   private readonly inFlight = new Map<bigint, number>()
   private readonly releasedWhileReading = new Set<bigint>()
   private readonly drop: (token: bigint) => void
@@ -374,5 +310,111 @@ export class RevisionReadHolds {
   clear(): void {
     this.inFlight.clear()
     this.releasedWhileReading.clear()
+  }
+}
+
+/** The file revisions a volume keeps readable, each until its lease and the reads on it end. */
+export class DiskRevisions {
+  /** Every revision a collection traces and a rollback preserves, by token. */
+  readonly pinned: ReadonlyMap<bigint, PinnedDiskRevision>
+  private readonly revisions = new Map<bigint, PinnedDiskRevision>()
+  private readonly reads = new RevisionReadHolds((token) => this.drop(token))
+  private readonly dropped: (revision: PinnedDiskRevision) => void
+  private nextToken = 1n
+  /** Inline revisions hold copied bytes and need no tree or block pin. */
+  private blockBackedCount = 0
+
+  /** `dropped` hears of each revision nothing holds anymore. */
+  constructor(dropped: (revision: PinnedDiskRevision) => void) {
+    this.pinned = this.revisions
+    this.dropped = dropped
+  }
+
+  /** Whether any revision reads blocks rather than copied bytes. */
+  get blockBacked(): boolean {
+    return this.blockBackedCount > 0
+  }
+
+  /** Pin a file's current content; the token names it. */
+  pin(input: PinDiskRevisionInput): bigint {
+    const token = this.nextToken++
+    const revision = pinDiskRevision(input)
+    this.revisions.set(token, revision)
+    if (revision.btree !== undefined) this.blockBackedCount++
+    return token
+  }
+
+  /** End a revision's lease; reads in flight keep it pinned until they settle. */
+  release(token: bigint): void {
+    if (this.revisions.has(token)) this.reads.release(token)
+  }
+
+  holds(inode: InodeId): boolean {
+    for (const revision of this.revisions.values()) if (revision.inode === inode) return true
+    return false
+  }
+
+  readPages(
+    revision: ContentRoot,
+    startPage: bigint,
+    pageCount: number,
+    readDataBlock: ReadPinnedDataBlock,
+  ): Promise<readonly Uint8Array[]> {
+    return this.reads.run(revision.revisionToken, async () => {
+      const pinned = this.revisions.get(revision.revisionToken)
+      if (!pinned || pinned.inode !== revision.inode) {
+        throw new VfsErrnoError(Errno.ESTALE, "Revision lease is not active")
+      }
+      const out: Uint8Array[] = []
+      for (let i = 0; i < pageCount; i++) {
+        out.push(await readPinnedRevisionPage(pinned, startPage + BigInt(i), readDataBlock))
+      }
+      return out
+    })
+  }
+
+  /** What a rollback must keep: `epochAllocated` are the blocks no durable root names yet. */
+  restoreOptions(epochAllocated: readonly ReadonlySet<bigint>[]): AllocatorRestoreOptions {
+    let minAllocatedBlocks = 0n
+    let minHighWaterMark = 0n
+    for (const revision of this.revisions.values()) {
+      if (revision.minAllocatedBlocks > minAllocatedBlocks) {
+        minAllocatedBlocks = revision.minAllocatedBlocks
+      }
+      if (revision.minHighWaterMark > minHighWaterMark) minHighWaterMark = revision.minHighWaterMark
+    }
+    return {
+      preserveHighWater: this.blockBacked,
+      minAllocatedBlocks,
+      minHighWaterMark,
+      pinnedPbns: this.pinnedPbns(epochAllocated),
+    }
+  }
+
+  clear(): void {
+    this.revisions.clear()
+    this.blockBackedCount = 0
+    this.reads.clear()
+  }
+
+  /**
+   * PBNs rollback must never return to the allocator. With any block-backed lease this also covers
+   * every block allocated in the uncommitted epoch, including blocks already flushed to disk.
+   */
+  private pinnedPbns(epochAllocated: readonly ReadonlySet<bigint>[]): Set<bigint> {
+    const out = new Set<bigint>()
+    const pending = new Set(Array.from(this.revisions.values(), (one) => one.pinnedPending))
+    for (const blocks of pending) for (const pbn of blocks.keys()) out.add(pbn)
+    if (!this.blockBacked) return out
+    for (const owned of epochAllocated) for (const pbn of owned) out.add(pbn)
+    return out
+  }
+
+  private drop(token: bigint): void {
+    const revision = this.revisions.get(token)
+    if (!revision) return
+    this.revisions.delete(token)
+    if (revision.btree !== undefined) this.blockBackedCount--
+    this.dropped(revision)
   }
 }

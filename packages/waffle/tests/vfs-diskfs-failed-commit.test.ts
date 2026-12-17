@@ -162,35 +162,38 @@ class Changes {
   }
 }
 
-test.each(SEEDS)("random changes around failed commits all reach the disk: seed %d", async (seed) => {
-  const random = randomFrom(seed)
-  const disk = new FullDisk()
-  const { root, close } = await open(disk)
-  const changes = new Changes(root, random)
-  let saved: Files = new Map()
-  disk.onPublish = () => (saved = new Map(changes.files))
-  const step = [
-    () => changes.write(),
-    () => changes.write(),
-    () => changes.truncate(),
-    () => changes.rename(),
-    () => changes.unlink(),
-    () => accepted(root.sync()),
-    async () => void (disk.full = !disk.full),
-  ]
-  for (let taken = 0; taken < STEPS; taken++) {
-    await step[random(step.length)]!()
-    expect(await contents(root)).toEqual(changes.files)
-    if (taken % 10 === 0) await expectReopened(disk, saved)
-  }
-  expect(disk.refusals).toBeGreaterThan(0)
+test.each(SEEDS)(
+  "random changes around failed commits all reach the disk: seed %d",
+  async (seed) => {
+    const random = randomFrom(seed)
+    const disk = new FullDisk()
+    const { root, close } = await open(disk)
+    const changes = new Changes(root, random)
+    let saved: Files = new Map()
+    disk.onPublish = () => (saved = new Map(changes.files))
+    const step = [
+      () => changes.write(),
+      () => changes.write(),
+      () => changes.truncate(),
+      () => changes.rename(),
+      () => changes.unlink(),
+      () => accepted(root.sync()),
+      async () => void (disk.full = !disk.full),
+    ]
+    for (let taken = 0; taken < STEPS; taken++) {
+      await step[random(step.length)]!()
+      expect(await contents(root)).toEqual(changes.files)
+      if (taken % 10 === 0) await expectReopened(disk, saved)
+    }
+    expect(disk.refusals).toBeGreaterThan(0)
 
-  disk.full = false
-  await root.sync()
-  await expectReopened(disk, changes.files)
-  await close()
-  await expectReopened(disk, changes.files)
-})
+    disk.full = false
+    await root.sync()
+    await expectReopened(disk, changes.files)
+    await close()
+    await expectReopened(disk, changes.files)
+  },
+)
 
 async function expectReopened(disk: FullDisk, files: Files): Promise<void> {
   const again = await open(disk.cloneAfterCrash())
