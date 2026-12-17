@@ -369,7 +369,6 @@ export function inspectDefaultLauncherAbi(
   if (scan.gpu && options.privateCommand)
     return { valid: false, reason: "WebGPU requires a graphics launch" }
   const reason = shapeFailure(scan)
-  if (!reason && scan.gpu) return { valid: true, gpu: true }
   return reason === undefined ? { valid: true } : { valid: false, reason }
 }
 

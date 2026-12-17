@@ -261,7 +261,10 @@ test("each part of the threaded shape is checked exactly", () => {
 })
 
 /** A raw VFS executable registry over in-memory files, compiled as the default launcher does. */
-function rawRegistry(files: ReadonlyMap<string, Uint8Array>): ExecutableRegistry {
+function rawRegistry(
+  files: ReadonlyMap<string, Uint8Array>,
+  compile?: (bytes: Uint8Array<ArrayBuffer>) => WebAssembly.Module,
+): ExecutableRegistry {
   const cache = new InterruptModuleCache(4)
   return new ExecutableRegistry({
     bindings: new ExecutableBindingStore({
@@ -285,6 +288,7 @@ function rawRegistry(files: ReadonlyMap<string, Uint8Array>): ExecutableRegistry
     },
     probe: async () => undefined,
     compileRawWasm: async (lease) => {
+      if (compile) return compile(new Uint8Array(await lease.readAll(lease.size)))
       const module = await cache.compileRevision(
         `${lease.fileIdentity}\0${lease.contentVersion}`,
         lease.size,
@@ -334,4 +338,12 @@ test("a threaded raw VFS module with a bad import is refused by the ABI before e
     expect(error).toBeInstanceOf(ExecutableFormatError)
     expect(String(error)).toContain(`${path}: ${reason}`)
   }
+})
+
+test("a raw VFS module without a recorded ABI summary is refused before exec commit", async () => {
+  const files = new Map([["/bin/unchecked", threadedModule({ imports: [spawn, write] })]])
+  const registry = rawRegistry(files, (bytes) => new WebAssembly.Module(bytes))
+  const error = await resolveError(registry, "/bin/unchecked")
+  expect(error).toBeInstanceOf(ExecutableFormatError)
+  expect(String(error)).toContain("/bin/unchecked: missing static Preview 1 ABI summary")
 })

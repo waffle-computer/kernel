@@ -44,14 +44,14 @@ connection ends: on guest close, exit or exec, on revocation and on display shut
 Spawn passes eligibility to children. Exec retires the old connection and rechecks
 eligibility. Session revocation closes all of its images' ports, including pending opens.
 
-A registered program that imports `runtime_gpu` also starts without a graphics session, as a
+A program that imports `runtime_gpu` also starts without a graphics session, as a
 Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
 resolve in every thread image and in the images it spawns, forks or execs. `open` returns
 `-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
 `payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
 unopened connection of a session. A direct grant without `gpu` behaves the same. The display
-worker does not start. An executable file that imports `runtime_gpu` and was not registered as
-a program still needs a session: without one its launch fails with `ENOEXEC`.
+worker does not start. An image that starts after its session was revoked has no GPU either. One
+that was running at the revocation had a GPU, so its next `open` returns `-EPIPE`.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that

@@ -1158,7 +1158,6 @@ export class BrowserProcessBroker {
           sourceImage: this.images.ownerImageKey(senderPid) ?? this.owners.imageKey(senderPid),
           registry: this.options.registry,
           executableName: (pid, name) => this.images.executableName(pid, name),
-          graphicsEligible: this.options.table.get(senderPid)?.commandGraphics?.active,
           commandPrograms: (rootPid) =>
             this.options.table.get(senderPid)?.commandPrograms ??
             this.commands.programsFor(rootPid),
