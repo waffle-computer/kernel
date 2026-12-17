@@ -509,6 +509,8 @@ export class ProcessABI {
       thread_exit: () =>
         this.result(() => {
           if (this.childMode || !options.service.threadExit) return -NOSYS
+          // A joiner reads the process's time next, and a reply that is already there ends no stretch.
+          options.cpuClock?.()?.settle()
           return options.service.threadExit()
         }),
       parent_process_id: () => {

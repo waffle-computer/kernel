@@ -114,6 +114,7 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
       return threadUsed
     },
     childrenTime: () => childrenCpuTime(account) ?? 0,
+    settle,
     handOver: () => {
       settle()
       handOverThreadCpuTime(account, threadUsed)

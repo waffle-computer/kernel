@@ -6,6 +6,8 @@ export interface CpuClock {
   threadTime(): number
   /** The time of the children the process waited for, and of those they waited for. */
   childrenTime(): number
+  /** Charge the caller's time up to now, before another thread or process can rely on it. */
+  settle(): void
   /** Leave the calling thread's time to the program its exec starts. */
   handOver(): void
 }

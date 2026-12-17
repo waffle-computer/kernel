@@ -25,7 +25,7 @@ afterEach(() => {
   for (const step of cleanups.splice(0).toReversed()) step()
 })
 
-function harness(clock?: Partial<CpuClock>) {
+function harness(clock?: Partial<CpuClock>, threadExit?: () => number) {
   const env = makeS2a2OwnerEnv({ capacity: 16 })
   const state = directoryState(env.image.handle)
   const descriptors = new DescriptorTable()
@@ -39,6 +39,7 @@ function harness(clock?: Partial<CpuClock>) {
     codec: { export: unused, import: unused, discard() {} },
     postMessage() {},
   })
+  if (threadExit) client.threadExit = threadExit
   const memory = new WebAssembly.Memory({ initial: 1 })
   const abi = new ProcessABI({
     processIdentity: state.processIdentity,
@@ -53,6 +54,7 @@ function harness(clock?: Partial<CpuClock>) {
         processTime: unused,
         threadTime: unused,
         childrenTime: unused,
+        settle: unused,
         handOver: unused,
         ...clock,
       },
@@ -167,4 +169,15 @@ test("children_cpu_time writes nanoseconds, and nothing on an error", () => {
   new Uint8Array(idle.memory.buffer, OUT, 8).fill(FILL)
   expect(idle.abi.imports.children_cpu_time!(OUT)).toBe(ENOSYS)
   expect(idle.view().getBigUint64(OUT, true)).toBe(FILL_U64)
+})
+
+test("a thread's time is charged before it announces its exit, whatever the reply's timing", () => {
+  const order: string[] = []
+  const clock = { settle: () => void order.push("settle") }
+  const { abi } = harness(clock, () => {
+    order.push("exit")
+    return 0
+  })
+  expect(abi.imports.thread_exit!()).toBe(0)
+  expect(order).toEqual(["settle", "exit"])
 })
