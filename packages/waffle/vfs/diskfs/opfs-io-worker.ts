@@ -137,11 +137,6 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
-      readonly kind: typeof OpfsIoKind.CLOSE
-    }
-  | {
-      readonly id: number
-      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.CATALOG_WRITE
       readonly slot: 0 | 1
       readonly bytes: ArrayBuffer
@@ -201,7 +196,6 @@ const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
 /** Requests a volume still answers once its storage is lost: neither touches the volume. */
 const ANSWERED_AFTER_LOSS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.OPEN,
-  OpfsIoKind.CLOSE,
   OpfsIoKind.CATALOG_WRITE,
   OpfsIoKind.CATALOG_FLUSH,
 ])
@@ -340,6 +334,8 @@ interface ExtentHandleSlot {
  * - Reserving a handle permit BEFORE opening an extent (never opening first and evicting later).
  * - Meta sync handle acquired first and closed last.
  * - Flushing dirty extents before eviction close and before meta slot publication.
+ * - No request ends a volume: its owner retires the Worker, whose exit releases every handle at
+ *   once. Firefox spends a durable storage round trip on each sync handle `close()`.
  */
 export class OpfsIoWorkerEngine {
   private dirHandle: FileSystemDirectoryHandle | null = null
@@ -519,10 +515,7 @@ export class OpfsIoWorkerEngine {
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.id, req.stamp), [])
-      case OpfsIoKind.CLOSE:
-        this.closeAll(req.id)
-        return { response: { id: req.id, ok: true }, transfer: [] }
+        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -902,12 +895,12 @@ export class OpfsIoWorkerEngine {
    * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
    * token `meta` holds.
    */
-  private detachVolume(id: number, stamp: boolean): ArrayBuffer | undefined {
+  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
     if (!this.metaHandle) throw new Error("Meta handle not open")
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()
-    this.closeAll(id)
+    this.closeAll()
     return token
   }
 
@@ -1094,17 +1087,11 @@ export class OpfsIoWorkerEngine {
     }
   }
 
-  private closeAll(id?: number): void {
-    let closed = 0
-    const close = (handle: OpfsSyncAccessHandle) => {
-      if (!this.tryClose(handle)) return
-      if (id !== undefined && ++closed % CLOSE_PROGRESS_INTERVAL === 0)
-        this.notify?.({ type: OpfsMessage.PROGRESS, id })
-    }
-    for (const slot of this.extentHandles.values()) close(slot.handle)
+  private closeAll(): void {
+    for (const slot of this.extentHandles.values()) this.tryClose(slot.handle)
     this.extentHandles.clear()
     this.touchedExtents.clear()
-    if (this.metaHandle) close(this.metaHandle)
+    if (this.metaHandle) this.tryClose(this.metaHandle)
     this.metaHandle = null
     this.metaFile = null
     this.metaImage = null
@@ -1113,8 +1100,6 @@ export class OpfsIoWorkerEngine {
     if (this.uncertainClose) throw new Error("OPFS handle close failed")
   }
 }
-
-const CLOSE_PROGRESS_INTERVAL = 8
 
 /** A successful reply carrying the token `meta` holds, transferred with `transfer`. */
 function withOpenToken(
@@ -1166,10 +1151,6 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
       return
     }
     queue = queue.then(async () => {
-      if (data.kind === OpfsIoKind.CLOSE) {
-        endVolume()
-        port.postMessage({ type: OpfsMessage.STARTED, id: data.id })
-      }
       const { response, transfer } = await engine.handle(data)
       port.postMessage(response, transfer)
     })

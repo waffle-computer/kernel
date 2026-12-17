@@ -271,19 +271,17 @@ export async function openOpfsVolume(
   })
   const close = async () => {
     retiring = true
-    let confirmed = false
     try {
       await disk?.close()
-      confirmed = disk?.handlesClosed === true
     } finally {
       io.opfsPort.close()
-      await control.retire(confirmed)
+      await control.retire()
     }
   }
   const lock: WorkspaceLockHold = { release: releaseLock }
   let closing: Promise<void> | undefined
-  // The volume's one close, whoever asks first: the lock goes only once the I/O Worker has closed
-  // every handle or the page has confirmed it stopped.
+  // The volume's one close, whoever asks first: the lock goes only once the page has confirmed the
+  // I/O Worker, and with it every handle on the volume, stopped.
   const closeDisk = () =>
     (closing ??= close().finally(() => {
       lock.release?.()

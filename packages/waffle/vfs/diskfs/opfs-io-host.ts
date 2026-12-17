@@ -304,7 +304,7 @@ class PageOpfsWorker implements PageOpfsIo {
   private confirmRetired(): void {
     if (this.retiredSent) return
     this.retiredSent = true
-    // The kernel keeps a workspace lock past an unanswered close until this confirms the stop.
+    // The kernel keeps a workspace lock until this confirms the stop, and with it every handle.
     this.control.port1.postMessage(OpfsMessage.RETIRED)
     this.control.port1.close()
   }

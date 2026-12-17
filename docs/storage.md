@@ -177,6 +177,10 @@ request, is stopped, which releases its workspace locks, and `dispose()` rejects
 had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
+After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
+and releases the workspace lock only once the Worker's exit is proven, so the next owner opens every
+file. Closing the handles one by one would cost Firefox a storage round trip for each.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot answer a takeover or

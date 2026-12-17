@@ -13,7 +13,6 @@ import {
   META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
-  OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
   type OpfsDiskSignal,
   type OpfsNotice,
@@ -59,7 +58,7 @@ export interface OpfsExtentDiskOptions {
   readonly onHandoffWait?: (detail: StorageErrorDetail) => void
   /**
    * The I/O Worker found the volume's storage cleared or replaced under its open handles. Every
-   * later request fails with `error`; the close still reaches the I/O Worker. Reported once.
+   * later request fails with `error`. Reported once.
    */
   readonly onStorageLost?: (error: Error) => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
@@ -80,21 +79,16 @@ export class OpfsExtentDisk implements ExtentDisk {
   private readonly volume: Pick<OpfsExtentDiskOptions, "dirName" | "maxHandles" | "handoffMs">
   /** Stamped on each request as it leaves the gate; a reattach that opens moves to the next one. */
   private incarnation: number
-  /** Settles once the last reattach's `OPEN` has, whatever it answered. */
-  private reopening: Promise<unknown> = Promise.resolve()
   /** Closed while the volume is parked: requests wait here, never at a detached I/O Worker. */
   private readonly gate = new StorageGate()
   /** The open-intent token `meta` held when the volume detached. */
   private detachedToken: Uint8Array | undefined
-  private closeWatch: ReturnType<typeof setTimeout> | undefined
-  private closeId?: number
   private readonly pending = new Map<
     number,
     { resolve: (res: OpfsIoResponse) => void; reject: (err: Error) => void }
   >()
   private nextId = 1
   private closed = false
-  private _handlesClosed = false
   private _faulted = false
   /** Terminal I/O-worker loss: every pending and later request rejects with it. */
   private lost: Error | undefined
@@ -156,14 +150,9 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._storageLoss
   }
 
-  /** True from the moment close() begins, before its request reaches the I/O Worker. */
+  /** True once close() or the page's retirement ended the disk. */
   get closing(): boolean {
     return this.closed
-  }
-
-  /** True once the I/O Worker confirmed close, so it holds no OPFS handle for this volume. */
-  get handlesClosed(): boolean {
-    return this._handlesClosed
   }
 
   /** Requests wait at the closed gate: the volume is parked, or about to be. */
@@ -378,69 +367,37 @@ export class OpfsExtentDisk implements ExtentDisk {
       this.signal({ type: OpfsMessage.FAULT_OBSERVED })
       return
     }
-    if (msg.type === OpfsMessage.HANDOFF_WAIT) {
-      this.onHandoffWait?.(msg.detail)
-      return
-    }
-    if (msg.id === this.closeId) this.watchClose()
+    this.onHandoffWait?.(msg.detail)
   }
 
-  /** Fail the close only if the I/O Worker goes silent for a whole queue wait: it is hung. */
-  private watchClose(): void {
-    clearTimeout(this.closeWatch)
-    this.closeWatch = setTimeout(
-      () => this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker close timed out")),
-      OPFS_QUEUE_WAIT_MS,
-    )
+  /** The page confirmed the I/O Worker stopped. A disk that lost its Worker keeps that loss. */
+  markRetired(): void {
+    if (this.lost) return
+    this.end("OPFS disk retired")
   }
 
   /**
-   * Mark the I/O Worker as already intentionally retired by the page (e.g. failed startup cleanup)
-   * when no prior worker loss occurred, so subsequent or in-flight disposal does not wait on a
-   * dead port.
+   * End the disk here; the I/O Worker is not asked to close its handles. The volume's handles
+   * belong to its Worker, which the owner retires next: the browser releases every handle of a
+   * stopped Worker at once, and the owner keeps the workspace lock until the page proves the stop.
+   * Firefox spends a durable storage round trip on each `close()` of a sync access handle, so
+   * closing a full handle cache one by one would delay every disposal. A request still in flight
+   * fails; the commits it could belong to were never published. A disk that lost its Worker
+   * rejects with that loss.
    */
-  markRetired(): void {
-    if (this.lost) return
-    this.closed = true
-    this.gate.fail(this.endedError("OPFS disk retired"))
-    this._handlesClosed = true
-    clearTimeout(this.closeWatch)
-    const closeEntry = this.closeId !== undefined ? this.pending.get(this.closeId) : undefined
-    if (closeEntry && this.closeId !== undefined) {
-      this.pending.delete(this.closeId)
-      closeEntry.resolve({ id: this.closeId, ok: true })
-    }
-    for (const [id, entry] of this.pending) {
-      this.pending.delete(id)
-      entry.reject(this.endedError("OPFS disk retired"))
-    }
-    this.port.close()
+  async close(): Promise<void> {
+    this.end("OPFS disk closed")
+    if (this.lost) throw this.lost
   }
 
-  /** Only a successful final reply proves every handle closed. */
-  async close(): Promise<void> {
+  private end(message: string): void {
     if (this.closed) return
     this.closed = true
-    this.gate.fail(this.endedError("OPFS disk closed"))
-    // CLOSE queues behind any request still waiting out another handle: end that wait first.
-    this.abortHandoff()
-    this.watchClose()
-    try {
-      // A reattach's `OPEN` in flight decides which incarnation the I/O Worker holds.
-      await this.reopening
-      // The page may have retired the I/O Worker meanwhile.
-      if (this._handlesClosed) return
-      this.closeId = this.nextId
-      await this.post({ kind: OpfsIoKind.CLOSE }, [])
-      this._handlesClosed = true
-    } finally {
-      clearTimeout(this.closeWatch)
-      for (const [id, entry] of this.pending) {
-        this.pending.delete(id)
-        entry.reject(this.endedError("OPFS disk closed"))
-      }
-      this.port.close()
-    }
+    const error = this.endedError(message)
+    this.gate.fail(error)
+    for (const entry of this.pending.values()) entry.reject(error)
+    this.pending.clear()
+    this.port.close()
   }
 
   /** Why a request the disk ends unanswered fails: the lost storage, else `EIO` with `message`. */
@@ -451,7 +408,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   /**
    * The volume's storage is gone: fail every waiting and later request through the gate, never
    * write again, and report it once. Requests past the gate get the same answer from the I/O
-   * Worker; the close still goes through, so its handles on the old files close.
+   * Worker.
    */
   private storageLost(message: string): VfsOwnerLostError {
     if (this._storageLoss) return this._storageLoss
@@ -531,7 +488,6 @@ export class OpfsExtentDisk implements ExtentDisk {
       this.incarnation = incarnation
       return res
     })
-    this.reopening = opening.catch(() => {})
     let res: Extract<OpfsIoResponse, { ok: true }>
     try {
       res = await opening
@@ -563,7 +519,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this.gate.pass(() => this.post(body, transfer))
   }
 
-  /** Send now, past the gate: opens, detaches and the close. */
+  /** Send now, past the gate: opens and detaches. */
   private async post(
     body: OpfsIoBody,
     transfer: Transferable[],
@@ -636,12 +592,11 @@ function coalesceWriteRuns(
 /** The kernel's end of the page's OPFS I/O Worker control channel. */
 export interface PageOpfsControl {
   /**
-   * Ask the page to stop its I/O Worker. A Worker that never confirmed its handles closed may
-   * still hold one, so that retirement settles only once the page confirms the stop, and the
-   * workspace lock stays held until then. A page that is gone took this kernel Worker, and the
-   * lock, with it.
+   * Ask the page to stop its I/O Worker. The Worker's handles go only with it, so retirement
+   * settles once the page confirms the stop, and the workspace lock stays held until then. A page
+   * that is gone took this kernel Worker, and the lock, with it.
    */
-  retire(handlesClosed: boolean): Promise<void>
+  retire(): Promise<void>
 }
 
 /**
@@ -663,10 +618,10 @@ export function pageOpfsControl(
     }
   }
   return {
-    async retire(handlesClosed) {
+    async retire() {
       try {
         port.postMessage(OpfsMessage.RETIRE)
-        if (!handlesClosed) await stopped.promise
+        await stopped.promise
       } finally {
         port.close()
       }

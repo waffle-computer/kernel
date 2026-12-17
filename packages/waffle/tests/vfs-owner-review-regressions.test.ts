@@ -3436,6 +3436,8 @@ test("a detached disk that finishes closing during quiesce stops claiming owners
   // Now let `detachedWs` finish closing and leave `retiringDisks` while the retirement waits.
   detachedCloseGate.open()
   await closingDetached
+  // Its workspace lock goes once the page confirms the volume's I/O Worker stopped.
+  await detachedDisk.closeDisk()
   // A successor acquires `detachedWs` while kernel 1 still waits on `blocker`.
   const successor = await workspaceFilesystem([
     { at: "/", type: "diskfs", workspace: detachedWs.id },

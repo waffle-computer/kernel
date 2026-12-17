@@ -1,8 +1,11 @@
 import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
+import { SyncHandleOwner, syncHandleOwners } from "./fake-opfs.js"
 
 export class TestOpfsWorker extends EventTarget {
   private readonly exits = new Set<EventListener>()
+  /** The sync handles this Worker's engine opened, which its exit releases. */
+  private readonly handles = new SyncHandleOwner()
   port?: MessagePort
   trims?: MessagePort
   engine?: OpfsIoWorkerEngine
@@ -24,10 +27,15 @@ export class TestOpfsWorker extends EventTarget {
     if (message.type !== OpfsMessage.ATTACH) return
     this.port = message.port
     this.trims = message.trims
-    this.engine = attachOpfsIoWorkerPort(message.port, message.trims)
+    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
+    const handle = engine.handle.bind(engine)
+    engine.handle = (request) => syncHandleOwners.run(this.handles, () => handle(request))
+    this.engine = engine
   }
 
+  /** The Worker stops: the browser releases every sync handle it held. */
   exit(): void {
+    this.handles.release()
     this.port?.close()
     this.trims?.close()
     for (const listener of this.exits) listener({ isTrusted: true } as Event)

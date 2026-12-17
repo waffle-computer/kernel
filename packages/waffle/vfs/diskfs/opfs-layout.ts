@@ -18,7 +18,6 @@ export const OpfsIoKind = Object.freeze({
   RECLAIM_EXTENT: "reclaim-extent",
   /** Let go of every handle but keep the port: a later `OPEN` attaches the volume again. */
   DETACH: "detach",
-  CLOSE: "close",
   CATALOG_WRITE: "catalog-write",
   CATALOG_FLUSH: "catalog-flush",
 } as const)

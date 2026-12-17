@@ -68,13 +68,11 @@ async function openRawOpfsDisk(
     if (closed) return
     closed = true
     retiring = true
-    let confirmed = false
     try {
       await disk?.close()
-      confirmed = disk?.handlesClosed === true
     } finally {
       lease.opfsPort.close()
-      await control.retire(confirmed)
+      await control.retire()
       await owner.stop(false)
     }
   }

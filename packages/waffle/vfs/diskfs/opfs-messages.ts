@@ -10,8 +10,6 @@ export const OpfsMessage = {
   HANDOFF_WAIT: "handoff-wait",
   /** Disk to I/O Worker, outside the request FIFO: stop every handoff wait, now and later. */
   HANDOFF_ABORT: "handoff-abort",
-  STARTED: "close-started",
-  PROGRESS: "close-progress",
   RETIRE: "retire",
   RETIRED: "retired",
   LOST: "lost",
@@ -25,7 +23,6 @@ export interface OpfsTrim {
 
 export type OpfsNotice =
   | { readonly type: typeof OpfsMessage.FAULTED; readonly message: string }
-  | { readonly type: typeof OpfsMessage.STARTED | typeof OpfsMessage.PROGRESS; readonly id: number }
   | { readonly type: typeof OpfsMessage.HANDOFF_WAIT; readonly detail: StorageErrorDetail }
 
 /** What a disk sends its I/O Worker besides requests. */

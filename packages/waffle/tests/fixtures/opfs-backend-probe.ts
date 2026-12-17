@@ -1,6 +1,6 @@
 /**
  * Opens named OPFS roots through the page's OPFS I/O Worker and exercises early, mid-startup,
- * mid-close, and late I/O Worker failures. Prints what the runtime saw as JSON. Opening an OPFS
+ * retiring, and late I/O Worker failures. Prints what the runtime saw as JSON. Opening an OPFS
  * disk reserves the process-wide OPFS handle budget, so the regression runs this in its own Bun
  * process.
  */
@@ -12,10 +12,7 @@ import {
 } from "../../vfs/diskfs/opfs-io-host.js"
 import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
-import { OPFS_QUEUE_WAIT_MS } from "../../vfs/diskfs/opfs-messages.js"
-import { WORKSPACE_TAKEOVER_CHANNEL, broadcastCoordination } from "../../vfs/ownership/takeover.js"
 import { VfsWorkerHostClient } from "../../vfs/worker/host-client.js"
-import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
 import { FakeOpfsDirectory } from "./fake-opfs.js"
@@ -50,11 +47,7 @@ class PageWorker {
   static readonly io: PageWorker[] = []
   /** Fail each I/O Worker as soon as anything listens for its errors. */
   static failEarly = false
-  onUnansweredClose?: () => void
-  /** Set once this Worker dequeued a CLOSE, after it reported the close started. */
-  closeReceived = false
   terminateCalls = 0
-  commits = 0
   onTerminate?: () => void
   get terminated(): boolean {
     return this.terminateCalls !== 0
@@ -79,15 +72,7 @@ class PageWorker {
     readonly trims?: MessagePort
   }): void {
     if (message.type !== "attach-port" || !message.port) return
-    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
-    const handle = engine.handle.bind(engine)
-    engine.handle = (request) => {
-      if (request.kind === "publish-root") this.commits++
-      if (request.kind !== "close" || !this.onUnansweredClose) return handle(request)
-      this.closeReceived = true
-      this.onUnansweredClose()
-      return new Promise(() => {})
-    }
+    attachOpfsIoWorkerPort(message.port, message.trims)
   }
   terminate(): void {
     this.terminateCalls++
@@ -257,274 +242,6 @@ if (process.argv[2] === "unmount-close-error") {
   process.exit(0)
 }
 
-function interceptDiskClose(
-  kernel: InstanceType<typeof Kernel>["kernel"],
-  intercept: () => void,
-): void {
-  const [mounted] = Reflect.get(kernel, "mountedDisks") as { driver: object }[]
-  const disk = Reflect.get(mounted!.driver, "disk") as object
-  const port = Reflect.get(disk, "port") as MessagePort
-  port.postMessage = new Proxy(port.postMessage, {
-    apply(send, target, args) {
-      if (args[0]?.kind === "close") return intercept()
-      return Reflect.apply(send, target, args)
-    },
-  })
-}
-
-async function probePageClose(withholdReply: boolean) {
-  const name = withholdReply ? "page-close-withheld-reply" : "page-close-send-error"
-  const lock = `waffle-diskfs-lock-${name}`
-  const fs = new SharedFilesystem({
-    storage: "opfs",
-    name,
-    worker: "./kernel-worker.js",
-  })
-  // Capture the in-realm kernel that SharedFilesystem actually launched.
-  const kernel = Reflect.get(fs, "kernelWorker") as InstanceType<typeof Kernel>
-  const io = PageWorker.io[0]!
-  const stopped = Promise.withResolvers<string>()
-  io.onTerminate = () => stopped.resolve("ok")
-  const post = MessagePort.prototype.postMessage
-  try {
-    await fs.ready()
-    for (const support of fs.mounts.list().slice(1).toReversed())
-      await fs.mounts.unmount(support.id)
-    if (withholdReply) {
-      MessagePort.prototype.postMessage = new Proxy(post, {
-        apply(send, target, args) {
-          if (args[0] === "retired") return
-          return Reflect.apply(send, target, args)
-        },
-      })
-    } else {
-      interceptDiskClose(kernel.kernel, () => {
-        throw new VfsErrnoError(Errno.EIO, "close send failed before reaching the I/O worker")
-      })
-    }
-    const mount = fs.mounts.list()[0]!
-    // Both settle on their own events; a regression that never settles them hits the test's
-    // hang cap rather than a wall-clock guess that a slow host can also miss.
-    const result = await outcome(fs.mounts.unmount(mount.id))
-    return {
-      result,
-      listed: fs.mounts.list().some(({ id }) => id === mount.id),
-      heldAfter: locks.held(lock),
-      stopped: (await stopped.promise) === "ok",
-    }
-  } finally {
-    MessagePort.prototype.postMessage = post
-    await fs.dispose().catch(() => {})
-  }
-}
-
-async function probeLossDuringKernelClose() {
-  const fake = new Kernel()
-  const { client, ready } = VfsWorkerHostClient.create(
-    {
-      mounts: [
-        { at: "/", type: "tmpfs" },
-        {
-          at: "/mnt",
-          type: "diskfs",
-          backend: "opfs",
-          workspace: "kernel-close-loss",
-          createMountPoint: true,
-        },
-      ],
-    },
-    { worker: fake as unknown as Worker },
-  )
-  try {
-    await ready
-    const io = PageWorker.io[0]!
-    interceptDiskClose(fake.kernel, () => queueMicrotask(() => io.fail()))
-    const mount = client.mounts.list().find(({ type }) => type === "diskfs")!
-    const { response } = await fake.kernel.handleRequest({
-      id: -1,
-      type: "mountRemove",
-      mountId: mount.id,
-    })
-    return { result: response.ok ? "ok" : response.errno, terminateCalls: io.terminateCalls }
-  } finally {
-    await fake.kernel.dispose().catch(() => {})
-  }
-}
-
-if (
-  process.argv[2] === "page-close-send-error" ||
-  process.argv[2] === "page-close-withheld-reply"
-) {
-  console.log(JSON.stringify(await probePageClose(process.argv[2] === "page-close-withheld-reply")))
-  process.exit(0)
-}
-async function requestTakeover(workspace: string): Promise<string> {
-  const channel = broadcastCoordination(WORKSPACE_TAKEOVER_CHANNEL)
-  if (!channel) throw new Error("Missing workspace coordination channel")
-  const requestId = "close-timeout-probe"
-  const reply = Promise.withResolvers<string>()
-  const unsubscribe = channel.subscribe((message) => {
-    if (message.requestId !== requestId) return
-    if (message.kind === "takeover-busy") reply.resolve(message.refusal)
-    if (message.kind === "takeover-released") reply.resolve("ok")
-  })
-  try {
-    channel.postMessage({
-      kind: "takeover-request",
-      requestId,
-      requesterId: requestId,
-      volumeId: workspace,
-    })
-    return await reply.promise
-  } finally {
-    unsubscribe()
-    channel.close()
-  }
-}
-
-/**
- * Hold the deadline the disk arms when `io` reports its close started, and expire it on demand.
- * Other timers, including earlier ones of the same length, run normally.
- */
-function holdCloseDeadline(io: PageWorker) {
-  const set = globalThis.setTimeout
-  const deadline = Promise.withResolvers<() => void>()
-  globalThis.setTimeout = new Proxy(set, {
-    apply(target, receiver, args) {
-      if (!io.closeReceived || args[1] !== OPFS_QUEUE_WAIT_MS)
-        return Reflect.apply(target, receiver, args)
-      const token = set(() => {}, 0)
-      clearTimeout(token)
-      deadline.resolve(args[0])
-      return token
-    },
-  })
-  return {
-    restore: () => {
-      globalThis.setTimeout = set
-    },
-    expire: async () => (await deadline.promise)(),
-  }
-}
-
-async function probeUnansweredClose(operation: "unmount" | "dispose" | "takeover") {
-  const name = `opfs-unanswered-close-${operation}`
-  const lock = `waffle-diskfs-lock-${name}`
-  const fs = new SharedFilesystem({ storage: "opfs", name, worker: "./kernel-worker.js" })
-  await fs.ready()
-  const [root, ...support] = fs.mounts.list()
-  for (const mount of support.toReversed()) await fs.mounts.unmount(mount.id)
-  const heldBefore = locks.held(lock)
-  const lost = Promise.withResolvers<void>()
-  fs.onOwnershipLost = () => lost.resolve()
-  const io = PageWorker.io[0]!
-  const received = Promise.withResolvers<void>()
-  io.onUnansweredClose = () => received.resolve()
-  const stopped = Promise.withResolvers<void>()
-  io.onTerminate = () => stopped.resolve()
-  const close = {
-    unmount: () => outcome(fs.mounts.unmount(root!.id)),
-    dispose: () => outcome(fs.dispose()),
-    takeover: () => requestTakeover(name),
-  }
-  const clock = holdCloseDeadline(io)
-  try {
-    const closing = close[operation]()
-    await received.promise
-    await clock.expire()
-    const result = await closing
-    await stopped.promise
-    if (operation === "takeover") await lost.promise
-    return {
-      result,
-      heldBefore,
-      heldAfter: locks.held(lock),
-      ownerLost: fs.ownershipLost,
-      terminateCalls: io.terminateCalls,
-    }
-  } finally {
-    clock.restore()
-    await fs.dispose().catch(() => {})
-  }
-}
-
-async function probeDetachedClose() {
-  const healthy = "healthy-root"
-  const stuck = "detached-stuck"
-  const kernel = new (class extends Kernel {
-    override postMessage(message: KernelWorkerRequest): void {
-      if (message.type !== "init") return super.postMessage(message)
-      const mounts = message.config.mounts.concat({
-        at: "/stuck",
-        type: "diskfs",
-        workspace: stuck,
-        backend: "opfs",
-        createMountPoint: true,
-      })
-      super.postMessage({ ...message, config: { ...message.config, mounts } })
-    }
-  })()
-  const fs = new SharedFilesystem({
-    storage: "opfs",
-    name: healthy,
-    worker: () => kernel as unknown as Worker,
-    opfsIo: () => new PageWorker("fixture", { name: "waffle-opfs-io" }) as unknown as Worker,
-  })
-  await fs.ready()
-  // Leave the acknowledged write pending until the test explicitly flushes it.
-  ;(Reflect.get(kernel.kernel, "unsubAutoSync") as () => void)()
-  const [healthyIo, stuckIo] = PageWorker.io
-  if (!healthyIo || !stuckIo) throw new Error("Expected an I/O Worker for each workspace")
-  const root = await fs.root("/stuck")
-  const mount = fs.mounts.list().find(({ volume }) => volume === `diskfs:${stuck}`)!
-  await fs.mounts.unmount(mount.id, { detach: true })
-  healthyIo.commits = 0
-  const write = await fs.host.writeFile("/pending.txt", new TextEncoder().encode("kept"), {
-    durable: false,
-  })
-  const commitsBeforeClose = healthyIo.commits
-  const lock = `waffle-diskfs-lock-${stuck}`
-  const heldBefore = locks.held(lock)
-  const received = Promise.withResolvers<void>()
-  stuckIo.onUnansweredClose = () => received.resolve()
-  const stopped = Promise.withResolvers<void>()
-  stuckIo.onTerminate = () => stopped.resolve()
-  const remote = Reflect.get(Reflect.get(kernel.kernel, "remote"), "objects") as Map<number, object>
-  const handlesBeforeClose = remote.size
-  const clock = holdCloseDeadline(stuckIo)
-  try {
-    const closing = root.close().then(
-      () => "ok",
-      (error: Error) => `${(error as { errno?: string }).errno}: ${error.message}`,
-    )
-    await received.promise
-    await clock.expire()
-    const closed = await closing
-    const rootHandleReleased = remote.size === handlesBeforeClose - 1
-    await stopped.promise
-    const flushed = await outcome(fs.flush())
-    const text = await fs.readText("/pending.txt").catch((error) => error.constructor.name)
-    return {
-      closed,
-      rootHandleReleased,
-      write,
-      commitsBeforeClose,
-      committed: healthyIo.commits > commitsBeforeClose,
-      flushed,
-      text,
-      heldBefore,
-      heldAfter: locks.held(lock),
-      healthyLeaseHeld: locks.held(`waffle-diskfs-lock-${healthy}`),
-      healthyWorkerRunning: !healthyIo.terminated,
-      ownerLost: fs.ownershipLost,
-      terminateCalls: stuckIo.terminateCalls,
-    }
-  } finally {
-    clock.restore()
-    await fs.dispose().catch(() => {})
-  }
-}
-
 /** Hold the kernel's "retire" request to the page until the probe delivers it. */
 function holdRetire() {
   const sent = Promise.withResolvers<() => void>()
@@ -549,12 +266,13 @@ async function drain(turns = 20) {
 }
 
 /**
- * Time out the close of a page-owned root while a successor already waits on its workspace
- * lock, and hold the kernel's "retire" request before the page sees it. The successor must not
- * get the lock until the page has stopped the old I/O Worker; then it reads the acknowledged write.
+ * Unmount a page-owned root while a successor already waits on its workspace lock, and hold the
+ * kernel's "retire" request before the page sees it. The old I/O Worker still holds the volume's
+ * handles, so the successor must not get the lock until the page has stopped that Worker; then it
+ * reads the acknowledged write.
  */
 async function probeLockHandoff() {
-  const name = "opfs-close-timeout-handoff"
+  const name = "opfs-retire-handoff"
   const lock = `waffle-diskfs-lock-${name}`
   const fs = new SharedFilesystem({ storage: "opfs", name, worker: "./kernel-worker.js" })
   await fs.ready()
@@ -563,8 +281,6 @@ async function probeLockHandoff() {
   for (const mount of support.toReversed()) await fs.mounts.unmount(mount.id)
   const events: string[] = []
   const io = PageWorker.io[0]!
-  const received = Promise.withResolvers<void>()
-  io.onUnansweredClose = () => received.resolve()
   io.onTerminate = () => events.push("old worker terminated")
   const request = locks.request.bind(locks)
   locks.request = (lockName, options, callback) =>
@@ -584,12 +300,9 @@ async function probeLockHandoff() {
     await Bun.sleep(1)
   }
   const retire = holdRetire()
-  const clock = holdCloseDeadline(io)
   try {
     let unmountSettled = false
     const unmounting = outcome(fs.mounts.unmount(root!.id)).finally(() => (unmountSettled = true))
-    await received.promise
-    await clock.expire()
     const deliver = await retire.sent
     await drain()
     const whileRetireHeld = {
@@ -608,7 +321,6 @@ async function probeLockHandoff() {
       ownerLost: fs.ownershipLost,
     }
   } finally {
-    clock.restore()
     retire.restore()
     await successor.dispose().catch(() => {})
     await fs.dispose().catch(() => {})
@@ -616,14 +328,12 @@ async function probeLockHandoff() {
 }
 
 /**
- * Close a page-owned OPFS root whose I/O Worker then fails, and report whether only that volume
- * ended. `after-deadline` and `mid-close` detach the root behind an open reference, mount an
- * IndexedDB replacement and close the reference; the Worker fails after the close deadline (the
- * page reports "lost" before it handles "retire") or after it received the close but before the
- * deadline. `last-volume` unmounts the root, the only volume, and fails the Worker mid-close; the
- * replacement mounts afterwards.
+ * Close a page-owned OPFS root whose I/O Worker then fails before the page handles the kernel's
+ * "retire", and report whether only that volume ended. `detached` detaches the root behind an
+ * open reference, mounts a replacement workspace and closes the reference. `last-volume` unmounts
+ * the root, the only volume; the replacement mounts afterwards.
  */
-async function probeLossWhileRetiring(mode: "after-deadline" | "mid-close" | "last-volume") {
+async function probeLossWhileRetiring(mode: "detached" | "last-volume") {
   const name = `opfs-loss-while-retiring-${mode}`
   const lock = `waffle-diskfs-lock-${name}`
   const { id: replacement } = await createBrowserWorkspacesApi().create({ name: "replacement" })
@@ -632,25 +342,18 @@ async function probeLossWhileRetiring(mode: "after-deadline" | "mid-close" | "la
   const [root, ...support] = fs.mounts.list()
   for (const mount of support.toReversed()) await fs.mounts.unmount(mount.id)
   const io = PageWorker.io.at(-1)!
-  const received = Promise.withResolvers<void>()
-  io.onUnansweredClose = () => received.resolve()
   const reference = mode === "last-volume" ? undefined : await fs.root("/")
   if (reference) {
     await fs.mounts.unmount(root!.id, { detach: true })
     await fs.mounts.mount({ at: "/", type: "diskfs", workspace: replacement })
   }
   const retire = holdRetire()
-  const clock = holdCloseDeadline(io)
   try {
     let closeSettled = false
     const closing = outcome(reference ? reference.close() : fs.mounts.unmount(root!.id)).finally(
       () => (closeSettled = true),
     )
-    await received.promise
-    if (mode === "after-deadline") {
-      await clock.expire()
-      await retire.sent
-    }
+    await retire.sent
     io.fail()
     await drain()
     const afterLoss = { closeSettled, lockHeld: locks.held(lock), ownerLost: fs.ownershipLost }
@@ -668,19 +371,18 @@ async function probeLossWhileRetiring(mode: "after-deadline" | "mid-close" | "la
       terminateCalls: io.terminateCalls,
     }
   } finally {
-    clock.restore()
     retire.restore()
     await fs.dispose().catch(() => {})
   }
 }
 
 /**
- * With a 2-handle runtime budget that the page-owned root fills, unmount the root while its I/O
- * Worker never answers close, and hold the kernel's "retire" request. Either the close times out
- * (the Worker may still hold every handle) or the Worker is lost (the page stops it and confirms).
- * A second OPFS workspace may spend the root's reservation only once the old Worker is retired.
+ * With a 2-handle runtime budget that the page-owned root fills, unmount the root and hold the
+ * kernel's "retire" request. Either the Worker lives on (it still holds every handle) or it is
+ * lost (the page stops it and confirms). A second OPFS workspace may spend the root's reservation
+ * only once the old Worker is retired.
  */
-async function probeCloseHandleBudget(mode: "timeout" | "lost") {
+async function probeCloseHandleBudget(mode: "held" | "lost") {
   configureRuntimeOpfsHandleBudget(2)
   const name = `opfs-close-budget-${mode}`
   const CatalogKernel = kernelWorkerClass({
@@ -717,16 +419,11 @@ async function probeCloseHandleBudget(mode: "timeout" | "lost") {
   for (const mount of support.toReversed()) await fs.mounts.unmount(mount.id)
   const beforeClose = await mountSecond("/second")
   const io = PageWorker.io[0]!
-  const received = Promise.withResolvers<void>()
-  io.onUnansweredClose = () => received.resolve()
   const retire = holdRetire()
-  const clock = holdCloseDeadline(io)
   try {
     const unmounting = outcome(fs.mounts.unmount(root!.id))
-    await received.promise
-    if (mode === "timeout") await clock.expire()
-    else io.fail()
     const deliver = await retire.sent
+    if (mode === "lost") io.fail()
     await drain()
     const whileRetireHeld = { reserved: budget.reservedHandles, mount: await mountSecond("/") }
     deliver()
@@ -743,46 +440,31 @@ async function probeCloseHandleBudget(mode: "timeout" | "lost") {
       ownerLost: fs.ownershipLost,
     }
   } finally {
-    clock.restore()
     retire.restore()
     await fs.dispose().catch(() => {})
   }
 }
 
 switch (process.argv[2]) {
-  case "budget-timeout":
+  case "budget-held":
   case "budget-lost":
     console.log(
       JSON.stringify(
-        await probeCloseHandleBudget(process.argv[2] === "budget-lost" ? "lost" : "timeout"),
+        await probeCloseHandleBudget(process.argv[2] === "budget-lost" ? "lost" : "held"),
       ),
     )
     process.exit(0)
-  case "after-deadline":
-  case "mid-close":
+  case "detached":
   case "last-volume":
     console.log(JSON.stringify(await probeLossWhileRetiring(process.argv[2])))
     process.exit(0)
   case "handoff":
     console.log(JSON.stringify(await probeLockHandoff()))
     process.exit(0)
-  case "unmount":
-  case "dispose":
-  case "takeover":
-    console.log(JSON.stringify(await probeUnansweredClose(process.argv[2])))
-    process.exit(0)
-  case "detached":
-    console.log(JSON.stringify(await probeDetachedClose()))
-    process.exit(0)
   case undefined:
   default:
     // The remaining probes are selected below.
     break
-}
-
-if (process.argv[2] === "kernel-close-loss") {
-  console.log(JSON.stringify(await probeLossDuringKernelClose()))
-  process.exit(0)
 }
 
 const result = {

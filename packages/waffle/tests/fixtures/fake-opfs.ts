@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+
 /**
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
  * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
@@ -48,6 +50,26 @@ export interface FakeOpfsHooks {
   onRemoveEntry?(path: string): void
 }
 
+/**
+ * The sync handles one agent, such as a fake I/O Worker, opened. A browser releases them all when
+ * the agent's Worker stops, without a `close()` call: `release()` does the same.
+ */
+export class SyncHandleOwner {
+  private readonly releases = new Set<() => void>()
+
+  adopt(release: () => void): void {
+    this.releases.add(release)
+  }
+
+  release(): void {
+    for (const release of this.releases) release()
+    this.releases.clear()
+  }
+}
+
+/** The agent whose code is running: a sync handle opened now belongs to it. */
+export const syncHandleOwners = new AsyncLocalStorage<SyncHandleOwner>()
+
 /** Each handle's path from the root, which `isSameEntry` compares. */
 const handlePaths = new WeakMap<object, string>()
 
@@ -58,6 +80,13 @@ function isSameEntry(handle: object, other: unknown): boolean {
 
 function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
   let closed = false
+  const release = () => {
+    if (closed) return false
+    closed = true
+    file.locked = false
+    return true
+  }
+  syncHandleOwners.getStore()?.adopt(release)
   return {
     getSize(): number {
       hooks.read?.(name)
@@ -87,10 +116,7 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
     },
     flush: () => hooks.flush?.(name),
     close: () => {
-      if (closed) return
-      closed = true
-      file.locked = false
-      hooks.close?.(name)
+      if (release()) hooks.close?.(name)
     },
   }
 }

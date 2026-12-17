@@ -3,12 +3,12 @@ import type { GuestReply, GuestRequest } from "./guest.ts"
 import type { GuestStep } from "./workloads.ts"
 
 /** The timed workloads; one run performs them in this order. */
-export type Workload = "install" | "vite" | "scan" | "reopen" | "edit" | "hot" | "save"
+export type Workload = "install" | "vite" | "scan" | "reopen" | "edit" | "hot" | "save" | "dispose"
 export type Backend = "opfs"
 
 export interface WorkloadSample {
   readonly workload: Workload
-  /** Time the workload took, as its guest (or, for `reopen`, the page) saw it. */
+  /** Time the workload took, as its guest (or, for `reopen` and `dispose`, the page) saw it. */
   readonly ms: number
   /** Time a whole-runtime sync then took to make the workload's writes durable. */
   readonly settleMs: number
@@ -22,11 +22,11 @@ export interface WorkloadSample {
 
 /**
  * What one fresh browser profile runs. `project` chains install, vite, scan and reopen, which
- * build on each other. `edit`, `hot` and `save` each start on an empty volume. `mixed` replays all
- * of them back to back in one profile, as a user session would, so storage-engine state from the
- * earlier workloads carries into the later ones.
+ * build on each other. `edit`, `hot`, `save` and `dispose` each start on an empty volume. `mixed`
+ * replays all but `dispose` back to back in one profile, as a user session would, so
+ * storage-engine state from the earlier workloads carries into the later ones.
  */
-export type Session = "project" | "edit" | "hot" | "save" | "mixed"
+export type Session = "project" | "edit" | "hot" | "save" | "dispose" | "mixed"
 
 export interface BenchRequest {
   readonly backend: Backend
@@ -168,6 +168,27 @@ async function saveSession(guest: Guest, request: BenchRequest): Promise<Workloa
   })
 }
 
+/**
+ * Write a 64 MiB file, so the volume's I/O Worker holds a handle on each of its extents and on
+ * `meta`, make it durable, then time the kernel's disposal: its final commit, its volume's close
+ * and the proven stop of both Workers.
+ */
+async function disposeSession(guest: Guest, request: BenchRequest): Promise<WorkloadSample[]> {
+  const fs = await reopened(request.backend, `vfs-bench-${request.tag}-dispose`)
+  let disposed = false
+  try {
+    const reply = await guest.step(fs, "huge-setup")
+    await settle(fs)
+    const started = performance.now()
+    disposed = true
+    await fs.dispose()
+    const ms = performance.now() - started
+    return [{ workload: "dispose", ms, settleMs: 0, calls: reply.calls, bytes: reply.bytes }]
+  } finally {
+    if (!disposed) await fs.dispose()
+  }
+}
+
 /** The mixed sequence's second half: edit, hot traffic and durable saves on one kernel. */
 async function dataSession(guest: Guest, request: BenchRequest): Promise<WorkloadSample[]> {
   const name = `vfs-bench-${request.tag}-data`
@@ -200,6 +221,7 @@ const SESSIONS: Record<
   edit: editSession,
   hot: hotSession,
   save: saveSession,
+  dispose: disposeSession,
   mixed: mixedSession,
 }
 

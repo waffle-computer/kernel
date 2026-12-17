@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "../vfs/diskfs/opfs-io-worker.js"
-import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   MIN_RUNTIME_OPFS_HANDLES,
@@ -96,12 +95,8 @@ describe("OPFS disk ending after lost storage", () => {
   })
 
   test("closing rejects a request still pending with the loss", async () => {
-    const { worker, disk, pending, loss } = await lostWithPendingRead()
-    const closing = disk.close()
-    const close = await worker.request()
-    expect(close.kind).toBe(OpfsIoKind.CLOSE)
-    worker.reply({ id: close.id, ok: true })
-    await closing
+    const { disk, pending, loss } = await lostWithPendingRead()
+    await disk.close()
     expect(await pending).toBe(loss)
   })
 

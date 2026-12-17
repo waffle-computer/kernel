@@ -104,36 +104,59 @@ test("a dirty trim failure fences the driver before the grant fails", async () =
   await driver.release()
 })
 
-test.each(["during trim", "during close"])(
-  "throwing close %s keeps the full grant until exit",
-  async (trim) => {
-    const closed: string[] = []
-    const { disk, host, worker, owner } = await volume(4, {
-      close(name) {
-        closed.push(name)
-        if (name === "e0") throw new Error("close failed")
-      },
-    })
-    await disk.provisionExtent(0)
-    await disk.provisionExtent(1)
-    const peer = borrower(host)
-    if (trim === "during trim")
-      expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
-    expect(await rejection(disk.close())).toMatchObject({ errno: Errno.EIO })
-    expect(closed).toEqual(["e0", "e1", "meta"])
-    expect(disk.handlesClosed).toBe(false)
-    worker.delayExit = true
-    const retired = owner.stop(false)
-    try {
-      expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
-      expect(host.reservedHandles).toBe(4)
-    } finally {
-      worker.exit()
-      await retired
-    }
-    expect((await peer.open()).maxHandles).toBe(4)
-  },
-)
+test("a throwing close during trim keeps the full grant until exit", async () => {
+  const closed: string[] = []
+  const { disk, host, worker, owner } = await volume(4, {
+    close(name) {
+      closed.push(name)
+      if (name === "e0") throw new Error("close failed")
+    },
+  })
+  await disk.provisionExtent(0)
+  await disk.provisionExtent(1)
+  const peer = borrower(host)
+  expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
+  expect(closed).toEqual(["e0"])
+  worker.delayExit = true
+  const retired = owner.stop(false)
+  try {
+    expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    worker.exit()
+    await retired
+  }
+  expect((await peer.open()).maxHandles).toBe(4)
+})
+
+test("a disk close leaves every handle to the Worker, whose proven exit returns the grant", async () => {
+  const closed: string[] = []
+  const { disk, host, worker, owner } = await volume(4, {
+    close(name) {
+      closed.push(name)
+    },
+  })
+  await disk.provisionExtent(0)
+  await disk.provisionExtent(1)
+  const reading = disk.readMeta(0, new Uint8Array(BLOCK_SIZE))
+  await disk.close()
+  expect(await rejection(reading)).toMatchObject({ errno: Errno.EIO })
+  expect(await rejection(disk.readMeta(0, new Uint8Array(BLOCK_SIZE)))).toMatchObject({
+    errno: Errno.EIO,
+  })
+  expect(closed).toEqual([])
+  worker.delayExit = true
+  const retired = owner.stop(false)
+  const peer = borrower(host)
+  try {
+    expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    worker.exit()
+    await retired
+  }
+  expect((await peer.open()).maxHandles).toBe(4)
+})
 
 test("a failed stop cannot be trimmed before the retry proves exit", async () => {
   const host = new OpfsIoHost(4)
@@ -174,82 +197,6 @@ test("a lost catalog trim reply cannot donate permits to a later request", async
   expect((await peer.open()).maxHandles).toBe(4)
 })
 
-test("the close watchdog waits behind queued I/O and trim, then observes eight-handle chunks", async () => {
-  const { disk, host, worker, lease } = await volume(32)
-  for (let i = 0; i < 17; i++) await disk.provisionExtent(i)
-  const engine = worker.engine!
-  const handle = engine.handle.bind(engine)
-  const order: string[] = []
-  const trim = engine.trim.bind(engine)
-  engine.trim = (cap) => {
-    order.push("trim")
-    return trim(cap)
-  }
-  const gate = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
-  engine.handle = async (req) => {
-    entered.resolve()
-    await gate.promise
-    order.push(req.kind)
-    return handle(req)
-  }
-  const read = disk.readMeta(0, new Uint8Array(BLOCK_SIZE))
-  await entered.promise
-  const received = nextMessage(worker.trims!)
-  const grant = borrower(host).open()
-  await received
-  const notices: string[] = []
-  lease.opfsPort.addEventListener("message", ({ data }) => {
-    if (data.type) notices.push(data.type)
-  })
-  jest.useFakeTimers()
-  const closing = disk.close()
-  jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
-  gate.resolve()
-  await Promise.all([read, grant, closing])
-  expect(order).toEqual(["read-meta", "trim", "close"])
-  expect(notices).toEqual([OpfsMessage.STARTED, OpfsMessage.PROGRESS, OpfsMessage.PROGRESS])
-  expect(disk.handlesClosed).toBe(true)
-})
-
-test("a slow close completes on its reply, however long the Worker took after starting", async () => {
-  const { disk, lease } = await volume(8)
-  for (let i = 0; i < 7; i++) await disk.provisionExtent(i)
-  jest.useFakeTimers()
-  lease.opfsPort.addEventListener("message", ({ data }) => {
-    if (data.type === OpfsMessage.STARTED) jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
-  })
-  await disk.close()
-  expect(disk.handlesClosed).toBe(true)
-  expect(disk.faulted).toBe(false)
-})
-
-test("an active close whose final answer disappears expires after its last progress", async () => {
-  const { disk, worker, lease } = await volume(8)
-  for (let i = 0; i < 7; i++) await disk.provisionExtent(i)
-  const post = worker.port!.postMessage.bind(worker.port!)
-  worker.port!.postMessage = (msg) => {
-    if (msg.type) post(msg)
-  }
-  jest.useFakeTimers()
-  const progressed = Promise.withResolvers<void>()
-  lease.opfsPort.addEventListener("message", ({ data }) => {
-    if (data.type === OpfsMessage.STARTED) jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
-    if (data.type === OpfsMessage.PROGRESS) progressed.resolve()
-  })
-  let ended = false
-  const closing = rejection(disk.close()).finally(() => {
-    ended = true
-  })
-  await progressed.promise
-  jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
-  await new Promise<void>((resolve) => queueMicrotask(resolve))
-  expect(ended).toBe(false)
-  jest.advanceTimersByTime(1)
-  expect(await closing).toMatchObject({ message: expect.stringContaining("close timed out") })
-  expect(disk.handlesClosed).toBe(false)
-})
-
 test("an owner with a smaller limit trims its own grant before borrowing again", async () => {
   const host = new OpfsIoHost(12)
   const peer = borrower(host)
@@ -285,15 +232,12 @@ test("an invalid trim is answered and a valid trim can precede OPEN", async () =
   expect(await trim(2)).toBe(true)
 })
 
-test.each(["faulted", "closed", "uncertain close"])(
+test.each(["faulted", "closed"])(
   "trim returns without a fault receipt or the queue deadline for a volume in state %s",
   async (state) => {
     const { disk, worker, owner, host, lease } = await volume(4, {
       flush() {
         if (state === "faulted") throw new Error("failed to flush")
-      },
-      close() {
-        if (state === "uncertain close") throw new Error("failed to close")
       },
     })
     if (state === "faulted") {
@@ -301,8 +245,6 @@ test.each(["faulted", "closed", "uncertain close"])(
       expect(disk.faulted).toBe(true)
     }
     if (state === "closed") await disk.close()
-    if (state === "uncertain close")
-      expect(await rejection(disk.close())).toMatchObject({ errno: Errno.EIO })
     const notices: unknown[] = []
     lease.opfsPort.onmessage = (event) => notices.push(event.data)
     // No receipt and no timer advancement. Both queued requests must still settle.
