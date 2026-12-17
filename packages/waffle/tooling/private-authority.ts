@@ -73,8 +73,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker only: publishes process counters in the process directory.",
   "proc/owner/doorbell.ts": "Process-owner Worker only: its doorbell scan never runs guest code.",
   "proc/owner/wake.ts": "Process-owner Worker only: its untimed waits and lost-wake backstop tick.",
-  "proc/owner/pipe-directory.ts": "Process-owner Worker only: its pipe registrations by id.",
-  "proc/owner/pipe-fence.ts": "Process-owner Worker only: its named-pipe registration fence.",
+  "proc/owner/pipes/directory.ts": "Process-owner Worker only: its pipe registrations by id.",
+  "proc/owner/pipes/fence.ts": "Process-owner Worker only: its named-pipe registration fence.",
   "proc/owner/spawn.ts": "Process-owner Worker spawn turns; guests import only its request type.",
   "proc/owner/host-spawn.ts":
     "Page-side spawn producer for command roots, not imported by the guest bootstrap.",
@@ -88,6 +88,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker SIGCHLD, zero-window auto-reap, and startup receipt owner; guests never import it.",
   "proc/owner/timers.ts":
     "Process-owner Worker ITIMER_REAL and POSIX timer store; guests never import it.",
+  "proc/owner/limits/store.ts":
+    "Process-owner Worker resource-limit store; guests never import it.",
   "proc/owner/exact-stage.ts":
     "Process-owner Worker exact-table spawn staging; guests never import it.",
   "proc/owner/continuation/transport.ts":
@@ -238,6 +240,7 @@ export const enforcedModules = [
   "proc/abi/event-streams.ts",
   "proc/abi/poll.ts",
   "proc/abi/ppoll.ts",
+  "proc/abi/prlimit.ts",
   "proc/abi/process-control.ts",
   "proc/abi/signal-dispatcher.ts",
   "proc/abi/signal-handlers.ts",
@@ -287,6 +290,7 @@ export const enforcedModules = [
   "proc/owner/client-lane.ts",
   "proc/owner/request-codec.ts",
   "proc/owner/timer-codec.ts",
+  "proc/owner/limits/codec.ts",
   "proc/owner/thread-codec.ts",
   "proc/owner/thread-signals/pending.ts",
   "proc/owner/wire-io.ts",

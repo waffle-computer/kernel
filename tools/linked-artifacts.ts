@@ -49,6 +49,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-statfs-parity",
       "libc-signals-parity",
       "libc-clock-parity",
+      "libc-resource-limits",
     ],
   },
   {
@@ -114,6 +115,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-fork-start-command",
       "libc-fork-proc",
       "libc-fork-self",
+      "libc-fork-limits",
       "procfs-comm",
     ],
   },

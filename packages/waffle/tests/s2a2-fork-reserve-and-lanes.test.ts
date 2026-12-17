@@ -93,7 +93,8 @@ test("Gate 1: pre-import SharedArrayBuffer interceptor proves zero owner SABs ac
     const { ProcessIdentityAllocator } = await import(${JSON.stringify(`${procDir}/identity.ts`)});
     const { allocateOwnerRequestArea, OwnerLaneView, OwnerRequestLane } = await import(${JSON.stringify(`${procDir}/owner/lane.ts`)});
     const { LaneKernel } = await import(${JSON.stringify(`${procDir}/owner/kernel-lane.ts`)});
-    const { OwnerPipeDirectory } = await import(${JSON.stringify(`${procDir}/owner/pipe-directory.ts`)});
+    const { OwnerPipeDirectory } = await import(${JSON.stringify(`${procDir}/owner/pipes/directory.ts`)});
+    const { OwnerLimits } = await import(${JSON.stringify(`${procDir}/owner/limits/store.ts`)});
     const { serveForkReserve, serveForkCancel, serveForkExit, serveForkExec } = await import(${JSON.stringify(`${procDir}/owner/fork.ts`)});
     const { createLogicalStopStore } = await import(${JSON.stringify(`${procDir}/owner/stop.ts`)});
     const { writeOwnerForkReserveFixed, writeOwnerForkCancelFixed, writeOwnerForkExitFixed, decodeOwnerRequestFrame } = await import(${JSON.stringify(`${procDir}/owner/request-codec.ts`)});
@@ -156,7 +157,7 @@ test("Gate 1: pre-import SharedArrayBuffer interceptor proves zero owner SABs ac
       root: {
         key: 1, directory: root.directory, identity: root.identity, identities,
         pipes, pipeRegistry: pipes.handle(), pipeDirectory: new OwnerPipeDirectory(),
-        vfsAllocator, ttyTable, ttys, jobControl: createLogicalStopStore(),
+        vfsAllocator, ttyTable, ttys, jobControl: createLogicalStopStore(), limits: new OwnerLimits(),
       },
       handle: { directory: root.directory, slot: root.slot, pid: root.pid },
       generation: 1, contextKey: 1, vfsLaneId: 10,

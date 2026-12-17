@@ -339,6 +339,8 @@ export interface Dup2SlotOptions {
   readonly cloexec?: boolean
   /** Close the source slot in the same kernel turn. */
   readonly move?: boolean
+  /** Whether `RLIMIT_NOFILE` bounds `newFd` (`Dup2Flag.UNLIMITED` without it). */
+  readonly limited: boolean
   readonly expectedSrcIncarnation?: number
   readonly expectedDestIncarnation?: number
   /**
@@ -361,6 +363,7 @@ export function dup2Slot(
 ): SlotDescription {
   let flags = options.cloexec ? OpenFlagBit.CLOEXEC : 0
   if (options.move) flags |= Dup2Flag.MOVE
+  if (!options.limited) flags |= Dup2Flag.UNLIMITED
   if (options.replacedHold) flags |= Dup2Flag.REPLACED_HELD
   const reply = client.invokeSync(
     VfsOpcode.DUP2,

@@ -25,7 +25,7 @@ import { readOutcome, selectOutcome, type OutcomeWord } from "../outcome.js"
 import { attachPipePublicationRegistry } from "../pipes.js"
 import { wakeParkWord } from "../signals.js"
 import { spawnError } from "../start-failure.js"
-import { HOST_TTY_IMAGE_KEY, type TtyCaller } from "../tty/caller.js"
+import type { TtyCaller } from "../tty/caller.js"
 import { TtyController, type TtyParkContext } from "../tty/controller.js"
 import { allocateTtyTable } from "../tty/table.js"
 import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../types.js"
@@ -64,8 +64,8 @@ import {
   OwnerRequestKind,
   type OwnerRequestBody,
 } from "./request-codec.js"
-import { OwnerPipeDirectory } from "./pipe-directory.js"
-import { NamedPipeFence, OwnerFaulted, namedPipeIds } from "./pipe-fence.js"
+import { OwnerPipeDirectory } from "./pipes/directory.js"
+import { NamedPipeFence, OwnerFaulted, namedPipeIds } from "./pipes/fence.js"
 import {
   addImagePark,
   adoptImageTtyTransfers,
@@ -132,6 +132,7 @@ import {
   serveChildConfirmed,
 } from "./sigchld.js"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
+import { OwnerLimits, serveLimitOwnerRequest } from "./limits/store.js"
 import {
   hasThreadSignals,
   serveThreadRequest,
@@ -373,12 +374,14 @@ export class ProcessOwnerService {
               const owner = this.roots.get(message.key)
               return owner ? isLogicalProcessStopped(owner, logicalPid) : false
             },
+            threadLimit: (logicalPid) => root.limits.threadLimit(logicalPid),
             // A shared signal the main image blocks may be the started thread's to take.
             granted: (pid) => {
               const owner = this.roots.get(message.key)
               if (owner) routeRowSignals(owner, pid)
             },
           }),
+          limits: new OwnerLimits(),
           vfsAllocator: message.vfsAllocator,
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
@@ -498,25 +501,13 @@ export class ProcessOwnerService {
         this.handleTtyLifecycleExit(message.root)
         return
       case OwnerControlType.HOST_TTY_OPEN:
-        this.hostTty.open(message)
-        return
       case OwnerControlType.HOST_TTY_WRITE:
-        this.hostTty.write(message)
-        return
       case OwnerControlType.HOST_TTY_READ:
-        this.hostTty.read(message)
-        return
       case OwnerControlType.HOST_TTY_READ_CANCEL:
-        this.hostTty.cancelRead(message)
-        return
       case OwnerControlType.HOST_TTY_RESIZE:
-        this.hostTty.resize(message)
-        return
       case OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN:
-        this.hostTty.closeAndDrain(message)
-        return
       case OwnerControlType.HOST_TTY_CLOSE:
-        this.roots.get(message.root)?.ttys.closeHold(HOST_TTY_IMAGE_KEY, message.endpointId)
+        this.hostTty.handle(message)
         return
       case OwnerControlType.FORK_CONTEXT_FENCED:
       case OwnerControlType.FORK_CONTEXT_RESUMED:
@@ -1141,6 +1132,10 @@ export class ProcessOwnerService {
           emitRefused = false
           checkSignalCaller(image)
           ;({ result, replyPayload } = serveTimerOwnerRequest(image, frame))
+          break
+        case OwnerRequestKind.PRLIMIT:
+          emitRefused = false
+          ;({ result, replyPayload } = serveLimitOwnerRequest(image, frame))
           break
         case OwnerRequestKind.TTY_OPENPT:
         case OwnerRequestKind.TTY_OPEN_PEER:

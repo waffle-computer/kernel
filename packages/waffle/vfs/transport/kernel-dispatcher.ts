@@ -57,6 +57,7 @@ import {
   AuthorityOpcode,
   CloseFlag,
   DoorbellState,
+  DupFlag,
   ERRNO_NONE,
   ERRNO_OWNER_LOST,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
@@ -1117,14 +1118,15 @@ export class VfsKernelDispatcher {
 
   private async handleDup(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
     const proc = this.processTable.requireProcess(state.activeContextKey)
-    const cloexec = (req.flags & 1) !== 0
-    const hasAttenuate = (req.flags & 2) !== 0
+    const cloexec = (req.flags & DupFlag.CLOEXEC) !== 0
+    const hasAttenuate = (req.flags & DupFlag.ATTENUATE) !== 0
+    const hasMinimum = (req.flags & DupFlag.MINIMUM) !== 0
     const expectedSrcIncarnation = req.arg1 !== 0n ? Number(req.arg1) : undefined
     const attenuateWasiBase = hasAttenuate ? req.arg2 : undefined
     const newFd = proc.fds.dup(
       Number(BigInt.asUintN(32, req.arg0)),
       {
-        minFd: Number(BigInt.asUintN(32, req.arg0 >> 32n)),
+        minFd: hasMinimum ? Number(BigInt.asUintN(32, req.arg0 >> 32n)) : undefined,
         cloexec,
         expectedSrcIncarnation,
         attenuateWasiBase,

@@ -45,6 +45,7 @@ export const NODE_HOST_LIBC_FIXTURES = [
   "libc-statfs-parity",
   "libc-signals-parity",
   "libc-clock-parity",
+  "libc-resource-limits",
   "libc-sjlj",
   "s1b-signal-dispatch",
   "s2a-sigchld-waitid",

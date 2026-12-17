@@ -550,13 +550,15 @@ function applyExactDup2(
   const replaced = state.table.get(newFd)
   if (source.kind !== ResourceKind.VFS) {
     if (replaced?.kind === ResourceKind.VFS) releaseKernelFdRef(state, replaced.kernelFd)
+    state.hasFallibleKernelPrefix = true
     state.table.set(newFd, {
       ...source,
       implicitPreopen: false,
       namedPreopen: source.preopen !== undefined,
       cloexec: false,
     })
-    if (trackGuestFds) state.kernelActions.push({ kind: StageActionKind.GUEST_DUP2, oldFd, newFd })
+    // Sent even when no later open looks names up: the kernel checks `newFd` against the limit.
+    state.kernelActions.push({ kind: StageActionKind.GUEST_DUP2, oldFd, newFd })
     return undefined
   }
   const reuseInPlace = canReuseTargetKernelFd(state, replaced)
@@ -565,10 +567,12 @@ function applyExactDup2(
     : allocateKernelFd(state)
   if (targetKernelFd instanceof ProcessError) return targetKernelFd
   state.needsKernelStage = true
+  state.hasFallibleKernelPrefix = true
   state.kernelActions.push({
     kind: StageActionKind.DUP2,
     oldFd: source.kernelFd,
     newFd: targetKernelFd,
+    guestFd: newFd,
   })
   if (!reuseInPlace && replaced?.kind === ResourceKind.VFS)
     releaseKernelFdRef(state, replaced.kernelFd)
