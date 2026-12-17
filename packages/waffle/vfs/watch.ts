@@ -135,16 +135,15 @@ export interface IndexedWatch {
  * can cover any folder, so every change visits all of those.
  */
 export class WatchIndex<T extends IndexedWatch> {
-  /** In opening order. */
-  readonly all: ReadonlySet<T>
   private readonly open = new Set<T>()
   private readonly recursive = new Set<T>()
   private readonly byFolder = new Map<InodeId, Set<T>>()
   private readonly byIdentity = new Map<InodeId, Set<T>>()
   private pathWatchCount = 0
 
-  constructor() {
-    this.all = this.open
+  /** In opening order. */
+  get all(): ReadonlySet<T> {
+    return this.open
   }
 
   /** Watches that report paths, recursive or not; identity watches report none. */
