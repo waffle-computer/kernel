@@ -3,6 +3,7 @@ import type {
   SharedFilesystemOptions,
   SharedFilesystemState,
 } from "../../browser/shared-fs-state.js"
+import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
 import type { OwnerLoss } from "../../vfs/runtime-error.js"
 import type { FakeBrowserStorage } from "./fake-browser-storage.js"
 import { testOpfsWorker } from "./opfs-worker.js"
@@ -39,6 +40,19 @@ export function openOpfsVolume(
   fs.onOwnershipLost = (loss) => losses.push(loss)
   cleanup.push(() => fs.dispose())
   return { fs, losses, deliver: (data) => kernel.deliver(data) }
+}
+
+/**
+ * Lose a volume's storage while it opens: its `meta` is gone by the time it is read back. `dir`
+ * names the one volume to lose; without it every volume is lost.
+ */
+export function loseAtStartup(storage: FakeBrowserStorage, lost?: () => void, dir = ""): void {
+  storage.hooks.onReadFile = (path) => {
+    if (!path.startsWith(`${DISKFS_OPFS_ROOT}/${dir}`)) return
+    if (!path.endsWith(`/${DISKFS_OPFS_META}`)) return
+    lost?.()
+    throw new DOMException("A requested file could not be found", "NotFoundError")
+  }
 }
 
 /** Resolves with the filesystem's state once it has failed. */

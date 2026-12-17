@@ -18,6 +18,7 @@ import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import {
   failedState,
   lockReleased,
+  loseAtStartup,
   openOpfsVolume,
   type OpenVolume,
 } from "./fixtures/opfs-volume.js"
@@ -338,11 +339,6 @@ test("an unchanged volume never reports a loss", async () => {
   expect(await names(disks(storage))).toEqual([volume.dir])
 })
 
-/** Whether `path` is some volume's `meta` under the disks root. */
-function isVolumeMeta(path: string): boolean {
-  return path.startsWith(`${DISKFS_OPFS_ROOT}/`) && path.endsWith(`/${DISKFS_OPFS_META}`)
-}
-
 test("storage-lost releases the workspace lock", async () => {
   const storage = withBrowserStorage()
   const volume = await mounted(storage, "identity-lock")
@@ -353,15 +349,6 @@ test("storage-lost releases the workspace lock", async () => {
   // The volume closes its handles on the old files, then lets the lock go, on its own.
   await lockReleased(storage, workspaceLockName(volume.dir))
 })
-
-/** Lose the volume's storage while it opens: its `meta` is gone by the time it is read back. */
-function loseAtStartup(storage: FakeBrowserStorage, lost?: () => void): void {
-  storage.hooks.onReadFile = (path) => {
-    if (!isVolumeMeta(path)) return
-    lost?.()
-    throw new DOMException("A requested file could not be found", "NotFoundError")
-  }
-}
 
 test("storage lost while the filesystem starts rejects its startup with OWNER_LOST", async () => {
   const storage = withBrowserStorage()
@@ -412,6 +399,29 @@ test("a runtime whose storage is lost while it starts reports the loss once and 
   expect(runtime.filesystem.ownershipLost).toBe(true)
   await runtime.dispose()
   expect(losses).toHaveLength(1)
+})
+
+test("a loss report the page never gets leaves ready() rejecting with the loss", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const kernel = new (kernelWorkerClass())()
+  const deliver = kernel.deliver.bind(kernel)
+  let refused = 0
+  kernel.deliver = (data) => {
+    if ((data as { readonly type?: string }).type !== "owner-lost") return deliver(data)
+    refused += 1
+    throw new DOMException("The report could not be posted", "DataCloneError")
+  }
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name: "identity-startup-unsent" },
+    workers: { fs: () => kernel as unknown as Worker, opfsIo: testOpfsWorker },
+  })
+  cleanup.push(() => runtime.dispose())
+
+  const error = await rejection(runtime.filesystem.ready())
+  expect(refused).toBe(1)
+  expect(error).toBeInstanceOf(VfsOwnerLostError)
+  expect((error as Error).message).toContain("is gone")
 })
 
 /** A budget short enough that a handle held for good fails the startup quickly. */
