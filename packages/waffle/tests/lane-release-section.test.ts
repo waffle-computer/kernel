@@ -79,7 +79,7 @@ const kinds: readonly HeldKind[] = [
         fd: fds.write,
         other: fds.read,
         released: async () => reader.tryRead([new Uint8Array(1)]) === PIPE_EOF,
-        byKernel: () => lanes.mapped.includes(id),
+        byKernel: () => lanes.releasedEnds.includes(id) || lanes.mapped.includes(id),
       }
     },
   },

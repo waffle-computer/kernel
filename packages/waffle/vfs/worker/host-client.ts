@@ -693,9 +693,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }
     if (data.type === PipeRingEventType.RELEASE_END) {
       const { reservation, installer, request } = data
-      this.inPipeOrder(reservation.pipeId, () =>
-        this.answerPage(request, () => this.endpointServer?.release(reservation, installer)),
-      )
+      // The page waits for the pipe's notice itself, and the kernel maps nothing to order it with.
+      void this.answerPage(request, () => this.endpointServer?.release(reservation, installer))
       return
     }
     if (data.type === PipeRingEventType.CREATE) {

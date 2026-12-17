@@ -25,7 +25,7 @@ function streamOf(lane: KernelLane, fd: number): Stream {
 test(
   "a release the closing lane never collected is made by the kernel when the lane goes",
   async () => {
-    await withRelayLanes(async ({ sharedFs, identity, unmapped, faults, pipe }) => {
+    await withRelayLanes(async ({ sharedFs, identity, releasedEnds, faults, pipe }) => {
       const c = siblingLane(sharedFs, identity)
       try {
         const { read, write, controller } = pipe(undefined, c.lane)
@@ -40,7 +40,7 @@ test(
         await c.closeUncollected(write)
         await sharedFs.detachLane(c.connection)
         const pipeId = controller.sharedHandle().id
-        await eventually(() => unmapped.includes(pipeId), true)
+        await eventually(() => releasedEnds.includes(pipeId), true)
         expect(tryReadStream(reader)).toBe(-EAGAIN)
         extra.close()
         expect(tryReadStream(reader)).toBe(0)
@@ -56,7 +56,7 @@ test(
 test(
   "a release the closing lane collected is not made again by the kernel when the lane goes",
   async () => {
-    await withRelayLanes(async ({ sharedFs, identity, mapped, faults, pipe }) => {
+    await withRelayLanes(async ({ sharedFs, identity, releasedEnds, faults, pipe }) => {
       const c = siblingLane(sharedFs, identity)
       const d = siblingLane(sharedFs, identity)
       try {
@@ -68,13 +68,13 @@ test(
         expect(c.lane.call("fd_close", first.write)).toBe(0)
         await sharedFs.detachLane(c.connection)
         // D goes after C with a reply it never read, so the kernel releases D's ring. The kernel
-        // asks the page for each pipe in the order it releases them, so once it asks for D's
+        // asks the page to release each end in the order it releases them, so once it asks for D's
         // pipe it has made every release C's departure would have caused.
         const second = pipe(undefined, d.lane)
         await d.closeUncollected(second.write)
         await sharedFs.detachLane(d.connection)
-        await eventually(() => mapped.includes(second.controller.sharedHandle().id), true)
-        expect(mapped).not.toContain(first.controller.sharedHandle().id)
+        await eventually(() => releasedEnds.includes(second.controller.sharedHandle().id), true)
+        expect(releasedEnds).not.toContain(first.controller.sharedHandle().id)
         expect(tryReadStream(reader)).toBe(-EAGAIN)
         extra.close()
         expect(tryReadStream(reader)).toBe(0)
@@ -91,7 +91,7 @@ test(
 test(
   "a re-attach that replaces the lane's attachment makes the release the old one never collected",
   async () => {
-    await withRelayLanes(async ({ sharedFs, identity, unmapped, faults, pipe }) => {
+    await withRelayLanes(async ({ sharedFs, identity, releasedEnds, faults, pipe }) => {
       const c = siblingLane(sharedFs, identity)
       try {
         const { read, write, controller } = pipe(undefined, c.lane)
@@ -102,7 +102,7 @@ test(
         // old attachment's reply, so the kernel releases the ring when the old attachment ends.
         sharedFs.connect(c.connection)
         const pipeId = controller.sharedHandle().id
-        await eventually(() => unmapped.includes(pipeId), true)
+        await eventually(() => releasedEnds.includes(pipeId), true)
         expect(tryReadStream(reader)).toBe(-EAGAIN)
         extra.close()
         expect(tryReadStream(reader)).toBe(0)
