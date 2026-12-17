@@ -5,12 +5,15 @@ import { parseModuleMemory } from "../../packages/waffle/memory/declarations.ts"
 import { startOwned, type OwnedResult } from "../../packages/waffle/scripts/owned-command.ts"
 import { COMMAND_CAP_MS } from "./caps.ts"
 import { withCommand } from "./command.ts"
+import { logTail } from "./log-tail.ts"
 
 export const privateTarget = "wasm32-unknown-waffle"
 export const threadsTarget = "wasm32-unknown-waffle-threads"
 export interface Project {
   cwd: string
   env: NodeJS.ProcessEnv
+  /** The deadline the test's commands share. */
+  signal: AbortSignal
 }
 export const json = "--message-format=json"
 
@@ -43,14 +46,15 @@ export async function run(input: Project, args: string[], failure?: RegExp) {
   const result = await startOwned(args, { ...input, output: "pipe", timeoutMs: COMMAND_CAP_MS })
     .result
   // A stopped command's captured output is the only record of where it hung.
-  assert.equal(result.stopped, false, `${args.join(" ")}\n${result.stderr}${result.stdout}`)
+  const shown = `${args.join(" ")}\n${logTail(result.stdout)}\n${logTail(result.stderr)}`
+  assert.equal(result.stopped, false, shown)
   if (failure) {
-    assert.notEqual(result.exitCode, 0, args.join(" "))
-    assert.match(result.stderr, failure)
-    assert.doesNotMatch(result.stdout, /"success":true/)
+    assert.notEqual(result.exitCode, 0, shown)
+    assert.ok(failure.test(result.stderr), `${failure} is not in the errors of ${shown}`)
+    assert.ok(!result.stdout.includes('"success":true'), `success reported by ${shown}`)
     return result
   }
-  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(result.exitCode, 0, shown)
   return result
 }
 

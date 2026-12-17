@@ -1,10 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import { runOwned, startOwned, within } from "../../packages/waffle/scripts/owned-command.ts"
 import { describeProcesses, liveInGroup } from "../../packages/waffle/testing/browser-processes.ts"
 import { root } from "./cache.ts"
-import { CargoCap, SUITES_CAP_MS } from "./caps.ts"
+import { CargoCap, LIST_CAP_MS, REPORT_MS, SUITES_CAP_MS } from "./caps.ts"
+import { logTail } from "./log-tail.ts"
+import { withStopSignal } from "./stop-signal.ts"
 
 const crate = "tools/rust-sdk/cargo-waffle"
 const host = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: ".build/cargo-waffle" } }
@@ -12,10 +14,8 @@ const offline = ["--locked", "--offline"]
 const suites = ["target", "mixed", "abi", "unix", "threads", "external"].map(
   (suite) => `tools/rust-sdk/${suite}.test.ts`,
 )
-/** Listing the stuck processes and stopping them, after a run's cap fires. */
-const REPORT_MS = 30_000
 
-export async function install(directory: string, signal?: AbortSignal) {
+export async function install(directory: string, signal: AbortSignal) {
   await runOwned(["cargo", "install", "--path", crate, "--root", directory].concat(offline), {
     ...host,
     signal,
@@ -24,29 +24,39 @@ export async function install(directory: string, signal?: AbortSignal) {
   return join(directory, "bin/cargo-waffle")
 }
 
-/** Where a hang report goes, and how a run is capped. */
+/** How a run is capped, and where its hang report goes. */
 interface Reported {
   cwd: string
   env: NodeJS.ProcessEnv
   signal: AbortSignal
   capMs: number
   report?: (text: string) => void
+  /** Finds the processes still running under a command's PID. */
+  list?: (pid: number) => Promise<number[]>
 }
 
-/** What a hung run leaves in the log: the cap, and every process still running under it. */
-async function describeHang(command: readonly string[], pid: number, capMs: number) {
-  const pids = await liveInGroup(pid)
-  const listing = await describeProcesses(pids.length ? pids : [pid])
-  return `${command.join(" ")} still running after ${capMs} ms; stopping it. Processes:\n${listing}`
+async function listRunning(pid: number, list: (pid: number) => Promise<number[]>) {
+  const pids = await within(list(pid), LIST_CAP_MS)
+  if (!pids) return `finding them took over ${LIST_CAP_MS} ms; the leader is PID ${pid}`
+  return logTail(await describeProcesses(pids.length ? pids : [pid]))
 }
 
 /**
- * Runs `command` under `capMs`. Past the cap, the processes still running under it are listed
- * before it is stopped, so a hang shows which child it was in, beside the output so far.
+ * What a hung run leaves in the log: the cap, and every process still running under it. Never
+ * rejects, since stopping the run waits for it.
+ */
+async function describeHang(command: string, capMs: number, listing: Promise<string>) {
+  const processes = await listing.catch((error) => `cannot list them: ${error}`)
+  return `${logTail(command)} still running after ${capMs} ms; stopping it. Processes:\n${processes}`
+}
+
+/**
+ * Runs `command` under `capMs`. Past the cap, the processes still running under it are listed,
+ * then it is stopped, so a hang shows which child it was in, beside the output so far.
  */
 export async function runReported(
   command: string[],
-  { capMs, report = console.error, ...options }: Reported,
+  { capMs, report = console.error, list = liveInGroup, ...options }: Reported,
 ) {
   const hung = new AbortController()
   const running = startOwned(command, {
@@ -54,28 +64,31 @@ export async function runReported(
     signal: AbortSignal.any([options.signal, hung.signal]),
     timeoutMs: capMs + REPORT_MS,
   })
-  const timer = setTimeout(() => {
-    void describeHang(command, running.pid, capMs)
-      .then(report)
-      .finally(() => hung.abort())
-  }, capMs)
+  let settled = false
+  const stopHung = async () => {
+    const text = await describeHang(command.join(" "), capMs, listRunning(running.pid, list))
+    if (settled) return
+    hung.abort()
+    try {
+      report(text)
+    } catch {
+      // Nowhere is left to say it, and a rejection here would exit before the run is stopped.
+    }
+  }
+  const timer = setTimeout(stopHung, capMs)
   try {
     const { exitCode, stopped } = await running.result
     if (exitCode !== 0 || stopped)
       throw new Error(`${command[0]} failed (${exitCode}${stopped ? ", stopped" : ""})`)
   } finally {
+    settled = true
     clearTimeout(timer)
   }
 }
 
-if (import.meta.main) {
+async function testRustSdk(signal: AbortSignal) {
   const directory = await mkdtemp(join(tmpdir(), "waffle-host-"))
-  const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.on("SIGTERM", stop)
-  process.on("SIGINT", stop)
   try {
-    const signal = controller.signal
     await runOwned(
       ["cargo", "test", "--manifest-path", join(crate, "Cargo.toml")].concat(offline),
       { ...host, signal, timeoutMs: CargoCap.Test },
@@ -89,8 +102,8 @@ if (import.meta.main) {
       capMs: SUITES_CAP_MS,
     })
   } finally {
-    process.off("SIGTERM", stop)
-    process.off("SIGINT", stop)
     await rm(directory, { recursive: true, force: true })
   }
 }
+
+if (import.meta.main) await withStopSignal(testRustSdk)

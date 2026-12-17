@@ -1718,8 +1718,9 @@ jobs:
           bun run test:wayland-sdk
       - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
         if: needs.artifacts.outputs.libc == 'true'
-        # A backstop above the sum of the caps in tools/rust-sdk/caps.ts (about 31 minutes), which
-        # report a hang themselves. Either way the step ends inside the job's timeout with its log.
+        # A backstop above the sum of the caps in tools/rust-sdk/caps.ts, which report a hang
+        # themselves; caps.test.ts checks it. Either way the step ends inside the job's timeout with
+        # its log.
         timeout-minutes: 33
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux

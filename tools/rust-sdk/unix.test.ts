@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
-import { TEST_CAP_MS } from "./caps.ts"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { BrowserProcessBroker } from "../../packages/waffle/browser/process-broker.ts"
 import { ErrnoName } from "../../packages/waffle/core/control/errno-name.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
@@ -142,7 +142,7 @@ async function testIpc(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 async function verifyPrivateStd(directory: string) {
-  const build = await stdFixture(directory, DEFAULT_WASI_TARGET)
+  const build = await stdFixture(directory, DEFAULT_WASI_TARGET, testDeadline())
   for (const profile of profiles) {
     await testCwd(build, profile)
     const bytes = await build({ project: "unix", bin: "waffle-unix", profile })
@@ -165,11 +165,15 @@ async function verifyPrivateStd(directory: string) {
   }
 }
 
-test("private Unix std runs locked same-file, walkdir, subprocesses, fork and sockets in debug and fat LTO", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "waffle-std-"))
-  try {
-    await verifyPrivateStd(scratch)
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-}, TEST_CAP_MS)
+test(
+  "private Unix std runs locked same-file, walkdir, subprocesses, fork and sockets in debug and fat LTO",
+  async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "waffle-std-"))
+    try {
+      await verifyPrivateStd(scratch)
+    } finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+  TEST_CAP_MS,
+)

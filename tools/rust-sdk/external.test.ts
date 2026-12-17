@@ -1,6 +1,6 @@
 import { checkCache } from "./external-cache.ts"
 import assert from "node:assert/strict"
-import { afterAll, beforeAll, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -17,7 +17,7 @@ import {
   threadsTarget,
   type Project,
 } from "./external-project.ts"
-import { TEST_CAP_MS } from "./caps.ts"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { install } from "./install.ts"
 import { selection } from "./options.ts"
 import { acceptsLibc } from "./requirements.ts"
@@ -27,12 +27,17 @@ const scratch = await mkdtemp(join(tmpdir(), "waffle external "))
 const env = { ...process.env }
 delete env.CARGO_TARGET_DIR
 delete env.WAFFLE_SDK_ROOT
-const input = (name: string): Project => ({ cwd: join(scratch, name), env })
+let signal: AbortSignal
+const input = (name: string): Project => ({ cwd: join(scratch, name), env, signal })
 
 beforeAll(async () => {
-  const host = process.env.WAFFLE_TEST_HOST ?? (await install(join(scratch, "install")))
+  const host =
+    process.env.WAFFLE_TEST_HOST ?? (await install(join(scratch, "install"), testDeadline()))
   env.PATH = dirname(host) + ":" + env.PATH
 }, TEST_CAP_MS)
+beforeEach(() => {
+  signal = testDeadline()
+})
 afterAll(() => rm(scratch, { recursive: true, force: true }), TEST_CAP_MS)
 
 test(
@@ -112,7 +117,7 @@ test(
   "parallel commands, workspace selection, renamed libc, example and fresh hits",
   async () => {
     const base = input("space in project")
-    const ws = { cwd: join(base.cwd, "workspace"), env }
+    const ws = { ...base, cwd: join(base.cwd, "workspace") }
     await createWorkspace(ws.cwd)
     const args = ["--workspace", "--bins", "-j", "4", json]
     const bins = commands(await invoke(ws, args))
@@ -145,7 +150,7 @@ test(
     assert.match(result.stderr, /instead of locked 0.2.189/)
     await execute(join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm"), "42\n")
     for (const cwd of [ws.cwd, join(ws.cwd, "app")])
-      await invoke({ cwd, env }, ["--features", "probe", "--locked"])
+      await invoke({ ...base, cwd }, ["--features", "probe", "--locked"])
     const threaded = await run(base, example.concat("--target", threadsTarget))
     assert.match(threaded.stderr, /Verified/)
     await execute(join(base.cwd, "out", threadsTarget, "debug/examples/probe.wasm"), "42\n", true)
