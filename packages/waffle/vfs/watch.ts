@@ -55,8 +55,37 @@ interface WatchSubscription {
   queuedBytes: number
   closed: boolean
   overflowed: boolean
-  lastBatchEmitSeq: bigint | undefined
-  lastBatchStream: symbol | undefined
+  /** The newest batch a stream queued, until it is read; the stream's next frame may extend it. */
+  unread: ChangesBatch | undefined
+}
+
+type ChangesBatch = Extract<WatchBatch, { readonly kind: "changes" }>
+type GapBatch = Extract<WatchBatch, { readonly kind: "gap" }>
+
+/** One committed change on its way to the watches it reaches. */
+interface Emission {
+  readonly event: MutationWatchEvent
+  /** Ids count up, so a watch with this id or a higher one opened after the change. */
+  readonly nextWatchId: number
+  /**
+   * The watches this stream frame queued a batch for, or whose unread batch it extended. One stays
+   * here after reading its batch, so the frame does not reach it twice.
+   */
+  readonly queued: Set<WatchSubscription>
+}
+
+/** The watches of one volume; dropped with its last watch. */
+interface VolumeWatches {
+  readonly index: WatchIndex<WatchSubscription>
+  /** The newest change, whether or not any watch received it. */
+  newest: Emission | undefined
+  /** Settles once the newest change and every earlier one are queued. */
+  delivered: Promise<void>
+}
+
+interface ParentLinkSnapshot {
+  readonly parentLinks: readonly ParentLink[] | undefined
+  readonly truncated: boolean
 }
 
 export interface MutationWatchEvent {
@@ -89,6 +118,12 @@ function wakeWatch(sub: WatchSubscription): void {
   }
 }
 
+function clearQueue(sub: WatchSubscription): void {
+  sub.queue.length = 0
+  sub.queuedBytes = 0
+  sub.unread = undefined
+}
+
 function estimateBatchBytes(batch: WatchBatch): number {
   if (batch.kind !== "changes") return 32
   let total = 32
@@ -98,24 +133,115 @@ function estimateBatchBytes(batch: WatchBatch): number {
   return total
 }
 
+/** The parts of a watch that decide which changes can reach it. */
+export interface IndexedWatch {
+  readonly rootInode: InodeId
+  /** Follows `rootInode` itself instead of the entries below it. */
+  readonly inodeTarget: boolean
+  readonly recursive: boolean
+}
+
+/**
+ * One volume's open watches, filed under the node each hangs off, so a change visits only those it
+ * can reach: an identity watch under its inode, a folder watch under its folder. A recursive watch
+ * can cover any folder, so every change visits all of those.
+ */
+export class WatchIndex<T extends IndexedWatch> {
+  private readonly open = new Set<T>()
+  private readonly recursive = new Set<T>()
+  private readonly byFolder = new Map<InodeId, Set<T>>()
+  private readonly byIdentity = new Map<InodeId, Set<T>>()
+  private pathWatchCount = 0
+
+  /** In opening order. */
+  get all(): ReadonlySet<T> {
+    return this.open
+  }
+
+  /** Watches that report paths, recursive or not; identity watches report none. */
+  get pathWatches(): number {
+    return this.pathWatchCount
+  }
+
+  add(watch: T): void {
+    this.open.add(watch)
+    if (!watch.inodeTarget) this.pathWatchCount++
+    if (isRecursive(watch)) {
+      this.recursive.add(watch)
+      return
+    }
+    const filed = this.filing(watch)
+    const beside = filed.get(watch.rootInode)
+    if (beside) beside.add(watch)
+    else filed.set(watch.rootInode, new Set([watch]))
+  }
+
+  delete(watch: T): void {
+    if (!this.open.delete(watch)) return
+    if (!watch.inodeTarget) this.pathWatchCount--
+    if (isRecursive(watch)) {
+      this.recursive.delete(watch)
+      return
+    }
+    const filed = this.filing(watch)
+    const beside = filed.get(watch.rootInode)
+    beside?.delete(watch)
+    if (beside?.size === 0) filed.delete(watch.rootInode)
+  }
+
+  /** The watches a change to `inodes`, with entries in `folders`, can reach. Each is listed once. */
+  reachedBy(inodes: ReadonlySet<InodeId>, folders: ReadonlySet<InodeId>): T[] {
+    const reached = Array.from(this.recursive)
+    collect(reached, this.byFolder, folders)
+    collect(reached, this.byIdentity, inodes)
+    return reached
+  }
+
+  /** The watches a change to `inodes` can reach when nobody knows which folders hold them. */
+  reachedAnywhere(inodes: ReadonlySet<InodeId>): T[] {
+    return Array.from(this.open).filter(
+      (watch) => !watch.inodeTarget || inodes.has(watch.rootInode),
+    )
+  }
+
+  private filing(watch: T): Map<InodeId, Set<T>> {
+    return watch.inodeTarget ? this.byIdentity : this.byFolder
+  }
+}
+
+/** An identity watch has nothing below it to recurse into. */
+function isRecursive(watch: IndexedWatch): boolean {
+  return watch.recursive && !watch.inodeTarget
+}
+
+function collect<T>(
+  into: T[],
+  filed: ReadonlyMap<InodeId, ReadonlySet<T>>,
+  inodes: ReadonlySet<InodeId>,
+): void {
+  for (const inode of inodes) {
+    for (const watch of filed.get(inode) ?? []) into.push(watch)
+  }
+}
+
 /**
  * Recursive watch router (Spec Section 4.2).
  * Projects committed mutations across every active view (including bind mounts) of the
  * underlying filesystem in strict commit order, with bounded byte & batch queues and
- * lifetime binding to rooted capabilities and mounts.
+ * lifetime binding to rooted capabilities and mounts. Each volume files its watches by the node
+ * they hang off (`WatchIndex`), so a change visits the ones it can reach and never scans the rest.
  */
 export class VfsWatchManager {
-  private readonly subscriptions = new Map<number, WatchSubscription>()
+  private readonly volumes = new Map<FilesystemDriver, VolumeWatches>()
   /** The newest durable commit emitted per volume driver. */
   private readonly durableEmitted = new WeakMap<FilesystemDriver, bigint>()
-  /** Monotonic per-manager emission counter so coalescing never trusts rewound driver sequences. */
-  private readonly lastDriverEmitSeq = new WeakMap<FilesystemDriver, bigint>()
-  private nextEmitSeq = 1n
   private nextId = 1
 
   /** Number of live subscriptions; every close, abort, expiry and mount retirement lowers it. */
   get size(): number {
-    return this.subscriptions.size
+    let size = 0
+    for (const volume of this.volumes.values()) size += volume.index.all.size
+    return size
   }
 
   subscribe(options: WatchSubscriptionOptions): {
@@ -129,7 +255,7 @@ export class VfsWatchManager {
       if (disposed) return
       disposed = true
       options.signal?.removeEventListener("abort", onAbort)
-      this.subscriptions.delete(id)
+      this.removeSubscription(sub)
       options.onDispose?.()
     }
     const sub: WatchSubscription = {
@@ -150,13 +276,12 @@ export class VfsWatchManager {
       queuedBytes: 0,
       closed: false,
       overflowed: false,
-      lastBatchEmitSeq: undefined,
-      lastBatchStream: undefined,
+      unread: undefined,
     }
     const close = () => this.closeSubscription(sub)
     const onAbort = () => close()
 
-    this.subscriptions.set(id, sub)
+    this.volumeFor(options.driver).index.add(sub)
     if (options.signal?.aborted) {
       close()
     } else {
@@ -176,25 +301,138 @@ export class VfsWatchManager {
   }
 
   /**
-   * Project and enqueue a committed mutation synchronously within the commit turn.
-   * Matches every active watcher viewing the same underlying driver (including bind mounts).
+   * Project and enqueue a committed mutation for every watch viewing the same driver (including
+   * bind mounts). The call itself fixes which watches receive it: one opened later, while a parent
+   * lookup is still running, does not.
    */
-  async emitMutation(event: MutationWatchEvent): Promise<void> {
-    if (this.subscriptions.size === 0) return
-    const emitSeq = this.nextEmitSeq++
-    const prevDriverSeq = this.lastDriverEmitSeq.get(event.driver)
-    this.lastDriverEmitSeq.set(event.driver, emitSeq)
-    const targets = this.collectMutationTargets(event, emitSeq, prevDriverSeq)
-    if (targets.length === 0) return
+  emitMutation(event: MutationWatchEvent): Promise<void> {
+    const volume = this.volumes.get(event.driver)
+    if (!volume) return Promise.resolve()
+    const emission = this.beginEmission(volume, event)
+    volume.delivered = this.deliver(volume, emission, volume.delivered)
+    return volume.delivered
+  }
 
+  /**
+   * Emit a durable watermark batch to all watchers on a volume's driver. Watermarks only move
+   * forward: concurrent syncs can return their receipts out of commit order, and an older one
+   * tells a watcher nothing new.
+   */
+  emitDurableForDriver(driver: FilesystemDriver, receipt: CommitReceipt): void {
+    const emitted = this.durableEmitted.get(driver)
+    if (emitted !== undefined && receipt.commit < emitted) return
+    this.durableEmitted.set(driver, receipt.commit)
+    for (const sub of Array.from(this.volumes.get(driver)?.index.all ?? [])) {
+      if (sub.closed) continue
+      this.pushBatch(sub, { kind: "durable", receipt })
+    }
+  }
+
+  /** Queue a terminal gap and retire all watchers bound to `mountId`. */
+  invalidateMount(mountId: MountId, reason: "reopened" | "replaced"): void {
+    for (const sub of this.allSubscriptions()) {
+      if (sub.mountId === mountId) this.terminateWithGap(sub, reason)
+    }
+  }
+
+  /** Queue a terminal gap and retire all watchers belonging to a stale rooted capability. */
+  expireOwner(ownerToken: symbol, reason: "reopened" | "replaced"): void {
+    for (const sub of this.allSubscriptions()) {
+      if (sub.ownerToken !== ownerToken) continue
+      this.terminateWithGap(sub, reason)
+    }
+  }
+
+  /** Close and retire all watchers belonging to a closed rooted capability (no extra gap). */
+  closeOwner(ownerToken: symbol): void {
+    for (const sub of this.allSubscriptions()) {
+      if (sub.ownerToken === ownerToken) this.closeSubscription(sub)
+    }
+  }
+
+  private terminateWithGap(sub: WatchSubscription, reason: "reopened" | "replaced"): void {
+    if (sub.closed) return
+    clearQueue(sub)
+    const gap: GapBatch = { kind: "gap", reason }
+    const waiting = sub.waiters.shift()
+    if (waiting) waiting({ value: gap, done: false })
+    else sub.queue.push(gap)
+    this.closeSubscription(sub, true)
+  }
+
+  private closeSubscription(sub: WatchSubscription, preserveQueue = false): void {
+    if (sub.closed) return
+    sub.closed = true
+    if (!preserveQueue) clearQueue(sub)
+    sub.cleanup()
+    while (sub.waiters.length > 0) {
+      const resolve = sub.waiters.shift()!
+      resolve({ value: undefined, done: true })
+    }
+    wakeWatch(sub)
+  }
+
+  private volumeFor(driver: FilesystemDriver): VolumeWatches {
+    const open = this.volumes.get(driver)
+    if (open) return open
+    const volume: VolumeWatches = {
+      index: new WatchIndex(),
+      newest: undefined,
+      delivered: Promise.resolve(),
+    }
+    this.volumes.set(driver, volume)
+    return volume
+  }
+
+  private removeSubscription(sub: WatchSubscription): void {
+    const volume = this.volumes.get(sub.driver)
+    if (!volume) return
+    volume.index.delete(sub)
+    volume.newest?.queued.delete(sub)
+    if (volume.index.all.size === 0) this.volumes.delete(sub.driver)
+  }
+
+  private allSubscriptions(): WatchSubscription[] {
+    return Array.from(this.volumes.values()).flatMap((volume) => Array.from(volume.index.all))
+  }
+
+  /**
+   * Record `event` as the volume's newest change. Directly after a frame of the same stream, each
+   * watch that has not read that frame yet gets its batch extended instead of a second one.
+   */
+  private beginEmission(volume: VolumeWatches, event: MutationWatchEvent): Emission {
+    const emission: Emission = { event, nextWatchId: this.nextId, queued: new Set() }
+    const previous = volume.newest
+    volume.newest = emission
+    const stream = event.coalesceStream
+    if (stream === undefined || previous?.event.coalesceStream !== stream) return emission
+    for (const sub of previous.queued) {
+      // A watcher that read the prefix needs a new batch, as does one with something queued after it.
+      if (!sub.unread || sub.queue.at(-1) !== sub.unread) continue
+      // Same paths and byte charge.
+      sub.unread = { ...sub.unread, mutation: event.mutation }
+      sub.queue[sub.queue.length - 1] = sub.unread
+      emission.queued.add(sub)
+    }
+    return emission
+  }
+
+  private async deliver(
+    volume: VolumeWatches,
+    emission: Emission,
+    earlier: Promise<void>,
+  ): Promise<void> {
+    const { event } = emission
     // A failed lookup loses a watch event, but the mutation has already applied.
-    const snapshot = targets.some((sub) => !sub.inodeTarget)
+    const snapshot = awaitedByPathWatch(volume, emission)
       ? await this.captureProjectionSnapshot(event).catch(() => ({
           parentLinks: undefined,
           truncated: true,
         }))
       : { parentLinks: undefined, truncated: false }
-    for (const sub of targets) {
+    // An earlier change can still be looking up its parents; watches see changes in commit order.
+    await earlier
+    for (const sub of mutationTargets(volume, emission, snapshot)) {
       if (sub.closed) continue
       // An identity watch needs no aliases, so a truncated fan-out cannot cost it events.
       if (snapshot.truncated && !sub.inodeTarget) {
@@ -209,130 +447,15 @@ export class VfsWatchManager {
         continue
       }
       if (changes.length === 0) continue
-      this.pushBatch(
-        sub,
-        { kind: "changes", mutation: event.mutation, changes },
-        emitSeq,
-        event.coalesceStream,
-      )
+      this.pushBatch(sub, { kind: "changes", mutation: event.mutation, changes }, emission)
     }
-  }
-
-  /**
-   * Emit a durable watermark batch to all watchers on a volume's driver. Watermarks only move
-   * forward: concurrent syncs can return their receipts out of commit order, and an older one
-   * tells a watcher nothing new.
-   */
-  emitDurableForDriver(driver: FilesystemDriver, receipt: CommitReceipt): void {
-    const emitted = this.durableEmitted.get(driver)
-    if (emitted !== undefined && receipt.commit < emitted) return
-    this.durableEmitted.set(driver, receipt.commit)
-    for (const sub of this.driverSubscriptions(driver)) {
-      if (sub.closed) continue
-      this.pushBatch(sub, { kind: "durable", receipt })
-    }
-  }
-
-  /** Queue a terminal gap and retire all watchers bound to `mountId`. */
-  invalidateMount(mountId: MountId, reason: "reopened" | "replaced"): void {
-    for (const sub of this.subscriptionsForMount(mountId)) {
-      this.terminateWithGap(sub, reason)
-    }
-  }
-
-  /** Queue a terminal gap and retire all watchers belonging to a stale rooted capability. */
-  expireOwner(ownerToken: symbol, reason: "reopened" | "replaced"): void {
-    for (const sub of Array.from(this.subscriptions.values())) {
-      if (sub.ownerToken !== ownerToken) continue
-      this.terminateWithGap(sub, reason)
-    }
-  }
-
-  /** Close and retire all watchers belonging to a closed rooted capability (no extra gap). */
-  closeOwner(ownerToken: symbol): void {
-    for (const sub of Array.from(this.subscriptions.values())) {
-      if (sub.ownerToken === ownerToken) this.closeSubscription(sub)
-    }
-  }
-
-  private terminateWithGap(sub: WatchSubscription, reason: "reopened" | "replaced"): void {
-    if (sub.closed) return
-    sub.queue.length = 0
-    sub.queuedBytes = 0
-    sub.lastBatchEmitSeq = undefined
-    sub.lastBatchStream = undefined
-    this.pushBatch(sub, { kind: "gap", reason })
-    this.closeSubscription(sub, true)
-  }
-
-  private closeSubscription(sub: WatchSubscription, preserveQueue = false): void {
-    if (sub.closed) return
-    sub.closed = true
-    if (!preserveQueue) {
-      sub.queue.length = 0
-      sub.queuedBytes = 0
-      sub.lastBatchEmitSeq = undefined
-      sub.lastBatchStream = undefined
-    }
-    sub.cleanup()
-    while (sub.waiters.length > 0) {
-      const resolve = sub.waiters.shift()!
-      resolve({ value: undefined, done: true })
-    }
-    wakeWatch(sub)
-  }
-
-  private driverSubscriptions(driver: FilesystemDriver): WatchSubscription[] {
-    const out: WatchSubscription[] = []
-    for (const sub of this.subscriptions.values()) {
-      if (sub.driver === driver) out.push(sub)
-    }
-    return out
-  }
-
-  /** Reuse an unread projection only when the prior emission on this driver was the same stream. */
-  private collectMutationTargets(
-    event: MutationWatchEvent,
-    emitSeq: bigint,
-    prevDriverSeq: bigint | undefined,
-  ): WatchSubscription[] {
-    const out: WatchSubscription[] = []
-    const stream = event.coalesceStream
-    for (const sub of this.driverSubscriptions(event.driver)) {
-      const tail = sub.queue.at(-1)
-      if (
-        stream !== undefined &&
-        prevDriverSeq !== undefined &&
-        sub.lastBatchEmitSeq === prevDriverSeq &&
-        sub.lastBatchStream === stream &&
-        tail?.kind === "changes"
-      ) {
-        // Same paths and byte charge. A watcher that read the prefix needs a new batch.
-        sub.queue[sub.queue.length - 1] = { ...tail, mutation: event.mutation }
-        sub.lastBatchEmitSeq = emitSeq
-        continue
-      }
-      out.push(sub)
-    }
-    return out
-  }
-
-  private subscriptionsForMount(mountId: MountId): WatchSubscription[] {
-    const out: WatchSubscription[] = []
-    for (const sub of this.subscriptions.values()) {
-      if (sub.mountId === mountId) out.push(sub)
-    }
-    return out
   }
 
   private nextBatch(sub: WatchSubscription): Promise<IteratorResult<WatchBatch>> {
     if (sub.queue.length > 0) {
       const batch = sub.queue.shift()!
+      if (batch === sub.unread) sub.unread = undefined
       sub.queuedBytes = Math.max(0, sub.queuedBytes - estimateBatchBytes(batch))
-      if (sub.queue.length === 0) {
-        sub.lastBatchEmitSeq = undefined
-        sub.lastBatchStream = undefined
-      }
       return Promise.resolve({ value: batch, done: false })
     }
     if (sub.closed) return Promise.resolve({ value: undefined, done: true })
@@ -351,21 +474,19 @@ export class VfsWatchManager {
     }
     if (!sub.overflowed) {
       sub.overflowed = true
-      sub.queue.length = 0
-      const gap: WatchBatch = { kind: "gap", reason: "overflow" }
+      clearQueue(sub)
+      const gap: GapBatch = { kind: "gap", reason: "overflow" }
       sub.queue.push(gap)
       sub.queuedBytes = estimateBatchBytes(gap)
-      sub.lastBatchEmitSeq = undefined
-      sub.lastBatchStream = undefined
     }
     wakeWatch(sub)
   }
 
+  /** Queue or hand over `batch`. The wake comes last: the watcher may start the next change in it. */
   private pushBatch(
     sub: WatchSubscription,
-    batch: WatchBatch,
-    emitSeq?: bigint,
-    coalesceStream?: symbol,
+    batch: Exclude<WatchBatch, GapBatch>,
+    emission?: Emission,
   ): void {
     if (sub.closed) return
     const size = estimateBatchBytes(batch)
@@ -379,25 +500,21 @@ export class VfsWatchManager {
       wakeWatch(sub)
       return
     }
-    if (
-      batch.kind !== "gap" &&
-      (sub.queue.length >= sub.maxQueuedBatches || sub.queuedBytes + size > sub.maxQueuedBytes)
-    ) {
+    if (sub.queue.length >= sub.maxQueuedBatches || sub.queuedBytes + size > sub.maxQueuedBytes) {
       this.pushOverflowGap(sub)
       return
     }
     sub.overflowed = false
     sub.queue.push(batch)
     sub.queuedBytes += size
-    sub.lastBatchEmitSeq = batch.kind === "changes" ? emitSeq : undefined
-    sub.lastBatchStream = batch.kind === "changes" ? coalesceStream : undefined
+    if (batch.kind === "changes" && emission?.event.coalesceStream !== undefined) {
+      sub.unread = batch
+      emission.queued.add(sub)
+    }
     wakeWatch(sub)
   }
 
-  private async captureProjectionSnapshot(event: MutationWatchEvent): Promise<{
-    readonly parentLinks: readonly ParentLink[] | undefined
-    readonly truncated: boolean
-  }> {
+  private async captureProjectionSnapshot(event: MutationWatchEvent): Promise<ParentLinkSnapshot> {
     if (
       event.kind === WatchChangeKind.RENAME ||
       (event.parentInode !== undefined && event.name !== undefined)
@@ -482,6 +599,40 @@ export class VfsWatchManager {
     }
     return undefined
   }
+}
+
+/** Whether some path watch did not get this change by having its unread batch extended. */
+function awaitedByPathWatch(volume: VolumeWatches, emission: Emission): boolean {
+  let awaited = volume.index.pathWatches
+  for (const sub of emission.queued) if (!sub.inodeTarget) awaited--
+  return awaited > 0
+}
+
+/** The watches still to receive `emission`, in the order they were opened. */
+function mutationTargets(
+  volume: VolumeWatches,
+  emission: Emission,
+  snapshot: ParentLinkSnapshot,
+): WatchSubscription[] {
+  const { event, queued, nextWatchId } = emission
+  const inodes = new Set([event.inode])
+  if (event.exchanged) inodes.add(event.exchanged.inode)
+  const reached = snapshot.truncated
+    ? volume.index.reachedAnywhere(inodes)
+    : volume.index.reachedBy(inodes, changedFolders(event, snapshot.parentLinks))
+  const targets = reached.filter((sub) => sub.id < nextWatchId && !queued.has(sub))
+  targets.sort((a, b) => a.id - b.id)
+  return targets
+}
+
+function changedFolders(
+  event: MutationWatchEvent,
+  links: readonly ParentLink[] | undefined,
+): Set<InodeId> {
+  const folders = new Set(links?.map((link) => link.parent))
+  if (event.parentInode !== undefined) folders.add(event.parentInode)
+  if (event.fromParentInode !== undefined) folders.add(event.fromParentInode)
+  return folders
 }
 
 /** Changes of one followed identity carry an empty path: the watcher already names the node. */
