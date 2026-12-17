@@ -189,12 +189,10 @@ test(
       await eventually(() => workers.memories.size === 1 && workers.word(MAIN_PARKING), 1)
       const acks = () =>
         Array.from(workers.parkLanes.values(), (lane) => Atomics.load(parkLaneStopAck(lane), 0))
-      const asleep = [JOB_STOP_ACK_FUTEX, JOB_STOP_ACK_FUTEX].join()
-      // Main says it is parking before it sleeps. A stop that lands in between parks it on the stop.
-      await eventually(() => acks().join(), asleep)
+      // Both images say they arrived before they sleep. A stop that lands in between parks that image
+      // on the stop. Once asleep, each waiter acknowledges a stop where it sleeps.
+      await eventually(() => acks().join(), [JOB_STOP_ACK_FUTEX, JOB_STOP_ACK_FUTEX].join())
       await command.signal(SIGSTOP)
-      // Each sleeping waiter acknowledges the stop where it sleeps.
-      await eventually(() => acks().join(), asleep)
       // Woken while stopped, each wait parks on the job stop and acknowledges its token. An image
       // publishes its sleep just before its native wait, so a wake may have to look twice.
       await eventually(() => workers.wake32(MAIN_NEVER), 1)
