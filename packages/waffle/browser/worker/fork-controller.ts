@@ -50,6 +50,9 @@ function isAllowedForkModule(name: string): boolean {
     name === WasmImportModule.RuntimeProc ||
     name === WasmImportModule.RuntimeFs ||
     name === WasmImportModule.RuntimeNet ||
+    // A graphics session refuses the profile by itself (`hasGraphics`). Without one these
+    // imports hold no state for the borrowed child to share.
+    name === WasmImportModule.RuntimeGpu ||
     name === "runtime_tty"
   )
 }

@@ -3,12 +3,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
+import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
 import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import {
   RUST_PARITY_MODES,
   rustParityExpected,
   type RustParityMode,
 } from "../../packages/waffle/tests/linux-parity-libc-build.ts"
+import { POPEN_SHELL } from "../../packages/waffle/tests/popen-libc-build.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { Profile } from "./link.ts"
@@ -46,6 +48,13 @@ async function checkNative(directory: string, signal: AbortSignal) {
 
 async function checkWaffle(bytes: Uint8Array<ArrayBuffer>) {
   await withCommand(command, bytes, async (runtime) => {
+    // popen's shell: the runtime has none, so the crate answers `sh -c` itself.
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "rust-shell",
+        programs: [{ path: POPEN_SHELL, source: async () => bytes }],
+      }),
+    ])
     for (const mode of modes) {
       const result = await runtime.run(command, [mode], { cwd: "/work", deadlineMs: MINUTE_MS })
       expect(decoder.decode(result.stderr.bytes)).toBe("")

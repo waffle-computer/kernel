@@ -19,6 +19,8 @@ export const LINUX_PARITY_FIXTURES = [
   "libc-statfs-parity",
   "libc-signals-parity",
   "libc-clock-parity",
+  "libc-ppoll",
+  "libc-sched-parity",
 ] as const
 export type LinuxParityFixtureName = (typeof LINUX_PARITY_FIXTURES)[number]
 
@@ -49,6 +51,9 @@ export const RUST_PARITY_MODES = {
   signals: "libc-signals-parity",
   clock: "libc-clock-parity",
   pty: "libc-pty-parity",
+  limits: "libc-resource-limits",
+  popen: "libc-popen",
+  sched: "libc-sched-parity",
 } as const
 export type RustParityMode = keyof typeof RUST_PARITY_MODES
 

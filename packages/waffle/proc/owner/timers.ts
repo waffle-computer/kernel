@@ -18,24 +18,12 @@ import {
 import { claimOutcome, readOutcome } from "../outcome.js"
 import {
   checkedSignalNumber,
-  clearAllQueuedPendingBits,
-  clearSignalPendingBit,
-  clearQueuedPendingBit,
-  defaultSignalTerminates,
-  demoteQueuedPending,
   isCatchableSignal,
   publishSignal,
-  publishTimerPendingBit,
-  isDeliverableCell,
-  signalBit,
-  isWaitableQueuedCell,
-  SignalDisposition,
   STOP_SIGNALS,
   stopsByDefault,
   wakeParkWord,
-  type SignalMaskChange,
   SignalAction,
-  SignalDispositionOutcome,
 } from "../signals.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 import {
@@ -52,18 +40,18 @@ import {
   TimerNotify,
   TimerOwnerRequestKind,
   SiCode,
-  type ClaimedQueuedSignal,
   type ClaimedSignalInfo,
-  type ClaimedQueuedValue,
   type DecodedTimerOwnerRequest,
   type RawItimerspec,
   type RawItimerval,
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
-import { claimRoutedSignal } from "./thread-signals/shared.ts"
+import { claimRoutedSignal, routeProcessSignals } from "./thread-signals/shared.ts"
+import type { PendingSignals, TimerExpiry } from "./thread-signals/store.ts"
 import {
   claimFatalForLogical,
+  discardLogicalPending,
   isOrphanedProcessGroupLive,
   requestLogicalStop,
   resumeLogicalStop,
@@ -109,17 +97,13 @@ interface PosixTimerEntry {
   readonly clockId: number
   readonly notify: number
   readonly signo: number
-  readonly sivalLo: number
-  readonly sivalHi: number
+  /** The signal's siginfo, which the pending store holds while the signal is pending. */
+  readonly expiry: TimerExpiry
   armed: boolean
   deadlineNs: bigint
   intervalNs: bigint
   armGen: number
   handle: TimerHandle | null
-  sigPending: boolean
-  sigOrphan: boolean
-  overrunCur: number
-  overrunLast: number
 }
 
 interface ProcessTimerState {
@@ -127,24 +111,11 @@ interface ProcessTimerState {
   nextTimerId: number
   realTimer: RealTimerEntry | null
   readonly posixTimers: Map<number, PosixTimerEntry>
-  readonly pendingTimerQueue: Map<number, PosixTimerEntry[]>
-  /** One `sigqueue` value per pending signal: the pending set keeps its first delivery. */
-  readonly queuedValues: Map<number, ClaimedQueuedValue>
 }
 
 function saturateAdd(current: number, delta: number): number {
   const sum = current + delta
   return sum > DELAYTIMER_MAX ? DELAYTIMER_MAX : sum
-}
-
-function clearRowPendingSignals(row: DirectoryProcess, sig: number): void {
-  if (row.processKind === "thread") return
-  try {
-    clearSignalPendingBit(row.signals.signalState, sig, row.signals.interrupt)
-    clearQueuedPendingBit(row.signals.signalState, sig, row.signals.interrupt)
-  } catch (error) {
-    if (!isCollectedProcess(error)) throw error
-  }
 }
 
 function rowUnexited(row: DirectoryProcess): boolean {
@@ -262,68 +233,20 @@ function allocateTimerId(proc: ProcessTimerState): number {
   throw new ProcessError(ProcessErrno.AGAIN, "no free timer id")
 }
 
-function removeFromPendingQueue(
-  proc: ProcessTimerState,
-  signo: number,
-  entry: PosixTimerEntry,
-): boolean {
-  const queue = proc.pendingTimerQueue.get(signo)
-  if (!queue) return false
-  const idx = queue.indexOf(entry)
-  if (idx >= 0) queue.splice(idx, 1)
-  if (queue.length === 0) {
-    proc.pendingTimerQueue.delete(signo)
-    return true
-  }
-  return false
-}
-
-function hasQueued(proc: ProcessTimerState, signo: number): boolean {
-  return proc.queuedValues.has(signo) || (proc.pendingTimerQueue.get(signo)?.length ?? 0) > 0
-}
-
-/** Take the oldest queued siginfo for `signo`, which `hasQueued` found. */
-function takeQueued(proc: ProcessTimerState, signo: number): ClaimedQueuedSignal {
-  const value = proc.queuedValues.get(signo)
-  if (value) {
-    proc.queuedValues.delete(signo)
-    return value
-  }
-  const queue = proc.pendingTimerQueue.get(signo)!
-  const entry = queue.shift()!
-  if (queue.length === 0) proc.pendingTimerQueue.delete(signo)
-  const overrun = entry.sigOrphan ? 0 : entry.overrunCur
-  entry.overrunLast = overrun
-  entry.overrunCur = 0
-  entry.sigPending = false
-  entry.sigOrphan = false
-  return {
-    code: SiCode.SI_TIMER,
-    timerId: entry.id,
-    sivalLo: entry.sivalLo,
-    sivalHi: entry.sivalHi,
-    overrun,
-  }
-}
-
 /**
  * ProcessOwner-serialized timer subsystem owning `ITIMER_REAL` and POSIX `timer_create` timers
- * for one `OwnerRoot`, and the siginfo the owner queues for pending signals: timer notifications
- * and `sigqueue` values. Every JS timeout callback validates `disposed`, `armGen`, and `execGen`.
+ * for one `OwnerRoot`. A POSIX timer's expiry becomes pending in the root's `PendingSignals`.
+ * Every JS timeout callback validates `disposed`, `armGen`, and `execGen`.
  */
 export class OwnerTimerStore {
   private readonly processes = new Map<number, ProcessTimerState>()
-  /**
-   * Each shared secondary's pending signals by image key, with the siginfo each was sent with.
-   * The set is the thread's alone: no other image claims from it, and it retires with the image.
-   */
-  private readonly threadSignals = new Map<number, Map<number, ClaimedQueuedValue>>()
   private disposed = false
   private readonly clock: TimerClockHooks
   private readonly callbacks: TimerDeliveryCallbacks
 
   constructor(
     private readonly getRoot: () => OwnerRoot | undefined,
+    private readonly pending: PendingSignals,
     callbacks: TimerDeliveryCallbacks = {},
     clock: TimerClockHooks = defaultClockHooks,
   ) {
@@ -339,8 +262,6 @@ export class OwnerTimerStore {
         nextTimerId: 1,
         realTimer: null,
         posixTimers: new Map(),
-        pendingTimerQueue: new Map(),
-        queuedValues: new Map(),
       }
       this.processes.set(logicalPid, proc)
     }
@@ -512,17 +433,19 @@ export class OwnerTimerStore {
       clockId: checkedClock,
       notify: baseNotify,
       signo: checkedSig,
-      sivalLo: defaultSival ? id >>> 0 : sivalLo >>> 0,
-      sivalHi: defaultSival ? 0 : sivalHi >>> 0,
+      expiry: {
+        code: SiCode.SI_TIMER,
+        timerId: id,
+        sivalLo: defaultSival ? id >>> 0 : sivalLo >>> 0,
+        sivalHi: defaultSival ? 0 : sivalHi >>> 0,
+        overrun: 0,
+        claimedOverrun: 0,
+      },
       armed: false,
       deadlineNs: 0n,
       intervalNs: 0n,
       armGen: 0,
       handle: null,
-      sigPending: false,
-      sigOrphan: false,
-      overrunCur: 0,
-      overrunLast: 0,
     }
     proc.posixTimers.set(id, entry)
     return id
@@ -564,7 +487,7 @@ export class OwnerTimerStore {
 
   timerGetoverrun(logicalPid: number, timerId: number): number {
     const { entry } = this.getTimer(logicalPid, timerId)
-    return entry.overrunLast
+    return entry.expiry.claimedOverrun
   }
 
   timerSettime(
@@ -582,10 +505,9 @@ export class OwnerTimerStore {
     const previous = this.snapshotPosixTimer(entry)
     entry.armGen++
     entry.handle = this.cancelHandle(entry.handle)
-    if (entry.sigPending) {
-      entry.sigOrphan = true
-      entry.overrunCur = 0
-    }
+    this.dropExpiry(logicalPid, entry)
+    entry.expiry.overrun = 0
+    entry.expiry.claimedOverrun = 0
     if (valueNs === 0n) {
       entry.armed = false
       entry.deadlineNs = 0n
@@ -607,22 +529,22 @@ export class OwnerTimerStore {
     entry.handle = this.cancelHandle(entry.handle)
     entry.armed = false
     proc.posixTimers.delete(timerId)
-    if (entry.sigPending) {
-      entry.sigPending = false
-      const emptied = removeFromPendingQueue(proc, entry.signo, entry)
-      if (emptied && !proc.queuedValues.has(entry.signo))
-        this.clearTimerBitOnLiveRows(logicalPid, entry.signo)
-    }
+    this.dropExpiry(logicalPid, entry)
     this.pruneEmpty(logicalPid, proc)
   }
 
-  private clearTimerBitOnLiveRows(logicalPid: number, signo: number): void {
+  /**
+   * Discard the signal of an expiry from before `timer_settime` or `timer_delete`, which Linux never
+   * delivers. A secondary it was routed to loses its hint.
+   */
+  private dropExpiry(logicalPid: number, entry: PosixTimerEntry): void {
+    if (!this.pending.holdsExpiry(logicalPid, entry.signo, entry.expiry)) return
     const root = this.getRoot()
-    if (!root) return
-    const leader = liveRowsForLogical(root, logicalPid)[0]
+    const leader = root && liveRowsForLogical(root, logicalPid)[0]
     if (!leader || leader.processKind === "thread") return
     try {
-      clearQueuedPendingBit(leader.signals.signalState, signo, leader.signals.interrupt)
+      this.pending.dropExpiry(leader, entry.signo, entry.expiry)
+      routeProcessSignals(root, leader)
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
     }
@@ -697,12 +619,13 @@ export class OwnerTimerStore {
     }
     // Generation-time opposite job-control discard runs before publication regardless of mask/disposition.
     if (entry.signo === Signal.SIGCONT) {
-      this.discardPendingSignals(logicalPid, STOP_SIGNALS, liveRows)
+      discardLogicalPending(root, STOP_SIGNALS, liveRows)
     } else if (stopsByDefault(entry.signo)) {
-      this.discardPendingSignals(logicalPid, [Signal.SIGCONT], liveRows)
+      discardLogicalPending(root, [Signal.SIGCONT], liveRows)
     }
-    if (entry.sigPending) {
-      entry.overrunCur = saturateAdd(entry.overrunCur, 1 + missed)
+    const { expiry } = entry
+    if (this.pending.holdsExpiry(logicalPid, entry.signo, expiry)) {
+      expiry.overrun = saturateAdd(expiry.overrun, 1 + missed)
       if (entry.signo === Signal.SIGCONT) resumeLogicalStop(root, logicalPid, liveRows)
       return
     }
@@ -711,11 +634,9 @@ export class OwnerTimerStore {
       if (entry.signo === Signal.SIGCONT) resumeLogicalStop(root, logicalPid, liveRows)
       return
     }
-    const action = publishTimerPendingBit(
-      target.signals.signalState,
-      entry.signo,
-      target.signals.interrupt,
-    )
+    // The store holds the expiry before SIGCONT clears jobStop, so a resumed guest finds it.
+    expiry.overrun = missed
+    const action = this.pending.publishExpiry(target, entry.signo, expiry)
     if (action === SignalAction.SEALED) {
       this.cancelProcessTimers(logicalPid)
       return
@@ -746,17 +667,6 @@ export class OwnerTimerStore {
       }
       return
     }
-    // Handled or blocked: enqueue SI_TIMER BEFORE clearing jobStop on SIGCONT so a resumed guest
-    // immediately observes SIGNAL_QUEUED_PENDING and its queued entry.
-    entry.sigPending = true
-    entry.sigOrphan = false
-    entry.overrunCur = missed
-    let queue = proc.pendingTimerQueue.get(entry.signo)
-    if (!queue) {
-      queue = []
-      proc.pendingTimerQueue.set(entry.signo, queue)
-    }
-    queue.push(entry)
     if (entry.signo === Signal.SIGCONT) {
       resumeLogicalStop(root, logicalPid, liveRows)
     }
@@ -770,193 +680,22 @@ export class OwnerTimerStore {
     root.onSignalPublished?.(target.pid, entry.signo)
   }
 
-  /** The signals pending on secondary `key`. */
-  threadPending(key: number): bigint {
-    let set = 0n
-    for (const signo of this.threadSignals.get(key)?.keys() ?? []) set |= signalBit(signo)
-    return set
-  }
-
-  /** Make `signo` pending on secondary `key`. A signal already pending keeps its first siginfo. */
-  queueThreadSignal(key: number, signo: number, sent: ClaimedQueuedValue): void {
-    let queue = this.threadSignals.get(key)
-    if (!queue) {
-      queue = new Map()
-      this.threadSignals.set(key, queue)
-    }
-    if (!queue.has(signo)) queue.set(signo, sent)
-  }
-
-  /** Remove `signals` from secondary `key`'s pending set. */
-  discardThreadSignals(key: number, signals: bigint): void {
-    const queue = this.threadSignals.get(key)
-    if (!queue) return
-    for (const signo of queue.keys()) if ((signals & signalBit(signo)) !== 0n) queue.delete(signo)
-    if (queue.size === 0) this.threadSignals.delete(key)
-  }
-
-  /** Take pending `signo` from secondary `key`, with the siginfo it was sent with. */
-  takeThreadSignal(key: number, signo: number): ClaimedQueuedValue | undefined {
-    const queue = this.threadSignals.get(key)
-    const sent = queue?.get(signo)
-    if (!queue || !sent) return undefined
-    queue.delete(signo)
-    if (queue.size === 0) this.threadSignals.delete(key)
-    return sent
-  }
-
-  /**
-   * Whether `signo`'s oldest queued siginfo on the process is a `thread_kill` to the main image,
-   * the main image's own signal rather than a shared one. Only that path queues `SI_TKILL` here.
-   */
-  mainDirected(logicalPid: number, signo: number): boolean {
-    return this.processes.get(logicalPid)?.queuedValues.get(signo)?.code === SiCode.SI_TKILL
-  }
-
-  /**
-   * A secondary's exec ends the main image, and its own pending signals go with it. A delivery to
-   * the process that is pending beside one keeps its own bit or its own queued siginfo.
-   */
-  dropMainDirected(logicalPid: number, targetRow: DirectoryProcess): void {
-    const proc = this.processes.get(logicalPid)
-    if (!proc) return
-    const { signalState, interrupt } = targetRow.signals
-    for (const signo of proc.queuedValues.keys()) {
-      if (!this.mainDirected(logicalPid, signo)) continue
-      proc.queuedValues.delete(signo)
-      if (!hasQueued(proc, signo)) clearQueuedPendingBit(signalState, signo, interrupt)
-    }
-    this.pruneEmpty(logicalPid, proc)
-  }
-
-  /** Secondary `key` retired: its pending signals go with it. */
-  dropThreadSignals(key: number): void {
-    this.threadSignals.delete(key)
-  }
-
-  /**
-   * Keep a `sigqueue` value with the pending signal whose `SIGNAL_QUEUED_PENDING` bit the caller
-   * has just set, so no earlier value for `signo` is still pending.
-   */
-  queueValue(logicalPid: number, signo: number, value: ClaimedQueuedValue): void {
-    this.getOrCreate(logicalPid).queuedValues.set(signo, value)
-  }
-
-  /**
-   * Owner-serialized `CLAIM_QUEUED_SIGNAL(signo)`: revalidates unblocked `HANDLE` disposition (or
-   * any waitable state for `sigtimedwait`) before taking the oldest queued siginfo. A `sigqueue`
-   * value precedes every timer notification, since it was queued while nothing was pending.
-   */
-  claimQueuedSignal(
-    logicalPid: number,
-    targetRow: DirectoryProcess,
-    signo: number,
-    allowBlocked = false,
-  ): ClaimedQueuedSignal | null {
-    checkedSignalNumber(signo)
-    if (targetRow.processKind === "thread") return null
-    const proc = this.processes.get(logicalPid)
-    if (!proc || !hasQueued(proc, signo)) {
-      clearQueuedPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
-      return null
-    }
-    const cell = controlLoad(targetRow.signals.signalState, signo)
-    const claimable = allowBlocked ? isWaitableQueuedCell(cell) : isDeliverableCell(cell)
-    if (!claimable) return null
-    const claimed = takeQueued(proc, signo)
-    if (!hasQueued(proc, signo)) {
-      clearQueuedPendingBit(targetRow.signals.signalState, signo, targetRow.signals.interrupt)
-    }
-    this.pruneEmpty(logicalPid, proc)
-    return claimed
-  }
-
-  /** Purge queued timer entries for `signo` when disposition becomes ignored or triggers fatal/stop. */
-  onDispositionChanged(
-    logicalPid: number,
-    signo: number,
-    disposition: number,
-    outcome: SignalDispositionOutcome,
-  ): void {
-    if (outcome === SignalDispositionOutcome.FATAL) {
-      this.cancelProcessTimers(logicalPid)
-      return
-    }
-    const discards =
-      outcome === SignalDispositionOutcome.STOP ||
-      disposition === SignalDisposition.IGNORE ||
-      (disposition === SignalDisposition.DEFAULT &&
-        !defaultSignalTerminates(signo) &&
-        !stopsByDefault(signo))
-    if (!discards) return
-    this.purgeQueuedSignal(logicalPid, signo)
-  }
-
-  /** Purge queued timer entries whose `SIGNAL_QUEUED_PENDING` bits were consumed or discarded by mask change. */
-  onMaskChanged(logicalPid: number, change: SignalMaskChange): void {
-    if (change.fatal) {
-      this.cancelProcessTimers(logicalPid)
-      return
-    }
-    const cleared = change.clearedQueuedSignals
-    if (!cleared) return
-    for (let i = 0; i < cleared.length; i++) this.purgeQueuedSignal(logicalPid, cleared[i]!)
-  }
-
-  /** Discard pending standard and timer notifications for `signals` on `logicalPid` (e.g. SIGCONT vs stop). */
-  discardPendingSignals(
-    logicalPid: number,
-    signals: readonly number[],
-    liveRows: readonly DirectoryProcess[],
-  ): void {
-    for (let s = 0; s < signals.length; s++) {
-      const sig = signals[s]!
-      this.purgeQueuedSignal(logicalPid, sig)
-      for (let i = 0; i < liveRows.length; i++) clearRowPendingSignals(liveRows[i]!, sig)
-    }
-  }
-
-  private purgeQueuedSignal(logicalPid: number, signo: number): void {
-    const proc = this.processes.get(logicalPid)
-    if (!proc) return
-    proc.queuedValues.delete(signo)
-    const queue = proc.pendingTimerQueue.get(signo)
-    if (!queue) {
-      this.pruneEmpty(logicalPid, proc)
-      return
-    }
-    for (let i = 0; i < queue.length; i++) {
-      const entry = queue[i]!
-      entry.sigPending = false
-      entry.sigOrphan = false
-      entry.overrunCur = 0
-    }
-    proc.pendingTimerQueue.delete(signo)
-  }
-
   private clearAllPosixTimers(proc: ProcessTimerState): void {
     for (const entry of proc.posixTimers.values()) {
       entry.armGen++
       entry.handle = this.cancelHandle(entry.handle)
       entry.armed = false
-      entry.sigPending = false
     }
     proc.posixTimers.clear()
-    proc.pendingTimerQueue.clear()
-    proc.queuedValues.clear()
   }
 
   /**
-   * Exec phase 1 (before `resetImageSignalsWithStop`): bump `execGen`, destroy all POSIX timers,
-   * drop every queued siginfo and clear every `SIGNAL_QUEUED_PENDING` bit, so deleted timers can
-   * never fire on the new image. A `sigqueue` signal stays pending as an ordinary one: Linux keeps
-   * pending signals across exec, and the exec reset then applies the new image's dispositions.
+   * Exec phase 1 (before `resetImageSignalsWithStop`): bump `execGen` and destroy all POSIX timers,
+   * so a deleted timer can never fire on the new image. `PendingSignals.demoteForExec` drops what
+   * they left pending.
    */
-  clearQueuedOnExec(logicalPid: number, targetRow: DirectoryProcess): void {
+  clearPosixTimersOnExec(logicalPid: number): void {
     const proc = this.processes.get(logicalPid)
-    for (const signo of proc?.queuedValues.keys() ?? [])
-      demoteQueuedPending(targetRow.signals.signalState, signo)
-    clearAllQueuedPendingBits(targetRow.signals.signalState, targetRow.signals.interrupt)
     if (!proc) return
     proc.execGen++
     this.clearAllPosixTimers(proc)
@@ -1009,7 +748,9 @@ export class OwnerTimerStore {
     return 0
   }
 
+  /** The process ended: cancel its timers and drop every signal pending on it. */
   cancelProcessTimers(logicalPid: number): void {
+    this.pending.dropProcess(logicalPid)
     const proc = this.processes.get(logicalPid)
     if (!proc) return
     if (proc.realTimer) {
@@ -1033,7 +774,6 @@ export class OwnerTimerStore {
       this.cancelProcessTimers(logicalPid)
     }
     this.processes.clear()
-    this.threadSignals.clear()
   }
 
   get activeProcessCount(): number {
@@ -1041,45 +781,38 @@ export class OwnerTimerStore {
   }
 
   private pruneEmpty(logicalPid: number, proc: ProcessTimerState): void {
-    if (
-      !proc.realTimer &&
-      proc.posixTimers.size === 0 &&
-      proc.pendingTimerQueue.size === 0 &&
-      proc.queuedValues.size === 0
-    ) {
-      this.processes.delete(logicalPid)
-    }
+    if (!proc.realTimer && proc.posixTimers.size === 0) this.processes.delete(logicalPid)
   }
 }
 
 export function createOwnerTimerStore(
   getRoot: () => OwnerRoot | undefined,
+  pending: PendingSignals,
   callbacks?: TimerDeliveryCallbacks,
   clock?: TimerClockHooks,
 ): OwnerTimerStore {
-  return new OwnerTimerStore(getRoot, callbacks, clock)
+  return new OwnerTimerStore(getRoot, pending, callbacks, clock)
 }
 
 /**
  * `CLAIM_QUEUED_SIGNAL`: a shared secondary claims the signal its hint named, from its own set or
  * from the process when it is that signal's receiver (`claimRoutedSignal`); its `sigtimedwait`
- * claims through `THREAD_SIGNAL_WAIT` instead. Any other image claims from its process's queue.
+ * claims through `THREAD_SIGNAL_WAIT` instead. Any other image claims as its process's main thread.
  */
 function claimQueued(
-  timers: OwnerTimerStore,
+  pending: PendingSignals,
   image: OwnerImage,
   selfRow: DirectoryProcess,
   signo: number,
   allowBlocked: boolean,
 ): ClaimedSignalInfo | null {
+  const signal = checkedSignalNumber(signo)
   const signals = image.threadSignals
-  if (!signals)
-    return timers.claimQueuedSignal(selfRow.processIdentity.pid, selfRow, signo, allowBlocked)
+  if (!signals) return pending.claim(selfRow, signal, allowBlocked)
   if (allowBlocked)
     throw new ProcessError(ProcessErrno.INVAL, "a thread waits through THREAD_SIGNAL_WAIT")
   const thread = { key: image.key, signals }
-  const signal = checkedSignalNumber(signo)
-  return claimRoutedSignal(image.root, timers, thread, selfRow, signal) ?? null
+  return claimRoutedSignal(image.root, pending, thread, selfRow, signal) ?? null
 }
 
 /** Dispatch one owner-serialized timer request for `image`. Caller must already be verified live. */
@@ -1087,8 +820,9 @@ export function serveTimerOwnerRequest(
   image: OwnerImage,
   frame: DecodedTimerOwnerRequest,
 ): { readonly result: number; readonly replyPayload?: Uint8Array } {
-  const timers = image.root.timers
-  if (!timers) throw new ProcessError(ProcessErrno.NOTSUP, "timer subsystem unavailable")
+  const { timers, pendingSignals } = image.root
+  if (!timers || !pendingSignals)
+    throw new ProcessError(ProcessErrno.NOTSUP, "timer subsystem unavailable")
   const selfRow = directoryState(image.handle)
   if (
     controlLoad(selfRow.imageAdmission) !== image.generation ||
@@ -1137,7 +871,7 @@ export function serveTimerOwnerRequest(
       timers.timerDelete(logicalPid, frame.timerId)
       return { result: 0 }
     case TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL: {
-      const claimed = claimQueued(timers, image, selfRow, frame.signo, frame.allowBlocked)
+      const claimed = claimQueued(pendingSignals, image, selfRow, frame.signo, frame.allowBlocked)
       return claimed
         ? { result: 1, replyPayload: encodeClaimQueuedSignalReply(claimed) }
         : { result: 0, replyPayload: EMPTY_TIMER_REPLY }

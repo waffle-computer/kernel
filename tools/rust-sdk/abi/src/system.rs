@@ -24,6 +24,7 @@ pub fn round_trip() {
     missing_command();
     filesystems();
     kernel_facts();
+    aligned_memory();
 }
 
 fn errno() -> c_int {
@@ -64,6 +65,19 @@ fn kernel_facts() {
         assert_eq!(errno(), ENOSYS);
     }
     assert_eq!((SIGRTMIN(), SIGRTMAX()), (35, 64));
+}
+
+fn aligned_memory() {
+    const SIZE: size_t = 100;
+    for alignment in [16, 64, 4096, 65536] {
+        unsafe {
+            let memory: *mut u8 = memalign(alignment, SIZE).cast();
+            assert!(!memory.is_null());
+            assert_eq!(memory as usize % alignment, 0);
+            ptr::write_bytes(memory, 1, SIZE);
+            free(memory.cast());
+        }
+    }
 }
 
 fn missing_command() {
