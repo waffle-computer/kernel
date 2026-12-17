@@ -79,8 +79,10 @@ impl Oracle {
         let name = sig.ident.to_string();
         let check = format!("CHECK_TYPE(&{name}, {});\n", declarations::prototype(&sig));
         match name.as_str() {
-            // Taking its address would turn the ABI probe into a continuation command.
-            "fork" => writeln!(self.prototypes, "#ifndef RUST_ATOMICS\n{check}#endif").unwrap(),
+            // Taking their address would turn the ABI probe into a continuation command.
+            "fork" | "forkpty" => {
+                writeln!(self.prototypes, "#ifndef RUST_ATOMICS\n{check}#endif").unwrap()
+            }
             _ => {
                 self.prototypes.push_str(&check);
                 self.compare(&format!("&{name}"), &format!("libc::{name} as *const ()"));

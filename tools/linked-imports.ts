@@ -650,6 +650,44 @@ const kernelContracts: readonly LinkedImportContract[] = [
         "args_get args_sizes_get clock_res_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_write poll_oneoff proc_exit",
     },
   ],
+  [
+    ["libc-opath-parity"],
+    {
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode",
+      runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal tty_ioctl tty_openpt",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_write path_create_directory path_filestat_get path_open path_remove_directory path_unlink_file poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-statfs-parity"],
+    {
+      runtime_fs:
+        "cwd_route fd_add_seals fd_get_seals fd_statfs getcwd nprocessors path_create_directory_mode path_open_mode path_statfs sysinfo",
+      runtime_net: "socketpair",
+      runtime_proc: "clock_nanosleep eventfd fd_cloexec fd_dup pipe2 signal",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_open path_remove_directory poll_oneoff proc_exit random_get",
+    },
+  ],
+  [
+    ["libc-signals-parity"],
+    {
+      runtime_proc:
+        "claim_signal clock_nanosleep process_id signal signal_mask signal_pending sigqueue sigtimedwait",
+      wasi_snapshot_preview1: "fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-clock-parity"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
+      runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal",
+      wasi_snapshot_preview1:
+        "clock_res_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open poll_oneoff proc_exit",
+    },
+  ],
 ]
 
 export const kernelLinkedImports: ReadonlyMap<string, readonly string[]> =

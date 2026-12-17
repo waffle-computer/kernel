@@ -1,0 +1,12 @@
+posix_openpt: ptsname-matches-TIOCGPTN=1 listed=1 master-isatty=1
+lock: before=1 locked-open=EIO after-unlockpt=0
+relock: state=1 open=EIO
+slave: chr=1 mode=620 owner=1 tty-group=1 isatty=1 ttyname=1
+links: proc-fd=1 dev-fd=1
+ptsname_r: short-buffer=ERANGE
+std links: stdin=1 stdout=1 stderr=1
+openpty: name-is-pts=1
+login_tty child: session-leader=1 foreground=1 ttyname=1 winsize=1 dev-tty=1
+login_tty: exited=1 code=0
+forkpty child: session-leader=1 foreground=1 ttyname=1 winsize=1 dev-tty=1
+forkpty: exited=1 code=0

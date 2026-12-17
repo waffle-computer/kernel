@@ -16,6 +16,10 @@ export const nativeComparedFixtures = [
   "libc-poll-fd-state",
   "libc-memfd-seals",
   "libc-linux-events",
+  "libc-opath-parity",
+  "libc-statfs-parity",
+  "libc-signals-parity",
+  "libc-clock-parity",
 ] as const
 
 // Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.

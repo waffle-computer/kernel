@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { RAW_SIGINFO_BYTES, RawSiginfoOffset } from "../core/control/signal-restart.ts"
-import { compileInlineCProbe } from "./linux-events-libc-build.ts"
+import { compileInlineCProbe } from "./linux-parity-libc-build.ts"
 
 const CAN_COMPILE_LIBC = Boolean(process.env.WASI_SDK_PATH)
 

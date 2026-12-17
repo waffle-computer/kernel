@@ -28,7 +28,7 @@ if (import.meta.main) {
       { ...host, signal },
     )
     const executable = await install(directory, signal)
-    const files = ["target", "mixed", "abi", "unix", "threads", "external"].map(
+    const files = ["target", "mixed", "abi", "unix", "threads", "external", "linux-parity"].map(
       (suite) => `tools/rust-sdk/${suite}.test.ts`,
     )
     await runOwned([process.execPath, "test"].concat(files), {

@@ -41,7 +41,7 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.ts"
-import { compileInlineCProbe } from "./linux-events-libc-build.ts"
+import { compileInlineCProbe } from "./linux-parity-libc-build.ts"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 

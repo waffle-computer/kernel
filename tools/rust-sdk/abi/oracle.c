@@ -28,6 +28,11 @@
 #include <grp.h>
 #include <semaphore.h>
 #include <sys/statvfs.h>
+#include <sys/statfs.h>
+#include <sys/sysinfo.h>
+#include <sys/mount.h>
+#include <sys/random.h>
+#include <linux/magic.h>
 #include <sys/utsname.h>
 #include <poll.h>
 #include <sched.h>
@@ -74,6 +79,7 @@ _Static_assert(_Alignof(siginfo_t) == 8, "siginfo_t align");
 _Static_assert(offsetof(siginfo_t, si_pid) == 16, "siginfo_t.si_pid offset");
 _Static_assert(offsetof(siginfo_t, si_uid) == 20, "siginfo_t.si_uid offset");
 _Static_assert(offsetof(siginfo_t, si_status) == 24, "siginfo_t.si_status offset");
+_Static_assert(offsetof(siginfo_t, si_value) == 24, "siginfo_t.si_value offset");
 _Static_assert(sizeof(struct epoll_event) == 16, "epoll_event size");
 _Static_assert(_Alignof(struct epoll_event) == 8, "epoll_event align");
 _Static_assert(offsetof(struct epoll_event, events) == 0, "epoll_event.events offset");
