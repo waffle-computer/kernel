@@ -114,6 +114,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
   "proc/owner/thread-signals/requests.ts":
     "Process-owner Worker one-turn thread requests and signals; guests never import it.",
+  "proc/owner/thread-signals/store.ts":
+    "Process-owner Worker only: its store of pending signals' siginfo, which guests never import.",
   "proc/owner/thread-signals/shared.ts":
     "Process-owner Worker routing of process-directed signals to threads; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",

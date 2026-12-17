@@ -15,6 +15,13 @@ import { ProcessOwnerService, type OwnerPageMessage } from "../../proc/owner/ser
 import type { OwnerImage } from "../../proc/owner/spawn.js"
 import { createSpawnStartReceiptStore } from "../../proc/owner/sigchld.js"
 import { createLogicalStopStore } from "../../proc/owner/stop.js"
+import { PendingSignals } from "../../proc/owner/thread-signals/store.ts"
+import {
+  createOwnerTimerStore,
+  type OwnerTimerStore,
+  type TimerClockHooks,
+  type TimerDeliveryCallbacks,
+} from "../../proc/owner/timers.js"
 import { PipePublicationRegistry } from "../../proc/pipe/registry.js"
 import type { ExecutableRegistry } from "../../proc/registry.js"
 import { ProcessTable } from "../../proc/table.js"
@@ -118,6 +125,20 @@ export function makeS2a2OwnerEnv(
     exited: false,
   }
   return { root, identities, pipes, pipeDirectory, ttys, area, doorbell, guestLane, image }
+}
+
+/** Give `image`'s root the pending-signal store and the timers a running process owner creates. */
+export function installOwnerTimers(
+  image: OwnerImage,
+  callbacks?: TimerDeliveryCallbacks,
+  clock?: TimerClockHooks,
+): { readonly timers: OwnerTimerStore; readonly pending: PendingSignals } {
+  const root: { -readonly [Key in keyof OwnerImage["root"]]: OwnerImage["root"][Key] } = image.root
+  const pending = new PendingSignals()
+  const timers = createOwnerTimerStore(() => image.root, pending, callbacks, clock)
+  root.pendingSignals = pending
+  root.timers = timers
+  return { timers, pending }
 }
 
 export function createS2a2BrokerAndSupervisor(

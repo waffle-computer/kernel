@@ -131,6 +131,7 @@ import {
   releaseSpawnStartReceipt,
   serveChildConfirmed,
 } from "./sigchld.js"
+import { PendingSignals } from "./thread-signals/store.ts"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
 import { OwnerLimits, serveLimitOwnerRequest } from "./limits/store.js"
 import {
@@ -263,7 +264,10 @@ export class ProcessOwnerService {
     this.tick?.stop()
     this.releaseAllSignalAcks()
     this.forkFence.releaseAll()
-    for (const root of this.roots.values()) root.timers?.dispose()
+    for (const root of this.roots.values()) {
+      root.timers?.dispose()
+      root.pendingSignals?.dispose()
+    }
   }
 
   handle(message: OwnerControlMessage): void {
@@ -356,6 +360,7 @@ export class ProcessOwnerService {
           },
           onControllingTty: (pid, slot) => publishControllingTty(message.directory, pid, slot),
         })
+        const pendingSignals = new PendingSignals()
         const root: OwnerRoot = {
           key: message.key,
           directory: message.directory,
@@ -385,7 +390,8 @@ export class ProcessOwnerService {
           vfsAllocator: message.vfsAllocator,
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
-          timers: createOwnerTimerStore(() => this.roots.get(message.key), {
+          pendingSignals,
+          timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
           }),
@@ -922,6 +928,7 @@ export class ProcessOwnerService {
     root?.pipeDirectory.clear()
     root?.ttys.dispose()
     root?.timers?.dispose()
+    root?.pendingSignals?.dispose()
     this.roots.delete(key)
     this.releasedRoots.add(key)
     this.releaseRootSignalAcks(key)
@@ -1009,7 +1016,7 @@ export class ProcessOwnerService {
       image.retired = true
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)
-      image.root.timers?.dropThreadSignals(key)
+      image.root.pendingSignals?.dropThread(key)
       routeRowSignals(image.root, image.handle.pid)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
@@ -1597,6 +1604,7 @@ export class ProcessOwnerService {
     for (const root of this.roots.values()) {
       root.ttys.dispose()
       root.timers?.dispose()
+      root.pendingSignals?.dispose()
     }
     this.reportFault(error)
   }
