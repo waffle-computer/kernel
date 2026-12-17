@@ -19,6 +19,7 @@ import {
   atomicsWait,
   Int32ArrayConstructor,
   isInstance,
+  RangeErrorConstructor,
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
@@ -253,7 +254,7 @@ export class CommandContinuation {
       id = client.continuationReserve(request, dispatcher, threaded)
     } catch (error) {
       checkActive()
-      if (isInstance(error, ProcessError) || error instanceof RangeError) {
+      if (isInstance(error, ProcessError) || isInstance(error, RangeErrorConstructor)) {
         dispatcher.dispatchAfterEffect()
         return isInstance(error, ProcessError) ? -error.errno : -ENOMEM
       }
