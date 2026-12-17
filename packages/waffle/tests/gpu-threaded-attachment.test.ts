@@ -30,7 +30,7 @@ import {
   graphicsAttachment,
 } from "../browser/process-broker/threads/attachments.js"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.js"
-import { EBADF, EBUSY, EMFILE, EPIPE } from "../core/control/errno.js"
+import { EBADF, EBUSY, EMFILE, ENODEV, EPIPE } from "../core/control/errno.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -266,28 +266,31 @@ async function setupThreadedGpuRuntime(options?: {
 }
 
 describe("Multi-threaded GPU attachment & admission", () => {
-  test("preview1 ABI admits threaded GPU modules for graphics launches while refusing private commands", () => {
+  test("preview1 ABI admits threaded GPU modules while refusing private commands", () => {
     const wasm = compileThreadedWat({
       maxPages: 1024,
       startBody: "",
       threadBody: "",
     })
-    expect(inspectDefaultLauncherAbi(wasm, { rewritten: false })).toEqual({
-      valid: true,
-      gpu: true,
-    })
+    expect(inspectDefaultLauncherAbi(wasm, { rewritten: false })).toEqual({ valid: true })
     expect(inspectDefaultLauncherAbi(wasm, { rewritten: false, privateCommand: true })).toEqual({
       valid: false,
       reason: "stock commands require private, defined memory",
     })
   })
 
-  test("threaded GPU module without active graphics session is refused before display starts", async () => {
+  test("threaded GPU module without active graphics session runs and never starts the display", async () => {
     const { runtime, install, worker, gpuLoaded } = await setupThreadedGpuRuntime()
-    const wasm = compileThreadedWat({ startBody: "", threadBody: "" })
+    const noDevice = `(if (i32.ne (call $gpu_open (i32.const 0) (i32.const 16)) (i32.const ${-ENODEV})) (then unreachable))`
+    const wasm = compileThreadedWat({
+      startBody: `${noDevice}
+        (if (i32.lt_s (call $thread_spawn (i32.const 1)) (i32.const 0)) (then unreachable))
+        (call $spin_eq (i32.const 0) (i32.const 1))`,
+      threadBody: `${noDevice} (i32.atomic.store (i32.const 0) (i32.const 1))`,
+    })
     await install("/bin/tg-no-session", wasm)
     const result = await runtime.spawn("/bin/tg-no-session", []).result
-    expect(result.exit?.kind).toBe("start-failed")
+    expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
     expect(worker.service()).toBeUndefined()
     expect(gpuLoaded()).toBe(false)
   })
