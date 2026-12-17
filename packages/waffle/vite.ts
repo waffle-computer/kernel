@@ -1,35 +1,37 @@
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import type { Plugin, PreviewServer, ResolvedConfig, ViteDevServer } from "vite"
+import type { Plugin, PreviewServer, ViteDevServer } from "vite"
 
 export interface WaffleViteOptions {
   readonly isolationHeaders?: boolean
-  readonly singleFileWorkers?: boolean
   readonly excludeOptimizeDeps?: readonly string[]
 }
 
-const packages = [
-  "@waffle-os/runtime",
-  "@waffle-os/relay",
-  "@waffle-os/base",
-  "bash-web",
-  "bun-wasm",
-]
+const RUNTIME_PACKAGE = "@waffle-os/runtime"
+
+const packages = [RUNTIME_PACKAGE, "@waffle-os/relay", "@waffle-os/base", "bash-web", "bun-wasm"]
+
+/** The parsed `package.json` in `directory`, or undefined when it has none. */
+function readManifest(directory: string): unknown {
+  try {
+    return JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+    throw error
+  }
+}
 
 function familyDependencies(root: string): string[] {
   let directory = resolve(root)
   for (;;) {
-    try {
-      const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))
+    const manifest = readManifest(directory)
+    if (manifest !== undefined)
       return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
         .flatMap((field) => dependencyNames(manifest, field))
         .filter((name) => name.startsWith("@waffle-os/"))
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-      const parent = dirname(directory)
-      if (parent === directory) return []
-      directory = parent
-    }
+    const parent = dirname(directory)
+    if (parent === directory) return []
+    directory = parent
   }
 }
 
@@ -39,15 +41,52 @@ function dependencyNames(manifest: unknown, field: string): string[] {
   return dependencies && typeof dependencies === "object" ? Object.keys(dependencies) : []
 }
 
-function singleFileWorkers({ worker }: ResolvedConfig): void {
-  // Vite 8 resolves Rolldown options and exposes Rollup options as a deprecated alias.
-  const rolldown = Object.hasOwn(worker, "rolldownOptions")
-  const bundler = rolldown ? worker.rolldownOptions : worker.rollupOptions
-  const singleFile = rolldown ? { codeSplitting: false as const } : { inlineDynamicImports: true }
-  const output = bundler.output
-  bundler.output = Array.isArray(output)
-    ? output.map((options) => ({ ...options, ...singleFile }))
-    : { ...output, ...singleFile }
+/** Where the runtime keeps the display service it starts, as source or as the prepared Node build. */
+const DISPLAY_WORKER_ENTRY =
+  /^(.+?)[\\/](?:dist[\\/])?browser[\\/]display[\\/]service-worker\.[jt]s$/
+
+/** The package name in `directory`, or undefined without a manifest this can read. */
+function packageName(directory: string): unknown {
+  try {
+    const manifest = readManifest(directory)
+    return manifest && typeof manifest === "object" ? Reflect.get(manifest, "name") : undefined
+  } catch {
+    // Vite builds an app whose nested manifest this cannot read, so it must not stop the build.
+    return undefined
+  }
+}
+
+/** Whether `input` is the runtime's own display service, not an app's file at the same path. */
+function isRuntimeDisplay(input: unknown): boolean {
+  if (typeof input !== "string") return false
+  const root = DISPLAY_WORKER_ENTRY.exec(input)?.[1]
+  return root !== undefined && packageName(root) === RUNTIME_PACKAGE
+}
+
+/**
+ * Emits a Worker as one file. Every command, fork child and thread starts a new Worker, and a split
+ * one loads its chunks again in stages. The display service starts once per page and keeps its
+ * chunks, so its WebGPU replay loads only when a guest opens the GPU.
+ *
+ * Vite asks for fresh plugins for each Worker it bundles, so an instance sees one entry. It builds
+ * each entry once and drops the query first, so this cannot tell an inlined Worker from a file. An
+ * inlined Worker cannot load chunks; `browser/display/worker-entry.ts` is the entry apps inline.
+ */
+function workerOutput(): Plugin {
+  let split = false
+  return {
+    name: "waffle:worker-output",
+    options({ input }) {
+      split = isRuntimeDisplay(input)
+    },
+    outputOptions(options) {
+      if (split) return
+      // Rolldown renamed the option. Vite 8 bundles Workers with Rolldown, earlier versions with Rollup.
+      const singleFile =
+        "rolldownVersion" in this.meta ? { codeSplitting: false } : { inlineDynamicImports: true }
+      return { ...options, ...singleFile }
+    },
+  }
 }
 
 function addIsolationHeaders({ middlewares }: ViteDevServer | PreviewServer): void {
@@ -69,11 +108,8 @@ export function waffle(options: WaffleViteOptions = {}): Plugin {
       )
       return {
         optimizeDeps: { exclude: Array.from(new Set(exclude)) },
-        ...(options.singleFileWorkers === false ? {} : { worker: { format: "es" } }),
+        worker: { format: "es", plugins: () => [workerOutput()] },
       }
-    },
-    configResolved(config) {
-      if (options.singleFileWorkers !== false) singleFileWorkers(config)
     },
     configureServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,
     configurePreviewServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,

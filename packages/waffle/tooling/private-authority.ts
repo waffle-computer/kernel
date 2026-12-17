@@ -37,6 +37,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
   "browser/display/service-worker.ts":
     "Dedicated display service entry, never a guest implementation.",
+  "browser/display/worker-entry.ts":
+    "Public entry of the dedicated display service, never a guest implementation.",
   "browser/display/service.ts":
     "Dedicated display service coordinator, never a guest implementation.",
   "browser/display/surfaces.ts":
