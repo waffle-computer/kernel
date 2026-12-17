@@ -111,17 +111,23 @@ describe("thread_kill frames", () => {
       kind: OwnerRequestKind.THREAD_KILL,
       selector: 2,
       signal: Signal.SIGUSR1,
+      code: SiCode.SI_TKILL,
     })
+    const written = encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGPIPE, SiCode.SI_USER)
+    expect(decodeOwnerRequestFrame(written)).toMatchObject({ code: SiCode.SI_USER })
     expect(decodeOwnerRequestFrame(encodeOwnerThreadKill(-1, -5))).toEqual({
       kind: OwnerRequestKind.THREAD_KILL,
       selector: 0xffffffff,
       signal: -5,
+      code: SiCode.SI_TKILL,
     })
     expect(decodeOwnerRequestFrame(encodeOwnerThreadSignalPending())).toEqual({
       kind: OwnerRequestKind.THREAD_SIGNAL_PENDING,
     })
     const frame = encodeOwnerThreadKill(2, 10)
     expect(() => decodeOwnerRequestFrame(frame, frame.length - 1)).toThrow("malformed")
+    frame[frame.length - 1] = 1
+    expect(() => decodeOwnerRequestFrame(frame)).toThrow("malformed")
     const pending = encodeOwnerThreadSignalPending()
     pending[2] = 1
     expect(() => decodeOwnerRequestFrame(pending)).toThrow("malformed")

@@ -359,8 +359,10 @@ The process owner serves the send in one turn, in Linux's order:
   `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's own `raise`, and the
   `SIGPIPE` its write to a pipe with no reader raises, are sent this way while it blocks the
   signal or once it has started a thread. They too stay the main thread's: no secondary takes
-  them, and an `exec` by a secondary drops them. A main image that has started no thread and does
-  not block the signal delivers it to itself without the owner, with a sender of `SI_USER` and
+  them, and an `exec` by a secondary drops them. That `SIGPIPE` reports `SI_USER` (`0`) with the
+  process ID and uid, as on Linux. Otherwise, a raised `SIGCHLD` or job-control signal, and any
+  `raise` in a booted runtime, take `kill`'s path to the image's own process. The main image
+  delivers every other signal it sends itself without the owner, with a sender of `SI_USER` and
   process ID `0`. A repeated send while one is pending keeps the first sender. While the main
   thread blocks the signal, one sent to the process beside it is a second delivery. The main
   thread takes its own before a `sigqueue` to the process, but after a `kill`, which Linux

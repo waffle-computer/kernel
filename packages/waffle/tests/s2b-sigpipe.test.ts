@@ -16,7 +16,6 @@ import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { ProcessABI } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { readOutcome } from "../proc/outcome.js"
-import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { PipeController } from "../proc/pipes.js"
 import { WorkerPipeHost } from "../proc/worker-pipes.js"
 import {
@@ -515,7 +514,7 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
     const transport = createLocalSignalTransport()
     const signalView = createWorkerSignalView(transport)!
     changeSignalMask(transport.signalState, SignalMaskHow.SETMASK, SIGPIPE_BIT)
-    const sent: [number, number][] = []
+    let sent = 0
     let throughOwner = true
     let fatalChecks = 0
     const raise = createRaiseSigpipe({
@@ -529,14 +528,14 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
       },
       runtimeProcess: () => ({
         raisesThroughOwner: () => throughOwner,
-        threadKill: (selector, signal) => {
-          sent.push([selector, signal])
+        raiseSigpipe: () => {
+          sent++
           return 0
         },
       }),
     })
     raise()
-    expect(sent).toEqual([[MAIN_THREAD_ID, Signal.SIGPIPE]])
+    expect(sent).toBe(1)
     expect(blockedPendingSignals(transport.signalState)).toBe(0n)
     expect(fatalChecks).toBe(1)
 
@@ -544,7 +543,7 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
     throughOwner = false
     raise()
     expect(blockedPendingSignals(transport.signalState) & SIGPIPE_BIT).toBe(SIGPIPE_BIT)
-    expect(sent.length).toBe(1)
+    expect(sent).toBe(1)
   })
 
   test("Wasi.fd_write, Wasi.sock_send, ProcessABI.write, and KernelSocketStream enforce exact single-raise boundaries", () => {

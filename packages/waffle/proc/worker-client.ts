@@ -74,6 +74,7 @@ import {
   encodeOwnerTimerGettime,
   encodeOwnerTimerSettime,
   type ClaimedSignalInfo,
+  SiCode,
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
@@ -148,6 +149,7 @@ import {
 export { workerProcessTtyTable } from "./tty/client.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
 import { ProcessIdentityAllocator } from "./identity.js"
+import { MAIN_THREAD_ID } from "./directory/arbiter.js"
 import { waitIdDirectory } from "./abi/waitid.js"
 import {
   claimWaitEvent,
@@ -1126,6 +1128,12 @@ export class WorkerProcessClient {
   threadKill(selector: number, signal: number): number {
     if (!this.options.processOwner) return -ENOSYS
     return this.threadRequest(encodeOwnerThreadKill(selector, signal))
+  }
+  /** The `SIGPIPE` this main image's write raised: its own, and `SI_USER` as on Linux. */
+  raiseSigpipe(): number {
+    if (!this.options.processOwner) return -ENOSYS
+    const frame = encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGPIPE, SiCode.SI_USER)
+    return this.threadRequest(frame)
   }
   /**
    * `thread_exit`: this secondary announces its exit, so the owner frees its place before libc

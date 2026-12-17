@@ -14,7 +14,6 @@ import {
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
 import { controlWait, type ControlCells } from "../../proc/control.js"
-import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import {
   captureProcessObserver,
@@ -310,19 +309,19 @@ export interface RaiseSigpipeOptions {
   /** This image's process client, once bound. */
   readonly runtimeProcess?: () => Pick<
     WorkerProcessClient,
-    "raisesThroughOwner" | "threadKill"
+    "raisesThroughOwner" | "raiseSigpipe"
   > | null
 }
 
 /**
  * A `SIGPIPE` the main image blocks, or raises once it has started a thread, stays its own
- * (`SI_TKILL`), as Linux keeps it the writing thread's: no secondary takes it from the process or
- * passes it to a program it execs, and a blocked default waits for main's unblock.
+ * as Linux keeps it the writing thread's: no secondary takes it from the process or passes it to a
+ * program it execs, and a blocked default waits for main's unblock.
  */
 function sigpipeOwnedByMain(options: RaiseSigpipeOptions): boolean {
   const client = options.runtimeProcess?.()
   if (!client?.raisesThroughOwner(Signal.SIGPIPE)) return false
-  client.threadKill(MAIN_THREAD_ID, Signal.SIGPIPE)
+  client.raiseSigpipe()
   options.checkFatal()
   options.signalDispatcher?.dispatchPendingSignals()
   return true

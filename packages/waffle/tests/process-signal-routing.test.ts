@@ -57,7 +57,7 @@ afterEach(() => {
 
 const bits = (...signals: number[]) => signals.reduce((set, signal) => set | signalBit(signal), 0n)
 
-const USER_INFO = { code: SiCode.SI_USER, pid: 0, status: 0 }
+const USER_INFO = { code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 }
 
 async function threadedProcess(threads: number) {
   const f = await ownerWithThreads(cleanup, threads)

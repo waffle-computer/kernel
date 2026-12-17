@@ -107,6 +107,7 @@ const cases = {
     timers: 0,
     withdrawn: 0,
     ignored: 0,
+    written: 0,
   },
   "posix-kill-1-1": { run: 0 },
   "posix-kill-1-2": { run: 0 },

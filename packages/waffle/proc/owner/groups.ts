@@ -487,6 +487,6 @@ export function serveGuestSignalSend(
     case OwnerRequestKind.KILL_GROUP:
       return serveGuestKillGroup(image, frame.pgid, frame.signal)
     case OwnerRequestKind.THREAD_KILL:
-      return serveThreadKill(image, frame.selector, frame.signal)
+      return serveThreadKill(image, frame.selector, frame.signal, frame.code)
   }
 }

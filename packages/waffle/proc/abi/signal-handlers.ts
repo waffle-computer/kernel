@@ -65,7 +65,7 @@ import {
   SignalDispositionOutcome,
 } from "../signals.js"
 import {
-  isStandardClaim,
+  isChildClaim,
   MAX_HOST_TIMEOUT_MS,
   RAW_TIMESPEC_BYTES,
   SiCode,
@@ -217,11 +217,11 @@ interface ClaimedManagedQueuedSignal {
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
 /**
- * A claimed signal's record: a queued sender's pid, uid and value, a timer's id, value and overrun,
- * or the code, pid and status of a standard delivery a secondary took.
+ * A claimed signal's record: a sender's pid, uid and value, a timer's id, value and overrun, or a
+ * child's code, pid and status.
  */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
-  if (isStandardClaim(queued)) {
+  if (isChildClaim(queued)) {
     const { code, pid, status } = queued
     writeRawSiginfo(view, { code, pid, status })
     return

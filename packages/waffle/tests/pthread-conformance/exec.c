@@ -120,7 +120,7 @@ static void raise_until_replaced(int rounds) {
   }
 }
 
-// One exec meets an undelivered raise about two times in five, so a run of them cannot miss it.
+// An exec often meets an undelivered raise, so this many in a row cannot all miss it.
 enum { raced_programs = 24 };
 
 static void race_raise_with_exec(void) {
