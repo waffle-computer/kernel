@@ -434,9 +434,11 @@ export class PipeState {
   /**
    * Who can still read this pipe, as one observation. A slot scanned empty can take a reader
    * before a later slot's closes, so a scan that finds no live reader counts only if no end
-   * opened or closed during it. An opening end moves GENERATION before its reader is live, and a
-   * closing one moves READER_EPOCH once its reader is gone, so the scan needs both. Each repeat
-   * needs another such change, so the scan ends.
+   * opened or closed during it. GENERATION moves before a new reader is live, so it alone keeps
+   * the scan from reporting a pipe gone while one is. READER_EPOCH moves once a reader is live or
+   * gone: without it a scan that saw the new reader still opening and the old one closed would
+   * answer PENDING, though a reader was there all along. Each repeat needs another such change,
+   * so the scan ends.
    */
   readerPresence(): PipeReaders {
     // Check the reader found alive last time before scanning every slot.

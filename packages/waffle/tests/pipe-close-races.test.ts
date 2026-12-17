@@ -3,7 +3,7 @@ import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { pipePollState } from "../core/wasi/poll-state.js"
-import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeController, PipeErrno, pipeRingOffset, type PipeEndpoint } from "../proc/pipes.js"
 import { PipeRealm } from "./fixtures/pipe-interleave.ts"
 
 // Another process opens or closes an end while this one reads, writes or polls. Each case runs
@@ -254,3 +254,112 @@ for (const relay of [false, true]) {
     }
   })
 }
+
+// A new reader takes slot 0 while the old one in slot 1 closes. A scan that passed slot 0 too early
+// and slot 1 too late sees no live reader, though there was one at every moment.
+describe("a reader that opens while the only other one closes", () => {
+  const ATOMICS = ["load", "store", "add", "compareExchange", "or", "and", "notify"] as const
+  type Operation = (typeof ATOMICS)[number]
+  const OPENER = 20
+  const READER_EPOCH_AT = 4
+
+  class Stopped extends Error {}
+  /** Run `step` as a process that stops for good right before the operation `last` accepts. */
+  function runUntil(
+    realm: PipeRealm,
+    last: (name: Operation, word: ArrayBufferView, value: unknown) => boolean,
+    step: () => void,
+  ): void {
+    const atomics = realm.atomics as unknown as Record<Operation, (...args: unknown[]) => unknown>
+    // `Atomics` functions are not enumerable, so a spread would copy none of them.
+    const saved = Object.fromEntries(
+      ATOMICS.map((name) => [name, atomics[name]] as const),
+    ) as typeof atomics
+    let stopped = false
+    for (const name of ATOMICS)
+      atomics[name] = (...args) => {
+        stopped ||= last(name, args[0] as ArrayBufferView, args[2])
+        if (stopped) throw new Stopped()
+        return saved[name](...args)
+      }
+    try {
+      expect(step).toThrow(Stopped)
+    } finally {
+      Object.assign(atomics, saved)
+    }
+  }
+  function twoSlots() {
+    const pipe = new PipeController({ relay: "manual", maxReaders: 2 })
+    controllers.push(pipe)
+    const old = pipe.retain(1, PipeDirection.READ)
+    const writer = pipe.retain(2, PipeDirection.WRITE)
+    expect(old.handle().slot).toBe(1)
+    const shared = pipe.sharedHandle()
+    return {
+      old: realms.closer.adopt(old),
+      writer: realms.writer.adopt(writer),
+      open: () => new realms.opener.pipes.SharedPipe(shared).reserve(OPENER, PipeDirection.READ),
+      owner: new Int32Array(shared.buffer, pipeRingOffset({ ...old.handle(), slot: 0 }), 1),
+      epoch: new Int32Array(shared.buffer, READER_EPOCH_AT, 1),
+    }
+  }
+  const realms = { writer: new PipeRealm(), opener: new PipeRealm(), closer: new PipeRealm() }
+  /** `call`'s result with `step` run before one of its atomic loads, for each load. */
+  function atEachLoad(prepare: () => { step: () => void; call: () => number }): number[] {
+    const { atomics } = realms.writer
+    const { load } = atomics
+    const results: number[] = []
+    for (let at = 1; ; at++) {
+      const { step, call } = prepare()
+      let loads = 0
+      atomics.load = ((array: Int32Array, index: number) => {
+        if (++loads === at) step()
+        return load(array, index)
+      }) as typeof load
+      const result = call()
+      atomics.load = load
+      if (loads < at) return results
+      results.push(result)
+    }
+  }
+
+  test("the write end never reports that its readers are gone", () => {
+    const results = atEachLoad(() => {
+      const { old, writer, open, owner } = twoSlots()
+      // Both stop before they announce what they did: only the opener's admission shows.
+      const announces = (name: Operation, word: ArrayBufferView) =>
+        name === "add" && word.byteOffset === 0 && word.byteLength > READER_EPOCH_AT
+      return {
+        step: () => {
+          runUntil(realms.opener, announces, open)
+          expect(Atomics.load(owner, 0)).toBe(OPENER)
+          runUntil(realms.closer, announces, () => old.close())
+        },
+        call: () => pollWrite(writer),
+      }
+    })
+    expectOnly(results, [NOTHING_READY, POLLOUT])
+  })
+
+  test("a write goes through, as one reader or the other is there throughout", () => {
+    const results = atEachLoad(() => {
+      const { old, writer, open, owner, epoch } = twoSlots()
+      // The opener is admitted and one store away from being live.
+      runUntil(
+        realms.opener,
+        (name, word, value) =>
+          name === "store" && word.byteOffset === owner.byteOffset && value === OPENER,
+        open,
+      )
+      return {
+        step: () => {
+          Atomics.store(owner, 0, OPENER)
+          Atomics.add(epoch, 0, 1)
+          old.close()
+        },
+        call: () => writer.tryWrite([byte]),
+      }
+    })
+    expectOnly(results, [1])
+  })
+})
