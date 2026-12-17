@@ -369,16 +369,23 @@ export const WaitIdOptions = objectFreeze({
   WEXITED: 4,
   WCONTINUED: 8,
   WNOWAIT: 0x01000000,
+  /** Waffle's own: the result also holds the child's CPU time, in `WAITID_USAGE_RESULT_BYTES`. */
+  WUSAGE: 0x02000000,
 } as const)
 const WAITID_EVENT_MASK = WaitIdOptions.WEXITED | WaitIdOptions.WSTOPPED | WaitIdOptions.WCONTINUED
-const WAITID_ALLOWED_MASK = WAITID_EVENT_MASK | WaitIdOptions.WNOHANG | WaitIdOptions.WNOWAIT
+const WAITID_ALLOWED_MASK =
+  WAITID_EVENT_MASK | WaitIdOptions.WNOHANG | WaitIdOptions.WNOWAIT | WaitIdOptions.WUSAGE
 export const WAITID_RESULT_BYTES = 20
+/** With `WUSAGE`: the result, 4 bytes of padding, then the CPU time in nanoseconds (u64). */
+export const WAITID_USAGE_RESULT_BYTES = 32
 export interface WaitIdResult {
   readonly pid: number
   readonly code: number
   readonly status: number
   readonly uid: number
   readonly signo: number
+  /** With `WUSAGE`: microseconds the child and the children it waited for have run. */
+  readonly cpuMicros?: number
 }
 export function checkedWaitIdSelector(idtype: number, id: number): void {
   if (!Number.isInteger(idtype)) {

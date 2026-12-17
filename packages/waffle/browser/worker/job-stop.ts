@@ -1,12 +1,6 @@
-import {
-  IMAGE_INACTIVE,
-  ParkLaneWord,
-  parkLaneUserTicks,
-  parkLaneStopAck,
-} from "../../core/control/park-lane.js"
+import { parkLaneStopAck } from "../../core/control/park-lane.js"
 import { epochAdmits } from "../../proc/directory/arbiter.js"
 import { WorkerCopyFence } from "./copy-fence.js"
-import { clockTicks, MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import type { GroupMember, GroupMemberHooks } from "../../group/member.js"
 import {
@@ -20,11 +14,9 @@ import {
 } from "../../proc/control.js"
 import {
   atomicsAdd,
-  atomicsStore,
   atomicsLoad,
   atomicsNotify,
   atomicsWait,
-  observeWorkerParks,
   observeWorkerWrites,
   Int32ArrayConstructor,
   postCoalescedPortKick,
@@ -110,48 +102,6 @@ function ringDoorbell(doorbell: Int32Array | undefined, kickPort: MessagePort | 
   atomicsAdd(doorbell, OWNER_DOORBELL_SEQ, 1)
   atomicsNotify(doorbell, OWNER_DOORBELL_SEQ)
   postCoalescedPortKick(doorbell, OWNER_DOORBELL_KICK_ARMED, kickPort)
-}
-
-const min = Math.min
-
-/** Charge only time between resume and the next park. Keep fractions across short runs. */
-export function startWorkerClock(
-  lane: SharedArrayBuffer,
-  laneId: number,
-  doorbellBuffer: SharedArrayBuffer,
-  kickPort: MessagePort | undefined,
-  now: () => number,
-): () => void {
-  const ticks = parkLaneUserTicks(lane)
-  const words = new Int32ArrayConstructor(lane)
-  atomicsStore(words, ParkLaneWord.ACTIVITY, laneId)
-  const doorbell = new Int32ArrayConstructor(doorbellBuffer)
-  let entered = now()
-  let elapsed = 0
-  let published = 0
-  const report = () => {
-    elapsed += now() - entered
-    const next = min(MAX_USER_TICKS, clockTicks(elapsed))
-    if (next <= published) return
-    published = next
-    atomicsStore(ticks, 0, next)
-    ringDoorbell(doorbell, kickPort)
-  }
-  observeWorkerParks({
-    park: () => {
-      report()
-      atomicsStore(words, ParkLaneWord.ACTIVITY, -laneId)
-    },
-    resume: () => {
-      entered = now()
-      atomicsStore(words, ParkLaneWord.ACTIVITY, laneId)
-    },
-  })
-  return () => {
-    observeWorkerParks(undefined)
-    report()
-    atomicsStore(words, ParkLaneWord.ACTIVITY, IMAGE_INACTIVE)
-  }
 }
 
 function ackStopToken(

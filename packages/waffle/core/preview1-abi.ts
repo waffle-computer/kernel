@@ -186,6 +186,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["write", fn([I32, I32, I32])],
   ["waitid", fn([I32, I32, I32, I32])],
   ["wait_job", fn([I32, I32, I32])],
+  ["children_cpu_time", fn([I32])],
   ["kill", fn([I32, I32])],
   ["sigqueue", fn([I32, I32, I32])],
   ["kill_job", fn([I32, I32])],

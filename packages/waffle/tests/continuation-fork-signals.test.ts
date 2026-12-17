@@ -34,6 +34,7 @@ import {
   signalMask,
 } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
+import { usedTicks } from "./fixtures/cpu-time.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 
 const sigBit = (sig: number) => 1n << BigInt(sig - 1)
@@ -48,7 +49,6 @@ function assertZeroPendingAndFreshChild(childRow: ReturnType<typeof directorySta
   expect(controlLoad(childRow.signals.requestedSignal, 0)).toBe(0)
   expect(controlLoad(childRow.signals.jobStop!, 0)).toBe(0)
   expect(controlLoad(childRow.signals.jobStopAck!, 0)).toBe(0)
-  expect(controlLoad(childRow.userTicks, 0)).toBe(0)
 }
 
 test("cut-time signal snapshot captures dispositions, SIGCHLD flags, and caller mask for main and secondary pthreads, surviving exec", () => {
@@ -154,6 +154,10 @@ test("cut-time signal snapshot captures dispositions, SIGCHLD flags, and caller 
     )
     expect(controlLoad(row.sigchldFlags)).toBe(SigchldFlags.NOCLDSTOP | SigchldFlags.NOCLDWAIT)
     assertZeroPendingAndFreshChild(row)
+    expect(usedTicks({ directory: root.directory, slot: row.slot, pid: row.pid })).toEqual({
+      own: 0,
+      children: 0,
+    })
   }
 
   expect(signalMask(childMain.row.signals.signalState)).toBe(mainMask)

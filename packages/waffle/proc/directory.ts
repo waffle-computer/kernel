@@ -1,5 +1,4 @@
 import type { ContextKey } from "../vfs/types.js"
-import { MAX_USER_TICKS } from "../core/control/clock-ticks.js"
 import {
   type TaggedCells,
   packedControl,
@@ -17,9 +16,10 @@ import {
   PROCESS_SID,
   STAMP_WITNESS,
   PROCESS_SIGCHLD_INFO,
-  SLOT_USER_TICKS,
-  PROCESS_USER_TICKS,
-  PROCESS_CHILD_TICKS,
+  PROCESS_CPU,
+  PROCESS_CHILD_CPU,
+  PROCESS_EXEC_THREAD_CPU,
+  SLOT_CPU,
   ProcessRow,
   JobRow,
   RowPhase,
@@ -54,6 +54,12 @@ import {
   type DirectoryStampUnit,
   ProcessKindWord,
 } from "./directory/admission.js"
+import {
+  cpuAccount,
+  creditChildCpuTime,
+  emptyCpuWord,
+  waitedCpuTime,
+} from "./directory/cpu-time.js"
 import {
   checkDirectoryJobAdmission,
   refuseClosingDirectoryJob,
@@ -609,9 +615,11 @@ function clearRowWords(raw: BigInt64Array, pid: number, preserveWitness: boolean
   const zero = packedControl(pid, 0)
   const length = typedArrayLength(raw)
   for (let i = 1; i < length; i++) {
-    if (i === SLOT_USER_TICKS || (preserveWitness && i === STAMP_WITNESS)) continue
+    if (i === SLOT_CPU || (preserveWitness && i === STAMP_WITNESS)) continue
     atomicsStore(raw, i, i === PROCESS_SIGCHLD_INFO ? NO_SIGCHLD_INFO : zero)
   }
+  for (const word of [PROCESS_CPU, PROCESS_CHILD_CPU, PROCESS_EXEC_THREAD_CPU])
+    atomicsStore(raw, word, emptyCpuWord(pid))
 }
 
 function armRowWitness(
@@ -1142,24 +1150,16 @@ export function collectWaitedProcess(handle: DirectoryHandle): ProcessExit {
   // The normal collecting CAS below validates this capture. It must remain possible to
   // collect a confirmed process whose job has already been sealed.
   const raw = row(handle.directory, handle.slot)
-  const own = atomicsLoad(raw, PROCESS_USER_TICKS)
-  const children = atomicsLoad(raw, PROCESS_CHILD_TICKS)
+  const joined = waitedCpuTime(cpuAccount(raw, handle.pid))
   const parentWord = atomicsLoad(raw, PROCESS_PARENT)
   const kind = atomicsLoad(raw, PROCESS_KIND)
   const result = collectDirectoryProcess(handle)
   if (kind !== packedControl(handle.pid, ProcessKindWord.LEADER)) return result
-  const joined = Number(own & 0xffffffffn) + Number(children & 0xffffffffn)
   if (!joined) return result
   try {
     const parent = peekDirectoryProcess(handle.directory, Number(parentWord & 0xffffffffn))
     if (!parent || readOutcome(parent.signals.outcome)) return result
-    const cell = parent.childTicks
-    for (;;) {
-      const before = controlLoad(cell)
-      const next = (before >>> 0) + joined
-      const capped = next > MAX_USER_TICKS ? MAX_USER_TICKS : next
-      if (controlCasCommitted(cell, 0, before, capped)) break
-    }
+    creditChildCpuTime(cpuAccount(row(handle.directory, parent.slot), parent.pid), joined)
   } catch (error) {
     rethrowUnlessCollected(error)
   }

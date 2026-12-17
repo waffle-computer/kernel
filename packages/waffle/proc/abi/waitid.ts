@@ -1,20 +1,23 @@
 import { ErrnoName } from "../../core/control/errno-name.ts"
 import { EINTR } from "../../core/control/errno.js"
+import { microsToNs } from "../../core/control/clock-ticks.js"
 import {
   RestartClass,
   RestartError,
   runInterruptibleImport,
 } from "../../core/control/signal-restart.js"
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
-import { SigchldCode } from "../directory/admission.js"
+import { directoryRow, SigchldCode } from "../directory/admission.js"
+import { cpuAccount, waitedCpuTime } from "../directory/cpu-time.js"
 import {
   collectWaitedProcess,
   directoryProcesses,
   directoryState,
   isCollectedProcess,
   peekConfirmedDirectoryProcess,
+  type DirectoryHandle,
 } from "../directory.js"
-import { dataViewSetInt32, objectFreeze } from "../intrinsics.ts"
+import { dataViewSetBigInt64, dataViewSetInt32, objectFreeze } from "../intrinsics.ts"
 import { claimWaitEvent, peekWaitEvent } from "../outcome.js"
 import type { ProcessRecord } from "../table.js"
 import {
@@ -26,6 +29,7 @@ import {
   ProcessError,
   Signal,
   WAITID_RESULT_BYTES,
+  WAITID_USAGE_RESULT_BYTES,
   WaitFlag,
   WaitIdOptions,
   WaitIdType,
@@ -93,6 +97,29 @@ function waitIdResultFromStateEvent(
     uid: 0,
     signo: Signal.SIGCHLD,
   })
+}
+
+/** The CPU time of a child and of the children it waited for. */
+function childCpuMicros(child: DirectoryHandle): number {
+  return waitedCpuTime(cpuAccount(directoryRow(child.directory, child.slot), child.pid))
+}
+
+/** A supervisor child with no directory row has no CPU clock. */
+function recordCpuMicros(record: ProcessRecord): number {
+  const { observation } = record
+  return observation.kind === ObservationSourceKind.STANDALONE ? 0 : childCpuMicros(observation)
+}
+
+/** Take a child's event and, with `WUSAGE`, its CPU time, read before a collecting wait frees it. */
+function withUsage(
+  options: number,
+  cpuMicros: () => number,
+  take: () => WaitIdResult | null,
+): WaitIdResult | null {
+  if ((options & WaitIdOptions.WUSAGE) === 0) return take()
+  const used = cpuMicros()
+  const result = take()
+  return result && objectFreeze({ ...result, cpuMicros: used })
 }
 
 type DirectoryChild = ReturnType<typeof directoryProcesses> extends Generator<infer T> ? T : never
@@ -170,7 +197,11 @@ export function waitIdDirectory(
     try {
       if (controlLoad(child.jobPending, 0) < 0) continue
       if (!matchesWaitSelector(child, idtype, id, targetPgid)) continue
-      const result = tryConsumeDirectoryChild(directory, child, checkedOptions, onReaped)
+      const result = withUsage(
+        checkedOptions,
+        () => childCpuMicros({ directory, slot: child.slot, pid: child.pid }),
+        () => tryConsumeDirectoryChild(directory, child, checkedOptions, onReaped),
+      )
       if (result) return result
       matchedAny = true
     } catch (error) {
@@ -250,7 +281,11 @@ export function waitIdSupervisor(
     if (idtype === WaitIdType.P_PID && record.pid !== id) continue
     if (idtype === WaitIdType.P_PGID && recordPgid(record) !== targetPgid) continue
     if (!host.checkChildAccess(record.pid)) continue
-    const result = tryConsumeSupervisorChild(host, record, checked)
+    const result = withUsage(
+      checked,
+      () => recordCpuMicros(record),
+      () => tryConsumeSupervisorChild(host, record, checked),
+    )
     if (result) return result
     matchedAny = true
   }
@@ -275,7 +310,23 @@ export interface WaitIdImportHost {
   query(idtype: number, id: number, options: number): WaitIdResult | null
 }
 
-function writeWaitIdResult(view: DataView, result: WaitIdResult): void {
+/** A caller that does not ask for usage passes a buffer of only the shorter size. */
+function resultBytes(options: number): number {
+  return (options & WaitIdOptions.WUSAGE) === 0 ? WAITID_RESULT_BYTES : WAITID_USAGE_RESULT_BYTES
+}
+
+const USAGE_OFFSET = 24
+
+function writeWaitIdResult(
+  host: WaitIdImportHost,
+  ptr: number,
+  options: number,
+  result: WaitIdResult,
+): void {
+  const bytes = resultBytes(options)
+  const view = host.view(ptr, bytes)
+  if (bytes === WAITID_USAGE_RESULT_BYTES)
+    dataViewSetBigInt64(view, USAGE_OFFSET, microsToNs(result.cpuMicros ?? 0), true)
   dataViewSetInt32(view, 0, result.pid | 0, true)
   dataViewSetInt32(view, 4, result.code | 0, true)
   dataViewSetInt32(view, 8, result.status | 0, true)
@@ -294,15 +345,16 @@ export function runWaitIdImport(
   checkedWaitIdSelector(idtype, id)
   const checked = checkedWaitIdOptions(options)
   // Validate output span strictly before any scan or consumption.
-  host.span(outPtr, WAITID_RESULT_BYTES)
+  const bytes = resultBytes(checked)
+  host.span(outPtr, bytes)
   if ((checked & WaitIdOptions.WNOHANG) !== 0) {
     return runInterruptibleImport(
       host.dispatcher,
       () => {
         host.checkFatal()
-        host.span(outPtr, WAITID_RESULT_BYTES)
+        host.span(outPtr, bytes)
         const result = host.query(idtype, id, checked)
-        writeWaitIdResult(host.view(outPtr, WAITID_RESULT_BYTES), result ?? EMPTY_WAITID_RESULT)
+        writeWaitIdResult(host, outPtr, checked, result ?? EMPTY_WAITID_RESULT)
         return 0
       },
       () => -EINTR,
@@ -315,10 +367,10 @@ export function runWaitIdImport(
       const sequence = controlLoad(host.word, 0)
       host.afterJobControlAction()
       // Re-validate output span in case a restarted signal handler grew guest memory.
-      host.span(outPtr, WAITID_RESULT_BYTES)
+      host.span(outPtr, bytes)
       const result = host.query(idtype, id, checked)
       if (result !== null) {
-        writeWaitIdResult(host.view(outPtr, WAITID_RESULT_BYTES), result)
+        writeWaitIdResult(host, outPtr, checked, result)
         return 0
       }
       host.checkFatal()

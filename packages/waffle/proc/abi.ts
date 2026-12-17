@@ -12,6 +12,7 @@ import {
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
+  dataViewSetBigInt64,
   dataViewSetInt32,
   dataViewSetUint32,
   objectFreeze,
@@ -98,9 +99,13 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
+import { microsToNs } from "../core/control/clock-ticks.js"
+import type { CpuClock } from "../core/control/cpu-clock.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
 
 const UNREGISTERED_JOB_WAIT_MS = 10
+/** `children_cpu_time` writes nanoseconds as a u64. */
+const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
 import { spawnError, startFailureErrno } from "./start-failure.js"
@@ -363,6 +368,8 @@ export interface ProcessABIOptions {
   signalDispatcher?: SignalDispatcher
   /** Canonical `SIGPIPE` publisher invoked on broken pipe/socket writes returning `-EPIPE`. */
   raiseSigpipe?(): void
+  /** This image's CPU clocks, once it runs. */
+  cpuClock?(): CpuClock | undefined
   /** Optional worker liveness check wrapped around canonical signal handlers. */
   checkActive?(): void
 }
@@ -571,6 +578,10 @@ export class ProcessABI {
         this.result(() =>
           this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
         ),
+      children_cpu_time: (out) => {
+        const result = this.result(() => this.childrenCpuTime(out!))
+        return result < 0 ? -result : 0
+      },
       kill: (pid, signal) => this.result(() => this.killImport(pid!, signal!)),
       sigqueue: (pid, signal, value) =>
         this.result(() => this.sigqueueImport(pid!, signal!, value!)),
@@ -941,6 +952,7 @@ export class ProcessABI {
         atomicsNotify(wake, 0)
       })
       try {
+        this.options.cpuClock?.()?.handOver()
         const completion = this.options.service.exec(this.options.pid, request)
         return this.waitExec(completion, wake)
       } finally {
@@ -1337,6 +1349,16 @@ export class ProcessABI {
     }
     return fs.tryWrite ? fs.tryWrite(resource.handle, [bytes]) : fs.write(resource.handle, [bytes])
   }
+  /** A fork child that still runs in its parent's image has waited for no child. */
+  private childrenCpuTime(out: number): number {
+    const output = this.view(out, CPU_TIME_BYTES)
+    const clock = this.options.cpuClock?.()
+    if (!clock) return -NOSYS
+    const micros = this.childMode ? 0 : clock.childrenTime()
+    dataViewSetBigInt64(output, 0, microsToNs(micros), true)
+    return 0
+  }
+
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
     const word = wake ?? this.signalView.physicalInterrupt

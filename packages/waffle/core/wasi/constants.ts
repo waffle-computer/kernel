@@ -1,5 +1,6 @@
 import { sinceBootNs, unixNowNs } from "../control/boot-clock.js"
 import { type ControlCells } from "../control/cells.js"
+import type { CpuClock } from "../control/cpu-clock.js"
 import {
   OpenDescription,
   type Descriptor,
@@ -120,6 +121,9 @@ export type SupportedClock = typeof CLOCK_REALTIME | typeof CLOCK_MONOTONIC
 export function isSupportedClock(id: number): id is SupportedClock {
   return id === CLOCK_REALTIME || id === CLOCK_MONOTONIC
 }
+/** The process's and the calling thread's CPU time. They can be read, but no timer waits on them. */
+export const CLOCK_PROCESS_CPUTIME_ID = 2
+export const CLOCK_THREAD_CPUTIME_ID = 3
 export { SUBCLOCK_ABSTIME, EVENTTYPE_CLOCK } from "./poll-layout.js"
 export const EVENTTYPE_FD_READ = 1
 export const EVENTTYPE_FD_WRITE = 2
@@ -208,6 +212,8 @@ export interface WasiOptions {
   raiseSigpipe?(): void
   /** The terminal devices backing `/dev/ptmx`, `/dev/tty`, `/dev/console` and `/dev/pts/N`. */
   ttyDevices?: TtyDevices
+  /** This image's CPU clocks, once it runs in a process. Without them clocks 2 and 3 are `EINVAL`. */
+  cpuClock?(): CpuClock | undefined
   trace?: (line: string) => void
 }
 

@@ -2,15 +2,17 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../core/control/errno.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
-import { PARK_LANE_BYTES, parkLaneUserTicks, PermitState } from "../core/control/park-lane.js"
+import { PARK_LANE_BYTES, parkLaneStartMark, PermitState } from "../core/control/park-lane.js"
+import { bootClock } from "../core/control/boot-clock.js"
+import { startMark } from "../core/control/clock-ticks.js"
 import { waitIdDirectory } from "../proc/abi/waitid.js"
 import { controlLoad } from "../proc/control.js"
 import { directoryGroupMembers, returnDirectoryProcess } from "../proc/directory.js"
 import { RunState } from "../proc/directory/admission.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
-import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
+import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import { encodeOwnerReleaseStartStatus, encodeOwnerSetpgid } from "../proc/owner/request-codec.js"
+import { encodeOwnerSetpgid } from "../proc/owner/request-codec.js"
 import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
 import {
   wakeParkWord,
@@ -27,6 +29,7 @@ import {
   reserve,
   result,
 } from "./fixtures/continuation-owner.js"
+import { usedTicks } from "./fixtures/cpu-time.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
 import { PARENT, pipeFixture } from "./fixtures/continuation-pipe.js"
 import { eventually, TEST_CAP_MS, tryReadStream } from "./fixtures/relay-lanes.js"
@@ -136,28 +139,28 @@ test("hidden: a staged image cannot be found, waited on, signalled, or run", asy
 })
 
 for (const retireFirst of [false, true]) {
-  test(`a restored child's last CPU sample reaches waitid through ${retireFirst ? "retirement" : "confirmation"}`, async () => {
+  test(`a restored child's last stretch reaches waitid through ${retireFirst ? "retirement" : "confirmation"}`, async () => {
     const f = await continuationOwner(cleanup)
     const { ready, attempt, id } = await f.restoring()
     const { pid } = attempt.reservation
-    const ticks = parkLaneUserTicks(attempt.child.parkLane)
-    const lane = new OwnerRequestLane(attempt.child, f.doorbell)
+    const mark = parkLaneStartMark(attempt.child.parkLane)
+    const running = () => Atomics.store(mark, 0, startMark(bootClock.sinceBoot()))
     ready()
     expect(await result(f.main.lane, id)).toBe(pid)
-    expect(f.procfs.getProcess(pid)?.userTicks).toBe(0)
-    Atomics.store(ticks, 0, 7)
-    expect(await result(lane, lane.publish(encodeOwnerReleaseStartStatus(pid)))).toBe(0)
-    expect(f.procfs.getProcess(pid)?.userTicks).toBe(7)
-
-    // The final report outruns the next scan. Whichever message arrives first must sample it.
     const child = f.lookup(pid)!
+    const handle = { directory: f.leader.directory, slot: child.slot, pid }
+    expect(usedTicks(handle).own).toBe(0)
+    running()
+    await Bun.sleep(60)
+
+    // The image stops inside a stretch. Whichever message arrives first must charge it, once.
     claimOutcome(child.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
     const retire = () =>
       f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: attempt.child.key })
-    Atomics.store(ticks, 0, 13)
     if (retireFirst) {
       retire()
-      Atomics.store(ticks, 0, 21)
+      running()
+      await Bun.sleep(20)
     }
     f.service.handle({
       type: OwnerControlType.CONFIRM_PROCESS,
@@ -166,8 +169,14 @@ for (const retireFirst of [false, true]) {
       slot: child.slot,
       pid,
     })
-    expect(controlLoad(child.userTicks)).toBe(13)
-    if (!retireFirst) retire()
+    const used = usedTicks(handle).own!
+    expect(used).toBeGreaterThanOrEqual(4)
+    if (!retireFirst) {
+      running()
+      await Bun.sleep(20)
+      retire()
+    }
+    expect(usedTicks(handle).own).toBe(used)
     const wait = (options: number) =>
       waitIdDirectory(
         f.leader.directory,
@@ -179,11 +188,11 @@ for (const retireFirst of [false, true]) {
         () => {},
       )
     expect(wait(WaitIdOptions.WEXITED | WaitIdOptions.WNOWAIT)?.pid).toBe(pid)
-    expect(controlLoad(f.main.row.childTicks)).toBe(0)
+    expect(usedTicks(f.leader).children).toBe(0)
     expect(wait(WaitIdOptions.WEXITED)?.pid).toBe(pid)
-    expect(controlLoad(f.main.row.childTicks)).toBe(13)
-    returnDirectoryProcess({ directory: f.leader.directory, slot: child.slot, pid })
-    expect(f.procfs.cpuTicks(1)).toEqual([13])
+    expect(usedTicks(f.leader).children).toBe(used)
+    returnDirectoryProcess(handle)
+    expect(f.procfs.cpuTicks(1)).toEqual([used])
   })
 }
 

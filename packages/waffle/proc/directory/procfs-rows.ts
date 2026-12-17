@@ -9,14 +9,14 @@ import {
   OUTCOME_TAG_MASK,
   NO_THREAD,
   PROCESS_THREAD_IDS,
-  SLOT_USER_TICKS,
+  SLOT_CPU,
   ProcessKindWord,
   ProcessRow,
   PROCESS_CONTEXT,
   PROCESS_MEMORY_PAGES,
   PROCESS_CTTY,
-  PROCESS_USER_TICKS,
-  PROCESS_CHILD_TICKS,
+  PROCESS_CPU,
+  PROCESS_CHILD_CPU,
   PROCESS_ID,
   PROCESS_KIND,
   PROCESS_PARENT,
@@ -28,6 +28,7 @@ import {
   phaseToken,
 } from "./admission.js"
 import { isCatchableSignal, isWaitablePendingCell } from "../signals.js"
+import { cpuMicros as readCpuMicros } from "./cpu-time.js"
 import { readMemoryPages } from "./memory-pages.js"
 import { slotTable, slotToken, slotWord, type SlotTable } from "./state.js"
 import { atomicsLoad, objectFreeze } from "../intrinsics.ts"
@@ -51,11 +52,15 @@ export interface ProcRow {
   readonly state: ProcState
   /** The filesystem context key of the image the row runs; `NO_CONTEXT` when it names none. */
   readonly contextKey: ContextKey
-  readonly userTicks: number
-  readonly childTicks: number
+  /** Finished stretches of this process, and the time of its waited children, in microseconds. */
+  readonly cpuMicros: number
+  readonly childCpuMicros: number
   readonly memoryPages: number
   readonly ttySlot: number | undefined
-  /** Every word the capture read, compared whole by `procRowCurrent`. */
+  /**
+   * Every word that decides what the row is, compared whole by `procRowCurrent`. CPU time is left
+   * out: a busy process changes it at every wait, and the row token already names the process.
+   */
   readonly words: readonly bigint[]
 }
 
@@ -71,8 +76,6 @@ const CAPTURED_WORDS = [
   PROCESS_CONTEXT,
   PROCESS_MEMORY_PAGES,
   PROCESS_CTTY,
-  PROCESS_USER_TICKS,
-  PROCESS_CHILD_TICKS,
 ] as const
 
 function rowWords(table: SlotTable, slot: number): bigint[] {
@@ -106,7 +109,13 @@ function stateOf(outcome: bigint, runState: number): ProcState {
   return ProcState.RUNNING
 }
 
-function decode(slot: number, pid: number, words: readonly bigint[]): ProcRow | undefined {
+function cpuWord(table: SlotTable, slot: number, word: number, pid: number): number {
+  const index = table.base + slot * table.stride + word
+  return readCpuMicros(atomicsLoad(table.words, index), pid) ?? 0
+}
+
+function decode(table: SlotTable, slot: number, pid: number): ProcRow | undefined {
+  const words = rowWords(table, slot)
   const [token, outcome] = words
   if (token !== phaseToken(pid, RowPhase.LIVE) || outcome === undefined) return undefined
   const fields: number[] = []
@@ -118,7 +127,7 @@ function decode(slot: number, pid: number, words: readonly bigint[]): ProcRow | 
     if (value === undefined) return undefined
     fields.push(value)
   }
-  const [ppid, group, session, run, key, pages, terminal, user, children] = fields
+  const [ppid, group, session, run, key, pages, terminal] = fields
   return {
     slot,
     pid,
@@ -127,8 +136,8 @@ function decode(slot: number, pid: number, words: readonly bigint[]): ProcRow | 
     sid: session!,
     state: stateOf(outcome, run!),
     contextKey: key!,
-    userTicks: user! >>> 0,
-    childTicks: children! >>> 0,
+    cpuMicros: cpuWord(table, slot, PROCESS_CPU, pid),
+    childCpuMicros: cpuWord(table, slot, PROCESS_CHILD_CPU, pid),
     memoryPages: pages!,
     ttySlot: terminal ? terminal - 1 : undefined,
     words,
@@ -144,7 +153,7 @@ export function captureProcRows(directory: SharedArrayBuffer, includeThreads = f
   for (let slot = 0; slot < table.used; slot++) {
     const pid = Number(slotToken(table, slot) >> 32n)
     if (pid <= 0 || (!includeThreads && !isAnchor(table, slot, pid))) continue
-    const row = decode(slot, pid, rowWords(table, slot))
+    const row = decode(table, slot, pid)
     if (row) rows.push(row)
   }
   return rows
@@ -157,6 +166,8 @@ export interface ProcTaskGroup extends ProcRow {
   readonly tid: number
   readonly taskRow: number
   readonly taskContextKey: ContextKey
+  /** The contexts of every row in the group: the leader's, and those of separate-memory threads. */
+  readonly contextKeys: readonly ContextKey[]
 }
 
 /** The filesystem supplies the live context and attachment half of task membership. */
@@ -217,6 +228,7 @@ function captureGroup(
   const pid = knownPid ?? groupOf(table, tid)
   if (pid === undefined) return undefined
   const tids = [pid]
+  const contextKeys: ContextKey[] = []
   let leader: ProcRow | undefined
   let taskRow = NO_THREAD
   let taskContextKey: ContextKey | undefined
@@ -227,17 +239,17 @@ function captureGroup(
     if (slotWord(table, slot, PROCESS_ID, id) !== pid) continue
     const contextKey = slotWord(table, slot, PROCESS_CONTEXT, id)
     if (contextKey === undefined) continue
+    contextKeys.push(contextKey)
     if (addTasks(table, slot, id, contextKey, tids, tid, visible)) {
       taskRow = id
       taskContextKey = contextKey
     }
-    if (id === pid && isAnchor(table, slot, pid, token))
-      leader = decode(slot, pid, rowWords(table, slot))
+    if (id === pid && isAnchor(table, slot, pid, token)) leader = decode(table, slot, pid)
   }
   if (!leader || taskContextKey === undefined) return undefined
   if (leader.state === ProcState.ZOMBIE) tids.length = 1
   if (!tids.includes(tid)) return undefined
-  return { ...leader, tids, tid, taskRow, taskContextKey }
+  return { ...leader, tids, tid, taskRow, taskContextKey, contextKeys }
 }
 
 /** Directory-only readers request a leader. Procfs can resolve any visible task. */
@@ -290,13 +302,13 @@ export function collectProcIdentities(
   }
 }
 
-/** Include every slot ever used. Reaping a process leaves its contribution on the machine. */
-export function addSlotTicks(directory: SharedArrayBuffer, totals: number[], cpus?: number): void {
+/** Microseconds of every slot ever used. Reaping a process leaves its contribution on the machine. */
+export function addSlotCpu(directory: SharedArrayBuffer, totals: number[], cpus?: number): void {
   const table = slotTable(directory, false)
   for (let slot = 0; slot < table.used; slot++) {
-    const ticks = atomicsLoad(table.words, table.base + slot * table.stride + SLOT_USER_TICKS)
+    const used = atomicsLoad(table.words, table.base + slot * table.stride + SLOT_CPU)
     const cpu = cpus === undefined ? slot : slot % cpus
-    totals[cpu] = (totals[cpu] ?? 0) + Number(ticks)
+    totals[cpu] = (totals[cpu] ?? 0) + Number(used)
   }
 }
 

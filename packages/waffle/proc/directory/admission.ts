@@ -139,13 +139,14 @@ export const NO_CONTEXT = 0
 export const PROCESS_MEMORY_PAGES = PROCESS_ID + 15
 /** One plus the controlling PTY slot. The zero value on publication means no terminal. */
 export const PROCESS_CTTY = PROCESS_MEMORY_PAGES + 1
-/** User ticks for this process and its reaped children. */
-export const PROCESS_USER_TICKS = PROCESS_CTTY + 1
-export const PROCESS_CHILD_TICKS = PROCESS_USER_TICKS + 1
-/** Machine accounting for this slot across *all* occupants. Never cleared on reuse. */
-export const SLOT_USER_TICKS = PROCESS_CHILD_TICKS + 1
+/** CPU time of this process, of its waited children, and of the thread that last called exec. */
+export const PROCESS_CPU = PROCESS_CTTY + 1
+export const PROCESS_CHILD_CPU = PROCESS_CPU + 1
+export const PROCESS_EXEC_THREAD_CPU = PROCESS_CHILD_CPU + 1
+/** Machine accounting for this slot across *all* occupants, in microseconds. Never cleared on reuse. */
+export const SLOT_CPU = PROCESS_EXEC_THREAD_CPU + 1
 /** Secondary images share the process row. Each has one owner-published task id. */
-export const PROCESS_THREAD_IDS = SLOT_USER_TICKS + 1
+export const PROCESS_THREAD_IDS = SLOT_CPU + 1
 export const NO_THREAD = 0
 export const PROCESS_WORDS = PROCESS_THREAD_IDS + MAX_PROCESS_THREADS
 
