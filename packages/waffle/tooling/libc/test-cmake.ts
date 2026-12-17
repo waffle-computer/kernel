@@ -24,20 +24,27 @@ function checkCommands(log: string, config: Config, objects: readonly string[]) 
   const lines = log
     .split("\n")
     .filter((line) => /^\s*(?:cd .* && )?\S*\/clang(?:\+\+)? /.test(line))
+  const abi = (line: string) => {
+    const [compiler, flags] = line.includes(config.cxx)
+      ? [config.cxx, config.cxxFlags]
+      : [join(config.sdk, "bin/clang"), config.cFlags]
+    return `${compiler} --start-no-unused-arguments ${flags.join(" ")} --end-no-unused-arguments `
+  }
   for (const line of lines) {
     assert(line.includes(`--target=${config.target} `), line)
     assert(line.includes(`--sysroot=${config.sysroot} `), line)
-    if (!line.includes(" -c ")) continue
-    const flags = line.includes(config.cxx) ? config.cxxFlags : config.cFlags
-    assert(line.includes(flags.join(" ")), line)
+    assert(line.includes(abi(line)), line)
   }
   for (const object of objects) {
     const commands = lines.filter((line) => line.includes(object))
     const compile = commands.find((line) => line.includes(" -c "))
     const link = commands.find((line) => !line.includes(" -c ") && line.includes(".wasm"))
     assert(compile && link, `Missing compile or link for ${object}\n${lines.join("\n")}`)
-    assert(!link.includes(" -mllvm "), link)
-    assert(link.replaceAll('"', "").includes(config.cxxLinkFlags.join(" ")), link)
+    assert(!link.replace(abi(link), "").includes(" -mllvm "), link)
+    const words = link.replaceAll('"', "").split(/\s+/)
+    for (const flag of config.cxxLinkFlags) {
+      assert.equal(words.filter((word) => word === flag).length, 1, `${flag} once in ${link}`)
+    }
     if (!config.cxxFlags.includes("-fwasm-exceptions"))
       assert.doesNotMatch(link, /-fwasm-exceptions|-wasm-enable-eh|-lunwind/)
   }
@@ -57,7 +64,7 @@ async function compareGuest(build: string, config: Config, exceptions: boolean) 
   assert(map.includes(config.processObject), `Missing process profile in ${build}/simple.map`)
   const threadMaximumPages =
     target === WASI_THREADS_TARGET ? THREAD_DEFAULT_MEMORY_PAGES : undefined
-  for (const output of ["pure.wasm", "simple.wasm", "sub/nest.wasm"]) {
+  for (const output of ["pure.wasm", "simple.wasm", "clobbered.wasm", "sub/nest.wasm"]) {
     verifyWasiGuest(join(build, output), {
       target,
       sdk,
@@ -131,6 +138,9 @@ async function buildVariant(
       `-DWAFFLE_TARGET=${config.target}`,
       `-DWAFFLE_SYSROOT=${config.sysroot}`,
       `-DWAFFLE_EXCEPTIONS=${mode}`,
+      // Consumers pass their own language flags; they must not replace the ABI flags.
+      "-DCMAKE_C_FLAGS=-Wall",
+      "-DCMAKE_CXX_FLAGS=-Wall",
     ),
     directory,
   )
@@ -146,8 +156,9 @@ async function buildVariant(
     "probe_cxx.dir/",
   ])
   const verbose = await run(["cmake", "--build", build, "--verbose"], directory)
-  checkCommands(verbose, config, ["pure.dir/", "simple.dir/", "nest.dir/"])
+  checkCommands(verbose, config, ["pure.dir/", "simple.dir/", "clobbered.dir/", "nest.dir/"])
   await execute(await compareGuest(build, config, exceptions), exceptions)
+  await execute(readFileSync(join(build, "clobbered.wasm")), exceptions)
 }
 
 await withPackedToolchain(async (directory, flags, signal) => {

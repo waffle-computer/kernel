@@ -21,4 +21,8 @@ add_executable(pure pure.c)
 add_executable(simple simple.cpp)
 target_compile_features(simple PRIVATE cxx_std_20)
 target_link_options(simple PRIVATE "-Wl,-Map=simple.map")
+add_executable(clobbered simple.cpp)
+target_compile_features(clobbered PRIVATE cxx_std_20)
+# Assigning the property outright must not drop the toolchain's ABI flags.
+set_target_properties(clobbered PROPERTIES COMPILE_OPTIONS "-Wall")
 add_subdirectory(sub)

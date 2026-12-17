@@ -40,9 +40,6 @@ set(CMAKE_EXECUTABLE_SUFFIX_CXX ".wasm")
 set(CMAKE_C_LINKER_DEPFILE_SUPPORTED OFF)
 set(CMAKE_CXX_LINKER_DEPFILE_SUPPORTED OFF)
 set(CMAKE_SYSROOT "${WAFFLE_SYSROOT}")
-set(CMAKE_C_COMPILER "${WAFFLE_SDK_PATH}/bin/clang")
-set(CMAKE_CXX_COMPILER "${WAFFLE_SDK_PATH}/bin/clang++")
-set(CMAKE_ASM_COMPILER "${CMAKE_C_COMPILER}")
 set(CMAKE_AR "${WAFFLE_SDK_PATH}/bin/llvm-ar")
 set(CMAKE_RANLIB "${WAFFLE_SDK_PATH}/bin/llvm-ranlib")
 foreach(lang C CXX ASM)
@@ -54,7 +51,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
-set(_waffle_compile "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false")
+set(_waffle_compile -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false)
 set(_waffle_link "")
 if(WAFFLE_PROFILE)
   list(APPEND _waffle_link "\"${_waffle_lib}/waffle-process.o\"")
@@ -87,24 +84,28 @@ else()
   set(_waffle_max_memory "${WAFFLE_MAX_MEMORY}")
 endif()
 if(WAFFLE_TARGET STREQUAL "wasm32-wasip1-threads")
-  string(APPEND _waffle_compile " -pthread")
+  list(APPEND _waffle_compile -pthread)
   # Keep both thread entry points even when the command never calls pthread_create.
-  list(APPEND _waffle_link -pthread -Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start
+  list(APPEND _waffle_link -Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start
     -Wl,--import-memory,--export-memory,--max-memory=${_waffle_max_memory})
 else()
   list(APPEND _waffle_link -Wl,--max-memory=${_waffle_max_memory})
 endif()
 if(WAFFLE_EXCEPTIONS)
   set(_waffle_mode -fwasm-exceptions)
-  list(APPEND _waffle_link ${_waffle_mode} -Wl,-mllvm,-wasm-enable-eh -lunwind)
+  list(APPEND _waffle_link -Wl,-mllvm,-wasm-enable-eh -lunwind)
 else()
   set(_waffle_mode -fno-exceptions)
-  list(APPEND _waffle_link ${_waffle_mode})
 endif()
 
-# CMake also passes language FLAGS to the linker. Keep the paired -mllvm arguments
-# together on compile commands only, including compiler ABI and try_compile probes.
-add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${_waffle_compile}>"
-                    "$<$<COMPILE_LANGUAGE:CXX>:${_waffle_mode}>")
-string(JOIN " " CMAKE_C_STANDARD_LIBRARIES ${_waffle_link})
-set(CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_C_STANDARD_LIBRARIES}")
+# The ABI flags are mandatory compiler arguments, which CMake places in front of every compile,
+# link and probe, so no project flag or target property can drop them. The links use only -pthread
+# and the exception mode; the bracket keeps clang quiet about the -mllvm pairs there.
+set(CMAKE_C_COMPILER "${WAFFLE_SDK_PATH}/bin/clang"
+  --start-no-unused-arguments ${_waffle_compile} --end-no-unused-arguments)
+set(CMAKE_CXX_COMPILER "${WAFFLE_SDK_PATH}/bin/clang++"
+  --start-no-unused-arguments ${_waffle_compile} ${_waffle_mode} --end-no-unused-arguments)
+set(CMAKE_ASM_COMPILER "${WAFFLE_SDK_PATH}/bin/clang")
+string(JOIN " " CMAKE_CXX_STANDARD_LIBRARIES ${_waffle_link})
+# C links get no exception mode from their compiler arguments, so their libraries carry it.
+string(JOIN " " CMAKE_C_STANDARD_LIBRARIES ${_waffle_link} ${_waffle_mode})
