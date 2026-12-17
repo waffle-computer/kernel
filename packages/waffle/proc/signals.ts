@@ -419,7 +419,9 @@ export function changeSignalMask(
       fatal: claimsFatal,
       stop: claimsStop,
     } = updateCell(state, signal, (cell) => {
-      if (blocked === undefined || unblockable) return cell
+      // An exec seal froze the mask the new image starts with; the old image no longer changes it.
+      const frozen = (cell & SIGNAL_CLAIM_FENCED) !== 0
+      if (blocked === undefined || unblockable || frozen) return cell
       return blocked ? cell | SIGNAL_BLOCKED : unblockedCell(signal, cell)
     })
     if (previous & SIGNAL_BLOCKED) previousMask |= bit
@@ -483,17 +485,39 @@ export function initializeSpawnSignals(
   changeSignalMask(child, SignalMaskHow.SETMASK, init?.signalMask ?? parentMask)
 }
 
+/** The signal state of a secondary that calls exec. Main's is already in the process cells. */
+export interface ExecCallerSignals {
+  readonly mask: bigint
+  /** Signals pending on the thread itself, sent by `thread_kill`. */
+  readonly pending: bigint
+}
+
 /**
- * Order each old-image claim against the exec seal on the exact word it compares.
+ * The cell the exec seal installs. The caller becomes the process's only thread, so its mask
+ * replaces main's and its own pending signals join the process's, as after Linux's `de_thread`.
+ * A delivery its mask leaves unblocked stays pending for the exec reset to act on.
+ */
+function sealedExecCell(signal: number, cell: number, caller?: ExecCallerSignals): number {
+  if (!caller) return cell | SIGNAL_CLAIM_FENCED
+  const bit = signalBit(signal)
+  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_PENDING
+  const blocked = (caller.mask & bit) !== 0n
+  const masked = blocked ? pending | SIGNAL_BLOCKED : unblockedCell(signal, pending)
+  return masked | SIGNAL_CLAIM_FENCED
+}
+
+/**
+ * Order each old-image claim against the exec seal on the exact word it compares, and install
+ * a secondary caller's mask and pending signals in the same write.
  * Publication, including default fatal and job control actions, stays live throughout.
  */
-export function fenceSignalClaims(state: ControlCells): void {
+export function fenceSignalClaims(state: ControlCells, caller?: ExecCallerSignals): void {
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal) || signal === Signal.SIGKILL || signal === Signal.SIGSTOP) continue
     for (;;) {
       const cell = controlLoad(state, signal)
       if (cell & (SIGNAL_SEALED | SIGNAL_CLAIM_FENCED)) break
-      if (controlCasCommitted(state, signal, cell, cell | SIGNAL_CLAIM_FENCED)) break
+      if (controlCasCommitted(state, signal, cell, sealedExecCell(signal, cell, caller))) break
     }
   }
 }

@@ -16,6 +16,9 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
+const threadExec = "exec"
+/** Programs that call `pthread_exit` link libc's unwinding. */
+const unwinding: readonly string[] = [explicitExit, threadExec]
 const cases = {
   [singleton]: { cleanup: 0 },
   [explicitExit]: {
@@ -29,6 +32,7 @@ const cases = {
     kill: 0,
     resume: 0,
   },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
@@ -71,7 +75,7 @@ function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   if (threaded)
     assert.equal(
       inspectStaticCommand(wasm, true)?.sections.has(WasmSection.Tag),
-      program === explicitExit,
+      unwinding.includes(program),
       program,
     )
 }

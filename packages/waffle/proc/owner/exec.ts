@@ -56,7 +56,7 @@ export function execSeal(
       throw new ProcessError(ProcessErrno.SRCH, "unknown exec caller")
     if (!isBootAdmissionOpen(root))
       throw new ProcessError(ProcessErrno.AGAIN, "booted system is shutting down")
-    threads.sealExec(image.handle, key, generation)
+    threads.sealExec(image.handle, key, generation, root.timers?.threadPending(key))
     spawns?.seal(threads, pid, generation)
     return { type, id, ok: true }
   } catch (error) {

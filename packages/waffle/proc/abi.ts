@@ -895,6 +895,10 @@ export class ProcessABI {
     return parseSpawnRequestJson(bytes, this.options.descriptors, replacing)
   }
   private exec(ptr: number, length: number): number {
+    // A handler still due runs before the request is read. The new image has none, so there the
+    // signal would end the process.
+    if (!this.landingPending && this.pending())
+      this.options.signalDispatcher?.dispatchPendingSignals()
     this.signalView.spawnDiagnostic = ""
     try {
       if (
