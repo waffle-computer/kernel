@@ -34,6 +34,7 @@ import {
   type FakeBrowserStorage,
   type FakeLocks,
 } from "./fixtures/fake-browser-storage.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -49,9 +50,7 @@ beforeEach(() => {
   ;({ locks } = storage)
 })
 
-afterEach(() => {
-  storage.restore()
-})
+afterEach(() => storage.retire(), SUBPROCESS_TEST_MS)
 
 async function writeText(fs: RootedFilesystem, path: string, text: string): Promise<void> {
   const file = await fs.open(path, { access: "write", create: true, truncate: true })

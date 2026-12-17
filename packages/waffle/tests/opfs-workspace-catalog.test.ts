@@ -7,7 +7,7 @@ import {
   WORKSPACE_CATALOG_DIR,
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
-import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { OpfsIoHost, runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
   OpfsWorkspaceCatalog,
   WORKSPACE_CATALOG_LOCK_NAME,
@@ -30,7 +30,8 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
-import { testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()
 
@@ -516,9 +517,7 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
   beforeEach(() => {
     storage = installFakeBrowserStorage()
   })
-  afterEach(() => {
-    storage.restore()
-  })
+  afterEach(() => storage.retire(), SUBPROCESS_TEST_MS)
 
   test("continuous creator lock blocks competing list() sweep at both after-draft-row and after-format gaps", async () => {
     const stagesSeen: string[] = []
@@ -1065,6 +1064,60 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
     expect(await readCatalogRow(beforeMetaId)).toBeUndefined()
     expect(await readCatalogRow(afterMetaId)).toBeUndefined()
     expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(afterMetaId)).toBe(false)
+  })
+
+  /**
+   * A `list()` whose background sweep has deleted an abandoned draft's row, but whose last I/O
+   * Worker exits only once the test says so. Until then it keeps the catalog lock and permit.
+   */
+  async function sweepHoldingCatalog(): Promise<{ readonly finish: () => void }> {
+    const id = crypto.randomUUID()
+    await new OpfsWorkspaceCatalog(createBrowserCatalogStorage()).transact(() => ({
+      kind: "set",
+      id,
+      row: { state: "draft", info: sampleInfo(id, "abandoned") },
+      result: undefined,
+    }))
+    const deleted = Promise.withResolvers<TestOpfsWorker>()
+    const opfsIo = () => {
+      const worker = new TestOpfsWorker()
+      worker.delayExit = true
+      void worker.stopping.promise.then(async () => {
+        if (await readCatalogRow(id)) worker.exit()
+        else deleted.resolve(worker)
+      })
+      return worker.asWorker()
+    }
+    expect(await createOpfsWorkspacesApi({ opfsSource: { opfsIo } }).list()).toEqual([])
+    const last = await deleted.promise
+    expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
+    expect(runtimeOpfsIoHost.reservedHandles).toBe(1)
+    return { finish: () => last.exit() }
+  }
+
+  test("a create waits its turn while a background sweep still holds the catalog", async () => {
+    const sweep = await sweepHoldingCatalog()
+    const creating = createOpfsWorkspacesApi().create({ name: "waits" })
+    await storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME)
+    expect(runtimeOpfsIoHost.reservedHandles).toBe(1)
+    sweep.finish()
+    expect(await creating).toMatchObject({ name: "waits" })
+  })
+
+  test("a fake browser goes away only once its background sweep has let go of the shared host", async () => {
+    const sweep = await sweepHoldingCatalog()
+    let gone = false
+    const retiring = storage.retire().then(() => void (gone = true))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const early = gone
+    sweep.finish()
+    await retiring
+    storage = installFakeBrowserStorage()
+    expect(early).toBe(false)
+    expect(runtimeOpfsIoHost.reservedHandles).toBe(0)
+    expect(await createOpfsWorkspacesApi().create({ name: "next" })).toMatchObject({
+      name: "next",
+    })
   })
 
   test("interleaved cross-page removals and concurrent ifVersion metadata updates serialize cleanly", async () => {
