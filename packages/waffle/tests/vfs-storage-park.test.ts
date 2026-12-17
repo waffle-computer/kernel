@@ -22,7 +22,6 @@ import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-import { createBrowserWorkspacesApi } from "../workspaces.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
@@ -746,8 +745,9 @@ async function openWithChild(storage: FakeBrowserStorage, name: string, parkBudg
   await fs.sync()
   const child = io.at(-1)!
   const unmount = () => fs.mounts.unmount(id)
+  const detach = () => fs.mounts.unmount(id, { detach: true })
   const holdChild = (kinds: readonly OpfsIoKind[]) => child.hold(kinds, child.engines.at(-1))
-  return { ...opened, spec, child, unmount, holdChild }
+  return { ...opened, spec, child, unmount, detach, holdChild }
 }
 
 /** How the unmounted workspace's own close goes. */
@@ -784,31 +784,53 @@ async function expectOnlyChildGone(
   expect(await text(fs, "/mnt/child.txt")).toBe("child")
 }
 
+/** Run `close`, which ends the child, between its own gate's closing and the root's. */
+async function closeBehindGate(
+  { fs, page, io, child }: Awaited<ReturnType<typeof openWithChild>>,
+  errorOnStop: boolean,
+  close: () => Promise<unknown>,
+): Promise<void> {
+  child.errorOnStop = errorOnStop
+  const held = io[0]!.hold(WRITES)
+  const write = fs.writeFile("/root.txt", "root").then(() => fs.sync())
+  await held.entered
+  // The root's write in flight keeps its own gate open, so the first gate to close is the child's.
+  const closed = nextClosedGate()
+  page.emit(PageSignal.Hidden)
+  const disk = await closed
+  expect(disk.holding).toBe(true)
+  await close()
+  expect(disk.closing).toBe(true)
+  held.release()
+  await write
+}
+
 test.each(CHILD_CLOSES)(
   "a workspace unmounted behind its closed gate leaves the park to the others$how",
   async ({ errorOnStop }) => {
     const storage = withBrowserStorage()
     const opened = await openWithChild(storage, "park-unmount-gate", SUBPROCESS_TEST_MS)
-    opened.child.errorOnStop = errorOnStop
-    const { fs, page, io } = opened
-    // The first park loads the park code, so the next one closes the child's gate at once.
-    page.emit(PageSignal.Hidden)
+    const { fs, page } = opened
+    await closeBehindGate(opened, errorOnStop, opened.unmount)
     await parked(fs)
+    expect(diskLocksHeld(storage)).toEqual([])
     page.emit(PageSignal.Visible)
     await unparked(fs)
-    const held = io[0]!.hold(WRITES)
-    const write = fs.writeFile("/root.txt", "root").then(() => fs.sync())
-    await held.entered
-    // The root's write in flight keeps its own gate open, so the first gate to close is the child's.
-    const childGate = nextClosedGate()
-    page.emit(PageSignal.Hidden)
-    const childDisk = await childGate
-    expect(childDisk.holding).toBe(true)
-    await opened.unmount()
-    expect(childDisk.closing).toBe(true)
+    await expectOnlyChildGone(storage, opened)
+  },
+)
 
-    held.release()
-    await write
+test.each(CHILD_CLOSES)(
+  "a detached workspace whose last file closes behind its closed gate leaves the park to the others$how",
+  async ({ errorOnStop }) => {
+    const storage = withBrowserStorage()
+    const opened = await openWithChild(storage, "park-detached-gate", SUBPROCESS_TEST_MS)
+    const { fs, page } = opened
+    const root = await fs.root("/mnt")
+    const file = await root.open("child.txt", { access: "read" })
+    await root.close()
+    await opened.detach()
+    await closeBehindGate(opened, errorOnStop, () => file.close())
     await parked(fs)
     expect(diskLocksHeld(storage)).toEqual([])
     page.emit(PageSignal.Visible)

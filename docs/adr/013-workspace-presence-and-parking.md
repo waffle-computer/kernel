@@ -46,8 +46,16 @@ attempt waits for a workspace mount under way, so the new volume parks with the 
 cannot succeed, with no volume to park or with one that has faulted, ends at once.
 
 A workspace can be unmounted while a park or a reattach is under way. It then leaves through its own
-close, which stops its I/O Worker before its lock goes, and the other volumes carry on. Only a volume
-that is still mounted, or whose storage failed, can cost the runtime its workspaces.
+close, which stops its I/O Worker before its lock goes, and the other volumes carry on. The reattach
+never asks for the lock of an unmounted volume, and lets go at once of one it was already taking. So
+the workspace can be opened elsewhere or removed once the unmount is done. A fault of its I/O Worker
+while it closes costs the others nothing. Only a volume that is still mounted, or one that lost its
+storage while mounted, can cost the runtime its workspaces.
+
+A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means no lock is
+held. That close never ends by itself if the browser refuses to stop the I/O Worker, so a page that
+returns, or a disposal, ends the wait. The unmounted volume then keeps its lock until the page has
+stopped its Worker.
 
 The kernel owns the retry because it knows when the commit chain and the mounts are free, and
 because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a

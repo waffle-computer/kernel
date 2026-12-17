@@ -86,7 +86,7 @@ type ParkAttempt = (typeof ParkAttempt)[keyof typeof ParkAttempt]
 export class StoragePark {
   /** Volumes past `DETACH`, their requests held at closed gates, until a reattach or a loss. */
   private held: readonly ParkableVolume[] | undefined
-  /** Aborts a park that has not sent `DETACH` yet. */
+  /** Aborts a park that has not sent `DETACH` yet, and a later one's wait for an unmount. */
   private parking: AbortController | undefined
   /** The last request was a park: a park still queued behind a reattach does nothing. */
   private parkWanted = false
@@ -152,13 +152,24 @@ export class StoragePark {
     if (this.ended) throw this.ended
     if (this.held) return true
     if (!this.parkWanted) return false
-    await this.holdVolumes()
-    if (!this.held) return false
-    return this.detachHeld(this.held)
+    const cancel = new AbortController()
+    this.parking = cancel
+    try {
+      await this.holdVolumes(cancel.signal)
+      if (!this.held) return false
+      return await this.detachHeld(this.held, cancel.signal)
+    } finally {
+      this.parking = undefined
+    }
   }
 
-  private async detachHeld(volumes: readonly ParkableVolume[]): Promise<boolean> {
-    const detached = await Promise.allSettled(volumes.map(detachVolume))
+  private async detachHeld(
+    volumes: readonly ParkableVolume[],
+    cancelled: AbortSignal,
+  ): Promise<boolean> {
+    const detached = await Promise.allSettled(
+      volumes.map((volume) => detachVolume(volume, cancelled)),
+    )
     const failure = detached.find((outcome) => outcome.status === "rejected")
     // Shutdown already failed the gates; its own close retires the volumes.
     if (failure && this.ended) throw this.ended
@@ -168,19 +179,19 @@ export class StoragePark {
         message: `A workspace could not let go of its storage: ${String(failure.reason)}`,
       })
     }
-    for (const volume of volumes) releaseLock(volume)
+    // A volume that left unmounted may still have open handles: its own close frees its lock.
+    for (const outcome of detached) {
+      if (outcome.status === "fulfilled" && outcome.value) releaseLock(outcome.value)
+    }
     return true
   }
 
   /** Try to hold every volume until an attempt does, a cancel ends them, or none can. */
-  private async holdVolumes(): Promise<void> {
-    const cancel = new AbortController()
-    this.parking = cancel
-    while ((await this.attemptHold(cancel.signal)) === ParkAttempt.BUSY) {
-      await this.letGuestsRun(cancel.signal)
-      if (cancel.signal.aborted) break
+  private async holdVolumes(cancelled: AbortSignal): Promise<void> {
+    while ((await this.attemptHold(cancelled)) === ParkAttempt.BUSY) {
+      await this.letGuestsRun(cancelled)
+      if (cancelled.aborted) return
     }
-    this.parking = undefined
   }
 
   private async attemptHold(cancelled: AbortSignal): Promise<ParkAttempt> {
@@ -249,9 +260,11 @@ export class StoragePark {
 
   private async reattachAll(): Promise<void> {
     if (this.ended) throw this.ended
-    const volumes = this.held?.filter((volume) => !volume.disk.closing)
+    const volumes = this.held
     if (!volumes) return
     for (const volume of volumes) {
+      // Unmounted while parked, or while the volumes before it came back.
+      if (volume.disk.closing) continue
       const loss = await this.reattachOne(volume)
       // Shutdown that began meanwhile owns the outcome: the volumes stay parked for its close.
       if (this.ended) throw this.ended
@@ -270,8 +283,9 @@ export class StoragePark {
     } catch (error) {
       return isSupersession(error) ? supersededLoss(volume) : faultLoss(volume, error)
     }
-    // Its close may have let go of the lock already, so nothing else would free this one.
-    if (isUnmounted(volume)) {
+    // Its close may have let go of the lock already, so nothing else would free this one. `OPEN`
+    // has not been sent, so the volume has no handle open.
+    if (volume.disk.closing) {
       release?.()
       return undefined
     }
@@ -322,22 +336,32 @@ async function whenSettled(
 }
 
 /**
- * Whether `volume` was unmounted, which a park or a reattach under way does not wait for. It needs
- * no storage back, and its own close ends its handles and then its lock. A volume that closed
- * because its storage failed is a loss instead.
+ * Whether a request of `volume` failed because it was unmounted, which a park or a reattach under
+ * way does not wait for: it needs no storage back, and its own close ends its handles and then its
+ * lock. Its I/O Worker may fail while it closes, and that costs the others nothing. A volume that
+ * closed because its storage is gone was still mounted, and is a loss.
  */
-function isUnmounted(volume: ParkableVolume): boolean {
-  return volume.disk.closing && !volume.driver.isFaulted
+function isUnmounted({ disk }: ParkableVolume): boolean {
+  return disk.closing && !(disk.loss instanceof VfsOwnerLostError)
 }
 
-/** Send `DETACH`. A volume unmounted meanwhile is done once its own close is. */
-async function detachVolume(volume: ParkableVolume): Promise<void> {
+/**
+ * Send `DETACH` and answer the volume, now without an open handle. One unmounted meanwhile is done
+ * once its own close is, or once `cancelled` aborts: that close may not end before disposal. It
+ * answers nothing, as its handles may still be open.
+ */
+async function detachVolume(
+  volume: ParkableVolume,
+  cancelled: AbortSignal,
+): Promise<ParkableVolume | undefined> {
   try {
     await volume.disk.detach(!volume.driver.readOnlyDriver)
+    return volume
   } catch (error) {
     if (!isUnmounted(volume)) throw error
     // The unmount reports a close that fails.
-    await volume.close().catch(() => {})
+    await whenSettled([volume.close()], cancelled)
+    return undefined
   }
 }
 

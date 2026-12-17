@@ -177,9 +177,9 @@ kernel keeps trying while the page stays hidden, and programs keep running meanw
 holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
 a workspace mount under way, even one waiting for another owner's lock, and a workspace mount
 requested while parked waits until storage is back. Unmounting a workspace during a park or a return
-does not affect the others. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
-its workspaces, or when there is nothing it can park. Closing the handles takes tens of milliseconds
-each in Firefox, so a workspace with many open files parks more slowly there.
+does not affect the others. The kernel stops trying when the page becomes visible, when the runtime
+is disposed or loses its workspaces, or when there is nothing it can park. Closing the handles takes
+tens of milliseconds each in Firefox, so a workspace with many open files parks more slowly there.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
