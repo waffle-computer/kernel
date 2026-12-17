@@ -155,6 +155,7 @@ function clearRowStopAndKill(
  */
 function forceRetireBootTree(root: OwnerRoot): GuestSignalOutcome {
   root.timers?.dispose()
+  root.pendingSignals?.dispose()
   root.jobControl.logicalStops.clear()
   root.jobControl.pendingStops.clear()
   const pids: number[] = []

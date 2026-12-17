@@ -720,6 +720,13 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-sched-parity"],
+    {
+      runtime_proc: "clock_nanosleep getsid prlimit process_id signal thread_id",
+      wasi_snapshot_preview1: "fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["libc-clock-parity"],
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
