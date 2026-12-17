@@ -14,11 +14,10 @@ add_executable(lto mixed.cpp jump.c)
 target_compile_options(lto PRIVATE -flto)
 target_link_options(lto PRIVATE -flto)
 
-# Negative control. Use the SDK's default lowering for this translation unit only.
+# Negative control. The later -mllvm value overrides the toolchain's standard EH lowering.
 add_executable(legacy legacy.cpp)
-set_property(TARGET legacy PROPERTY COMPILE_OPTIONS -fwasm-exceptions)
+target_compile_options(legacy PRIVATE "SHELL:-mllvm -wasm-use-legacy-eh=true")
 if(WAFFLE_TARGET STREQUAL "wasm32-wasip1-threads")
-  target_compile_options(legacy PRIVATE -pthread)
   add_executable(threads threads.cpp)
 else()
   target_compile_definitions(features PRIVATE SINGLE_THREADED)
