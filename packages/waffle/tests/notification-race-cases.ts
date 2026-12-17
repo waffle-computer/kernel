@@ -43,10 +43,15 @@ async function forward(
   const waiting = Atomics.waitAsync(state, NotificationCell.Sequence, before)
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(Error(`Relay stalled at ${iteration}, notify=${notified}, sequence=${before}`)),
-      1000,
-    )
+    timer = setTimeout(() => {
+      const after = Atomics.load(state, NotificationCell.Sequence)
+      reject(
+        Error(
+          `Relay stalled at ${iteration}, notify=${notified}, sequence ${before} -> ${after}` +
+            (after === before ? ": never published" : ": published, but the wait never woke"),
+        ),
+      )
+    }, HANG_CAP_MS)
   })
   try {
     await Promise.race([waiting.value, timeout])
