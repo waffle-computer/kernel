@@ -202,16 +202,15 @@ export class LazyPathRegistry implements LazyPathLookup {
     return new VfsErrnoError(fallbackErrno, "Lazy path materialization cancelled")
   }
 
-  /** Abort all in-flight materializations (for workspace takeover quiesce) without permanently ending. */
-  abortActive(errno: ErrnoCode, message: string): void {
-    for (const pending of Array.from(this.active)) {
-      pending.abort({ kind: AbortReasonKind.CANCEL, errno, message })
-    }
-  }
-
   /** Disposal: permanently stop new materializations and abort every in-flight waiter immediately. */
   endParkedWaits(): void {
     this.parkedEnded = true
-    this.abortActive(Errno.ECANCELED, "VFS Kernel Worker disposed")
+    for (const pending of Array.from(this.active)) {
+      pending.abort({
+        kind: AbortReasonKind.CANCEL,
+        errno: Errno.ECANCELED,
+        message: "VFS Kernel Worker disposed",
+      })
+    }
   }
 }

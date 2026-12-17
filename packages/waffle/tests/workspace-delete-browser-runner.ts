@@ -110,66 +110,6 @@ async function verifyClosedPageWorkerDelete(
   }
 }
 
-/**
- * A page whose runtime declines one takeover and then releases: the other page hears busy
- * `declined`, then gets the workspace with the checkpoint the owner wrote while still open, and a
- * subsequent idle `requestTakeover` reports the same canonical `diskfs:<id>` durable receipt.
- */
-async function verifyConsentingAndIdleTakeover(
-  context: BrowserContext,
-  origin: string,
-): Promise<void> {
-  const owner = await openReadyPage(context, origin)
-  const requester = await openReadyPage(context, origin)
-  try {
-    const id = await owner.evaluate(() =>
-      (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.openConsentingWorker(
-        "consenting",
-        ["decline", "release"],
-      ),
-    )
-    const takeOver = () =>
-      requester.evaluate(
-        (targetId) =>
-          (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.takeOver(targetId),
-        id,
-      )
-    const declined = await takeOver()
-    assert(
-      declined.status === "busy" && declined.reason === "declined",
-      `Expected a declined takeover, got ${JSON.stringify(declined)}`,
-    )
-    await expectOpenElsewhere(requester, id, true)
-    const released = await takeOver()
-    assert(released.status === "released", `Expected a release, got ${JSON.stringify(released)}`)
-    assert(
-      released.volume === `diskfs:${id}`,
-      `Expected canonical receipt volume diskfs:${id}, got ${released.volume}`,
-    )
-    const idle = await takeOver()
-    assert(
-      idle.status === "released",
-      `Expected idle takeover release, got ${JSON.stringify(idle)}`,
-    )
-    assert(
-      idle.volume === released.volume && idle.commit === released.commit,
-      `Idle receipt ${JSON.stringify(idle)} diverged from active receipt ${JSON.stringify(released)}`,
-    )
-    const checkpoint = await requester.evaluate(
-      (targetId) =>
-        (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.readWorkspaceFile(
-          targetId,
-          "checkpoint.txt",
-        ),
-      id,
-    )
-    assert(checkpoint === "round 2", `Expected the second checkpoint, read ${checkpoint}`)
-  } finally {
-    await owner.close()
-    await requester.close()
-  }
-}
-
 async function runBrowser(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
@@ -177,10 +117,7 @@ async function runBrowser(
 ): Promise<void> {
   await withEngineContext(lifecycle, engine, "delete", async (context, browser) => {
     await verifyClosedPageWorkerDelete(context, origin)
-    await verifyConsentingAndIdleTakeover(context, origin)
-    console.log(
-      `PASS ${engine} ${browser.version()}: closed-page worker delete, consenting & idle OPFS takeover`,
-    )
+    console.log(`PASS ${engine} ${browser.version()}: closed-page worker delete`)
   })
 }
 

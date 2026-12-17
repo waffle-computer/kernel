@@ -116,8 +116,8 @@ test("only a refused workspace lock is WORKSPACE_BUSY, with and without a reload
 })
 
 test("a kernel-internal EBUSY stays a plain errno at startup", () => {
-  const handover = new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
-  expect(normalizeError(handover, "waffle-vfs-opfs")).toBe(handover)
+  const busy = new VfsErrnoError(Errno.EBUSY, "VFS Kernel Worker already initialized")
+  expect(normalizeError(busy, "waffle-vfs-opfs")).toBe(busy)
 })
 
 test("a verdict's detail takes its name and message only from a real browser error", () => {

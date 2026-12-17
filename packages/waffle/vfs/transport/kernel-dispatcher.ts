@@ -670,16 +670,15 @@ export class VfsKernelDispatcher {
     void task.then(settled, settled)
   }
 
-  /** Takeover: claim no new guest request (in-flight ones finish, so `drain` settles), or resume. */
-  sealAdmission(sealed: boolean): void {
-    this.admissionSealed = sealed
-    if (!sealed) for (const state of Array.from(this.attached.values())) this.onDoorbell(state)
+  /** Shutdown: claim no new guest request. In-flight ones finish, so `drain` settles. */
+  sealAdmission(): void {
+    this.admissionSealed = true
   }
 
   /**
-   * Takeover: interrupt every admitted guest request, so one blocked on another lane (a
+   * Shutdown: interrupt every admitted guest request, so one blocked on another lane (a
    * contended `flock`, a pipe read, a wait) unwinds with EINTR and `drain` settles. Lanes stay
-   * attached until the owner loss is reported.
+   * attached until `close`.
    */
   interruptActiveRequests(): void {
     for (const state of Array.from(this.attached.values())) interruptRequest(state)
@@ -690,7 +689,7 @@ export class VfsKernelDispatcher {
     while (this.inFlightPromises.size > 0) {
       await Promise.allSettled(Array.from(this.inFlightPromises))
     }
-    // A takeover or shutdown must also join work that left its request to wait for a FIFO.
+    // Shutdown must also join work that left its request to wait for a FIFO.
     if (!this.admissionSealed) return
     await Promise.all(Array.from(this.attached.values(), (lane) => lane.stages?.interruptPending()))
   }

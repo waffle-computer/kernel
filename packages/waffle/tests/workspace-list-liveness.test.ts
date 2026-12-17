@@ -75,28 +75,6 @@ test("list reports a workspace a runtime has mounted until it is disposed", asyn
   expect(await openElsewhere(landing, mounted.id)).toBe(false)
 })
 
-test("a shared probe of an idle workspace never counts as an owner", async () => {
-  const api = createBrowserWorkspacesApi()
-  const { id } = await api.create({ name: "probed" })
-  const probing = Promise.withResolvers<void>()
-  const held = Promise.withResolvers<void>()
-  const probe = navigator.locks.request(
-    `waffle-diskfs-lock-${id}`,
-    { mode: "shared", ifAvailable: true },
-    async () => {
-      held.resolve()
-      await probing.promise
-    },
-  )
-  await held.promise
-  expect(await openElsewhere(api, id)).toBe(false)
-  probing.resolve()
-  await probe
-  const session = await createBrowserWorkspacesApi().open(id)
-  expect(await openElsewhere(api, id)).toBe(true)
-  await session.close()
-})
-
 test("a plain read never touches Web Locks; only a liveness read of a present row queries", async () => {
   const api = createBrowserWorkspacesApi()
   const { id } = await api.create({ name: "present" })

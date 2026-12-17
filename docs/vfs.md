@@ -206,8 +206,9 @@ fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and
 for a site whose OPFS stays broken until the browser restarts.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
-disposes its runtime first, a coordinating owner asks it to let go through `requestTakeover`, or
-the old owner parks its hidden page (see [Storage ownership](storage.md#park-a-hidden-page)).
+disposes its runtime first or parks its hidden page (see
+[Storage ownership](storage.md#park-a-hidden-page)). Tabs that open the same workspace use
+`joinWorkspace` so one leads and the rest follow it.
 
 ## Formats
 

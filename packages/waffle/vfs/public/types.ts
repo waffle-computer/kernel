@@ -81,30 +81,7 @@ interface FilesystemBudget {
   readonly tmpfsBytes: number
 }
 
-/** What an owner is asked before another owner takes its workspace over. */
-export interface WorkspaceReleaseRequest {
-  readonly workspace: WorkspaceId
-  /** Aborts when the owner ran out of `releaseTimeoutMs`: the takeover is declined by then. */
-  readonly signal: AbortSignal
-}
-
-/**
- * Consent to `workspaces.requestTakeover`, asked while the workspace is still fully open: run a
- * checkpoint, then answer `"release"` to let it go or `"decline"` to keep it. A throw, a
- * rejection, or no answer within `releaseTimeoutMs` declines too.
- */
-export type WorkspaceReleaseHandler = (
-  request: WorkspaceReleaseRequest,
-) => "release" | "decline" | Promise<"release" | "decline">
-
-export interface WorkspaceReleaseOptions {
-  /** Without it, a takeover request releases the workspace at once. */
-  readonly onReleaseRequest?: WorkspaceReleaseHandler
-  /** How long `onReleaseRequest` may take before it counts as a decline (default 1,000 ms). */
-  readonly releaseTimeoutMs?: number
-}
-
-interface WorkspaceOwnershipOptions extends WorkspaceReleaseOptions {
+interface WorkspaceOwnershipOptions {
   readonly onBusy?: "error" | "wait"
   readonly reloadGraceMs?: number
   /**
@@ -391,8 +368,7 @@ export interface WorkspaceListing extends WorkspaceInfo {
    * Present when the read asked for `liveness`. Another owner held the workspace when `list()` or
    * `inspect()` read it: a runtime or session in some page, tab or worker of this origin, other
    * than a session or export this API object holds itself. A snapshot for display only: the owner
-   * may let go at once, and a true value says nothing about whether it would answer a takeover.
-   * `open()` and its `EBUSY` decide ownership.
+   * may let go at once. `open()` and its `EBUSY` decide ownership.
    */
   readonly openElsewhere?: boolean
 }
@@ -432,22 +408,12 @@ export interface WorkspacesApi {
   ): Promise<WorkspaceInfo>
   open(
     id: WorkspaceId,
-    options?: WorkspaceReleaseOptions & {
+    options?: {
       readonly writable?: boolean
       readonly onBusy?: "error" | "wait"
       readonly signal?: AbortSignal
     },
   ): Promise<WorkspaceSession>
-  requestTakeover(
-    id: WorkspaceId,
-    options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
-  ): Promise<
-    | { readonly status: "released"; readonly lastCommit: CommitReceipt }
-    | {
-        readonly status: "busy"
-        readonly reason: "unresponsive" | "flush-failed" | "declined"
-      }
-  >
   remove(
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal },

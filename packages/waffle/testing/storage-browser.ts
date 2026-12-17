@@ -598,7 +598,6 @@ async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Pro
  */
 async function removeAfterDispose(worker: string | URL): Promise<void> {
   const api = createOpfsWorkspacesApi({
-    channelName: `waffle-storage-remove-${crypto.randomUUID()}`,
     opfsSource: { worker },
   })
   const info = await api.create({ name: "remove-after-dispose" })
@@ -641,7 +640,6 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 0,
     async run(_open, _measure, _workspace, fixture) {
       const api = createOpfsWorkspacesApi({
-        channelName: `waffle-storage-peers-${crypto.randomUUID()}`,
         opfsSource: { worker: fixture(0).filesystemWorkerURL },
       })
       const created: string[] = []
@@ -717,7 +715,6 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 0,
     async run(_open, _measure, _workspace, fixture) {
       const api = createOpfsWorkspacesApi({
-        channelName: `waffle-storage-newer-${crypto.randomUUID()}`,
         opfsSource: { worker: fixture(0).filesystemWorkerURL },
       })
       const info = await api.create({ name: "future-remove" })

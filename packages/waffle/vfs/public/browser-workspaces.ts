@@ -1,4 +1,3 @@
-import type { DiskfsDriver } from "../diskfs/engine.js"
 import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
 import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availability.js"
 import {
@@ -27,40 +26,17 @@ import {
   type DurableCatalogEntry,
   type WorkspaceRemovalOps,
 } from "../ownership/removal.js"
-import {
-  TakeoverCoordinator,
-  WORKSPACE_TAKEOVER_CHANNEL,
-  broadcastCoordination,
-  consentToRelease,
-  releaseTimeout,
-  type CoordinationChannel,
-} from "../ownership/takeover.js"
 import { StorageBackend } from "../types.js"
-import type {
-  WorkspaceId,
-  WorkspaceInfo,
-  WorkspaceMetadata,
-  WorkspaceReleaseHandler,
-  WorkspaceSession,
-  WorkspacesApi,
-} from "./types.js"
+import type { WorkspaceId, WorkspaceInfo, WorkspaceMetadata, WorkspacesApi } from "./types.js"
 import {
-  closeAbandonedSession,
   createWorkspacesApi,
-  startOpen,
   type DraftWorkspaceSession,
   type VolumeLeaseProvider,
   type WorkspaceCatalogStore,
-  type WorkspaceOpenOptions,
 } from "./workspaces.js"
 
-export interface BrowserWorkspacesOptions {
-  /** BroadcastChannel name carrying takeover requests between owners. */
-  readonly channelName?: string
-}
-
 /** Internal typed seams for deterministic OPFS workspace & catalog tests. */
-export interface OpfsWorkspacesTestOptions extends BrowserWorkspacesOptions {
+export interface OpfsWorkspacesTestOptions {
   readonly opfsHost?: OpfsIoHost
   readonly opfsSource?: OpfsSource
   readonly catalogStorage?: OpfsCatalogStorage
@@ -117,20 +93,6 @@ function lockWorkspace(
     acquired.reject(unavailable ?? error)
   })
   return acquired.promise
-}
-
-/** Probe whether an exclusive owner holds `id`; shared probes never conflict with each other. */
-async function probeWorkspaceFree(id: WorkspaceId): Promise<void> {
-  const locks = requireWebLocks("Web Locks API is unavailable for workspace takeover")
-  try {
-    await locks.request(workspaceLockName(id), { mode: "shared", ifAvailable: true }, (lock) => {
-      if (!lock) throw new VfsErrnoError(Errno.EBUSY, `Workspace ${id} is open`)
-    })
-  } catch (error) {
-    const unavailable = classifyWebLockError(error, "Workspace Web Lock probe is unavailable")
-    if (unavailable) throw unavailable
-    throw error
-  }
 }
 
 function createRemovalOps(
@@ -450,84 +412,6 @@ function createCatalogStore(
   }
 }
 
-/** The session's release handler and its checked timeout, resolved once when it opens. */
-interface SessionRelease {
-  readonly handler: WorkspaceReleaseHandler | undefined
-  readonly timeoutMs: number
-}
-
-function serveTakeover(
-  name: string,
-  session: WorkspaceSession,
-  driver: DiskfsDriver,
-  release: SessionRelease,
-): WorkspaceSession {
-  const channel = broadcastCoordination(name)
-  if (!channel) return session
-  try {
-    return serveOnChannel(channel, session, driver, release)
-  } catch (error) {
-    channel.close()
-    throw error
-  }
-}
-
-function serveOnChannel(
-  channel: CoordinationChannel,
-  session: WorkspaceSession,
-  driver: DiskfsDriver,
-  release: SessionRelease,
-): WorkspaceSession {
-  const coordinator = new TakeoverCoordinator(channel)
-  const { handler, timeoutMs } = release
-  let closing: Promise<void> | undefined
-  let closed = false
-  let retiring: Promise<void> | undefined
-  let consenting: Promise<void> | undefined
-  const consent = (): Promise<void> => {
-    if (!handler || closing) return Promise.resolve()
-    consenting ??= consentToRelease(handler, session.volume, timeoutMs).catch((error: unknown) => {
-      consenting = undefined
-      throw error
-    })
-    return consenting
-  }
-  const closeSession = (): Promise<void> =>
-    (closing ??= session.close().finally(() => {
-      closed = true
-    }))
-  const retireChannel = (): Promise<void> =>
-    (retiring ??= closeSession()
-      .catch(() => undefined)
-      .then(() => coordinator.answered())
-      .then(() => {
-        coordinator.close()
-        channel.close()
-      }))
-  coordinator.registerOwner({
-    ownerId: crypto.randomUUID(),
-    ownsVolume: (volume) => volume === session.volume && !closed,
-    drainAndRelease: async () => {
-      await consent()
-      void retireChannel()
-      await closeSession()
-      const receipt = driver.releaseReceipt
-      if (!receipt) throw new VfsErrnoError(Errno.EIO, "The workspace's final commit failed")
-      return receipt
-    },
-  })
-  return {
-    ...session,
-    close: async () => {
-      try {
-        await closeSession()
-      } finally {
-        await retireChannel()
-      }
-    },
-  }
-}
-
 export function createBrowserCatalogStorage(
   host: OpfsIoHost = runtimeOpfsIoHost,
   source: OpfsSource = {},
@@ -543,14 +427,13 @@ export function createBrowserCatalogStorage(
 /**
  * Browser-backed OPFS workspaces: a crash-atomic two-slot OPFS catalog, diskfs volumes on
  * `OpfsExtentDisk` borrowed from the page's single `OpfsIoHost` under the workspace's exclusive
- * Web Lock, takeover over `BroadcastChannel`, and two-slot physically authorized deletion.
+ * Web Lock, and two-slot physically authorized deletion.
  */
-export function createBrowserWorkspacesApi(options: BrowserWorkspacesOptions = {}): WorkspacesApi {
-  return createOpfsWorkspacesApi(options)
+export function createBrowserWorkspacesApi(): WorkspacesApi {
+  return createOpfsWorkspacesApi()
 }
 
 export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {}): WorkspacesApi {
-  const channelName = options.channelName ?? WORKSPACE_TAKEOVER_CHANNEL
   const host = options.opfsHost ?? runtimeOpfsIoHost
   const source = options.opfsSource ?? {}
   const catalogStorage = options.catalogStorage ?? createBrowserCatalogStorage(host, source)
@@ -558,8 +441,8 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
   const removalOps = createRemovalOps(opfsCatalog, host, source)
   const catalog = createCatalogStore(opfsCatalog, removalOps, host, source, options.onDraftStage)
 
-  /** The driver under each workspace's exclusive lease, only while the lease is held. */
-  const leased = new Map<WorkspaceId, DiskfsDriver>()
+  /** The workspaces this API object holds an exclusive lease on now. */
+  const leased = new Set<WorkspaceId>()
 
   const leaseProvider: VolumeLeaseProvider = {
     async acquire(id, { tryOnly, readOnly, signal }) {
@@ -581,7 +464,7 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
         host,
         source,
       })
-      leased.set(id, opened.driver)
+      leased.add(id)
       return {
         volumeId: diskVolumeId(id),
         driver: opened.driver,
@@ -594,27 +477,9 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
     },
   }
 
-  const coordinationChannel = broadcastCoordination(channelName)
   const heldElsewhere = async (): Promise<ReadonlySet<WorkspaceId>> => {
     const held = await heldWorkspaceLocks()
     return new Set(Array.from(held).filter((id) => !leased.has(id)))
-  }
-
-  const openServed = async (
-    id: WorkspaceId,
-    openOptions: WorkspaceOpenOptions,
-  ): Promise<WorkspaceSession> => {
-    const release = {
-      handler: openOptions.onReleaseRequest,
-      timeoutMs: releaseTimeout(openOptions),
-    }
-    const session = await api.open(id, openOptions)
-    try {
-      return serveTakeover(channelName, session, leased.get(id)!, release)
-    } catch (error) {
-      closeAbandonedSession(session)
-      throw error
-    }
   }
 
   const api = createWorkspacesApi({
@@ -622,9 +487,6 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
     leaseProvider,
     remover: createWorkspaceRemover(removalOps),
     heldElsewhere,
-    ...(coordinationChannel
-      ? { takeover: { channel: coordinationChannel, probeFree: probeWorkspaceFree } }
-      : {}),
   })
   /** Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. */
   const eraseCorrupt = async (name: string): Promise<void> => {
@@ -643,36 +505,22 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
     }
   }
 
-  return {
-    ...api,
-    open: (id, openOptions) => startOpen(openOptions, (read) => openServed(id, read)),
-    eraseCorrupt,
-  }
+  return { ...api, eraseCorrupt }
 }
 
 let defaultApi: WorkspacesApi | undefined
 
 const browserApi = (): WorkspacesApi => (defaultApi ??= createBrowserWorkspacesApi())
 
-function withBrowserApi<T>(use: (api: WorkspacesApi) => Promise<T>): Promise<T> {
-  try {
-    return use(browserApi())
-  } catch (error) {
-    return Promise.reject(error as Error)
-  }
-}
-
-/** The page's workspaces. Nothing touches OPFS, locks or channels until the first call. */
+/** The page's workspaces. Nothing touches OPFS or locks until the first call. */
 export const workspaces: WorkspacesApi = {
-  create: (options) => withBrowserApi((api) => api.create(options)),
-  list: (options) => withBrowserApi((api) => api.list(options)),
-  inspect: (id, options) => withBrowserApi((api) => api.inspect(id, options)),
-  setMetadata: (id, metadata, options) =>
-    withBrowserApi((api) => api.setMetadata(id, metadata, options)),
-  open: (id, options) => withBrowserApi((api) => api.open(id, options)),
-  requestTakeover: (id, options) => withBrowserApi((api) => api.requestTakeover(id, options)),
-  remove: (id, options) => withBrowserApi((api) => api.remove(id, options)),
-  eraseCorrupt: (name) => withBrowserApi((api) => api.eraseCorrupt(name)),
+  create: (options) => browserApi().create(options),
+  list: (options) => browserApi().list(options),
+  inspect: (id, options) => browserApi().inspect(id, options),
+  setMetadata: (id, metadata, options) => browserApi().setMetadata(id, metadata, options),
+  open: (id, options) => browserApi().open(id, options),
+  remove: (id, options) => browserApi().remove(id, options),
+  eraseCorrupt: (name) => browserApi().eraseCorrupt(name),
   export: (id, options) => browserApi().export(id, options),
-  import: (source, options) => withBrowserApi((api) => api.import(source, options)),
+  import: (source, options) => browserApi().import(source, options),
 }
