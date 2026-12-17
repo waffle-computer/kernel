@@ -15,15 +15,16 @@ static void report(const char *who) {
     int resource;
   } shown[] = {{"core", RLIMIT_CORE}, {"nofile", RLIMIT_NOFILE}, {"as", RLIMIT_AS}};
   for (size_t index = 0; index < sizeof shown / sizeof *shown; index++) {
-    struct limit limit;
-    check(get_limit(shown[index].resource, &limit) == 0, "get limit");
-    say("%s %s=%llu/%llu\n", who, shown[index].name, limit.cur, limit.max);
+    struct rlimit limit;
+    check(getrlimit(shown[index].resource, &limit) == 0, "get limit");
+    say("%s ", who);
+    say_limit(shown[index].name, &limit);
   }
 }
 
 static void set(int resource, unsigned long long cur, unsigned long long max) {
-  struct limit limit = {cur, max};
-  check(set_limit(resource, &limit) == 0, "set limit");
+  struct rlimit limit = {cur, max};
+  check(setrlimit(resource, &limit) == 0, "set limit");
 }
 
 static void reap(pid_t child, const char *what) {
@@ -38,8 +39,8 @@ static void limited_child(char *self) {
   set(RLIMIT_CORE, 0, 0);
   set(RLIMIT_NOFILE, 8, 16);
   set(RLIMIT_AS, 1ULL << 40, 1ULL << 41);
-  struct limit raised = {1, 1};
-  int result = set_limit(RLIMIT_CORE, &raised);
+  struct rlimit raised = {1, 1};
+  int result = setrlimit(RLIMIT_CORE, &raised);
   say("child raise hard: %d %s\n", result, error_name(errno));
   report("child");
   char *args[] = {self, "execed", NULL};
