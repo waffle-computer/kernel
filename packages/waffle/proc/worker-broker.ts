@@ -734,6 +734,7 @@ export class WorkerProcessBroker {
       }
       supervisor.beginReplacement(transport.pid, {
         caller,
+        threadCpuMicros: message.threadCpuMicros,
         request: execRequest,
         descriptors,
         ...(reservedExec.bindsBeforeSeal ? { bindsBeforeSeal: true } : {}),

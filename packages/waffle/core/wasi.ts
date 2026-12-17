@@ -1082,6 +1082,11 @@ export class Wasi {
         ? (this.opts.fs.sync?.(resource.handle) ?? SUCCESS)
         : SUCCESS
 
+    /** Whether the guest can read clock `id`. Reads no clock, so it charges no time. */
+    const canReadClock = (id: number): boolean =>
+      isSupportedClock(id) ||
+      ((id === CLOCK_PROCESS_CPUTIME_ID || id === CLOCK_THREAD_CPUTIME_ID) &&
+        this.opts.cpuClock?.() !== undefined)
     /** A clock the guest can read now, in nanoseconds. Undefined for any other id. */
     const readClock = (id: number): bigint | undefined => {
       if (isSupportedClock(id)) return nowNs(id)
@@ -1099,7 +1104,7 @@ export class Wasi {
       environ_get: (environ: number, buf: number) => fill(this.env, environ, buf),
 
       clock_res_get: (id: number, ptr: number) => {
-        if (readClock(id) === undefined) return EINVAL
+        if (!canReadClock(id)) return EINVAL
         ptr >>>= 0
         if (ptr + 8 > this.bytes().length) return EFAULT
         this.view().setBigUint64(ptr, 1000n, true)

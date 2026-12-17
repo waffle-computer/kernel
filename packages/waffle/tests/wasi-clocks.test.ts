@@ -41,7 +41,6 @@ test("clocks 2 and 3 read the process's and the thread's CPU time, and timers re
     threadTime: () => 70_000,
     childrenTime: () => 0,
     settle() {},
-    handOver() {},
   }
   const { calls, memory } = host({ cpuClock: () => clock })
   const view = new DataView(memory.buffer)

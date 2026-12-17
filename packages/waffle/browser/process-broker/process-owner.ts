@@ -524,6 +524,7 @@ export class ProcessOwnerHost {
     pid: number,
     generation: number,
     key: number,
+    threadCpuMicros: number,
   ): Promise<void> {
     await this.requestControl(this.pendingExecTurns, root, (id) => ({
       type: OwnerControlType.EXEC_SEAL,
@@ -533,6 +534,7 @@ export class ProcessOwnerHost {
       pid,
       generation,
       key,
+      threadCpuMicros,
     }))
   }
 

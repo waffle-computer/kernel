@@ -4,6 +4,7 @@ import {
   atomicsLoad,
   BigIntConstructor,
   NumberConstructor,
+  numberIsSafeInteger,
 } from "../intrinsics.ts"
 import { PROCESS_CHILD_CPU, PROCESS_CPU, PROCESS_EXEC_THREAD_CPU, SLOT_CPU } from "./admission.js"
 
@@ -43,9 +44,24 @@ export function cpuAccount(row: BigInt64Array, pid: number): CpuAccount {
   return { row, empty, full: empty + MAX_TIME }
 }
 
-function load(account: CpuAccount, index: number): bigint | undefined {
-  const word = atomicsLoad(account.row, index)
+/** `word` when it belongs to the account's process. */
+function owned(account: CpuAccount, word: bigint): bigint | undefined {
   return word < account.empty || word > account.full ? undefined : word
+}
+
+function load(account: CpuAccount, index: number): bigint | undefined {
+  return owned(account, atomicsLoad(account.row, index))
+}
+
+/** Replace one of the account's words. False when the row belongs to another process. */
+function update(account: CpuAccount, index: number, next: (word: bigint) => bigint): boolean {
+  let before = load(account, index)
+  while (before !== undefined) {
+    const seen = atomicsCompareExchange(account.row, index, before, next(before))
+    if (seen === before) return true
+    before = owned(account, seen)
+  }
+  return false
 }
 
 function read(account: CpuAccount, index: number): number | undefined {
@@ -53,22 +69,19 @@ function read(account: CpuAccount, index: number): number | undefined {
   return word === undefined ? undefined : NumberConstructor(word - account.empty)
 }
 
-/** Add `micros` to one of the account's words. False when the row belongs to another process. */
-function add(account: CpuAccount, index: number, micros: number): boolean {
-  const duration = BigIntConstructor(micros)
-  for (;;) {
-    const before = load(account, index)
-    if (before === undefined) return false
+/** Add `duration` microseconds to one of the account's words, stopping at its maximum. */
+function add(account: CpuAccount, index: number, duration: bigint): boolean {
+  return update(account, index, (before) => {
     const sum = before + duration
-    const next = sum > account.full ? account.full : sum
-    if (atomicsCompareExchange(account.row, index, before, next) === before) return true
-  }
+    return sum > account.full ? account.full : sum
+  })
 }
 
 /** Charge a finished stretch to the process, and to the machine on the Worker's own row. */
 export function chargeCpuTime(account: CpuAccount, machine: BigInt64Array, micros: number): void {
-  if (micros <= 0 || !add(account, PROCESS_CPU, micros)) return
-  atomicsAdd(machine, SLOT_CPU, BigIntConstructor(micros))
+  if (micros <= 0) return
+  const duration = BigIntConstructor(micros)
+  if (add(account, PROCESS_CPU, duration)) atomicsAdd(machine, SLOT_CPU, duration)
 }
 
 /** The time of every finished stretch, or undefined once the process is gone. */
@@ -83,7 +96,7 @@ export function childrenCpuTime(account: CpuAccount): number | undefined {
 
 /** Credit a collected child's time to its parent. A parent that is gone gets nothing. */
 export function creditChildCpuTime(account: CpuAccount, micros: number): void {
-  if (micros > 0) add(account, PROCESS_CHILD_CPU, micros)
+  if (micros > 0) add(account, PROCESS_CHILD_CPU, BigIntConstructor(micros))
 }
 
 /** What `wait4` reports about this process: its own time and that of its waited children. */
@@ -91,16 +104,14 @@ export function waitedCpuTime(account: CpuAccount): number {
   return (processCpuTime(account) ?? 0) + (childrenCpuTime(account) ?? 0)
 }
 
-/** The thread that calls exec leaves its time for the new program's main thread. */
+/**
+ * The thread whose exec won leaves its time for the new program's main thread. The time comes from
+ * the caller's Worker, so anything but a whole count of microseconds leaves nothing.
+ */
 export function handOverThreadCpuTime(account: CpuAccount, micros: number): void {
-  for (;;) {
-    const before = load(account, PROCESS_EXEC_THREAD_CPU)
-    if (before === undefined) return
-    const next =
-      account.empty + BigIntConstructor(micros > MAX_CPU_MICROS ? MAX_CPU_MICROS : micros)
-    if (atomicsCompareExchange(account.row, PROCESS_EXEC_THREAD_CPU, before, next) === before)
-      return
-  }
+  if (!numberIsSafeInteger(micros) || micros < 0) return
+  const next = account.empty + BigIntConstructor(micros > MAX_CPU_MICROS ? MAX_CPU_MICROS : micros)
+  update(account, PROCESS_EXEC_THREAD_CPU, () => next)
 }
 
 /** The time the previous program's calling thread had used. Zero for a process that never execed. */

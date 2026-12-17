@@ -55,7 +55,6 @@ function harness(clock?: Partial<CpuClock>, threadExit?: () => number) {
         threadTime: unused,
         childrenTime: unused,
         settle: unused,
-        handOver: unused,
         ...clock,
       },
   })

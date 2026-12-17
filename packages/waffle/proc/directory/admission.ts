@@ -39,7 +39,7 @@ const BOOT_REAPER_OFFSET = 32
 /** Int32 cells of one process's signal state, stored in `ProcessRow.SIGNAL_STATE`. */
 export const SIGNAL_STATE_WORDS = 65
 
-/** Word indexes of a process row. Word 0 is the row token. SLOT_USER_TICKS outlives the PID. */
+/** Word indexes of a process row. Word 0 is the row token. SLOT_CPU outlives the PID. */
 export const ProcessRow = objectFreeze({
   PARENT: 1,
   JOB: 2,

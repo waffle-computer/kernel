@@ -7,7 +7,6 @@ import {
   childrenCpuTime,
   cpuAccount,
   type CpuAccount,
-  handOverThreadCpuTime,
   inheritedThreadCpuTime,
   processCpuTime,
 } from "../../proc/directory/cpu-time.js"
@@ -35,15 +34,17 @@ export interface WorkerCpuClock extends CpuClock {
   stop(): void
 }
 
-/** A separate-memory thread charges its leader, as long as the leader has a row. */
-function chargedAccount(process: DirectoryHandle): CpuAccount {
+/**
+ * The account an image charges, and whether the image is a separate-memory thread. Such a thread
+ * charges its leader, as long as the leader has a row.
+ */
+function chargedAccount(process: DirectoryHandle): { account: CpuAccount; thread: boolean } {
   const state = directoryState(process)
-  const leader =
-    state.processKind === "thread"
-      ? peekDirectoryProcess(process.directory, state.processIdentity.pid)
-      : undefined
+  const thread = state.processKind === "thread"
+  const leader = thread ? peekDirectoryProcess(process.directory, state.processIdentity.pid) : undefined
   const charged = leader ?? state
-  return cpuAccount(directoryRow(process.directory, charged.slot), charged.pid)
+  const account = cpuAccount(directoryRow(process.directory, charged.slot), charged.pid)
+  return { account, thread }
 }
 
 /**
@@ -55,11 +56,12 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
   const words = new Int32ArrayConstructor(lane)
   const mark = parkLaneStartMark(lane)
   const machine = directoryRow(process.directory, process.slot)
-  const account = chargedAccount(process)
+  const { account, thread } = chargedAccount(process)
   const bootOffset = (options.boot ?? bootClock).sinceBoot() - now()
   let running = false
   let began = 0
-  let threadUsed = options.secondary ? 0 : inheritedThreadCpuTime(account)
+  // Only a main thread goes on from the thread whose exec started its program.
+  let threadUsed = options.secondary || thread ? 0 : inheritedThreadCpuTime(account)
   /** The last process time read, and this thread's time then. */
   let processSeen = 0
   let threadSeen = 0
@@ -82,11 +84,12 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
     running = false
     charge(wholeMicros(now()), NOT_RUNNING)
   }
-  /** Charge the stretch so far and go on running. */
+  /** Charge the stretch so far and go on running. Less than a microsecond waits for the next. */
   const settle = () => {
     if (!running) return
     const at = now()
-    charge(wholeMicros(at), startMark(at + bootOffset))
+    const micros = wholeMicros(at)
+    if (micros > began) charge(micros, startMark(at + bootOffset))
   }
 
   begin()
@@ -115,10 +118,6 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
     },
     childrenTime: () => childrenCpuTime(account) ?? 0,
     settle,
-    handOver: () => {
-      settle()
-      handOverThreadCpuTime(account, threadUsed)
-    },
     stop: () => {
       observeWorkerParks(undefined)
       end()

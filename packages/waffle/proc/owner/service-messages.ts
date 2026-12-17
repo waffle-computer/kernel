@@ -101,6 +101,8 @@ export type ServiceControlMessage =
       readonly pid: number
       readonly generation: number
       readonly key: number
+      /** The caller's CPU time, which the new program's main thread inherits. */
+      readonly threadCpuMicros: number
     }
   | {
       readonly type: typeof OwnerControlType.EXEC_COMMIT

@@ -15,12 +15,18 @@ import {
   cpuMicros,
   creditChildCpuTime,
   emptyCpuWord,
+  handOverThreadCpuTime,
+  inheritedThreadCpuTime,
   MAX_CPU_MICROS,
   processCpuTime,
 } from "../proc/directory/cpu-time.js"
 import { type DirectoryHandle, returnDirectoryProcess } from "../proc/directory.js"
 import { atomicsWait } from "../proc/intrinsics/core.js"
+import { controlLoad } from "../core/control/cells.js"
 import { imageCharge } from "../proc/owner/procfs.js"
+import { OwnerThreads } from "../proc/owner/threads.js"
+import { ProcessError } from "../proc/types.js"
+import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { accountOf } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
 
@@ -170,7 +176,7 @@ test("exec hands the calling thread's time to the new main thread, and not to it
   main.clock.stop()
   const caller = timeline(root, { secondary: true })
   caller.run(12)
-  caller.clock.handOver()
+  handOverThreadCpuTime(accountOf(root), caller.clock.threadTime())
   caller.clock.stop()
   const next = timeline(root)
   next.run(1)
@@ -252,8 +258,10 @@ test("a separate-memory thread charges its leader and goes on alone once the lea
   const rows = procRows(1, 1)
   const leader = rows.add(2, 2)
   chargeCpuTime(accountOf(leader), directoryRow(leader.directory, leader.slot), 5_000)
+  // The leader's program came from an exec; its new thread still starts its own time at zero.
+  handOverThreadCpuTime(accountOf(leader), 9_000)
   const thread = rows.thread(leader, 3)
-  const { clock, run } = timeline(thread, { secondary: true })
+  const { clock, run } = timeline(thread)
   run(10)
   expect(clock.processTime()).toBe(15_000)
   expect(own(leader)).toBe(15_000)
@@ -285,4 +293,23 @@ test("a full word stays full and keeps its pid, and a pid needs only its low 15 
   expect(cpuMicros(emptyCpuWord(pid), pid - 1)).toBeUndefined()
   expect(cpuMicros(emptyCpuWord(pid - 1), pid)).toBeUndefined()
   expect(cpuMicros(emptyCpuWord(pid), pid - 0x8000)).toBe(0)
+})
+
+test("of two threads racing exec, only the winner leaves its time to the new program", () => {
+  const transport = createWorkerProcessTransport({ capacity: 4 })
+  const handle = { directory: transport.directory, slot: transport.slot, pid: transport.pid }
+  const epoch = controlLoad(workerProcessState(transport).imageAdmission, 0)
+  const parkLane = () => new SharedArrayBuffer(PARK_LANE_BYTES)
+  let nextTask = 100
+  const threads = new OwnerThreads({ allocateTaskId: () => nextTask++, jobStopped: () => false })
+  threads.registerMain({ key: 1, handle, generation: epoch, parkLane: parkLane() })
+  threads.bindThread(threads.reserveThread(handle, epoch), { key: 2, parkLane: parkLane() })
+  threads.settlePermits(handle.pid)
+  const account = accountOf(handle)
+  // A caller's Worker reports its own time; a value that is not whole microseconds leaves nothing.
+  handOverThreadCpuTime(account, 1.5)
+  expect(inheritedThreadCpuTime(account)).toBe(0)
+  threads.sealExec(handle, 2, epoch, 0n, 12_000)
+  expect(() => threads.sealExec(handle, 1, epoch, 0n, 50_000)).toThrow(ProcessError)
+  expect(inheritedThreadCpuTime(account)).toBe(12_000)
 })

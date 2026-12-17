@@ -8,6 +8,4 @@ export interface CpuClock {
   childrenTime(): number
   /** Charge the caller's time up to now, before another thread or process can rely on it. */
   settle(): void
-  /** Leave the calling thread's time to the program its exec starts. */
-  handOver(): void
 }

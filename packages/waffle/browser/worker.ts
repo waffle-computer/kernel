@@ -416,11 +416,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const checkRetired = () => {
     if (isRetired()) unwindRetired()
   }
+  let cpuClock: WorkerCpuClock | undefined
   const jobStop = createJobStopController(
     req.processOwner?.doorbell,
     () => started || granted,
     checkFatal,
     req.processOwner?.kick,
+    () => cpuClock?.settle(),
   )
   const isJobStopped = () => jobStop.isStopped()
   const parkWhileJobStopped = () => {
@@ -526,7 +528,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let hostOutput: TerminalOutputWriter | undefined
   let memorySampler: ReturnType<typeof createWorkerMemorySampler> | undefined
   let groupMember: GroupAttachment = noGroup
-  let cpuClock: WorkerCpuClock | undefined
   let done = false
   let socketNetwork:
     | ReturnType<(typeof import("./preview1-socket.js"))["attachPreview1Sockets"]>

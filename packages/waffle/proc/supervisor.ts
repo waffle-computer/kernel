@@ -763,6 +763,7 @@ export class ProcessSupervisor {
     pid: number,
     staged: {
       caller?: ExecCaller
+      threadCpuMicros: number
       request: ExecRequest
       bindsBeforeSeal?: boolean
       populate(): Promise<string | null | undefined>
@@ -814,6 +815,7 @@ export class ProcessSupervisor {
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
       caller: staged.caller,
+      threadCpuMicros: staged.threadCpuMicros,
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
         staged.install()
@@ -914,6 +916,7 @@ export class ProcessSupervisor {
         replacement.image.generation,
         resolved,
         replacement.caller,
+        replacement.threadCpuMicros,
       )
       replacement.admission = admission
       if (this.retirement.hasProcessSibling(record.pid))

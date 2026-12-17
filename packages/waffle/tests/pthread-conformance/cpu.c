@@ -141,6 +141,11 @@ static void child_spins(const char *descriptor) {
   REQUIRE(write(atoi(descriptor), "x", 1) == 1);
   spin(60000);
 }
+/** A child that exits once its parent writes the descriptor it was given. */
+static void child_gated(const char *descriptor) {
+  char byte;
+  REQUIRE(read(atoi(descriptor), &byte, 1) == 1);
+}
 static Waited wait_for(pid_t pid, int options) {
   Waited result;
   REQUIRE(collect(by_pid, pid, options, &result) == 0 && result.pid == pid);
@@ -184,7 +189,7 @@ static void busy(void) {
   at_least("computing counts for the process", process_time() - process, work_ms);
   // One thread never uses more CPU time than time passes.
   uint64_t used = thread_time() - thread;
-  at_least("and for no more than real time", wall_time() - wall + 20 * ms - used, 0);
+  show("and for no more than real time", used <= wall_time() - wall + 20 * ms, used);
   process = process_time();
   thread = thread_time();
   pthread_t first = start(compute_thread, NULL), second = start(compute_thread, NULL);
@@ -267,22 +272,40 @@ static void killed(void) {
   at_least("to the parent", children_time(), pause_ms / 8);
 }
 
-static volatile pid_t second;
+static pid_t second;
+static int release_first;
 static Waited from_handler;
 static void collect_second(int signal) {
   (void)signal;
   int saved = errno;
-  if (second && !from_handler.pid) {
-    Waited child = {0};
-    if (collect(by_pid, second, exited | no_hang, &child) == 0 && child.pid) from_handler = child;
+  Waited child = {0};
+  if (!from_handler.pid && collect(by_pid, second, exited | no_hang, &child) == 0 && child.pid) {
+    from_handler = child;
+    // The first child exits only now, so the parent's wait for it outlasts this handler.
+    char byte = 0;
+    if (write(release_first, &byte, 1) != 1) _exit(1);
   }
   errno = saved;
 }
 static void handler(void) {
   struct sigaction action = {.sa_handler = collect_second, .sa_flags = SA_RESTART};
   REQUIRE(sigaction(SIGCHLD, &action, NULL) == 0);
-  pid_t first = spawn("child-rests");
+  int gate[2];
+  char descriptor[16];
+  REQUIRE(pipe(gate) == 0);
+  release_first = gate[1];
+  snprintf(descriptor, sizeof descriptor, "%d", gate[0]);
+  char *args[] = {program, "child-gated", descriptor, NULL};
+  pid_t first;
+  REQUIRE(posix_spawn(&first, program, NULL, NULL, args, environ) == 0);
+  REQUIRE(close(gate[0]) == 0);
+  // The handler runs only once it knows which child to collect.
+  sigset_t chld, before;
+  sigemptyset(&chld);
+  sigaddset(&chld, SIGCHLD);
+  REQUIRE(sigprocmask(SIG_BLOCK, &chld, &before) == 0);
   second = spawn("child-compute");
+  REQUIRE(sigprocmask(SIG_SETMASK, &before, NULL) == 0);
   Waited child = {0};
   REQUIRE(collect(by_pid, first, exited, &child) == 0);
   below("a wait reports its own child", child.used, idle_ms);
@@ -329,7 +352,6 @@ static void run(const char *mode) {
   else if (!strcmp(mode, "exec-thread")) exec_thread();
   else if (!strcmp(mode, "replaced")) replaced();
   else if (!strcmp(mode, "child-compute")) compute(work_ms);
-  else if (!strcmp(mode, "child-rests")) rest(3 * pause_ms);
   else if (!strcmp(mode, "child-waits")) wait_for(spawn("child-compute"), exited);
   else if (!strcmp(mode, "child-ignores")) wait_for(spawn("child-compute"), exited | no_wait);
   else if (!strcmp(mode, "child-stops")) compute(work_ms), raise(SIGSTOP), rest(60000);
@@ -339,6 +361,7 @@ static void run(const char *mode) {
 int main(int argc, char **argv) {
   program = argv[0];
   if (argc == 3 && !strcmp(argv[1], "child-spins")) child_spins(argv[2]);
+  else if (argc == 3 && !strcmp(argv[1], "child-gated")) child_gated(argv[2]);
   else if (argc == 2) run(argv[1]);
   else check(0, "known arguments");
   return 0;

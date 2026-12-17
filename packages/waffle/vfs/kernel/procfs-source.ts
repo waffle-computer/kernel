@@ -131,9 +131,10 @@ export class ProcfsSource implements ProcfsHooks {
       const cpu = slot % cpus
       micros[cpu] = micros[cpu]! + used
     }
-    const running = this.activity?.runningTicks(this.clock.sinceBoot())
+    const now = this.clock.sinceBoot()
+    const running = this.activity?.runningTicks(now)
     for (const directory of this.directories.values())
-      this.addDirectoryCpu(directory, micros, cpus, running)
+      this.addDirectoryCpu(directory, micros, cpus, running, now)
     return micros.map((used) => Math.floor(used / MICROS_PER_TICK))
   }
 
@@ -142,7 +143,8 @@ export class ProcfsSource implements ProcfsHooks {
     directory: SharedArrayBuffer,
     micros: number[],
     cpus: number,
-    running: ReadonlyMap<ContextKey, readonly number[]> | undefined,
+    running: RunningTicks | undefined,
+    now: number,
   ): void {
     const rows = this.rows
     if (!rows) return
@@ -151,8 +153,8 @@ export class ProcfsSource implements ProcfsHooks {
     for (const row of rows.captureProcRows(directory, true)) {
       if (row.state === rows.ProcState.ZOMBIE) continue
       const cpu = row.slot % cpus
-      for (const ticks of running.get(row.contextKey) ?? [])
-        micros[cpu] = micros[cpu]! + ticks * MICROS_PER_TICK
+      const age = ageTicks(now, this.contextOf(rows, row.contextKey)?.started)
+      micros[cpu] = micros[cpu]! + currentTicks(running, row.contextKey, age) * MICROS_PER_TICK
     }
   }
 
@@ -348,10 +350,9 @@ export class ProcfsSource implements ProcfsHooks {
     const now = this.clock.sinceBoot()
     const running = this.activity?.runningTicks(now)
     if (!running?.size) return used
-    const age = Math.max(0, clockTicks(now - (leader.identity?.started ?? 0)))
+    const age = ageTicks(now, leader.identity?.started)
     let current = 0
-    for (const key of row.contextKeys)
-      for (const ticks of running.get(key) ?? []) current += Math.min(age, ticks)
+    for (const key of row.contextKeys) current += currentTicks(running, key, age)
     return used + current
   }
 
@@ -492,6 +493,21 @@ export class ProcfsSource implements ProcfsHooks {
       if (!named.has(contextKey) && !reserved.has(identity.taskPid)) this.left.delete(contextKey)
     }
   }
+}
+
+/** The current stretch of each live image, in ticks, by the image's context. */
+type RunningTicks = ReadonlyMap<ContextKey, readonly number[]>
+
+/** How long ago a process started, in ticks. */
+function ageTicks(now: number, started = 0): number {
+  return Math.max(0, clockTicks(now - started))
+}
+
+/** The current stretches of one context's images, none longer than its process is old. */
+function currentTicks(running: RunningTicks, key: ContextKey, age: number): number {
+  let current = 0
+  for (const ticks of running.get(key) ?? []) current += Math.min(age, ticks)
+  return current
 }
 
 function identityOf(proc: Readonly<FsContext>): ProcIdentity {

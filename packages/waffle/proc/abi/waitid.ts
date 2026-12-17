@@ -10,7 +10,7 @@ import { type ControlCells, controlLoad, controlWait } from "../control.js"
 import { directoryRow, SigchldCode } from "../directory/admission.js"
 import { cpuAccount, waitedCpuTime } from "../directory/cpu-time.js"
 import {
-  collectWaitedProcess,
+  collectWaitedChild,
   directoryProcesses,
   directoryState,
   isCollectedProcess,
@@ -18,7 +18,7 @@ import {
   type DirectoryHandle,
 } from "../directory.js"
 import { dataViewSetBigInt64, dataViewSetInt32, objectFreeze } from "../intrinsics.ts"
-import { claimWaitEvent, peekWaitEvent } from "../outcome.js"
+import { claimWaitEvent, type OutcomeWord, peekWaitEvent } from "../outcome.js"
 import type { ProcessRecord } from "../table.js"
 import {
   ProcessExitKind,
@@ -110,16 +110,9 @@ function recordCpuMicros(record: ProcessRecord): number {
   return observation.kind === ObservationSourceKind.STANDALONE ? 0 : childCpuMicros(observation)
 }
 
-/** Take a child's event and, with `WUSAGE`, its CPU time, read before a collecting wait frees it. */
-function withUsage(
-  options: number,
-  cpuMicros: () => number,
-  take: () => WaitIdResult | null,
-): WaitIdResult | null {
-  if ((options & WaitIdOptions.WUSAGE) === 0) return take()
-  const used = cpuMicros()
-  const result = take()
-  return result && objectFreeze({ ...result, cpuMicros: used })
+/** The event's result, with the child's CPU time when the caller asked for `WUSAGE`. */
+function withUsage(result: WaitIdResult, cpuMicros: number | undefined): WaitIdResult {
+  return cpuMicros === undefined ? result : objectFreeze({ ...result, cpuMicros })
 }
 
 type DirectoryChild = ReturnType<typeof directoryProcesses> extends Generator<infer T> ? T : never
@@ -135,6 +128,11 @@ function matchesWaitSelector(
   return controlLoad(child.membership, 0) === targetPgid
 }
 
+/**
+ * Take a child's event. With `WUSAGE` its CPU time is read only once the event is seen: an exit is
+ * confirmed after the child's last charge, and a stopped child charged its stretch before it
+ * acknowledged the stop. A collecting wait takes the time the collection credited.
+ */
 function tryConsumeDirectoryChild(
   directory: SharedArrayBuffer,
   child: DirectoryChild,
@@ -142,31 +140,41 @@ function tryConsumeDirectoryChild(
   onReaped: () => void,
 ): WaitIdResult | null {
   const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
+  const handle = { directory, slot: child.slot, pid: child.pid }
+  const usage = () =>
+    (options & WaitIdOptions.WUSAGE) === 0 ? undefined : childCpuMicros(handle)
   if (
     (options & WaitIdOptions.WEXITED) !== 0 &&
     controlLoad(child.confirmed) !== 0 &&
     controlLoad(child.jobConfirmed) !== 0
   ) {
-    const handle = { directory, slot: child.slot, pid: child.pid }
-    const exit = nowait ? peekConfirmedDirectoryProcess(handle) : collectWaitedProcess(handle)
-    if (exit) {
-      if (!nowait) onReaped()
-      return waitIdResultFromExit(child.processIdentity.pid, exit)
-    }
+    const exited = nowait ? peekedExit(handle, usage) : collectedExit(handle, options, onReaped)
+    if (exited) return withUsage(waitIdResultFromExit(child.processIdentity.pid, exited.exit), exited.cpuMicros)
   }
-  if ((options & WaitIdOptions.WSTOPPED) !== 0) {
-    const stop = nowait
-      ? peekWaitEvent(child.signals.outcome, WaitFlag.UNTRACED)
-      : claimWaitEvent(child.signals.outcome, WaitFlag.UNTRACED)
-    if (stop) return waitIdResultFromStateEvent(child.processIdentity.pid, stop)
-  }
-  if ((options & WaitIdOptions.WCONTINUED) !== 0) {
-    const cont = nowait
-      ? peekWaitEvent(child.signals.outcome, WaitFlag.CONTINUED)
-      : claimWaitEvent(child.signals.outcome, WaitFlag.CONTINUED)
-    if (cont) return waitIdResultFromStateEvent(child.processIdentity.pid, cont)
-  }
-  return null
+  const event = takeStateEvent(child.signals.outcome, options)
+  return event && withUsage(waitIdResultFromStateEvent(child.processIdentity.pid, event), usage())
+}
+
+function peekedExit(handle: DirectoryHandle, usage: () => number | undefined) {
+  const exit = peekConfirmedDirectoryProcess(handle)
+  return exit && { exit, cpuMicros: usage() }
+}
+
+function collectedExit(handle: DirectoryHandle, options: number, onReaped: () => void) {
+  const waited = collectWaitedChild(handle)
+  onReaped()
+  const usage = (options & WaitIdOptions.WUSAGE) !== 0
+  return { exit: waited.exit, cpuMicros: usage ? waited.cpuMicros : undefined }
+}
+
+/** A stop or continue event the options ask for, claimed, or only seen with `WNOWAIT`. */
+function takeStateEvent(outcome: OutcomeWord, options: number) {
+  const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
+  const take = (flag: number) =>
+    nowait ? peekWaitEvent(outcome, flag) : claimWaitEvent(outcome, flag)
+  const stop = (options & WaitIdOptions.WSTOPPED) !== 0 ? take(WaitFlag.UNTRACED) : null
+  if (stop) return stop
+  return (options & WaitIdOptions.WCONTINUED) !== 0 ? take(WaitFlag.CONTINUED) : null
 }
 
 function resolveTargetPgid(idtype: number, id: number, callerPgid: () => number): number {
@@ -197,11 +205,7 @@ export function waitIdDirectory(
     try {
       if (controlLoad(child.jobPending, 0) < 0) continue
       if (!matchesWaitSelector(child, idtype, id, targetPgid)) continue
-      const result = withUsage(
-        checkedOptions,
-        () => childCpuMicros({ directory, slot: child.slot, pid: child.pid }),
-        () => tryConsumeDirectoryChild(directory, child, checkedOptions, onReaped),
-      )
+      const result = tryConsumeDirectoryChild(directory, child, checkedOptions, onReaped)
       if (result) return result
       matchedAny = true
     } catch (error) {
@@ -238,23 +242,16 @@ function tryConsumeSupervisorChild(
   options: number,
 ): WaitIdResult | null {
   const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
+  const usage = () =>
+    (options & WaitIdOptions.WUSAGE) === 0 ? undefined : recordCpuMicros(record)
   if ((options & WaitIdOptions.WEXITED) !== 0 && record.result) {
+    // The exit is final once seen; read its time before the reap frees the row.
+    const cpuMicros = usage()
     const exit = nowait ? record.result : host.reap(record.pid)
-    return waitIdResultFromExit(record.processIdentity.pid, exit)
+    return withUsage(waitIdResultFromExit(record.processIdentity.pid, exit), cpuMicros)
   }
-  if ((options & WaitIdOptions.WSTOPPED) !== 0) {
-    const stop = nowait
-      ? peekWaitEvent(record.outcome, WaitFlag.UNTRACED)
-      : claimWaitEvent(record.outcome, WaitFlag.UNTRACED)
-    if (stop) return waitIdResultFromStateEvent(record.processIdentity.pid, stop)
-  }
-  if ((options & WaitIdOptions.WCONTINUED) !== 0) {
-    const cont = nowait
-      ? peekWaitEvent(record.outcome, WaitFlag.CONTINUED)
-      : claimWaitEvent(record.outcome, WaitFlag.CONTINUED)
-    if (cont) return waitIdResultFromStateEvent(record.processIdentity.pid, cont)
-  }
-  return null
+  const event = takeStateEvent(record.outcome, options)
+  return event && withUsage(waitIdResultFromStateEvent(record.processIdentity.pid, event), usage())
 }
 
 /** Evaluate one non-blocking `waitid` pass over an in-process `ProcessSupervisor` table. */
@@ -281,11 +278,7 @@ export function waitIdSupervisor(
     if (idtype === WaitIdType.P_PID && record.pid !== id) continue
     if (idtype === WaitIdType.P_PGID && recordPgid(record) !== targetPgid) continue
     if (!host.checkChildAccess(record.pid)) continue
-    const result = withUsage(
-      checked,
-      () => recordCpuMicros(record),
-      () => tryConsumeSupervisorChild(host, record, checked),
-    )
+    const result = tryConsumeSupervisorChild(host, record, checked)
     if (result) return result
     matchedAny = true
   }
@@ -315,6 +308,8 @@ function resultBytes(options: number): number {
   return (options & WaitIdOptions.WUSAGE) === 0 ? WAITID_RESULT_BYTES : WAITID_USAGE_RESULT_BYTES
 }
 
+/** `WUSAGE` adds 4 bytes of padding, then the 64-bit CPU time. */
+const USAGE_PADDING_OFFSET = 20
 const USAGE_OFFSET = 24
 
 function writeWaitIdResult(
@@ -325,8 +320,10 @@ function writeWaitIdResult(
 ): void {
   const bytes = resultBytes(options)
   const view = host.view(ptr, bytes)
-  if (bytes === WAITID_USAGE_RESULT_BYTES)
+  if (bytes === WAITID_USAGE_RESULT_BYTES) {
+    dataViewSetInt32(view, USAGE_PADDING_OFFSET, 0, true)
     dataViewSetBigInt64(view, USAGE_OFFSET, microsToNs(result.cpuMicros ?? 0), true)
+  }
   dataViewSetInt32(view, 0, result.pid | 0, true)
   dataViewSetInt32(view, 4, result.code | 0, true)
   dataViewSetInt32(view, 8, result.status | 0, true)

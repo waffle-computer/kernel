@@ -19,6 +19,10 @@ import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
 import { claimArbiterExecing, MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { serveExecCommit } from "../proc/owner/signals.js"
 import { WaitIdOptions, WaitIdType } from "../proc/types.js"
+import { VfsEngine } from "../vfs/engine.js"
+import { FsContextTable } from "../vfs/kernel/process-table.js"
+import { TmpfsDriver } from "../vfs/tmpfs.js"
+import { ROOT_CALLER } from "../vfs/types.js"
 import { ProcLoad } from "../vfs/kernel/proc-load.js"
 import { ProcfsSource } from "../vfs/kernel/procfs-source.js"
 import { chargeTicks, usedTicks } from "./fixtures/cpu-time.js"
@@ -250,4 +254,28 @@ test("load samples runnable rows once per kernel period and decays while idle", 
   expect(load.read()).toBe("0.29 0.06 0.02")
   now = 3600_000
   expect(load.read()).toBe("0.00 0.00 0.00")
+})
+
+test("/proc/stat counts no running stretch for longer than its process has lived", async () => {
+  let now = 1000
+  const clock = { sinceBoot: () => now, bootEpochMs: 0 }
+  const engine = new VfsEngine()
+  await engine.mount({ at: "/", driver: new TmpfsDriver({ budget: engine.tmpfsBudget }) })
+  const table = new FsContextTable(engine, { clock })
+  table.createProcess({ contextKey: 1, task: { taskPid: 1 }, caller: { ...ROOT_CALLER, contextKey: 1 } })
+  const unused = () => {
+    throw new Error("not sampled")
+  }
+  // A stretch that began before its process, as after the realm's clock stepped back.
+  const source = new ProcfsSource(table, undefined, undefined, clock, {
+    runningTicks: () => new Map([[1, [400]]]),
+    counts: unused,
+    secondary: unused,
+    writer: unused,
+    taskParked: unused,
+  })
+  cleanup.push(() => source.clear())
+  await source.setDirectory(1, procRows(1, 1).directory)
+  now += 500
+  expect(source.cpuTicks(1)).toEqual([clockTicks(500)])
 })

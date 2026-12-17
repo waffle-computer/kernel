@@ -177,7 +177,11 @@ export interface ProcessService extends TimerService, LimitService {
    * `ProcessABIOptions.requestSpawn` overrides it. With neither, the guest's spawn returns ENOSYS.
    */
   requestSpawn?(parentPid: number, request: SpawnRequest): OwnerSpawnTicket
-  exec?(pid: number, request: ExecRequest): SharedArrayBuffer
+  /**
+   * Publish an exec. `threadCpuMicros` is the calling thread's time, which the new program's main
+   * thread inherits only if this exec wins the process.
+   */
+  exec?(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -954,8 +958,8 @@ export class ProcessABI {
         atomicsNotify(wake, 0)
       })
       try {
-        this.options.cpuClock?.()?.handOver()
-        const completion = this.options.service.exec(this.options.pid, request)
+        const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
+        const completion = this.options.service.exec(this.options.pid, request, threadCpuMicros)
         return this.waitExec(completion, wake)
       } finally {
         unregister()
