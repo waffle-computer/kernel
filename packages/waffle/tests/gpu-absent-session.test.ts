@@ -1,6 +1,7 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import wabt from "wabt"
 import { EBADF, EINVAL, ENODEV, EPIPE } from "../core/control/errno.js"
+import { InterruptModuleCache } from "../interrupt/loader-internal.js"
 import { createRuntime, type DisplayGpuClient } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import {
@@ -350,6 +351,48 @@ for (const launch of Object.values(Launch)) {
       output: [RUNNING, -ENODEV],
       opened: 0,
     })
+  })
+}
+
+/** Hold the second file compiled, which is the one the parent starts, until `release`. */
+function holdChildCompile() {
+  const held = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const compile = InterruptModuleCache.prototype.compileRevision
+  let compiled = 0
+  const spy = spyOn(InterruptModuleCache.prototype, "compileRevision").mockImplementation(
+    async function (this: InterruptModuleCache, ...args) {
+      compiled += 1
+      if (compiled === 2) {
+        held.resolve()
+        await released.promise
+      }
+      return compile.apply(this, args)
+    },
+  )
+  cleanups.push(() => spy.mockRestore())
+  return { held: held.promise, release: released.resolve }
+}
+
+for (const launch of Object.values(Launch)) {
+  test(`an unregistered file whose session is revoked while ${launch} loads it finds no device`, async () => {
+    const { runtime, worker } = await setup(
+      {},
+      { "/test/parent": parentProgram({ launch, target: FILE }), [FILE]: program(openGpu) },
+    )
+    const display = await runtime.display()
+    const clients: DisplayGpuClient[] = []
+    const graphics = display.createGraphicsSession((client) => clients.push(client))
+    const child = holdChildCompile()
+    const command = runtime.spawn("/test/parent", [], { graphics })
+    await child.held
+    graphics.revoke()
+    child.release()
+    const result = await command.result
+    expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(statuses(result.stdout.bytes)).toEqual([-ENODEV])
+    expect(clients).toHaveLength(0)
+    expect(worker.service()?.snapshot().connections ?? 0).toBe(0)
   })
 }
 
