@@ -57,8 +57,7 @@ import {
   createStandaloneProcImports,
 } from "./worker/standalone-proc-imports.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
-import { NotificationWaitScope } from "./notification-wait.js"
-import type { NotificationConnection } from "./notification-relay.js"
+import { startupControl } from "./worker/startup-control.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
 import {
@@ -214,20 +213,6 @@ function logicalProcessIdentity(state: RuntimeWorkerState | null) {
 
 // Keep the native clock before an executor can install guest-side globals.
 const perfNow = performance.now.bind(performance)
-function startupControl(connection: NotificationConnection | undefined, fs: FilesystemClient) {
-  const cancellation = new AbortController()
-  const notifications = connection ? new NotificationWaitScope(connection, fs) : undefined
-  let cancelStartup!: () => void
-  const startupCancelled = new Promise<void>((resolve) => {
-    cancelStartup = resolve
-  })
-  void notifications?.closed.then(() => {
-    cancellation.abort()
-    cancelStartup()
-  })
-  return { cancellation, notifications, startupCancelled, cancelStartup }
-}
-
 function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
