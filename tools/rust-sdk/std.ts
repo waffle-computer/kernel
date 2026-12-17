@@ -17,12 +17,15 @@ interface Command {
   readonly requiredImports?: readonly string[]
 }
 
-export async function fixture(directory: string, target: WasiTarget) {
-  const executable = process.env.WAFFLE_TEST_HOST ?? (await install(join(directory, "host")))
-  const sdk = await stageLibrary(false)
+/** `signal` is the test's deadline. Every build from the returned request runs under it. */
+export async function fixture(directory: string, target: WasiTarget, signal: AbortSignal) {
+  const executable =
+    process.env.WAFFLE_TEST_HOST ?? (await install(join(directory, "host"), signal))
+  const sdk = await stageLibrary(false, signal)
   return {
     executable,
     sdk,
+    signal,
     targetDirectory: join(directory, "target"),
     args: ["--locked", "--target", targets[target].stem],
   }
@@ -34,8 +37,8 @@ export async function commandBytes(request: Parameters<typeof build>[0]) {
   return new Uint8Array(await readFile(paths[0]))
 }
 
-export async function stdFixture(directory: string, target: WasiTarget) {
-  const base = await fixture(directory, target)
+export async function stdFixture(directory: string, target: WasiTarget, signal: AbortSignal) {
+  const base = await fixture(directory, target, signal)
   return ({ project, bin, profile, requiredImports }: Command) => {
     const args = base.args.concat("--bin", bin)
     if (profile === "release") args.push("--release")

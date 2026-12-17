@@ -86,7 +86,6 @@ import {
   type VolumeId,
   StorageBackend,
 } from "../vfs/types.js"
-import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownership/takeover.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
@@ -144,6 +143,7 @@ import {
   resolveStorageKind,
   statFileOnHost,
   stopAfterFailure,
+  timeoutOption,
   type PathStat,
 } from "../vfs/worker/shared-fs-helpers.js"
 export { FilesystemStartupStopError }
@@ -207,7 +207,10 @@ export class SharedFilesystem {
   ownershipLost = false
   /** The process owner's authority lanes, woken on loss; each stays until its fence proves it gone. */
   private readonly authorityLanes: AuthorityLanePool
-  /** Called once when the runtime loses its workspaces, with why. */
+  /**
+   * Called once when the runtime loses its workspaces, with why. A loss during startup calls it
+   * before `ready()` rejects. A listener set after the loss is not called; read `ownershipLost`.
+   */
   onOwnershipLost?: (loss: OwnerLoss) => void
   onStateChange?: SharedFilesystemStateObserver
 
@@ -326,8 +329,6 @@ export class SharedFilesystem {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
     const onBusy = ownership?.onBusy ?? options.onBusy
-    const releaseHandler = ownership?.onReleaseRequest
-    const releaseTimeoutMs = releaseTimeout(ownership)
     const handoffTimeoutMs = timeoutOption(
       "handoffTimeoutMs",
       ownership?.handoffTimeoutMs,
@@ -436,7 +437,6 @@ export class SharedFilesystem {
             ? { reloadGraceMs: ownership.reloadGraceMs }
             : {}),
           handoffTimeoutMs,
-          ...(releaseHandler ? { releaseTimeoutMs } : {}),
         },
         worker,
         undefined,
@@ -465,16 +465,6 @@ export class SharedFilesystem {
     // A startup step that throws below stops the kernel, which settles `init` with nothing left
     // to observe it; otherwise `readyPromise` reports that outcome.
     ready.catch(() => {})
-    if (releaseHandler) {
-      client.onReleaseRequest = (workspace, expiresAt, ended) => {
-        const remainingMs = expiresAt - Date.now()
-        if (remainingMs <= 0) return Promise.resolve("decline")
-        return consentToRelease(releaseHandler, workspace, remainingMs, ended).then(
-          () => "release" as const,
-          () => "decline" as const,
-        )
-      }
-    }
     client.onFatal = (error, reason) => this.failOwner(error, reason)
     client.onStartupStage = (event) =>
       onStartupStage?.(event.stage, "detail" in event ? event.detail : undefined)
@@ -1455,8 +1445,8 @@ export class SharedFilesystem {
   }
 
   /**
-   * Terminal failure of the kernel Worker or its OPFS I/O Worker, or a workspace taken over by
-   * another owner: latch it, wake every guest lane (primary and thread lanes), end host
+   * Terminal failure of the kernel Worker or its OPFS I/O Worker, or workspaces lost to another
+   * owner or a storage clear: latch it, wake every guest lane (primary and thread lanes), end host
    * watches and report the loss once.
    */
   private failOwner(error: Error, reason: OwnerLossReason = OwnerLossReason.Fault): void {
@@ -1478,7 +1468,8 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    this.onOwnershipLost?.(loss)
+    // A kernel report still on its way when disposal finished tells the page nothing.
+    if (this._state.status !== SharedFilesystemStatus.Disposed) this.onOwnershipLost?.(loss)
   }
 
   /** Run one host operation under admission: refused once sealed, joined by `drain`. */

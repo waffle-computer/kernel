@@ -204,6 +204,7 @@ function waitEpollBlocking(
   deadlineNs: bigint | undefined,
   callerFlags: number,
   readNow: (clockId: SupportedClock) => bigint,
+  masked: boolean,
 ): WaitLoopOutcome<EpollWaitPollResult> {
   const watchToken = events.nextWaitToken()
   let enrolled = false
@@ -217,6 +218,7 @@ function waitEpollBlocking(
     checkFatal: host.checkFatal ?? host.checkActive,
     parkIfStopped: host.parkIfStopped,
     isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
+    readyBeforeSignal: masked,
     deadlineNs,
     nowMonoNs: () => readNow(CLOCK_MONOTONIC),
     probe: () => {
@@ -250,6 +252,8 @@ interface EpollWaitCall {
   readonly maxevents: number
   readonly timeoutNs: bigint
   readonly outCountPtr: number
+  /** Under a temporary mask, events that are already ready win over a pending signal. */
+  readonly masked: boolean
 }
 
 /** Wait and write the reply. Returns `0` or a negative errno; a host error throws. */
@@ -277,6 +281,7 @@ function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWai
         deadlineNs,
         callerFlags,
         readNow,
+        call.masked,
       )
       if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
       return waited
@@ -338,7 +343,14 @@ export function runEpollPwait(
   const { ep, tempMask } = validated
   const mask = enterTemporaryMask(host.signalBackend, tempMask)
   if (mask.error !== undefined) return mask.error
-  const result = waitEpollErrno(host, events, { ep, eventsPtr, maxevents, timeoutNs, outCountPtr })
+  const result = waitEpollErrno(host, events, {
+    ep,
+    eventsPtr,
+    maxevents,
+    timeoutNs,
+    outCountPtr,
+    masked: mask.previous !== undefined,
+  })
   if (result === -EINTR && host.hasPendingLanding()) return FORK_LANDING_PENDING
   return leaveTemporaryMask(host.signalBackend, mask.previous, result)
 }

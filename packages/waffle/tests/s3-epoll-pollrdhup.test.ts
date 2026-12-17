@@ -1433,7 +1433,43 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
     expect(rc).toBe(-EINTR)
     expect(dispatchedMaskDuringHandler).toBe(0n)
     expect(signalMask(harness.signals.signalState)).toBe(USR1)
-    expect(harness.unwatched.length).toBe(0)
+    // The wait looked for events before it took the signal, and released its token.
+    expect(harness.unwatched.length).toBe(1)
+  })
+
+  test("epoll_pwait returns ready events before a signal its mask lets in, which stays pending", () => {
+    const USR1 = 1n << BigInt(Signal.SIGUSR1 - 1)
+    let handlerRuns = 0
+    let harness!: ReturnType<typeof makeEpollAbiHarness>
+    const dispatcher = new SignalDispatcher({
+      signalView: () => harness.abi.signalView,
+      checkFatal: () => {},
+    })
+    dispatcher.bind(() => {
+      handlerRuns++
+      takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
+      return 1
+    })
+    const READY_COUNT = 1
+    harness = makeEpollAbiHarness({
+      dispatcher,
+      onWaitPoll: () => ({ errno: 0, count: READY_COUNT, payload: new Uint8Array(16) }),
+    })
+    const { signalState, interrupt } = harness.signals
+    const epfd = harness.abi.imports.epoll_create1!(0)
+    setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+    changeSignalMask(signalState, SignalMaskHow.SETMASK, USR1, interrupt)
+    requestSignal(harness.signals, Signal.SIGUSR1, true)
+
+    const dv = new DataView(harness.memory.buffer)
+    dv.setBigUint64(64, 0n, true)
+    const forever = -1n as unknown as number
+    expect(harness.abi.imports.epoll_pwait!(epfd, 256, 4, forever, 64, 128)).toBe(0)
+    expect(dv.getInt32(128, true)).toBe(READY_COUNT)
+    expect(handlerRuns).toBe(0)
+    expect(signalMask(signalState)).toBe(USR1)
+    changeSignalMask(signalState, SignalMaskHow.SETMASK, 0n, interrupt)
+    expect(takeSignalWithInfo(signalState, interrupt).signal).toBe(Signal.SIGUSR1)
   })
 
   test("epoll_pwait siglongjmp unwind skips mask restoration while still calling eventFdUnwatch; fork landing returns 1; secondary swaps only private mask", () => {
@@ -1596,6 +1632,40 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       })
     }
   }
+
+  test("a masked epoll_pwait that fails while a signal is pending restores the mask and leaves it pending", () => {
+    // The caller blocks a pending USR1 and the wait lets it in. The wait still looks for events
+    // first, and that fails.
+    let handlerRuns = 0
+    let harness!: ReturnType<typeof makeEpollAbiHarness>
+    const dispatcher = new SignalDispatcher({
+      signalView: () => harness.abi.signalView,
+      checkFatal: () => {},
+    })
+    dispatcher.bind(() => {
+      handlerRuns++
+      takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
+      return DispatchFlags.RAN
+    })
+    harness = makeEpollAbiHarness({
+      dispatcher,
+      onWaitPoll: () => {
+        throw new FilesystemError(EPIPE)
+      },
+    })
+    const { signalState, interrupt } = harness.signals
+    setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+    changeSignalMask(signalState, SignalMaskHow.SETMASK, USR1_BIT, interrupt)
+    requestSignal(harness.signals, Signal.SIGUSR1, true)
+    new DataView(harness.memory.buffer).setBigUint64(64, 0n, true)
+    const epfd = harness.abi.imports.epoll_create1!(0)
+    const forever = -1n as unknown as number
+    expect(harness.abi.imports.epoll_pwait!(epfd, 256, 4, forever, 64, 128)).toBe(-EPIPE)
+    expect(signalMask(signalState)).toBe(USR1_BIT)
+    expect(handlerRuns).toBe(0)
+    changeSignalMask(signalState, SignalMaskHow.SETMASK, 0n, interrupt)
+    expect(takeSignalWithInfo(signalState, interrupt).signal).toBe(Signal.SIGUSR1)
+  })
 
   for (const [wait, timeoutNs] of waits) {
     test(`epoll_pwait rethrows an error without an errno from a ${wait} wait`, () => {

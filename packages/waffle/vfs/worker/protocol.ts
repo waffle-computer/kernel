@@ -168,11 +168,6 @@ export interface KernelWorkerInitConfig {
    * platform declares no budget.
    */
   readonly memoryBytes?: number
-  /**
-   * Set when the page answers release requests: how long a takeover waits for its answer before
-   * counting the silence as a decline. Without it, a takeover releases at once.
-   */
-  readonly releaseTimeoutMs?: number
 }
 
 /** Controls only a filesystem that owns its kernel sends. Never sent on a guest lane. */
@@ -1180,8 +1175,9 @@ export interface HostWatchNotification {
 }
 
 /**
- * The kernel lost its authority (a storage Worker died, or another owner took the workspace
- * over). The page fences the runtime as for a kernel Worker crash.
+ * The kernel lost its authority: a storage Worker died, a volume's storage was cleared, or a
+ * parked runtime could not take its workspaces back. The page fences the runtime as for a kernel
+ * Worker crash.
  */
 interface HostOwnerLostNotification {
   readonly type: "owner-lost"
@@ -1197,20 +1193,6 @@ interface HostExitLockNotification {
   readonly type: "exit-lock"
   readonly name: string
   readonly held: boolean
-}
-
-/**
- * Another owner asked to take `workspace` over. The page answers `"release"` or `"decline"` on
- * `reply` once its release handler settles; the kernel closes no disk before then. `reply` is
- * this attempt's own port, closed once the kernel decides, so a late answer reaches nobody. The
- * kernel declines at `expiresAt` (epoch ms): the page skips a request it receives later and gives
- * its handler only the time left.
- */
-interface HostReleaseRequestNotification {
-  readonly type: "release-request"
-  readonly workspace: string
-  readonly expiresAt: number
-  readonly reply: MessagePort
 }
 
 interface HostLastFdClosedNotification {
@@ -1439,7 +1421,6 @@ export type KernelWorkerNotification =
   | HostWatchNotification
   | HostOwnerLostNotification
   | HostExitLockNotification
-  | HostReleaseRequestNotification
   | HostLastFdClosedNotification
   | HostLastRefDropNotification
   | HostPipeRingRequestNotification

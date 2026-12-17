@@ -35,7 +35,7 @@ const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 
 function rootMount(options: TestFilesystemOptions): KernelWorkerMountConfig {
   if (options.storage !== "disk") return { at: "/", type: "tmpfs", rootMode: 0o755 }
-  // A unique workspace keeps concurrent fixtures out of each other's takeover channel.
+  // A unique workspace keeps concurrent fixtures from waiting on each other's workspace lock.
   return { at: "/", type: "diskfs", backend: "memory", workspace: crypto.randomUUID() }
 }
 

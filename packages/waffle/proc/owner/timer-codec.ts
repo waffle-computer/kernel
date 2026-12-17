@@ -64,7 +64,10 @@ export const SiCode = objectFreeze({
 export const RAW_TIMESPEC_BYTES = 16
 export const RAW_ITIMERVAL_BYTES = 32
 export const RAW_ITIMERSPEC_BYTES = 32
-/** A queued-signal claim reply: `ID` is the timer for `SI_TIMER` and the sender otherwise. */
+/**
+ * A claim reply: `ID` is the timer for `SI_TIMER` and the sender otherwise. `UID` holds the
+ * sender's uid, or a standard delivery's status, the raw siginfo's word at the same offset.
+ */
 const ClaimReply = objectFreeze({
   CODE: 0,
   ID: 4,
@@ -110,6 +113,25 @@ export interface ClaimedQueuedValue {
 
 /** The siginfo the process owner queued for one pending signal. */
 export type ClaimedQueuedSignal = ClaimedTimerNotification | ClaimedQueuedValue
+
+/**
+ * A standard delivery a secondary takes from its process's cells: `kill`'s `SI_USER`, or for
+ * `SIGCHLD` the child's `CLD_*` code, pid and status. Its code is never below `SI_USER`, so it
+ * never collides with a queued kind's negative code.
+ */
+export interface ClaimedStandardSignal {
+  readonly code: number
+  readonly pid: number
+  readonly status: number
+}
+
+/** What a claim returns: queued siginfo, or a standard delivery a secondary took from the cells. */
+export type ClaimedSignalInfo = ClaimedQueuedSignal | ClaimedStandardSignal
+
+/** Whether a claim reply's code names a standard delivery rather than a queued one. */
+export function isStandardClaim(claimed: ClaimedSignalInfo): claimed is ClaimedStandardSignal {
+  return claimed.code >= SiCode.SI_USER
+}
 
 export type DecodedTimerOwnerRequest =
   | { readonly kind: typeof TimerOwnerRequestKind.ITIMER_GET; readonly which: number }
@@ -344,10 +366,15 @@ export function decodeItimerspecReply(bytes: Uint8Array): RawItimerspec {
   }
 }
 
-export function encodeClaimQueuedSignalReply(claimed: ClaimedQueuedSignal): Uint8Array {
+export function encodeClaimQueuedSignalReply(claimed: ClaimedSignalInfo): Uint8Array {
   const bytes = new Uint8ArrayConstructor(ClaimReply.BYTES)
   const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, ClaimReply.BYTES)
   dataViewSetInt32(view, ClaimReply.CODE, claimed.code, true)
+  if (isStandardClaim(claimed)) {
+    dataViewSetInt32(view, ClaimReply.ID, claimed.pid | 0, true)
+    dataViewSetInt32(view, ClaimReply.UID, claimed.status | 0, true)
+    return bytes
+  }
   if (claimed.code !== SiCode.SI_TIMER) {
     dataViewSetInt32(view, ClaimReply.ID, claimed.pid | 0, true)
     dataViewSetUint32(view, ClaimReply.UID, claimed.uid >>> 0, true)
@@ -361,9 +388,16 @@ export function encodeClaimQueuedSignalReply(claimed: ClaimedQueuedSignal): Uint
   return bytes
 }
 
-export function decodeClaimQueuedSignalReply(bytes: Uint8Array): ClaimedQueuedSignal {
+export function decodeClaimQueuedSignalReply(bytes: Uint8Array): ClaimedSignalInfo {
   const view = viewOf(bytes, ClaimReply.BYTES)
   const code = dataViewGetInt32(view, ClaimReply.CODE, true)
+  if (code >= SiCode.SI_USER) {
+    return {
+      code,
+      pid: dataViewGetInt32(view, ClaimReply.ID, true),
+      status: dataViewGetInt32(view, ClaimReply.UID, true),
+    }
+  }
   if (code === SiCode.SI_QUEUE || code === SiCode.SI_TKILL) {
     return {
       code,

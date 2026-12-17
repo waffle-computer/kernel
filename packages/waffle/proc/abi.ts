@@ -92,7 +92,8 @@ import {
   type TimerAbiHost,
   type TimerService,
 } from "./abi/timers.js"
-import type { ClaimedQueuedSignal } from "./owner/timer-codec.js"
+import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
+import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
@@ -185,8 +186,11 @@ export interface ProcessService extends TimerService {
   /** Disposition writes return zero. A member query returns the representable leader class. */
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
-  /** Owner-serialized `SI_TIMER` claim for a pending POSIX timer signal. */
-  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedQueuedSignal | null
+  /**
+   * Owner-serialized claim of a queued signal's siginfo; on a secondary, of the signal its hint
+   * names, from its own set or from the process.
+   */
+  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedSignalInfo | null
   /** Owner-serialized `signalfd` claim dequeuing ordinary + POSIX timer signals for `ofdId`. */
   claimSignalfd?(ofdId: bigint, maxRecords: number): Uint8Array
   startStatus(parentPid: number, pid: number): number
@@ -219,6 +223,8 @@ export interface ProcessService extends TimerService {
   threadExit?(): number
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending?(): bigint
+  /** A secondary's `sigtimedwait` claim: the lowest of `set` pending on it, then on the process. */
+  threadSignalWait?(set: bigint): ThreadSignalWaitClaim | undefined
   defaultSignal(pid: number, signal: number): void
   /** Live logical parent PID read directly from the directory row (reflects orphan reparenting). */
   parentProcessId?(): number

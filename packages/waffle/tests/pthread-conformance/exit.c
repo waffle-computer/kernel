@@ -158,6 +158,44 @@ static void control(char *program, int terminate) {
   REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static sem_t leaving, never;
+
+static sigset_t term(void) {
+  sigset_t set;
+  REQUIRE(!sigemptyset(&set) && !sigaddset(&set, SIGTERM));
+  return set;
+}
+
+static void *sends_term(void *arg) {
+  sigset_t set = term();
+  REQUIRE(!pthread_sigmask(SIG_UNBLOCK, &set, NULL));
+  while (sem_wait(&leaving)) REQUIRE(errno == EINTR);
+  REQUIRE(!kill(getpid(), SIGTERM));
+  for (;;) sem_wait(&never);
+  return arg;
+}
+
+// Main blocks SIGTERM and leaves; the worker does not block it, so its default
+// ends the process.
+static void default_child(void) {
+  sigset_t set = term();
+  REQUIRE(!pthread_sigmask(SIG_BLOCK, &set, NULL));
+  REQUIRE(!sem_init(&leaving, 0, 0) && !sem_init(&never, 0, 0));
+  start(sends_term, &token);
+  REQUIRE(!sem_post(&leaving));
+  pthread_exit(NULL);
+}
+
+static void default_acts(char *program) {
+  char *args[] = {program, "default-child", NULL};
+  char *env[] = {NULL};
+  pid_t child;
+  int status;
+  REQUIRE(!posix_spawn(&child, program, NULL, NULL, args, env));
+  REQUIRE(waitpid(child, &status, 0) == child && WIFSIGNALED(status));
+  say("child ended by signal %d\n", WTERMSIG(status));
+}
+
 #ifdef __wasi__
 static void recursive(void *arg) {
   say("recursive\n");
@@ -183,7 +221,9 @@ int main(int argc, char **argv) {
     pthread_exit(&token);
   }
   const char *mode = argv[1];
-  if (!strcmp(mode, "values")) returns();
+  if (!strcmp(mode, "default-child")) default_child();
+  if (!strcmp(mode, "default")) default_acts(argv[0]);
+  else if (!strcmp(mode, "values")) returns();
   else if (!strcmp(mode, "handlers")) handlers();
   else if (!strcmp(mode, "pre") || !strcmp(mode, "before") || !strcmp(mode, "after")) detach(mode);
   else if (!strcmp(mode, "alone") || !strcmp(mode, "peer")) main_exit(!strcmp(mode, "alone"));

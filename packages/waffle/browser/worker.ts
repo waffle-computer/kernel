@@ -1202,6 +1202,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         defaultSignal,
         checkFatal,
         signalDispatcher,
+        runtimeProcess: () => runtimeProcess,
       })
       wasi = createWorkerWasi({
         onClaim,

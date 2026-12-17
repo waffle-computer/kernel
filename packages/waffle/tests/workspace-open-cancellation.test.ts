@@ -1,5 +1,4 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { fileURLToPath } from "node:url"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import {
@@ -368,41 +367,19 @@ test("the browser API gives way to an abort before it settles and frees the work
   expect(await browserSweep((signal) => ({ signal }))).toEqual(["fulfilled", "pending"])
 })
 
-test("browser takeover settings are read before the open, so an abort never strands it", async () => {
+test("the browser API reads its options before the open, so an abort never strands it", async () => {
   let reads = 0
   const seen = await browserSweep((signal) => ({
     signal,
     // Reading this after the abort would throw while the core session holds the lock.
-    get onReleaseRequest() {
+    get writable() {
       reads++
       signal.throwIfAborted()
-      return undefined
+      return true
     },
   }))
   expect(seen).toEqual(["fulfilled", "pending"])
   expect(reads).toBe(ABORT_DELAYS.length)
-})
-
-test("a failed browser takeover setup closes the session it was given", async () => {
-  const storage = installFakeBrowserStorage()
-  const addListener = BroadcastChannel.prototype.addEventListener
-  try {
-    const api = createBrowserWorkspacesApi()
-    const { id } = await api.create({ name: "takeover-setup" })
-    const failure = new Error("takeover setup failed")
-    BroadcastChannel.prototype.addEventListener = function (this: BroadcastChannel) {
-      BroadcastChannel.prototype.addEventListener = addListener
-      throw failure
-    }
-    expect(await rejection(api.open(id))).toBe(failure)
-    // A stranded session never frees the lock, and the test times out here.
-    await storage.locks.whenFree(`waffle-diskfs-lock-${id}`)
-    const session = await api.open(id)
-    await session.close()
-  } finally {
-    BroadcastChannel.prototype.addEventListener = addListener
-    storage.restore()
-  }
 })
 
 /** Options whose every read is counted, and whose `signal` getter throws when `failSignal`. */
@@ -419,14 +396,6 @@ function countedOptions(reads: Map<string, number>, failSignal: boolean): Worksp
       count("onBusy")
       return "error" as const
     },
-    get releaseTimeoutMs() {
-      count("releaseTimeoutMs")
-      return 1_000
-    },
-    get onReleaseRequest() {
-      count("onReleaseRequest")
-      return undefined
-    },
     get signal() {
       count("signal")
       if (failSignal) throw new Error("signal getter failed")
@@ -440,7 +409,7 @@ async function expectOptionContract(api: { open: BrowserApi["open"] }, id: strin
   const session = await api.open(id, countedOptions(reads, false))
   await session.close()
   expect(Array.from(reads.values()).every((count) => count === 1)).toBe(true)
-  expect(reads.size).toBe(5)
+  expect(reads.size).toBe(3)
 
   let opening: Promise<WorkspaceSession> | undefined
   expect(() => {
@@ -544,9 +513,9 @@ function abortedWithThrowingGetter(): WorkspaceOpenOptions {
   const signal = controller.signal
   return {
     signal,
-    get releaseTimeoutMs() {
+    get onBusy() {
       signal.throwIfAborted()
-      return 1_000
+      return "error" as const
     },
   }
 }
@@ -564,30 +533,6 @@ test("an abort that already fired wins over an option getter that throws", async
     expectEintr(await rejection(api.open(created.id, abortedWithThrowingGetter())))
     expect(storage.locks.held(`waffle-diskfs-lock-${created.id}`)).toBe(false)
   } finally {
-    storage.restore()
-  }
-})
-
-test("takeover setup that fails after its channel opens closes the channel", async () => {
-  const storage = installFakeBrowserStorage()
-  const randomUUID = crypto.randomUUID
-  const channelName = "takeover-setup-channel"
-  try {
-    const api = createBrowserWorkspacesApi({ channelName })
-    const { id } = await api.create({ name: "takeover-uuid" })
-    const openChannels = (): number => storage.channels.get(channelName)?.size ?? 0
-    const before = openChannels()
-    const failure = new Error("randomUUID failed")
-    // The owner id is the first random id the open asks for, after the channel subscribed.
-    crypto.randomUUID = () => {
-      crypto.randomUUID = randomUUID
-      throw failure
-    }
-    expect(await rejection(api.open(id))).toBe(failure)
-    expect(openChannels()).toBe(before)
-    await storage.locks.whenFree(`waffle-diskfs-lock-${id}`)
-  } finally {
-    crypto.randomUUID = randomUUID
     storage.restore()
   }
 })
@@ -722,12 +667,4 @@ test("a late lease whose release throws synchronously after EINTR stays containe
   })
   expect(releases).toBe(1)
   expect(unhandled).toEqual([])
-})
-
-test("the exported singleton rejects, never throws, when it cannot be built", async () => {
-  const script = fileURLToPath(new URL("./fixtures/workspace-singleton-init.ts", import.meta.url))
-  const probe = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" })
-  const output = await new Response(probe.stdout).text()
-  expect(await probe.exited).toBe(0)
-  expect(JSON.parse(output)).toEqual({ outcome: "rejected with the channel error" })
 })

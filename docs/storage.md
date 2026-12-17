@@ -57,10 +57,9 @@ import { workspaces } from "@waffle-os/runtime/workspaces";
 const listing = await workspaces.list();
 ```
 
-Use `createBrowserWorkspacesApi(options)` to configure a separate browser API.
+Use `createBrowserWorkspacesApi()` to create a separate browser API.
 For `createWorkspacesApi(deps)` the caller supplies
-the catalog store and the volume lease provider, plus an optional cross-tab coordination channel
-and removal backend.
+the catalog store and the volume lease provider, plus an optional removal backend.
 
 | Method                     | What it does                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -68,16 +67,13 @@ and removal backend.
 | `list()`, `inspect(id)`    | Read the catalog only. With `{ liveness: true }` they also report `openElsewhere`.                |
 | `setMetadata(id, data)`    | Replaces the app's metadata on the catalog row, without opening the workspace.                    |
 | `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
-| `requestTakeover(id)`      | Asks the current holder, over the coordination channel, to flush and release.                     |
 | `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
 | `eraseCorrupt(name)`       | Erases a named root whose mount fails `CORRUPT_DISK`, so the next boot formats it fresh.          |
 | `export(id)`               | Returns a `ReadableStream` of a `WAFDA001` archive.                                               |
 | `import(stream, { name })` | Builds a new workspace from a `WAFDA001` archive and adds it to the catalog only once it is done. |
 
-`requestTakeover` resolves `{ status: "released", lastCommit }` when the holder let go, or
-`{ status: "busy", reason }` with `reason` `"unresponsive"`, `"flush-failed"` or `"declined"`. It returns with the
-lease free; call `open` to take it. `remove` needs the optional removal backend and fails with
-`ENOTSUP` without one. An interrupted removal finishes on the next attempt.
+`remove` needs the optional removal backend and fails with `ENOTSUP` without one. An interrupted
+removal finishes on the next attempt.
 
 A removal can stop before it finishes, for example when the page closes mid-removal. The two-slot
 OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`) keeps the removed id hidden from
@@ -126,57 +122,24 @@ newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume t
 name with no volume resolves without doing anything. `createWorkspacesApi` without OPFS fails
 `ENOTSUP`.
 
-## Consenting to a takeover
-
-An owner can ask to be consulted before it loses its workspace. Pass `onReleaseRequest` in
-`workspaceOwnership` (for a runtime) or in the `open` options (for a session). When another owner
-calls `requestTakeover`, Waffle calls it while every disk is still open, so the owner can save
-what it needs, for example unsaved drafts, before anything closes. It answers `"release"` to let
-the workspace go or `"decline"` to keep it. A throw, a rejection, or no answer within
-`releaseTimeoutMs` (default 1,000 ms) declines too, and aborts the request's `signal`. A declined
-takeover leaves the owner running and returns `{ status: "busy", reason: "declined" }`; the next
-request asks again. Without a handler, a takeover releases at once. Give `requestTakeover` a
-`timeoutMs` longer than the owner's `releaseTimeoutMs` plus its final flush.
-
-Requests that arrive while the owner is deciding join that decision, so the handler runs once per
-round. A runtime gives up all its workspaces together, so its handler is called once for each
-mounted workspace, in mount order, and one decline keeps them all. From the moment a request
-arrives until the round ends, new mounts fail `EBUSY` without waiting for any workspace; a mount
-already attaching finishes first and is asked about too. `releaseTimeoutMs` covers the whole
-round, and a `"release"` that arrives after it declines. A page
-that only gets the request after that deadline, for example a background tab waking up, declines
-without calling the handler. A runtime whose `ready()` has not resolved is not asked: the takeover
-cancels its startup, commits and releases what it had mounted, and only then fails `ready()`.
-
-```ts
-const runtime = createRuntime({
-  mounts: [{ at: "/", type: "diskfs", workspace: id }],
-  workspaceOwnership: {
-    releaseTimeoutMs: 2_000,
-    onReleaseRequest: async () => ((await saveDraftsToRecovery()) ? "release" : "decline"),
-  },
-});
-```
-
 ## Dispose a runtime
 
 When a runtime's disposal begins, it first asks its filesystem kernel to end every wait that only
-another owner, a change or the page could end. Waits for another owner's workspace lock, a
-startup's included, fail `ECANCELED`. The kernel interrupts every blocking file lock wait, and any
-later one that would block: a lock on a page file handle fails `EINTR`. A guest's `flock` or
-`fcntl` wait is interrupted the same way, but the guest sees `EINTR` only while its lane can still
-answer; disposal retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end,
-a later read of an ended watch included, and a watch opened later ends at once. A takeover request
-the page's release handler has not decided is declined: the handler's `signal` aborts and no
-further workspace is asked. Once the page's own work is done, the kernel also interrupts any guest
-still waiting on a pipe, terminal or socket, so a filesystem used without a runtime ends those waits
-too. From then on the kernel may go
+another owner, a change or the page could end. Waits for another owner's workspace lock, a startup's
+included, fail `ECANCELED`. The kernel interrupts every blocking file lock wait, and any later one
+that would block: a lock on a page file handle fails `EINTR`. A guest's `flock` or `fcntl` wait is
+interrupted the same way, but the guest sees `EINTR` only while its lane can still answer; disposal
+retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end, a later read of
+an ended watch included, and a watch opened later ends at once. Once the page's own work is done,
+the kernel also interrupts any guest still waiting on a pipe, terminal or socket, so a filesystem
+used without a runtime ends those waits too. From then on the kernel may go
 `filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering while any request waits on it,
 final flush included; each answer restarts that time. Waits on guest code, such as an open
 filesystem section, never count. A kernel still silent then, or one that cannot be sent that first
 request, is stopped, which releases its workspace locks, and `dispose()` rejects saying writes it
-had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
-longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
+had not synced may be lost. Raise it for a workspace whose final flush takes longer. It takes a
+number of milliseconds from 0 to 2,147,483,647, the longest delay a timer honors; anything else,
+`null` included, fails `EINVAL`.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
@@ -185,9 +148,9 @@ budget. Closing the handles one by one would cost Firefox a storage round trip f
 
 ## Park a hidden page
 
-Mobile browsers freeze or discard hidden pages, and a frozen page cannot answer a takeover or
-close its OPFS handles. So that another tab can open the workspace meanwhile, a hidden page can
-park its storage while its processes stay in memory. `workspaceOwnership.park` picks when:
+Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So
+that another tab can open the workspace meanwhile, a hidden page can park its storage while its
+processes stay in memory. `workspaceOwnership.park` picks when:
 
 | `park`             | On `hidden`                                                         |
 | ------------------ | ------------------------------------------------------------------- |
@@ -195,16 +158,14 @@ park its storage while its processes stay in memory. `workspaceOwnership.park` p
 | `"hidden"`         | Parks on every hidden page                                          |
 | `"never"`          | Syncs and keeps the workspace                                       |
 
-Every policy also tries to park when the page enters the back/forward cache. A park commits what
-the kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and releases the
-workspace locks. Filesystem requests that arrive while parked wait, and no background collection
-starts. `runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with
-several workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every
-workspace stays open and the page keeps its locks. A runtime with a workspace mount under way does
-not park either, and a workspace mount requested while parked waits until storage is back. Nor does
-a runtime answering `workspaces.requestTakeover`: the takeover goes on, and a park that has not
-released the locks yet gives way to it. A parked runtime holds no lock, so it does not answer a
-takeover; the requester takes the lock once it is free.
+Every policy also tries to park when the page enters the back/forward cache. A park commits what the
+kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and releases the workspace
+locks. Filesystem requests that arrive while parked wait, and no background collection starts.
+`runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with several
+workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every workspace
+stays open and the page keeps its locks. A runtime with a workspace mount under way does not park
+either, and a workspace mount requested while parked waits until storage is back. A parked runtime
+holds no lock, so another owner can open the workspace.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
@@ -216,7 +177,14 @@ an `OwnerLoss` with one of these reasons:
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked. |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.     |
-| `"fault"`        | A storage Worker failed, or a volume could not let go of its storage cleanly.                |
+| `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
+
+Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
+and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A
+kernel Worker that fails during startup reports `"fault"`. A damaged volume, a busy workspace, a
+storage handoff that runs out or a storage I/O Worker that fails during startup only rejects
+`ready()`. Set `onOwnershipLost` right after `createRuntime()`: it runs once, and a listener set
+after the loss is not called.
 
 Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
 does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
@@ -386,14 +354,13 @@ exited. Reload the page instead; a reloaded page sees one set of locks.
 ## Open elsewhere
 
 `list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:
-whether another owner holds the workspace's lock right now, such as a runtime in another tab or
-this page's own runtime. Sessions and exports the same workspaces API object holds do not count.
-Only an exclusive hold counts: a takeover's shared probe is not an owner. Waffle reads this with
-`navigator.locks.query()`, and in Chromium a query evicts every page of the origin that holds a
-Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never touches
-Web Locks, and an empty catalog or a missing id never queries even when asked. A denied query
-fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
-may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
+whether another owner holds the workspace's lock right now, such as a runtime in another tab or this
+page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
+reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
+that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
+touches Web Locks, and an empty catalog or a missing id never queries even when asked. A denied
+query fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the
+owner may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

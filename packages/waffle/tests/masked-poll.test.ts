@@ -28,11 +28,18 @@ afterAll(async () => {
 
 const cases: readonly [MaskedPollGuest, string][] = [
   [MaskedPollGuest.UNBLOCK, "a signal another process sends ends a wait whose mask unblocks it"],
-  [MaskedPollGuest.PENDING, "a blocking mask keeps the signal pending, an unblocking one takes it"],
+  [
+    MaskedPollGuest.PENDING,
+    "a pending signal waits for a blocking mask or a ready descriptor, else ends the wait",
+  ],
   [MaskedPollGuest.BLOCK_DURING_WAIT, "the temporary mask holds a signal until the call returns"],
   [MaskedPollGuest.NULL_MASK, "a NULL mask answers as poll_oneoff does"],
   [MaskedPollGuest.ERRORS, "bad records or a mask outside memory fail before the mask changes"],
   [MaskedPollGuest.THREAD, "a secondary thread's wait takes the signal thread_kill sends it"],
+  [
+    MaskedPollGuest.THREAD_PROCESS,
+    "a signal sent to the process reaches the one wait that lets it in",
+  ],
 ]
 
 for (const [guest, title] of cases) {

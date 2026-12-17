@@ -9,7 +9,7 @@ import type { Stream } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
 import { Wasi } from "../core/index.js"
 import { RIGHTS_ALL } from "../core/rights.js"
-import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import { EVENTTYPE_FD_READ, type WasiOptions } from "../core/wasi/constants.js"
 import {
   EVENTTYPE_CLOCK,
   EventRecord,
@@ -35,6 +35,7 @@ const PREVIOUS = 0b1n
 const CLOCK_MONOTONIC = 1
 const NEVER_NS = 60_000_000_000n
 const USERDATA = 7n
+const CLOCK_USERDATA = 8n
 
 interface PollHarness {
   readonly wasi: Wasi
@@ -46,6 +47,9 @@ interface PollHarness {
 interface HarnessOptions {
   readonly interruptPending?: () => boolean
   readonly dispatch?: () => SignalDispatchResult
+  /** The word a secondary sleeps on, and its sleep. */
+  readonly park?: Int32Array
+  readonly wait?: WasiOptions["wait"]
 }
 
 const decoder = new TextDecoder()
@@ -73,6 +77,7 @@ function harness(options: HarnessOptions): PollHarness {
     sleep: () => {},
     interruptPending: options.interruptPending ?? (() => false),
     signalDispatcher,
+    ...(options.park ? { park: options.park, wait: options.wait } : {}),
   })
   wasi.bindMemory(memory)
   const view = new DataView(memory.buffer)
@@ -80,15 +85,15 @@ function harness(options: HarnessOptions): PollHarness {
   return { wasi, view, log, diagnostics }
 }
 
-function writeClock(view: DataView, timeoutNs: bigint) {
-  view.setBigUint64(SUBS, USERDATA, true)
-  view.setUint8(SUBS + SubscriptionRecord.Type, EVENTTYPE_CLOCK)
-  view.setUint32(SUBS + SubscriptionClock.Id, CLOCK_MONOTONIC, true)
-  view.setBigUint64(SUBS + SubscriptionClock.Timeout, timeoutNs, true)
+function writeClock(view: DataView, timeoutNs: bigint, at = SUBS, userdata = USERDATA) {
+  view.setBigUint64(at, userdata, true)
+  view.setUint8(at + SubscriptionRecord.Type, EVENTTYPE_CLOCK)
+  view.setUint32(at + SubscriptionClock.Id, CLOCK_MONOTONIC, true)
+  view.setBigUint64(at + SubscriptionClock.Timeout, timeoutNs, true)
 }
 
-/** A read subscription on a stream that never becomes ready and logs its wake release. */
-function writeIdleStream(h: PollHarness, readiness: Stream["readiness"]) {
+/** A read subscription on a stream that logs its wake release. */
+function writeStream(h: PollHarness, readiness: Stream["readiness"]) {
   const stream: Stream = {
     kind: "pipe",
     read: () => 0,
@@ -103,6 +108,7 @@ function writeIdleStream(h: PollHarness, readiness: Stream["readiness"]) {
 }
 
 const idle = () => ({ readable: false, writable: false, hangup: false })
+const readable = () => ({ readable: true, writable: false, hangup: false })
 
 function maskBackend(h: PollHarness, landing: () => boolean = () => false) {
   return stubSignalBackend({
@@ -119,8 +125,8 @@ function maskBackend(h: PollHarness, landing: () => boolean = () => false) {
   })
 }
 
-function maskedPoll(h: PollHarness, backend = maskBackend(h)) {
-  return runMaskedPoll(h.wasi.state, backend, SUBS, OUT, 1, NEVENTS, SIGMASK)
+function maskedPoll(h: PollHarness, backend = maskBackend(h), count = 1) {
+  return runMaskedPoll(h.wasi.state, backend, SUBS, OUT, count, NEVENTS, SIGMASK)
 }
 
 const handlerRan = (): SignalDispatchResult => ({
@@ -139,7 +145,7 @@ test("a handler's siglongjmp keeps the temporary mask but releases the wait's re
       throw unwind
     },
   })
-  writeIdleStream(h, idle)
+  writeStream(h, idle)
   let thrown: unknown
   try {
     maskedPoll(h)
@@ -172,9 +178,28 @@ test("an interrupted wait whose handler ran restores the mask and returns EINTR"
   expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
 })
 
+test("a ready descriptor wins over a pending signal, which waits for the caller's mask", () => {
+  const h = harness({ interruptPending: () => true, dispatch: handlerRan })
+  writeStream(h, readable)
+  writeClock(h.view, 0n, SUBS + SubscriptionRecord.Bytes, CLOCK_USERDATA)
+  expect(maskedPoll(h, maskBackend(h), 2)).toBe(SUCCESS)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch", `restore ${PREVIOUS}`, "deliver"])
+  // The clock has expired too, so both events come back.
+  expect(h.view.getUint32(NEVENTS, true)).toBe(2)
+  expect(h.view.getBigUint64(OUT, true)).toBe(CLOCK_USERDATA)
+  expect(h.view.getBigUint64(OUT + EventRecord.Bytes, true)).toBe(USERDATA)
+})
+
+test("a pending signal wins over an expired timeout", () => {
+  const h = harness({ interruptPending: () => true, dispatch: handlerRan })
+  writeClock(h.view, 0n)
+  expect(maskedPoll(h)).toBe(-EINTR)
+  expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
+})
+
 test("a filesystem error in the wait restores the mask and returns its errno", () => {
   const h = harness({})
-  writeIdleStream(h, () => {
+  writeStream(h, () => {
     throw new FilesystemError(EPIPE)
   })
   expect(maskedPoll(h)).toBe(-EPIPE)
@@ -195,7 +220,7 @@ test("a process error in the wait restores the mask and returns its errno", () =
 
 test("any other host failure in the wait restores the mask and returns EIO with a diagnostic", () => {
   const h = harness({})
-  writeIdleStream(h, () => {
+  writeStream(h, () => {
     throw new TypeError("service went away")
   })
   expect(maskedPoll(h)).toBe(-EIO)
@@ -214,6 +239,48 @@ test("a refused restore after a ready wait returns the restore's errno", () => {
   }
   expect(maskedPoll(h, backend)).toBe(-EINVAL)
   expect(h.log).toEqual([`swap ${MASK}`])
+})
+
+// On a secondary, each owner reply (the mask swap, or a request a readiness check sends) advances
+// the park word the wait sleeps on. Those wakes must not keep it awake, and a signal that comes
+// before the sleep must not be slept through.
+function secondaryPoll(signalDuringProbe: boolean) {
+  const park = new Int32Array(new SharedArrayBuffer(4))
+  const ownerReplies = () => Atomics.add(park, 0, 1)
+  let signaled = false
+  let sleeps = 0
+  let skipped = 0
+  const h = harness({
+    park,
+    interruptPending: () => signaled,
+    dispatch: handlerRan,
+    wait: (word, expected) => {
+      if (Atomics.load(word as Int32Array, 0) === expected) sleeps++
+      else skipped++
+      if (sleeps + skipped > 100) throw new Error("the wait never slept")
+      signaled ||= sleeps > 0
+    },
+  })
+  writeStream(h, () => {
+    signaled ||= signalDuringProbe
+    ownerReplies()
+    return idle()
+  })
+  const backend = maskBackend(h)
+  const swap = backend.swapTemporaryMask!
+  backend.swapTemporaryMask = (mask) => {
+    ownerReplies()
+    return swap(mask)
+  }
+  return { result: maskedPoll(h, backend), sleeps, skipped }
+}
+
+test("a secondary's wait sleeps at once though owner replies advance its park word", () => {
+  expect(secondaryPoll(false)).toEqual({ result: -EINTR, sleeps: 1, skipped: 0 })
+})
+
+test("a signal that reaches a secondary during the readiness check ends the wait unslept", () => {
+  expect(secondaryPoll(true)).toEqual({ result: -EINTR, sleeps: 0, skipped: 0 })
 })
 
 // Another thread claims the signal after the wait saw it pending. No handler runs here, so the

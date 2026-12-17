@@ -179,6 +179,12 @@ function pending(checks: Checks): string {
     ${checks.that(`(i32.eqz ${handlerRuns})`, "the blocked signal ran no handler")}
     ${readPending}
     ${checks.that(usr1In(Mem.PENDING_OUT), "the signal stays pending")}
+    ${fdSubscription(Mem.SUBS, 12, EVENTTYPE_FD_WRITE, writeEnd)}
+    ${checks.returns(ppoll(1, Mem.EMPTY_SET), 0, "a ready descriptor wins over the signal the mask lets in")}
+    ${checks.that(`(i64.eq (i64.load (i32.const ${Mem.EVENTS})) (i64.const 12))`, "the pipe's event")}
+    ${checks.that(`(i32.eqz ${handlerRuns})`, "no handler ran beside the ready descriptor")}
+    ${readPending}
+    ${checks.that(usr1In(Mem.PENDING_OUT), "the signal is still pending after the ready descriptor")}
     ${fdSubscription(Mem.SUBS, 10, EVENTTYPE_FD_READ, readEnd)}
     ${clockSubscription(Mem.SUBS + SubscriptionRecord.Bytes, 11, FALLBACK_TIMEOUT_NS)}
     ${checks.returns(ppoll(2, Mem.EMPTY_SET), -EINTR, "an unblocking mask delivers the signal that came before the wait")}
@@ -257,11 +263,35 @@ function errors(checks: Checks): string {
   )
 }
 
+const sendToThread = (checks: Checks) => ({
+  setup: "",
+  send: checks.returns(
+    `(call $thread_kill (local.get $tid) (i32.const ${Signal.SIGUSR1}))`,
+    0,
+    "send the thread SIGUSR1",
+  ),
+})
+
+/** Main blocks SIGUSR1 too, so only the thread's temporary mask ever lets it in. */
+const sendToProcess = (checks: Checks) => ({
+  setup: checks.returns(
+    `(call $signal_mask (i32.const ${SignalMaskHow.BLOCK}) (i32.const ${Mem.USR1_SET}) (i32.const 0))`,
+    0,
+    "block SIGUSR1 in main",
+  ),
+  send: checks.returns(
+    `(call $kill (call $getpid) (i32.const ${Signal.SIGUSR1}))`,
+    0,
+    "send the process SIGUSR1",
+  ),
+})
+
 /**
- * Main spawns one thread and sends it SIGUSR1 with `thread_kill`. The thread blocks SIGUSR1 in its
+ * Main spawns one thread and sends SIGUSR1 as `sender` says. The thread blocks SIGUSR1 in its
  * own mask, then waits under an unblocking mask. Main checks what the thread recorded.
  */
-function thread(checks: Checks): string {
+function thread(checks: Checks, sender = sendToThread): string {
+  const { setup, send } = sender(checks)
   const awaitWord = (address: number) => `(block $set (loop $again
       (br_if $set (i32.atomic.load (i32.const ${address})))
       (drop (memory.atomic.wait32 (i32.const ${address}) (i32.const 0) (i64.const -1)))
@@ -279,11 +309,12 @@ function thread(checks: Checks): string {
   return program(
     `(import "env" "memory" (memory 2 512 shared))`,
     `${checks.returns(`(call $signal (i32.const ${Signal.SIGUSR1}) (i32.const ${RuntimeSignalMode.HANDLE}))`, 0, "install the handler")}
+      ${setup}
       ${checks.returns(`(call $pipe (i32.const ${Mem.PIPE}))`, 0, "make a pipe nothing writes")}
       (local.set $tid (call $thread_spawn (i32.const 0)))
       ${checks.that(`(i32.gt_s (local.get $tid) (i32.const 0))`, "spawn the thread")}
       ${awaitWord(Mem.READY)}
-      ${checks.returns(`(call $thread_kill (local.get $tid) (i32.const ${Signal.SIGUSR1}))`, 0, "send the thread SIGUSR1")}
+      ${send}
       ${awaitWord(Mem.DONE)}
       ${checks.that(`(i32.eq (i32.load (i32.const ${Mem.THREAD_RC})) (i32.const ${-EINTR}))`, "the thread's wait ends with EINTR")}
       ${checks.that(`(i32.eq ${handlerRuns} (i32.const 1))`, "the handler ran once")}
@@ -291,7 +322,9 @@ function thread(checks: Checks): string {
       ${checks.that(usr1In(Mem.MASK_OUT), "the thread's blocking mask was restored")}`,
     {
       imports: `(import "wasi" "thread-spawn" (func $thread_spawn (param i32) (result i32)))
-        (import "runtime_proc" "thread_kill" (func $thread_kill (param i32 i32) (result i32)))`,
+        (import "runtime_proc" "thread_kill" (func $thread_kill (param i32 i32) (result i32)))
+        (import "runtime_proc" "getpid" (func $getpid (result i32)))
+        (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))`,
       locals: "(local $tid i32)",
       functions: threadStart,
     },
@@ -305,6 +338,7 @@ const builders: Readonly<Record<MaskedPollGuest, (checks: Checks) => string>> = 
   [MaskedPollGuest.NULL_MASK]: nullMask,
   [MaskedPollGuest.ERRORS]: errors,
   [MaskedPollGuest.THREAD]: thread,
+  [MaskedPollGuest.THREAD_PROCESS]: (checks) => thread(checks, sendToProcess),
 }
 
 export async function buildMaskedPollGuests(): Promise<MaskedPollBinary[]> {

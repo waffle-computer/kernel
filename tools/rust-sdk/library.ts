@@ -6,6 +6,7 @@ import { access, copyFile, cp, mkdir, readFile, readdir, symlink } from "node:fs
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS } from "../wasi-libc-install.ts"
+import { PROBE } from "./caps.ts"
 import { cache, fingerprint, publish } from "./cache.ts"
 import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.ts"
 
@@ -22,7 +23,7 @@ const inputs = [
   "std.patch",
 ].map(here)
 function toolchain() {
-  const options = { env: cleanEnvironment(), encoding: "utf8" } as const
+  const options = { env: cleanEnvironment(), encoding: "utf8", ...PROBE } as const
   const source = realpathSync(
     execFileSync("rustup", ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"], options).trim(),
   )
@@ -105,6 +106,7 @@ async function check(directory: string, tools: Toolchain) {
   const sysroot = execFileSync(rustc, ["--print", "sysroot"], {
     env: cleanEnvironment(),
     encoding: "utf8",
+    ...PROBE,
   })
   assert.equal(realpathSync(sysroot.trim()), realpathSync(directory))
   await access(join(directory, "lib/rustlib", tools.host, "lib"))

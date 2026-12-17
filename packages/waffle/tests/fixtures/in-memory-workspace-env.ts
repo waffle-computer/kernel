@@ -7,13 +7,11 @@ import {
   type DurableCatalogEntry,
   type WorkspaceRemovalOps,
 } from "../../vfs/ownership/removal.js"
-import type { CoordinationChannel, CoordinationMessage } from "../../vfs/ownership/index.js"
 import type {
   AcquiredVolumeLease,
   DraftWorkspaceSession,
   VolumeLeaseProvider,
   WorkspaceRemover,
-  WorkspaceTakeoverDeps,
 } from "../../vfs/public/workspaces.js"
 import type {
   WorkspaceCatalogListing,
@@ -244,29 +242,6 @@ export function makeInMemoryWorkspaceEnv() {
     },
   }
 
-  const listeners = new Set<(msg: CoordinationMessage) => void>()
-  const coordinationChannel: CoordinationChannel = {
-    postMessage(msg) {
-      for (const l of listeners) queueMicrotask(() => l(msg))
-    },
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    close() {
-      listeners.clear()
-    },
-  }
-
-  const takeover: WorkspaceTakeoverDeps = {
-    channel: coordinationChannel,
-    async probeFree(volumeId) {
-      if (leased.has(volumeId)) throw new VfsErrnoError(Errno.EBUSY, `Volume ${volumeId} is leased`)
-    },
-  }
-
   const remover: WorkspaceRemover = createWorkspaceRemover(removalOps)
 
   return {
@@ -274,8 +249,6 @@ export function makeInMemoryWorkspaceEnv() {
     leaseProvider,
     removalOps,
     remover,
-    coordinationChannel,
-    takeover,
     disks,
     leased,
     rows,

@@ -218,9 +218,9 @@ export function serveGuestTtyRequest(
 type LiveImageRow = ReturnType<typeof directoryState>
 
 /**
- * Only the main image takes process-directed catchable signals. For job control the terminal
- * treats other callers as blocking them regardless of their reported mask. A background read
- * gets `EIO` and a background write goes through.
+ * For job control the terminal treats every caller but the main image as blocking the signal,
+ * whatever mask a secondary set: its background read gets `EIO` and its background write goes
+ * through.
  */
 export function isTtyCallerSignalIgnoredOrBlocked(
   caller: TtyCaller,
