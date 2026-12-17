@@ -1388,7 +1388,7 @@ export class ProcessImages {
         try {
           await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
         } finally {
-          // A sibling may have selected proc_exit just before its Worker stopped.
+          // A signal may have selected the outcome in a sibling just before its Worker stopped.
           // Its output has drained and no completion message can still arrive.
           if (this.currentChild(child) && publishSelected(child.context.outcome))
             child.sharedGuest.ended = true

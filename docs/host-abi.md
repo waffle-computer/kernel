@@ -1111,6 +1111,13 @@ file a sibling opened without `O_CLOEXEC`. The caller stays inside `exec` until 
 The new program starts with one main thread, even when another thread called
 `exec`.
 
+Once the owner commits, another thread cannot end the process by exiting. If it
+calls `proc_exit`, returns from `main` or traps, only that thread ends, and the new
+program still starts. If the owner refuses one of its requests because of the
+`exec`, the thread ends inside the call and never sees the error. Linux does the
+same. A signal that terminates the process still wins over the `exec`. If the
+`exec` fails after the commit, `SIGKILL` ends the process.
+
 A process created with `processKind: "thread"` has its own memory. Such a
 member, or a leader with another such member, gets `-ENOTSUP` before commit.
 Published reservations and pending adapter acquisitions count until rollback

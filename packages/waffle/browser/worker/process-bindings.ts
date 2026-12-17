@@ -14,7 +14,7 @@ import {
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
 import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
-import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
+import { MAIN_THREAD_ID, type ExitingThread } from "../../proc/directory/arbiter.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import {
   captureProcessObserver,
@@ -570,22 +570,32 @@ export function requestProcessObserver<R extends RuntimeWorkerRequest>(
 /**
  * `proc_exit` selects its exit code before descriptors, locks and watches go; the outcome is
  * published once the Worker finishes and drains its output. A collected row has nothing to order.
+ * When an accepted exec outlives `thread`, only that thread ends: `unwindReplaced` leaves the guest.
  */
 export function selectRowExit(
   state: RuntimeWorkerState,
   onClaim?: () => void,
+  thread?: ExitingThread,
+  unwindReplaced?: () => never,
 ): (code: number) => void {
-  return (code) => {
+  const select = (code: number) => {
+    const exit = { kind: ProcessExitKind.EXITED, code }
     try {
-      selectOutcome(state.signals.outcome, { kind: ProcessExitKind.EXITED, code }, onClaim)
+      return selectOutcome(state.signals.outcome, exit, onClaim, thread)
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
+      return null
     }
+  }
+  return (code) => {
+    if (select(code) === undefined) unwindReplaced?.()
   }
 }
 
 export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly onClaim: () => void
+  readonly exitingThread: ExitingThread | undefined
+  readonly unwindReplaced: () => never
   readonly req: R
   readonly env: Record<string, string>
   readonly fs: FilesystemClient
@@ -637,7 +647,14 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     },
     sleep: (ms) => parkWorkerSleep(ms, options.sleepCell, options.perfNow, checkActive),
     ...(options.runtimeState
-      ? { exiting: selectRowExit(options.runtimeState, options.onClaim) }
+      ? {
+          exiting: selectRowExit(
+            options.runtimeState,
+            options.onClaim,
+            options.exitingThread,
+            options.unwindReplaced,
+          ),
+        }
       : {}),
     threaded: isThreadedWorkerRequest(req),
     checkActive,

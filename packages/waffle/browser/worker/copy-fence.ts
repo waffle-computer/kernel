@@ -32,6 +32,11 @@ export class WorkerCopyFence {
     this.resume()
   }
 
+  /** Check the image as a wait does: only a current one may carry on with a refused request. */
+  recheck(): void {
+    if (this.park()) this.resume()
+  }
+
   park(attaching = false): boolean {
     if (this.quiet) return false
     this.quiet = true

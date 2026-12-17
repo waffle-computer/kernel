@@ -612,7 +612,10 @@ export class Wasi {
     return (...args: unknown[]) => {
       guard(imp.name)
       const result = fn(...args)
-      if (!supervisedWait) workerWrites?.checkpoint()
+      if (supervisedWait) return result
+      // An exec refuses the requests of the image it replaces, which must not see the error.
+      if (typeof result === "number" && result < 0) workerWrites?.recheck()
+      else workerWrites?.checkpoint()
       return result
     }
   }

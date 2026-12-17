@@ -1,4 +1,5 @@
 import {
+  atomicLoad,
   call,
   guestModule,
   i32,
@@ -7,7 +8,9 @@ import {
   store,
   wait32,
   wait32Result,
+  UNREACHABLE,
   wait64,
+  when,
   whileTrue,
   type GuestFunctionImport,
 } from "../threads-guest-module.js"
@@ -20,6 +23,8 @@ const REQUEST = 512
 const READY = 32
 const PARKED = 64
 const NAP_NS = 1_000_000n
+const I32_EQZ = 0x45
+const I32_SUB = 0x6b
 const imports: GuestFunctionImport[] = [
   { module: "wasi", name: "thread-spawn", params: [0x7f] },
   { name: "proc_exit", params: [0x7f], result: false },
@@ -80,6 +85,54 @@ export function wakingSiblingExec() {
   })
 }
 
+/** The test stores 1 here once the exec is sealed, while the old image still runs. */
+export const sealedGate = 120
+/** The old image stores 1 here when it runs on after the owner refused its request. */
+export const ranOn = 124
+/** What a thread of the old image asks the process to end with. The exec must win over it. */
+export const overtakenCode = 99
+const THREAD_ID_OF = 3
+const I32_LT_S = 0x48
+const I32_GT_S = 0x4a
+const threadIdOf = (tid: number) => i32(tid).concat(call(THREAD_ID_OF))
+const threadIdImport = { module: "runtime_proc", name: "thread_id_of", params: [0x7f] }
+const untilSealed = whileTrue(atomicLoad(sealedGate).concat(I32_EQZ), [])
+const endProcess = i32(overtakenCode).concat(call(EXIT))
+
+/** How a thread that runs guest code through the seal ends afterwards. */
+export const overtakenEnds = {
+  "calls proc_exit": untilSealed.concat(endProcess),
+  traps: untilSealed.concat(UNREACHABLE),
+  "is refused an owner request": untilSealed.concat(
+    when(threadIdOf(1).concat(i32(0), I32_LT_S), store(ranOn, i32(1))),
+    endProcess,
+  ),
+} as const
+/** Asks the owner over and over, so the seal lands at any point of a request. */
+export const askingEnd = whileTrue(threadIdOf(1).concat(i32(0), I32_GT_S), []).concat(endProcess)
+
+/** One thread execs while the other runs `end`. */
+export function runningSiblingExec(end: number[], secondary = false) {
+  const { write, invoke } = replacement()
+  const replace = write.concat(invoke)
+  const spawn = i32(0).concat(call(SPAWN), [DROP])
+  const ready = store(READY, i32(1)).concat(notify(READY))
+  const main = secondary ? ready.concat(end) : wait32(READY).concat(replace)
+  return guestModule({
+    imports: imports.concat(threadIdImport),
+    initial: spawn.concat(main),
+    secondary: secondary ? wait32(READY).concat(replace) : ready.concat(end),
+  })
+}
+
+/** Ends with the negated answer for a thread that does not exist. */
+export function missingThread() {
+  return guestModule({
+    imports: imports.concat(threadIdImport),
+    initial: i32(0).concat(threadIdOf(THREAD_ID_OF), I32_SUB, call(EXIT)),
+  })
+}
+
 /** The same module for every sibling count. The page supplies the count before entry. */
 export const siblingCount = 108
 export function parkedExecSource() {
@@ -120,7 +173,6 @@ const I32_LOAD = [0x28, 2, 0]
 const I32_LOAD8_U = [0x2d, 0, 0]
 const I32_STORE = [0x36, 2, 0]
 const I32_EQ = 0x46
-const I32_EQZ = 0x45
 const I32_ADD = 0x6a
 const IF = [0x04, 0x40]
 const END = 0x0b

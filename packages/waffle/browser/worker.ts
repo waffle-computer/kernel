@@ -64,7 +64,12 @@ import { NotificationWaitScope } from "./notification-wait.js"
 import type { NotificationConnection } from "./notification-relay.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
-import { ArbiterState, MAIN_THREAD_ID, readArbiter } from "../proc/directory/arbiter.js"
+import {
+  ArbiterState,
+  MAIN_THREAD_ID,
+  readArbiter,
+  type ExitingThread,
+} from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { startPermitted } from "./worker/start-permit.js"
 import {
@@ -81,7 +86,7 @@ import {
 import { type ControlCells, controlLoad, controlWait } from "../proc/control.js"
 import {
   type OutcomeWord,
-  claimOutcome,
+  claimThreadOutcome,
   outcomeWord,
   processOutcome,
   readOutcome,
@@ -396,10 +401,15 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const revoked = () => isRevoked(req.filesystem)
   let localOutcome: ProcessExit | null = null
   const isRetired = () => revoked() || cancellation.signal.aborted
+  // Exec replaces this image without ending the process: leave without reporting an exit.
+  const unwindReplaced = (): never => {
+    terminated = true
+    throw new WasiExit(1)
+  }
   const unwindRetired = (): never => {
     // Exec revokes this lane without ending its process. A safe point can unwind
     // the image, but only the page can prove it stopped and retire its context.
-    if (arbiter && readArbiter(arbiter).kind === ArbiterState.EXECING) terminated = true
+    if (arbiter && readArbiter(arbiter).kind === ArbiterState.EXECING) unwindReplaced()
     throw new WasiExit(1)
   }
   const checkFatal = () => {
@@ -451,17 +461,27 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // proc_exit can win the arbiter before claimOutcome publishes the selection.
   const { exitClaimant } = req
   const tid = req.threadEntry?.tid ?? MAIN_THREAD_ID
+  let exitingThread: ExitingThread | undefined
   let claimed = false
   const onClaim = () => {
     if (exitClaimant) atomicsStore(exitClaimant, 0, tid)
     claimed = true
   }
-  const claim = (result: Pick<ProcessExit, "kind" | "code">, diagnostic?: string): ProcessExit => {
+  /** Undefined when another thread's exec outlives this image, which then reports nothing. */
+  const claim = (
+    result: Pick<ProcessExit, "kind" | "code">,
+    diagnostic?: string,
+  ): ProcessExit | undefined => {
     const selected = observedOutcome()
     if (selected) return selected
     try {
       if (outcome) {
-        localOutcome = claimOutcome(outcome, result, onClaim, diagnostic)
+        const winner = claimThreadOutcome(outcome, result, exitingThread, onClaim, diagnostic)
+        if (!winner) {
+          terminated = true
+          return undefined
+        }
+        localOutcome = winner
         if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
         return localOutcome
       }
@@ -480,6 +500,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       return
     }
     const winner = settled ?? claim({ kind: ProcessExitKind.SIGNALED, code: killed ? 9 : signal })
+    if (!winner) return unwindReplaced()
     if (winner.kind !== ProcessExitKind.SIGNALED) throw new WasiExit(waitStatus(winner))
     localOutcome = winner
     if (runtimeProcess && !runtimeProcess.completeSelectedOutcome(winner)) {
@@ -582,7 +603,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       started &&
       "error" in result &&
       !settled
-    let winner: ProcessExit | null = null
+    let winner: ProcessExit | null | undefined = null
     if (!terminated && !observationFailure) {
       winner =
         replacementFailure || runtimeDiagnostic || !executor.complete || startupFailure
@@ -684,6 +705,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         winner = executor.complete!(ownCode, ownSignal)
       })
     const completed = winner ?? claim(ownResult)
+    if (!completed) return
     if (!executor.complete) attempt(() => runtimeProcess?.completeSelectedOutcome(completed))
     postToHost(
       workerCompletionMessage(result, completed, {
@@ -876,6 +898,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       arbiter = runtimeState.signals.arbiter
       isThreadMember = runtimeState.processKind === "thread"
       outcome = runtimeState.signals.outcome
+      exitingThread = {
+        tid,
+        generation: req.runtimeProcess!.generation,
+        admission: runtimeState.imageAdmission,
+      }
       requestedSignal = runtimeState.signals.requestedSignal
       bindImageParks(req, runtimeState, jobStop, threadPark, checkFatal, unwindRetired)
     }
@@ -1206,6 +1233,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       })
       wasi = createWorkerWasi({
         onClaim,
+        exitingThread,
+        unwindReplaced,
         signalClaim,
         req,
         env,
