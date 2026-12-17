@@ -387,7 +387,7 @@ export class OwnerThreads {
     // outcome alone only when the arbiter says why.
     if (!claimArbiterExecing(row.signals.arbiter, caller.tid))
       throw new ProcessError(ProcessErrno.SRCH, "process is exiting")
-    // Only an exit followed by the row's collection can have changed the word, so nothing is undone.
+    // Only an exit followed by the row's collection can make this fail, so nothing is undone.
     if (controlCas(row.imageAdmission, 0, epoch, -epoch) !== epoch)
       throw new ProcessError(ProcessErrno.SRCH, "process has exited")
     this.#copies.get(set)?.cancel()

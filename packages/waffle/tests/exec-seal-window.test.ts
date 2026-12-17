@@ -18,7 +18,6 @@ const { OwnerThreads } = isolated.load<typeof import("../proc/owner/threads.js")
 
 const compare = isolated.atomics.compareExchange
 afterEach(() => {
-  isolated.atomics.compareExchange = compare
   observeWorkerWrites(undefined)
 })
 
