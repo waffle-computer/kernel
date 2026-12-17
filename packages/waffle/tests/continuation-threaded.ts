@@ -33,6 +33,7 @@ export const threadedPortable = [
   "filter-pipe",
   "demux",
   "demux-pipe",
+  "cancel",
 ]
 
 const MIB = 1024 * 1024

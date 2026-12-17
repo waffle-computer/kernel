@@ -5,7 +5,8 @@ import {
   onlineCpuCount,
 } from "../core/control/thread-limits.js"
 import type { SharedMemorySnapshot } from "../memory/reservations.js"
-import type { RunningCommand } from "../proc/start-command.js"
+import type { CommandResult, RunningCommand } from "../proc/start-command.js"
+import { ProcessExitKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import type { RuntimeFilesystem } from "../runtime/capabilities.js"
 import { SPAWN_AGAIN } from "./threads-guest-module.js"
@@ -20,7 +21,7 @@ import {
   stormModule,
 } from "./thread-limits-modules.js"
 
-/** Spawn and join rounds each storm process runs at its thread cap. */
+/** Spawn, cancel and join rounds each storm process runs at its thread cap. */
 export const STORM_ROUNDS = 10
 const STORM_PROCESSES = 2
 /**
@@ -46,25 +47,46 @@ function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer))
 }
 
+/** Why a process did not exit 0, with its stderr, or nothing when it did. */
+function exitFailure(result: CommandResult): string | undefined {
+  if (result.exit?.kind === ProcessExitKind.EXITED && result.exit.code === 0) return undefined
+  return `process ended ${JSON.stringify(result.exit)}: ${decoder.decode(result.stderr.bytes)}`
+}
+
+/** The first of `commands` to end other than with status 0, once one has. */
+function watchFailures(commands: readonly RunningCommand[]): () => string | undefined {
+  let failure: string | undefined
+  const record = (reason: string | undefined) => {
+    failure ??= reason
+  }
+  for (const command of commands)
+    void command.result.then(
+      (result) => record(exitFailure(result)),
+      (error: unknown) => record(`process failed: ${String(error)}`),
+    )
+  return () => failure
+}
+
 /**
  * Wait for `progress` to reach `target`, failing only when it stops advancing for the hang cap, so
- * a slow host that keeps finishing threads never trips it, or when `failure` reports one. Resolves
- * with the longest gap between two advances.
+ * a slow host that keeps finishing threads never trips it, or at once when `failed` reports a
+ * process that trapped or exited non-zero. Resolves with the longest gap between two advances.
  */
 async function untilAdvanced(
   progress: () => number,
   target: number,
   label: string,
-  failure: () => string | undefined,
+  failed: () => string | undefined,
 ) {
   let seen = progress()
   let advancedAt = performance.now()
   let longestGap = 0
   for (;;) {
-    const failed = failure()
-    if (failed) throw new Error(`${label}: ${failed}`)
     const current = progress()
     const now = performance.now()
+    const failure = failed()
+    if (failure !== undefined)
+      throw new Error(`${label} stopped at ${current} of ${target}: ${failure}`)
     if (current !== seen) {
       longestGap = Math.max(longestGap, now - advancedAt)
       seen = current
@@ -175,11 +197,8 @@ class LimitsPage {
       Promise.all(this.commands.map((command) => command.result)),
       "process exits",
     )
-    for (const result of results)
-      check(
-        result.exit?.kind === "exited" && result.exit.code === 0,
-        `process ended ${JSON.stringify(result.exit)}: ${decoder.decode(result.stderr.bytes)}`,
-      )
+    const failures = results.flatMap((result) => exitFailure(result) ?? [])
+    check(failures.length === 0, failures.join("\n"))
     await until(
       () =>
         this.backings().length === this.commands.length &&
@@ -317,8 +336,9 @@ function allEntered(...processes: ProcessWords[]): boolean {
 }
 
 /**
- * Two processes each spawn and join their full thread cap, round after round, so together they
- * also fill the page's cap. A joined thread's place frees for the next round: no spawn is refused.
+ * Two processes each spawn, cancel and join their full thread cap, round after round, so together
+ * they also fill the page's cap. A canceled thread's place frees for the next round: no spawn is
+ * refused.
  */
 async function storm(page: LimitsPage) {
   const started = performance.now()
@@ -327,17 +347,18 @@ async function storm(page: LimitsPage) {
     processes.push(await page.start(PROGRAMS.storm))
   const threads = MAX_PROCESS_THREADS * STORM_ROUNDS
   const joined = () => processes.reduce((sum, words) => sum + words.word(stormLayout.done), 0)
-  const refused = () => {
+  const exited = watchFailures(page.commands)
+  const failed = () => {
     const answers = processes.map((words) => words.word(stormLayout.refused))
     if (answers.some((answer) => answer !== 0))
-      return `a spawn after a join was refused: ${JSON.stringify(answers)}`
-    return undefined
+      return `a spawn after a canceled join was refused: ${JSON.stringify(answers)}`
+    return exited()
   }
   const longestStallMs = await untilAdvanced(
     joined,
     threads * STORM_PROCESSES,
     "storm threads",
-    refused,
+    failed,
   )
   await page.finish()
   for (const words of processes)
@@ -350,6 +371,8 @@ async function storm(page: LimitsPage) {
     ms: performance.now() - started,
     longestStallMs,
     threadImages: page.images.threadImages,
+    /** Threads whose wait SIGCANCEL ended; the rest saw their round canceled before waiting. */
+    cancelClaims: processes.map((words) => words.word(stormLayout.claims)),
     ledger: ledger(page.runtime.sharedMemory.snapshot()),
     heapBytes: heapBytes(),
   }
