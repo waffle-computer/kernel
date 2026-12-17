@@ -718,6 +718,11 @@ binding has the flag only when bit 0 is set. It shares the source's description 
 but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bits return
 `-EINVAL`.
 
+When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
+description or the new one, as on Linux. It does not fail for that reason. This holds for the
+calls here, for `fcntl`'s flag changes and for the event and epoll calls. Socket calls are the
+exception: they return `-EBADF` when the socket was replaced before the request reached the kernel.
+
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
 remain non-close-on-exec when mode `1` is requested (returning `0` with mode `2` still

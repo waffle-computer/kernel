@@ -229,6 +229,11 @@ export { descriptorSlotAccess, descriptorSlotDescId } from "./descriptor-binding
 let nextTableId = 1
 /** Successful runtime_proc fd results must also be nonnegative WASM i32 values. */
 export const MAX_DESCRIPTOR = 0x7fffffff
+/**
+ * How many replacements of one number a call follows. Each needs another thread to replace the
+ * descriptor between the call's lookup and its request, so only a hostile loop reaches this.
+ */
+export const MAX_REPLACEMENTS_FOLLOWED = 64
 
 export class DescriptorTable {
   private entries = new MapConstructor<number, Binding>()
@@ -474,6 +479,41 @@ export class DescriptorTable {
   get(fd: number): Descriptor | undefined {
     return this.#validate(fd, true)
   }
+  /**
+   * The descriptor at `fd` after the kernel refused a request on `refused` with `ESTALE`: another
+   * thread replaced its slot. The kernel checks that before it acts, so the request did nothing.
+   */
+  reselect(fd: number, refused: Descriptor): Descriptor | undefined {
+    // A slot read can miss the replacement while the kernel publishes the next one, so forget the
+    // refused binding instead of checking it again.
+    this.#evictHeld(fd, refused)
+    return this.#validate(fd)
+  }
+  /**
+   * Run `request` on the descriptor at `fd`, and again on its replacement each time it returns
+   * `-ESTALE`. Returns `-EBADF` when nothing is open there.
+   */
+  withReplacements(fd: number, request: (entry: Descriptor) => number): number {
+    return this.#withReplacements(fd, request)
+  }
+  #withReplacements(fd: number, request: (entry: Binding) => number): number {
+    for (let replaced = 0; replaced < MAX_REPLACEMENTS_FOLLOWED; replaced++) {
+      const entry = this.#validate(fd)
+      if (!entry) return -EBADF
+      const result = request(entry)
+      if (result !== -ESTALE) return result
+      this.#evictHeld(fd, entry)
+    }
+    return -EBADF
+  }
+  /** `#withReplacements` for a request on the slot alone, where `-EBADF` means it is closed. */
+  #withSlot(fd: number, request: (entry: Binding) => number): number {
+    return this.#withReplacements(fd, (entry) => {
+      const result = request(entry)
+      if (result === -EBADF) this.#evictHeld(fd, entry)
+      return result
+    })
+  }
   /** The binding this table holds at `fd`, unvalidated, without adopting a kernel slot. */
   peek(fd: number): Descriptor | undefined {
     return mapGet(this.entries, fd)
@@ -571,6 +611,9 @@ export class DescriptorTable {
       binding.rightsInheriting,
       preopen === undefined ? undefined : { preopen },
     )
+    // Another thread closed or replaced the new slot already. The bind itself is done, and the next
+    // use finds what is there now.
+    if (grant === -EBADF || grant === -ESTALE) return 0
     if (typeof grant === "number") return grant
     this.#applyGrant(binding, grant)
     return 0
@@ -678,6 +721,11 @@ export class DescriptorTable {
     } catch (error) {
       this.recordCleanupFailure(error)
     }
+  }
+  /** Evict `held` if this table still holds it at `fd`. */
+  #evictHeld(fd: number, held: Descriptor): void {
+    const entry = mapGet(this.entries, fd)
+    if (entry === held) this.#evictStale(fd, entry)
   }
   /** Forget the kernel handle `entry` holds without closing its slot, which is gone or replaced. */
   #retireHandle(entry: Binding): void {
@@ -1399,8 +1447,9 @@ export class DescriptorTable {
     return this.#dupLowest(fd, minimum, cloexec)
   }
   #dupLowest(fd: number, minFd: number | undefined, cloexec: boolean): number {
-    const entry = this.#validate(fd)
-    if (!entry) return -EBADF
+    return this.#withSlot(fd, (entry) => this.#dupBinding(entry, minFd, cloexec))
+  }
+  #dupBinding(entry: Binding, minFd: number | undefined, cloexec: boolean): number {
     // Preopen discovery belongs to the binding, not the shared description.
     const binding = this.#binding(entry.description, {
       rightsBase: entry.rightsBase,
@@ -1410,10 +1459,7 @@ export class DescriptorTable {
     binding.resource = entry.resource
     if (this.#control) {
       const bound = this.#bindKernelSlot(binding, true, bindingHandle(entry), { minFd })
-      if (bound >= 0) return this.#commitAllocated(binding)
-      if (bound !== -EBADF && bound !== -ESTALE) return bound
-      this.#evictStale(fd, entry)
-      return -EBADF
+      return bound < 0 ? bound : this.#commitAllocated(binding)
     }
     const minimum = minFd ?? 0
     const target = this.#findDupTarget(minimum)
@@ -1447,9 +1493,13 @@ export class DescriptorTable {
    * On a kernel-attached table the kernel replaces slot `target` in the same turn, whether or not
    * this table had bound it. */
   dupTo(fd: number, target: number, cloexec: boolean): number {
-    const entry = this.#validate(fd)
-    if (!entry || target > this.highestDescriptor) return -EBADF
-    if (fd === target) return target
+    if (target > this.highestDescriptor) return -EBADF
+    if (fd === target) return this.#validate(fd) ? target : -EBADF
+    const placed = this.#withSlot(fd, (entry) => this.#dupBindingTo(entry, target, cloexec))
+    // `target` is past RLIMIT_NOFILE. dup2 reports EBADF, and the source stays open.
+    return placed === -EMFILE ? -EBADF : placed
+  }
+  #dupBindingTo(entry: Binding, target: number, cloexec: boolean): number {
     const binding = this.#binding(entry.description, {
       rightsBase: entry.rightsBase,
       rightsInheriting: entry.rightsInheriting,
@@ -1470,12 +1520,7 @@ export class DescriptorTable {
     }
     if (bound < 0) {
       binding.description.drop()
-      if (bound === -EBADF || bound === -ESTALE) {
-        this.#evictStale(fd, entry)
-        return -EBADF
-      }
-      // `target` is past RLIMIT_NOFILE. dup2 reports EBADF, and the source stays open.
-      return bound === -EMFILE ? -EBADF : bound
+      return bound
     }
     if (replaced) this.#untrackBinding(replaced)
     this.#publish(target, binding)
@@ -1527,16 +1572,14 @@ export class DescriptorTable {
    * (such as login shells marking fds 3..19 `FD_CLOEXEC`) cannot drop the WASI root preopen.
    */
   setCloexec(fd: number, cloexec: boolean): number {
-    const entry = this.#validate(fd)
-    if (!entry) return EBADF
+    const result = this.#withSlot(fd, (entry) => -this.#setBindingCloexec(entry, cloexec))
+    return result < 0 ? -result : 0
+  }
+  #setBindingCloexec(entry: Binding, cloexec: boolean): number {
     const effective = entry.preopen !== undefined ? false : cloexec
     const handle = bindingHandle(entry)
     if (this.#control && entry.kernelFd !== undefined && handle !== undefined) {
       const err = this.#control.setCloexec(handle, effective)
-      if (err === EBADF || err === ESTALE) {
-        this.#evictStale(fd, entry)
-        return err
-      }
       if (err !== 0) return err
       entry.cloexec = effective
       if (!this.#adoptFlagStep(entry, handle)) entry.slotGen = GRANT_STALE
@@ -1550,8 +1593,10 @@ export class DescriptorTable {
    * writer of its grant, and caches the exact result. Returns WASI errno (0 on success).
    */
   setRights(fd: number, base: bigint, inheriting: bigint): number {
-    const entry = this.#validate(fd)
-    if (!entry) return EBADF
+    const result = this.#withSlot(fd, (entry) => -this.#narrowBinding(entry, base, inheriting))
+    return result < 0 ? -result : 0
+  }
+  #narrowBinding(entry: Binding, base: bigint, inheriting: bigint): number {
     if (
       (base & entry.rightsBase) !== base ||
       (inheriting & entry.rightsInheriting) !== inheriting
@@ -1570,12 +1615,9 @@ export class DescriptorTable {
       return 0
     }
     const grant = this.#control.narrowGrant(handle, base, inheriting, { kernelRights: true })
-    if (typeof grant !== "number") {
-      this.#applyGrant(entry, grant)
-      return 0
-    }
-    if (grant === -EBADF || grant === -ESTALE) this.#evictStale(fd, entry)
-    return -grant
+    if (typeof grant === "number") return -grant
+    this.#applyGrant(entry, grant)
+    return 0
   }
   /**
    * Move `source`'s kernel slot to the runtime band when `inTheWay` says its number is one a
@@ -1703,17 +1745,20 @@ export class DescriptorTable {
    * kernel-attached table the kernel moves the slot in one turn.
    */
   renumber(from: number, to: number): boolean {
-    const entry = this.#validate(from)
+    return this.#withReplacements(from, (entry) => this.#renumberBinding(entry, from, to)) === 0
+  }
+  #renumberBinding(entry: Binding, from: number, to: number): number {
     const replaced = this.#validate(to)
-    if (!entry || !replaced) return false
-    if (from === to) return true
-    if (this.#moveKernelSlot(entry, to, replaced) < 0) return false
+    if (!replaced) return -EBADF
+    if (from === to) return 0
+    const moved = this.#moveKernelSlot(entry, to, replaced)
+    if (moved < 0) return moved
     mapDelete(this.entries, from)
     if (from < this.next) this.next = from
     this.#untrackBinding(replaced)
     mapSet(this.entries, to, entry)
     this.#closeEntry(replaced)
-    return true
+    return 0
   }
   /**
    * Move descriptor `from` onto the free number `to`, keeping its description, rights and flags.

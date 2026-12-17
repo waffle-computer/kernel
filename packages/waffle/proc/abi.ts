@@ -9,6 +9,7 @@ import {
   BigIntConstructor,
   ErrorConstructor,
   Int32ArrayConstructor,
+  isInstance,
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
@@ -48,10 +49,17 @@ import {
   describeResource,
   type Descriptor,
   type DescriptorTable,
+  type Resource,
   type Readiness,
   type Stream,
 } from "../core/descriptors.js"
-import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
+import {
+  openedDescriptor,
+  withDescriptor,
+  type OpenedDescriptor,
+} from "../core/wasi/descriptor-call.js"
+import { statusFlags } from "../core/wasi/status-flags.js"
+import { DescriptorSlotChanged } from "../core/relay/endpoint.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -1291,8 +1299,29 @@ export class ProcessABI {
     )
   }
   private io(write: boolean, fd: number, ptr: number, length: number): number {
-    const entry = this.descriptor(fd, write ? WRITE : READ),
-      resource = entry.resource
+    const entry = this.descriptor(fd, write ? WRITE : READ)
+    // A regular file's transfer names no slot identity: the kernel acts on whatever file is at
+    // `fd`. Only the flag read before a write can be refused, which leaves the call to the path
+    // below, so the common case needs no grant scope.
+    const bytes = this.span(ptr, length)
+    if (entry.resource.kind === NodeKinds.FILE && typedArrayLength(bytes) !== 0) {
+      try {
+        return this.fileIO(write, entry.resource, bytes)
+      } catch (error) {
+        if (!isInstance(error, DescriptorSlotChanged)) throw error
+      }
+    }
+    let transferred = 0
+    const { descriptors } = this.options
+    const error = withDescriptor(descriptors, fd >>> 0, write ? WRITE : READ, (entry) => {
+      transferred = this.transfer(write, entry.resource, ptr, length)
+      return 0
+    })
+    return error === 0 ? transferred : -error
+  }
+  private transfer(write: boolean, resource: Resource, ptr: number, length: number): number {
+    // `withDescriptor` already refused a path-only descriptor, which has no right to transfer.
+    if (resource.kind === NodeKinds.PATH) return -ProcessErrno.BADF
     if (resource.kind === NodeKinds.DIRECTORY) return -ISDIR
     const bytes = this.span(ptr, length)
     // An empty socket write still sends, and kernel event FDs require exact minimum byte sizes (EINVAL).
@@ -1327,7 +1356,7 @@ export class ProcessABI {
     if (!write) {
       return fs.tryRead ? fs.tryRead(resource.handle, [bytes]) : fs.read(resource.handle, [bytes])
     }
-    const liveFlags = fs.getFileFlags?.(resource.handle)
+    const liveFlags = statusFlags(fs, resource.handle)
     const isAppend = liveFlags !== undefined ? (liveFlags & 1) !== 0 : resource.append
     if (isAppend) {
       const result = fs.tryAppend

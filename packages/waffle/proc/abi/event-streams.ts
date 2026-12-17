@@ -17,11 +17,17 @@ import {
   type Stream,
 } from "../../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
-import type { EventFdFileSystem, FileHandle, FileSystem } from "../../core/filesystem.js"
+import type {
+  EventFdFileSystem,
+  FileHandle,
+  FileSystem,
+  TimerfdSpecResult,
+} from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { SlotKind } from "../../core/slot-kind.js"
-import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
+import { isOpenedDescriptor } from "../../core/wasi/descriptor-call.js"
+import { statusFlags } from "../../core/wasi/status-flags.js"
 import {
   EVENT_FD_WASI_RIGHTS,
   EVENTFD_UINT64_MAX,
@@ -144,7 +150,7 @@ function readU64FromChunks(chunks: readonly Uint8Array[]): bigint {
 }
 
 function isHandleNonBlock(fs: FileSystem, handle: FileHandle): boolean {
-  const flags = fs.getFileFlags?.(handle) ?? 0
+  const flags = statusFlags(fs, handle) ?? 0
   return (flags & FDFLAG_NONBLOCK) !== 0
 }
 
@@ -672,6 +678,32 @@ export function runTimerfdCreate(
   )
 }
 
+/** Run `request` on the event stream of `kind` at `fd`. Returns its result or a negative errno. */
+function withEventStream(
+  host: EventAbiHost,
+  fd: number,
+  kind: EventStreamKind,
+  right: bigint,
+  request: (kernelHandle: FileHandle) => number,
+): number {
+  return host.descriptors.withReplacements(fd >>> 0, (entry) => {
+    if (!isOpenedDescriptor(entry)) return -EBADF
+    if (!isTaggedEventStream(entry.resource, kind)) return -EINVAL
+    if ((entry.rightsBase & right) === 0n) return -ENOTCAPABLE
+    return request(entry.resource.kernelHandle)
+  })
+}
+
+function writeItimerspec(host: EventAbiHost, ptr: number, spec: TimerfdSpecResult): void {
+  const outView = host.view(ptr, ITIMERSPEC_BYTES)
+  dataViewSetBigInt64(outView, 0, spec.intervalSec, true)
+  dataViewSetInt32(outView, 8, spec.intervalNsec | 0, true)
+  dataViewSetInt32(outView, 12, 0, true)
+  dataViewSetBigInt64(outView, 16, spec.valueSec, true)
+  dataViewSetInt32(outView, 24, spec.valueNsec | 0, true)
+  dataViewSetInt32(outView, 28, 0, true)
+}
+
 export function runTimerfdSettime(
   getHost: () => EventAbiHost,
   fd: number,
@@ -685,33 +717,29 @@ export function runTimerfdSettime(
   if (newPtr >>> 0 === 0) return -EFAULT
   const newView = host.view(newPtr, ITIMERSPEC_BYTES)
   if (oldPtr >>> 0 !== 0) host.view(oldPtr, ITIMERSPEC_BYTES)
-  const entry = openedDescriptor(host.descriptors, fd >>> 0)
-  if (!entry) return -EBADF
-  if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
-  if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE
   const intervalSec = dataViewGetBigInt64(newView, 0, true)
   const intervalNsec = dataViewGetInt32(newView, 8, true)
   const valueSec = dataViewGetBigInt64(newView, 16, true)
   const valueNsec = dataViewGetInt32(newView, 24, true)
-  const res = events.timerfdSettime(
-    entry.resource.kernelHandle,
-    flags | 0,
-    intervalSec,
-    intervalNsec,
-    valueSec,
-    valueNsec,
+  return withEventStream(
+    host,
+    fd,
+    EventStreamKind.TIMERFD,
+    RIGHT_FD_FDSTAT_SET_FLAGS,
+    (kernelHandle) => {
+      const res = events.timerfdSettime(
+        kernelHandle,
+        flags | 0,
+        intervalSec,
+        intervalNsec,
+        valueSec,
+        valueNsec,
+      )
+      if (res.errno !== 0) return -res.errno
+      if (oldPtr >>> 0 !== 0) writeItimerspec(host, oldPtr, res)
+      return 0
+    },
   )
-  if (res.errno !== 0) return -res.errno
-  if (oldPtr >>> 0 !== 0) {
-    const outView = host.view(oldPtr, ITIMERSPEC_BYTES)
-    dataViewSetBigInt64(outView, 0, res.intervalSec, true)
-    dataViewSetInt32(outView, 8, res.intervalNsec | 0, true)
-    dataViewSetInt32(outView, 12, 0, true)
-    dataViewSetBigInt64(outView, 16, res.valueSec, true)
-    dataViewSetInt32(outView, 24, res.valueNsec | 0, true)
-    dataViewSetInt32(outView, 28, 0, true)
-  }
-  return 0
 }
 
 export function runTimerfdGettime(
@@ -724,20 +752,12 @@ export function runTimerfdGettime(
   if (!events) return -ENOSYS
   if (currPtr >>> 0 === 0) return -EFAULT
   host.view(currPtr, ITIMERSPEC_BYTES)
-  const entry = openedDescriptor(host.descriptors, fd >>> 0)
-  if (!entry) return -EBADF
-  if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
-  if ((entry.rightsBase & RIGHT_FD_READ) === 0n) return -ENOTCAPABLE
-  const res = events.timerfdGettime(entry.resource.kernelHandle)
-  if (res.errno !== 0) return -res.errno
-  const outView = host.view(currPtr, ITIMERSPEC_BYTES)
-  dataViewSetBigInt64(outView, 0, res.intervalSec, true)
-  dataViewSetInt32(outView, 8, res.intervalNsec | 0, true)
-  dataViewSetInt32(outView, 12, 0, true)
-  dataViewSetBigInt64(outView, 16, res.valueSec, true)
-  dataViewSetInt32(outView, 24, res.valueNsec | 0, true)
-  dataViewSetInt32(outView, 28, 0, true)
-  return 0
+  return withEventStream(host, fd, EventStreamKind.TIMERFD, RIGHT_FD_READ, (kernelHandle) => {
+    const res = events.timerfdGettime(kernelHandle)
+    if (res.errno !== 0) return -res.errno
+    writeItimerspec(host, currPtr, res)
+    return 0
+  })
 }
 
 export function runSignalfd(
@@ -765,11 +785,14 @@ export function runSignalfd(
     )
   }
   if (fd < 0) return -EBADF
-  const entry = openedDescriptor(host.descriptors, fd >>> 0)
-  if (!entry) return -EBADF
-  if (!isTaggedEventStream(entry.resource, EventStreamKind.SIGNALFD)) return -EINVAL
-  if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE
-  const updated = events.signalfdOpen(entry.resource.kernelHandle, mask, flags | 0)
-  if (typeof updated === "number") return -updated
-  return fd >>> 0
+  return withEventStream(
+    host,
+    fd,
+    EventStreamKind.SIGNALFD,
+    RIGHT_FD_FDSTAT_SET_FLAGS,
+    (kernelHandle) => {
+      const updated = events.signalfdOpen(kernelHandle, mask, flags | 0)
+      return typeof updated === "number" ? -updated : fd
+    },
+  )
 }
