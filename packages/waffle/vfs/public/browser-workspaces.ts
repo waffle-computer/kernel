@@ -178,7 +178,7 @@ function createRemovalOps(
     },
     async removeVolumeDirectory(id) {
       const { removeOpfsVolumeDirectory } = await import("./browser-workspace-disk.js")
-      await removeOpfsVolumeDirectory(id)
+      await removeOpfsVolumeDirectory(id, host.handoffMs)
     },
   }
 }

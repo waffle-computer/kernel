@@ -349,7 +349,8 @@ When `meta` is gone or is another file, the checkpoint fails before it writes, a
 written, created or removed under the path. Pending and later calls reject with `OWNER_LOST`, the
 status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: "storage-lost" }`.
 A volume opened through `workspaces.open()` rejects every later call with the same `OWNER_LOST`
-error. The volume closes its handles and releases the workspace lock. Writes since the last
+error. The volume stops its OPFS I/O Worker, whose exit frees its handles, and releases the workspace
+lock. Writes since the last
 checkpoint are lost. Dispose the runtime and create a new one, which formats a fresh workspace.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory

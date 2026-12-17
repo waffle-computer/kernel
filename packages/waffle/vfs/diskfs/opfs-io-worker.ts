@@ -31,6 +31,7 @@ import {
   opfsExtentFileName,
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
+import { retryHandoff } from "./opfs-handoff.js"
 import { MetaImage } from "./opfs-identity.js"
 import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
@@ -180,9 +181,6 @@ interface OpfsSyncFileHandle {
   createSyncAccessHandle(): Promise<OpfsSyncAccessHandle>
   getFile(): Promise<unknown>
 }
-
-/** Wait between attempts to open a sync handle that another handle may hold. */
-const SYNC_HANDLE_RETRY_MS = 20
 
 /** Requests that change the volume: its incarnation writes the open-intent token before the first. */
 const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
@@ -615,13 +613,12 @@ export class OpfsIoWorkerEngine {
     budgetMs: number,
     onContention: HandleOpenCode,
   ): Promise<OpfsSyncAccessHandle> {
-    const deadline = performance.now() + budgetMs
     let contendedOnly = true
     let announced = false
-    for (;;) {
-      try {
-        return await file.createSyncAccessHandle()
-      } catch (error) {
+    return retryHandoff(() => file.createSyncAccessHandle(), {
+      deadline: performance.now() + budgetMs,
+      aborted: () => this.handoffAborted,
+      retry: async (error) => {
         const failure = await this.classifyOpenFailure(file, error)
         if (failure === OpenFailure.FATAL) throw error
         const detail = storageErrorDetail(error, path)
@@ -633,10 +630,13 @@ export class OpfsIoWorkerEngine {
           announced = true
           this.notify?.({ type: OpfsMessage.HANDOFF_WAIT, detail })
         }
-        if (await this.retryBefore(deadline)) continue
-        throw new OpfsHandleOpenError(this.handoffEnd(contendedOnly, onContention), detail)
-      }
-    }
+      },
+      expired: (error) =>
+        new OpfsHandleOpenError(
+          this.handoffEnd(contendedOnly, onContention),
+          storageErrorDetail(error, path),
+        ),
+    })
   }
 
   /**
@@ -668,14 +668,6 @@ export class OpfsIoWorkerEngine {
       if (this.contentionName === probe) this.contentionName = undefined
       return undefined
     })
-  }
-
-  /** Wait out one retry interval; false once `deadline` has passed or the wait was aborted. */
-  private async retryBefore(deadline: number): Promise<boolean> {
-    if (!this.handoffAborted && performance.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, SYNC_HANDLE_RETRY_MS))
-    }
-    return !this.handoffAborted && performance.now() < deadline
   }
 
   private handoffEnd(contendedOnly: boolean, onContention: HandleOpenCode): HandleOpenCode {

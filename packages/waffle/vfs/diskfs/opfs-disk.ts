@@ -386,6 +386,9 @@ export class OpfsExtentDisk implements ExtentDisk {
    * rejects with that loss.
    */
   async close(): Promise<void> {
+    // Only the first close reports a loss: a later one, or one after a loss that arrived once the
+    // disk had ended, has nothing left to fail.
+    if (this.closed) return
     this.end("OPFS disk closed")
     if (this.lost) throw this.lost
   }
@@ -593,15 +596,27 @@ function coalesceWriteRuns(
 export interface PageOpfsControl {
   /**
    * Ask the page to stop its I/O Worker. The Worker's handles go only with it, so retirement
-   * settles once the page confirms the stop, and the workspace lock stays held until then. A page
-   * that is gone took this kernel Worker, and the lock, with it.
+   * settles once the page proves the stop, and the workspace lock stays held until then. It
+   * rejects with {@link unprovenStopError} once the page cannot prove the stop: the handles may
+   * still be open, so the lock stays held. A stop whose `terminate()` threw is retried when the
+   * page disposes, and settles then. A page that is gone took this kernel Worker, and the lock,
+   * with it.
    */
   retire(): Promise<void>
 }
 
+/** The I/O Worker's stop cannot be proven, so its handles, and the workspace lock, stay held. */
+export function unprovenStopError(cause?: unknown): VfsErrnoError {
+  const reason = cause instanceof Error ? `: ${cause.message}` : ""
+  return new VfsErrnoError(
+    Errno.EIO,
+    `OPFS I/O Worker stop is unproven${reason}; its handles may still be open, so the workspace stays locked`,
+  )
+}
+
 /**
- * Report "lost" or "unavailable" from the page as Worker loss and remember the page's "retired"
- * confirmation.
+ * Report "lost" or "unavailable" from the page as Worker loss, and settle retirement on the page's
+ * "retired" proof or "unproven" refusal.
  */
 export function pageOpfsControl(
   port: MessagePort,
@@ -609,10 +624,13 @@ export function pageOpfsControl(
   onRetired?: () => void,
 ): PageOpfsControl {
   const stopped = Promise.withResolvers<void>()
+  void stopped.promise.catch(() => {})
   port.onmessage = (event: MessageEvent<unknown>) => {
     if (event.data === OpfsMessage.RETIRED) {
       stopped.resolve()
       onRetired?.()
+    } else if (event.data === OpfsMessage.UNPROVEN) {
+      stopped.reject(unprovenStopError())
     } else {
       onLost(event.data === OpfsMessage.UNAVAILABLE)
     }

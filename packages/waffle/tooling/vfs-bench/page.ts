@@ -170,8 +170,8 @@ async function saveSession(guest: Guest, request: BenchRequest): Promise<Workloa
 
 /**
  * Write a 64 MiB file, so the volume's I/O Worker holds a handle on each of its extents and on
- * `meta`, make it durable, then time the kernel's disposal: its final commit, its volume's close
- * and the proven stop of both Workers.
+ * `meta`, and make it durable. Then time the kernel's disposal of the clean volume: its close and
+ * the proven stop of both Workers.
  */
 async function disposeSession(guest: Guest, request: BenchRequest): Promise<WorkloadSample[]> {
   const fs = await reopened(request.backend, `vfs-bench-${request.tag}-dispose`)

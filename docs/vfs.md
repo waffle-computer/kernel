@@ -159,25 +159,27 @@ away under either `onBusy` setting. A named root outside the catalog is still fo
 open. A removal that lands while the mount waits for the lock is caught by the second check, so
 the mount never opens a removed workspace.
 
-A close completes when the OPFS I/O worker replies that it closed its handles. The worker reports
-progress while it closes them. If it sends nothing for 10 seconds, whether the close is still queued
-or under way, the close fails with `EIO`. The kernel then retires that volume’s worker, fails its
-pending I/O, and releases its workspace lock. When the page owns that worker, the lock stays held
-until the page confirms it stopped the worker, so the next owner never opens the volume while the
-old worker still holds its handles.
-The volume's share of the runtime OPFS handle budget stays reserved until the same point.
+A close ends the volume's disk after its final commit and fails any I/O still pending. It does not
+close the OPFS handles one by one: the page stops the volume's OPFS I/O worker, and the browser
+frees every handle the worker held when it exits. The workspace lock stays held until the page
+proves that exit, so the next owner never opens the volume while the old worker still holds its
+handles. When the page cannot prove it, the close fails with `EIO` and the lock stays held until
+the kernel worker exits. The volume's share of the runtime OPFS handle budget stays reserved until
+the same point.
 
-After a lock handoff, the previous owner's worker may still be closing its OPFS handles. Each sync
+After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it
 is first used, waits for its file for up to `workspaceOwnership.handoffTimeoutMs` (default 20
 seconds), counted from the start of that open. Workspace catalog files and the page's own volume
 opens, such as the one `workspaces.remove` makes, wait the default 20 seconds. While the runtime
 starts, the first contention on a file is reported as the `storage-handoff` startup stage, with
 the browser's error as `detail`. Aborting `workspaceOwnership.signal`, disposing the runtime, or
-closing the volume ends the wait at once, and a close request never queues behind it.
+closing the volume ends the wait at once. Removing a workspace's directory, in `workspaces.remove`
+or `workspaces.eraseCorrupt`, waits out a handle still open below it for the default 20 seconds the
+same way, then fails `STORAGE_HANDOFF_TIMEOUT`.
 
 Holding the lock means no live owner can hold these files, so contention here is a predecessor
-still closing, never another tab. Chromium and Firefox report contention as
+still releasing its handles, never another tab. Chromium and Firefox report contention as
 `NoModificationAllowedError`. WebKit reports it as `InvalidStateError`, which Chromium also raises
 for unrelated failures. The first `InvalidStateError` an I/O worker meets starts a one-time probe:
 the worker holds a sync handle on a new scratch file, `waffle-contention-probe-<uuid>` in the OPFS

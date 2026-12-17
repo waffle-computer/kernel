@@ -231,7 +231,8 @@ export interface OpfsVolumeOpen {
   readonly create: boolean
   readonly spec: KernelWorkerMountConfig
   readonly openSignal: AbortSignal
-  readonly releaseLock: (() => void) | undefined
+  /** The workspace lock the kernel took, shared with the volume: whoever ends it clears `release`. */
+  readonly lock: WorkspaceLockHold
   readonly onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
 }
 
@@ -244,7 +245,7 @@ export async function openOpfsVolume(
   host: OpfsVolumeHost,
   request: OpfsVolumeOpen,
 ): Promise<OpenedDisk> {
-  const { workspace, create, spec, openSignal, releaseLock, onHandoffWait } = request
+  const { workspace, create, spec, openSignal, lock, onHandoffWait } = request
   if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
   const io = await host.page.volume(spec.opfs, openSignal)
   if (io.ownerRuntimeId !== host.ownerRuntimeId) {
@@ -269,6 +270,7 @@ export async function openOpfsVolume(
   const control = pageOpfsControl(io.opfsControl, onLost, () => {
     disk?.markRetired()
   })
+  let workerStopped = false
   const close = async () => {
     retiring = true
     try {
@@ -276,19 +278,21 @@ export async function openOpfsVolume(
     } finally {
       io.opfsPort.close()
       await control.retire()
+      workerStopped = true
     }
   }
-  const lock: WorkspaceLockHold = { release: releaseLock }
   let closing: Promise<void> | undefined
-  // The volume's one close, whoever asks first: the lock goes only once the page has confirmed the
-  // I/O Worker, and with it every handle on the volume, stopped.
+  // The volume's one close, whoever asks first: the lock goes only once the page has proven the
+  // I/O Worker, and with it every handle on the volume, stopped. A stop it cannot prove keeps the
+  // lock until this kernel Worker exits.
   const closeDisk = () =>
     (closing ??= close().finally(() => {
-      lock.release?.()
+      if (workerStopped) lock.release?.()
       lock.release = undefined
     }))
-  // The I/O Worker found the volume's storage gone. Close the volume so its handles on the old
-  // files close and the lock goes, then report the loss unless the volume was already closing.
+  // The I/O Worker found the volume's storage gone. Close the volume so its I/O Worker stops, its
+  // handles on the old files go with it and the lock follows, then report the loss unless the
+  // volume was already closing.
   const onStorageLost = (error: Error) => {
     const closingAlready = retiring || disk?.closing === true || host.retiring(closeDisk)
     void closeDisk().catch(() => {})
@@ -312,7 +316,7 @@ export async function openOpfsVolume(
       signal,
     })
   } catch (error) {
-    await close().catch(() => {})
+    await closeDisk().catch(() => {})
     throw error
   }
   return {

@@ -195,9 +195,13 @@ while the underlying behavior persists.
 
 - **Site.** Closing a volume never closes its OPFS sync access handles one by one: the kernel ends
   the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
-  and handle reservation are held until that Worker's exit is proven.
-  [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts) and
-  [volume open](../packages/waffle/vfs/worker/disk-open.ts).
+  and handle reservation are held until that Worker's exit is proven. A stop the page cannot prove
+  fails the close with `EIO` and keeps the lock. The browser may release a stopped Worker's handles
+  a moment after its exit is proven, so removing a volume directory waits out
+  `NoModificationAllowedError` within the handoff budget, as a sync handle open does.
+  [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts),
+  [volume open](../packages/waffle/vfs/worker/disk-open.ts) and
+  [handoff wait](../packages/waffle/vfs/diskfs/opfs-handoff.ts).
 - **Evidence.** Reproduced on Linux with Playwright and Firefox 159.0, profile on a disk-backed
   btrfs volume. Each `FileSystemSyncAccessHandle.close()` in a Worker blocked for 22 to 45 ms
   (median) whether the handle was clean, read, flushed or dirty; 33 closes took 0.75 to 1.4 s. With

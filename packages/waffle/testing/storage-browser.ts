@@ -628,7 +628,51 @@ async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Pro
   }
 }
 
+/**
+ * Remove a catalog workspace as soon as the runtime holding handles on several of its extents is
+ * disposed. Disposal proves the I/O Worker exited; the browser may still be releasing its handles
+ * on its storage thread, which the removal waits out.
+ */
+async function removeAfterDispose(worker: string | URL): Promise<void> {
+  const api = createOpfsWorkspacesApi({
+    channelName: `waffle-storage-remove-${crypto.randomUUID()}`,
+    opfsSource: { worker },
+  })
+  const info = await api.create({ name: "remove-after-dispose" })
+  try {
+    const fs = new SharedFilesystem({
+      worker: () => new Worker(worker, { type: "module" }),
+      opfsIo: () =>
+        new Worker(new URL("#opfs-io", new URL(worker, location.href)), { type: "module" }),
+    })
+    await fs.ready()
+    await fs.mounts.mount({ type: "diskfs", at: "/w", workspace: info.id, createMountPoint: true })
+    for (let file = 0; file < SPREAD_FILES; file++)
+      await fs.writeFile(`/w/spread-${file}.bin`, spreadBytes(file))
+    await fs.sync()
+    await fs.dispose()
+    await api.remove(info.id)
+    const disks = await (
+      await navigator.storage.getDirectory()
+    ).getDirectoryHandle(DISKFS_OPFS_ROOT)
+    const left = await disks.getDirectoryHandle(info.id).then(
+      () => true,
+      () => false,
+    )
+    check(!left, "Removal right after disposal left the volume directory")
+  } finally {
+    await removeOpfsDirectoryEntry(info.id).catch(() => {})
+  }
+}
+
 const workspaceCases: readonly WorkspaceCase[] = [
+  {
+    label: "removes a workspace right after the runtime holding its extents disposes",
+    workspaces: 0,
+    async run(_open, _measure, _workspace, fixture) {
+      await removeAfterDispose(fixture(0).filesystemWorkerURL)
+    },
+  },
   {
     label: "racing catalog mounts with two then eight isolated volumes",
     workspaces: 0,

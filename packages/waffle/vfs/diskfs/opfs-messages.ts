@@ -12,6 +12,8 @@ export const OpfsMessage = {
   HANDOFF_ABORT: "handoff-abort",
   RETIRE: "retire",
   RETIRED: "retired",
+  /** Page to kernel: the I/O Worker's stop cannot be proven, so its handles may still be open. */
+  UNPROVEN: "unproven",
   LOST: "lost",
   UNAVAILABLE: "unavailable",
 } as const
@@ -40,9 +42,7 @@ export const DEFAULT_RUNTIME_OPFS_HANDLES = 32
  */
 export const DEFAULT_HANDOFF_TIMEOUT_MS = 20_000
 /**
- * How long an I/O Worker may stay silent on a queued request: a full pool of dirty handles plus
- * message delivery. A closing disk restarts it on each close notice, so only a Worker that stops
- * reporting counts as hung; the close itself completes on the Worker's reply. A close aborts
- * handoff waits first.
+ * How long the page waits for an I/O Worker to answer a handle trim: flushing and closing a full
+ * pool of dirty handles, plus message delivery. A Worker that stays silent keeps its whole grant.
  */
 export const OPFS_QUEUE_WAIT_MS = 10_000
