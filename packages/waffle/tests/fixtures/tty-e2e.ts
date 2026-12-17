@@ -1,5 +1,4 @@
 import type { RuntimeTerminal } from "../../core/terminal-handle.js"
-import { TTY_MASTER_INGRESS_CAP, TTY_READABLE_CAP } from "../../proc/tty/table.js"
 import { createRuntime, type Runtime, type WorkerSource } from "../../runtime.js"
 import { TTY, TTY_SCENARIOS } from "./tty-paths.js"
 
@@ -18,13 +17,25 @@ export type TtyReports = Record<string, readonly number[]>
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-/** A raw-mode slave that reads nothing holds its master ingress ring plus its readable queue. */
-const TTY_INPUT_CAPACITY = TTY_MASTER_INGRESS_CAP + TTY_READABLE_CAP
+/**
+ * A raw-mode slave that reads nothing holds its master ingress ring plus its readable queue,
+ * `TTY_MASTER_INGRESS_CAP + TTY_READABLE_CAP` in `proc/tty/table.ts`. The fixture is also bundled
+ * against the published package, which does not export them, so `tty-runtime.test.ts` checks
+ * that this sum matches.
+ */
+export const TTY_INPUT_CAPACITY = 131_072
 const INPUT_BLOCK_BYTES = 4096
 const INPUT_BLOCK_BYTE = 97
 const SENTINEL_BYTE = 33
-/** Ends a wait that must settle with a clear error instead of hanging the page. */
-const HANG_CAP_MS = 30_000
+/**
+ * Ends a wait that must settle with a clear error instead of hanging the page. It stays well
+ * below the Bun suite's own timeout, so a hang reports which wait it was.
+ */
+const HANG_CAP_MS = 10_000
+/** Slack over one refusal per block that a fill may meet before it counts as no progress. */
+const FILL_REFUSAL_SLACK = 4
+/** Refused writes a fill may meet: a refusal waits for one acknowledgement, which frees room. */
+const MAX_FILL_REFUSALS = (TTY_INPUT_CAPACITY / INPUT_BLOCK_BYTES) * FILL_REFUSAL_SLACK
 /** Gives a premature `writable()` wake time to show; a slow host only keeps it pending longer. */
 const PENDING_WRITABLE_WINDOW_MS = 50
 
@@ -170,13 +181,20 @@ async function withinHangCap<T>(promise: Promise<T>, label: string): Promise<T> 
  * Write until the slave's input queues are full. Below capacity a refused write only means
  * the owner has not yet acknowledged earlier writes, which still count against the master
  * ingress ring, so writable() must resolve. No wall-clock window decides how much is accepted.
+ * Refusals are counted rather than timed: a writable() that wakes without making room could
+ * otherwise spin on microtasks where no timer can end it. The caller bounds the whole fill.
  */
 async function fillTerminalInput(tty: RuntimeTerminal, block: Uint8Array): Promise<number> {
   let accepted = 0
+  let refusals = 0
   while (accepted < TTY_INPUT_CAPACITY) {
     const written = tty.write(block)
     accepted += written
-    if (written === 0) await withinHangCap(tty.writable(), "writable() below input capacity")
+    if (written > 0) continue
+    refusals++
+    if (refusals > MAX_FILL_REFUSALS)
+      throw new Error(`write refused ${refusals} times below input capacity at ${accepted} bytes`)
+    await tty.writable()
   }
   return accepted
 }
@@ -213,7 +231,10 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
     await readUntilText(reader2, acc, "HOLD\r\n")
 
     const block = new Uint8Array(INPUT_BLOCK_BYTES).fill(INPUT_BLOCK_BYTE)
-    const accepted = await fillTerminalInput(tty2, block)
+    const accepted = await withinHangCap(
+      fillTerminalInput(tty2, block),
+      "filling the terminal input to capacity",
+    )
     // Full: write refuses, and writable() stays pending until the guest reads. A correct
     // terminal never resolves it here, so the window cannot fail on a slow host.
     const refusedAtCapacity = tty2.write(block) === 0
