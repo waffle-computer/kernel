@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeRealm, PipeStreams as Streams, plainRealm } from "./fixtures/pipe-interleave.ts"
 
 const AGAIN = -6
@@ -220,7 +221,7 @@ test("a zero-timeout process poll that overlaps a delivery reports the bytes a r
   const { reader, supervisor } = await parkedDelivery()
   const poll = new GatedWorker("pipe-scan-worker.ts")
   try {
-    await poll.start({ handle: reader.handle(), poll: true })
+    await poll.start({ handle: reader.handle(), operation: "poll" })
     poll.set(1)
     // State 2 here would be a poll that returned while the handoff was still open.
     expect(poll.until(2, 3)).toBe(3)
@@ -231,6 +232,49 @@ test("a zero-timeout process poll that overlaps a delivery reports the bytes a r
   } finally {
     supervisor.terminate()
     poll.terminate()
+  }
+}, 30_000)
+
+/** `parkedDelivery` whose reader took every byte and whose last writer then closed, with that
+ * reader's next nonblocking read started in a worker while the handoff is still open. */
+async function readAtParkedEnd() {
+  const { pipe, writer, reader, streams, supervisor } = await parkedDelivery()
+  const read = new GatedWorker("pipe-scan-worker.ts")
+  await read.start({ handle: reader.handle(), operation: "read" })
+  expect(streams.take(reader, 4)).toBe(4)
+  writer.close()
+  read.set(1)
+  return { pipe, supervisor, read }
+}
+
+// The pipe is empty and closed, but the parked supervisor still counts the bytes the reader
+// took. A nonblocking read has no later wake to wait for, so EAGAIN here would hide the end.
+test("a nonblocking read after the last close reports EOF although a delivery is finishing", async () => {
+  const { supervisor, read } = await readAtParkedEnd()
+  try {
+    // State 2 here would be a read that returned while the handoff was still open.
+    expect(read.until(2, 3)).toBe(3)
+    supervisor.set(2)
+    supervisor.until(2)
+    read.until(2)
+    expect(read.result).toBe(0)
+  } finally {
+    supervisor.terminate()
+    read.terminate()
+  }
+}, 30_000)
+
+test("disposing the pipe releases a read waiting out a handoff that never ends", async () => {
+  const { pipe, supervisor, read } = await readAtParkedEnd()
+  try {
+    expect(read.until(2, 3)).toBe(3)
+    supervisor.terminate()
+    pipe.dispose()
+    read.until(2)
+    expect(read.result).toBe(AGAIN)
+  } finally {
+    supervisor.terminate()
+    read.terminate()
   }
 }, 30_000)
 
@@ -249,6 +293,24 @@ test("disposing the pipe releases a reader waiting out a handoff that never ends
     expect(scan.until(2)).toBe(2)
     // nbytes 0, readable and hangup: the readiness of a closed read endpoint.
     expect({ nbytes: scan.result, flags: scan.detail }).toEqual({ nbytes: 0, flags: 0b11 })
+  } finally {
+    supervisor.terminate()
+    scan.terminate()
+  }
+}, 30_000)
+
+// The kernel's epoll scan has no endpoint to close, so only disposal can release it.
+test("disposing the pipe releases an epoll scan waiting out a handoff that never ends", async () => {
+  const { pipe, reader, supervisor } = await parkedDelivery()
+  const scan = new GatedWorker("pipe-scan-worker.ts")
+  try {
+    await scan.start({ handle: reader.handle(), operation: "epoll" })
+    scan.set(1)
+    expect(scan.until(2, 3)).toBe(3)
+    supervisor.terminate()
+    pipe.dispose()
+    expect(scan.until(2)).toBe(2)
+    expect(scan.result & PollEvent.POLLHUP).toBe(PollEvent.POLLHUP)
   } finally {
     supervisor.terminate()
     scan.terminate()

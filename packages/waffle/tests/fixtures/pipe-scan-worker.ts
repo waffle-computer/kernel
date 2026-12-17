@@ -1,18 +1,23 @@
 import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { DescriptorTable } from "../../core/descriptors.js"
+import { RIGHT_FD_READ } from "../../core/rights.js"
 import { TestVfs } from "../vfs-test-fs.js"
 import { ProcessABI } from "../../proc/abi.js"
 import type { PipeEndpointHandle } from "../../proc/pipes.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
 
-/** A reader's readiness scan in its own thread. With `stop` it stops once at one atomic load of
- * the pipe buffer (its byte offset and index, and whether to stop before or after the load) so
- * the supervisor can move bytes while the scan is in progress. With `poll` the scan is the
- * reader's process making a zero-timeout runtime_proc.poll on it, then reading up to 8 bytes.
- * Gate words: 0 is set by the test (1 scan, 2 resume), 1 by this worker (1 stopped, 3 waiting
- * for a relay handoff to end, 2 done). Word 2 holds the scan's nbytes (with `poll`, the poll's
- * event count) and word 3 its readable and hangup flags as bits 0 and 1 (with `poll`, the
- * read's result). */
+/** A reader's scan in its own thread. With `stop` it stops once at one atomic load of the pipe
+ * buffer (its byte offset and index, and whether to stop before or after the load) so the
+ * supervisor can move bytes while the scan is in progress. `operation` is what it runs, and the
+ * results it leaves in gate words 2 and 3:
+ * - `readiness` (the default): the endpoint's readiness; nbytes, then its readable and hangup
+ *   flags as bits 0 and 1.
+ * - `poll`: the reader's process makes a zero-timeout runtime_proc.poll, then reads up to 8 bytes;
+ *   the poll's event count, then the read's result.
+ * - `read`: one nonblocking read of up to 8 bytes; its result.
+ * - `epoll`: the pipe-wide epoll scan for a read end; its event mask.
+ * Gate word 0 is set by the test (1 scan, 2 resume), word 1 by this worker (1 stopped, 3 waiting
+ * for a relay handoff to end, 2 done). */
 interface ScanStop {
   byteOffset: number
   index: number
@@ -23,7 +28,7 @@ interface ScanMessage {
   handle: PipeEndpointHandle
   gate: Int32Array
   stop?: ScanStop
-  poll?: boolean
+  operation?: "readiness" | "poll" | "read" | "epoll"
 }
 
 const isolated = import("./pipes-intrinsics.ts").then(({ isolatedPipes }) => isolatedPipes())
@@ -32,6 +37,7 @@ const ALL = (1n << 29n) - 1n
 const SUBSCRIPTIONS = 256
 const EVENTS = 512
 const BYTES = 4096
+const READ_BYTES = 8
 
 function publish(gate: Int32Array, state: number): void {
   Atomics.store(gate, 1, state)
@@ -70,7 +76,7 @@ function pollThenRead(reader: Parameters<DescriptorTable["open"]>[0]): [number, 
     view.setUint32(SUBSCRIPTIONS + 4, fd, true)
     view.setBigUint64(SUBSCRIPTIONS + 8, 1n, true)
     const events = abi.imports.poll!(SUBSCRIPTIONS, 1, 0, EVENTS)
-    return [events, abi.imports.read!(fd, BYTES, 8)]
+    return [events, abi.imports.read!(fd, BYTES, READ_BYTES)]
   } finally {
     descriptors.dispose()
     fs.close()
@@ -83,6 +89,14 @@ self.onmessage = async ({ data }: MessageEvent<ScanMessage>) => {
   const reader = pipes.attachPipeEndpoint(data.handle)
   const { gate, stop } = data
   const { load, wait } = atomics
+  const scan = (): [number, number] => {
+    if (data.operation === "poll") return pollThenRead(reader)
+    if (data.operation === "read") return [reader.tryRead([new Uint8Array(READ_BYTES)]), 0]
+    if (data.operation === "epoll")
+      return [new pipes.SharedPipe(data.handle).epollState(RIGHT_FD_READ).mask, 0]
+    const state = reader.readiness()
+    return [state.nbytes ?? -1, Number(state.readable) | (Number(state.hangup) << 1)]
+  }
   let stopped = false
   let waited = false
   const pause = () => {
@@ -111,15 +125,9 @@ self.onmessage = async ({ data }: MessageEvent<ScanMessage>) => {
   }) as typeof Atomics.wait
   self.postMessage("ready")
   Atomics.wait(gate, 0, 0)
-  if (data.poll) {
-    const [events, read] = pollThenRead(reader)
-    Atomics.store(gate, 2, events)
-    Atomics.store(gate, 3, read)
-  } else {
-    const state = reader.readiness()
-    Atomics.store(gate, 2, state.nbytes ?? -1)
-    Atomics.store(gate, 3, Number(state.readable) | (Number(state.hangup) << 1))
-  }
+  const [result, detail] = scan()
+  Atomics.store(gate, 2, result)
+  Atomics.store(gate, 3, detail)
   atomics.load = load
   atomics.wait = wait
   publish(gate, 2)
