@@ -136,6 +136,11 @@ export interface OwnerRoot {
   bootOutcome?: BootOutcome
   /** Invoked whenever `ProcessOwner` publishes a waitable signal `signal` on logical `pid`. */
   readonly onSignalPublished?: (pid: number, signal: number) => void
+  /**
+   * Invoked when a secondary of row `pid` gained a process signal, the lowest `signal`, outside a
+   * send (a mask, disposition or thread change), so the page wakes its supervised wait.
+   */
+  readonly onSignalRouted?: (pid: number, signal: number) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */

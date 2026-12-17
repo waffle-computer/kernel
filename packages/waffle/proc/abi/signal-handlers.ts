@@ -44,6 +44,7 @@ import {
   isLocalSignalScopeFor,
   JOB_CONTROL_SIGNALS_MASK,
   PendingSource,
+  pendingSignalBits,
   processKillPending,
   requestSignal,
   setSignalDisposition,
@@ -54,19 +55,24 @@ import {
   claimedSignalPending,
   stopsByDefault,
   takeMaskedPendingSignalWithInfo,
+  SIGNAL_BLOCKED,
   takeSignalWithInfo,
   threadSignalHint,
+  threadSignalSet,
   type SignalTransport,
   type SignalView,
   SignalAction,
   SignalDispositionOutcome,
 } from "../signals.js"
 import {
+  isStandardClaim,
   MAX_HOST_TIMEOUT_MS,
   RAW_TIMESPEC_BYTES,
   SiCode,
-  type ClaimedQueuedSignal,
+  type ClaimedSignalInfo,
 } from "../owner/timer-codec.js"
+import type { ThreadSignalWaitClaim } from "../owner/thread-codec.ts"
+import { MAIN_THREAD_ID } from "../directory/arbiter.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 
 export { RuntimeSignalMode }
@@ -201,13 +207,17 @@ interface ClaimedStandardSignal {
 interface ClaimedManagedQueuedSignal {
   readonly signal: number
   readonly source: typeof PendingSource.QUEUED
-  readonly queued: ClaimedQueuedSignal
+  readonly queued: ClaimedSignalInfo
 }
 
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
 /** Today's 24-byte record carries the sender and value; the sender uid reaches only `signalfd`. */
-function writeQueuedSiginfo(view: DataView, queued: ClaimedQueuedSignal): void {
+function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
+  if (isStandardClaim(queued)) {
+    writeRawSiginfo(view, queued.code, queued.pid, queued.status)
+    return
+  }
   if (queued.code !== SiCode.SI_TIMER) {
     writeRawSiginfo(view, queued.code, queued.pid, 0, queued.value)
     return
@@ -264,6 +274,8 @@ interface SigtimedwaitContext {
   readonly deadlineNs: bigint | undefined
   readonly readNow: (clockId: SupportedClock) => bigint
   readonly claimMasked: (mask: bigint) => ClaimedManagedSignal | null
+  /** The caught signals the image could take now: the cells' on the main image, the hint's on a secondary. */
+  readonly deliverable: () => bigint
 }
 
 /**
@@ -288,7 +300,7 @@ function runSigtimedwaitWait(ctx: SigtimedwaitContext): number {
     if (processKillPending(ctx.host.signalView.signals)) {
       throw new RestartError(RestartClass.NOHAND)
     }
-    const deliverable = deliverableSignalSet(ctx.host.signalView.signals.signalState)
+    const deliverable = ctx.deliverable()
     if ((deliverable & ctx.waitMask) !== 0n) continue
     if (deliverable !== 0n) {
       throw new RestartError(RestartClass.NOHAND)
@@ -318,9 +330,13 @@ interface ManagedSignalService {
   defaultSignal(pid: number, signal: number): void
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
-  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedQueuedSignal | null
+  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedSignalInfo | null
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending?(): bigint
+  /** A secondary's `sigtimedwait` claim: the lowest of `set` pending on it, then on the process. */
+  threadSignalWait?(set: bigint): ThreadSignalWaitClaim | undefined
+  /** `thread_kill` within the caller's process; returns 0 or a negated errno. */
+  threadKill?(selector: number, signal: number): number
   isBooted?(): boolean
 }
 
@@ -335,8 +351,9 @@ export interface ManagedSignalBackendOptions {
   readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
   readonly nowNs?: (clockId: SupportedClock) => bigint
   /**
-   * Which pending signals the image takes. A shared secondary takes only the signals sent to it
-   * (`thread_kill`), which the process owner holds; an own-memory member takes none.
+   * Which pending signals the image takes. A shared secondary takes those the process owner
+   * holds for it: sent to it (`thread_kill`), or the process's routed to it. An own-memory member
+   * takes none.
    */
   readonly signalClaim?: SignalClaim
   readonly inChildMode: () => boolean
@@ -421,6 +438,7 @@ function applyManagedMaskSet(
       : changeSignalMask(state, baseHow, set, host.signalView.signals.interrupt)
   if (oldView) dataViewSetBigUint64(oldView, 0, change.previous, true)
   if (change.fatal) return { result: defaultSignal(change.fatal), previous: change.previous }
+  if (set !== undefined) retargetNewlyBlocked(host, set & ~change.previous)
   if (!host.inChildMode() && change.stop) {
     requestSignal(host.signalView.signals, change.stop, false)
     host.notifySignalPublished?.(change.stop)
@@ -428,6 +446,24 @@ function applyManagedMaskSet(
     host.afterJobControlAction()
   }
   return { result: 0, previous: change.previous }
+}
+
+/**
+ * The main image's local `SIG_BLOCK` just blocked `blocked`. A shared signal among them that was
+ * already pending may have been left for the main image alone, so an empty `SIG_BLOCK` through
+ * the owner lets it route the signal to a secondary that leaves it unblocked (Linux's
+ * `retarget_shared_pending`). Checking after the CAS closes the race with a publisher: one that
+ * published before it is seen here, and one after it sees the signal blocked and routes it.
+ */
+function retargetNewlyBlocked(host: ManagedSignalBackendOptions, blocked: bigint): void {
+  if (blocked === 0n || host.inChildMode() || !host.service.signalMask) return
+  if ((pendingSignalBits(host.signalView.signals.signalState) & blocked) === 0n) return
+  try {
+    host.service.signalMask(host.pid, SignalMaskHow.BLOCK, 0n)
+  } catch (error) {
+    host.checkFatal()
+    throw error
+  }
 }
 
 /**
@@ -586,6 +622,20 @@ export function createManagedSignalBackend(
     return 0
   }
 
+  /**
+   * `raise` of a signal the main image blocks, sent through the owner as `thread_kill(1, sig)`:
+   * it stays the main image's own (`SI_TKILL`), so no secondary takes it from the process. Without
+   * a process owner the process has no secondary, and `-ENOSYS` sends it the local way.
+   */
+  const raiseBlockedOnMain = (sig: number): number => {
+    if (host.inChildMode() || !host.service.threadKill) return -ENOSYS
+    if ((controlLoad(host.signalView.signals.signalState, sig) & SIGNAL_BLOCKED) === 0)
+      return -ENOSYS
+    const result = host.service.threadKill(MAIN_THREAD_ID, sig)
+    host.checkFatal()
+    return result
+  }
+
   const raiseStandardSignal = (sig: number): number => {
     if (
       !host.inChildMode() &&
@@ -597,6 +647,8 @@ export function createManagedSignalBackend(
       dispatchIfDeliverable()
       return 0
     }
+    const directed = raiseBlockedOnMain(sig)
+    if (directed !== -ENOSYS) return directed
     const localScope =
       host.signalView.onTerminalSignal === undefined &&
       isLocalSignalScopeFor(host.service, host.pid)
@@ -762,6 +814,23 @@ export function createManagedSignalBackend(
       return -EINTR
     })
 
+  /**
+   * A secondary's `sigtimedwait` claim: the owner takes the lowest signal of `waitMask` from the
+   * thread's own set, then from the process's shared set.
+   */
+  const claimThreadWaited = (waitMask: bigint): ClaimedManagedSignal | null => {
+    if (!host.service.threadSignalWait)
+      throw new ProcessError(ProcessErrno.NOTSUP, "a thread's sigtimedwait needs its process owner")
+    const claim = host.service.threadSignalWait(waitMask)
+    host.checkFatal()
+    return claim ? { signal: claim.signal, source: PendingSource.QUEUED, queued: claim.info } : null
+  }
+
+  const deliverableNow = (): bigint =>
+    thread
+      ? threadSignalSet(host.signalView.signals)
+      : deliverableSignalSet(host.signalView.signals.signalState)
+
   const sigtimedwait = (
     setPtr: number,
     signoPtr: number,
@@ -769,7 +838,7 @@ export function createManagedSignalBackend(
     timeoutPtr: number,
   ): number =>
     host.runResult(() => {
-      if (processWide) return -ProcessErrno.INVAL
+      if (member) return -ProcessErrno.INVAL
       if (setPtr === 0 || signoPtr === 0) return -EFAULT
       // Validate all guest pointers and timeout fields before consuming any signal or waiting.
       const setView = host.view(setPtr, SIGSET_BYTES)
@@ -799,7 +868,8 @@ export function createManagedSignalBackend(
             zeroTimeout: requestedNs === 0n,
             deadlineNs,
             readNow,
-            claimMasked: claimNextSignal,
+            claimMasked: thread ? claimThreadWaited : claimNextSignal,
+            deliverable: deliverableNow,
           }),
         () => {
           host.checkFatal()

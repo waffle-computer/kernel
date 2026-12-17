@@ -6,7 +6,6 @@ import {
   SIGNALFD_MAX_CLAIM_BATCH,
   SignalfdSiginfoLayout,
 } from "../../core/wasi/event-fd-constants.js"
-import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   NO_SIGCHLD_INFO,
@@ -84,13 +83,6 @@ import {
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
-/** Encode a 64-bit signal mask reply payload in little-endian wire order. */
-export function encodeSignalMaskReply(mask: bigint): Uint8Array {
-  const out = new Uint8Array(SIGSET_BYTES)
-  new DataView(out.buffer).setBigUint64(0, mask, true)
-  return out
-}
-
 /** Register an owner image's per-lane socket park word for timer-free owner signal wakes (I10). */
 export function addImagePark(root: OwnerRoot, pid: number, park: Int32Array): void {
   const map = root.imageParks
@@ -123,6 +115,22 @@ export interface GuestSignalOutcome {
   readonly pids: readonly number[]
   readonly fatalPids: readonly number[]
   readonly signal: number
+}
+
+/** The page's notice of `outcome` in root `root`, which it acknowledges when `ack` is set. */
+export function signalNoticeMessage(
+  root: number,
+  outcome: GuestSignalOutcome,
+  ack?: number,
+): Extract<ServicePageMessage, { readonly type: typeof OwnerPageType.SIGNAL_NOTICE }> {
+  return {
+    type: OwnerPageType.SIGNAL_NOTICE,
+    root,
+    pids: outcome.pids,
+    fatalPids: outcome.fatalPids,
+    signal: outcome.signal,
+    ...(ack === undefined ? {} : { ack }),
+  }
 }
 
 export interface PageSignalOutcome {

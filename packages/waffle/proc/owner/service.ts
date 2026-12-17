@@ -18,7 +18,7 @@ import {
   isSyntheticRootRow,
   wakeDirectory,
 } from "../directory.js"
-import { epochAdmits, MAIN_THREAD_ID, THREAD_ID_LIMIT } from "../directory/arbiter.js"
+import { epochAdmits } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
 import { readOutcome, selectOutcome, type OutcomeWord } from "../outcome.js"
@@ -71,11 +71,11 @@ import {
   adoptImageTtyTransfers,
   checkSignalCaller,
   clearImagePark,
-  encodeSignalMaskReply,
   serveClaimSignalfd,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
+  signalNoticeMessage,
   buildPageSignalReply,
   OwnerEpollWatches,
   SignalfdMaskStore,
@@ -133,12 +133,15 @@ import {
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
 import {
   hasThreadSignals,
+  serveThreadRequest,
   serveThreadSignalMask,
-  serveThreadSignalPending,
+  type ThreadRequestHost,
 } from "./thread-signals/requests.ts"
+import { routeRowSignals } from "./thread-signals/shared.ts"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
+import { encodeSignalSetReply } from "./thread-codec.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
-import { announceThreadExit, OwnerThreads, refuseStartPermit } from "./threads.js"
+import { OwnerThreads, refuseStartPermit } from "./threads.js"
 
 export type { ForkResumeTarget }
 export type { PipeNoticeDisposition } from "./service-messages.js"
@@ -207,6 +210,10 @@ export class ProcessOwnerService {
   private continuations?: OwnerContinuations
   private restoreTransport?: import("./continuation/transport.js").RestoreTransport
   private readonly epollWatches: OwnerEpollWatches
+  private readonly threadRequests: ThreadRequestHost = {
+    isImageCurrent: (image) => this.isImageCurrent(image),
+    threadExiting: (key) => this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key }),
+  }
 
   constructor(
     private readonly page: OwnerPage,
@@ -375,8 +382,17 @@ export class ProcessOwnerService {
           }),
           bootState:
             directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
-          onSignalPublished: (pid, signal) =>
-            this.epollWatches.notifySignal(message.key, pid, signal),
+          onSignalPublished: (pid, signal) => {
+            const owner = this.roots.get(message.key)
+            if (owner) routeRowSignals(owner, pid, signal)
+            this.epollWatches.notifySignal(message.key, pid, signal)
+          },
+          // The wake is optional: a page that is gone has no wait to end.
+          onSignalRouted: (pid, signal) => {
+            this.postPageMessage(
+              signalNoticeMessage(message.key, { pids: [pid], fatalPids: [], signal }),
+            )
+          },
           ...(message.machineId === undefined ? {} : { machineId: message.machineId }),
           ...(message.acknowledgeSignals ? { acknowledgeSignals: true } : {}),
           ...(message.fenceForkContexts ? { fenceForkContexts: true } : {}),
@@ -806,6 +822,8 @@ export class ProcessOwnerService {
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
     threads.settlePermits(main.handle.pid, row)
+    // A shared signal the main image blocks may be the new thread's to take.
+    routeRowSignals(main.root, main.handle.pid)
     this.doorbell.add(message.key, lane, message.kickPort)
   }
 
@@ -912,13 +930,7 @@ export class ProcessOwnerService {
   private handleTimerFatal(root: OwnerRoot, fatalPids: readonly number[], signal: number): void {
     if (this.faulted || !this.live(root)) return
     this.reconcileRootLifecycles(root)
-    this.postPageMessage({
-      type: OwnerPageType.SIGNAL_NOTICE,
-      root: root.key,
-      pids: fatalPids,
-      fatalPids,
-      signal,
-    })
+    this.postPageMessage(signalNoticeMessage(root.key, { pids: fatalPids, fatalPids, signal }))
   }
 
   private acknowledgeSignal(id: number, ok: boolean, errno?: number): void {
@@ -994,6 +1006,7 @@ export class ProcessOwnerService {
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)
       image.root.timers?.dropThreadSignals(key)
+      routeRowSignals(image.root, image.handle.pid)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
     }
@@ -1141,19 +1154,15 @@ export class ProcessOwnerService {
           result = await this.threadSpawn(image, frame.startArg, frame.rooted)
           break
         case OwnerRequestKind.THREAD_ID_OF:
-          emitRefused = false
-          result = this.threadIdOf(image, frame.selector)
-          break
         case OwnerRequestKind.THREAD_EXIT:
-          emitRefused = false
-          result = this.threadExit(image)
-          break
         case OwnerRequestKind.THREAD_SIGNAL_PENDING:
+        case OwnerRequestKind.THREAD_SIGNAL_WAIT: {
           emitRefused = false
-          if (!hasThreadSignals(image)) throw new ProcessError(ProcessErrno.INVAL, "not a thread")
-          result = 0
-          replyPayload = encodeSignalMaskReply(serveThreadSignalPending(image))
+          const reply = serveThreadRequest(this.threadRequests, image, frame)
+          result = reply.result
+          replyPayload = reply.replyPayload
           break
+        }
         case OwnerRequestKind.CONTINUATION_RESERVE:
         case OwnerRequestKind.CONTINUATION_FINISH: {
           const reserving = frame.kind === OwnerRequestKind.CONTINUATION_RESERVE
@@ -1327,7 +1336,7 @@ export class ProcessOwnerService {
         signal: outcome.fatalSignal,
       }))
     }
-    return { result: outcome.result, replyPayload: encodeSignalMaskReply(outcome.previous) }
+    return { result: outcome.result, replyPayload: encodeSignalSetReply(outcome.previous) }
   }
 
   private async claimedSignal(image: OwnerImage, run: () => GuestSignalOutcome): Promise<number> {
@@ -1357,15 +1366,7 @@ export class ProcessOwnerService {
   }
 
   private postSignalNotice(root: number, outcome: GuestSignalOutcome, ack?: number): void {
-    const posted = this.postPageMessage({
-      type: OwnerPageType.SIGNAL_NOTICE,
-      root,
-      pids: outcome.pids,
-      fatalPids: outcome.fatalPids,
-      signal: outcome.signal,
-      ...(ack === undefined ? {} : { ack }),
-    })
-    if (!posted) throw new OwnerFaulted()
+    if (!this.postPageMessage(signalNoticeMessage(root, outcome, ack))) throw new OwnerFaulted()
   }
 
   /**
@@ -1487,10 +1488,6 @@ export class ProcessOwnerService {
     return result
   }
 
-  /**
-   * `thread_id_of`: the public task of a local thread in the caller's current thread set, in this
-   * turn. It reads only: no wait on the target, sweep, reservation or permit change.
-   */
   private serveGuestReboot(image: OwnerImage, cmd: number): number {
     checkSignalCaller(image)
     const result = transitionBootOnReboot(image.root, cmd)
@@ -1506,26 +1503,6 @@ export class ProcessOwnerService {
     this.continuations?.dispose(image.root)
     this.publishBootTransition(image.root, result.transition)
     return 0
-  }
-
-  /**
-   * `thread_exit`: the caller's secondary frees its place in this turn, and the page hears that
-   * its image is leaving before any launch the joiner's next spawn asks for.
-   */
-  private threadExit(image: OwnerImage): number {
-    const result = announceThreadExit(image, this.isImageCurrent(image))
-    if (result !== 0) return result
-    if (!this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key: image.key }))
-      throw new OwnerFaulted()
-    return 0
-  }
-
-  private threadIdOf(image: OwnerImage, selector: number): number {
-    const threads = image.root.threads
-    if (!threads) return -ENOSYS
-    if (selector < MAIN_THREAD_ID || selector >= THREAD_ID_LIMIT) return -ProcessErrno.INVAL
-    if (!this.isImageCurrent(image)) return -ProcessErrno.SRCH
-    return threads.publicTaskId(image, selector)
   }
 
   private async claimedForkExec(

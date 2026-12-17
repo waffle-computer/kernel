@@ -342,10 +342,11 @@ sends to itself is taken at its next delivery point, like one from another threa
 
 The process owner serves the send in one turn, in Linux's order:
 
-- To local `1` the signal is delivered to the process, which only the main thread takes. Where
-  the process keeps it pending (blocked, or handled), the owner records the sender as `sigqueue`
-  does, and `claim_signal`, `sigtimedwait` and `signalfd` report `SI_TKILL` (`-6`) with the
-  process ID and uid. A signal already pending keeps its first sender, and a job-control signal
+- To local `1` the signal is delivered to the process for the main thread alone: no secondary
+  takes it, even while the main thread blocks it. Where the process keeps it pending (blocked, or
+  handled), the owner records the sender as `sigqueue` does, and `claim_signal`, `sigtimedwait`
+  and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. The main image's `raise`
+  of a signal it blocks is sent this way, so it too stays the main thread's. A signal already pending keeps its first sender, and a job-control signal
   reads as `kill`'s. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
@@ -1626,10 +1627,19 @@ around `thread-spawn`, so a new thread starts with its creator's application mas
 libc that blocks signals while it creates a thread must restore the saved mask in the new thread,
 as musl does.
 
-A secondary's mask decides only when it takes the signals sent to it with
-[`thread_kill`](#process-identity-import). Every process-directed signal goes to the main
-image, so a signal blocked by the process mask stays pending for the main image whatever a
-secondary's mask holds. Unblocking a signal pending on the secondary delivers it at once: unless
+A secondary's mask decides when it takes the signals sent to it with
+[`thread_kill`](#process-identity-import), and which of the process's caught signals it takes.
+The process owner gives a process-directed signal with a handler to one thread that does not
+block it, choosing as Linux does: the main image when the process mask leaves it unblocked,
+otherwise the first secondary, in creation order, whose mask leaves it unblocked. While every
+thread blocks it, it stays pending in the process. The owner chooses again whenever a thread's
+mask, a disposition or the process's threads change, and when the main image's own `SIG_BLOCK`
+blocks a signal already pending. The thread it chooses gets the signal in its hint and is woken,
+and its `claim_signal` takes it from the process with the sender's siginfo. A signal sent to the
+main image with `thread_kill`, or raised by it, is never given to a secondary. A
+process-directed signal whose disposition is the default or ignore is not given to a
+secondary: the process mask alone decides when it acts. Unblocking a signal pending on the
+secondary delivers it at once: unless
 `NO_DISPATCH` is set its handler runs before `signal_mask` returns, a terminating default ends
 the process, a stopping default stops it, and an ignoring default discards it. A secondary's
 `signal_pending` stores the signals pending on the thread or on the process that the thread's
@@ -1671,15 +1681,16 @@ only when `SIGABRT` is deliverable (not blocked or ignored), then `ABORT`, which
 whenever the raise returns. It blocks nothing and writes no `sigaction` state, and neither a
 handler that returns nor a blocked `SIGABRT` keeps the process alive, matching POSIX and Linux.
 
-`runtime_proc.sigtimedwait` rejects secondary threads and own-memory members with `-28`
-(`EINVAL`). `runtime_proc.claim_signal(info_ptr: u32) -> i32` and `sigsuspend` reject own-memory
-members and the secondaries they create with `-28` (`EINVAL`). On a secondary of a process row,
-`claim_signal` takes the lowest caught, unblocked signal pending on that thread, writes
-`code = SI_TKILL` (`-6`) and `pid` = the process ID, and returns its number, or `0` when it holds
-none or a Phase 1 fork landing is pending. `runtime_proc.interrupted() -> i32` takes the same
-signal without writing a record: the lowest deliverable handled signal of the process on the main
-image, the lowest caught, unblocked signal sent to the thread on a secondary, and `0` on an
-own-memory member and the secondaries it creates. On the main image, `claim_signal` validates
+`runtime_proc.claim_signal(info_ptr: u32) -> i32`, `sigsuspend` and `sigtimedwait` reject
+own-memory members and the secondaries they create with `-28` (`EINVAL`). On a secondary of a
+process row, `claim_signal` takes the lowest caught, unblocked signal pending on that thread or
+given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
+returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
+with `thread_kill` writes `code = SI_TKILL` (`-6`) and `pid` = the process ID; one from the
+process writes what the main image's claim would. `runtime_proc.interrupted() -> i32` takes the
+same signal without writing a record: the lowest deliverable handled signal of the process on the
+main image, the lowest caught, unblocked signal sent or given to the thread on a secondary, and
+`0` on an own-memory member and the secondaries it creates. On the main image, `claim_signal` validates
 a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
 `val_lo`, `val_hi`, `overrun`) before consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
@@ -1719,6 +1730,12 @@ time against `CLOCK_MONOTONIC` and returns `-6` (`EAGAIN`) on expiry. An unblock
 outside `set` interrupts a blocking wait under `NOHAND` (never restarted by `SA_RESTART`) and
 returns `-27` (`EINTR`), or `+1` if a Phase 1 fork landing became pending.
 
+On a secondary of a process row the process owner takes the signal in one turn: the lowest signal
+in `set` pending on the thread, otherwise the lowest pending in the process, whatever the masks
+hold. A signal sent to the main image with `thread_kill` stays the main image's. A signal sent to
+the thread or to the process wakes the wait. A caught signal outside `set` that the thread's
+mask leaves unblocked and that is sent or given to it interrupts the wait.
+
 ### Host-driven signal dispatch and syscall restart
 
 If a guest exports `__waffle_signal_dispatch() -> i32`, the worker bootstrap captures it once
@@ -1743,8 +1760,9 @@ delivery points:
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
 
-A secondary of a process row takes only the signals sent to it, at points 1, 3, 4 and 5 and in
-`clock_nanosleep` and `epoll_pwait`.
+A secondary of a process row takes the signals sent to it and those the process owner gives it
+([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep` and
+`epoll_pwait`.
 
 A supervised memory wait can return a spurious success. The guest rechecks its condition and
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
@@ -3164,14 +3182,15 @@ the current program image. It can equal another task's public ID. Use
 `runtime_proc.thread_id()` to find the calling task in `/proc`, and
 `runtime_proc.thread_id_of(local)` to find another thread of the same image.
 
-A spawned thread takes no process-directed catchable signal, so the process's signals reach its
-main thread. Another thread of the process sends it one with
-[`thread_kill`](#process-identity-import). In a process row it has its own
-[signal mask](#signal-mask), which starts as its creator's and changes only what the thread
-itself reports and passes on to the threads and children it creates, and its own pending set.
-Its `claim_signal` takes from that set, and its `sigsuspend` and `pause` wait until it runs a
-handler. In an own-memory member it keeps the member's fixed mask, and its `claim_signal` and
-`sigsuspend` return `-28` (`EINVAL`). Its `sigtimedwait` returns `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
+In a process row a spawned thread has its own [signal mask](#signal-mask), which starts as its
+creator's and changes only what the thread itself reports and passes on to the threads and
+children it creates, and its own pending set. Another thread of the process sends it a signal
+with [`thread_kill`](#process-identity-import). A process-directed signal with a handler reaches
+it when the main thread blocks the signal and it does not. Its `claim_signal` takes those
+signals, its `sigsuspend` and `pause` wait until it runs a handler, and its `sigtimedwait` waits
+for a signal sent to it or to the process. In an own-memory member it keeps the member's fixed
+mask, and its `claim_signal`, `sigsuspend` and `sigtimedwait` return `-28` (`EINVAL`). Its
+raise of a catchable signal is discarded, except that
 `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` act on the whole process. A write to a pipe with no
 reader returns `EPIPE` without raising `SIGPIPE`, whatever the thread's mask holds.
 

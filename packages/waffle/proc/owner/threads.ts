@@ -467,6 +467,12 @@ export class OwnerThreads {
     return this.#boundLocal(caller, selector).image
   }
 
+  /** The live row of the process whose thread set is keyed `pid`, or none once it is collected. */
+  signalRow(pid: number): DirectoryProcess | undefined {
+    const set = this.#processes.get(pid)
+    return set ? liveRow(set.handle) : undefined
+  }
+
   /** Row `pid`'s current-epoch secondaries that have a signal record and have not exited. */
   signalThreads(pid: number): SignalThread[] {
     const set = this.#processes.get(pid)

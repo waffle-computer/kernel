@@ -55,6 +55,7 @@ import {
   sweepThreadDisposition,
   type ThreadDelivery,
 } from "./thread-signals/pending.ts"
+import { routeProcessSignals, routeRowSignals } from "./thread-signals/shared.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -588,6 +589,8 @@ export function discardLogicalPending(
   for (const row of liveRows) discardRowThreadSignals(root, row, signals)
   if (root.timers) {
     root.timers.discardPendingSignals(logicalPid, signals, liveRows)
+    // A discarded shared signal routed to a secondary leaves its hint.
+    for (const row of liveRows) routeRowSignals(root, row.pid)
     return
   }
   for (let i = 0; i < liveRows.length; i++) {
@@ -689,7 +692,8 @@ function deliverLogicalContinue(
     root.onSignalPublished?.(leader!.pid, Signal.SIGCONT)
     for (const imageKey of waiterKeys) {
       if (root.jobControl.resolveImageRow?.(imageKey)?.pid !== leader!.pid) continue
-      // A secondary thread takes no process-directed signal: its terminal wait resumes.
+      // A handled SIGCONT the leader leaves unblocked is the main image's: a secondary's
+      // terminal wait resumes.
       if (isSecondaryImage(root, imageKey)) continue
       interruptedImageKeys.add(imageKey)
     }
@@ -819,6 +823,8 @@ export function serveGuestSignalDisposition(
     protectedInit ? SignalDispositionOutcome.NONE : outcome,
   )
   const threads = sweepThreadDispositions(image.root, selfRow, sig, protectedInit)
+  // A signal that became caught may now be a secondary's, and one that stopped is no one's.
+  routeProcessSignals(image.root, selfRow)
   if ((outcome === SignalDispositionOutcome.FATAL || threads.fatal) && !protectedInit) {
     return {
       result: 0,
@@ -925,6 +931,8 @@ export function serveGuestSignalMask(
     return { result: 0, previous: change.previous, fatalPids, fatalSignal: change.fatal }
   }
   if (change.stop && !protectedInit) stopForDelivery(image.root, selfRow, change.stop)
+  // What the main image blocks now goes to a secondary that does not; what it unblocks is its own.
+  routeProcessSignals(image.root, selfRow)
   return {
     result: 0,
     previous: change.previous,

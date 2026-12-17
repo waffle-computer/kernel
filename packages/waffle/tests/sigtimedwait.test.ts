@@ -2,13 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
-import { ProcessABI } from "../proc/abi.js"
+import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { createManagedSignalBackend, RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
 import { directoryState } from "../proc/directory.js"
 import { packSigchldInfo, SigchldCode } from "../proc/directory/admission.js"
 import { outcomeWord } from "../proc/outcome.js"
+import type { ThreadSignalWaitClaim } from "../proc/owner/thread-codec.js"
 import {
   SiCode,
   TimerClock,
@@ -83,6 +84,7 @@ interface SigtimedwaitFixtureOptions {
     signo: number,
     allowBlocked?: boolean,
   ) => ClaimedQueuedSignal | null
+  readonly threadSignalWait?: ProcessService["threadSignalWait"]
 }
 
 function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
@@ -103,9 +105,10 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     signals: transport,
     spawnDiagnostic: "",
   }
-  const service = makeBaseService(
-    options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {},
-  )
+  const service = makeBaseService({
+    ...(options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {}),
+    ...(options?.threadSignalWait ? { threadSignalWait: options.threadSignalWait } : {}),
+  })
   let landingCheck: (() => boolean) | undefined
   const dispatcher = new SignalDispatcher({
     signalView: () => view,
@@ -363,16 +366,54 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     writeTimespec(dataView, timeoutPtr, 0n, 0)
     expect(sigtimedwait!(killStopPtr, signoPtr, 0, timeoutPtr)).toBe(-EAGAIN)
 
-    // Secondary threads and own-memory members reject sigtimedwait with -EINVAL.
-    for (const claim of [SignalClaim.PROCESS_WIDE, SignalClaim.MEMBER]) {
-      const secondary = createSigtimedwaitFixture({ signalClaim: claim })
-      secondary.dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
-      expect(secondary.abi.imports.sigtimedwait!(setPtr, signoPtr, 0, 0)).toBe(-EINVAL)
-    }
+    // Own-memory members reject sigtimedwait with -EINVAL.
+    const member = createSigtimedwaitFixture({ signalClaim: SignalClaim.MEMBER })
+    member.dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+    expect(member.abi.imports.sigtimedwait!(setPtr, signoPtr, 0, 0)).toBe(-EINVAL)
 
     // Drain the still-pending SIGUSR1 cleanly.
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+  })
+
+  test("a secondary thread takes the owner's claim, with its siginfo, and polls to -EAGAIN", () => {
+    const sets: bigint[] = []
+    const claims: ThreadSignalWaitClaim[] = [
+      { signal: Signal.SIGCHLD, info: { code: SigchldCode.CLD_EXITED, pid: 12, status: 3 } },
+      { signal: Signal.SIGUSR1, info: { code: SiCode.SI_QUEUE, pid: 4, uid: 0, value: 9 } },
+    ]
+    const { dataView, abi } = createSigtimedwaitFixture({
+      signalClaim: SignalClaim.PROCESS_WIDE,
+      threadSignalWait: (set) => {
+        sets.push(set)
+        return claims.shift()
+      },
+    })
+    const setPtr = 64
+    const signoPtr = 80
+    const infoPtr = 96
+    const timeoutPtr = 128
+    const waitSet = sigBit(Signal.SIGCHLD) | sigBit(Signal.SIGUSR1) | sigBit(Signal.SIGKILL)
+    dataView.setBigUint64(setPtr, waitSet, true)
+    writeTimespec(dataView, timeoutPtr, 0n, 0)
+    const { sigtimedwait } = abi.imports
+    expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
+    expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGCHLD)
+    expect(readRawSiginfo(dataView, infoPtr)).toMatchObject({
+      code: SigchldCode.CLD_EXITED,
+      pid: 12,
+      status: 3,
+    })
+    expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
+    expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+    expect(readRawSiginfo(dataView, infoPtr)).toMatchObject({
+      code: SiCode.SI_QUEUE,
+      pid: 4,
+      valLo: 9,
+    })
+    expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EAGAIN)
+    // SIGKILL never reaches the owner's set.
+    expect(new Set(sets)).toEqual(new Set([sigBit(Signal.SIGCHLD) | sigBit(Signal.SIGUSR1)]))
   })
 
   test("unblocked handled signal outside set interrupts with -EINTR even when SA_RESTART is set", () => {

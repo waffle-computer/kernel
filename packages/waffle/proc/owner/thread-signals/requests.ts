@@ -5,10 +5,13 @@ import {
   THREAD_ID_LIMIT,
 } from "../../directory/arbiter.js"
 import { isProtectedInit } from "../../directory/boot-state.js"
+import { ENOSYS } from "../../../core/control/errno.js"
 import { directoryLogicalMembers, directoryState, wakeDirectory } from "../../directory.js"
 import {
+  CATCHABLE_SIGNALS_MASK,
   checkedSignalNumber,
   isCatchableSignal,
+  signalBit,
   stopsByDefault,
   wakeParkWord,
 } from "../../signals.js"
@@ -19,6 +22,7 @@ import {
   deliverToCallerRow,
   type GuestSignalOutcome,
 } from "../signals.ts"
+import { OwnerFaulted } from "../pipe-fence.ts"
 import type { OwnerImage, OwnerRoot } from "../spawn.ts"
 import {
   continueForThread,
@@ -32,12 +36,31 @@ import {
   deliverableThreadSignal,
   deliverThreadSignals,
   ignoredAtSend,
+  lowestSignal,
   type SignalTarget,
   threadPendingSignals,
   type ThreadDelivery,
   type ThreadSignals,
 } from "./pending.ts"
-import { isSignalThread, type OwnerThreads, type SignalThread } from "../threads.ts"
+import {
+  routeProcessSignals,
+  routeRowSignals,
+  sharedPendingSignals,
+  takeSharedSignal,
+} from "./shared.ts"
+import {
+  announceThreadExit,
+  isSignalThread,
+  type OwnerThreads,
+  type SignalThread,
+} from "../threads.ts"
+import {
+  type DecodedThreadOwnerRequest,
+  encodeSignalSetReply,
+  encodeThreadSignalWaitReply,
+  ThreadOwnerRequestKind,
+  type ThreadSignalWaitClaim,
+} from "../thread-codec.ts"
 import { SiCode } from "../timer-codec.js"
 import type { OwnerTimerStore } from "../timers.ts"
 
@@ -131,6 +154,9 @@ function sendToThread(
   }
   const delivery = deliverThreadSignals(store, target, cells, protectedInit)
   const caught = deliverableThreadSignal(store, target, signal)
+  // A blocked signal stays pending: a `sigtimedwait` on the thread takes it.
+  if (!caught && (store.threadPending(target.key) & signalBit(signal)) !== 0n)
+    wakeParkWord(target.park)
   if (signal === Signal.SIGCONT)
     continueForThread(root, logicalPid, members, caught ? target.key : undefined)
   return actOnDelivery(root, row, target, delivery, caught ? signal : 0, preSwept)
@@ -166,8 +192,10 @@ function actOnDelivery(
 
 /**
  * Guest `SIGNAL_MASK` from a shared secondary: reads or changes the thread's own mask and returns
- * the previous one. Pending signals the change unblocks are delivered in the same turn; a caught
- * one sets the hint, which the caller's own dispatch takes on return.
+ * the previous one. Pending signals the change unblocks are delivered in the same turn, and the
+ * process's shared signals are routed again: one the caller now leaves unblocked may become its,
+ * and one it now blocks moves to the next receiver. A caught one sets the hint, which the
+ * caller's own dispatch takes on return.
  */
 export function serveThreadSignalMask(
   image: ThreadSignalImage,
@@ -193,12 +221,143 @@ export function serveThreadSignalMask(
     return { result: 0, previous, fatalPids, fatalSignal: delivery.fatal }
   }
   if (delivery.stop) stopForDelivery(image.root, row, delivery.stop)
+  routeProcessSignals(image.root, row)
   return { result: 0, previous, fatalPids: [], fatalSignal: 0 }
 }
 
 /** Guest `signal_pending` from a shared secondary: (its set ∪ the process's) ∩ its mask. */
-export function serveThreadSignalPending(image: ThreadSignalImage): bigint {
+function serveThreadSignalPending(image: ThreadSignalImage): bigint {
   checkImageCaller(image)
-  const cells = directoryState(image.handle).signals.signalState
-  return threadPendingSignals(threadStore(image.root), ownTarget(image), cells)
+  const store = threadStore(image.root)
+  const shared = sharedPendingSignals(directoryState(image.handle), store)
+  return threadPendingSignals(store, ownTarget(image), shared)
+}
+
+/**
+ * Guest `THREAD_SIGNAL_WAIT` from a shared secondary, its `sigtimedwait` claim: take the lowest
+ * catchable signal of `set` pending on the thread, or else on the process (never the main
+ * image's own `thread_kill`), whatever the masks and dispositions, as Linux's `dequeue_signal`
+ * takes the private set first. Every hint is rewritten after a take. Nothing pending: none.
+ */
+function serveThreadSignalWait(
+  image: ThreadSignalImage,
+  set: bigint,
+): ThreadSignalWaitClaim | undefined {
+  checkImageCaller(image)
+  const root = image.root
+  const store = threadStore(root)
+  const row = directoryState(image.handle)
+  const wanted = set & CATCHABLE_SIGNALS_MASK
+  const own = store.threadPending(image.key) & wanted
+  const claim =
+    own === 0n
+      ? takeLowestShared(store, row, sharedPendingSignals(row, store) & wanted)
+      : takeOwnSignal(store, image.key, lowestSignal(own))
+  if (claim) routeProcessSignals(root, row)
+  return claim
+}
+
+function takeOwnSignal(
+  store: OwnerTimerStore,
+  key: number,
+  signal: number,
+): ThreadSignalWaitClaim | undefined {
+  const info = store.takeThreadSignal(key, signal)
+  return info ? { signal, info } : undefined
+}
+
+/** The lowest of `candidates` still pending on the process; a racing main claim may take one. */
+function takeLowestShared(
+  store: OwnerTimerStore,
+  row: DirectoryProcess,
+  candidates: bigint,
+): ThreadSignalWaitClaim | undefined {
+  for (let rest = candidates; rest !== 0n;) {
+    const signal = lowestSignal(rest)
+    rest &= ~signalBit(signal)
+    const info = takeSharedSignal(store, row, signal)
+    if (info) return { signal, info }
+  }
+  return undefined
+}
+
+/** The thread requests one owner turn answers without waiting: all but a spawn and a kill. */
+export type ThreadRequestFrame = Extract<
+  DecodedThreadOwnerRequest,
+  {
+    readonly kind:
+      | typeof ThreadOwnerRequestKind.THREAD_ID_OF
+      | typeof ThreadOwnerRequestKind.THREAD_EXIT
+      | typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING
+      | typeof ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT
+  }
+>
+
+/** What the requests need from the owner that serves them. */
+export interface ThreadRequestHost {
+  /** Whether `image` is its process's current, unexited image. */
+  isImageCurrent(image: OwnerImage): boolean
+  /** Tell the page that image `key` is leaving; false once the owner can no longer reach it. */
+  threadExiting(key: number): boolean
+}
+
+export interface ThreadRequestReply {
+  readonly result: number
+  readonly replyPayload?: Uint8Array
+}
+
+const EMPTY_SIGNAL_WAIT_REPLY = new Uint8Array(0)
+
+/** Serve one of `ThreadRequestFrame`'s requests for `image`. */
+export function serveThreadRequest(
+  host: ThreadRequestHost,
+  image: OwnerImage,
+  frame: ThreadRequestFrame,
+): ThreadRequestReply {
+  switch (frame.kind) {
+    case ThreadOwnerRequestKind.THREAD_ID_OF:
+      return { result: threadIdOf(host, image, frame.selector) }
+    case ThreadOwnerRequestKind.THREAD_EXIT:
+      return { result: threadExit(host, image) }
+    case ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING:
+      return {
+        result: 0,
+        replyPayload: encodeSignalSetReply(serveThreadSignalPending(threadImage(image))),
+      }
+    case ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT: {
+      const claim = serveThreadSignalWait(threadImage(image), frame.set)
+      if (!claim) return { result: 0, replyPayload: EMPTY_SIGNAL_WAIT_REPLY }
+      return { result: 1, replyPayload: encodeThreadSignalWaitReply(claim) }
+    }
+  }
+}
+
+function threadImage(image: OwnerImage): ThreadSignalImage {
+  if (!hasThreadSignals(image)) throw new ProcessError(ProcessErrno.INVAL, "not a thread")
+  return image
+}
+
+/**
+ * `thread_id_of`: the public task of a local thread in the caller's current thread set, in this
+ * turn. It reads only: no wait on the target, sweep, reservation or permit change.
+ */
+function threadIdOf(host: ThreadRequestHost, image: OwnerImage, selector: number): number {
+  const threads = image.root.threads
+  if (!threads) return -ENOSYS
+  if (selector < MAIN_THREAD_ID || selector >= THREAD_ID_LIMIT) return -ProcessErrno.INVAL
+  if (!host.isImageCurrent(image)) return -ProcessErrno.SRCH
+  return threads.publicTaskId(image, selector)
+}
+
+/**
+ * `thread_exit`: the caller's secondary frees its place in this turn, and the page hears that
+ * its image is leaving before any launch the joiner's next spawn asks for.
+ */
+function threadExit(host: ThreadRequestHost, image: OwnerImage): number {
+  const result = announceThreadExit(image, host.isImageCurrent(image))
+  if (result !== 0) return result
+  // An exited thread takes no shared signal: what it was routed moves to the next receiver.
+  routeRowSignals(image.root, image.handle.pid)
+  if (!host.threadExiting(image.key)) throw new OwnerFaulted()
+  return 0
 }

@@ -1,16 +1,28 @@
 import {
+  BigInt64ArrayConstructor,
+  BigIntConstructor,
   DataViewConstructor,
+  dataViewGetBigUint64,
   dataViewGetInt32,
   dataViewGetUint32,
+  dataViewSetBigUint64,
   dataViewSetInt32,
   dataViewSetUint32,
   Int32ArrayConstructor,
   objectFreeze,
   typedArrayBuffer,
+  typedArrayByteLength,
   typedArrayByteOffset,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
+import { EIO } from "../../core/control/errno.js"
+import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
+import {
+  type ClaimedSignalInfo,
+  decodeClaimQueuedSignalReply,
+  encodeClaimQueuedSignalReply,
+} from "./timer-codec.ts"
 
 import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 
@@ -22,8 +34,15 @@ const SCALAR_OFFSET = 2
 /** `THREAD_KILL` adds the signal after the selector. */
 const SIGNAL_OFFSET = SCALAR_FRAME_BYTES
 const KILL_BYTES = SIGNAL_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
-/** The pending and exit requests carry no argument: their scalar is always zero. */
+/** `THREAD_SIGNAL_WAIT` adds the 64-bit wait set after its zero scalar. */
+const SIGSET_BITS = 64
+const WAIT_SET_OFFSET = SCALAR_FRAME_BYTES
+const WAIT_BYTES = WAIT_SET_OFFSET + BigInt64ArrayConstructor.BYTES_PER_ELEMENT
+/** The pending, exit and wait requests carry no scalar argument: it is always zero. */
 const NO_ARGUMENT = 0
+/** A `THREAD_SIGNAL_WAIT` reply: the signal number, then the 24-byte claim reply. */
+const WAIT_REPLY_SIGNAL = 0
+const WAIT_REPLY_INFO = Int32ArrayConstructor.BYTES_PER_ELEMENT
 
 export const ThreadOwnerRequestKind = objectFreeze({
   THREAD_SPAWN: 33,
@@ -31,6 +50,7 @@ export const ThreadOwnerRequestKind = objectFreeze({
   THREAD_KILL: 41,
   THREAD_SIGNAL_PENDING: 42,
   THREAD_EXIT: 43,
+  THREAD_SIGNAL_WAIT: 44,
 } as const)
 
 export type DecodedThreadOwnerRequest =
@@ -54,6 +74,11 @@ export type DecodedThreadOwnerRequest =
     }
   | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING }
   | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_EXIT }
+  | {
+      readonly kind: typeof ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT
+      /** The `sigtimedwait` set as the guest passed it. The owner keeps its catchable signals. */
+      readonly set: bigint
+    }
 
 type ThreadOwnerRequestKind = (typeof ThreadOwnerRequestKind)[keyof typeof ThreadOwnerRequestKind]
 
@@ -102,18 +127,59 @@ export function encodeOwnerThreadExit(): Uint8Array {
   return encodeScalar(ThreadOwnerRequestKind.THREAD_EXIT, NO_ARGUMENT)
 }
 
+/**
+ * A secondary's `sigtimedwait` claim: take the lowest signal of `set` pending on the thread, or
+ * else on the process, whatever the masks.
+ */
+export function encodeOwnerThreadSignalWait(set: bigint): Uint8Array {
+  const frame = encodeScalar(ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT, NO_ARGUMENT, WAIT_BYTES)
+  const view = new DataViewConstructor(typedArrayBuffer(frame), 0, WAIT_BYTES)
+  dataViewSetBigUint64(view, WAIT_SET_OFFSET, BigIntConstructor.asUintN(SIGSET_BITS, set), true)
+  return frame
+}
+
+/** A signal a `THREAD_SIGNAL_WAIT` took, with the siginfo it was sent with. */
+export interface ThreadSignalWaitClaim {
+  readonly signal: number
+  readonly info: ClaimedSignalInfo
+}
+
+export function encodeThreadSignalWaitReply(claim: ThreadSignalWaitClaim): Uint8Array {
+  const info = encodeClaimQueuedSignalReply(claim.info)
+  const bytes = new Uint8ArrayConstructor(WAIT_REPLY_INFO + info.length)
+  const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, WAIT_REPLY_INFO)
+  dataViewSetInt32(view, WAIT_REPLY_SIGNAL, claim.signal, true)
+  bytes.set(info, WAIT_REPLY_INFO)
+  return bytes
+}
+
+/** The claim in a `THREAD_SIGNAL_WAIT` reply, or none for an empty reply. */
+export function decodeThreadSignalWaitReply(bytes: Uint8Array): ThreadSignalWaitClaim | undefined {
+  if (bytes.length === 0) return undefined
+  if (bytes.length < WAIT_REPLY_INFO) throw malformed()
+  const view = new DataViewConstructor(
+    typedArrayBuffer(bytes),
+    typedArrayByteOffset(bytes),
+    WAIT_REPLY_INFO,
+  )
+  const signal = dataViewGetInt32(view, WAIT_REPLY_SIGNAL, true)
+  return { signal, info: decodeClaimQueuedSignalReply(bytes.subarray(WAIT_REPLY_INFO)) }
+}
+
 export function isThreadOwnerRequestKind(kind: number): kind is ThreadOwnerRequestKind {
   return (
     kind === ThreadOwnerRequestKind.THREAD_SPAWN ||
     kind === ThreadOwnerRequestKind.THREAD_ID_OF ||
     kind === ThreadOwnerRequestKind.THREAD_KILL ||
     kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING ||
-    kind === ThreadOwnerRequestKind.THREAD_EXIT
+    kind === ThreadOwnerRequestKind.THREAD_EXIT ||
+    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT
   )
 }
 
 function frameBytes(kind: ThreadOwnerRequestKind): number {
   if (kind === ThreadOwnerRequestKind.THREAD_SPAWN) return SPAWN_BYTES
+  if (kind === ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT) return WAIT_BYTES
   return kind === ThreadOwnerRequestKind.THREAD_KILL ? KILL_BYTES : SCALAR_FRAME_BYTES
 }
 
@@ -133,6 +199,10 @@ export function decodeThreadOwnerRequestFrame(
   if (kind === ThreadOwnerRequestKind.THREAD_ID_OF) return { kind, selector: value }
   if (kind === ThreadOwnerRequestKind.THREAD_KILL)
     return { kind, selector: value, signal: dataViewGetInt32(view, SIGNAL_OFFSET, true) }
+  if (kind === ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT) {
+    if (value !== NO_ARGUMENT) throw malformed()
+    return { kind, set: dataViewGetBigUint64(view, WAIT_SET_OFFSET, true) }
+  }
   if (
     kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING ||
     kind === ThreadOwnerRequestKind.THREAD_EXIT
@@ -143,4 +213,26 @@ export function decodeThreadOwnerRequestFrame(
   const route = bytes[SCALAR_FRAME_BYTES]
   if (route !== CwdRoute.KERNEL && route !== CwdRoute.PREOPENS) throw malformed()
   return { kind, startArg: value, rooted: route === CwdRoute.KERNEL }
+}
+
+/**
+ * Encode a 64-bit signal set reply in little-endian wire order: `THREAD_SIGNAL_PENDING`'s pending
+ * set, and `SIGNAL_MASK`'s previous mask, which shares the shape.
+ */
+export function encodeSignalSetReply(set: bigint): Uint8Array {
+  const out = new Uint8ArrayConstructor(SIGSET_BYTES)
+  dataViewSetBigUint64(new DataViewConstructor(typedArrayBuffer(out)), 0, set, true)
+  return out
+}
+
+/** Decode `encodeSignalSetReply`'s payload. */
+export function decodeSignalSetReply(reply: Uint8Array): bigint {
+  if (typedArrayByteLength(reply) < SIGSET_BYTES)
+    throw new ProcessError(EIO, "malformed signal set reply")
+  const view = new DataViewConstructor(
+    typedArrayBuffer(reply),
+    typedArrayByteOffset(reply),
+    SIGSET_BYTES,
+  )
+  return dataViewGetBigUint64(view, 0, true)
 }
