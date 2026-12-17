@@ -220,6 +220,8 @@ static void check_daemon(void) {
   if (caller == 0) {
     close(report[0]);
     pid_t before = getpid();
+    // Start elsewhere, so the root directory below is daemon's doing.
+    check(chdir("/dev") == 0, "chdir /dev");
     if (daemon(0, 0) != 0)
       _exit(3);
     char cwd[PATH_MAX];
