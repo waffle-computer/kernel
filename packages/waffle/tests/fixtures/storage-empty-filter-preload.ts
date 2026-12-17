@@ -7,7 +7,7 @@ const browser = {
   newContext: async () => ({
     browser: () => browser,
     newPage: async () => ({
-      evaluate: async () => ({ opfs: ["existing case"] }),
+      evaluate: async () => ({ tests: { opfs: ["existing case"] }, profileOnDisk: [] }),
     }),
     close: async () => {},
   }),

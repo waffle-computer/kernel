@@ -1,6 +1,4 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { SharedFilesystem } from "../browser/shared-fs.js"
-import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
@@ -13,21 +11,19 @@ import {
 } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
-import { OwnerLossReason, VfsError, type OwnerLoss } from "../vfs/runtime-error.js"
+import { OwnerLossReason, VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
-import { testOpfsWorker } from "./fixtures/opfs-worker.js"
-import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { failedState, lockReleased, openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
-const Kernel = kernelWorkerClass()
 const dec = new TextDecoder()
 /** Long enough that a handle held for the whole test is still waited on when storage is cleared. */
 const HANDOFF_MS = 10_000
@@ -35,35 +31,12 @@ const HANDOFF_MS = 10_000
 const HELD_EXTENT = 5
 const LOST = { ok: false, code: OpfsIoErrorCode.STORAGE_LOST }
 const BROKEN_ORIGIN = "the state had changed since it was read from disk"
-/** How long a lost volume may take to let its lock go, and how often the test looks. */
-const LOCK_WAIT_MS = 10_000
-const LOCK_POLL_MS = 10
 
 function invalidState(): DOMException {
   return new DOMException(BROKEN_ORIGIN, "InvalidStateError")
 }
 
-function open(name: string) {
-  const fs = new SharedFilesystem({
-    worker: () => new Kernel() as unknown as Worker,
-    opfsIo: testOpfsWorker,
-    storage: "opfs",
-    name,
-  })
-  const losses: OwnerLoss[] = []
-  fs.onOwnershipLost = (loss) => losses.push(loss)
-  cleanup.push(() => fs.dispose())
-  return { fs, losses }
-}
-
-function failed(fs: SharedFilesystem): Promise<SharedFilesystemState> {
-  if (fs.state.status === "failed") return Promise.resolve(fs.state)
-  const seen = Promise.withResolvers<SharedFilesystemState>()
-  fs.onStateChange = (state) => {
-    if (state.status === "failed") seen.resolve(state)
-  }
-  return seen.promise
-}
+const open = (name: string) => openOpfsVolume(cleanup, name)
 
 /** Requests to one I/O Worker engine, numbered in order, all of its first incarnation. */
 function engineRequests(engine = new OpfsIoWorkerEngine()) {
@@ -112,15 +85,6 @@ function clearOnFirstContention(storage: FakeBrowserStorage): void {
   }
 }
 
-/** Resolves once nothing holds the Web Lock `name`; a hang cap fails it after `LOCK_WAIT_MS`. */
-async function released(storage: FakeBrowserStorage, name: string): Promise<void> {
-  const deadline = performance.now() + LOCK_WAIT_MS
-  while (storage.locks.held(name)) {
-    if (performance.now() > deadline) throw new Error(`${name} is still held`)
-    await Bun.sleep(LOCK_POLL_MS)
-  }
-}
-
 /** Break the origin as another page does: one create through a handle from before a clear. */
 async function breakOrigin(storage: FakeBrowserStorage): Promise<void> {
   const stale = await volumeDir(storage, "other-page")
@@ -143,12 +107,12 @@ test("a live volume after Clear site data is storage-lost, never breaks the orig
   await first.fs.writeFile("/after.txt", "after").catch(() => {})
   const error = await rejection(first.fs.sync())
   expect(error).toBeInstanceOf(VfsOwnerLostError)
-  await failed(first.fs)
+  await failedState(first.fs)
   expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
   expect(storage.opfs.originBroken).toBe(false)
   await first.fs.dispose()
   // The lost volume closes its handles on the old files, then lets the lock go, on its own.
-  await released(storage, workspaceLockName(dir))
+  await lockReleased(storage, workspaceLockName(dir))
 
   const next = open("cleared-live")
   await next.fs.ready()
