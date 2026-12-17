@@ -4,7 +4,7 @@ import { parkLaneStopAck } from "../core/control/park-lane.js"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
 import { JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
 import type { createRuntime } from "../index.js"
-import { eventually } from "./fixtures/relay-lanes.js"
+import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { ThreadedProgram, type ThreadedCommand } from "./fixtures/threaded-program.js"
 import { call, guestModule, i32, i64, notify, store, wait32 } from "./threads-guest-module.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
@@ -176,31 +176,40 @@ test("a thread stopped inside its lane's releases is reported, and its exit proo
   }
 })
 
-test("a kill throws every image of a stopped process out of its stop park", async () => {
-  const workers = new ThreadImageWorkers()
-  const restore = workers.install()
-  try {
-    const command = await start({
-      initial: spawnThread.concat(wait32(FLAG), store(MAIN_PARKING, i32(1)), wait32(MAIN_NEVER)),
-      secondary: arrived.concat(wait32(NEVER)),
-    })
-    await eventually(() => workers.memories.size === 1 && workers.word(MAIN_PARKING), 1)
-    await command.signal(SIGSTOP)
-    const acks = () =>
-      Array.from(workers.parkLanes.values(), (lane) => Atomics.load(parkLaneStopAck(lane), 0))
-    // Each sleeping waiter acknowledges the stop where it sleeps.
-    await eventually(() => acks().join(), [JOB_STOP_ACK_FUTEX, JOB_STOP_ACK_FUTEX].join())
-    // Woken while stopped, each wait parks on the job stop and acknowledges its token.
-    expect(workers.wake32(MAIN_NEVER) + workers.wake32(NEVER)).toBe(2)
-    await eventually(() => acks().filter((ack) => ack > 0).length, 2)
-    expect((await command.kill()).exit).toMatchObject({ kind: "signaled", code: SIGKILL })
-    await settled(command)
-    // The claimed kill unwound each guest out of its park; none was ended while parked.
-    expect(workers.finished.size).toBe(2)
-  } finally {
-    restore()
-  }
-})
+test(
+  "a kill throws every image of a stopped process out of its stop park",
+  async () => {
+    const workers = new ThreadImageWorkers()
+    const restore = workers.install()
+    try {
+      const command = await start({
+        initial: spawnThread.concat(wait32(FLAG), store(MAIN_PARKING, i32(1)), wait32(MAIN_NEVER)),
+        secondary: arrived.concat(wait32(NEVER)),
+      })
+      await eventually(() => workers.memories.size === 1 && workers.word(MAIN_PARKING), 1)
+      const acks = () =>
+        Array.from(workers.parkLanes.values(), (lane) => Atomics.load(parkLaneStopAck(lane), 0))
+      const asleep = [JOB_STOP_ACK_FUTEX, JOB_STOP_ACK_FUTEX].join()
+      // Main says it is parking before it sleeps. A stop that lands in between parks it on the stop.
+      await eventually(() => acks().join(), asleep)
+      await command.signal(SIGSTOP)
+      // Each sleeping waiter acknowledges the stop where it sleeps.
+      await eventually(() => acks().join(), asleep)
+      // Woken while stopped, each wait parks on the job stop and acknowledges its token. An image
+      // publishes its sleep just before its native wait, so a wake may have to look twice.
+      await eventually(() => workers.wake32(MAIN_NEVER), 1)
+      await eventually(() => workers.wake32(NEVER), 1)
+      await eventually(() => acks().filter((ack) => ack > 0).length, 2)
+      expect((await command.kill()).exit).toMatchObject({ kind: "signaled", code: SIGKILL })
+      await settled(command)
+      // The claimed kill unwound each guest out of its park; none was ended while parked.
+      expect(workers.finished.size).toBe(2)
+    } finally {
+      restore()
+    }
+  },
+  TEST_CAP_MS,
+)
 
 /** Page faults before a thread image runs: each fails its spawn with EAGAIN. */
 const LAUNCH_FAULTS = [
