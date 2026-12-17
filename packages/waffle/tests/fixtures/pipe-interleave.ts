@@ -1,6 +1,7 @@
 import * as production from "../../proc/pipes.js"
 import { RING_HEADER } from "../../proc/pipe/ring.js"
 import { isolatedPipes } from "./pipes-intrinsics.ts"
+import type * as Isolated from "./pipes-isolated-entry.ts"
 
 /** Every named pipe step boundary, in the order an operation reaches them. */
 export const PIPE_PAUSE_POINTS = [
@@ -27,7 +28,7 @@ export const PIPE_PAUSE_POINTS = [
   "pool.given",
 ] as const
 export type PipePausePoint = (typeof PIPE_PAUSE_POINTS)[number]
-type Pipes = typeof production
+type Pipes = typeof production & Pick<typeof Isolated, "SharedPipe">
 type Endpoint = ReturnType<InstanceType<Pipes["PipeController"]>["retain"]>
 
 interface Pause {

@@ -1,0 +1,256 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
+import { PipeDirection } from "../core/slot-kind.js"
+import { PollEvent } from "../core/wasi/poll-event.js"
+import { pipePollState } from "../core/wasi/poll-state.js"
+import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeRealm } from "./fixtures/pipe-interleave.ts"
+
+// Another process opens or closes an end while this one reads, writes or polls. Each case runs
+// that step before every atomic load the call makes, on a fresh pipe each time, and compares the
+// results with what Linux allows: the answer from before the step or the one from after it.
+
+const controllers: PipeController[] = []
+afterEach(() => {
+  for (const pipe of controllers.splice(0)) pipe.dispose()
+})
+
+const AGAIN = -PipeErrno.AGAIN
+const BROKEN = -PipeErrno.PIPE
+const END_OF_FILE = 0
+const { POLLIN, POLLOUT, POLLERR, POLLHUP } = PollEvent
+const NOTHING_READY = 0
+const byte = new Uint8Array([80])
+
+interface Race {
+  /** What another process does during the call. */
+  readonly step: () => void
+  readonly call: () => number
+  /** Checks on the pipe once the step and the call are both done. */
+  readonly after?: (result: number) => void
+}
+type Ends = ReturnType<typeof makePipe>
+
+function makePipe(relay: boolean) {
+  const realm = new PipeRealm()
+  const pipe = new PipeController({ relay: "manual" })
+  controllers.push(pipe)
+  const reader = pipe.retain(1, PipeDirection.READ)
+  const writer = pipe.retain(2, PipeDirection.WRITE)
+  // A second reader process makes the pipe relay for good.
+  if (relay) pipe.retain(3, PipeDirection.READ).close()
+  const view = new realm.pipes.SharedPipe(pipe.sharedHandle())
+  return { realm, pipe, reader, writer, view }
+}
+
+/** Every result of `call` with `step` run before one of its atomic loads, for each load. */
+function resultsOf(relay: boolean, prepare: (ends: Ends) => Race): number[] {
+  const results = new Set<number>()
+  for (let at = 1; ; at++) {
+    const ends = makePipe(relay)
+    const { step, call, after } = prepare(ends)
+    const { atomics } = ends.realm
+    const { load } = atomics
+    let loads = 0
+    atomics.load = ((array: Int32Array, index: number) => {
+      if (++loads === at) step()
+      return load(array, index)
+    }) as typeof load
+    const result = call()
+    atomics.load = load
+    if (loads < at) break
+    after?.(result)
+    results.add(result)
+  }
+  return Array.from(results).toSorted((left, right) => left - right)
+}
+function expectOnly(results: readonly number[], allowed: readonly number[]): void {
+  expect(results.length).toBeGreaterThan(0)
+  expect(results.filter((result) => !allowed.includes(result))).toEqual([])
+}
+
+const read = (end: PipeEndpoint) => end.tryRead([new Uint8Array(4)])
+const pollRead = (end: PipeEndpoint) => pipePollState(RIGHT_FD_READ, end.readiness())
+const pollWrite = (end: PipeEndpoint) => pipePollState(RIGHT_FD_WRITE, end.readiness())
+/** A read end's two ways to report readiness, which must agree. */
+const readPolls = {
+  poll: ({ realm, reader }: Ends) => {
+    const end = realm.adopt(reader)
+    return () => pollRead(end)
+  },
+  epoll:
+    ({ view }: Ends) =>
+    () =>
+      view.epollState(RIGHT_FD_READ).mask,
+}
+const writePolls = {
+  poll: ({ realm, writer }: Ends) => {
+    const end = realm.adopt(writer)
+    return () => pollWrite(end)
+  },
+  epoll:
+    ({ view }: Ends) =>
+    () =>
+      view.epollState(RIGHT_FD_WRITE).mask,
+}
+
+// The last writer writes and closes while another reader opens, and the relay takes the byte out of
+// the writer's ring. The first reader then finds no writers and an empty ring, but not the end.
+test("a byte the relay just took is read before end of file", () => {
+  const results = resultsOf(false, ({ realm, pipe, reader, writer }) => {
+    const first = realm.adopt(reader)
+    let second: PipeEndpoint | undefined
+    return {
+      step: () => {
+        writer.tryWrite([byte])
+        writer.close()
+        second = pipe.retain(4, PipeDirection.READ)
+        read(second)
+        pipe.pumpRelay()
+      },
+      call: () => read(first),
+      after: (result) => {
+        expect(result).not.toBe(END_OF_FILE)
+        const bytes = Math.max(result, 0) + Math.max(read(second!), 0)
+        expect(bytes).toBe(1)
+        pipe.pumpRelay()
+        expect(read(first)).toBe(END_OF_FILE)
+        expect(read(second!)).toBe(END_OF_FILE)
+      },
+    }
+  })
+  expectOnly(results, [AGAIN, 1])
+})
+
+describe("a pipe with no readers", () => {
+  const steps: Record<string, (ends: Ends) => () => void> = {
+    "another writer closes": ({ pipe }) => {
+      const other = pipe.retain(4, PipeDirection.WRITE)
+      return () => other.close()
+    },
+    "another writer opens": ({ pipe }) => {
+      return () => void pipe.retain(4, PipeDirection.WRITE)
+    },
+    "a reader opens and closes": ({ pipe }) => {
+      return () => pipe.retain(4, PipeDirection.READ).close()
+    },
+  }
+  for (const [name, stepOf] of Object.entries(steps)) {
+    test(`refuses a write while ${name}`, () => {
+      const results = resultsOf(false, (ends) => {
+        const writer = ends.realm.adopt(ends.writer)
+        const step = stepOf(ends)
+        ends.reader.close()
+        return { step, call: () => writer.tryWrite([byte]) }
+      })
+      // A reader that was there for a moment could have let the write in.
+      expectOnly(results, name.startsWith("a reader") ? [BROKEN, 1] : [BROKEN])
+    })
+    for (const [kind, poll] of Object.entries(writePolls)) {
+      test(`reports the error to ${kind} while ${name}`, () => {
+        const results = resultsOf(false, (ends) => {
+          const call = poll(ends)
+          const step = stepOf(ends)
+          ends.reader.close()
+          return { step, call }
+        })
+        const broken = POLLOUT | POLLERR
+        expectOnly(results, name.startsWith("a reader") ? [broken, POLLOUT] : [broken])
+      })
+    }
+  }
+
+  test("takes a write from the moment a reader opens", () => {
+    const results = resultsOf(false, (ends) => {
+      const writer = ends.realm.adopt(ends.writer)
+      ends.reader.close()
+      return {
+        step: () => void ends.pipe.retain(4, PipeDirection.READ),
+        call: () => writer.tryWrite([byte]),
+      }
+    })
+    expectOnly(results, [BROKEN, 1])
+  })
+})
+
+for (const relay of [false, true]) {
+  const mode = relay ? "relay" : "direct"
+
+  describe(`a ${mode} pipe with no writers`, () => {
+    const steps: Record<string, (ends: Ends) => () => void> = {
+      "another reader opens": ({ pipe }) => {
+        return () => void pipe.retain(4, PipeDirection.READ)
+      },
+      "a writer opens and closes": ({ pipe }) => {
+        return () => pipe.retain(4, PipeDirection.WRITE).close()
+      },
+    }
+    for (const [name, stepOf] of Object.entries(steps)) {
+      const brieflyOpen = name.startsWith("a writer")
+      test(`ends a read while ${name}`, () => {
+        const results = resultsOf(relay, (ends) => {
+          const reader = ends.realm.adopt(ends.reader)
+          ends.writer.close()
+          return { step: stepOf(ends), call: () => read(reader) }
+        })
+        expectOnly(results, brieflyOpen ? [END_OF_FILE, AGAIN] : [END_OF_FILE])
+      })
+      for (const [kind, poll] of Object.entries(readPolls)) {
+        test(`reports the hangup to ${kind} while ${name}`, () => {
+          const results = resultsOf(relay, (ends) => {
+            const call = poll(ends)
+            ends.writer.close()
+            return { step: stepOf(ends), call }
+          })
+          expectOnly(results, brieflyOpen ? [POLLHUP, NOTHING_READY] : [POLLHUP])
+        })
+        test(`reports its unread bytes and the hangup to ${kind} while ${name}`, () => {
+          const results = resultsOf(relay, (ends) => {
+            const call = poll(ends)
+            ends.writer.tryWrite([byte])
+            ends.writer.close()
+            return { step: stepOf(ends), call }
+          })
+          expectOnly(results, brieflyOpen ? [POLLIN | POLLHUP, POLLIN] : [POLLIN | POLLHUP])
+        })
+      }
+    }
+  })
+
+  describe(`a ${mode} pipe whose last writer writes and closes`, () => {
+    const steps: Record<string, (ends: Ends) => () => void> = {
+      "at once": ({ writer }) => {
+        return () => {
+          writer.tryWrite([byte])
+          writer.close()
+        }
+      },
+      // The supervisor takes the byte out of the writer's ring.
+      "before a reader opens and the relay runs": ({ pipe, writer }) => {
+        return () => {
+          writer.tryWrite([byte])
+          writer.close()
+          read(pipe.retain(4, PipeDirection.READ))
+          pipe.pumpRelay()
+        }
+      },
+    }
+    for (const [name, stepOf] of Object.entries(steps)) {
+      test(`never ends a read before the last byte, ${name}`, () => {
+        const results = resultsOf(relay, (ends) => {
+          const reader = ends.realm.adopt(ends.reader)
+          return { step: stepOf(ends), call: () => read(reader) }
+        })
+        expectOnly(results, [AGAIN, 1])
+      })
+      for (const [kind, poll] of Object.entries(readPolls)) {
+        test(`never reports the hangup to ${kind} without the last byte, ${name}`, () => {
+          const results = resultsOf(relay, (ends) => {
+            return { call: poll(ends), step: stepOf(ends) }
+          })
+          expectOnly(results, [NOTHING_READY, POLLIN, POLLIN | POLLHUP])
+        })
+      }
+    }
+  })
+}

@@ -114,7 +114,7 @@ test("the last byte prevents EOF in the source, staged and in another reader", (
   const { pipe, page, reader, writer } = inheritedPipe()
   const other = reader.forProcess(4)
   const output = new Uint8Array(1)
-  const pending = { readable: true, hangup: false, nbytes: 1 }
+  const pending = { readable: true, hangup: true, nbytes: 1 }
   expect(writer.tryWrite([byte])).toBe(1)
   writer.close()
   expect(reader.readiness()).toMatchObject(pending)
@@ -157,7 +157,7 @@ test("readiness rechecks bytes when a writer writes and closes during the first 
     writer.close()
   })
   expect(endpoint.readiness().hangup).toBe(false)
-  expect(endpoint.readiness()).toMatchObject({ readable: true, hangup: false, nbytes: 1 })
+  expect(endpoint.readiness()).toMatchObject({ readable: true, hangup: true, nbytes: 1 })
 })
 
 test("a writer admitted after the source scan invalidates an empty read", () => {
