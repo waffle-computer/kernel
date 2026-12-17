@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { PROBE } from "./caps.ts"
 import type { Library } from "./library.ts"
 import type { Selection } from "./options.ts"
 
@@ -51,6 +52,7 @@ function matcher(rustc: string, env: NodeJS.ProcessEnv, target: string, names: r
       execFileSync(rustc, ["-Zunstable-options", "--target", target, "--print", "cfg"], {
         env,
         encoding: "utf8",
+        ...PROBE,
       })
         .trim()
         .split("\n"),

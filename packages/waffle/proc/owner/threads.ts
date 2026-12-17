@@ -170,6 +170,8 @@ export interface ThreadGate {
   armCopyTimeout?(expire: () => void): () => void
   /** Hold the image's settlement even if its physical stop arrives before retirement. */
   holdForCopy?(key: number, released: Promise<void>): void
+  /** A secondary of row `pid` was granted its start: it may now take the process's signals. */
+  granted?(pid: number): void
 }
 
 function laneWord(lane: SharedArrayBuffer | undefined, index: number): Int32Array | undefined {
@@ -469,14 +471,23 @@ export class OwnerThreads {
     return this.#boundLocal(caller, selector).image
   }
 
-  /** Row `pid`'s current-epoch secondaries that have a signal record and have not exited. */
+  /** The live row of the process whose thread set is keyed `pid`, or none once it is collected. */
+  signalRow(pid: number): DirectoryProcess | undefined {
+    const set = this.#processes.get(pid)
+    return set ? liveRow(set.handle) : undefined
+  }
+
+  /**
+   * Row `pid`'s current-epoch secondaries that have a signal record, were granted their start
+   * and have not exited: the threads that can take a process signal.
+   */
   signalThreads(pid: number): SignalThread[] {
     const set = this.#processes.get(pid)
     if (!set) return []
     const threads: SignalThread[] = []
     for (const image of set.images.values()) {
-      if (isSignalThread(image) && liveImage(image) && image.epoch === set.epoch)
-        threads.push(image)
+      if (!isSignalThread(image) || !liveImage(image) || image.epoch !== set.epoch) continue
+      if (image.phase === ThreadImagePhase.GRANTED) threads.push(image)
     }
     return threads
   }
@@ -533,7 +544,9 @@ export class OwnerThreads {
     const set = this.#processes.get(pid)
     if (!set) return
     const row = loaded ?? liveRow(set.handle)
-    for (const image of set.images.values()) this.#grantPermit(set, image, row)
+    let granted = false
+    for (const image of set.images.values()) granted = this.#grantPermit(set, image, row) || granted
+    if (granted) this.gate.granted?.(pid)
   }
 
   /**
@@ -546,7 +559,8 @@ export class OwnerThreads {
     const set = this.#byKey.get(key)
     const image = set?.images.get(key)
     if (!set || !image) return
-    this.#grantPermit(set, image, loaded ?? liveRow(set.handle))
+    if (this.#grantPermit(set, image, loaded ?? liveRow(set.handle)))
+      this.gate.granted?.(set.handle.pid)
   }
 
   /** Decide pending permits of every process of `logicalPid` (after continue or stop cancel). */
@@ -791,13 +805,21 @@ export class OwnerThreads {
     return set
   }
 
-  #grantPermit(set: ProcessThreadSet, image: ThreadImage, row: DirectoryProcess | undefined): void {
+  /** Decide one `PENDING` permit; true when this granted it. */
+  #grantPermit(
+    set: ProcessThreadSet,
+    image: ThreadImage,
+    row: DirectoryProcess | undefined,
+  ): boolean {
     if (image.entryPending && epochOpen(row, image.epoch)) this.enter(image)
-    if (image.phase !== ThreadImagePhase.STARTING) return
-    if (!epochOpen(row, image.epoch))
+    if (image.phase !== ThreadImagePhase.STARTING) return false
+    if (!epochOpen(row, image.epoch)) {
       writePermit(image, PermitState.REVOKED, ThreadImagePhase.REVOKED)
-    else if (!this.#copies.has(set) && !this.gate.jobStopped(set.logicalPid))
-      writePermit(image, PermitState.GRANTED, ThreadImagePhase.GRANTED)
+      return false
+    }
+    if (this.#copies.has(set) || this.gate.jobStopped(set.logicalPid)) return false
+    writePermit(image, PermitState.GRANTED, ThreadImagePhase.GRANTED)
+    return true
   }
 
   /**

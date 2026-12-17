@@ -52,9 +52,12 @@ import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
 import {
   discardThreadSignals,
+  type SharedDefaultAction,
   sweepThreadDisposition,
   type ThreadDelivery,
+  ThreadSignalFate,
 } from "./thread-signals/pending.ts"
+import { routeProcessSignals, routeRowSignals } from "./thread-signals/shared.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -572,13 +575,15 @@ export function cancelIncompleteCatchableStop(root: OwnerRoot, logicalPid: numbe
   wakeDirectory(root.directory)
   root.ttys.onProcessContinued(logicalPid, new Set())
   store.onResume?.(logicalPid)
+  for (const row of rows) routeRowSignals(root, row.pid)
 }
 
 const EMPTY_IMAGE_KEYS: ReadonlySet<number> = new Set()
 
 /**
  * The send-time stop and continue discards: remove `signals` from the process cells (standard and
- * timer) and from every secondary thread's pending set.
+ * timer), and from every secondary thread's pending set and hint. It routes nothing: it runs
+ * inside a stop or a continue, and any other pending signal must wait until that is recorded.
  */
 export function discardLogicalPending(
   root: OwnerRoot,
@@ -632,8 +637,11 @@ export function resumeLogicalStop(
   }
   wakeDirectory(root.directory)
   root.ttys.onProcessContinued(logicalPid, interruptedImageKeys)
-  if (existing) store.onResume?.(logicalPid)
-  return existing !== undefined
+  if (!existing) return false
+  store.onResume?.(logicalPid)
+  // The stop held back the signals no handler catches.
+  for (const row of liveRows) routeRowSignals(root, row.pid)
+  return true
 }
 
 function isSecondaryImage(root: OwnerRoot, imageKey: number): boolean {
@@ -690,7 +698,8 @@ function deliverLogicalContinue(
     root.onSignalPublished?.(leader!.pid, Signal.SIGCONT)
     for (const imageKey of waiterKeys) {
       if (root.jobControl.resolveImageRow?.(imageKey)?.pid !== leader!.pid) continue
-      // A secondary thread takes no process-directed signal: its terminal wait resumes.
+      // A handled SIGCONT the leader leaves unblocked is the main image's: a secondary's
+      // terminal wait resumes.
       if (isSecondaryImage(root, imageKey)) continue
       interruptedImageKeys.add(imageKey)
     }
@@ -820,6 +829,8 @@ export function serveGuestSignalDisposition(
     protectedInit ? SignalDispositionOutcome.NONE : outcome,
   )
   const threads = sweepThreadDispositions(image.root, selfRow, sig, protectedInit)
+  // A signal that became caught may now be a secondary's, and one that stopped is no one's.
+  routeProcessSignals(image.root, selfRow)
   if ((outcome === SignalDispositionOutcome.FATAL || threads.fatal) && !protectedInit) {
     return {
       result: 0,
@@ -926,6 +937,8 @@ export function serveGuestSignalMask(
     return { result: 0, previous: change.previous, fatalPids, fatalSignal: change.fatal }
   }
   if (change.stop && !protectedInit) stopForDelivery(image.root, selfRow, change.stop)
+  // What the main image blocks now goes to a secondary that does not; what it unblocks is its own.
+  routeProcessSignals(image.root, selfRow)
   return {
     result: 0,
     previous: change.previous,
@@ -985,6 +998,21 @@ export function stopForDelivery(root: OwnerRoot, selfRow: DirectoryProcess, sign
   const pgid = controlLoad(selfRow.membership, 0)
   if (signal === Signal.SIGSTOP || !isOrphanedProcessGroupLive(root.directory, sid, pgid))
     requestLogicalStop(root, logicalPid, signal, allRows)
+}
+
+/**
+ * End or stop `row`'s process on a default routing took for it (`OwnerRoot.runSharedDefault`),
+ * and tell the page of a stop. Returns the fatal pids to report.
+ */
+export function runSharedDefault(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  { signal, fate }: SharedDefaultAction,
+): number[] {
+  if (fate === ThreadSignalFate.TERMINATE) return terminateForDelivery(root, row, signal, [])
+  stopForDelivery(root, row, signal)
+  root.onSignalRouted?.(row.pid, signal)
+  return []
 }
 
 function claimSiblingFatal(

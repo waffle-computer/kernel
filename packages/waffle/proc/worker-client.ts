@@ -23,8 +23,6 @@ import { allocateSharedControl } from "../memory/control.ts"
 import {
   arrayAppend,
   objectHasOwn,
-  DataViewConstructor,
-  dataViewGetBigUint64,
   Int32ArrayConstructor,
   Uint8ArrayConstructor,
   isInstance,
@@ -34,7 +32,6 @@ import {
   atomicsWait,
   typedArrayBuffer,
   typedArrayByteLength,
-  typedArrayByteOffset,
   MapConstructor,
   SetConstructor,
   setAdd,
@@ -77,17 +74,21 @@ import {
   encodeOwnerTimerGetoverrun,
   encodeOwnerTimerGettime,
   encodeOwnerTimerSettime,
-  type ClaimedQueuedSignal,
+  type ClaimedSignalInfo,
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
 import { decodeLimitReply, encodeOwnerPrlimit } from "./owner/limits/codec.js"
 import type { ResourceLimit } from "../core/control/resource-limits.js"
 import {
+  decodeSignalSetReply,
   encodeOwnerThreadIdOf,
   encodeOwnerThreadExit,
   encodeOwnerThreadKill,
   encodeOwnerThreadSignalPending,
+  encodeOwnerThreadSignalWait,
+  decodeThreadSignalWaitReply,
+  type ThreadSignalWaitClaim,
   encodeOwnerThreadSpawn,
 } from "./owner/thread-codec.ts"
 import {
@@ -155,8 +156,8 @@ import {
   readStartDiagnostic,
   OutcomeCell,
 } from "./outcome.js"
-import { EIO, ENOSYS } from "../core/control/errno.js"
-import { RuntimeSignalMode, SIGSET_BYTES } from "../core/control/signal-restart.js"
+import { ENOSYS } from "../core/control/errno.js"
+import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import {
   hasLiveDirectoryLeader,
   memberDisposition,
@@ -172,6 +173,7 @@ import {
   registerLocalSignalScope,
   requestSignal,
   type ForkExecSignalInit,
+  SIGNAL_BLOCKED,
   signalMask,
   stopsByDefault,
   type SignalTransport,
@@ -267,18 +269,6 @@ export interface DescribedSpawn {
   readonly body: Uint8Array
 }
 /** The image's owner channel with the claim its terminal waits take, when it has an owner. */
-/** An owner reply that carries one 64-bit signal set. */
-function decodeSignalSetReply(reply: Uint8Array): bigint {
-  if (typedArrayByteLength(reply) < SIGSET_BYTES)
-    throw new ProcessError(EIO, "malformed signal set reply")
-  const view = new DataViewConstructor(
-    typedArrayBuffer(reply),
-    typedArrayByteOffset(reply),
-    SIGSET_BYTES,
-  )
-  return dataViewGetBigUint64(view, 0, true)
-}
-
 function claimedOwner(options: WorkerProcessClientOptions): ClaimedProcessOwner | undefined {
   if (!options.processOwner) return undefined
   return { channel: options.processOwner, signalClaim: options.signalClaim }
@@ -937,11 +927,13 @@ export class WorkerProcessClient {
     if (booted && this.options.processOwner) return sig
     const target = this.find(pid)
     // Shared secondaries have the same PID and row as main but a different park lane.
-    // The owner wakes main and announces the committed delivery to the page.
+    // The owner wakes main and announces the committed delivery to the page. A signal the main
+    // image blocks may be a secondary's to take, which only the owner chooses.
     const requiresOwner =
       this.options.signalClaim === SignalClaim.PROCESS_WIDE ||
       isJobControlSignal(sig) ||
-      sig === Signal.SIGCHLD
+      sig === Signal.SIGCHLD ||
+      (controlLoad(this.signals.signalState, sig) & SIGNAL_BLOCKED) !== 0
     if (
       sig === Signal.SIGKILL ||
       (this.isSameImage(target) && (!requiresOwner || !this.options.processOwner))
@@ -1073,7 +1065,7 @@ export class WorkerProcessClient {
     this.requireOwnerSelf(pid)
     this.runOwnerBlocking(encodeOwnerTimerDelete(timerId), "timer_delete refused")
   }
-  claimQueuedSignal(pid: number, signo: number, allowBlocked = false): ClaimedQueuedSignal | null {
+  claimQueuedSignal(pid: number, signo: number, allowBlocked = false): ClaimedSignalInfo | null {
     if (pid !== this.pid || !this.options.processOwner) return null
     this.admit()
     const reply = this.runOwnerReplyBlocking(
@@ -1140,6 +1132,15 @@ export class WorkerProcessClient {
       "thread signal pending refused",
     )
     return decodeSignalSetReply(reply)
+  }
+  /** A secondary's `sigtimedwait` claim: the lowest of `set` pending on it, then on the process. */
+  threadSignalWait(set: bigint): ThreadSignalWaitClaim | undefined {
+    this.admit()
+    const reply = this.runOwnerReplyBlocking(
+      encodeOwnerThreadSignalWait(set),
+      "thread signal wait refused",
+    )
+    return decodeThreadSignalWaitReply(reply)
   }
   killJob(job: number, signal: number): void {
     const sig = checkedKillSignal(signal)

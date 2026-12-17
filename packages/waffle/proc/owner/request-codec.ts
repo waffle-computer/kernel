@@ -157,6 +157,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_KILL: ThreadOwnerRequestKind.THREAD_KILL,
   THREAD_SIGNAL_PENDING: ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING,
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
+  THREAD_SIGNAL_WAIT: ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT,
   PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
 } as const)
 

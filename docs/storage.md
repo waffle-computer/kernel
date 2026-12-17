@@ -216,7 +216,14 @@ an `OwnerLoss` with one of these reasons:
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked. |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.     |
-| `"fault"`        | A storage Worker failed, or a volume could not let go of its storage cleanly.                |
+| `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, another owner took the workspace over on request, or a volume could not let go of its storage cleanly. |
+
+Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is
+`true` and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same
+error. A kernel Worker that fails during startup, or a takeover of a workspace it already mounted,
+reports `"fault"`. A damaged volume, a busy workspace, a storage handoff that runs out or a storage
+I/O Worker that fails during startup only rejects `ready()`. Set `onOwnershipLost` right after
+`createRuntime()`: it runs once, and a listener set after the loss is not called.
 
 Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
 does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
