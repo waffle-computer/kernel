@@ -1,0 +1,48 @@
+import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
+import type { FakeBrowserStorage } from "./fake-browser-storage.js"
+import type { FakeOpfsDirectory } from "./fake-opfs.js"
+
+/** The directory at `path` under the fake OPFS root, made if missing, through current handles. */
+export async function fakeDirectory(
+  storage: FakeBrowserStorage,
+  path: readonly string[],
+): Promise<FakeOpfsDirectory> {
+  let dir = storage.opfs
+  for (const name of path) dir = await dir.getDirectoryHandle(name, { create: true })
+  return dir
+}
+
+/** The volume directory `dir`, made if missing, through handles from before any clear. */
+export function volumeDir(storage: FakeBrowserStorage, dir: string): Promise<FakeOpfsDirectory> {
+  return fakeDirectory(storage, [DISKFS_OPFS_ROOT, dir])
+}
+
+/**
+ * Hold `name` in `dir` with another page's sync handle, as a page that is closing does;
+ * `cleanup` closes it.
+ */
+export async function holdFile(
+  cleanup: (() => unknown)[],
+  dir: FakeOpfsDirectory,
+  name: string,
+): Promise<void> {
+  const handle = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle()
+  cleanup.push(() => handle.close())
+}
+
+/** Clear site data the first time an open meets contention, so the clear lands mid-wait. */
+export function clearOnFirstContention(storage: FakeBrowserStorage): void {
+  storage.hooks.contentionError = () => {
+    storage.hooks.contentionError = undefined
+    storage.opfs.clearBucket()
+    return undefined
+  }
+}
+
+/** Break the origin as another page does: one create through a handle from before a clear. */
+export async function breakOrigin(storage: FakeBrowserStorage): Promise<void> {
+  const stale = await volumeDir(storage, "other-page")
+  storage.opfs.clearBucket()
+  await stale.getFileHandle("probe", { create: true }).catch(() => {})
+  if (!storage.opfs.originBroken) throw new Error("The stale create left the origin working")
+}

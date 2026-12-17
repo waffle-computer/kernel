@@ -1,9 +1,10 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageUnavailableError, UnretiredCatalogWorkerError, VfsError } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
-import { opfsIoError } from "./opfs-io-errors.js"
+import { OpfsIoErrorCode, opfsIoError, type OpfsIoFailure } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
@@ -872,7 +873,7 @@ async function runOnCatalogWorker<T>(
       transfer,
       handoffMs + queueMs,
     )
-    if (!response.ok) throw opfsIoError(response)
+    if (!response.ok) throw catalogIoError(response)
   }
   return run({
     writeSlot: (slot, bytes) => {
@@ -937,4 +938,14 @@ export const runtimeOpfsIoHost = new OpfsIoHost()
 
 export function configureRuntimeOpfsHandleBudget(limit: number): void {
   runtimeOpfsIoHost.configure(limit)
+}
+
+/**
+ * The error a catalog request's failure stands for. A catalog file that vanished while its open
+ * waited, as Clear site data leaves it, is `OWNER_LOST`: the catalog's storage is gone, and no
+ * retry brings back the rows it held.
+ */
+function catalogIoError(failure: OpfsIoFailure): Error {
+  if (failure.code === OpfsIoErrorCode.STORAGE_LOST) return new VfsOwnerLostError(failure.message)
+  return opfsIoError(failure)
 }

@@ -13,6 +13,8 @@ export const OpfsIoErrorCode = Object.freeze({
   STORAGE_UNAVAILABLE: VfsErrorCode.StorageUnavailable,
   /** A sync handle stayed held by another handle for the whole handoff budget. */
   STORAGE_HANDOFF_TIMEOUT: VfsErrorCode.StorageHandoffTimeout,
+  /** The browser refused to resolve a directory or file the open needs; see `VfsErrorCode`. */
+  STORAGE_RESTART_REQUIRED: VfsErrorCode.StorageRestartRequired,
   /** The disk stopped a handoff wait before its budget ran out. */
   ECANCELED: "ECANCELED",
   /** The volume directory holds extent files but no `meta`, as a partial clear leaves it. */
@@ -32,7 +34,7 @@ export type OpfsIoErrorCode = (typeof OpfsIoErrorCode)[keyof typeof OpfsIoErrorC
 export interface OpfsIoFailure {
   readonly code: OpfsIoErrorCode
   readonly message: string
-  /** The browser's error, for failures that came from opening a sync handle. */
+  /** The browser's error, for failures that came from opening a sync handle or resolving a path. */
   readonly detail?: StorageErrorDetail
 }
 
@@ -52,9 +54,12 @@ export function opfsIoError(failure: OpfsIoFailure): Error {
   if (failure.code === OpfsIoErrorCode.STORAGE_UNAVAILABLE) {
     return new StorageUnavailableError(failure.message)
   }
-  if (failure.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
+  if (
+    failure.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT ||
+    failure.code === OpfsIoErrorCode.STORAGE_RESTART_REQUIRED
+  ) {
     const options = failure.detail ? { detail: failure.detail } : {}
-    return new VfsError(VfsErrorCode.StorageHandoffTimeout, OPFS_VFS, failure.message, options)
+    return new VfsError(failure.code, OPFS_VFS, failure.message, options)
   }
   if (failure.code === OpfsIoErrorCode.CORRUPT_DISK) {
     return new CorruptDiskError(VfsErrorCode.CorruptDisk, failure.message)
