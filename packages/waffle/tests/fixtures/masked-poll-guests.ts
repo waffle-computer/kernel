@@ -179,6 +179,12 @@ function pending(checks: Checks): string {
     ${checks.that(`(i32.eqz ${handlerRuns})`, "the blocked signal ran no handler")}
     ${readPending}
     ${checks.that(usr1In(Mem.PENDING_OUT), "the signal stays pending")}
+    ${fdSubscription(Mem.SUBS, 12, EVENTTYPE_FD_WRITE, writeEnd)}
+    ${checks.returns(ppoll(1, Mem.EMPTY_SET), 0, "a ready descriptor wins over the signal the mask lets in")}
+    ${checks.that(`(i64.eq (i64.load (i32.const ${Mem.EVENTS})) (i64.const 12))`, "the pipe's event")}
+    ${checks.that(`(i32.eqz ${handlerRuns})`, "no handler ran beside the ready descriptor")}
+    ${readPending}
+    ${checks.that(usr1In(Mem.PENDING_OUT), "the signal is still pending after the ready descriptor")}
     ${fdSubscription(Mem.SUBS, 10, EVENTTYPE_FD_READ, readEnd)}
     ${clockSubscription(Mem.SUBS + SubscriptionRecord.Bytes, 11, FALLBACK_TIMEOUT_NS)}
     ${checks.returns(ppoll(2, Mem.EMPTY_SET), -EINTR, "an unblocking mask delivers the signal that came before the wait")}

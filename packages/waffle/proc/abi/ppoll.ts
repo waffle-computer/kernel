@@ -28,9 +28,9 @@ function readPollMask(state: WasiState, sigmaskPtr: number): bigint | undefined 
  * The wait's positive WASI errno or result. A failed wait still returns through the caller's
  * mask restore; guest exit and a handler's `siglongjmp` rethrow and never restore it.
  */
-function waitMasked(state: WasiState, prepared: PreparedPoll, postEffect: boolean): number {
+function waitMasked(state: WasiState, prepared: PreparedPoll, masked: boolean): number {
   try {
-    return waitPreparedPoll(state, prepared, { postEffect })
+    return waitPreparedPoll(state, prepared, { postEffect: !masked, readyBeforeSignal: masked })
   } catch (error) {
     if (isInstance(error, ProcessError)) return error.errno
     return importFailureErrno(state.opts, PPOLL_IMPORT, error)
@@ -58,8 +58,8 @@ export function runMaskedPoll(
   const mask = enterTemporaryMask(backend, tempMask)
   if (mask.error !== undefined) return mask.error
   // Without a mask, delivery after a result is poll_oneoff's own; with one, it waits for the
-  // caller's mask to come back.
-  const result = waitMasked(state, prepared, mask.previous === undefined)
+  // caller's mask to come back. Only then can a ready descriptor leave the signal pending.
+  const result = waitMasked(state, prepared, mask.previous !== undefined)
   if (result === EINTR && backend.hasPendingLanding()) return FORK_LANDING_PENDING
   return leaveTemporaryMask(backend, mask.previous, result === SUCCESS ? 0 : -result)
 }
