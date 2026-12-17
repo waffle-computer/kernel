@@ -53,7 +53,7 @@ import {
 } from "../core/descriptors.js"
 import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
-import { FilesystemError, type FileSystem } from "../core/filesystem.js"
+import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, type PipeEndpoint } from "./pipes.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
@@ -69,6 +69,7 @@ import {
   type EventStreamHost,
 } from "./abi/event-streams.js"
 import { runEpollCreate1, runEpollCtl, runEpollPwait, type EpollAbiHost } from "./abi/epoll.js"
+import { hostErrorErrno } from "./abi/host-error.js"
 export { installEventFdMaterializers }
 import {
   runGetpgidImport,
@@ -125,7 +126,6 @@ import {
 import {
   ProcessExitKind,
   ProcessWaitStateKind,
-  ExitCompletionError,
   ProcessErrno,
   ProcessError,
   WaitIdOptions,
@@ -823,12 +823,10 @@ export class ProcessABI {
     this.assertNotLanding()
     try {
       return operation()
-    } catch (caught) {
-      // When both exit completion callbacks fail, the guest sees the notice's errno.
-      const error = caught instanceof ExitCompletionError ? caught.notice : caught
-      if (error instanceof ProcessError || error instanceof FilesystemError) return -error.errno
-      if (error instanceof RangeError) return -48 // ENOMEM, including host buffer allocation.
-      throw caught
+    } catch (error) {
+      const errno = hostErrorErrno(error)
+      if (errno === undefined) throw error
+      return -errno
     }
   }
   private memory(): WebAssembly.Memory {
