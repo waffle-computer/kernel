@@ -26,7 +26,6 @@ import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import type { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../vfs/errno.js"
-import { TakeoverCoordinator } from "../vfs/ownership/index.js"
 import { createWorkspacesApi } from "../vfs/public/workspaces.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
@@ -379,12 +378,11 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
     }
   })
 
-  test("standalone workspaces API: catalog-only inspect, open, cooperative takeover, remove, lazy export/import", async () => {
+  test("standalone workspaces API: catalog-only inspect, open, remove, lazy export/import", async () => {
     const env = makeInMemoryWorkspaceEnv()
     const workspaces = createWorkspacesApi({
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
-      takeover: env.takeover,
       remover: env.remover,
     })
 
@@ -407,22 +405,7 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
     await f.close()
     await session.filesystem.sync()
 
-    // Register cooperative takeover responder on live owner and requestTakeover()
-    const ownerCoord = new TakeoverCoordinator(env.coordinationChannel)
-    ownerCoord.registerOwner({
-      ownerId: "owner-1",
-      ownsVolume: (volumeId) => volumeId === created.id,
-      async drainAndRelease(volume) {
-        await session.close()
-        return { kind: "durable", volume, commit: 7n, throughMutation: 7n }
-      },
-    })
-    const takeover = await workspaces.requestTakeover(created.id, { timeoutMs: 500 })
-    ownerCoord.close()
-    expect(takeover.status).toBe("released")
-    if (takeover.status === "released") {
-      expect(takeover.lastCommit.commit).toBe(7n)
-    }
+    await session.close()
 
     // Export -> Import into a new workspace!
     const archiveStream = workspaces.export(created.id)
@@ -932,7 +915,6 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
       remover: env.remover,
-      takeover: env.takeover,
     })
 
     // Session 1: exercise durable sealed replaceFile, replaceContent, replaceSymlink,
@@ -1177,7 +1159,6 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
       remover: env.remover,
-      takeover: env.takeover,
     })
 
     // 1. Export failing on invalid limits releases workspace lease cleanly!
@@ -1505,7 +1486,6 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
         },
       },
       remover: env.remover,
-      takeover: env.takeover,
     })
     const holder = await waitWorkspaces.open(ws1.id)
     const waitAc = new AbortController()

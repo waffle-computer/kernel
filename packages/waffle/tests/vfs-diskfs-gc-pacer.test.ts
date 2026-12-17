@@ -547,7 +547,7 @@ describe("diskfs GC pacing: safety around writes, reads, capacity and release", 
     await driver.release()
   })
 
-  test("release lands an in-flight busy collection before recording its receipt", async () => {
+  test("release lands an in-flight busy collection before closing the disk", async () => {
     // The pacing is deterministic, so a probe run finds the round whose commit starts a busy
     // collection; a fresh run then releases right after that round's sync.
     const probeDisk = new FaultingMemoryDisk()
@@ -568,11 +568,9 @@ describe("diskfs GC pacing: safety around writes, reads, capacity and release", 
     const published = disk.publishCount
     await driver.release()
     expect(disk.publishCount).toBeGreaterThan(published)
-    const receipt = driver.releaseReceipt
-    expect(receipt).toBeDefined()
 
     const next = await mount(disk.cloneAfterCrash(), false, false)
-    expect(next.driver.currentCommitSequence).toBe(receipt!.commit)
+    expect(next.driver.currentCommitSequence).toBe(driver.currentCommitSequence)
     await expectLive(next.root, busyRound)
     await next.driver.release()
   })

@@ -2,7 +2,7 @@ import { FilesystemError, type FileHandle, type WatchBatch } from "../../core/fi
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
-import { Errno, isVfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import type { MountSpec } from "../public/types.js"
 import {
   FileSizeLimitError,
@@ -132,6 +132,22 @@ export function resolveStorageKind(
   }
   if (requested !== undefined) return requested
   return hasDiskfs ? StorageBackend.OPFS : StorageBackend.MEMORY
+}
+
+/** The longest delay a timer honors: browsers, Bun and Node fire a longer one at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1
+
+/**
+ * A millisecond option, `fallback` only when left out. Anything but a number from 0 to
+ * `MAX_TIMEOUT_MS`, `null` included, fails EINVAL rather than meaning a different wait.
+ */
+export function timeoutOption(name: string, value: unknown, fallback: number): number {
+  if (value === undefined) return fallback
+  if (typeof value === "number" && value >= 0 && value <= MAX_TIMEOUT_MS) return value
+  throw new VfsErrnoError(
+    Errno.EINVAL,
+    `${name} must be a number of milliseconds from 0 to ${MAX_TIMEOUT_MS}`,
+  )
 }
 
 function mapKind(kind: VfsPathStat["kind"]): PathStat["kind"] {

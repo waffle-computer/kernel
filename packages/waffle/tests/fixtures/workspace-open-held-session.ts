@@ -68,5 +68,5 @@ console.log(
   }),
 )
 storage.restore()
-// The API keeps its takeover channel open for the page lifetime; this script is the whole page.
+// The hang cap may still be armed; nothing else is left to wait for.
 process.exit(0)

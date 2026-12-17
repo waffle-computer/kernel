@@ -168,7 +168,6 @@ function publicKernelConfig(
     reloadGraceMs: config.reloadGraceMs,
     tmpfsBytes: config.tmpfsBytes,
     memoryBytes: config.memoryBytes,
-    releaseTimeoutMs: config.releaseTimeoutMs,
   }
 }
 
@@ -181,9 +180,6 @@ export let kernelInitSent: (client: VfsWorkerHostClient | undefined) => boolean
 export class VfsWorkerHostClient extends HostPathRequests {
   private readonly worker: Worker
   private readonly pending = new Map<number, PendingRequest>()
-  /** Release requests whose handler is still deciding; each aborts once parked waits end. */
-  private readonly releaseAnswers = new Set<AbortController>()
-  private parkedWaitsEnded = false
   private readonly watchListeners = new Map<number, (event: HostWatchNotification) => void>()
   private readonly lastFdClosedListeners = new Set<SocketDropListener>()
   private readonly lastRefDropListeners = new Set<SocketDropListener>()
@@ -237,13 +233,6 @@ export class VfsWorkerHostClient extends HostPathRequests {
    * request is rejected (`answered` true).
    */
   onKernelWait: ((awaiting: number, answered: boolean) => void) | undefined
-  /**
-   * Answers the kernel's release requests: `"release"` or `"decline"` for `workspace`. `ended`
-   * aborts once the page asks the kernel to end its parked waits, which declines the request.
-   */
-  onReleaseRequest:
-    | ((workspace: string, expiresAt: number, ended: AbortSignal) => Promise<"release" | "decline">)
-    | undefined
   /** Finishes an incomplete `(active, draft)` OPFS catalog publication on the page's host. */
   onCompletePublication: ((workspace: string) => Promise<boolean>) | undefined
   /** Observes the stages the kernel reaches while mounting workspaces during `init`. */
@@ -437,10 +426,6 @@ export class VfsWorkerHostClient extends HostPathRequests {
       // An earlier client's exit lock on a shared Worker is not this page's loss.
       if (data.exitLock !== undefined && data.exitLock !== this.exitWatch?.name) return
       this.fail(new VfsOwnerLostError(data.message), data.reason)
-      return
-    }
-    if (data.type === "release-request") {
-      this.answerRelease(data.workspace, data.expiresAt, data.reply)
       return
     }
     if (data.type === "last-fd-closed") {
@@ -782,21 +767,6 @@ export class VfsWorkerHostClient extends HostPathRequests {
   serveKernelEndpoints(server: KernelEndpointServer): Promise<void> {
     this.endpointServer = server
     return this.send({ type: KernelRequestType.SERVE_KERNEL_ENDPOINTS }) as Promise<void>
-  }
-
-  /** A request that arrives once parked waits ended declines without calling the handler. */
-  private answerRelease(workspace: string, expiresAt: number, reply: MessagePort): void {
-    const ended = new AbortController()
-    if (this.parkedWaitsEnded) ended.abort()
-    this.releaseAnswers.add(ended)
-    const answer =
-      this.onReleaseRequest?.(workspace, expiresAt, ended.signal) ??
-      Promise.resolve("decline" as const)
-    void answer.then((value) => {
-      this.releaseAnswers.delete(ended)
-      reply.postMessage(value)
-      reply.close()
-    })
   }
 
   private rejectPending(error: Error): void {
@@ -1267,16 +1237,12 @@ export class VfsWorkerHostClient extends HostPathRequests {
   }
 
   /**
-   * Ask the kernel to end every parked wait: workspace and file lock waits, watch reads and
-   * undecided takeover consent. The page's own release handlers still deciding are aborted with
-   * it, and any later request declines. A kernel that cannot be asked would hold them for good,
-   * so a failed send fails it as lost and throws that loss.
+   * Ask the kernel to end every parked wait: workspace and file lock waits and watch reads. A
+   * kernel that cannot be asked would hold them for good, so a failed send fails it as lost and
+   * throws that loss.
    */
   endParkedWaits(): Promise<void> {
-    this.parkedWaitsEnded = true
     this.lazyPaths.endParkedWaits()
-    for (const answer of this.releaseAnswers) answer.abort()
-    this.releaseAnswers.clear()
     try {
       return this.send({ type: KernelRequestType.END_PARKED_WAITS }) as Promise<void>
     } catch {

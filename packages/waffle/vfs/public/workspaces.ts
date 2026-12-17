@@ -1,17 +1,8 @@
 import { omittedOr } from "../../core/control/omitted.js"
 import type { ArchiveMetadata } from "../archive/format.js"
-import { CorruptDiskError } from "../diskfs/format.js"
-import { isStorageUnavailableError } from "../diskfs/storage-availability.js"
 import { WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import {
-  DEFAULT_TAKEOVER_GRACE_MS,
-  TakeoverCoordinator,
-  TakeoverDeclinedError,
-  type CoordinationChannel,
-} from "../ownership/takeover.js"
-import { UnsupportedFormatError } from "../runtime-error.js"
-import type { CommitReceipt, FilesystemDriver, InodeId, VolumeId } from "../types.js"
+import type { FilesystemDriver, InodeId, VolumeId } from "../types.js"
 import type {
   ArchiveLimits,
   WorkspaceId,
@@ -101,16 +92,6 @@ export interface WorkspaceCatalogListing {
   readonly pendingDrafts?: readonly WorkspaceId[]
 }
 
-/** How `requestTakeover` reaches other owners and sees a workspace freed. */
-export interface WorkspaceTakeoverDeps {
-  readonly channel: CoordinationChannel
-  /**
-   * Resolves when no owner holds `id`'s exclusive lock, failing EBUSY otherwise. Opens no
-   * storage: the owner may hold the workspace on a backend this API never opens.
-   */
-  probeFree(id: WorkspaceId): Promise<void>
-}
-
 /** Backend-supplied workspace removal and abandoned-draft cleanup hooks. */
 export interface WorkspaceRemover {
   remove(id: WorkspaceId, options?: { readonly onLocked?: () => void }): Promise<void>
@@ -125,7 +106,6 @@ export interface WorkspacesBackendDeps {
    * and `inspect()` report every workspace as not open elsewhere.
    */
   readonly heldElsewhere?: () => Promise<ReadonlySet<WorkspaceId>>
-  readonly takeover?: WorkspaceTakeoverDeps
   readonly remover?: WorkspaceRemover
   readonly restoreMetadata?: (
     lease: AcquiredVolumeLease,
@@ -147,13 +127,11 @@ function readOpenOptions(
   options: WorkspaceOpenOptions,
   signal: AbortSignal | undefined,
 ): WorkspaceOpenOptions {
-  const { writable, onBusy, onReleaseRequest, releaseTimeoutMs } = options
+  const { writable, onBusy } = options
   return {
     ...(writable === undefined ? {} : { writable }),
     ...(onBusy === undefined ? {} : { onBusy }),
     ...(signal === undefined ? {} : { signal }),
-    ...(onReleaseRequest === undefined ? {} : { onReleaseRequest }),
-    ...(releaseTimeoutMs === undefined ? {} : { releaseTimeoutMs }),
   }
 }
 
@@ -163,7 +141,7 @@ function readOpenOptions(
  * again, and an option getter that throws still gives way to an abort that already fired. Every
  * outcome settles through `settleOpen`, and nothing throws synchronously.
  */
-export function startOpen(
+function startOpen(
   options: WorkspaceOpenOptions | undefined,
   open: (options: WorkspaceOpenOptions) => Promise<WorkspaceSession>,
 ): Promise<WorkspaceSession> {
@@ -200,7 +178,7 @@ function quietly(cleanup: () => Promise<unknown>): void {
   }
 }
 
-export function closeAbandonedSession(session: WorkspaceSession): void {
+function closeAbandonedSession(session: WorkspaceSession): void {
   quietly(() => session.close())
 }
 
@@ -276,15 +254,6 @@ function discardQuietly<T>(discard: ((late: T) => void) | undefined, value: T): 
   }
 }
 
-function shouldEscapeTakeover(error: unknown): boolean {
-  return (
-    isStorageUnavailableError(error) ||
-    error instanceof UnsupportedFormatError ||
-    error instanceof CorruptDiskError ||
-    (error instanceof VfsErrnoError && error.errno === Errno.EINTR)
-  )
-}
-
 /**
  * Create the standalone `@waffle-os/runtime/workspaces` API surface (Spec §12).
  * - `list()` and `inspect(id)` read the catalog, and who holds each workspace only when asked for
@@ -353,19 +322,6 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       OPEN_ABORTED,
       closeAbandonedSession,
     )
-  }
-
-  /** No owner answered: open the idle volume read-only under a lease and read its durable commit. */
-  const commitOfIdleVolume = async (id: WorkspaceId): Promise<CommitReceipt> => {
-    const lease = await deps.leaseProvider.acquire(id, { tryOnly: true, readOnly: true })
-    try {
-      const synced = await lease.driver.sync(0n)
-      if (synced.kind === "durable") return synced
-      const commit = lease.syncBeforeRelease ? await lease.syncBeforeRelease() : 0n
-      return { kind: "durable", volume: lease.volumeId, commit, throughMutation: commit }
-    } finally {
-      await lease.releaseLease()
-    }
   }
 
   const heldElsewhere = (): Promise<ReadonlySet<WorkspaceId>> =>
@@ -516,40 +472,6 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
 
     open(id, options) {
       return startOpen(options, (read) => openWorkspace(id, read))
-    },
-
-    async requestTakeover(
-      id: WorkspaceId,
-      options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
-    ): Promise<
-      | { readonly status: "released"; readonly lastCommit: CommitReceipt }
-      | { readonly status: "busy"; readonly reason: "unresponsive" | "flush-failed" | "declined" }
-    > {
-      const takeover = deps.takeover
-      if (!takeover) return { status: "busy", reason: "unresponsive" }
-      const graceMs = options?.timeoutMs ?? DEFAULT_TAKEOVER_GRACE_MS
-      const coordinator = new TakeoverCoordinator(takeover.channel)
-      const probe = async (): Promise<void> => {
-        if (options?.signal?.aborted) throw new VfsErrnoError(Errno.EINTR, "Takeover aborted")
-        await takeover.probeFree(id)
-      }
-      try {
-        const { released } = await coordinator.requestRelease(
-          id,
-          `ws-takeover-${Date.now()}`,
-          probe,
-          { graceMs },
-        )
-        return { status: "released", lastCommit: released ?? (await commitOfIdleVolume(id)) }
-      } catch (err) {
-        if (err instanceof TakeoverDeclinedError) {
-          return { status: "busy", reason: err.reason }
-        }
-        if (shouldEscapeTakeover(err)) throw err
-        return { status: "busy", reason: "unresponsive" }
-      } finally {
-        coordinator.close()
-      }
     },
 
     async remove(

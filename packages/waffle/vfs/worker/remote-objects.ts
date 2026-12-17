@@ -121,14 +121,12 @@ export class RemoteObjectTable {
     )
   }
 
-  /** End every watch iterator for good: one opened later ends at once too. */
+  /**
+   * End every watch iterator for good, settling each parked `next`, and any later one, with
+   * `done`. One opened later ends at once too.
+   */
   async endWatches(): Promise<void> {
     this.watchesEnded = true
-    await this.closeWatches()
-  }
-
-  /** End every watch iterator, settling each parked `next`, and any later one, with `done`. */
-  async closeWatches(): Promise<void> {
     const handles = Array.from(this.watches)
     this.watches.clear()
     for (const handle of handles) {

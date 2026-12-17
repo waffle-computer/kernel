@@ -1777,7 +1777,8 @@ Then, as Linux's `ppoll` does:
 - A signal the mask lets in ends the wait. Its handler runs under the temporary mask, and the
   call returns `-27` (`EINTR`) whatever `SA_RESTART` says (`NOHAND`). A signal blocked before
   the call and pending when it starts ends the wait the same way, so the "block, check, wait
-  with the old mask" pattern loses no signal.
+  with the old mask" pattern loses no signal. A descriptor that is already ready wins: the call
+  returns its events and leaves the signal pending. The signal wins over an expired clock.
 - A signal the mask blocks stays pending and leaves the wait running.
 - On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
   mask comes back, and a signal it lets through runs its handler before the call returns. A
@@ -1982,7 +1983,8 @@ stop cancel every active timer handle.
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
   Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
   and optional atomic `sigmask_ptr` swap (restored on normal return only; bypassed on `siglongjmp`
-  unwind).
+  unwind). Under a `sigmask_ptr`, events that are already ready win over a pending signal, which
+  stays pending, as on Linux.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as

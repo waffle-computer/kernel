@@ -11,16 +11,12 @@ import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/op
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
-import { WORKSPACE_TAKEOVER_CHANNEL } from "../vfs/ownership/takeover.js"
-import type { WorkspaceReleaseHandler } from "../vfs/public/types.js"
-import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
-import { until } from "./fixtures/presence-pages.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -31,8 +27,6 @@ const enc = new TextEncoder()
 const DISK_LOCK_PREFIX = workspaceLockName("")
 /** Short enough that a park held up for good gives up at once. */
 const SHORT_PARK_BUDGET_MS = 50
-/** Long enough that no takeover in these tests runs out of time. */
-const TAKEOVER_MS = 10_000
 type OpfsIoKind = (typeof OpfsIoKind)[keyof typeof OpfsIoKind]
 /** Requests that change a volume: one of them must reach the disk before a write is synced. */
 const WRITES: readonly OpfsIoKind[] = [
@@ -103,14 +97,12 @@ function open(
     onBusy = "error",
     page = new DrivenPage(),
     lifecycle = new PageLifecycle(page),
-    onReleaseRequest,
   }: {
     policy?: StorageParkPolicy
     Kernel?: ReturnType<typeof kernelWorkerClass>
     onBusy?: "error" | "wait"
     page?: DrivenPage
     lifecycle?: Pick<PageLifecycle, "watch">
-    onReleaseRequest?: WorkspaceReleaseHandler
   } = {},
 ): ParkedPage {
   void storage
@@ -125,11 +117,7 @@ function open(
       },
       storage: "opfs",
       name,
-      workspaceOwnership: {
-        onBusy,
-        park: policy,
-        ...(onReleaseRequest ? { onReleaseRequest, releaseTimeoutMs: TAKEOVER_MS } : {}),
-      },
+      workspaceOwnership: { onBusy, park: policy },
     },
     undefined,
     undefined,
@@ -534,165 +522,11 @@ test("disposal that aborts a contended reattach still closes the volume cleanly"
   }
   page.emit(PageSignal.Visible)
   await contended.promise
+  // The reattach took the lock back before it touched storage.
+  expect(diskLocksHeld(storage)).toHaveLength(1)
 
   await fs.dispose()
   expect(losses).toEqual([])
-  expect(diskLocksHeld(storage)).toEqual([])
-})
-
-/** The workspace behind the one workspace lock held now. */
-function heldWorkspace(storage: FakeBrowserStorage): string {
-  const [lock] = diskLocksHeld(storage)
-  return lock!.slice(DISK_LOCK_PREFIX.length)
-}
-
-/** Takeover requests and the owners that acknowledged one, as the coordination channel carries them. */
-function watchTakeovers() {
-  const channel = new BroadcastChannel(WORKSPACE_TAKEOVER_CHANNEL)
-  const requested = Promise.withResolvers<{
-    readonly requestId: string
-    readonly volumeId: string
-  }>()
-  const acknowledged = Promise.withResolvers<void>()
-  const acks: string[] = []
-  channel.addEventListener("message", (event: MessageEvent) => {
-    const message = event.data as {
-      readonly kind?: string
-      readonly ownerId?: string
-      readonly requestId?: string
-      readonly volumeId?: string
-    }
-    if (message.kind === "takeover-request")
-      requested.resolve({ requestId: message.requestId ?? "", volumeId: message.volumeId ?? "" })
-    if (message.kind !== "takeover-ack") return
-    acks.push(message.ownerId ?? "")
-    acknowledged.resolve()
-  })
-  cleanup.push(() => channel.close())
-  /** Answer the request as another tab's owner that let the workspace go. */
-  const released = async (ownerId: string) => {
-    const { requestId, volumeId } = await requested.promise
-    channel.postMessage({
-      kind: "takeover-released",
-      requestId,
-      volumeId,
-      ownerId,
-      receipt: { volume: volumeId, commit: "1", throughMutation: "1" },
-    })
-  }
-  return { requested: requested.promise, acknowledged: acknowledged.promise, acks, released }
-}
-
-test("a parked runtime leaves a takeover to the lock, and the requester takes it once free", async () => {
-  const storage = withBrowserStorage()
-  const { fs, page, losses } = open(storage, "park-takeover-parked")
-  await fs.ready()
-  await fs.writeFile("/a.txt", "a")
-  const id = heldWorkspace(storage)
-  page.emit(PageSignal.Hidden)
-  await parked(fs)
-  // Applied in memory: a commit for a takeover would wait at the parked gate.
-  await fs.writeFile("/parked.txt", "in memory")
-  // Another tab holds the lock the park let go, so the requester asks over the channel.
-  const holder = Promise.withResolvers<void>()
-  releases.push(holder.resolve)
-  void storage.locks.request(workspaceLockName(id), {}, () => holder.promise)
-  const watch = watchTakeovers()
-  const takeover = createBrowserWorkspacesApi().requestTakeover(id, { timeoutMs: TAKEOVER_MS })
-  await watch.requested
-  await settle()
-  holder.resolve()
-  // The other tab that held the lock answers as its owner, so the requester need not wait out
-  // its grace for owners that never acknowledged.
-  await until(() => !storage.locks.held(workspaceLockName(id)), "the other tab lets the lock go")
-  await watch.released("other-tab")
-  expect(await takeover).toMatchObject({ status: "released" })
-  expect(watch.acks).toEqual([])
-
-  page.emit(PageSignal.Visible)
-  await unparked(fs)
-  await fs.sync()
-  expect(await text(fs, "/parked.txt")).toBe("in memory")
-  expect(losses).toEqual([])
-})
-
-test("a runtime answers a takeover once its reattach has the lock back, before it reopens", async () => {
-  const storage = withBrowserStorage()
-  const { fs, page, losses } = open(storage, "park-takeover-reattaching")
-  await fs.ready()
-  await fs.writeFile("/a.txt", "a")
-  const id = heldWorkspace(storage)
-  page.emit(PageSignal.Hidden)
-  await parked(fs)
-  const [volume] = await volumeDirectories(storage)
-  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
-  const meta = await (await disks.getDirectoryHandle(volume!)).getFileHandle(DISKFS_OPFS_META)
-  // Another handle still holds `meta`, so the reattach waits to reopen with the lock taken back.
-  const stray = await meta.createSyncAccessHandle()
-  const contended = Promise.withResolvers<void>()
-  storage.hooks.onOpenSyncAccessHandle = (path) => {
-    if (path.endsWith(`/${DISKFS_OPFS_META}`)) contended.resolve()
-  }
-  page.emit(PageSignal.Visible)
-  await contended.promise
-  expect(fs.state.parked).toBe(true)
-  expect(diskLocksHeld(storage)).toHaveLength(1)
-
-  const watch = watchTakeovers()
-  const takeover = createBrowserWorkspacesApi().requestTakeover(id, { timeoutMs: TAKEOVER_MS })
-  // The kernel holding the lock acknowledges, so the requester waits for its answer.
-  await watch.acknowledged
-  stray.close()
-  expect(await takeover).toMatchObject({ status: "released" })
-  expect(losses).toEqual([
-    { reason: OwnerLossReason.Fault, message: expect.stringContaining("taken over") },
-  ])
-})
-
-test("a page that hides while its owner weighs a takeover keeps storage for the takeover", async () => {
-  const storage = withBrowserStorage()
-  const asked = Promise.withResolvers<void>()
-  const answer = Promise.withResolvers<"release" | "decline">()
-  releases.push(() => answer.resolve("decline"))
-  const onReleaseRequest = () => {
-    asked.resolve()
-    return answer.promise
-  }
-  const { fs } = open(storage, "park-takeover-consent", { onReleaseRequest })
-  await fs.ready()
-  await fs.writeFile("/a.txt", "a")
-  const id = heldWorkspace(storage)
-  const takeover = createBrowserWorkspacesApi().requestTakeover(id, { timeoutMs: TAKEOVER_MS })
-  await asked.promise
-
-  expect(await fs.host.parkStorage()).toBe(false)
-  expect(diskLocksHeld(storage)).toEqual([workspaceLockName(id)])
-  answer.resolve("release")
-  expect(await takeover).toMatchObject({ status: "released", lastCommit: { kind: "durable" } })
-  expect(fs.ownershipLost).toBe(true)
-  expect(diskLocksHeld(storage)).toEqual([])
-})
-
-test("a takeover that arrives while a park closes its gates wins, and the park keeps storage", async () => {
-  const storage = withBrowserStorage()
-  const Kernel = kernelWorkerClass({ host: { parkBudgetMs: TAKEOVER_MS } })
-  const { fs, io } = open(storage, "park-takeover-closing", { Kernel })
-  await fs.ready()
-  await fs.writeFile("/a.txt", "a")
-  const id = heldWorkspace(storage)
-  const held = io[0]!.hold(WRITES)
-  const write = fs.writeFile("/held.txt", "held").then(() => fs.sync())
-  await held.entered
-  const parking = fs.host.parkStorage()
-  const watch = watchTakeovers()
-  const takeover = createBrowserWorkspacesApi().requestTakeover(id, { timeoutMs: TAKEOVER_MS })
-  await watch.acknowledged
-  held.release()
-
-  expect(await parking).toBe(false)
-  await write
-  expect(await takeover).toMatchObject({ status: "released", lastCommit: { kind: "durable" } })
-  expect(fs.ownershipLost).toBe(true)
   expect(diskLocksHeld(storage)).toEqual([])
 })
 

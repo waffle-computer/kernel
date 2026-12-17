@@ -374,8 +374,8 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     await sync
     await release.promise
 
-    expect(driver.releaseReceipt?.throughMutation).toBe(throughB)
     const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect(reopened.driver.currentMutationSeq()).toBe(throughB)
     expect(await readText(reopened.root, "a.txt")).toBe("a1")
     expect(await readText(reopened.root, "b.txt")).toBe("b1")
     expect(await readText(reopened.root, "c.txt")).toBeUndefined()
@@ -394,8 +394,8 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     disk.releaseBarriers()
     const receipt = await sync
     await release.promise
-    expect(driver.releaseReceipt?.commit).toBe(receipt.commit)
     const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect(reopened.driver.currentCommitSequence).toBe(receipt.commit)
     expect(await readText(reopened.root, "a.txt")).toBe("a1")
   })
 
