@@ -93,6 +93,14 @@ import {
   buildNetTcpLoopbackWasm,
   buildWasiEchoZeroNetWasm,
 } from "./fixtures/n1-wasm-programs.js"
+import {
+  abortPendingParks,
+  ParkObservers,
+  parkWorkerCall,
+  sendAndWaitParked,
+  SOCKET_OBSERVED_CAP_MS,
+  workerEndpoint,
+} from "./fixtures/socket-park.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
 import { untilObserved } from "../testing/page-wait.js"
 
@@ -119,6 +127,7 @@ const ALLOCATIONS: ReservationAllocator = {
 
 const activeRuntimes: Runtime[] = []
 afterEach(async () => {
+  abortPendingParks()
   for (const runtime of activeRuntimes.splice(0)) await runtime.dispose()
 })
 
@@ -153,19 +162,16 @@ test("I10 standalone SignalTransport.park wakes parked socket Worker without tim
     })
 
     // Park both A and B in blocking recv.
-    const recvA = parkedA.call<{ errno: number; read: number }>({
-      op: "recv",
-      fd: pairA.fds[0]!,
-      len: 16,
-      flags: 0,
-    })
-    const recvB = parkedB.call<{ errno?: number; read?: number; fatalSignal?: number }>({
-      op: "recv",
-      fd: pairB.fds[0]!,
-      len: 16,
-      flags: 0,
-    })
-    await new Promise((r) => setTimeout(r, 30))
+    const recvA = await parkWorkerCall<{ errno: number; read: number }>(
+      parkedA,
+      await workerEndpoint(h, parkedA, pairA.fds[0]!),
+      { op: "recv", fd: pairA.fds[0]!, len: 16, flags: 0 },
+    )
+    const recvB = await parkWorkerCall<{ errno?: number; read?: number; fatalSignal?: number }>(
+      parkedB,
+      await workerEndpoint(h, parkedB, pairB.fds[0]!),
+      { op: "recv", fd: pairB.fds[0]!, len: 16, flags: 0 },
+    )
 
     const seqA0 = Atomics.load(parkedA.park, 0)
     const seqB0 = Atomics.load(parkedB.park, 0)
@@ -202,7 +208,7 @@ test("I10 standalone SignalTransport.park wakes parked socket Worker without tim
 
     // Handled SIGUSR1 wakes parkedA immediately via NET_WORD_PARK -> EINTR.
     requestSignal(parkedA.signals!.transport, Signal.SIGUSR1)
-    const resA = await recvA
+    const resA = await recvA.done
     expect(resA.errno).toBe(EINTR)
     expect(Atomics.load(parkedA.park, 0)).toBeGreaterThan(seqA0)
     // parkedB remained untouched.
@@ -210,7 +216,7 @@ test("I10 standalone SignalTransport.park wakes parked socket Worker without tim
 
     // Fatal SIGKILL wakes parkedB immediately and unwinds without hanging.
     terminateSignal(parkedB.signals!.transport, Signal.SIGKILL)
-    expect(await recvB).toEqual({ fatalSignal: Signal.SIGKILL })
+    expect(await recvB.done).toEqual({ fatalSignal: Signal.SIGKILL })
     expect(Atomics.load(parkedB.park, 0)).toBeGreaterThan(seqB0)
   } finally {
     await h.dispose()
@@ -293,13 +299,11 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
     })
 
     // 1. Owner-delivered handled SIGUSR1 wakes parked socket Worker via NET_WORD_PARK.
-    const recv1 = w.call<{ errno: number }>({
-      op: "recv",
-      fd: pair.fds[0]!,
-      len: 16,
-      flags: 0,
-    })
-    await new Promise((r) => setTimeout(r, 25))
+    const recv1 = await parkWorkerCall<{ errno: number }>(
+      w,
+      await workerEndpoint(h, w, pair.fds[0]!),
+      { op: "recv", fd: pair.fds[0]!, len: 16, flags: 0 },
+    )
     const sigDeferred = Promise.withResolvers<boolean>()
     signalReplyById.set(1, sigDeferred)
     service.handle({
@@ -310,7 +314,7 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
       signal: Signal.SIGUSR1,
     })
     expect(await sigDeferred.promise).toBe(true)
-    expect((await recv1).errno).toBe(EINTR)
+    expect((await recv1.done).errno).toBe(EINTR)
 
     // Clear pending SIGUSR1 so next recv parks cleanly.
     const state = w.signals!.transport.signalState
@@ -381,15 +385,15 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
     })
     const unreg = dispatch.registerPark(record.pid, standalone.park)
     expect(record.park).toBe(standalone.park)
-    const recv2 = standalone.call<{ errno: number }>({
+    const sEndpoint = await workerEndpoint(h, standalone, sPair.fds[0]!)
+    const recv2 = await parkWorkerCall<{ errno: number }>(standalone, sEndpoint, {
       op: "recv",
       fd: sPair.fds[0]!,
       len: 16,
       flags: 0,
     })
-    await new Promise((r) => setTimeout(r, 25))
     standaloneSupervisor.kill(record.pid, Signal.SIGUSR1)
-    expect((await recv2).errno).toBe(EINTR)
+    expect((await recv2.done).errno).toBe(EINTR)
 
     // Clear pending SIGUSR1, park again, then verify signalStop wakes & terminates cleanly.
     controlStore(
@@ -398,15 +402,13 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
       SignalDisposition.HANDLE,
     )
     controlStore(standalone.signals!.transport.interrupt, 0, 0)
-    const recv3 = standalone.call<{ errno?: number; fatalSignal?: number }>({
-      op: "recv",
-      fd: sPair.fds[0]!,
-      len: 16,
-      flags: 0,
-    })
-    await new Promise((r) => setTimeout(r, 25))
+    const recv3 = await parkWorkerCall<{ errno?: number; fatalSignal?: number }>(
+      standalone,
+      sEndpoint,
+      { op: "recv", fd: sPair.fds[0]!, len: 16, flags: 0 },
+    )
     dispatch.signalStop(record.pid)
-    expect(await recv3).toEqual({ fatalSignal: Signal.SIGKILL })
+    expect(await recv3.done).toEqual({ fatalSignal: Signal.SIGKILL })
     unreg()
 
     // 3. Owner retire-image wakes & clears OwnerImage.park BEFORE posting image-settled.
@@ -483,18 +485,14 @@ test("I10 accept4 mid-commit cancel preserves peer at queue head; post-commit ca
     })
     await midCommitEntered.promise
 
-    // Deliver handled SIGUSR1 while commitSocketSlot is in flight -> wait for cancel to reach Page.
+    // Deliver handled SIGUSR1 while commitSocketSlot is in flight -> wait until the router has sent
+    // the kernel its cancel, ahead of the commit held here.
     requestSignal(server.signals!.transport, Signal.SIGUSR1)
-    await new Promise((r) => setTimeout(r, 25))
+    await untilObserved(async () => cancelCount === 1, "accept4 cancel", SOCKET_OBSERVED_CAP_MS)
     // Now release commitSocketSlot: router MUST roll back & releaseClaimedAccept so peer-one is NOT lost!
     midCommitRelease.resolve()
     const res1 = await accept1
-    // Note: if commitSocketSlot already completed before cancel arrived, res1 could be SUCCESS;
-    // here we held commitSocketSlot open across the 25ms window so cancel arrives BEFORE commit resolves.
-    // Wait: the router checks control.cancelled after commitSocketSlot resolves -> rolls back slot?
-    // Verify BOTH invariants: either (a) EINTR + peer-one preserved for next accept4, or (b) SUCCESS with peer-one.
     expect(res1.errno).toBe(EINTR)
-    expect(cancelCount).toBeGreaterThanOrEqual(0)
 
     // Clear pending SIGUSR1 and accept again — MUST receive peer-one intact!
     const clearSig = () => {
@@ -545,20 +543,19 @@ test("I10 resolveRestart restarts accept4 on NET_REPLY_RESTART when SA_RESTART p
     const { fd: srvFd, addr: boundAddr } = await startLoopbackListener(server, 8)
     const bound = { addr: boundAddr }
 
-    const acc = server.call<{ errno: number; fd: number }>({
+    const listener = await workerEndpoint(h, server, srvFd)
+    const acc = await parkWorkerCall<{ errno: number; fd: number }>(server, listener, {
       op: "accept4",
       fd: srvFd,
       flags: 0,
       omitAddr: true,
     })
-    await new Promise((r) => setTimeout(r, 25))
 
-    // Deliver SIGUSR1 and immediately clear it after a short tick so the restarted accept4 parks again.
-    requestSignal(server.signals!.transport, Signal.SIGUSR1)
-    await new Promise((r) => setTimeout(r, 25))
-    const cell = Atomics.load(server.signals!.transport.signalState as Int32Array, Signal.SIGUSR1)
-    Atomics.store(server.signals!.transport.signalState as Int32Array, Signal.SIGUSR1, cell & ~4)
-    Atomics.store(server.signals!.transport.interrupt as Int32Array, 0, 0)
+    // The Worker's dispatcher takes SIGUSR1, then the restarted accept4 parks again.
+    await sendAndWaitParked(listener, ParkObservers.WAIT, () => {
+      requestSignal(server.signals!.transport, Signal.SIGUSR1)
+      return acc
+    })
 
     // Now connect a client -> restarted accept4 MUST complete with SUCCESS!
     const cli = await client.call<{ fd: number }>({
@@ -570,7 +567,7 @@ test("I10 resolveRestart restarts accept4 on NET_REPLY_RESTART when SA_RESTART p
     expect(
       (await client.call<{ errno: number }>({ op: "connect", fd: cli.fd, addr: bound.addr })).errno,
     ).toBe(SUCCESS)
-    const res = await acc
+    const res = await acc.done
     expect(res.errno).toBe(SUCCESS)
     expect(res.fd).toBeGreaterThanOrEqual(3)
   } finally {
@@ -596,11 +593,15 @@ test("I7 fenceForkContext cancels active op, rejects fenced claims, resumes pare
     const [a, b] = pair.fds as [number, number]
 
     // Park a blocking recv, then fence the image (as pre-rewrite fork/retire does).
-    const blockedRecv = w.call<{ errno: number }>({ op: "recv", fd: a, len: 16, flags: 0 })
-    await new Promise((r) => setTimeout(r, 25))
+    const blockedRecv = await parkWorkerCall<{ errno: number }>(w, await workerEndpoint(h, w, a), {
+      op: "recv",
+      fd: a,
+      len: 16,
+      flags: 0,
+    })
     await h.router.fenceForkContext(imageKey)
     // In-flight blocking op was cancelled & settled cleanly without deadlocking the fence.
-    expect((await blockedRecv).errno).toBe(EINTR)
+    expect((await blockedRecv.done).errno).toBe(EINTR)
 
     // While fenced, any new socket claim fails immediately with ECANCELED.
     const fencedSend = await w.call<{ errno: number }>({
@@ -741,17 +742,24 @@ test("I13 pagePinWords (4 KiB) reservation: exact delta, pre-construction refusa
       counts: BOUNDED_COUNTS,
     })
     const ledger = new SharedMemoryLedger(boundedPlatform, ALLOCATIONS).openRuntime(boundedPlatform)
+    const unregisterEntered = Promise.withResolvers<void>()
     const unregisterGate = Promise.withResolvers<void>()
     const router1 = await KernelSocketRouter.create({
       sockets,
-      fs: { ...stubFs, unregisterPinTable: () => unregisterGate.promise },
+      fs: {
+        ...stubFs,
+        unregisterPinTable: () => {
+          unregisterEntered.resolve()
+          return unregisterGate.promise
+        },
+      },
       allocateControl: (len) =>
         ledger.buffer("control", { kind: "fixed-buffer", length: bytes(len) }),
       releaseControl: (buf) => ledger.release("control", buf),
     })
     expect(ledger.snapshot().reservedBytes).toBe(ROUTER_CONTROL_BYTES)
     const disposing1 = router1.dispose()
-    await new Promise((r) => setTimeout(r, 15))
+    await unregisterEntered.promise
     // Still reserved while unregisterPinTable ack is pending!
     expect(ledger.snapshot().reservedBytes).toBe(ROUTER_CONTROL_BYTES)
     unregisterGate.resolve()
@@ -1133,6 +1141,7 @@ test("I7 SocketLaneManager.fenceForkContext waits for in-flight async socket-lan
     const fencePromise = mgr.fenceForkContext(imageKey).then(() => {
       fenceResolved = true
     })
+    // The sleep is the subject: it gives a fence that skips the wait time to resolve.
     await new Promise((r) => setTimeout(r, 20))
     expect(fenceResolved).toBe(false)
 
@@ -1433,7 +1442,12 @@ test("SocketLaneManager activation failure publishes terminal NET_WORD_CLOSED so
       type: NET_TYPE_STREAM,
       protocol: NET_PROTO_TCP,
     })
-    await new Promise((r) => setTimeout(r, 25))
+    const laneWords = new Int32Array(hold.lane, 0, NET_LANE_HEADER_BYTES / 4)
+    await untilObserved(
+      async () => Atomics.load(laneWords, NET_WORD_STATE) === NET_STATE_PENDING,
+      "guest request published",
+      SOCKET_OBSERVED_CAP_MS,
+    )
     failGate.reject(new Error("KernelSocketRouter pin table exhausted"))
     expect((await firstReq).errno).toBe(ENOBUFS)
     expect(reported.length).toBe(1)
@@ -1535,6 +1549,13 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
     })
     expect(pair.errno).toBe(SUCCESS)
     const [fdA, fdB] = pair.fds as [number, number]
+    // The Worker posts its unwatch just before its reply, so the Page may see the reply first.
+    const untilWatchReleased = () =>
+      untilObserved(
+        async () => h.router.pollWatchCount === 0,
+        "poll watch release",
+        SOCKET_OBSERVED_CAP_MS,
+      )
 
     // 1. Immediate-ready poll (writable) cleans up its watch on return.
     const writablePoll = await w.call<{ errno: number; nevents: number }>({
@@ -1544,8 +1565,7 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
     })
     expect(writablePoll.errno).toBe(SUCCESS)
     expect(writablePoll.nevents).toBe(1)
-    await new Promise((r) => setTimeout(r, 15))
-    expect(h.router.pollWatchCount).toBe(0)
+    await untilWatchReleased()
 
     // 2. Timeout-expired poll (readable with no data) cleans up its watch on return.
     const timedPoll = await w.call<{ errno: number; nevents: number }>({
@@ -1556,8 +1576,7 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
     })
     expect(timedPoll.errno).toBe(SUCCESS)
     expect(timedPoll.nevents).toBe(1)
-    await new Promise((r) => setTimeout(r, 15))
-    expect(h.router.pollWatchCount).toBe(0)
+    await untilWatchReleased()
 
     // 3. Signal-interrupted poll (EINTR) cleans up its watch on return.
     const blockedPoll = w.call<{ errno: number }>({
@@ -1565,11 +1584,14 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
       fd: fdA,
       eventType: 1,
     })
-    await untilObserved(async () => h.router.pollWatchCount === 1, "blocked poll watch", 10_000)
+    await untilObserved(
+      async () => h.router.pollWatchCount === 1,
+      "blocked poll watch",
+      SOCKET_OBSERVED_CAP_MS,
+    )
     requestSignal(w.signals!.transport, Signal.SIGUSR1)
     expect((await blockedPoll).errno).toBe(EINTR)
-    await new Promise((r) => setTimeout(r, 15))
-    expect(h.router.pollWatchCount).toBe(0)
+    await untilWatchReleased()
 
     // 4. Clear handled SIGUSR1 and verify peer traffic on an unpolled socket triggers ZERO pollNotify wakes.
     controlStore(w.signals!.transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -1585,6 +1607,7 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
         })
       ).errno,
     ).toBe(SUCCESS)
+    // The sleep is the subject: it gives a stray wake time to arrive.
     await new Promise((r) => setTimeout(r, 15))
     expect(Atomics.load(pollNotify, 0)).toBe(notifyBefore)
   } finally {

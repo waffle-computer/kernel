@@ -33,6 +33,7 @@ import {
   startLoopbackListener,
   type SocketWorkerRig,
 } from "./fixtures/n1-socket-harness.js"
+import { SOCKET_OBSERVED_CAP_MS } from "./fixtures/socket-park.js"
 import { WaitStat } from "./fixtures/wait-stat.js"
 
 // poll_oneoff's FD_STATE subscription is Linux's pollfd with events 0: it waits for an error, a
@@ -194,12 +195,16 @@ async function parkedPoll(wake: (typeof Wake)[keyof typeof Wake]) {
     await untilObserved(
       async () => h.router.pollWatchCount === 1 && Atomics.load(stats, WaitStat.ENTERED) > before,
       "FD_STATE watch and wait entry",
-      10_000,
+      SOCKET_OBSERVED_CAP_MS,
     )
     if (wake === Wake.SIGNAL) requestSignal(signals, Signal.SIGUSR1)
     else expect(await peer.call({ op: "close", fd: closing })).toMatchObject({ errno: SUCCESS })
     const reply = await pending
-    await untilObserved(async () => h.router.pollWatchCount === 0, "FD_STATE watch release", 10_000)
+    await untilObserved(
+      async () => h.router.pollWatchCount === 0,
+      "FD_STATE watch release",
+      SOCKET_OBSERVED_CAP_MS,
+    )
     // A signal first observed on the deadline rescan would also return EINTR.
     expect(Atomics.load(stats, WaitStat.TIMED_OUT)).toBe(0)
     return reply

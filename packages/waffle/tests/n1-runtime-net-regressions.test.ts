@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { createRuntime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { SocketState } from "../browser/net/net-constants.ts"
 import { NetConnectError, type NetConnect } from "../browser/net/outbound.ts"
 import {
   NET_DOMAIN_INET4,
@@ -89,6 +90,12 @@ import { VfsRuntimeClient } from "../vfs/runtime-bridge.ts"
 import { createNetHarness, type NetTestHarness } from "./fixtures/n1-socket-harness.js"
 import { buildNetForkChildSigpipeWasm } from "./fixtures/n1-wasm-programs.ts"
 import { replaceNativeProperty } from "./fixtures/native-property.ts"
+import {
+  abortPendingParks,
+  ParkObservers,
+  sendAndWaitParked,
+  SOCKET_OBSERVED_CAP_MS,
+} from "./fixtures/socket-park.ts"
 import { WaitStat } from "./fixtures/wait-stat.ts"
 
 const enc = new TextEncoder()
@@ -98,6 +105,7 @@ const activeRuntimes: ReturnType<typeof createRuntime>[] = []
 const activeCleanups = new Set<() => void | Promise<void>>()
 
 afterEach(async () => {
+  abortPendingParks()
   for (const cleanup of Array.from(activeCleanups)) {
     activeCleanups.delete(cleanup)
     await Promise.resolve(cleanup()).catch(() => {})
@@ -257,7 +265,7 @@ function makeDeferredOutboundConnect() {
     openGate = Promise.withResolvers<Awaited<ReturnType<NetConnect>>>()
     return openGate.promise
   }
-  return { connect, gate: () => openGate! }
+  return { connect, opened: () => openGate !== undefined, gate: () => openGate! }
 }
 
 const POLL_ONEOFF_MODULE = new WebAssembly.Module(
@@ -288,8 +296,9 @@ test("R2 P1 #1: post-wake cancelled recv and MSG_PEEK consume zero bytes while p
 
     // 1. Ordinary blocking recv parks -> NET_WORD_CANCEL published BEFORE data arrives -> data wakes waitEndpointChange
     //    -> recvLoop MUST observe cancel and return RESTART without consuming a single byte!
-    const pendingRecv = s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: 0 })
-    await new Promise((r) => setTimeout(r, 15))
+    const pendingRecv = await sendAndWaitParked(epB, ParkObservers.WAIT, () =>
+      s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: 0 }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     expect(epA.writeBytes(enc.encode("keep-me")).kind).toBe("sent")
     const recvRes = await pendingRecv.done
@@ -303,8 +312,9 @@ test("R2 P1 #1: post-wake cancelled recv and MSG_PEEK consume zero bytes while p
     expect(epB.queuedBytes).toBe(0)
 
     // 2. Ordinary MSG_PEEK parks -> NET_WORD_CANCEL published BEFORE data arrives -> MUST return RESTART, not snapshot!
-    const pendingPeek = s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_PEEK })
-    await new Promise((r) => setTimeout(r, 15))
+    const pendingPeek = await sendAndWaitParked(epB, ParkObservers.WAIT, () =>
+      s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_PEEK }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     expect(epA.writeBytes(enc.encode("peek-me")).kind).toBe("sent")
     const peekRes = await pendingPeek.done
@@ -312,8 +322,9 @@ test("R2 P1 #1: post-wake cancelled recv and MSG_PEEK consume zero bytes while p
     expect(epB.queuedBytes).toBe(7)
 
     // 3. MSG_WAITALL with already-observed partial bytes STILL commits partial bytes when cancelled mid-wait.
-    const waitAll = s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL })
-    await new Promise((r) => setTimeout(r, 15))
+    const waitAll = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
+      s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     s.port.postMessage({ type: "cancel", seq: waitAll.seq } satisfies SocketLaneMessage)
     const partialRes = await waitAll.done
@@ -349,8 +360,11 @@ test("R2 P1 #2: interrupted blocking outbound connect aborts pending attempt so 
       fd,
       bytes: encodeWireSockAddr({ domain: 1, address: "203.0.113.20", port: 443 }),
     })
-    await new Promise((r) => setTimeout(r, 15))
-    expect(ep.state).toBe("connecting")
+    await untilObserved(
+      async () => outbound.opened() && ep.state === SocketState.Connecting,
+      "outbound connect attempt",
+      SOCKET_OBSERVED_CAP_MS,
+    )
 
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     s.port.postMessage({ type: "cancel", seq: pendingConn.seq } satisfies SocketLaneMessage)
@@ -375,8 +389,11 @@ test("R2 P1 #2: interrupted blocking outbound connect aborts pending attempt so 
       }),
       remote: { address: "203.0.113.20", family: "IPv4", port: 443 },
     })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(closeCalls).toBeGreaterThanOrEqual(1)
+    await untilObserved(
+      async () => closeCalls >= 1,
+      "late connection close",
+      SOCKET_OBSERVED_CAP_MS,
+    )
     expect(ep.state).toBe("unbound")
     expect(ep.peerAddr).toBeUndefined()
   } finally {
@@ -399,7 +416,9 @@ test("R2 P1 #3: failed nonblocking connect wakes both WASI poll_oneoff and runti
   const h = await createNetHarness()
   try {
     // Part A: WASI poll_oneoff(FD_WRITE) wakes on failed nonblocking connect in real Worker.
-    const w = await h.spawnWorker({ connect })
+    const waitStats = new SharedArrayBuffer(WaitStat.WORDS * Int32Array.BYTES_PER_ELEMENT)
+    const stats = new Int32Array(waitStats)
+    const w = await h.spawnWorker({ connect, waitStats })
     const sock = await w.call<{ errno: number; fd: number }>({
       op: "socket",
       domain: NET_DOMAIN_INET4,
@@ -414,13 +433,19 @@ test("R2 P1 #3: failed nonblocking connect wakes both WASI poll_oneoff and runti
     })
     expect(conn.errno).toBe(EINPROGRESS)
 
+    const waitsBefore = Atomics.load(stats, WaitStat.ENTERED)
     const pollPending = w.call<{ errno: number; nevents: number; events: { error: number }[] }>({
       op: "wasiPollOneoff",
       fd: sock.fd,
       eventType: 2,
       timeoutNs: String(3_000_000_000),
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await untilObserved(
+      async () =>
+        h.router.pollWatchCount === 1 && Atomics.load(stats, WaitStat.ENTERED) > waitsBefore,
+      "poll watch and wait entry",
+      SOCKET_OBSERVED_CAP_MS,
+    )
     gates[0]!.reject(new NetConnectError("ECONNREFUSED", "connection refused"))
     const pollRes = await pollPending
     expect(pollRes.errno).toBe(SUCCESS)
@@ -706,7 +731,7 @@ test("R2 P2 #7: framed send enforces one Page-monotonic callId deadline across d
     expect(f1.errno).toBe(SUCCESS)
     expect(f1.val0).toBe(4)
 
-    // Wait past the 35 ms Page-monotonic deadline before dispatching frame 2 of the same callId.
+    // The sleep is the subject: pass the 35 ms Page-monotonic deadline for real before dispatching frame 2 of the same callId.
     await new Promise((r) => setTimeout(r, 55))
     const f2 = await s.sendRaw({
       op: NetOp.SEND,
@@ -911,8 +936,9 @@ test("R3 P1 #1: cancelled MSG_WAITALL and MSG_PEEK|MSG_WAITALL never consume or 
     // 1. MSG_WAITALL with 4 bytes pre-queued, then cancel published, then 12 MORE bytes arrive ->
     //    MUST commit ONLY the 4 pre-cancel bytes and leave all 12 post-cancel bytes queued!
     expect(epA.writeBytes(enc.encode("head")).kind).toBe("sent")
-    const waitAll = s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL })
-    await new Promise((r) => setTimeout(r, 15))
+    const waitAll = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
+      s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     expect(epA.writeBytes(enc.encode("tail12345678")).kind).toBe("sent")
     const partial = await waitAll.done
@@ -929,13 +955,14 @@ test("R3 P1 #1: cancelled MSG_WAITALL and MSG_PEEK|MSG_WAITALL never consume or 
 
     // 2. MSG_PEEK | MSG_WAITALL with 4 bytes pre-queued, then cancel + 12 more bytes -> snapshots ONLY 4 bytes!
     expect(epA.writeBytes(enc.encode("pre4")).kind).toBe("sent")
-    const waitPeek = s.sendRaw({
-      op: NetOp.RECV,
-      fd: fdB,
-      arg0: 16,
-      arg1: NET_MSG_PEEK | NET_MSG_WAITALL,
-    })
-    await new Promise((r) => setTimeout(r, 15))
+    const waitPeek = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
+      s.sendRaw({
+        op: NetOp.RECV,
+        fd: fdB,
+        arg0: 16,
+        arg1: NET_MSG_PEEK | NET_MSG_WAITALL,
+      }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     expect(epA.writeBytes(enc.encode("post12345678")).kind).toBe("sent")
     const peekPartial = await waitPeek.done
@@ -949,8 +976,9 @@ test("R3 P1 #1: cancelled MSG_WAITALL and MSG_PEEK|MSG_WAITALL never consume or 
     expect(dec.decode(drained.payload)).toBe("pre4post12345678")
 
     // 3. MSG_WAITALL starting at 0 bytes, then cancel + 4 bytes arrive -> RESTART with 0 bytes consumed!
-    const zeroWaitAll = s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL })
-    await new Promise((r) => setTimeout(r, 15))
+    const zeroWaitAll = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
+      s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
+    )
     Atomics.store(s.words, NET_WORD_CANCEL, 1)
     expect(epA.writeBytes(enc.encode("late")).kind).toBe("sent")
     const zeroRes = await zeroWaitAll.done
@@ -984,8 +1012,11 @@ test("R3 P1 #2: outbound completion after NET_WORD_CANCEL is published aborts in
       fd,
       bytes: encodeWireSockAddr({ domain: 1, address: "203.0.113.21", port: 443 })!,
     })
-    await new Promise((r) => setTimeout(r, 15))
-    expect(ep.state).toBe("connecting")
+    await untilObserved(
+      async () => outbound.opened() && ep.state === SocketState.Connecting,
+      "outbound connect attempt",
+      SOCKET_OBSERVED_CAP_MS,
+    )
 
     // Publish NET_WORD_CANCEL in shared memory WITHOUT posting `{ type: "cancel" }`, then resolve
     // the outbound connector so sink.open/ready race directly against the published cancel word!
@@ -1170,13 +1201,17 @@ test("R3 P1: concurrent AF_UNIX connects on aliases of the same socket settle bo
     // Create one client socket and park BOTH lane1 and lane2 concurrently on the same socket!
     const sharedCli = (await lane1.send(NetOp.SOCKET, undefined, NET_DOMAIN_UNIX, NET_TYPE_STREAM))
       .val0
-    const c1 = lane1.send(NetOp.CONNECT, sharedCli, 0, 0, addr)
-    await new Promise((r) => setTimeout(r, 15))
-    const c2 = lane2.send(NetOp.CONNECT, sharedCli, 0, 0, addr)
-    await new Promise((r) => setTimeout(r, 15))
-
     const srvEp = h.sockets.get(readSharedSlot(slotWords, srv)!.endpointId)!
-    expect(srvEp.backlogWaiterCount()).toBe(2)
+    const untilBacklogWaiters = (count: number) =>
+      untilObserved(
+        async () => srvEp.backlogWaiterCount() === count,
+        `${count} parked connects`,
+        SOCKET_OBSERVED_CAP_MS,
+      )
+    const c1 = lane1.send(NetOp.CONNECT, sharedCli, 0, 0, addr)
+    await untilBacklogWaiters(1)
+    const c2 = lane2.send(NetOp.CONNECT, sharedCli, 0, 0, addr)
+    await untilBacklogWaiters(2)
 
     // Accept the filler -> frees backlog slot -> c1 connects (SUCCESS), c2 wakes with EISCONN (NOT stranded!).
     expect((await lane3.send(NetOp.ACCEPT4, srv, 0)).errno).toBe(SUCCESS)
@@ -1288,9 +1323,6 @@ test("R3 P1 #8: WASI poll_oneoff uses captured Set and TypedArray intrinsics und
 // R3 P2 #3: Blocked runtime_proc.poll wakes directly on wake word (no 10ms fallback)
 // ---------------------------------------------------------------------------
 
-/** Caps a hang only: under the test's own cap, so a failure still disposes the harness. */
-const POLL_OBSERVED_CAP_MS = 10_000
-
 test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream failed connect without 10ms fallback", async () => {
   let openGate: PromiseWithResolvers<Awaited<ReturnType<NetConnect>>> | undefined
   const connect: NetConnect = () => {
@@ -1337,7 +1369,7 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
       async () =>
         h.router.pollWatchCount === 1 && Atomics.load(stats, WaitStat.ENTERED) > waitsBefore,
       "poll watch and wait entry",
-      POLL_OBSERVED_CAP_MS,
+      SOCKET_OBSERVED_CAP_MS,
     )
     openGate!.reject(new NetConnectError("ECONNREFUSED", "refused"))
 
@@ -1349,7 +1381,7 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
     await untilObserved(
       async () => h.router.pollWatchCount === 0,
       "poll watch release",
-      POLL_OBSERVED_CAP_MS,
+      SOCKET_OBSERVED_CAP_MS,
     )
   } finally {
     await h.dispose()
@@ -1405,6 +1437,7 @@ test("R3 P2 #7: clearing or setting SO_SNDTIMEO mid-call preserves the callId's 
         }).done
       ).errno,
     ).toBe(SUCCESS)
+    // The sleep is the subject: the first frame's 35 ms deadline has to pass for real.
     await new Promise((r) => setTimeout(r, 55))
     expect(
       (
@@ -1434,6 +1467,7 @@ test("R3 P2 #7: clearing or setting SO_SNDTIMEO mid-call preserves the callId's 
         }).done
       ).errno,
     ).toBe(SUCCESS)
+    // The sleep is the subject: the sibling's 1 ms timeout has to pass to prove it is not applied.
     await new Promise((r) => setTimeout(r, 15))
     expect(
       (
@@ -1475,58 +1509,6 @@ test("R3 P2 #9: AF_UNIX wire codec preserves leading UTF-8 BOM and classifies by
   }
 })
 
-async function sendAndWaitParked(
-  ep: { onStateChange(fn: () => void): () => void },
-  observerCount: number,
-  start: () => { readonly seq: number; readonly done: Promise<RawReply> },
-  timeoutMs = 5_000,
-): Promise<{ readonly seq: number; readonly done: Promise<RawReply> }> {
-  const original = ep.onStateChange
-  let seen = 0
-  let settled = false
-  const deferred = Promise.withResolvers<void>()
-  const spy = spyOn(ep, "onStateChange").mockImplementation((fn: () => void) => {
-    const unsub = original.call(ep, fn)
-    seen += 1
-    if (seen >= observerCount) finish()
-    return unsub
-  })
-  const finish = (err?: Error) => {
-    if (settled) return
-    settled = true
-    clearTimeout(timer)
-    spy.mockRestore()
-    activeCleanups.delete(abortOnTeardown)
-    if (err) deferred.reject(err)
-    else deferred.resolve()
-  }
-  const abortOnTeardown = () => finish(new Error("test torn down while waiting to park"))
-  activeCleanups.add(abortOnTeardown)
-  const timer = setTimeout(
-    () =>
-      finish(new Error(`timed out waiting for ${observerCount} endpoint observers (saw ${seen})`)),
-    timeoutMs,
-  )
-  let req: { readonly seq: number; readonly done: Promise<RawReply> }
-  try {
-    req = start()
-  } catch (err) {
-    finish(err instanceof Error ? err : new Error(String(err)))
-    throw err
-  }
-  void req.done.then(
-    (reply) =>
-      finish(
-        new Error(
-          `operation completed before parking (kind=${reply.kind}, errno=${reply.errno}, saw=${seen}/${observerCount})`,
-        ),
-      ),
-    (err) => finish(err instanceof Error ? err : new Error(String(err))),
-  )
-  await deferred.promise
-  return req
-}
-
 function createFakeClock(initialMs = 10_000): {
   set(ms: number): void
   restore(): void
@@ -1567,7 +1549,7 @@ test("R4 P1: cancelled or timed-out MSG_WAITALL/MSG_PEEK never consumes post-can
     // 1. MSG_WAITALL observes 4 bytes ("head"), concurrent reader drains all 4, then cancel + "newbytes" arrive ->
     //    MUST return RESTART and leave all 8 bytes of "newbytes" untouched!
     expect(epA.writeBytes(enc.encode("head")).kind).toBe("sent")
-    const waitAll = await sendAndWaitParked(epB, 2, () =>
+    const waitAll = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(dec.decode(epB.consumeBytes(4))).toBe("head")
@@ -1581,7 +1563,7 @@ test("R4 P1: cancelled or timed-out MSG_WAITALL/MSG_PEEK never consumes post-can
     // 2. Partial concurrent drain: observes "abcd" ([8..12)), concurrent reader consumes "ab" ([8..10)),
     //    then cancel + "ZZZZ" ([12..16)) arrive -> commits ONLY remaining observed "cd" ([10..12))!
     expect(epA.writeBytes(enc.encode("abcd")).kind).toBe("sent")
-    const partialWait = await sendAndWaitParked(epB, 2, () =>
+    const partialWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(dec.decode(epB.consumeBytes(2))).toBe("ab")
@@ -1596,7 +1578,7 @@ test("R4 P1: cancelled or timed-out MSG_WAITALL/MSG_PEEK never consumes post-can
 
     // 3. MSG_PEEK | MSG_WAITALL observes "peek", concurrent reader drains "peek", then cancel + "fresh" -> RESTART!
     expect(epA.writeBytes(enc.encode("peek")).kind).toBe("sent")
-    const peekWait = await sendAndWaitParked(epB, 2, () =>
+    const peekWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({
         op: NetOp.RECV,
         fd: fdB,
@@ -1625,7 +1607,7 @@ test("R4 P1: cancelled or timed-out MSG_WAITALL/MSG_PEEK never consumes post-can
       ).errno,
     ).toBe(SUCCESS)
     expect(epA.writeBytes(enc.encode("old4")).kind).toBe("sent")
-    const timedWait = await sendAndWaitParked(epB, 2, () =>
+    const timedWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(dec.decode(epB.consumeBytes(4))).toBe("old4")
@@ -1653,7 +1635,7 @@ test("R5 P1: pre-cancel data arrival before microtask resume is committed by MSG
 
     // 1. Park MSG_WAITALL on empty queue; data arrives BEFORE cancel, then cancel is published BEFORE
     //    microtask resumes -> MUST commit "pre4" (not RESTART)!
-    const emptyWait = await sendAndWaitParked(epB, 2, () =>
+    const emptyWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(epA.writeBytes(enc.encode("pre4")).kind).toBe("sent")
@@ -1667,7 +1649,7 @@ test("R5 P1: pre-cancel data arrival before microtask resume is committed by MSG
     // 2. Partial pre-queued "aa", then "bb" arrives BEFORE cancel, then cancel published BEFORE microtask
     //    resumes, then "cc" arrives AFTER cancel -> commits "aabb" and leaves "cc" queued!
     expect(epA.writeBytes(enc.encode("aa")).kind).toBe("sent")
-    const partialWait = await sendAndWaitParked(epB, 2, () =>
+    const partialWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(epA.writeBytes(enc.encode("bb")).kind).toBe("sent")
@@ -1681,7 +1663,7 @@ test("R5 P1: pre-cancel data arrival before microtask resume is committed by MSG
     expect(dec.decode(epB.consumeBytes(2))).toBe("cc")
 
     // 3. MSG_PEEK | MSG_WAITALL on empty queue: "pk4" arrives BEFORE cancel -> commits snapshot "pk4"!
-    const peekWait = await sendAndWaitParked(epB, 2, () =>
+    const peekWait = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({
         op: NetOp.RECV,
         fd: fdB,
@@ -1720,7 +1702,7 @@ test("R5 P2: post-deadline data or send credit racing a delayed timer returns EA
         }).done
       ).errno,
     ).toBe(SUCCESS)
-    const recvTimed = await sendAndWaitParked(epB, 1, () =>
+    const recvTimed = await sendAndWaitParked(epB, ParkObservers.WAIT, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: 0 }),
     )
     clock.set(15_001)
@@ -1751,7 +1733,7 @@ test("R5 P2: post-deadline data or send credit racing a delayed timer returns EA
       // Fill peer receive window until backpressure engages.
     }
     const queuedFull = epB.queuedBytes
-    const sendTimed = await sendAndWaitParked(epA, 1, () =>
+    const sendTimed = await sendAndWaitParked(epA, ParkObservers.WAIT, () =>
       s.sendRaw({
         op: NetOp.SEND,
         fd: fdA,
@@ -1783,7 +1765,7 @@ test("R6 P1: writable wake or multiple pre-cancel/pre-deadline arrivals before m
     const { fdB, epA, epB } = await openRawSocketPair(s)
 
     // 1. Spurious notifyChange (e.g. writable) wakes first, then "pre" arrives BEFORE cancel -> commits "pre"!
-    const recvAfterWritable = await sendAndWaitParked(epB, 2, () =>
+    const recvAfterWritable = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({
         op: NetOp.RECV,
         fd: fdB,
@@ -1801,7 +1783,7 @@ test("R6 P1: writable wake or multiple pre-cancel/pre-deadline arrivals before m
     expect(epB.queuedBytes).toBe(0)
 
     // 2. Same for MSG_PEEK | MSG_WAITALL: notifyChange -> "pk" -> cancel -> commits snapshot "pk"!
-    const peekAfterWritable = await sendAndWaitParked(epB, 2, () =>
+    const peekAfterWritable = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({
         op: NetOp.RECV,
         fd: fdB,
@@ -1820,7 +1802,7 @@ test("R6 P1: writable wake or multiple pre-cancel/pre-deadline arrivals before m
 
     // 3. Two separate pre-cancel chunks ("a", "b") before microtask resume, then cancel, then "c" ->
     //    commits BOTH "ab" and leaves post-cancel "c" queued!
-    const multiChunk = await sendAndWaitParked(epB, 2, () =>
+    const multiChunk = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     expect(epA.writeBytes(enc.encode("a")).kind).toBe("sent")
@@ -1847,7 +1829,7 @@ test("R6 P1: writable wake or multiple pre-cancel/pre-deadline arrivals before m
         }).done
       ).errno,
     ).toBe(SUCCESS)
-    const timedMulti = await sendAndWaitParked(epB, 2, () =>
+    const timedMulti = await sendAndWaitParked(epB, ParkObservers.WAITALL, () =>
       s.sendRaw({ op: NetOp.RECV, fd: fdB, arg0: 16, arg1: NET_MSG_WAITALL }),
     )
     epB.notifyChange()
