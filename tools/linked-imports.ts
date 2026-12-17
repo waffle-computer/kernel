@@ -616,6 +616,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-pty-parity"],
+    {
+      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_proc:
+        "clock_nanosleep fd_cloexec fd_dup fork_reserve fork_resume pipe2 process_id setsid signal signal_mask tty_ioctl tty_openpt waitid",
+      wafflify: "suspend",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_filestat_get path_open path_readlink poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["continuation-fork", "continuation-fork-fixed"],
     {
       runtime_fs:
