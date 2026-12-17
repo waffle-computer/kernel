@@ -340,7 +340,12 @@ export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: numb
   }
   const path = `${DISKFS_OPFS_ROOT}/${id}`
   try {
-    await retryHandoff(() => disksDir.removeEntry(id, { recursive: true }), {
+    const remove = () =>
+      disksDir.removeEntry(id, { recursive: true }).then(
+        () => ({ value: undefined }),
+        (error: unknown) => ({ error }),
+      )
+    await retryHandoff(remove, {
       deadline: performance.now() + handoffMs,
       retry: (error) => {
         if (domErrorName(error) !== "NoModificationAllowedError") throw error
@@ -352,6 +357,8 @@ export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: numb
           `OPFS directory ${path} is still held by another handle after the handoff budget`,
           { detail: storageErrorDetail(error, path) },
         ),
+      // Removal never creates, and a directory cleared meanwhile ends it as NotFoundError.
+      beforeRetry: undefined,
     })
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return
