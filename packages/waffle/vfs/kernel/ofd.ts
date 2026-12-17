@@ -50,7 +50,7 @@ import {
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
 import { FD_RIGHTS_ALL, installGrant, statusFlags } from "./ofd-metadata.js"
-import { slotMetaForResource } from "./ofd-slot-meta.js"
+import { slotMetaForResource, type GenerationStep, type SlotDescription } from "./ofd-slot-meta.js"
 export {
   FD_RIGHT_IOCTL,
   FD_RIGHT_LOCK,
@@ -84,24 +84,39 @@ export {
   type LastRefDrop,
 }
 
-import {
-  dropEntries,
-  slotIncarnationOf,
-  type DescriptorBorrow,
-  type FdSlotReservation,
-  type GenerationStep,
-  type ProcessFdEntry,
-  type SlotDescription,
-  type SlotInstallOptions,
-} from "./fd-entry.js"
-export {
-  slotIncarnationOf,
-  type DescriptorBorrow,
-  type FdSlotReservation,
-  type GenerationStep,
-  type ProcessFdEntry,
-  type SlotDescription,
-  type SlotInstallOptions,
+export type { GenerationStep, SlotDescription }
+
+/** A lane borrows the actual entries so narrowing a live grant is visible at every check.
+ * Before removing a borrowed slot, the table asks whether the call still needs a reference. */
+export interface DescriptorBorrow {
+  readonly entries: readonly ProcessFdEntry[]
+  readonly retained: boolean
+  lookup(fd: number): ProcessFdEntry | undefined
+  promote(): void
+}
+
+export interface ProcessFdEntry {
+  readonly fd: number
+  readonly slotId: bigint
+  /** Non-zero 32-bit grant incarnation published in `SLOT_INCARNATION`. Preserved across `fork()`
+   * so Phase 1 fork child rebinding atomically verifies the exact parent grant snapshotted by
+   * `cloneForFork`; every open, dup, dup2, exec, and spawn allocates a fresh incarnation. */
+  readonly slotIncarnation: number
+  readonly ofd: CanonicalOfd
+  cloexec: boolean
+  /** Kernel `FD_RIGHT_*` mask that fs-lane operations check; the projection of `grant`. */
+  rights: bigint
+  /** The slot's exact WASI grant (see `SlotGrant`). */
+  grant: SlotGrant
+}
+
+/** Options for an operation that installs a slot. */
+export interface SlotInstallOptions {
+  readonly cloexec?: boolean
+  readonly rights?: bigint
+  readonly retain?: boolean
+  /** The WASI grant the creating operation sets (unrestricted when absent), bounded by `rights`. */
+  readonly grant?: SlotGrant
 }
 
 function isSocketResource(ofd: CanonicalOfd): boolean {
@@ -140,10 +155,22 @@ function refusePathOnly(entry: ProcessFdEntry): void {
   throw new VfsErrnoError(Errno.EBADF, `Descriptor ${entry.fd} is path-only`)
 }
 
+/** Pre-reserved FD slot that commits atomically without stranding accepted resources on EMFILE. */
+export interface FdSlotReservation {
+  readonly fd: number
+  commit(ofd: CanonicalOfd, options?: SlotInstallOptions): number
+  release(): void
+}
+
 /** A duplicate is never itself a preopen: preopen discovery belongs to the announced slot. */
 function withoutPreopen(grant: SlotGrant): SlotGrant {
   if (grant.preopen === undefined) return grant
   return { base: grant.base, inheriting: grant.inheriting }
+}
+
+/** Non-zero 32-bit slot incarnation derived from a monotonic 64-bit `ProcessFdEntry.slotId`. */
+export function slotIncarnationOf(slotId: bigint): number {
+  return Number(((slotId - 1n) % 0xffff_ffffn) + 1n)
 }
 
 /** Kernel-wide live anonymous-pipe OFD map shared across all `ProcessFdTable` instances. */
@@ -166,6 +193,13 @@ export interface ProcessFdTableOptions {
   readonly anonPipes?: AnonPipeOfdRegistry
   /** Release a redundant description cell immediately when reusing a shared pipe OFD. */
   readonly onCellRelease?: (cellId: string) => void
+}
+
+/** Drop each entry's description reference at once, then wait for them together. */
+export async function dropEntries(entries: readonly ProcessFdEntry[]): Promise<void> {
+  const drops = await Promise.allSettled(Array.from(entries, (entry) => entry.ofd.drop()))
+  const failed = drops.find((drop) => drop.status === "rejected")
+  if (failed) throw failed.reason
 }
 
 /**

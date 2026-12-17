@@ -1,5 +1,10 @@
-import { OpenDescription, describeResource } from "./open-file.js"
-import type { Readiness, Stream, VirtualFileState } from "./stream.js"
+import {
+  OpenDescription,
+  describeResource,
+  type Readiness,
+  type Stream,
+  type VirtualFileState,
+} from "./open-file.js"
 import {
   arrayAppend,
   arraySort,
@@ -33,7 +38,6 @@ import {
   type AdoptedSlot,
   type DescriptorControl,
   type FileHandle,
-  type FileStat,
   type GrantRightCheck,
   type KernelBinding,
   type LockWaitControl,

@@ -16,13 +16,13 @@ import {
   allocateDescriptionId,
   type AnonPipeOfdRegistry,
   type DescriptorBorrow,
+  dropEntries,
   ProcessFdTable,
   type ProcessFdEntry,
   type LastRefDrop,
   OfdResourceKind,
 } from "./ofd.js"
 import { holdsInode } from "./canonical-ofd.js"
-import { dropEntries } from "./fd-entry.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
