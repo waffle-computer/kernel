@@ -175,11 +175,10 @@ export async function runThreadsRuntime(
     // which the run awaits below, and the run's disposal may reject it first.
     driving.catch(() => command.kill().catch(() => undefined))
     // A drive bounds its own progress and may wait on many thread starts in turn, so the
-    // process's deadline starts once the drive is done. A failed drive fails the run first.
-    const [result, driven] = await Promise.all([
-      driving.then(() => deadline(command.result, `Runtime ${selected} deadline`)),
-      driving,
-    ])
+    // process's deadline starts once the drive is done. A failed drive fails the run first, and
+    // a failed process fails it at once instead of waiting for the drive to time out.
+    const driven = await Promise.race([driving, command.result.then(() => driving)])
+    const result = await deadline(command.result, `Runtime ${selected} deadline`)
     if (selected === "kill-start") {
       check(checkedBootstrap, "no posted sibling at the filesystem fence")
       check(!errors.length, errors.join("\n"))
