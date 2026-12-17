@@ -212,6 +212,11 @@ export interface ProcessService extends TimerService {
    * returning 0 or a negated errno. Without it, `thread_kill` returns ENOSYS.
    */
   threadKill?(selector: number, signal: number): number
+  /**
+   * `thread_exit`: the calling secondary announces its exit before libc wakes a joiner, returning
+   * 0 or a negated errno. Without it, `thread_exit` returns ENOSYS.
+   */
+  threadExit?(): number
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending?(): bigint
   defaultSignal(pid: number, signal: number): void
@@ -484,6 +489,12 @@ export class ProcessABI {
           const result = options.service.threadKill(selector!, signal!)
           this.afterJobControlAction()
           return result
+        }),
+      // The caller holds libc's thread list lock and runs no handler before it returns.
+      thread_exit: () =>
+        this.result(() => {
+          if (this.childMode || !options.service.threadExit) return -NOSYS
+          return options.service.threadExit()
         }),
       parent_process_id: () => {
         this.assertNotLanding()

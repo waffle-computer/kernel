@@ -168,6 +168,8 @@ export interface ThreadImageRecord {
   stopping?: Promise<void>
   /** Settles true once the image reported its start section ran, false when it stops first. */
   readonly started: ReturnType<typeof Promise.withResolvers<boolean>>
+  /** Settles once the image's stop began: its place on the page frees at `stopped`. */
+  readonly stopBegan: ReturnType<typeof Promise.withResolvers<void>>
   /** Settles once the image's Worker stopped, proven or not. */
   readonly stopped: ReturnType<typeof Promise.withResolvers<void>>
 }

@@ -185,6 +185,8 @@ export interface OwnerImage {
   /** Per-lane park word woken on owner signal delivery and image retirement, cleared before `image-settled`. */
   park?: Int32Array
   retired: boolean
+  /** The secondary announced its exit (`thread_exit`): it makes no more signal or spawn requests. */
+  exited: boolean
   /** Shared by the spawns this image has waiting for a FIFO, created on first use. */
   spawnCancel?: AbortController
   /**
@@ -203,7 +205,7 @@ export interface OwnerImage {
  */
 export function threadImageBase(
   main: OwnerImage,
-): Omit<OwnerImage, "key" | "lane" | "park" | "retired" | "vfsLaneId"> {
+): Omit<OwnerImage, "key" | "lane" | "park" | "retired" | "exited" | "vfsLaneId"> {
   return {
     root: main.root,
     handle: main.handle,

@@ -355,6 +355,18 @@ const FIXTURES: &[(&str, &str, [Expect; 2])] = &[
         both(Refused("invalid runtime_proc.thread_kill signature")),
     ),
     (
+        "thread exit announcement",
+        r#"(module
+            (import "runtime_proc" "thread_exit" (func (result i32)))
+            (func (export "f")))"#,
+        ORDINARY_ONLY,
+    ),
+    (
+        "thread exit announcement with an argument",
+        r#"(module (import "runtime_proc" "thread_exit" (func (param i32) (result i32))))"#,
+        both(Refused("invalid runtime_proc.thread_exit signature")),
+    ),
+    (
         "unknown runtime_proc import",
         r#"(module (import "runtime_proc" "nope" (func (result i32))))"#,
         both(Refused("unsupported runtime_proc import nope")),

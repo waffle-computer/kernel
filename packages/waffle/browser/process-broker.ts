@@ -325,6 +325,7 @@ export class BrowserProcessBroker {
       releasePipe: (reservation) => this.pipes.release(reservation),
       settlePorts: (key) => this.images.settleOwnerPorts(key),
       launchThread: (payload) => this.images.launchThread(payload),
+      threadExiting: (key) => this.images.threadExiting(key),
       restore: (event) => this.restore(event),
       forkPrecommit: this.forkPrecommit,
       pipeRegistry: (rootPid) => this.rootDirectories.registryFor(rootPid),

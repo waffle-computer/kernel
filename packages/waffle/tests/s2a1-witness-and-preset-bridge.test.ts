@@ -107,6 +107,7 @@ function makeOwnerImage(capacity = 4, pidStart?: number, jobStart?: number) {
     set retired(value: boolean) {
       retirement.retired = value
     },
+    exited: false,
   }
   return { root, identities, pipes, pipeDirectory, image, retirement }
 }

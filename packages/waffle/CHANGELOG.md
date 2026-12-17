@@ -1,5 +1,13 @@
 # @waffle-os/runtime
 
+## 0.0.199
+
+### Patch Changes
+
+- b64a3d6: `@waffle-os/runtime` exports `RuntimeStartupStage` and `VfsErrorCode` as frozen values, so apps compare `stage === RuntimeStartupStage.Ready` or `error.code === VfsErrorCode.CorruptDisk` without copying the strings. A view that detaches with `term` and `gen` set to `undefined` now detaches the whole view, and a view that names a terminal copy it was never sent, or generation `0`, is revoked instead of ignored.
+- 7e528d6: A runtime whose OPFS workspace is cleared or replaced under it, for example by Clear site data, now stops instead of checkpointing into deleted files. Before each checkpoint, and before it opens, creates or removes a volume file, the OPFS I/O worker reads the volume's `meta` through the handle it opened and compares it with every byte it read and wrote there. A missing or different `meta` fails the checkpoint without writing, rejects pending and later calls with `OWNER_LOST`, and reports `filesystem.onOwnershipLost` with reason `"storage-lost"`. Guest system calls that meet a lost volume end with `OWNER_LOST` too, and a loss during startup rejects `ready()` with `VfsOwnerLostError`.
+- 6b33fe7: Followers of a workspace now see and type into the leader's terminals. `shareTerminal(terminal, { scrollbackBytes, title })` from `@waffle-os/runtime/workspaces` shares a terminal: the leader's UI attaches to its `local` end, and `lease.serve(grants)` and `lease.publish(state)` serve followers, whose `presence.view` lists `RemoteTerminal`s and reports changes to `onTerminalsChange`. Views get each terminal's recent scrollback, then live output within a 64 KiB window, and a follower that falls behind gets one reset instead of holding the leader up. Input is bounded to 16 KiB unacknowledged, attaching never resizes the terminal, and the last view to type decides its size. `createViewPort` takes `{ terminal, writable }` grants of shared terminals, and its views stay open until the runtime ends. `RuntimeViewGrants.terminals` replaces the old `TerminalCapability` markers, and `TerminalCapability` and `TerminalView` are removed.
+
 ## 0.0.198
 
 ### Patch Changes

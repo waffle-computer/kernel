@@ -22,7 +22,7 @@ const SCALAR_OFFSET = 2
 /** `THREAD_KILL` adds the signal after the selector. */
 const SIGNAL_OFFSET = SCALAR_FRAME_BYTES
 const KILL_BYTES = SIGNAL_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
-/** The claim and pending requests carry no argument: their scalar is always zero. */
+/** The pending and exit requests carry no argument: their scalar is always zero. */
 const NO_ARGUMENT = 0
 
 export const ThreadOwnerRequestKind = objectFreeze({
@@ -30,6 +30,7 @@ export const ThreadOwnerRequestKind = objectFreeze({
   THREAD_ID_OF: 36,
   THREAD_KILL: 41,
   THREAD_SIGNAL_PENDING: 42,
+  THREAD_EXIT: 43,
 } as const)
 
 export type DecodedThreadOwnerRequest =
@@ -52,6 +53,7 @@ export type DecodedThreadOwnerRequest =
       readonly signal: number
     }
   | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING }
+  | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_EXIT }
 
 type ThreadOwnerRequestKind = (typeof ThreadOwnerRequestKind)[keyof typeof ThreadOwnerRequestKind]
 
@@ -95,12 +97,18 @@ export function encodeOwnerThreadSignalPending(): Uint8Array {
   return encodeScalar(ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING, NO_ARGUMENT)
 }
 
+/** `thread_exit`: the calling secondary announces its exit before libc wakes its joiner. */
+export function encodeOwnerThreadExit(): Uint8Array {
+  return encodeScalar(ThreadOwnerRequestKind.THREAD_EXIT, NO_ARGUMENT)
+}
+
 export function isThreadOwnerRequestKind(kind: number): kind is ThreadOwnerRequestKind {
   return (
     kind === ThreadOwnerRequestKind.THREAD_SPAWN ||
     kind === ThreadOwnerRequestKind.THREAD_ID_OF ||
     kind === ThreadOwnerRequestKind.THREAD_KILL ||
-    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING
+    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING ||
+    kind === ThreadOwnerRequestKind.THREAD_EXIT
   )
 }
 
@@ -125,7 +133,10 @@ export function decodeThreadOwnerRequestFrame(
   if (kind === ThreadOwnerRequestKind.THREAD_ID_OF) return { kind, selector: value }
   if (kind === ThreadOwnerRequestKind.THREAD_KILL)
     return { kind, selector: value, signal: dataViewGetInt32(view, SIGNAL_OFFSET, true) }
-  if (kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING) {
+  if (
+    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING ||
+    kind === ThreadOwnerRequestKind.THREAD_EXIT
+  ) {
     if (value !== NO_ARGUMENT) throw malformed()
     return { kind }
   }
