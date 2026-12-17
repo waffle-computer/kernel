@@ -50,6 +50,8 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-signals-parity",
       "libc-clock-parity",
       "libc-resource-limits",
+      "libc-ppoll",
+      "libc-sched-parity",
     ],
   },
   {
@@ -183,6 +185,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     id: "waffle-thread-kill-signals",
     packageName: "waffle",
     commands: ["thread-kill-signals"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
+    id: "waffle-libc-ppoll-threads",
+    packageName: "waffle",
+    commands: ["libc-ppoll-threads"],
     target: "wasm32-wasip1-threads",
   },
   {
