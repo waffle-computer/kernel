@@ -101,6 +101,8 @@ export class RestartError {
 
 /** Narrow layer-0 handle consumed by `core/` and `browser/worker/` without importing `proc/`. */
 export interface SignalDispatcherHandle {
+  /** The guest bound a dispatcher, so a handler can still run once a wait has its result. */
+  readonly hasDispatcher: boolean
   dispatchPendingSignals(): SignalDispatchResult
   dispatchAfterEffect(): void
   recordDeferredRestartClass?(cls: RestartClassValue): void

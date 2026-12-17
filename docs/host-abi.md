@@ -44,14 +44,14 @@ connection ends: on guest close, exit or exec, on revocation and on display shut
 Spawn passes eligibility to children. Exec retires the old connection and rechecks
 eligibility. Session revocation closes all of its images' ports, including pending opens.
 
-A registered program that imports `runtime_gpu` also starts without a graphics session, as a
+A program that imports `runtime_gpu` also starts without a graphics session, as a
 Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
 resolve in every thread image and in the images it spawns, forks or execs. `open` returns
 `-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
 `payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
 unopened connection of a session. A direct grant without `gpu` behaves the same. The display
-worker does not start. An executable file that imports `runtime_gpu` and was not registered as
-a program still needs a session: without one its launch fails with `ENOEXEC`.
+worker does not start. An image that starts after its session was revoked has no GPU either. One
+that was running at the revocation had a GPU, so its next `open` returns `-EPIPE`.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
@@ -1857,14 +1857,13 @@ signal first or it is blocked, the wait resumes instead of returning `EINTR`. Ra
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
-#### Errors that leave a signal handler
-
-Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
-trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
-JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
-as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
-catches the error can go on: the host has cleared the wait's registration, and later signals run
-their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does.
+For a guest with a dispatcher, `poll_oneoff`, `ppoll` and `epoll_pwait` look for ready descriptors
+before a pending signal, as Linux does. A ready descriptor is returned with its events. Post-effect
+delivery (point 1) then runs the handler before the call returns, if the signal mask the call
+returns with lets the signal through, so a descriptor that is always ready holds no such signal
+back. With nothing ready, the signal ends the wait with `EINTR`, even when the timeout has also
+expired. A zero-timeout `epoll_pwait` never returns `EINTR`. `runtime_proc.poll` still looks for a
+signal first, also when it waits for descriptors.
 
 Each signal's cell holds its disposition, a pending bit and a blocked bit, so every
 transition below is one compare-and-swap of one cell:
@@ -1892,6 +1891,15 @@ transition below is one compare-and-swap of one cell:
 
 A spawned child starts with nothing pending. Its mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement), and its dispositions follow the rules there.
+
+#### Errors that leave a signal handler
+
+Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
+trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
+JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
+as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
+catches the error can go on: the host has cleared the wait's registration, and later signals run
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does.
 
 ### Kernel-internal waits are killable only
 
@@ -2016,7 +2024,9 @@ stop cancel every active timer handle.
   and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
   it lets through, including a host failure during the wait, which returns its errno. A
   `siglongjmp` out of a handler skips the restore. Under a `sigmask_ptr`, events that are already
-  ready win over a pending signal, which stays pending, as on Linux.
+  ready win over a pending signal, which stays pending, as on Linux. Without one they win too
+  for a guest with a [signal dispatcher](#host-driven-signal-dispatch-and-syscall-restart), and
+  the handler of a signal the caller's mask lets through runs once the reply is written.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
