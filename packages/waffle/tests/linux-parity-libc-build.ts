@@ -19,6 +19,7 @@ export const LINUX_PARITY_FIXTURES = [
   "libc-statfs-parity",
   "libc-signals-parity",
   "libc-clock-parity",
+  "libc-ppoll",
 ] as const
 export type LinuxParityFixtureName = (typeof LINUX_PARITY_FIXTURES)[number]
 
