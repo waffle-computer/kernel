@@ -38,6 +38,22 @@ runtime reaches that point or every gate reopens with nothing lost. Then each I/
 it flushes the extents it touched and closes its handles, `meta` last. Only then are the workspace
 locks released. The runtime's status stays `"ready"` with `parked` set.
 
+A volume can be busy for longer than the budget, for example while it collects garbage after an
+install. The budget bounds how long requests may wait at a closed gate, not the park: the kernel
+lets guests run for 250 ms, commits with no gate closed for as long as that takes, and tries again,
+until an attempt succeeds, the page returns, or the filesystem shuts down or loses its storage. An
+attempt waits for a workspace mount under way, so the new volume parks with the others. A park that
+cannot succeed, with no volume to park or with one that has faulted, ends at once.
+
+The kernel owns the retry because it knows when the commit chain and the mounts are free, and
+because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a
+dedicated Worker's timer on time. The page asks once and hears one answer, so observers are told
+about a park once, after it is true. Linux splits the work the same way. `freeze_super()` waits
+without a limit for writers to leave and then syncs, and undoes the freeze when that fails.
+`try_to_freeze_tasks()` asks tasks again and again until all have stopped or a wakeup cancels it.
+Unlike suspend, a park has no overall limit, because giving up would leave the workspace held for as
+long as the page stays hidden.
+
 Each owner proves exclusive use with a 16-byte random open-intent token in `meta`, written and
 flushed before its first change to the volume, as ext4's multi-mount protection writes a fresh
 sequence before touching the filesystem. Opening a volume only reads the token, so a reader that
@@ -151,6 +167,10 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
+- **Retry from the page.** It would need the kernel to explain why a park failed, and a hidden
+  page's timers are slowed or stopped.
+- **Raise the budget.** Requests would wait longer at closed gates, and a longer commit would still
+  end the park for good.
 - **Park on `freeze`.** The event fires just before task queues stop, with no time for I/O.
 - **Trust the volume on return, or compare sizes and modification times.** Neither catches a
   writer that left the same sizes, nor blocks a returning owner's pinned revisions now freed by
@@ -185,8 +205,11 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - Another tab can open a workspace whose owner is hidden on iOS or touch-only Android, and the
   owner resumes in place when nobody wrote meanwhile.
 - A returning owner that was superseded loses its in-memory processes and must boot again.
-- Parking commits on every hide, so a workspace whose commit does not finish within the budget
-  stays held, and other tabs keep waiting for that owner.
+- Parking commits on every hide. A busy workspace parks later, not never: other tabs wait until its
+  work leaves room for the park. On iOS a page frozen before then still holds the workspace.
+- Firefox records each closed handle in a database on disk, so there a park takes tens of
+  milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
+  next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
 - With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the
   workspace from disk when the first closes. The first tab's running processes do not move.
