@@ -10,6 +10,7 @@ import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { allocateOwnerRequestArea, type OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import {
+  encodeOwnerKillPid,
   encodeOwnerSignalDisposition,
   encodeOwnerSignalMask,
   encodeOwnerSigqueue,
@@ -184,6 +185,34 @@ test("a queued signal that only main blocked acts on the new image", async () =>
   expect(f.outcome()).toBeNull()
   expect(f.commit()).toBe(Signal.SIGTERM)
   expect(f.outcome()).toMatchObject({ code: Signal.SIGTERM })
+})
+
+test("a caught signal sent to the process after the seal ends the program that cannot catch it", async () => {
+  const f = await execProcess()
+  await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+  await f.setMask(f.main, bit(Signal.SIGUSR1))
+  f.seal(f.secondary.key)
+  f.sendProcess(Signal.SIGUSR1)
+  expect(f.commit()).toBe(Signal.SIGUSR1)
+})
+
+test("the owner refuses every signal main still sends itself after the seal", async () => {
+  const f = await execProcess()
+  await f.setMask(f.secondary.lane, bit(Signal.SIGPIPE, Signal.SIGTSTP))
+  f.seal(f.secondary.key)
+  const { pid } = f.child
+  const sends = [Signal.SIGSTOP, Signal.SIGTSTP, Signal.SIGCONT, Signal.SIGUSR1]
+    .map((signal) => encodeOwnerKillPid(pid, signal))
+    .concat(
+      [Signal.SIGPIPE, Signal.SIGTSTP].map((signal) =>
+        encodeOwnerThreadKill(MAIN_THREAD_ID, signal),
+      ),
+    )
+  for (const body of sends)
+    expect(await laneResult(f.main, f.main.publish(body))).toBe(-ProcessErrno.SRCH)
+  expect(f.outcome()).toBeNull()
+  expect(f.commit()).toBe(0)
+  expect(blockedPendingSignals(f.signalState)).toBe(0n)
 })
 
 test("a secondary's exec drops the signals pending on main alone", async () => {
