@@ -323,24 +323,32 @@ test("poll_oneoff of a guest without a dispatcher takes the signal before a read
   expect(h.log).toEqual([])
 })
 
-for (const [guest, dispatch] of [
-  ["with", handlerRan],
-  ["without", undefined],
-] as const) {
-  test(`a zero-timeout poll ${guest} a dispatcher looks for a signal once`, () => {
-    let looks = 0
-    const h = harness({
-      interruptPending: () => {
-        looks++
-        return false
-      },
-      dispatch,
-    })
-    writeClock(h.view, 0n)
-    expect(plainPoll(h)).toBe(SUCCESS)
-    expect(looks).toBe(1)
+test("a zero-timeout poll with a dispatcher looks for a signal once", () => {
+  let looks = 0
+  const h = harness({
+    interruptPending: () => {
+      looks++
+      return false
+    },
+    dispatch: handlerRan,
   })
-}
+  writeClock(h.view, 0n)
+  expect(plainPoll(h)).toBe(SUCCESS)
+  expect(looks).toBe(1)
+})
+
+// A guest without a dispatcher learns of the signal only from `EINTR`, so the timeout must not hide
+// one that arrives while the wait looks at an idle descriptor.
+test("a signal that arrives during an idle check wins over the timeout without a dispatcher", () => {
+  let pending = false
+  const h = harness({ interruptPending: () => pending })
+  writeStream(h, () => {
+    pending = true
+    return idle()
+  })
+  writeClock(h.view, 0n, SUBS + SubscriptionRecord.Bytes, CLOCK_USERDATA)
+  expect(pollOneoff(h.wasi.state, SUBS, OUT, 2, NEVENTS)).toBe(EINTR)
+})
 
 // Another thread claims the signal after the wait saw it pending. No handler runs here, so the
 // wait resumes instead of returning EINTR without one.

@@ -1844,10 +1844,12 @@ signal first or it is blocked, the wait resumes instead of returning `EINTR`. Ra
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
 For a guest with a dispatcher, `poll_oneoff`, `ppoll` and `epoll_pwait` look for ready descriptors
-before a pending signal, as Linux does. A ready descriptor is returned with its events, and
-post-effect delivery (point 1) runs the handler before the call returns, so a descriptor that is
-always ready holds no signal back. With nothing ready, the signal ends the wait with `EINTR`, even
-when the timeout has also expired. A zero-timeout `epoll_pwait` never returns `EINTR`.
+before a pending signal, as Linux does. A ready descriptor is returned with its events. Post-effect
+delivery (point 1) then runs the handler before the call returns, if the signal mask the call
+returns with lets the signal through, so a descriptor that is always ready holds no such signal
+back. With nothing ready, the signal ends the wait with `EINTR`, even when the timeout has also
+expired. A zero-timeout `epoll_pwait` never returns `EINTR`. `runtime_proc.poll` still looks for a
+signal first, also when it waits for descriptors.
 
 Each signal's cell holds its disposition, a pending bit and a blocked bit, so every
 transition below is one compare-and-swap of one cell:
@@ -2000,7 +2002,7 @@ stop cancel every active timer handle.
   `siglongjmp` out of a handler skips the restore. Under a `sigmask_ptr`, events that are already
   ready win over a pending signal, which stays pending, as on Linux. Without one they win too
   for a guest with a [signal dispatcher](#host-driven-signal-dispatch-and-syscall-restart), and
-  the handler runs once the reply is written.
+  the handler of a signal the caller's mask lets through runs once the reply is written.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as

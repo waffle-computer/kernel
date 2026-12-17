@@ -633,14 +633,29 @@ type PollEvent = {
 type PollClock = { userdata: bigint; deadline: bigint; clock: SupportedClock }
 type PollSub = { userdata: bigint; type: number; fd: number }
 
-/** Adds an event for each expired clock. Returns the ms to the next one, `0` when any expired. */
-function scanPollClocks(clocks: readonly PollClock[], ready: PollEvent[]): number {
+interface PollScan {
+  /** Time to the next clock, `0` when one has expired. */
+  readonly waitMs: number
+  /** How many of the ready events are clocks. */
+  readonly expiredClocks: number
+}
+
+function scanPollOneoff(
+  state: WasiState,
+  clocks: readonly PollClock[],
+  subscriptions: readonly PollSub[],
+  ready: PollEvent[],
+  watched: Stream[],
+  watchedMap: Map<Stream, true>,
+): PollScan {
   let waitMs = Infinity
+  let expiredClocks = 0
   for (let i = 0; i < clocks.length; i++) {
     const c = clocks[i]!
     const remaining = c.deadline - nowNs(c.clock)
     if (remaining <= 0n) {
       waitMs = 0
+      expiredClocks++
       arrayAppend(ready, {
         userdata: c.userdata,
         type: EVENTTYPE_CLOCK,
@@ -652,20 +667,11 @@ function scanPollClocks(clocks: readonly PollClock[], ready: PollEvent[]): numbe
     }
     waitMs = Math.min(waitMs, Number(remaining) / 1e6)
   }
-  return waitMs
-}
-
-function scanPollDescriptors(
-  state: WasiState,
-  subscriptions: readonly PollSub[],
-  ready: PollEvent[],
-  watched: Stream[],
-  watchedMap: Map<Stream, true>,
-): void {
   for (let i = 0; i < subscriptions.length; i++) {
     const event = pollFdEvent(state, subscriptions[i]!, watched, watchedMap)
     if (event) arrayAppend(ready, event)
   }
+  return { waitMs, expiredClocks }
 }
 
 function runPollOneoffAttempt(
@@ -711,16 +717,17 @@ function runPollOneoffAttempt(
     readyBeforeSignal,
     probe: () => {
       bindingsChangedDuringPass = false
-      const answered = ready.length
-      const waitMs = scanPollClocks(clocks, ready)
-      const expiredClocks = ready.length - answered
-      scanPollDescriptors(state, subscriptions, ready, watched, watchedMap)
-      // An expired clock alone is this call's timeout, so a signal this wait has not looked for
-      // yet goes first.
-      const timedOut = expiredClocks > 0 && !(readyBeforeSignal && isInterruptPending(state.opts))
-      if (timedOut || ready.length > expiredClocks) {
-        return { kind: WaitProbeKind.READY, value: SUCCESS }
-      }
+      const { waitMs, expiredClocks } = scanPollOneoff(
+        state,
+        clocks,
+        subscriptions,
+        ready,
+        watched,
+        watchedMap,
+      )
+      if (ready.length > expiredClocks) return { kind: WaitProbeKind.READY, value: SUCCESS }
+      // An expired clock alone is this call's timeout, so a pending signal goes first. Without
+      // one the loop times out at once, and `ready` already holds the clock's event.
       return { kind: WaitProbeKind.PENDING, waitMs, hasUnregisteredAdapter }
     },
     wait: state.opts.wait,
