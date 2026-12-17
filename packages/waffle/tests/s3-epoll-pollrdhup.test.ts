@@ -2193,6 +2193,10 @@ describe("Slice S3: Round 1 review regressions", () => {
         if (refuseMap || pipeId !== handle.id) return undefined
         return handle
       },
+      async release(reservation) {
+        controller.release(reservation)
+        return true
+      },
       unmap() {},
     })
     const registry = new EpollRegistry({ pipeRelay: relay })

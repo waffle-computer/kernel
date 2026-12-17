@@ -49,6 +49,7 @@ test("a transfer on a FIFO end after its node ended the mapping fails and maps n
       mapped.push(pipeId)
       return controller.sharedHandle()
     },
+    release: () => Promise.resolve(false),
     unmap: (pipeId) => unmapped.push(pipeId),
   })
   const user = 7n

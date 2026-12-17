@@ -51,6 +51,8 @@ export type HeldEndpoint =
 
 /** An endpoint the kernel releases: the process's last slot of it is gone. */
 export type EndpointRetirement = HeldEndpoint & {
+  /** Whether an operation still pins the endpoint. */
+  readonly pinned: boolean
   /** Settles once no operation pins the endpoint, the moment its reference may go (T-I8). */
   readonly unpinned: Promise<void>
 }
@@ -235,6 +237,7 @@ export class EndpointHolds<D extends HeldDescription> {
   }
 
   private retire(description: HeldDescription, endpoint: HeldEndpoint): Promise<void> {
-    return this.hooks.retire({ ...endpoint, unpinned: description.whenUnpinned() })
+    const { pinned } = description
+    return this.hooks.retire({ ...endpoint, pinned, unpinned: description.whenUnpinned() })
   }
 }

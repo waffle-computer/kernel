@@ -17,6 +17,7 @@ function terminalRetirement(unpinned: Promise<void>) {
     endpointId: ENDPOINT,
     installer: INSTALLER,
     holdId: 1n,
+    pinned: true,
     unpinned,
   }
 }

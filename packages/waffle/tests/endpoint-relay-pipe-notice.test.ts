@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
 import { ENOTSUP } from "../core/control/errno.js"
+import { PipeDirection } from "../core/slot-kind.js"
 import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
 import {
   blockedWindow,
   eventually,
+  PIPE_PID,
   readText,
   TEST_CAP_MS,
   tryReadA,
@@ -42,22 +44,24 @@ test(
 test(
   "B's last close of an end whose pipe's notice is in flight returns once the end is released",
   async () => {
-    await withRelayLanes(async ({ sharedFs, a, b, pipe, holdNotices, mapped, faults }) => {
+    await withRelayLanes(async (lanes) => {
+      const { sharedFs, a, b, pipe, holdNotices, releasedEnds, mapped, faults } = lanes
       const { deliver } = holdNotices()
       const { read, write, controller } = pipe()
       let answered = false
-      // B never held the write end's ring, so the kernel maps the pipe to release A's reference.
+      // B never held the write end's ring, so the kernel has the page release A's reference.
       const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write).finally(() => {
         answered = true
       })
-      await eventually(() => mapped.includes(controller.sharedHandle().id), true)
+      await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
       await blockedWindow()
       expect(answered).toBe(false)
       expect(tryReadA(a, read)).not.toBe(0)
       deliver()
       expect((await reply).errno).toBe(0)
       expect(tryReadA(a, read)).toBe(0)
-      await eventually(() => sharedFs.kernelPipeCount, 0)
+      expect(sharedFs.kernelPipeCount).toBe(0)
+      expect(mapped).toEqual([])
       expect(faults).toEqual([])
     })
   },
@@ -122,20 +126,19 @@ test(
 )
 
 test(
-  "a map that waits past the kernel's stop lets the pipe go",
+  "a release that waits past the kernel's stop still happens",
   async () => {
-    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, mapped, unmapped }) => {
+    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, releasedEnds }) => {
       const { deliver } = holdNotices()
       const { write, controller } = pipe()
-      const id = controller.sharedHandle().id
-      // A retirement's map is the kernel's own request, which the kernel's stop does not wait for.
-      // The stop also ends the close that waits for it.
+      const reader = controller.retain(PIPE_PID, PipeDirection.READ)
+      // The kernel's stop does not wait for the page, and ends the close that does.
       const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)
-      await eventually(() => mapped.includes(id), true)
+      await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
       await sharedFs.dispose()
       expect((await reply).errno).toBe(0)
       deliver()
-      await eventually(() => unmapped.includes(id), true)
+      await eventually(() => reader.tryRead([new Uint8Array(1)]), 0)
       expect(sharedFs.kernelPipeCount).toBe(0)
     })
   },

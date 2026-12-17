@@ -35,6 +35,11 @@ export interface PipeRingSource {
    * it, attached it; `undefined` once nothing serves it.
    */
   map(pipeId: string, installer: number): Promise<ServedPipe | undefined>
+  /**
+   * Release the reference `reservation` names, which fs context `installer` installed, without
+   * mapping its pipe here. False once nothing serves the pipe.
+   */
+  release(reservation: PipeReservation, installer: number): Promise<boolean>
   /** The kernel no longer maps the pipe. */
   unmap(pipeId: string): void
 }
@@ -467,6 +472,14 @@ export class PipeRingRelay {
   }
 
   private async release(retirement: PipeEndRetirement): Promise<void> {
+    const { ring, installer, pinned } = retirement
+    // The page releases the end of a pipe it alone maps: an answer that carries the pipe's shared
+    // buffer takes far longer to arrive. A pinned end maps it, for the page may stop serving it
+    // before the operation ends.
+    if (!pinned && !this.pipes.has(ring.pipeId)) {
+      if (await this.source.release(pipeReservation(retirement), installer)) return
+      throw new PipeRingFault(ring.pipeId)
+    }
     try {
       const pipe = await this.use({ ...retirement, user: retirement.holdId })
       if (!pipe) throw new PipeRingFault(retirement.ring.pipeId)

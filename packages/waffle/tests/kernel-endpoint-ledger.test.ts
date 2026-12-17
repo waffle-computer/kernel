@@ -74,6 +74,7 @@ test("a map that the server answers after the kernel stopped gives the pipe stra
   const server: KernelEndpointServer = {
     map: () => new Promise((resolve) => (answer = resolve)),
     create: () => undefined,
+    release: () => Promise.resolve(undefined),
     unmap: (pipeId) => unmapped.push(pipeId),
     fault: () => {},
     cell: () => Promise.resolve(undefined),

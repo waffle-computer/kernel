@@ -7,7 +7,7 @@ import {
 import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
@@ -1212,6 +1212,7 @@ interface HostLastRefDropNotification {
 /** The notifications the kernel sends the page about the pipe rings it holds. */
 export const PipeRingEventType = objectFreeze({
   REQUEST: "pipe-ring-request",
+  RELEASE_END: "pipe-ring-release-end",
   RELEASED: "pipe-ring-released",
   FAULT: "pipe-ring-fault",
   CREATE: "pipe-ring-create",
@@ -1228,6 +1229,18 @@ type PipeRingEventType = (typeof PipeRingEventType)[keyof typeof PipeRingEventTy
 interface HostPipeRingRequestNotification {
   readonly type: typeof PipeRingEventType.REQUEST
   readonly pipeId: string
+  readonly installer: number
+  readonly request: number
+}
+
+/**
+ * The kernel releases the reference `reservation` names on a pipe it does not map. The page releases
+ * it once the pipe's notice arrived, as for `REQUEST`, and answers `true`, or `undefined` when it no
+ * longer serves the pipe, as `ANSWER_PAGE_REQUEST` for `request`.
+ */
+interface HostPipeRingReleaseEndNotification {
+  readonly type: typeof PipeRingEventType.RELEASE_END
+  readonly reservation: PipeReservation
   readonly installer: number
   readonly request: number
 }
@@ -1424,6 +1437,7 @@ export type KernelWorkerNotification =
   | HostLastFdClosedNotification
   | HostLastRefDropNotification
   | HostPipeRingRequestNotification
+  | HostPipeRingReleaseEndNotification
   | HostPipeRingReleasedNotification
   | HostPipeRingFaultNotification
   | HostPipeRingCreateNotification

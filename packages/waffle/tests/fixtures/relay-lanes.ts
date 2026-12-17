@@ -145,6 +145,8 @@ export interface RelayLanes {
   readonly pipeInstallers: number[]
   /** Pipes the kernel let go of, in order. */
   readonly unmapped: string[]
+  /** Pipes of the ends the page released for the kernel, which maps none of them. */
+  readonly releasedEnds: string[]
   /** Ring releases the kernel reported it could not make. */
   readonly faults: Error[]
   /** The page's posted description cells, as the process broker keeps them. */
@@ -299,6 +301,7 @@ export async function withRelayLanes(
   const aRequests: number[] = []
   const mapped: string[] = []
   const unmapped: string[] = []
+  const releasedEnds: string[] = []
   const faults: Error[] = []
   const terminal = new RootTerminal()
   let heldNotices: (() => void)[] | undefined
@@ -317,6 +320,7 @@ export async function withRelayLanes(
         if (!attached.has(id) || options.pipeRoot === null) return undefined
         return options.pipeRoot ?? LANES_ROOT
       },
+      release: (reservation) => attached.get(reservation.pipeId)!.release(reservation),
     },
     roots,
   )
@@ -383,6 +387,10 @@ export async function withRelayLanes(
         mapped.push(id)
         pipeInstallers.push(installer)
         return server.map(id, installer)
+      },
+      release: (reservation, installer) => {
+        releasedEnds.push(reservation.pipeId)
+        return server.release(reservation, installer)
       },
       create: (opener) => {
         const step = beforeCreate
@@ -511,6 +519,7 @@ export async function withRelayLanes(
       mapped,
       pipeInstallers,
       unmapped,
+      releasedEnds,
       faults,
       cells,
       postedCells,

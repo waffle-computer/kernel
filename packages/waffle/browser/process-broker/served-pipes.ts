@@ -1,4 +1,4 @@
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import { NoticeWaits, type NoticeWaitsHost } from "./notice-waits.js"
 
@@ -13,7 +13,7 @@ export class ServedPipes {
   readonly #notices: NoticeWaits
 
   constructor(
-    private readonly pipes: Pick<WorkerPipeBroker, "sharedHandle" | "rootOf">,
+    private readonly pipes: Pick<WorkerPipeBroker, "sharedHandle" | "rootOf" | "release">,
     private readonly host: NoticeWaitsHost,
   ) {
     this.#notices = new NoticeWaits(host)
@@ -29,6 +29,13 @@ export class ServedPipes {
     if (!this.pipes.sharedHandle(pipeId)) await this.#notices.until(pipeId, rootPid)
     if (this.#foreign(pipeId, rootPid)) return undefined
     return this.pipes.sharedHandle(pipeId)
+  }
+
+  /** Release the reference `reservation` names on a pipe `sharedHandle` would serve. */
+  async release(reservation: PipeReservation, installer: number): Promise<true | undefined> {
+    if (!(await this.sharedHandle(reservation.pipeId, installer))) return undefined
+    this.pipes.release(reservation)
+    return true
   }
 
   /**

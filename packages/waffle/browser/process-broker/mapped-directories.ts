@@ -220,6 +220,7 @@ export function kernelEndpointServer(
       }
       return { ...handle, rootPid }
     },
+    release: (reservation, installer) => pipes.release(reservation, installer),
     unmap(pipeId) {
       fifoPipes.releaseKernelPipe(pipeId)
       ledger.unmapped(pipeId)

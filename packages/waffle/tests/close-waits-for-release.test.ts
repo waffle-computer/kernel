@@ -20,9 +20,8 @@ import {
 import { siblingLane } from "./fixtures/sibling-lane.js"
 
 // A close returns once the kernel released the end it closed, as Linux's closer waits. Lane B closes
-// a pipe end lane A installed, so the kernel releases it, and maps the pipe from the page first. The
-// page holds the pipe's notice back, so that release, and with it B's close, stays unfinished for as
-// long as a test needs.
+// a pipe end lane A installed, so the kernel has the page release it. The page holds the pipe's
+// notice back, so that release, and with it B's close, stays unfinished for as long as a test needs.
 
 const END_OF_FILE = 0
 
@@ -45,7 +44,7 @@ async function waitingClose(lanes: RelayLanes, lane: RemoteLane = lanes.b): Prom
   const closed = lane.run<{ errno: number }>(RelayLaneOp.CLOSE, pipe.write).finally(() => {
     returned = true
   })
-  await eventually(() => lanes.mapped.includes(pipe.controller.sharedHandle().id), true)
+  await eventually(() => lanes.releasedEnds.includes(pipe.controller.sharedHandle().id), true)
   await blockedWindow()
   expect(returned).toBe(false)
   return { pipe, closed, returned: () => returned, deliver, lose }
@@ -103,12 +102,15 @@ test(
   "the process's exit does not wait for a waiting close, and the pipe is let go",
   async () => {
     await withRelayLanes(async (lanes) => {
-      const { sharedFs, identity, unmapped } = lanes
+      const { sharedFs, identity } = lanes
       const close = await waitingClose(lanes)
+      const reader = close.pipe.controller.retain(PIPE_PID, PipeDirection.READ)
+      const writer = close.pipe.controller.retain(PIPE_PID, PipeDirection.WRITE)
       await sharedFs.reapProcess(identity)
       await close.closed
       close.deliver()
-      await eventually(() => unmapped.includes(close.pipe.controller.sharedHandle().id), true)
+      writer.close()
+      await eventually(() => reader.tryRead([new Uint8Array(1)]), END_OF_FILE)
       expect(sharedFs.kernelPipeCount).toBe(0)
     })
   },
@@ -138,7 +140,7 @@ test(
   "a lane that goes away during a bulk close leaves the ends it would have released to the kernel",
   async () => {
     await withRelayLanes(async (lanes) => {
-      const { a, sharedFs, identity, mapped, holdNotices, pipe } = lanes
+      const { a, sharedFs, identity, releasedEnds, holdNotices, pipe } = lanes
       const c = siblingLane(sharedFs, identity)
       try {
         // C installed the first pipe, so C's reply would hand it that end. A installed the second.
@@ -155,7 +157,7 @@ test(
         c.publishOnly(VfsOpcode.CLOSE_MANY, () =>
           closeSlots(c.lane.fs.client, slots, LANE_PAYLOAD_BYTES),
         )
-        await eventually(() => mapped.includes(foreign.controller.sharedHandle().id), true)
+        await eventually(() => releasedEnds.includes(foreign.controller.sharedHandle().id), true)
         const byte = [new Uint8Array(1)]
         expect(ownReader.tryRead(byte)).toBe(-EAGAIN)
         await sharedFs.detachLane(c.connection)

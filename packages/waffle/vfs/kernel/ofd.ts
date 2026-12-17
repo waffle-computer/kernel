@@ -1550,7 +1550,8 @@ export class ProcessFdTable {
       this.holds.hold(ofd, held)
       return
     }
-    const release = this.holdHooks?.retire({ ...held, unpinned: ofd.whenUnpinned() })
+    const { pinned } = ofd
+    const release = this.holdHooks?.retire({ ...held, pinned, unpinned: ofd.whenUnpinned() })
     if (release) this.trackReclaim(release)
   }
 

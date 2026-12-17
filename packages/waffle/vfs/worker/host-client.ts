@@ -17,7 +17,7 @@ import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type {
   MountManager,
   MountSpec,
@@ -688,6 +688,13 @@ export class VfsWorkerHostClient extends HostPathRequests {
       const { pipeId, installer, request } = data
       this.inPipeOrder(pipeId, () =>
         this.answerPage(request, () => this.endpointServer?.map(pipeId, installer)),
+      )
+      return
+    }
+    if (data.type === PipeRingEventType.RELEASE_END) {
+      const { reservation, installer, request } = data
+      this.inPipeOrder(reservation.pipeId, () =>
+        this.answerPage(request, () => this.endpointServer?.release(reservation, installer)),
       )
       return
     }
@@ -1597,6 +1604,11 @@ export interface KernelEndpointServer {
    * the kernel FIFO holder row of that context's root; `undefined` when the root is not adopted.
    */
   create(opener: number): PipeSharedHandle | undefined
+  /**
+   * Release the reference `reservation` names, which a lane of fs context `installer` installed,
+   * once its pipe was attached; `undefined` once nothing will serve the pipe.
+   */
+  release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps pipe `pipeId`. */
   unmap(pipeId: string): void
   /** The kernel could not release a ring reference it held, so the reference leaked. */
