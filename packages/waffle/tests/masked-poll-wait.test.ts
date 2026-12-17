@@ -57,11 +57,12 @@ function harness(options: HarnessOptions): PollHarness {
   const log: string[] = []
   const dispatch = options.dispatch
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
+    hasDispatcher: true,
     dispatchPendingSignals: () => {
       log.push("dispatch")
       return dispatch()
     },
-    dispatchAfterEffect: () => {},
+    dispatchAfterEffect: () => log.push("after effect"),
   }
   const wasi = new Wasi({
     fs: {} as never,
@@ -134,10 +135,8 @@ const handlerRan = (): SignalDispatchResult => ({
 
 test("a handler's siglongjmp keeps the temporary mask but releases the wait's registrations", () => {
   const unwind = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
-  let checks = 0
   const h = harness({
-    // The signal arrives after the first scan has registered the stream's wake.
-    interruptPending: () => ++checks > 1,
+    interruptPending: () => true,
     dispatch: () => {
       throw unwind
     },
@@ -307,19 +306,66 @@ test("a signal that reaches a secondary during the readiness check ends the wait
   expect(secondaryPoll(true)).toEqual({ result: -EINTR, sleeps: 0, skipped: 0 })
 })
 
+const plainPoll = (h: PollHarness) => pollOneoff(h.wasi.state, SUBS, OUT, 1, NEVENTS)
+
+test("poll_oneoff returns a ready descriptor and delivers the pending signal after it", () => {
+  const h = harness({ interruptPending: () => true, dispatch: handlerRan })
+  writeStream(h, readable)
+  expect(plainPoll(h)).toBe(SUCCESS)
+  expect(h.view.getUint32(NEVENTS, true)).toBe(1)
+  expect(h.log).toEqual(["unwatch", "after effect"])
+})
+
+test("poll_oneoff of a guest without a dispatcher takes the signal before a ready descriptor", () => {
+  const h = harness({ interruptPending: () => true })
+  writeStream(h, readable)
+  expect(plainPoll(h)).toBe(EINTR)
+  expect(h.log).toEqual([])
+})
+
+test("a zero-timeout poll with a dispatcher looks for a signal once", () => {
+  let looks = 0
+  const h = harness({
+    interruptPending: () => {
+      looks++
+      return false
+    },
+    dispatch: handlerRan,
+  })
+  writeClock(h.view, 0n)
+  expect(plainPoll(h)).toBe(SUCCESS)
+  expect(looks).toBe(1)
+})
+
+// A guest without a dispatcher learns of the signal only from `EINTR`, so the timeout must not hide
+// one that arrives while the wait looks at an idle descriptor.
+test("a signal that arrives during an idle check wins over the timeout without a dispatcher", () => {
+  let pending = false
+  const h = harness({ interruptPending: () => pending })
+  writeStream(h, () => {
+    pending = true
+    return idle()
+  })
+  writeClock(h.view, 0n, SUBS + SubscriptionRecord.Bytes, CLOCK_USERDATA)
+  expect(pollOneoff(h.wasi.state, SUBS, OUT, 2, NEVENTS)).toBe(EINTR)
+})
+
 // Another thread claims the signal after the wait saw it pending. No handler runs here, so the
 // wait resumes instead of returning EINTR without one.
 const pollers = [
-  ["poll_oneoff", (h: PollHarness) => pollOneoff(h.wasi.state, SUBS, OUT, 1, NEVENTS)],
+  ["poll_oneoff", plainPoll],
   ["ppoll", (h: PollHarness) => maskedPoll(h)],
 ] as const
 
 for (const [name, poll] of pollers) {
   test(`${name} resumes its wait when another thread took the interrupting signal`, () => {
-    let checks = 0
+    let pending = true
     const h = harness({
-      interruptPending: () => ++checks === 1,
-      dispatch: () => ({ kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: false }),
+      interruptPending: () => pending,
+      dispatch: () => {
+        pending = false
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: false }
+      },
     })
     writeClock(h.view, 0n)
     expect(poll(h)).toBe(SUCCESS)

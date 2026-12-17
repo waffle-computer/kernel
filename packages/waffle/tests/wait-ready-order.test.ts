@@ -7,8 +7,9 @@ import {
   type SelectedWaitWord,
 } from "../core/wasi/wait-loop.js"
 
-// A wait under a temporary mask (`ppoll`, `epoll_pwait`) answers as Linux does: what is ready, then
-// a pending signal, then the timeout. Every other wait takes the signal first.
+// `readyBeforeSignal` answers as Linux does: what is ready, then a pending signal, then the timeout.
+// `poll_oneoff`, `ppoll` and `epoll_pwait` set it for a temporary mask or a guest with a signal
+// dispatcher. Without it, as in `runtime_proc.poll`, the signal comes first.
 
 const word = () => new Int32Array(new SharedArrayBuffer(4))
 const words: readonly SelectedWaitWord[] = [
@@ -50,7 +51,7 @@ for (const selected of words) {
     expect(probes).toBe(1)
   })
 
-  test(`${selected.kind}: without a temporary mask, a pending signal wins before any probe`, () => {
+  test(`${selected.kind}: by default a pending signal wins before any probe`, () => {
     const outcome = runUnifiedWaitLoop<string>({
       selectWord: () => selected,
       isInterrupted: () => true,
