@@ -1,5 +1,5 @@
 import { controlLoad } from "../control.js"
-import { directoryState, isCollectedProcess } from "../directory.js"
+import { directoryState, isCollectedProcess, type DirectoryHandle } from "../directory.js"
 import { readArbiter, ArbiterState } from "../directory/arbiter.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { spawnError } from "../start-failure.js"
@@ -56,12 +56,18 @@ export function execSeal(
       throw new ProcessError(ProcessErrno.SRCH, "unknown exec caller")
     if (!isBootAdmissionOpen(root))
       throw new ProcessError(ProcessErrno.AGAIN, "booted system is shutting down")
-    threads.sealExec(image.handle, key, generation)
+    threads.sealExec(image.handle, key, generation, root.timers?.threadPending(key))
+    if (image.threadSignals) dropMainDirected(root, image.handle)
     spawns?.seal(threads, pid, generation)
     return { type, id, ok: true }
   } catch (error) {
     return { type, id, ok: false, errno: spawnError(error).errno }
   }
+}
+
+function dropMainDirected(root: OwnerRoot, handle: DirectoryHandle): void {
+  const row = directoryState({ directory: root.directory, pid: handle.pid, slot: handle.slot })
+  root.timers?.dropMainDirected(row.processIdentity.pid, row)
 }
 
 export function execCommit(

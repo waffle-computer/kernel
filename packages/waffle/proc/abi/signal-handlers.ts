@@ -47,8 +47,8 @@ import {
   PendingSource,
   pendingSignalBits,
   processKillPending,
+  requestSelfSignal,
   requestSignal,
-  setSignalDisposition,
   signalDisposition,
   signalMask,
   SignalMaskHow,
@@ -456,7 +456,9 @@ function applyManagedMaskSet(
   if (oldView) dataViewSetBigUint64(oldView, 0, change.previous, true)
   if (change.fatal) return { result: defaultSignal(change.fatal), previous: change.previous }
   if (set !== undefined) retargetNewlyBlocked(host, set & ~change.previous)
-  if (!host.inChildMode() && change.stop) {
+  if (change.stop && host.inChildMode())
+    return { result: defaultSignal(change.stop), previous: change.previous }
+  if (change.stop) {
     requestSignal(host.signalView.signals, change.stop, false)
     host.notifySignalPublished?.(change.stop)
     host.notifyLocalWake()
@@ -674,7 +676,9 @@ export function createManagedSignalBackend(
     const localScope =
       host.signalView.onTerminalSignal === undefined &&
       isLocalSignalScopeFor(host.service, host.pid)
-    const result = requestSignal(host.signalView.signals, sig, localScope)
+    const result = requestSelfSignal(host.signalView.signals, sig, localScope)
+    // An exec is sealed: refused, as the owner refuses every request of this image now.
+    if (result.action === SignalAction.FENCED) return -ProcessErrno.SRCH
     if (
       result.action === SignalAction.DEFAULT &&
       result.outcome?.kind === ProcessExitKind.SIGNALED
@@ -727,17 +731,13 @@ export function createManagedSignalBackend(
         host.afterJobControlAction()
         return 0
       }
-      if (
-        setSignalDisposition(
-          host.signalView.signals.signalState,
-          sig,
-          parsed.baseMode,
-          host.signalView.signals.interrupt,
-        )
-      ) {
-        return defaultSignal(sig)
-      }
-      return 0
+      const outcome = applySignalDisposition(
+        host.signalView.signals.signalState,
+        sig,
+        parsed.baseMode,
+        host.signalView.signals.interrupt,
+      )
+      return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
   const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>
