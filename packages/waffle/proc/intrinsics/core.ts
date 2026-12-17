@@ -29,7 +29,6 @@ interface WorkerWrites {
   resume(): void
   tryResume(): boolean
   checkpoint(): void
-  recheck(): void
   refuse(): void
 }
 
