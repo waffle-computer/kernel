@@ -1,0 +1,40 @@
+ppoll pending before: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+ppoll arrives during: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+ppoll nothing to watch: -1 EINTR handled=1 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll pending, zero timeout: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+ppoll still blocked: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll still blocked, zero timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll ready and still blocked: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll null mask: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll ready and pending: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll bad timeout: -1 EINVAL handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+ppoll ready: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll zero timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll full mask: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll kept timeout: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+ppoll timeout after: 5 7
+pselect pending before: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+pselect arrives during: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+pselect nothing to watch: -1 EINTR handled=1 usr2-blocked-in-handler=0 after=110 pending=0
+pselect pending, zero timeout: -1 EINTR handled=1 usr2-blocked-in-handler=1 after=110 pending=0
+pselect still blocked: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect still blocked, zero timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect ready and still blocked: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect null mask: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect ready and pending: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect bad timeout: -1 EINVAL handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+pselect ready: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+pselect timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+pselect zero timeout: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+pselect full mask: 0 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+pselect kept timeout: 1 - handled=0 usr2-blocked-in-handler=0 after=110 pending=0
+pselect timeout after: 5 7
+pselect closed fd: -1 EBADF handled=0 usr2-blocked-in-handler=0 after=110 pending=1
+poll on nothing: -1 EINTR handled=1
+ppoll on nothing: -1 EINTR handled=1
+revents=00 poll on negative fds: -1 EINTR handled=1
+ppoll past 64 bits: -1 EINTR handled=1
+pselect past 64 bits: -1 EINTR handled=1
+select past 64 bits: -1 EINTR handled=1
+select with a second of microseconds: -1 EINTR handled=1

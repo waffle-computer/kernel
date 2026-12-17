@@ -42,6 +42,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // ppoll and pselect under a temporary mask on a secondary thread, and pthread_cancel in them.
+  {
+    name: "libc-ppoll-threads",
+    programPath: "/bin/ppoll-threads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   {
     name: "libc-device",
     programPath: "/bin/device",

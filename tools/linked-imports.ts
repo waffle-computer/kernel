@@ -448,6 +448,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-ppoll-threads"],
+    {
+      runtime_proc:
+        "claim_signal clock_nanosleep pipe2 ppoll signal signal_mask sigsuspend thread_exit thread_kill",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_seek fd_write poll_oneoff proc_exit sched_yield",
+    },
+  ],
+  [
     ["thread-kill-signals"],
     {
       runtime_fs: "cwd_route fd_flock getcwd path_open_mode",
@@ -575,7 +585,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_net:
         "accept4 bind connect getsockname listen recv send setsockopt shutdown socket socketpair",
       runtime_proc:
-        "claim_signal clock_nanosleep fd_dup itimer_set pipe2 signal signal_mask sigsuspend tty_ioctl tty_openpt",
+        "claim_signal clock_nanosleep fd_dup itimer_set pipe2 ppoll signal signal_mask sigsuspend tty_ioctl tty_openpt",
       wasi_snapshot_preview1:
         "fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit",
     },
@@ -666,7 +676,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd memfd_create",
       runtime_net: "bind connect getsockname recv send shutdown socket socketpair",
       runtime_proc:
-        "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait eventfd fd_cloexec fd_dup job_of pipe2 poll release_start_status signal signal_mask signalfd spawn start_status timerfd_create timerfd_gettime timerfd_settime waitid",
+        "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait eventfd fd_cloexec fd_dup job_of pipe2 poll ppoll release_start_status signal signal_mask signalfd spawn start_status timerfd_create timerfd_gettime timerfd_settime waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_res_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_write poll_oneoff proc_exit",
     },
@@ -698,6 +708,15 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_proc:
         "claim_signal clock_nanosleep process_id signal signal_mask signal_pending sigqueue sigtimedwait",
       wasi_snapshot_preview1: "fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-ppoll"],
+    {
+      runtime_proc:
+        "claim_signal clock_nanosleep dup itimer_set pipe2 ppoll signal signal_mask signal_pending sigsuspend",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_seek fd_write poll_oneoff proc_exit",
     },
   ],
   [
