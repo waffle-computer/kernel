@@ -14,7 +14,7 @@ import {
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
 import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
-import { MAIN_THREAD_ID, type ExitingThread } from "../../proc/directory/arbiter.js"
+import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import {
   captureProcessObserver,
@@ -570,18 +570,19 @@ export function requestProcessObserver<R extends RuntimeWorkerRequest>(
 /**
  * `proc_exit` selects its exit code before descriptors, locks and watches go; the outcome is
  * published once the Worker finishes and drains its output. A collected row has nothing to order.
- * When an accepted exec outlives `thread`, only that thread ends: `unwindReplaced` leaves the guest.
+ * When another thread's accepted exec outlives the caller, only the caller ends: `unwindReplaced`
+ * leaves the guest. `permittedTid` is the caller's thread id, once it was permitted to start.
  */
 export function selectRowExit(
   state: RuntimeWorkerState,
   onClaim?: () => void,
-  thread?: ExitingThread,
+  permittedTid?: () => number | undefined,
   unwindReplaced?: () => never,
 ): (code: number) => void {
   const select = (code: number) => {
     const exit = { kind: ProcessExitKind.EXITED, code }
     try {
-      return selectOutcome(state.signals.outcome, exit, onClaim, thread)
+      return selectOutcome(state.signals.outcome, exit, onClaim, permittedTid?.())
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
       return null
@@ -594,8 +595,9 @@ export function selectRowExit(
 
 export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly onClaim: () => void
-  readonly exitingThread: ExitingThread | undefined
+  readonly permittedTid: () => number | undefined
   readonly unwindReplaced: () => never
+  readonly checkRefusal: () => void
   readonly req: R
   readonly env: Record<string, string>
   readonly fs: FilesystemClient
@@ -651,7 +653,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
           exiting: selectRowExit(
             options.runtimeState,
             options.onClaim,
-            options.exitingThread,
+            options.permittedTid,
             options.unwindReplaced,
           ),
         }
@@ -664,6 +666,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     ...(options.threadPark ? { park: options.threadPark } : {}),
     ...(options.runtimeState?.wake ? { directoryWake: options.runtimeState.wake } : {}),
     guardImport: () => options.forkController?.assertNotLanding(),
+    checkRefusal: options.checkRefusal,
     interrupt: options.interrupt,
     interruptPending: workerSignalProbe(options.signalView, options.executor, options.signalClaim),
     ...(options.signalDispatcher ? { signalDispatcher: options.signalDispatcher } : {}),

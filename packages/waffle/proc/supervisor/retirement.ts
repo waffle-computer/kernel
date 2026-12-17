@@ -11,6 +11,7 @@ import {
 } from "../directory.js"
 import {
   claimOutcome,
+  claimThreadOutcome,
   readOutcome,
   readOutcomeLocalSignal,
   startStatus,
@@ -132,6 +133,14 @@ async function joinQuiescence(pending: readonly Promise<void>[]): Promise<void> 
     errors.push(new Error("Process retirement quiescence rejected"))
   if (errors.length === 1) throw errors[0]
   if (errors.length > 1) throw new AggregateError(errors, "Process retirement quiescence failed")
+}
+
+/** The executor failed, rather than the program. */
+interface ExecutorFailure {
+  /** The failed thread, if it was permitted to start. */
+  readonly tid: number | undefined
+  /** Called instead of ending the process when an exec another thread committed outlives `tid`. */
+  outlived(): void
 }
 
 /** Owns exit confirmation and consumer retirement through the last physical stop. */
@@ -344,7 +353,7 @@ export class ProcessRetirement {
     pid: number,
     result: Omit<ProcessExit, "status">,
     startError?: unknown,
-    failedExecutor = false,
+    failure?: ExecutorFailure,
   ): void {
     const record = this.table.get(pid)
     if (!record || record.result || this.finishing.has(pid)) return
@@ -357,6 +366,7 @@ export class ProcessRetirement {
     // A signal published after our last read still competes at this atomic decision, rather
     // than overriding one observer's already-final result after the fact.
     let winner: ProcessExit,
+      failedExecutor = failure !== undefined,
       claimed = false
     const ownClaim = () => {
       claimed = true
@@ -364,13 +374,24 @@ export class ProcessRetirement {
     const localSignal =
       result.kind === ProcessExitKind.SIGNALED ? this.isLocalSignalScope(record) : false
     try {
-      winner = claimOutcome(
-        record.outcome,
-        result,
-        ownClaim,
-        result.kind === ProcessExitKind.START_FAILED ? describeStartError(startError) : undefined,
-        localSignal,
-      )
+      const exit =
+        failure?.tid === undefined
+          ? claimOutcome(
+              record.outcome,
+              result,
+              ownClaim,
+              result.kind === ProcessExitKind.START_FAILED
+                ? describeStartError(startError)
+                : undefined,
+              localSignal,
+            )
+          : claimThreadOutcome(record.outcome, result, failure.tid, ownClaim)
+      if (!exit) {
+        this.finishing.delete(pid)
+        failure?.outlived()
+        return
+      }
+      winner = exit
     } catch (error) {
       // Entry and a host-side setup error can race. Entry's CAS changes this into an
       // execution failure, never START_FAILED after observers saw successful entry.

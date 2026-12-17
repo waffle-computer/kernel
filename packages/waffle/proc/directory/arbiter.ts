@@ -8,7 +8,7 @@ import { numberIsSafeInteger, objectFreeze, RangeErrorConstructor } from "../int
  * `RUNNING` carries no payload: the running epoch is the image generation in the row's
  * `imageAdmission` word. `EXECING` carries the caller's thread id. `EXITING` carries the selected
  * terminal result (an outcome value, `outcome.ts`) and may replace `EXECING`, except for the exit of
- * another thread of the image the exec replaces (`ExitingThread`); nothing replaces `EXITING` within
+ * another thread of the image the exec replaces (`execOutlives`); nothing replaces `EXITING` within
  * an incarnation (row reuse zeroes it).
  */
 export const ArbiterState = objectFreeze({
@@ -52,24 +52,20 @@ export function arbiterSelection(arbiter: ControlCells): number | undefined {
   return (word & ArbiterState.EXITING) === 0 ? undefined : word & PAYLOAD_MASK
 }
 
-/** The thread whose own exit asks to end the process. */
-export interface ExitingThread {
-  readonly tid: number
-  /** The image generation the thread runs in. */
-  readonly generation: number
-  readonly admission: ControlCells
+/**
+ * Whether another thread's accepted exec replaces the image that permitted thread `tid` runs in.
+ *
+ * A thread is permitted once the owner let it start (`epochAdmits`), which takes a `RUNNING`
+ * arbiter that already names its image's generation. So any exec it sees was accepted later, in its
+ * own image. Before that, the exec can be the one that launched the thread's image. Never ask for
+ * such a thread: its failure is the new program's, and must count.
+ */
+export function execOutlives(arbiter: ControlCells, tid: number): boolean {
+  return sealedByAnother(controlLoad(arbiter, 0), tid)
 }
 
-/**
- * Whether an accepted exec replaces the image `thread` runs in, on behalf of another thread. The
- * successor's generation is neither the sealed one nor still admitted, so its own failure counts.
- */
-function execOutlives(word: number, thread: ExitingThread): boolean {
-  if ((word & KIND_MASK) !== ArbiterState.EXECING || (word & PAYLOAD_MASK) === thread.tid)
-    return false
-  // The seal closes the epoch just after it takes the arbiter.
-  const admission = controlLoad(thread.admission, 0)
-  return admission === thread.generation || admission === -thread.generation
+function sealedByAnother(word: number, tid: number): boolean {
+  return (word & KIND_MASK) === ArbiterState.EXECING && (word & PAYLOAD_MASK) !== tid
 }
 
 export interface ArbiterSelection {
@@ -84,7 +80,7 @@ export interface ArbiterSelection {
  * later exec seal and image start. The first selection wins in this one transition; later
  * callers get it back. Every process-terminal writer selects before any destructive step.
  *
- * A `thread` that ends the process by exiting does not replace another thread's exec, as Linux's
+ * The exit of permitted thread `tid` does not replace another thread's exec, as Linux's
  * `do_group_exit` ends only the calling thread while `group_exec_task` is set. Undefined then: the
  * process goes on without that thread.
  */
@@ -92,12 +88,12 @@ export function selectArbiterExit(arbiter: ControlCells, selection: number): Arb
 export function selectArbiterExit(
   arbiter: ControlCells,
   selection: number,
-  thread: ExitingThread | undefined,
+  tid: number | undefined,
 ): ArbiterSelection | undefined
 export function selectArbiterExit(
   arbiter: ControlCells,
   selection: number,
-  thread?: ExitingThread,
+  tid?: number,
 ): ArbiterSelection | undefined {
   if (!numberIsSafeInteger(selection) || selection <= 0 || selection >= SELECTION_LIMIT)
     throw new RangeErrorConstructor(`terminal selection out of range: ${selection}`)
@@ -105,7 +101,7 @@ export function selectArbiterExit(
     const previous = controlLoad(arbiter, 0)
     if ((previous & ArbiterState.EXITING) !== 0)
       return { selection: previous & PAYLOAD_MASK, own: false }
-    if (thread && execOutlives(previous, thread)) return undefined
+    if (tid !== undefined && sealedByAnother(previous, tid)) return undefined
     if (controlCas(arbiter, 0, previous, ArbiterState.EXITING | selection) === previous)
       return { selection, own: true }
   }

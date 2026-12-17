@@ -28,6 +28,7 @@ afterEach(() => {
 
 const MAIN_KEY = 1
 const SIBLING_KEY = 2
+const SIBLING_TID = 2
 class Unwound extends Error {}
 
 /** A process with a granted sibling thread whose Worker has bound its parks to the process row. */
@@ -148,15 +149,14 @@ test.each([
 })
 
 test.each([
-  { end: "another thread's exit", tid: 2, result: EXITED, wins: false },
+  { end: "another thread's exit", tid: SIBLING_TID, result: EXITED, wins: false },
   { end: "the exec caller's own exit", tid: MAIN_THREAD_ID, result: EXITED, wins: true },
-  { end: "a signal another thread took", tid: 2, result: KILLED, wins: true },
+  { end: "a signal another thread took", tid: SIBLING_TID, result: KILLED, wins: true },
 ])("$end against an accepted exec: wins $wins", ({ tid, result, wins }) => {
-  const { handle, row, seal } = threadedProcess()
+  const { row, seal } = threadedProcess()
   const { outcome } = row.signals
-  const thread = { tid, generation: handle.generation, admission: row.imageAdmission }
   seal()
-  const claimed = claimThreadOutcome(outcome, result, thread)
+  const claimed = claimThreadOutcome(outcome, result, tid)
   expect(claimed?.kind).toBe(wins ? result.kind : undefined)
   expect(readOutcome(outcome)?.kind).toBe(wins ? result.kind : undefined)
   const { kind } = readArbiter(arbiterOf(row))
@@ -165,12 +165,11 @@ test.each([
 
 // The seal takes the arbiter before it closes the epoch. An exit between the two yields as well.
 test("another thread's exit yields to the exec from the moment it claims the arbiter", () => {
-  const { handle, row, seal } = threadedProcess()
-  const thread = { tid: 2, generation: handle.generation, admission: row.imageAdmission }
+  const { row, seal } = threadedProcess()
   let refusals = 0
   between(seal, () => {
     if (readArbiter(arbiterOf(row)).kind !== ArbiterState.EXECING) return
-    if (!claimThreadOutcome(row.signals.outcome, EXITED, thread)) refusals++
+    if (!claimThreadOutcome(row.signals.outcome, EXITED, SIBLING_TID)) refusals++
   })
   expect(refusals).toBeGreaterThan(1)
   expect(readOutcome(row.signals.outcome)).toBeNull()
@@ -178,9 +177,8 @@ test("another thread's exit yields to the exec from the moment it claims the arb
 
 // The new image can fail before the process leaves the exec. Its exit must count.
 test("the new image's exit ends the process while the exec is still accepted", () => {
-  const { handle, row, seal } = threadedProcess()
-  // A thread id other than the caller's, as when a secondary thread called exec.
-  const thread = { tid: 2, generation: handle.generation + 1, admission: row.imageAdmission }
+  const { row, seal } = threadedProcess()
   seal()
-  expect(claimThreadOutcome(row.signals.outcome, EXITED, thread)).toMatchObject(EXITED)
+  // Its main thread was not permitted to start yet, so it has no thread id to yield with.
+  expect(claimThreadOutcome(row.signals.outcome, EXITED, undefined)).toMatchObject(EXITED)
 })
