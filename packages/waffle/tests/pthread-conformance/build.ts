@@ -34,7 +34,6 @@ const cancelCases = {
     signal: 0,
     lifo: 0,
     disabled: 0,
-    committed: 0,
     exited: 0,
     main: 0,
     "main-sigwait": 0,
@@ -199,6 +198,14 @@ async function compile(directory: string, signal: AbortSignal) {
     }
     if (program === explicitExit)
       oracle.push({ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) })
+    // Before glibc fixed bug 12683, a read canceled on Linux could take the byte and lose it, so
+    // the native run can't say what is right here.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "committed",
+        code: 0,
+        stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
     fixtures.push({ program, wasm, oracle })
   }
   return fixtures
