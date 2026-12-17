@@ -59,6 +59,7 @@ const isolatedBase = [networkControls, memoryGroup]
 const notification = "notification"
 const assetRecovery = "asset-load-recovery"
 const notificationFairness = "notification-fairness"
+const notificationRace = "notification-race"
 const reporterPrepare = "reporter-controls-prepare"
 const reporterChromium = "reporter-controls-chromium"
 const reporterFirefox = "reporter-controls-firefox"
@@ -73,11 +74,13 @@ const runtimeIsolatedRunners = isolatedBase.concat([
   notification,
   assetRecovery,
   notificationFairness,
+  notificationRace,
 ])
 const isolatedRunners = runtimeIsolatedRunners.concat(reporterControls)
 function isolatedEngines(runner: string): string {
   if (runner === notification || runner === assetRecovery || runner === notificationFairness)
     return ""
+  if (runner === notificationRace) return "webkit"
   if (runner === reporterPrepare) return "--prepare"
   if (runner === reporterChromium) return "chromium,--prepared"
   if (runner === reporterFirefox) return "firefox,--prepared"
@@ -315,7 +318,7 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
     }
     await writeFile(join(root, "scripts/matrix-entry.ts"), matrixEntry)
     for (const runner of runners
-      .concat(isolatedBase, [notification, assetRecovery, notificationFairness])
+      .concat(isolatedBase, [notification, assetRecovery, notificationFairness, notificationRace])
       .filter((name) => name !== networkControls))
       await writeFile(
         join(root, runner === "storage" ? "testing" : "tests", `${runner}-browser-runner.ts`),
@@ -638,6 +641,9 @@ async function nativeDiscovery(
   expect(
     commands.filter((command) => command[0] === "tests/notification-fairness-browser-runner.ts"),
   ).toEqual(group === "serial" ? [["tests/notification-fairness-browser-runner.ts"]] : [])
+  expect(
+    commands.filter((command) => command[0] === "tests/notification-race-browser-runner.ts"),
+  ).toEqual(group === "serial" ? [["tests/notification-race-browser-runner.ts", "webkit"]] : [])
   const failed =
     failingRunner === "gpu-async-controls"
       ? "tests/page-runner/gpu-async-controls-runner.ts"
@@ -862,6 +868,13 @@ test.concurrent("notification fairness failure remains blocking in its single se
 
 test.concurrent("notification fairness failure exits its designated serial CI group nonzero", () =>
   discoveryLimit(() => nativeDiscovery("serial", "notification-fairness")))
+
+test.concurrent("notification relay race failure remains blocking in its single serial invocation", async () => {
+  await verifyMatrixBlocking([`${notificationRace}:webkit`])
+})
+
+test.concurrent("notification relay race failure exits its designated serial CI group nonzero", () =>
+  discoveryLimit(() => nativeDiscovery("serial", "notification-race")))
 
 test.concurrent("network controls fail independently without repeating the complete positive matrix", async () => {
   await verifyMatrixBlocking([`${networkControls}:--page-controls,chromium,webkit`])
