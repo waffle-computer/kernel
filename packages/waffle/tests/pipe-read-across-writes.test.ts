@@ -109,7 +109,7 @@ for (const mode of ["direct", "relay"] as const) {
       }
       expect(reader.tryRead(buffers)).toBe(12)
       expect(buffers.flatMap((buffer) => Array.from(buffer))).toEqual(
-        numbers(0, 12).concat(new Array(7).fill(0)),
+        numbers(0, 12).concat(Array.from({ length: 7 }, () => 0)),
       )
     })
 
@@ -358,13 +358,13 @@ describe("a relay pipe after its last writer closed", () => {
       else pipe.pumpRelay()
     }
     const full = Math.floor(total / capacity)
-    expect(sizes).toEqual(new Array(full).fill(capacity).concat(total % capacity || [], 0))
+    expect(sizes).toEqual(
+      Array.from({ length: full }, () => capacity).concat(total % capacity || [], 0),
+    )
   })
 
-  // Several writers' unread pages fill the pool, so a full delivery needs all of them back.
-  test("a full delivery has its pages though several writers filled the pipe", () => {
-    const { pipe, readers, writer: first } = relayed({ maxWriters: 4 })
-    const [reader] = readers
+  /** Four writers fill the pipe with 3001-byte writes until none can write more. */
+  function fillFromWriters(pipe: PipeController, first: PipeEndpoint) {
     const writers = [first].concat([4, 5, 6].map((pid) => pipe.retain(pid, WRITE)))
     let total = 0
     for (let blocked = 0; blocked < writers.length;)
@@ -373,6 +373,14 @@ describe("a relay pipe after its last writer closed", () => {
         blocked = moved > 0 ? 0 : blocked + 1
         total += Math.max(0, moved)
       }
+    return { writers, total }
+  }
+
+  // Several writers' unread pages fill the pool, so a full delivery needs all of them back.
+  test("a full delivery has its pages though several writers filled the pipe", () => {
+    const { pipe, readers, writer: first } = relayed({ maxWriters: 4 })
+    const [reader] = readers
+    const { writers, total } = fillFromWriters(pipe, first)
     for (const writer of writers) writer.close()
     let left = total
     for (let turn = 0; turn < 20 && left > 0; turn++) {
@@ -393,14 +401,7 @@ describe("a relay pipe after its last writer closed", () => {
   test("pages that never come back shorten a read but do not stop it", () => {
     const { pipe, readers, writer: first } = relayed({ maxWriters: 4 })
     const [reader] = readers
-    const writers = [first].concat([4, 5, 6].map((pid) => pipe.retain(pid, WRITE)))
-    let total = 0
-    for (let blocked = 0; blocked < writers.length;)
-      for (const writer of writers) {
-        const moved = writer.tryWrite([new Uint8Array(3001)])
-        blocked = moved > 0 ? 0 : blocked + 1
-        total += Math.max(0, moved)
-      }
+    const { writers, total } = fillFromWriters(pipe, first)
     const state = new PipeState(first.handle())
     for (const [slot, ring] of state.writers.entries())
       ring.enterWrite(writers.find((writer) => writer.handle().slot === slot)!.incarnation)

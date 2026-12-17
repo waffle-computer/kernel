@@ -1978,8 +1978,9 @@ test("supplied class streams keep immediate I/O, process capabilities and protot
     expect(result.messages.filter((message) => message.type === "exit")).toMatchObject([
       { code: 0 },
     ])
-    expect(reader.tryRead([new Uint8Array(2)])).toBe(1)
-    expect(reader.tryRead([new Uint8Array(2)])).toBe(1)
+    const both = new Uint8Array(2)
+    expect(reader.tryRead([both])).toBe(2)
+    expect(Array.from(both)).toEqual([65, 66])
     expect(reader.tryRead([new Uint8Array(1)])).toBe(0)
   } finally {
     writer.close()
