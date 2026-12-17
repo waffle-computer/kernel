@@ -26,14 +26,11 @@ function observer() {
 
 function participant(
   policy: StorageParkPolicy | undefined,
-  {
-    starting = false,
-    parks = true,
-    intact = true,
-  }: { starting?: boolean; parks?: boolean; intact?: boolean } = {},
+  { starting = false, parks = true }: { starting?: boolean; parks?: boolean } = {},
 ) {
   const calls: string[] = []
-  const state = { starting, parks, intact }
+  const state = { starting, parks }
+  const stop = Promise.withResolvers<void>()
   const filesystem: StorageParkParticipant = {
     policy,
     starting: () => state.starting,
@@ -46,10 +43,11 @@ function participant(
     checkpoint: async () => void calls.push("checkpoint"),
     check: async () => {
       calls.push("check")
-      return state.intact
+      throw new Error("the storage is gone")
     },
+    stopped: stop.promise,
   }
-  return { filesystem, calls, state }
+  return { filesystem, calls, state, stop }
 }
 
 test("a parking policy parks once on hidden and reattaches once on visible", () => {
@@ -179,7 +177,8 @@ test("a filesystem that left is not reported parked or resumed by a park or reat
     park: () => parking.promise,
     reattach: () => reattaching.promise,
     checkpoint: async () => {},
-    check: async () => true,
+    check: async () => {},
+    stopped: Promise.resolve(),
   }
   const { observing, heard } = observer()
   lifecycle.observe(observing)
@@ -200,19 +199,33 @@ test("a filesystem that left is not reported parked or resumed by a park or reat
   expect(heard.slice(4)).toEqual(["hidden", StorageChange.Ended])
 })
 
-test("a check answers for every filesystem, and one still opening cannot tell", async () => {
+test("a check reaches every filesystem but one still opening, and its failure stays its own", async () => {
   const lifecycle = new PageLifecycle(new DrivenPage())
-  expect(await lifecycle.checkStorage()).toBe(true)
-  const { filesystem, state } = participant(undefined)
-  lifecycle.watch(filesystem)
-  expect(await lifecycle.checkStorage()).toBe(true)
+  const open = participant(undefined)
   const opening = participant(undefined, { starting: true })
-  const leave = lifecycle.watch(opening.filesystem)
-  expect(await lifecycle.checkStorage()).toBe(false)
+  lifecycle.watch(open.filesystem)
+  lifecycle.watch(opening.filesystem)
+  lifecycle.checkStorage()
+  await Bun.sleep(0)
+  expect(open.calls).toEqual(["check"])
   expect(opening.calls).toEqual([])
-  leave()
-  state.intact = false
-  expect(await lifecycle.checkStorage()).toBe(false)
+})
+
+test("stopped settles once every filesystem that left proved its Workers stopped", async () => {
+  const lifecycle = new PageLifecycle(new DrivenPage())
+  await lifecycle.stopped()
+  const first = participant(undefined)
+  const second = participant(undefined)
+  const leaveFirst = lifecycle.watch(first.filesystem)
+  lifecycle.watch(second.filesystem)
+  leaveFirst()
+  let settled = false
+  void lifecycle.stopped().then(() => (settled = true))
+  await Bun.sleep(0)
+  expect(settled).toBe(false)
+  first.stop.resolve()
+  await lifecycle.stopped()
+  expect(settled).toBe(true)
 })
 
 test("only lost storage outdates the document, before observers hear", async () => {

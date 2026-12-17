@@ -3,6 +3,7 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   joinWorkspace,
   PresenceRole,
+  type PresenceWait,
   shareTerminal,
   workspaces,
   type LeaderLease,
@@ -30,6 +31,8 @@ export interface PresenceSnapshot {
   readonly leaseEnded: boolean
   /** The message of the error presence ended with. */
   readonly error: string | undefined
+  /** Every wait this page reported since it joined, in order. */
+  readonly waits: readonly PresenceWait[]
 }
 
 /** What a page's view of its leader's terminal has shown. */
@@ -51,6 +54,11 @@ export interface PresencePageApi {
   parkWhenHidden(): void
   /** Hide or show the page as a tab switch does, which a headless browser never reports. */
   show(visible: boolean): void
+  /**
+   * Keep this page's main thread busy for `totalMs` in tasks of `taskMs`, as a page running heavy
+   * scripts is, so it answers messages late.
+   */
+  busy(totalMs: number, taskMs: number): void
   /** Join with a window for `here` longer than any test, so only the lock query can end it. */
   joinPatiently(id: string): void
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
@@ -87,6 +95,7 @@ let park: StorageParkPolicy | undefined
 let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
+const waits: PresenceWait[] = []
 let runtimeReady = false
 /** A small scrollback, so a stall costs the leader little output to cause. */
 const SCROLLBACK_BYTES = 4096
@@ -197,8 +206,9 @@ function leading(): SharedFilesystem {
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
-  presence.onChange = () => {
+  presence.onChange = (state) => {
     changes++
+    if (state.wait) waits.push(state.wait)
     serveFollowers()
     watchView()
   }
@@ -228,6 +238,16 @@ const pageApi: PresencePageApi = {
       get: () => (visible ? "visible" : "hidden"),
     })
     document.dispatchEvent(new Event("visibilitychange"))
+  },
+
+  busy(totalMs, taskMs) {
+    const until = performance.now() + totalMs
+    const task = () => {
+      const end = performance.now() + taskMs
+      while (performance.now() < end);
+      if (performance.now() < until) setTimeout(task)
+    }
+    setTimeout(task)
   },
 
   joinPatiently(id) {
@@ -263,6 +283,7 @@ const pageApi: PresencePageApi = {
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
       error: own.state.error?.message,
+      waits: waits.slice(),
     }
   },
 

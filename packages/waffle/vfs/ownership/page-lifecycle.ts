@@ -76,10 +76,15 @@ export interface StorageParkParticipant {
   /** Commit everything acknowledged so far. */
   checkpoint(): Promise<unknown>
   /**
-   * Read whether its storage is still its own, changing nothing. Answers `false` when it cannot
-   * tell. Storage that is gone ends the filesystem, as any use that finds it gone does.
+   * Read whether its storage is still its own, changing nothing. Storage that is gone ends the
+   * filesystem, as any use that finds it gone does.
    */
-  check(): Promise<boolean>
+  check(): Promise<void>
+  /**
+   * Settles once every Worker that could hold the filesystem's OPFS handles is proven stopped, and
+   * never if that cannot be proven.
+   */
+  readonly stopped: Promise<void>
 }
 
 const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
@@ -104,6 +109,8 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
 export class PageLifecycle {
   private readonly participants = new Map<StorageParkParticipant, ParticipantState>()
   private readonly observers = new Set<PageObserver>()
+  /** Filesystems that left and whose Workers are not proven stopped yet. */
+  private readonly stopping = new Set<Promise<void>>()
   private lost = false
 
   constructor(private readonly source: PageLifecycleSource) {
@@ -126,14 +133,21 @@ export class PageLifecycle {
   }
 
   /**
-   * Have every registered filesystem read whether its storage is still its own. Answers whether
-   * all could tell and it is; observers hear of one that lost it.
+   * Have every registered filesystem read whether its storage is still its own. Observers hear of
+   * one that lost it.
    */
-  async checkStorage(): Promise<boolean> {
-    const checks = Array.from(this.participants.keys(), (participant) =>
-      participant.starting() ? false : participant.check().catch(() => false),
-    )
-    return (await Promise.all(checks)).every(Boolean)
+  checkStorage(): void {
+    for (const participant of this.participants.keys())
+      if (!participant.starting()) participant.check().catch(ignore)
+  }
+
+  /**
+   * Settles once no filesystem of this document can hold OPFS handles any more: every one that left
+   * has proven its Workers stopped. Never, while one cannot. Filesystems still registered are not
+   * waited for.
+   */
+  async stopped(): Promise<void> {
+    while (this.stopping.size > 0) await Promise.all(Array.from(this.stopping))
   }
 
   /**
@@ -147,10 +161,16 @@ export class PageLifecycle {
     if (this.source.hidden()) this.leave(participant, state, false)
     return (loss) => {
       if (!this.participants.delete(participant)) return
+      this.awaitStop(participant.stopped)
       if (loss?.reason === OwnerLossReason.StorageLost) this.outdate()
       // A filesystem leaves from inside its own shutdown or failure; observers hear it after.
       queueMicrotask(() => this.tell(StorageChange.Ended, loss))
     }
+  }
+
+  private awaitStop(stopped: Promise<void>): void {
+    this.stopping.add(stopped)
+    void stopped.then(() => this.stopping.delete(stopped), ignore)
   }
 
   /** Register `observer` until the returned function runs. */

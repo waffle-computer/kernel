@@ -7,7 +7,7 @@ import {
   engines,
 } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
-import { PresenceRole } from "../vfs/ownership/presence.js"
+import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
 import type {
   MirrorSnapshot,
   PresencePageApi,
@@ -399,10 +399,17 @@ async function assertOutdated(page: Page, starts: number, what: string): Promise
   )
 }
 
+/** Wait until `page` has seen `wait`, which shows it heard a page its locks do not show. */
+async function assertWaited(page: Page, wait: PresenceWait, what: string): Promise<void> {
+  const seen = await snapshot(page)
+  assert(seen.waits.includes(wait), `${what} never waited for ${wait}: ${JSON.stringify(seen)}`)
+}
+
 /**
  * The site's data is cleared while a leader and its follower are open. Two pages opened after it
- * cannot see the old leader's locks: the old pages end and ask for a reload, one new page leads,
- * and its files outlive the old pages, whose open handles Chromium would otherwise delete them with.
+ * cannot see the old leader's locks, but hear it: the old pages end and ask for a reload, the new
+ * ones wait until the old leader has closed its files, then one leads, and its files outlive the
+ * old pages, whose open handles Chromium would otherwise delete them with.
  */
 async function verifyClearedSiteData(context: BrowserContext, origin: string): Promise<void> {
   const name = "presence-cleared"
@@ -421,6 +428,7 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   assert(seen === 0, `The page opened after the clear sees ${seen} of the old pages' locks`)
   await Promise.all(fresh.map((page) => joinNamed(page, name)))
   const elected = await electedLeader(fresh)
+  await assertWaited(elected, PresenceWait.OldPage, "The new leader")
   await write(elected, "/new.txt", "new")
   await assertOutdated(leader, 1, "The old leader")
   await assertOutdated(follower, 0, "The old follower")
@@ -476,6 +484,49 @@ async function verifyClearedWhileParked(context: BrowserContext, origin: string)
   await reopened.close()
 }
 
+/** Long enough for a new page to join, hear and wait, in tasks under the quiet window. */
+const BUSY_MS = 4_000
+const BUSY_TASK_MS = 300
+
+/**
+ * The site's data is cleared while a leader is busy with long tasks, so it answers late. The new
+ * page still hears it within the quiet window before it creates the workspace, and its files
+ * outlive the old page.
+ */
+async function verifyClearedBusyLeader(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-busy"
+  const old = await openReadyPage(context, origin)
+  await joinNamed(old, name)
+  await waitForSettled(old, PresenceRole.Leader)
+  await write(old, "/old.txt", "old")
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+  await old.evaluate(
+    ([total, task]) =>
+      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(total, task),
+    [BUSY_MS, BUSY_TASK_MS] as const,
+  )
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  await waitForSettled(next, PresenceRole.Leader)
+  await assertWaited(next, PresenceWait.OldPage, "The new page")
+  await write(next, "/new.txt", "new")
+  await assertOutdated(old, 1, "The busy old leader")
+  await old.close()
+  await write(next, "/after.txt", "after")
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
+  assert(
+    kept.join() === "new,after",
+    `The busy old page cost the new one its files: ${kept.join()}`,
+  )
+  await reopened.close()
+}
+
 /** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */
 async function verifyClearedProfiles(
   lifecycle: BrowserRunnerLifecycle,
@@ -489,12 +540,13 @@ async function verifyClearedProfiles(
   try {
     await verifyClearedSiteData(onDisk, origin)
     await verifyClearedWhileParked(onDisk, origin)
+    await verifyClearedBusyLeader(onDisk, origin)
   } finally {
     await lifecycle.closeContext(onDisk)
     await lifecycle.removeDirectory(profile)
   }
   console.log(
-    "PASS chromium: after the site's data is cleared the old pages end, parked or not, and a new page leads, in memory and on disk",
+    "PASS chromium: after the site's data is cleared the old pages end, parked, busy or not, and a new page leads once the old files are closed, in memory and on disk",
   )
 }
 

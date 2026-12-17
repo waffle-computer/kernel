@@ -264,7 +264,7 @@ what it created before it rejects. Every page passes the same workspace name to 
 
 | `role`       | Meaning                                                                                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, else within 250 ms.                                                        |
+| `"joining"`  | Asking whether another page leads. Ends at once if no page holds an existing workspace, after 1 second for a new one, else within 250 ms. `wait: "old-page"`: see below. |
 | `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
 | `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
@@ -279,13 +279,18 @@ that runtime and joins again, following whoever replaced it.
 
 When the site's data is cleared while pages are open, presence ends on all of them with an
 `OWNER_LOST` error that asks for a reload, and calling `joinWorkspace` again in such a page ends the
-same way. Show a reload button when `presence.state.error` has that code. A page opened after the
-clear makes the old leader stop first and then leads on empty storage. In Chromium, an old leader
-that is frozen or does not answer for 5 seconds cannot be stopped first: the new page leads anyway,
-and the browser deletes the new page's files when the old page closes or comes back. The new page
-then reports `"storage-lost"`, at its next save at the latest. The same happens when the old page
-leads another workspace, since only pages of one workspace hear each other: after a clear, close or
-reload every old tab of the site.
+same way. Show a reload button when `presence.state.error` has that code. In Chromium, a page opened
+after the clear waits in `"joining"` with `wait: "old-page"` while a page from before it still holds
+the workspace's files, since the browser deletes every file written since the clear when that page
+closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once
+the old page has been silent for 5 seconds.
+
+A page that creates a workspace listens for 1 second first, which hears an old page whose scripts
+run in tasks shorter than half a second. An old page that is frozen, or busier than that, is not
+heard: the new page leads, and the browser deletes its files when the old page closes or comes back.
+The new page then reports `"storage-lost"`, at its next save at the latest. The same happens when the
+old page leads another workspace, since only pages of one workspace hear each other: after a clear,
+close or reload every old tab of the site.
 
 A page that a desktop browser froze, or that WebKit suspended, keeps the workspace lock its Worker
 holds without answering anyone. A page that starts meanwhile reports `wait: "suspended-leader"`

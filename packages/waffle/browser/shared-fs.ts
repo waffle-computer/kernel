@@ -629,6 +629,7 @@ export class SharedFilesystem {
       reattach: () => this.admit(() => this.reattachStorage()),
       checkpoint: () => this.sync(),
       check: () => this.admit(() => this.checkStorage()),
+      stopped: this.kernelRetirement.promise,
     }
     if (lifecycle) {
       this.enterLifecycle(() => lifecycle.watch(participant))
@@ -672,9 +673,9 @@ export class SharedFilesystem {
     this.markParked(false)
   }
 
-  private async checkStorage(): Promise<boolean> {
+  private async checkStorage(): Promise<void> {
     await this.readyPromise
-    return this.host.checkStorage()
+    await this.host.checkStorage()
   }
 
   /** `parked` is a flag on a ready filesystem: its status stays `Ready`. */

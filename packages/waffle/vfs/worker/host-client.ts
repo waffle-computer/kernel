@@ -1228,9 +1228,9 @@ export class VfsWorkerHostClient extends HostPathRequests {
     return this.call({ type: KernelRequestType.REATTACH_STORAGE }) as Promise<void>
   }
 
-  /** Check that every OPFS volume's storage is still its own; `false` when one cannot tell. */
-  checkStorage(): Promise<boolean> {
-    return this.call({ type: KernelRequestType.CHECK_STORAGE }) as Promise<boolean>
+  /** Check that every OPFS volume's storage is still its own; a lost one ends the runtime. */
+  async checkStorage(): Promise<void> {
+    await this.call({ type: KernelRequestType.CHECK_STORAGE })
   }
 
   sync(): Promise<readonly SyncResult[]> {

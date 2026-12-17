@@ -120,8 +120,10 @@ test("a start queued behind an earlier one does not run while the page is hidden
   a.slowAbort = slowAbort.promise
   await until(() => origin.locks.queued(STORAGE).includes(a.kernel), "a waits on storage", CAP_MS)
 
-  // A page that announces once and is gone: `a` aborts its start, follows, then joins again.
+  // A page that leads, announces once and is gone: `a` aborts its start, follows, then joins
+  // again.
   const phantom = { name: "phantom", suspended: false, closed: false }
+  const leading = hold(origin, phantom.name, LIVENESS)
   origin.channels
     .open(phantom, presenceChannelName(WORKSPACE), () => {})
     .post({
@@ -130,6 +132,8 @@ test("a start queued behind an earlier one does not run while the page is hidden
       leaderId: phantom.name,
       phase: LeaderPhase.Ready,
     })
+  await until(() => a.role === PresenceRole.Follower, "a follows the phantom", CAP_MS)
+  leading.release()
   await until(
     () => a.states.filter(({ role }) => role === PresenceRole.Starting).length === 2,
     "a starts again behind its aborted start",

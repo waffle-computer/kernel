@@ -944,7 +944,8 @@ export class VfsKernelWorkerHost {
         await (await this.storageParkLoaded()).reattach()
         return ok(req.id)
       case KernelRequestType.CHECK_STORAGE:
-        return ok(req.id, await checkDisks(this.mountedDisks))
+        await checkDisks(this.mountedDisks)
+        return ok(req.id)
     }
     // Every known request has returned by now; a page speaking another protocol is refused.
     const exhaustive: never = req
