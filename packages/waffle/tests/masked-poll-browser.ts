@@ -12,7 +12,8 @@ const MAX_MEMORY_PAGES = 65_536
 const MEMORY_ATTEMPTS = 65_536
 
 /**
- * The errno the host imports give for the error this engine throws once no more memory fits.
+ * @browserEntry The errno the host imports give for the error this engine throws once no more
+ * memory fits.
  * Engines throw different things here, so only a real failure shows that each one is recognized.
  */
 export function failedAllocationErrno(): { readonly thrown: string; readonly errno?: number } {
