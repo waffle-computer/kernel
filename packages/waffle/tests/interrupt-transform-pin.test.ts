@@ -34,3 +34,12 @@ test("the persistent interrupt revision pins the exact admission implementation"
     },
   })
 })
+
+test("the Rust interrupt pass names the same revision as the TypeScript rewriter", async () => {
+  const path = "crates/wafflify/src/interrupt/mod.rs"
+  const source = await Bun.file(new URL(`../../../${path}`, import.meta.url)).text()
+  expect(
+    Number(/pub const REWRITER_REVISION: u32 = (\d+);/.exec(source)?.[1]),
+    `REWRITER_REVISION in ${path} must equal INTERRUPT_REWRITER_REVISION in packages/waffle/interrupt/rewriter-internal.ts`,
+  ).toBe(INTERRUPT_REWRITER_REVISION)
+})
