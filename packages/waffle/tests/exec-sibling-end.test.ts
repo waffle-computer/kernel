@@ -101,29 +101,31 @@ async function replace(images: ThreadImageWorkers, end: SiblingEnd, secondary: b
   return (await program.settled(command)).exit
 }
 
+/** The other thread is refused a request because of the exec, and only it ends. */
+async function refusedEnd(sibling: SiblingEnd, secondary: boolean) {
+  const images = new ThreadImageWorkers()
+  let continued: number | undefined
+  atAcceptance(images, async () => {
+    images.signal(sealedGate)
+    await eventually(() => hasEnded(images, !secondary), true)
+    continued = images.word(ranOn)
+  })
+  const exit = await replace(images, sibling, secondary)
+  expect(exit).toMatchObject({ kind: "exited", code: successorCode })
+  expect(continued).toBe(0)
+}
+
 const directions = [
   { caller: "main's", secondary: false, refused: refusedEnds },
   { caller: "a secondary's", secondary: true, refused: { ...refusedEnds, ...mainRefusedEnds } },
 ]
 for (const { caller, secondary, refused } of directions) {
-  for (const [end, sibling] of Object.entries(refused)) {
+  for (const [end, sibling] of Object.entries(refused))
     test(
       `${caller} exec wins over a running thread that ${end}`,
-      async () => {
-        const images = new ThreadImageWorkers()
-        let continued: number | undefined
-        atAcceptance(images, async () => {
-          images.signal(sealedGate)
-          await eventually(() => hasEnded(images, !secondary), true)
-          continued = images.word(ranOn)
-        })
-        const exit = await replace(images, sibling, secondary)
-        expect(exit).toMatchObject({ kind: "exited", code: successorCode })
-        expect(continued).toBe(0)
-      },
+      () => refusedEnd(sibling, secondary),
       TEST_CAP_MS,
     )
-  }
 
   for (const [end, sibling] of Object.entries(overtakenEnds)) {
     test(

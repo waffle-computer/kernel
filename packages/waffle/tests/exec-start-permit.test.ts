@@ -60,13 +60,17 @@ class HeldRegistration {
   }
 }
 
+/** Wake whatever waits on `lane`'s park word. True if something slept there. */
+function wakePark(lane: Int32Array): boolean {
+  Atomics.add(lane, ParkLaneWord.PARK, 1)
+  return Atomics.notify(lane, ParkLaneWord.PARK) === 1
+}
+
 /** Wake a quiet image without a reason, as a kill of another process does. True if it slept. */
 function wakeQuiet({ parkLane, copyControl }: RuntimeWorkerRequest): boolean {
   const copy = new Int32Array(copyControl!)
   if (Atomics.load(copy, CopyWord.WRITER) !== WriterState.QUIET) return false
-  const lane = new Int32Array(parkLane!)
-  Atomics.add(lane, ParkLaneWord.PARK, 1)
-  return Atomics.notify(lane, ParkLaneWord.PARK) === 1
+  return wakePark(new Int32Array(parkLane!))
 }
 
 for (const [caller, secondary] of [
@@ -112,13 +116,17 @@ test(
       attach = send
     }
     const lateImage = () => Array.from(images.tids).find(([, tid]) => tid === 3)?.[0]
+    const lateLane = () => new Int32Array(images.parkLanes.get(lateImage()!)!)
+    // Wake it until it returns: one wake can come before it parks again.
+    const returned = () => {
+      if (images.returned.has(3)) return true
+      wakePark(lateLane())
+      return false
+    }
     let endedAlone = false
     images.hold = (data) => {
       if (pageMessage(data).type !== OwnerPageType.EXEC_SEALED) return undefined
-      const lane = new Int32Array(images.parkLanes.get(lateImage()!)!)
-      Atomics.add(lane, ParkLaneWord.PARK, 1)
-      Atomics.notify(lane, ParkLaneWord.PARK)
-      return eventually(() => images.returned.has(3), true).then(() => {
+      return eventually(returned, true).then(() => {
         endedAlone = true
       })
     }
@@ -128,8 +136,11 @@ test(
     holding = true
     images.signal(lateGate)
     await eventually(() => attach !== undefined && lateImage() !== undefined, true)
-    const lane = new Int32Array(images.parkLanes.get(lateImage()!)!)
+    const lane = lateLane()
     await eventually(() => Atomics.load(lane, ParkLaneWord.PERMIT), PermitState.GRANTED)
+    // Two wakes that find it asleep: the second can only be its wait for the withheld attach,
+    // after it confirmed the grant.
+    for (let wake = 0; wake < 2; wake++) await eventually(() => wakePark(lane), true)
     images.signal(execGate)
     const { exit } = await program.settled(command)
     expect(endedAlone).toBe(true)
