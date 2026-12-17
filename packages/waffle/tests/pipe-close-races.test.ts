@@ -4,6 +4,7 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { pipePollState } from "../core/wasi/poll-state.js"
 import { PipeController, PipeErrno, pipeRingOffset, type PipeEndpoint } from "../proc/pipes.js"
+import { watchPipeEdges } from "./fixtures/pipe-epoll.ts"
 import { PipeRealm } from "./fixtures/pipe-interleave.ts"
 
 // Another process opens or closes an end while this one reads, writes or polls. Each case runs
@@ -361,5 +362,52 @@ describe("a reader that opens while the only other one closes", () => {
       }
     })
     expectOnly(results, [1])
+  })
+})
+
+// After the last close a relay read can return EAGAIN while the bytes wait for a delivery. An
+// `EPOLLET` watch must still hear when that read would get on, as the kernel's registry reports it.
+describe("an edge-triggered watch after the last close", () => {
+  async function watched() {
+    const pipe = new PipeController({ relay: "manual" })
+    controllers.push(pipe)
+    const reader = pipe.retain(10, PipeDirection.READ)
+    const other = pipe.retain(11, PipeDirection.READ)
+    const writer = pipe.retain(12, PipeDirection.WRITE)
+    return { pipe, reader, other, writer, watch: await watchPipeEdges(pipe, reader) }
+  }
+  function readOne(end: PipeEndpoint): number {
+    return end.tryRead([new Uint8Array(1)])
+  }
+
+  test("hears the end once another reader drains the last byte", async () => {
+    const { pipe, reader, other, writer, watch } = await watched()
+    expect(readOne(other)).toBe(AGAIN)
+    expect(writer.tryWrite([byte])).toBe(1)
+    writer.close()
+    expect(watch.wait()).toBe(POLLIN | POLLHUP)
+    // The delivery to the other reader is an edge here too, as Linux wakes every reader.
+    pipe.pumpRelay()
+    watch.wait()
+    expect(readOne(reader)).toBe(AGAIN)
+    expect(watch.wait()).toBe(NOTHING_READY)
+    expect(readOne(other)).toBe(1)
+    expect(watch.wait() & POLLHUP).toBe(POLLHUP)
+    expect(readOne(reader)).toBe(END_OF_FILE)
+    watch.close()
+  })
+
+  test("hears the delivery a read that returned EAGAIN waits for", async () => {
+    const { pipe, reader, writer, watch } = await watched()
+    expect(writer.tryWrite([byte])).toBe(1)
+    writer.close()
+    expect(watch.wait()).toBe(POLLIN | POLLHUP)
+    expect(readOne(reader)).toBe(AGAIN)
+    expect(watch.wait()).toBe(NOTHING_READY)
+    pipe.pumpRelay()
+    expect(watch.wait() & POLLIN).toBe(POLLIN)
+    expect(readOne(reader)).toBe(1)
+    expect(readOne(reader)).toBe(END_OF_FILE)
+    watch.close()
   })
 })

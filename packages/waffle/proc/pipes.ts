@@ -219,6 +219,8 @@ const PipeClosedBit = {
   EOF: 2,
   READER_HANGUP: 4,
   HAS_READERS: 8,
+  /** Every writer closed and nothing is left to read. */
+  DRAINED: 16,
   HIDE_HANGUP: 0x1000_0000,
 } as const
 
@@ -468,8 +470,10 @@ export class PipeState {
     return presence
   }
   /**
-   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
-   * `outSeq = sum of writer committedReadCursors`, `errHupSeq = pipe-wide closed/hangup/gen bits`).
+   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writes + relay
+   * moves`, `outSeq = sum of writer committedReadCursors`, `errHupSeq = pipe-wide
+   * closed/hangup/gen bits`). After the last close a relay read can return EAGAIN while bytes wait
+   * for their delivery, so both a delivery and the end becoming empty are edges.
    */
   epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
     const hideHangup = fifo?.hideHangup === true
@@ -486,11 +490,10 @@ export class PipeState {
     const readers = this.readerPresence()
     if (readers === PipeReaders.GONE) bits |= PipeClosedBit.READER_HANGUP
     if (readers === PipeReaders.LIVE) bits |= PipeClosedBit.HAS_READERS
-    const errHupSeq =
-      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
 
     if (canRead) {
       const { nbytes, ended } = disposed ? DISPOSED_CONTENTS : this.contents(this)
+      if (ended && nbytes <= 0) bits |= PipeClosedBit.DRAINED
       const hangup = !hideHangup && (ended || nbytes < 0)
       const readable = nbytes > 0 || hangup
       mask |= pipePollState(rights & RIGHT_FD_READ, {
@@ -499,7 +502,8 @@ export class PipeState {
         hangup,
         nbytes: nbytes > 0 ? nbytes : 0,
       })
-      inSeq = low(atomicsLoad(this.sequence, 0))
+      // A delivery by the relay is news too: a read before it returned EAGAIN.
+      inSeq = (low(atomicsLoad(this.sequence, 0)) + atomicsLoad(this.handoff, 0)) | 0
     }
 
     if (canWrite) {
@@ -515,6 +519,8 @@ export class PipeState {
       outSeq = readCursorSum
     }
 
+    const errHupSeq =
+      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
     return { mask, inSeq, outSeq, errHupSeq }
   }
 
