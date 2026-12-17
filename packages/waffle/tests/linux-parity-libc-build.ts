@@ -61,7 +61,10 @@ const FORK_ONLY_LINE = /^(login_tty|forkpty)[ :]/
 
 /** The lines the Rust crate prints in `mode`: its C fixture's, without the forked children. */
 export function rustParityExpected(mode: RustParityMode): string {
-  const text = readFileSync(join(import.meta.dir, `fixtures/${RUST_PARITY_MODES[mode]}.expected`), "utf8")
+  const text = readFileSync(
+    join(import.meta.dir, `fixtures/${RUST_PARITY_MODES[mode]}.expected`),
+    "utf8",
+  )
   return text
     .split("\n")
     .filter((line) => !FORK_ONLY_LINE.test(line))
