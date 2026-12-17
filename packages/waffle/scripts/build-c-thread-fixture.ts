@@ -51,6 +51,7 @@ const linkObjects = [`${sysrootPlaceholder}/lib/${target}/waffle-process.o`]
  */
 export const C_THREAD_FIXTURE_IMPORTS = [
   "env.memory:memory",
+  "runtime_proc.prlimit:function",
   "runtime_proc.thread_exit:function",
   "runtime_proc.waitid:function",
   "runtime_proc.job_of:function",

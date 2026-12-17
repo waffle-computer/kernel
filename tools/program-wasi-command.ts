@@ -460,6 +460,7 @@ export function commandProcessImports(
 ) {
   return {
     fd_cloexec: (_fd: number, mode: number) => (mode === CLOEXEC_QUERY ? FD_CLOEXEC : 0),
+    dup: noSupport,
     fd_dup: noSupport,
     pipe2: noSupport,
     clock_nanosleep: noSystem,
@@ -482,6 +483,7 @@ export function commandProcessImports(
     getpgid: noSystem,
     getsid: noSystem,
     fill_stdio: noSystem,
+    prlimit: noSystem,
     ...commandSignalImports(memory, getDispatch),
     // Nothing outside Waffle can end the command between calls. A raised signal dispatches at
     // once, or stays pending while the guest is in a critical section or blocks it and dispatches
@@ -501,6 +503,7 @@ export function commandProcessImports(
     epoll_create1: noSystem,
     epoll_ctl: noSystem,
     epoll_pwait: noSystem,
+    ppoll: noSystem,
   }
 }
 
