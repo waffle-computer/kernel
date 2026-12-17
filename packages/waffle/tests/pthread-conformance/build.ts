@@ -28,11 +28,13 @@ const cases = {
     peer: 0,
     kill: 0,
     resume: 0,
+    default: 0,
   },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
   slots: { joined: 0, detached: 0, pair: 0 },
+  signals: { any: 0, unblock: 0, wait: 0, raise: 0 },
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }

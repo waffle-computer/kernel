@@ -34,6 +34,7 @@ import {
 } from "../signals.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal, type ProcessExit } from "../types.js"
 import type { OwnerRoot } from "./spawn.js"
+import { routeRowSignals } from "./thread-signals/shared.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -329,12 +330,19 @@ function tryFenceSigchldConfirm(parent: DirectoryProcess): boolean {
   }
 }
 
-function tryUnfenceSigchldConfirm(parent: DirectoryProcess): void {
+/**
+ * Reopen `SIGCHLD` to claims once confirmation published, and wake the parent's waits. Routing
+ * runs again: the fence hid the signal from it, so an unblocked secondary of the parent never
+ * received it.
+ */
+function releaseSigchldConfirm(root: OwnerRoot, parent: DirectoryProcess): void {
   try {
     unfenceSignalConfirm(parent.signals.signalState, Signal.SIGCHLD, parent.signals.interrupt)
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }
+  wakeOwnerProcessParks(root, parent.pid)
+  routeRowSignals(root, parent.pid)
 }
 
 function reaperSigchldPolicy(root: OwnerRoot, reaperPid: number) {
@@ -418,8 +426,7 @@ function adoptAutoReapedZombie(
       collectAdoptedZombie(root, child, adoptedAutoReaped)
     } finally {
       if (fenced) {
-        tryUnfenceSigchldConfirm(target)
-        wakeOwnerProcessParks(root, target.pid)
+        releaseSigchldConfirm(root, target)
       }
     }
   } else {
@@ -465,8 +472,7 @@ function adoptConfirmedOrphan(
       reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
     } finally {
       if (fenced) {
-        tryUnfenceSigchldConfirm(target)
-        wakeOwnerProcessParks(root, target.pid)
+        releaseSigchldConfirm(root, target)
       }
     }
     return
@@ -663,8 +669,7 @@ export function serveChildConfirmed(
     if (!isCollectedProcess(error)) throw error
   } finally {
     if (confirmFenced && parent) {
-      tryUnfenceSigchldConfirm(parent)
-      wakeOwnerProcessParks(root, parent.pid)
+      releaseSigchldConfirm(root, parent)
     }
   }
   if (!result) {

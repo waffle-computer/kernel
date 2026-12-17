@@ -221,10 +221,12 @@ describe("the owner's thread_kill", () => {
     expect(t.hint()).toBe(Signal.SIGUSR1)
     expect(await t.pending()).toBe(bit(Signal.SIGTERM))
     expect(await t.claim()).toBe(Signal.SIGUSR1)
-    // The thread never claims the process's SIGTERM, which stays for the main image.
+    // The main image blocks the process's SIGTERM, so the thread that unblocks it takes it.
     await t.mask(SignalMaskHow.SETMASK, 0n)
-    expect(await t.claim()).toBe(0)
-    expect(f.processPending(Signal.SIGTERM)).toBe(true)
+    expect(t.hint()).toBe(Signal.SIGTERM)
+    expect(await t.claimSignal(Signal.SIGTERM)).toBe(1)
+    expect(f.processPending(Signal.SIGTERM)).toBe(false)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
   })
 
   test("SIG_IGN discards at send when unblocked, and flushes a blocked pending signal", async () => {
@@ -298,6 +300,8 @@ describe("the owner's thread_kill", () => {
     await f.ask(f.main, encodeOwnerKillPid(f.child.pid, Signal.SIGCONT))
     expect(await b.pending()).toBe(bit(Signal.SIGCONT))
     expect(f.processPending(Signal.SIGCONT)).toBe(true)
+    // Only the first thread leaves the process's SIGCONT unblocked: it is routed there.
+    expect(a.hint()).toBe(Signal.SIGCONT)
     expect(await f.kill(f.main, 2, Signal.SIGTSTP)).toBe(0)
     expect(jobStopSignal(controlLoad(f.row().signals.jobStop!))).toBe(Signal.SIGTSTP)
     expect(await b.pending()).toBe(0n)
@@ -405,12 +409,12 @@ describe("the owner's thread_kill", () => {
     expect(g.thread().hint()).toBe(NO_THREAD_SIGNAL)
   })
 
-  test("a thread claims only the signal sent to it, and waits for none", async () => {
+  test("a thread claims only a signal routed to it, and waits through its own request", async () => {
     const f = await threadedProcess()
     const t = f.thread()
     expect(await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)).toBe(0)
     expect(await f.dispose(Signal.SIGUSR2, RuntimeSignalMode.HANDLE)).toBe(0)
-    // A signal sent to the process is not the thread's to claim.
+    // A process signal the main image leaves unblocked is the main image's to claim.
     expect(await f.ask(f.main, encodeOwnerKillPid(f.child.pid, Signal.SIGUSR2))).toBe(0)
     expect(await t.claimSignal(Signal.SIGUSR2)).toBe(0)
     // A stale hint claims nothing; the hint names what is left.
