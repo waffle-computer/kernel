@@ -115,10 +115,13 @@ function failingCatalogStorage(): { storage: OpfsCatalogStorage; fail(error?: Er
 
 test.each([
   [
-    "STORAGE_RESTART_REQUIRED",
+    VfsErrorCode.StorageRestartRequired,
     () => new VfsError(VfsErrorCode.StorageRestartRequired, OPFS_VFS, "restart the browser"),
   ],
-  ["OWNER_LOST", () => new VfsOwnerLostError("OPFS waffle-workspace-catalog/slot-0.bin is gone")],
+  [
+    VfsErrorCode.OwnerLost,
+    () => new VfsOwnerLostError("OPFS waffle-workspace-catalog/slot-0.bin is gone"),
+  ],
 ])(
   "completing a half-published workspace that fails %s rejects list() and inspect() instead of hiding it",
   async (code, failure) => {
