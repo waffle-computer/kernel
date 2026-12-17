@@ -262,10 +262,14 @@ const {
   SignalMaskHow,
 } = isolated.load<typeof import("../proc/signals.js")>("signals")
 
-function execRace(tagged: boolean) {
+/** A secondary that blocks `mask` seals an exec while main claims a signal. */
+function execRace(tagged: boolean, mask: bigint) {
   if (!tagged) {
     const transport = createLocalSignalTransport()
-    return { transport, seal: () => fenceSignalClaims(transport.signalState) }
+    return {
+      transport,
+      seal: () => fenceSignalClaims(transport.signalState, { mask, pending: 0n }),
+    }
   }
   const { OwnerThreads } = isolated.load<typeof import("../proc/owner/threads.js")>("owner/threads")
   const handle = createWorkerProcessTransport({ capacity: 4 })
@@ -282,10 +286,8 @@ function execRace(tagged: boolean) {
     generation,
     parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
   })
-  const sibling = threads.bindThread(threads.reserveThread(handle, generation), {
-    key: 2,
-    parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
-  })
+  const admission = { key: 2, parkLane: new SharedArrayBuffer(PARK_LANE_BYTES) }
+  const sibling = threads.bindThread(threads.reserveThread(handle, generation), admission, mask)
   threads.grantPermit(sibling.key)
   return { transport, seal: () => threads.sealExec(handle, sibling.key, generation) }
 }
@@ -311,16 +313,17 @@ function takeAcrossExec(state: ControlCells, seal: () => void): number {
 
 for (const tagged of [false, true]) {
   test(`exec fences a stale main claim but retains publications (tagged=${tagged})`, () => {
-    const { transport, seal } = execRace(tagged)
-    const { signalState: state, interrupt } = transport
     const usr = Signal.SIGUSR1
     const mask = 1n << BigInt(usr - 1)
+    const { transport, seal } = execRace(tagged, mask)
+    const { signalState: state, interrupt } = transport
     setSignalDisposition(state, usr, SignalDisposition.HANDLE)
     setSignalDisposition(state, Signal.SIGINT, SignalDisposition.IGNORE)
     expect(publishSignal(state, usr)).toBe(SignalAction.HANDLED)
     expect(takeAcrossExec(state, seal)).toBe(0)
     expect(signalPending(transport)).toBe(false)
-    changeSignalMask(state, SignalMaskHow.BLOCK, mask)
+    // The old main image can no longer change the mask the seal installed.
+    changeSignalMask(state, SignalMaskHow.UNBLOCK, mask)
     setSignalDisposition(state, Signal.SIGALRM, SignalDisposition.HANDLE)
     expect(publishSignal(state, Signal.SIGALRM)).toBe(SignalAction.HANDLED)
     expect(takeSignal(state)).toBe(0)

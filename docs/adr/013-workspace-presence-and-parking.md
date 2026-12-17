@@ -77,9 +77,20 @@ workspace's presence. The leader is the page whose runtime holds the workspace l
 separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>` with two
 messages, `probe` and `here`, and each message carries the protocol revision.
 
-- A joining page posts `probe` and listens for 250 ms. A visible page that hears no `here` calls
-  `start`, which creates its runtime with `onBusy: "wait"` and the `signal` presence passes. A
-  hidden page waits until it is shown, so a background tab never takes the workspace.
+- A joining page posts `probe` and asks `navigator.locks.query()` who holds the workspace lock and
+  the leader liveness lock. If nobody does, nobody runs the workspace and a visible page starts at
+  once. If either is held, or the query fails, the page listens for 250 ms for `here` and starts if
+  it hears none. Starting means calling `start`, which creates its runtime with `onBusy: "wait"` and
+  the `signal` presence passes. A hidden page waits until it is shown, so a background tab never
+  takes the workspace.
+- The query only decides when to start. It takes no lock, so it cannot disturb an owner or a page
+  waiting in line, and its answer may be stale: a page that starts on a wrong answer waits on the
+  workspace lock like any other and yields to the first `here`. An answer that arrives after a
+  `here`, the end of the window, another join or `leave()` does nothing. A shared hold of the
+  liveness lock does not count, since that is a follower learning that its leader is gone.
+- A page that has started and then hears `here` stops asking and waits the window on every later
+  join. Chromium gives a page opened after the site's data was cleared a lock manager of its own,
+  where the old leader's locks never show; without this, each join would cost an aborted start.
 - A page leads from the moment its runtime holds the workspace lock (`LockAcquired`). It then
   takes the leader liveness lock `waffle-leader-<id>` exclusively and announces `here`: at once,
   again when the runtime is ready, and in answer to every `probe`. Only a page whose runtime holds
@@ -149,6 +160,11 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 
 ## Alternatives considered
 
+- **Always wait the window for `here`.** This was the first version. It added 250 ms to every start
+  of a page with no other page open, the usual case.
+- **Take a lock to learn whether it is free**, with `ifAvailable`. A page testing the workspace lock
+  could make another page's start find it held, and a shared test of the liveness lock could delay
+  the leader that is taking it.
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
 - **Park on `freeze`.** The event fires just before task queues stop, with no time for I/O.
