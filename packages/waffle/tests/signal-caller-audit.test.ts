@@ -12,21 +12,25 @@ type SignalCallerCategory =
 
 interface ExpectedCaller {
   readonly file: string
-  readonly callee: "requestSignal" | "publishSignal" | "requestSignalIfPresent"
+  readonly callee:
+    | "requestSignal"
+    | "requestSelfSignal"
+    | "publishSignal"
+    | "requestSignalIfPresent"
   readonly enclosure: string
   readonly category: SignalCallerCategory
 }
 
 /**
- * Exhaustive classification of every production call site of `requestSignal`, `publishSignal`,
- * and `requestSignalIfPresent` in `packages/waffle/`. Any new direct signal publisher outside
+ * Exhaustive classification of every production call site of `requestSignal`, `requestSelfSignal`,
+ * `publishSignal` and `requestSignalIfPresent` in `packages/waffle/`. Any new direct signal publisher outside
  * the process owner fails this test until audited and classified.
  */
 const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
   {
     file: "proc/signals.ts",
     callee: "publishSignal",
-    enclosure: "requestSignal",
+    enclosure: "deliverRequest",
     category: "primitive",
   },
   {
@@ -145,7 +149,7 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
   },
   {
     file: "proc/abi/signal-handlers.ts",
-    callee: "requestSignal",
+    callee: "requestSelfSignal",
     enclosure: "createManagedSignalBackend",
     category: "self-delivery-or-fallback",
   },
@@ -157,7 +161,7 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
   },
   {
     file: "proc/worker-client.ts",
-    callee: "requestSignal",
+    callee: "requestSelfSignal",
     enclosure: "deliverDirect",
     category: "self-delivery-or-fallback",
   },
@@ -169,13 +173,18 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
   },
   {
     file: "browser/worker/process-bindings.ts",
-    callee: "requestSignal",
+    callee: "requestSelfSignal",
     enclosure: "createRaiseSigpipe",
     category: "self-delivery-or-fallback",
   },
 ]
 
-const MONITORED = new Set(["requestSignal", "publishSignal", "requestSignalIfPresent"])
+const MONITORED = new Set([
+  "requestSignal",
+  "requestSelfSignal",
+  "publishSignal",
+  "requestSignalIfPresent",
+])
 
 interface ObservedCall {
   readonly file: string
@@ -246,8 +255,8 @@ test("every production signal publisher in packages/waffle is audited and classi
   const observed: ObservedCall[] = []
   for (const relPath of productionFiles()) {
     const text = readFileSync(resolve(packageRoot, relPath), "utf8")
-    if (!text.includes("requestSignal") && !text.includes("publishSignal") && !text.includes("\\u"))
-      continue
+    const named = Array.from(MONITORED).some((callee) => text.includes(callee))
+    if (!named && !text.includes("\\u")) continue
     const source = ts.createSourceFile(relPath, text, ts.ScriptTarget.ESNext, true)
     walkCalls(relPath, source, observed)
   }

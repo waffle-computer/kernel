@@ -1,29 +1,21 @@
-import { EAGAIN, EINTR, EIO, ENOSYS } from "../core/control/errno.js"
+import { EAGAIN, EINTR, EIO, ENOSYS } from "../../core/control/errno.js"
 import {
   RestartClass,
   RestartError,
   runInterruptibleImport,
   type SignalDispatcherHandle,
-} from "../core/control/signal-restart.js"
-import { omittedOr } from "../core/control/omitted.js"
-import { initializeCommandExec } from "./command-transfer.js"
-import { refuseUnmappableEndpoint } from "../core/descriptor-adopt.js"
+} from "../../core/control/signal-restart.js"
+import { refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import {
   type DescriptorTable,
   MAX_DESCRIPTOR,
   isKernelSocket,
   type Descriptor,
-} from "../core/descriptors.js"
-import { allocateSharedControl } from "../memory/control.ts"
-import { type ControlCells, controlLoad, isOwnerFaulted } from "./control.js"
-import {
-  createDirectory,
-  directoryState,
-  reserveDirectoryProcess,
-  wakeDirectory,
-} from "./directory.js"
-import { EXEC_COMPLETION_BYTES, readExecCompletion, resetExecCompletion } from "./exec.js"
-import { ProcessIdentityAllocator } from "./identity.js"
+} from "../../core/descriptors.js"
+import { allocateSharedControl } from "../../memory/control.ts"
+import { type ControlCells, controlLoad, isOwnerFaulted } from "../control.js"
+import { directoryState, wakeDirectory } from "../directory.js"
+import { EXEC_COMPLETION_BYTES, readExecCompletion, resetExecCompletion } from "../exec.js"
 import {
   SetConstructor,
   arrayAppend,
@@ -31,42 +23,27 @@ import {
   atomicsWait,
   atomicsWaitAsync,
   isInstance,
-  objectFreeze,
-  objectHasOwn,
-  reflectApply,
   setAdd,
   setHas,
-} from "./intrinsics.ts"
-import { hasLiveDirectoryLeader } from "./owner/directory-siblings.js"
-import type { ProcessObservationTransfer } from "./observation.js"
-import type { ForkExecSignalInit, SignalTransport } from "./signals.js"
+} from "../intrinsics.ts"
+import { hasLiveDirectoryLeader } from "../owner/directory-siblings.js"
+import type { ForkExecSignalInit } from "../signals.js"
 import {
-  FIRST_IMAGE_GENERATION,
-  ProcessExitKind,
   type ProcessCompletionKind,
   ProcessErrno,
   ProcessError,
-  checkedProcessCwd,
-  ROOT_PROCESS_CWD,
-  checkedSignal,
-  JobLifetime,
-  type ProcessExit,
-  type ProcessKind,
   type SpawnRequest,
-} from "./types.js"
-import type { OwnerSpawnTicket } from "./abi.js"
+} from "../types.js"
+import type { OwnerSpawnTicket } from "../abi.js"
 import type {
   OwnerSpawnPlan,
-  WorkerExitRequest,
-  WorkerProcessClientOptions,
   WorkerProcessMessage,
   WorkerProcessOwner,
   WorkerProcessTransport,
   WorkerSpawnDescription,
-  workerProcessState,
-} from "./worker-client.js"
-import { OwnerAttachmentPort } from "./owner/attachment.js"
-import type { OwnerRequestLane } from "./owner/lane.js"
+} from "../worker-client.js"
+import { OwnerAttachmentPort } from "../owner/attachment.js"
+import type { OwnerRequestLane } from "../owner/lane.js"
 import {
   encodeOwnerForkExec,
   encodeOwnerRequest,
@@ -76,9 +53,9 @@ import {
   writeOwnerForkCancelFixed,
   writeOwnerForkExitFixed,
   writeOwnerForkReserveFixed,
-} from "./owner/request-codec.js"
-import { NodeKinds } from "../core/node-kinds.js"
-import { ProcOperation } from "./owner/proc-operation.js"
+} from "../owner/request-codec.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { ProcOperation } from "../owner/proc-operation.js"
 
 export interface ForkLaneContext {
   readonly transport: WorkerProcessTransport
@@ -441,175 +418,6 @@ export function resolveSpawnSources(
     arrayAppend(sources, source)
   }
   return sources
-}
-
-export function createInitialWorkerProcessTransport(
-  options: {
-    pid?: number
-    job?: number
-    identity?: SharedArrayBuffer
-    capacity?: number
-    foreground?: boolean
-    cwd?: string
-    reaperPid?: number
-  } = {},
-): WorkerProcessTransport {
-  const capacity = options.capacity ?? 1024
-  const cwd = checkedProcessCwd(omittedOr(options.cwd, ROOT_PROCESS_CWD))
-  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
-    throw new RangeError("invalid process directory capacity")
-  const identities = new ProcessIdentityAllocator(options.identity)
-  const pid = options.pid ?? identities.pid()
-  const job = options.job ?? identities.job()
-  identities.observePid(pid)
-  identities.observeJob(job)
-  const base = {
-    directory: createDirectory(capacity, options.reaperPid ?? 0),
-    identity: identities.buffer,
-    slot: 0,
-    pid,
-    bindings: [] as WorkerProcessTransport["bindings"],
-    resources: [] as unknown[],
-    cwd,
-  }
-  return reserveWorkerTransportRecord(
-    base,
-    pid,
-    0,
-    job,
-    pid,
-    undefined,
-    options.foreground ?? true,
-    JobLifetime.INDEPENDENT,
-    cwd,
-  )
-}
-
-function reserveWorkerTransportRecord(
-  transport: Pick<
-    WorkerProcessTransport,
-    "directory" | "slot" | "pid" | "identity" | "commandTransfer"
-  >,
-  pid: number,
-  parentPid: number,
-  job: number,
-  jobOwner: number,
-  jobSlot?: number,
-  foreground = true,
-  jobLifetime: JobLifetime = JobLifetime.INDEPENDENT,
-  cwd = "/",
-  processKind: ProcessKind = "process",
-  cgroup?: string,
-): WorkerProcessTransport {
-  const reserved: WorkerProcessTransport = {
-    ...reserveDirectoryProcess(
-      transport,
-      pid,
-      parentPid,
-      job,
-      jobOwner,
-      jobSlot,
-      foreground,
-      jobLifetime,
-      processKind,
-    ),
-    generation: FIRST_IMAGE_GENERATION,
-    identity: transport.identity,
-    bindings: [],
-    resources: [],
-    cwd,
-    ...(cgroup === undefined ? {} : { cgroup }),
-  }
-  if (!transport.commandTransfer) return reserved
-  const scoped = { ...reserved, commandTransfer: transport.commandTransfer }
-  initializeCommandExec(scoped)
-  return scoped
-}
-
-export interface CompletionContext {
-  readonly pid: number
-  readonly logicalPid: number
-  readonly processKind: ProcessKind
-  readonly outcome: SignalTransport["outcome"]
-  readonly requestedSignal: SignalTransport["requestedSignal"]
-  readonly transport: WorkerProcessTransport
-  readonly source: WorkerProcessTransport
-  readonly observation: ProcessObservationTransfer
-  readonly notify: (message: WorkerProcessMessage) => void
-  readonly revokeProcess?: (pid: number, transport: WorkerProcessTransport) => void
-}
-
-export function buildCompletionContext(
-  options: WorkerProcessClientOptions,
-  state: ReturnType<typeof workerProcessState>,
-): CompletionContext {
-  const live = options.transport
-  const transport: WorkerProcessTransport = objectFreeze({
-    kind: NodeKinds.DIRECTORY,
-    bootstrapClaim: objectHasOwn(live, "bootstrapClaim") ? live.bootstrapClaim : undefined,
-    generation: live.generation,
-    directory: live.directory,
-    lifetime: live.lifetime,
-    identity: live.identity,
-    slot: live.slot,
-    pid: live.pid,
-    bindings: [],
-    resources: [],
-    cwd: live.cwd,
-  })
-  const post = options.postMessage
-  const revoke = options.revokeProcess
-  return objectFreeze({
-    pid: state.pid,
-    logicalPid: state.processIdentity.pid,
-    processKind: state.processKind,
-    outcome: state.signals.outcome,
-    requestedSignal: state.signals.requestedSignal,
-    transport,
-    source: live,
-    observation: objectFreeze({
-      kind: NodeKinds.DIRECTORY,
-      directory: live.directory,
-      slot: live.slot,
-      pid: live.pid,
-      lifetime: live.lifetime,
-    }),
-    notify: (message: WorkerProcessMessage) => reflectApply(post, options, [message]),
-    revokeProcess: revoke
-      ? (pid: number, target: WorkerProcessTransport) =>
-          reflectApply(revoke, options, [pid, target])
-      : undefined,
-  })
-}
-
-export function checkedExitRequest(request: WorkerExitRequest): Pick<ProcessExit, "kind" | "code"> {
-  const { kind, code } = request
-  if (kind === ProcessExitKind.SIGNALED) return { kind, code: checkedSignal(code) }
-  if (kind !== ProcessExitKind.EXITED || !Number.isSafeInteger(code))
-    throw new ProcessError(ProcessErrno.INVAL, "invalid exit request")
-  return { kind, code }
-}
-
-export function revokeProcessTargets(
-  revokeProcess: (pid: number, transport: WorkerProcessTransport) => void,
-  pid: number,
-  siblings: readonly number[],
-  source: WorkerProcessTransport,
-): { readonly error: unknown } | undefined {
-  let first: { readonly error: unknown } | undefined
-  try {
-    revokeProcess(pid, source)
-  } catch (error) {
-    first = { error }
-  }
-  for (let index = 0; index < siblings.length; index++) {
-    try {
-      revokeProcess(siblings[index]!, source)
-    } catch (error) {
-      first ??= { error }
-    }
-  }
-  return first
 }
 
 export function checkForkLaneImage(

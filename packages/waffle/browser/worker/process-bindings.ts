@@ -30,7 +30,7 @@ import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
   SignalClaim,
   claimedSignalPending,
-  requestSignal,
+  requestSelfSignal,
   SIGNAL_BLOCKED,
   SignalAction,
   type SignalView,
@@ -343,7 +343,7 @@ export function createRaiseSigpipe(options: RaiseSigpipeOptions): () => void {
     const localChild = view.onTerminalSignal !== undefined
     if (!localChild && sigpipeBlockedOnMain(options, view)) return
     const protectedInit = !localChild && Boolean(options.isProtectedInit?.())
-    const result = requestSignal(view.signals, Signal.SIGPIPE, localChild, protectedInit)
+    const result = requestSelfSignal(view.signals, Signal.SIGPIPE, localChild, protectedInit)
     if (localChild && result.action === SignalAction.DEFAULT) {
       view.onTerminalSignal!(Signal.SIGPIPE)
       return

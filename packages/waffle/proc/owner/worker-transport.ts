@@ -8,13 +8,17 @@ import type {
 import { requireBootstrapClaim } from "../../core/control/bootstrap-claim.ts"
 import type { SourceSlot } from "../../core/fd-numbering.js"
 import { Int32ArrayConstructor, isInstance, isSharedArrayBuffer } from "../intrinsics.ts"
-import { createInitialWorkerProcessTransport } from "../client-fork.js"
+import { omittedOr } from "../../core/control/omitted.js"
+import { initializeCommandExec } from "../command-transfer.js"
+import { ProcessIdentityAllocator } from "../identity.js"
 import {
   confirmDirectoryProcess,
+  createDirectory,
   directorySlots,
   directoryState,
   wakeDirectory,
   directoryDomainId,
+  reserveDirectoryProcess,
 } from "../directory.js"
 import {
   OwnerAttachmentPort,
@@ -26,10 +30,14 @@ import type { PipePublicationRegistryHandle } from "../pipes.js"
 import type { SignalClaim, SignalView } from "../signals.js"
 import type { ProcOperation } from "./proc-operation.js"
 import {
+  checkedProcessCwd,
   type CommandPrograms,
   type ExecRequest,
+  FIRST_IMAGE_GENERATION,
+  JobLifetime,
   type ProcessCompletionKind,
   type ProcessKind,
+  ROOT_PROCESS_CWD,
 } from "../types.js"
 
 export interface WorkerDescriptorBinding extends DescriptorRights {
@@ -167,7 +175,88 @@ export function workerProcessDirectoryId(transport: {
   return directoryDomainId(transport.directory)
 }
 
-export const createWorkerProcessTransport = createInitialWorkerProcessTransport
+export function createWorkerProcessTransport(
+  options: {
+    pid?: number
+    job?: number
+    identity?: SharedArrayBuffer
+    capacity?: number
+    foreground?: boolean
+    cwd?: string
+    reaperPid?: number
+  } = {},
+): WorkerProcessTransport {
+  const capacity = options.capacity ?? 1024
+  const cwd = checkedProcessCwd(omittedOr(options.cwd, ROOT_PROCESS_CWD))
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
+    throw new RangeError("invalid process directory capacity")
+  const identities = new ProcessIdentityAllocator(options.identity)
+  const pid = options.pid ?? identities.pid()
+  const job = options.job ?? identities.job()
+  identities.observePid(pid)
+  identities.observeJob(job)
+  const base = {
+    directory: createDirectory(capacity, options.reaperPid ?? 0),
+    identity: identities.buffer,
+    slot: 0,
+    pid,
+    bindings: [] as WorkerProcessTransport["bindings"],
+    resources: [] as unknown[],
+    cwd,
+  }
+  return reserveWorkerTransportRecord(
+    base,
+    pid,
+    0,
+    job,
+    pid,
+    undefined,
+    options.foreground ?? true,
+    JobLifetime.INDEPENDENT,
+    cwd,
+  )
+}
+
+function reserveWorkerTransportRecord(
+  transport: Pick<
+    WorkerProcessTransport,
+    "directory" | "slot" | "pid" | "identity" | "commandTransfer"
+  >,
+  pid: number,
+  parentPid: number,
+  job: number,
+  jobOwner: number,
+  jobSlot?: number,
+  foreground = true,
+  jobLifetime: JobLifetime = JobLifetime.INDEPENDENT,
+  cwd = "/",
+  processKind: ProcessKind = "process",
+  cgroup?: string,
+): WorkerProcessTransport {
+  const reserved: WorkerProcessTransport = {
+    ...reserveDirectoryProcess(
+      transport,
+      pid,
+      parentPid,
+      job,
+      jobOwner,
+      jobSlot,
+      foreground,
+      jobLifetime,
+      processKind,
+    ),
+    generation: FIRST_IMAGE_GENERATION,
+    identity: transport.identity,
+    bindings: [],
+    resources: [],
+    cwd,
+    ...(cgroup === undefined ? {} : { cgroup }),
+  }
+  if (!transport.commandTransfer) return reserved
+  const scoped = { ...reserved, commandTransfer: transport.commandTransfer }
+  initializeCommandExec(scoped)
+  return scoped
+}
 
 export function wakeWorkerProcess(transport: WorkerProcessTransport, _slot = transport.slot): void {
   wakeDirectory(transport.directory)
