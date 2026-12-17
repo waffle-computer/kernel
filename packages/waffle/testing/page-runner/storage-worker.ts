@@ -32,14 +32,6 @@ export type ClearStorageTypes = (typeof ClearStorageTypes)[keyof typeof ClearSto
 
 // Bun strips the types before toString(): the worker has TypeScript source, not handwritten JS.
 export function storageWorker(): void {
-  function labels(
-    suites: Record<Backend, { label: string; profileOnDisk?: boolean }[]>,
-  ): ListedTests {
-    return {
-      tests: { opfs: suites.opfs.map((test) => test.label) },
-      profileOnDisk: suites.opfs.filter((test) => test.profileOnDisk).map((test) => test.label),
-    }
-  }
   function waitForAllocationAck(resolve: () => void): void {
     const receive = (event: MessageEvent) => {
       if (event.data?.kind !== "allocation-ack") return
@@ -78,7 +70,7 @@ export function storageWorker(): void {
       opfs: tests.opfsStorageTests("/fs-worker.js", hooks),
     }
     if (request.kind === "list") {
-      globalThis.postMessage({ result: labels(suites) })
+      globalThis.postMessage({ result: tests.listStorageTests(suites.opfs) })
       return
     }
     const { backend, label } = request

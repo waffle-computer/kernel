@@ -16,8 +16,12 @@ import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
-import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
-import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
+import {
+  breakOrigin,
+  clearOnFirstContention,
+  holdFile,
+  volumeDir,
+} from "./fixtures/cleared-origin.js"
 import { failedState, lockReleased, openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -62,35 +66,6 @@ async function openEngine(dir: string) {
   const request = engineRequests()
   expect(await request(openRequest(dir))).toMatchObject({ ok: true })
   return request
-}
-
-/** The volume directory `dir`, made if missing, through handles from before any clear. */
-async function volumeDir(storage: FakeBrowserStorage, dir: string): Promise<FakeOpfsDirectory> {
-  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
-  return disks.getDirectoryHandle(dir, { create: true })
-}
-
-/** Hold `name` in `dir` with a sync handle of another page's, as a page that is closing does. */
-async function holdFile(dir: FakeOpfsDirectory, name: string): Promise<void> {
-  const handle = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle()
-  cleanup.push(() => handle.close())
-}
-
-/** Clear site data the first time an open meets contention, so the clear lands mid-wait. */
-function clearOnFirstContention(storage: FakeBrowserStorage): void {
-  storage.hooks.contentionError = () => {
-    storage.hooks.contentionError = undefined
-    storage.opfs.clearBucket()
-    return undefined
-  }
-}
-
-/** Break the origin as another page does: one create through a handle from before a clear. */
-async function breakOrigin(storage: FakeBrowserStorage): Promise<void> {
-  const stale = await volumeDir(storage, "other-page")
-  storage.opfs.clearBucket()
-  await stale.getFileHandle("probe", { create: true }).catch(() => {})
-  expect(storage.opfs.originBroken).toBe(true)
 }
 
 test("a live volume after Clear site data is storage-lost, never breaks the origin, and opens again", async () => {
@@ -152,7 +127,7 @@ test("Clear site data during an extent's handoff wait ends it storage-lost witho
   const storage = withBrowserStorage()
   const dir = "cleared-extent-wait"
   const request = await openEngine(dir)
-  await holdFile(await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
+  await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
   clearOnFirstContention(storage)
 
   expect(await request({ kind: OpfsIoKind.PROVISION, extent: HELD_EXTENT })).toMatchObject(LOST)
@@ -162,7 +137,7 @@ test("Clear site data during an extent's handoff wait ends it storage-lost witho
 test("Clear site data during meta's handoff wait ends the open storage-lost without opening into the old storage", async () => {
   const storage = withBrowserStorage()
   const dir = "cleared-meta-wait"
-  await holdFile(await volumeDir(storage, dir), DISKFS_OPFS_META)
+  await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
   clearOnFirstContention(storage)
 
   expect(await engineRequests()(openRequest(dir))).toMatchObject(LOST)

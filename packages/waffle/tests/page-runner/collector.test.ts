@@ -15,7 +15,7 @@ import {
   OPFS_TEST_PREFIX,
 } from "../../testing/storage-allocation.js"
 import { storageAdapter, storageInventory } from "../../testing/page-runner/storage-host.js"
-import { opfsStorageTests } from "../../testing/storage-browser.js"
+import { listStorageTests, opfsStorageTests } from "../../testing/storage-browser.js"
 const first = "opfs: first",
   second = "opfs: second"
 function fixture() {
@@ -54,7 +54,10 @@ test("inventory includes each case reported by the OPFS storage factory", () => 
     "OPFS root starts through native channels after MessageChannel is replaced",
   )
 
-  const required = listIds({ opfs })
+  const listed = listStorageTests(opfsStorageTests(worker))
+  expect(listed.profileOnDisk.length).toBeGreaterThan(0)
+  expect(listed.profileOnDisk.every((label) => opfs.includes(label))).toBe(true)
+  const required = listIds(listed)
   const inventory = storageInventory()
   expect(inventory.map(({ id }) => id)).toEqual(required)
   expect(inventory.map(({ backend, label }) => `${backend}: ${label}`)).toEqual(required)
@@ -62,7 +65,14 @@ test("inventory includes each case reported by the OPFS storage factory", () => 
   expect(() => exactInventory([first, second], [first, first])).toThrow()
 })
 test("list arrays and fulfilled Worker answer are checked rather than relabelled", () => {
-  for (const value of [null, {}, { opfs: [3] }, { opfs: ["x", "x"] }])
+  for (const value of [
+    null,
+    {},
+    { opfs: ["x"] },
+    { tests: { opfs: [3] }, profileOnDisk: [] },
+    { tests: { opfs: ["x", "x"] }, profileOnDisk: [] },
+    { tests: { opfs: ["x"] } },
+  ])
     expect(() => listIds(value)).toThrow()
   expect(() => validateWorkerLabel("wrong", "expected")).toThrow("Wrong Worker label")
   expect(() => validateWorkerLabel(undefined, "expected")).toThrow()

@@ -1,8 +1,9 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { WorkspaceId, WorkspaceInfo } from "../public/types.js"
-import { UnretiredCatalogWorkerError, UnsupportedFormatError } from "../runtime-error.js"
+import { UnretiredCatalogWorkerError, UnsupportedFormatError, VfsError } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
@@ -341,8 +342,9 @@ const STORAGE_ERRNO: ReadonlyMap<string, ErrnoCode> = new Map([
 ])
 
 /**
- * Map a catalog storage failure to an errno while preserving typed capability, format,
- * corruption, and cancellation failures intact.
+ * Map a catalog storage failure to an errno while preserving typed failures intact: capability,
+ * format, corruption and cancellation, a browser that must restart (`VfsError`), and storage that
+ * is gone (`OWNER_LOST`).
  */
 function catalogFailure(error: unknown): Error {
   if (error instanceof UnretiredCatalogWorkerError) {
@@ -350,6 +352,8 @@ function catalogFailure(error: unknown): Error {
   }
   if (
     isStorageUnavailableError(error) ||
+    error instanceof VfsError ||
+    error instanceof VfsOwnerLostError ||
     error instanceof UnsupportedFormatError ||
     error instanceof CorruptDiskError ||
     error instanceof VfsErrnoError

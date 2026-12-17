@@ -23,7 +23,7 @@ import {
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { ClearSiteData, ClearStorageTypes } from "./page-runner/storage-worker.js"
+import { ClearSiteData, ClearStorageTypes, type ListedTests } from "./page-runner/storage-worker.js"
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
@@ -1104,6 +1104,14 @@ async function verifyChurn(filesystem: SharedFilesystem, generation: number): Pr
   }
   const listed = await filesystem.listFiles("/churn")
   check(listed.length === CHURN_FILES, `Expected ${CHURN_FILES} live files, found ${listed.length}`)
+}
+
+/** The storage Worker's answer to a list request: every case's label, and which need a disk profile. */
+export function listStorageTests(opfs: readonly BrowserStorageTest[]): ListedTests {
+  return {
+    tests: { opfs: opfs.map((test) => test.label) },
+    profileOnDisk: opfs.filter((test) => test.profileOnDisk).map((test) => test.label),
+  }
 }
 
 /** OPFS-backed diskfs cases. Pass the consumer-owned kernel Worker URL to include them. */
