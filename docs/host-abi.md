@@ -1645,10 +1645,14 @@ as Linux's `complete_signal` does, so it acts even while the main image blocks i
 main image's `pthread_exit`. While every thread blocks it, it stays pending in the process. The
 owner checks again whenever it chooses a thread, and each time it routes a signal published
 outside a send (a timer expiry, a child's exit, or a terminal job-control signal) it wakes the
-chosen thread. A process-directed signal whose disposition ignores it is discarded as before.
-Logical PID 1 is never ended or stopped this way. libc parks a main thread that
-called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that mask
-leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
+chosen thread. A process-directed signal whose disposition ignores it, or whose default does, is
+discarded as soon as any thread leaves it unblocked, so a handler installed later never sees it.
+While every thread blocks it, it stays pending. A thread that waits for such a signal in
+`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises. Signals
+that become deliverable together act lowest first, and a stop holds the rest back until `SIGCONT`.
+Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
+that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
+mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
 live thread. Unblocking a signal pending on the
 secondary delivers it at once: unless
 `NO_DISPATCH` is set its handler runs before `signal_mask` returns, a terminating default ends

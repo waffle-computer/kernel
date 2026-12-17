@@ -55,6 +55,7 @@ import {
   type SharedDefaultAction,
   sweepThreadDisposition,
   type ThreadDelivery,
+  ThreadSignalFate,
 } from "./thread-signals/pending.ts"
 import { routeProcessSignals, routeRowSignals } from "./thread-signals/shared.ts"
 
@@ -573,13 +574,15 @@ export function cancelIncompleteCatchableStop(root: OwnerRoot, logicalPid: numbe
   wakeDirectory(root.directory)
   root.ttys.onProcessContinued(logicalPid, new Set())
   store.onResume?.(logicalPid)
+  for (const row of rows) routeRowSignals(root, row.pid)
 }
 
 const EMPTY_IMAGE_KEYS: ReadonlySet<number> = new Set()
 
 /**
  * The send-time stop and continue discards: remove `signals` from the process cells (standard and
- * timer) and from every secondary thread's pending set.
+ * timer), and from every secondary thread's pending set and hint. It routes nothing: it runs
+ * inside a stop or a continue, and any other pending signal must wait until that is recorded.
  */
 export function discardLogicalPending(
   root: OwnerRoot,
@@ -590,8 +593,6 @@ export function discardLogicalPending(
   for (const row of liveRows) discardRowThreadSignals(root, row, signals)
   if (root.timers) {
     root.timers.discardPendingSignals(logicalPid, signals, liveRows)
-    // A discarded shared signal routed to a secondary leaves its hint.
-    for (const row of liveRows) routeRowSignals(root, row.pid)
     return
   }
   for (let i = 0; i < liveRows.length; i++) {
@@ -635,8 +636,11 @@ export function resumeLogicalStop(
   }
   wakeDirectory(root.directory)
   root.ttys.onProcessContinued(logicalPid, interruptedImageKeys)
-  if (existing) store.onResume?.(logicalPid)
-  return existing !== undefined
+  if (!existing) return false
+  store.onResume?.(logicalPid)
+  // The stop held back the signals no handler catches.
+  for (const row of liveRows) routeRowSignals(root, row.pid)
+  return true
 }
 
 function isSecondaryImage(root: OwnerRoot, imageKey: number): boolean {
@@ -1002,9 +1006,9 @@ export function stopForDelivery(root: OwnerRoot, selfRow: DirectoryProcess, sign
 export function runSharedDefault(
   root: OwnerRoot,
   row: DirectoryProcess,
-  { signal, stop }: SharedDefaultAction,
+  { signal, fate }: SharedDefaultAction,
 ): number[] {
-  if (!stop) return terminateForDelivery(root, row, signal, [])
+  if (fate === ThreadSignalFate.TERMINATE) return terminateForDelivery(root, row, signal, [])
   stopForDelivery(root, row, signal)
   root.onSignalRouted?.(row.pid, signal)
   return []

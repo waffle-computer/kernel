@@ -264,9 +264,14 @@ function waitMilliseconds(remainingNs: bigint): number {
   return msBig > MAX_HOST_TIMEOUT_MS_BIGINT ? MAX_HOST_TIMEOUT_MS : NumberConstructor(msBig)
 }
 
+/** How often the owner's reply to one request advances the caller's wait word (`imageRequest`). */
+const OWNER_REPLY_WAKES = 1
+
 interface SigtimedwaitContext {
   readonly host: ManagedSignalBackendOptions
   readonly waitWord: ControlCells
+  /** How often a `claimMasked` that takes nothing advances `waitWord` itself. */
+  readonly claimWakes: number
   readonly waitMask: bigint
   readonly signoPtr: number
   readonly infoPtr: number
@@ -282,10 +287,14 @@ interface SigtimedwaitContext {
  * Wait loop for POSIX `sigtimedwait`: claims any pending catchable signal in `waitMask`
  * (including blocked or default-action signals), returns `-EAGAIN` on zero timeout or deadline
  * expiry, and throws `RestartError(RestartClass.NOHAND)` when an unblocked signal interrupts it.
+ *
+ * It sleeps only while `waitWord` holds exactly the wakes this pass caused, counted from before
+ * its first check. Any other wake since then makes the sum larger, so the pass runs again. A wake
+ * of its own that lands after the sleep started ends the sleep, so counting it early loses none.
  */
 function runSigtimedwaitWait(ctx: SigtimedwaitContext): number {
   for (;;) {
-    const sequence = controlLoad(ctx.waitWord, 0)
+    const sequence = (controlLoad(ctx.waitWord, 0) + ctx.claimWakes) | 0
     ctx.host.checkFatal()
     ctx.host.parkIfStopped?.()
     ctx.host.checkFatal()
@@ -874,6 +883,7 @@ export function createManagedSignalBackend(
             deadlineNs,
             readNow,
             claimMasked: thread ? claimThreadWaited : claimNextSignal,
+            claimWakes: thread ? OWNER_REPLY_WAKES : 0,
             deliverable: deliverableNow,
           }),
         () => {

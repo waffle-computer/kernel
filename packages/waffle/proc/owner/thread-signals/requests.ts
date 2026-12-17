@@ -190,6 +190,8 @@ function sendJobControlToMain(
   if (signal === Signal.SIGCONT) {
     const handled = action === QueuedValueAction.HANDLED ? main.key : undefined
     continueForThread(root, logicalPid, members, handled)
+  } else {
+    wakeDirectory(root.directory)
   }
   return { pids: withPid(preSwept, row.pid), fatalPids: preSwept, signal }
 }

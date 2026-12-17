@@ -3,7 +3,7 @@ import { EINVAL } from "../core/control/errno.js"
 import { NO_THREAD_SIGNAL, ParkLaneWord, parkLaneThreadSignal } from "../core/control/park-lane.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
-import { directoryState } from "../proc/directory.js"
+import { directoryState, directoryWake } from "../proc/directory.js"
 import { SigchldCode } from "../proc/directory/admission.js"
 import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import type { OwnerRequestLane } from "../proc/owner/lane.js"
@@ -12,6 +12,7 @@ import {
   decodeOwnerRequestFrame,
   encodeOwnerKillPid,
   encodeOwnerSignalDisposition,
+  encodeOwnerSetpgid,
   encodeOwnerSignalMask,
   encodeOwnerSigqueue,
   OwnerRequestKind,
@@ -34,13 +35,14 @@ import {
 } from "../proc/owner/timer-codec.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import {
+  jobStopSignal,
   SIGNAL_ANY_PENDING,
   SignalMaskHow,
   signalBit,
   takeMaskedPendingSignalWithInfo,
 } from "../proc/signals.js"
 import { ProcessExitKind, Signal } from "../proc/types.js"
-import { laneResult, ownerWithThreads, ROOT_KEY } from "./fixtures/owner-thread.ts"
+import { laneResult, LEADER_IMAGE, ownerWithThreads, ROOT_KEY } from "./fixtures/owner-thread.ts"
 import { eventually } from "./fixtures/relay-lanes.ts"
 import { reserveOwnerChild } from "./owner-harness.ts"
 
@@ -97,6 +99,10 @@ async function threadedProcess(threads: number) {
   }
   const processPending = (signal: number) =>
     (controlLoad(row().signals.signalState, signal) & SIGNAL_ANY_PENDING) !== 0
+  /** The signal that stopped the process, or 0 while it runs. */
+  const stopSignal = () => jobStopSignal(controlLoad(row().signals.jobStop!, 0))
+  /** Give the process its own group, which its parent keeps from being orphaned. */
+  const ownGroup = async () => expect(await ask(f.main, encodeOwnerSetpgid(0, 0))).toBe(0)
   const notices = () => f.pages.filter((m) => m.type === OwnerPageType.SIGNAL_NOTICE)
   const noticesSince = (count: number) => notices().slice(count)
   return {
@@ -109,6 +115,8 @@ async function threadedProcess(threads: number) {
     killFromLeader,
     thread,
     processPending,
+    stopSignal,
+    ownGroup,
     notices,
     noticesSince,
   }
@@ -200,12 +208,14 @@ describe("a process-directed caught signal", () => {
   test("a handler installed for a blocked pending signal routes it", async () => {
     const f = await threadedProcess(1)
     const t = f.thread(0)
-    // SIGWINCH's default ignores it, but a blocked pending one stays.
+    // SIGWINCH's default ignores it, but one that every thread blocks stays.
+    await t.mask(SignalMaskHow.BLOCK, bits(Signal.SIGWINCH))
     await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGWINCH))
     await f.killProcess(Signal.SIGWINCH)
     expect(f.processPending(Signal.SIGWINCH)).toBe(true)
-    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
     await f.dispose(Signal.SIGWINCH, RuntimeSignalMode.HANDLE)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    await t.mask(SignalMaskHow.UNBLOCK, bits(Signal.SIGWINCH))
     expect(t.hint()).toBe(Signal.SIGWINCH)
     // Going back to the default withdraws it again.
     await f.dispose(Signal.SIGWINCH, RuntimeSignalMode.DEFAULT)
@@ -361,7 +371,131 @@ describe("a job-control signal sent to the main image", () => {
   })
 })
 
+describe("a job-control signal that stays pending on the main image", () => {
+  test("advances the directory's wake word, which a main image without a park sleeps on", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTSTP))
+    const wake = directoryWake(f.leader.directory)
+    const wakesOf = async (signal: number) => {
+      const before = Atomics.load(wake, 0)
+      expect(await f.ask(t.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, signal))).toBe(0)
+      return Atomics.load(wake, 0) - before
+    }
+    // Signal 0 only probes the thread, so its request costs the reply's own wakes.
+    const probe = await wakesOf(0)
+    expect(await wakesOf(Signal.SIGTSTP)).toBeGreaterThan(probe)
+  })
+})
+
+describe("an ignored process signal the main image blocks", () => {
+  const IGNORED = [
+    ["SIGUSR1 under SIG_IGN", Signal.SIGUSR1, RuntimeSignalMode.IGNORE],
+    ["SIGCHLD", Signal.SIGCHLD, RuntimeSignalMode.DEFAULT],
+    ["SIGWINCH", Signal.SIGWINCH, RuntimeSignalMode.DEFAULT],
+    ["SIGURG", Signal.SIGURG, RuntimeSignalMode.DEFAULT],
+    ["SIGCONT", Signal.SIGCONT, RuntimeSignalMode.DEFAULT],
+  ] as const
+  test.each(IGNORED)(
+    "%s is dropped once a secondary would take it",
+    async (_name, signal, mode) => {
+      const f = await threadedProcess(1)
+      const t = f.thread(0)
+      await f.dispose(signal, mode)
+      await f.mainMask(SignalMaskHow.BLOCK, bits(signal))
+      expect(await f.killFromLeader(signal)).toBe(0)
+      expect(f.processPending(signal)).toBe(false)
+      // A handler installed later never sees it.
+      await f.dispose(signal, RuntimeSignalMode.HANDLE)
+      expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+      expect(await t.claim(signal)).toBe(0)
+    },
+  )
+
+  test("a queued one goes too, and one every thread blocks stays for a sigtimedwait", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    const set = bits(Signal.SIGUSR1)
+    const queue = () => f.ask(f.main, encodeOwnerSigqueue(f.child.pid, Signal.SIGUSR1, 7))
+    await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.IGNORE)
+    await f.mainMask(SignalMaskHow.BLOCK, set)
+    expect(await queue()).toBe(0)
+    expect(f.processPending(Signal.SIGUSR1)).toBe(false)
+    await t.mask(SignalMaskHow.BLOCK, set)
+    expect(await queue()).toBe(0)
+    expect(await t.wait(set)).toMatchObject({ claim: { signal: Signal.SIGUSR1 } })
+  })
+})
+
+/** Every thread blocks `signals`, and each one is pending on the process, sent in that order. */
+async function blockedEverywhere(...signals: number[]) {
+  const f = await threadedProcess(1)
+  const t = f.thread(0)
+  const set = bits(...signals)
+  await t.mask(SignalMaskHow.BLOCK, set)
+  await f.mainMask(SignalMaskHow.BLOCK, set)
+  for (const signal of signals) await f.killFromLeader(signal)
+  return { f, t, unblockOnThread: () => t.mask(SignalMaskHow.UNBLOCK, set) }
+}
+
 describe("a default that ends or stops the process", () => {
+  test("two stop signals unblocked together stop it on the lower one", async () => {
+    const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGTTIN, Signal.SIGTSTP)
+    await f.ownGroup()
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(Signal.SIGTSTP)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(false)
+    // The other stays pending while the process is stopped, and SIGCONT discards it.
+    expect(f.processPending(Signal.SIGTTIN)).toBe(true)
+    await f.killFromLeader(Signal.SIGCONT)
+    expect(f.stopSignal()).toBe(0)
+    expect(f.processPending(Signal.SIGTTIN)).toBe(false)
+  })
+
+  test("a fatal signal unblocked with a stop waits for SIGCONT", async () => {
+    const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGXCPU, Signal.SIGTSTP)
+    await f.ownGroup()
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(Signal.SIGTSTP)
+    expect(readOutcome(f.row().signals.outcome)).toBeNull()
+    expect(f.processPending(Signal.SIGXCPU)).toBe(true)
+    await f.killFromLeader(Signal.SIGCONT)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: Signal.SIGXCPU,
+    })
+  })
+
+  test("a caught signal unblocked with a stop is routed after the stop", async () => {
+    const { f, t, unblockOnThread } = await blockedEverywhere(Signal.SIGUSR2, Signal.SIGTSTP)
+    await f.ownGroup()
+    await f.dispose(Signal.SIGUSR2, RuntimeSignalMode.HANDLE)
+    const noticed = f.notices().length
+    await unblockOnThread()
+    expect(f.noticesSince(noticed).map((m) => m.signal)).toEqual([Signal.SIGTSTP, Signal.SIGUSR2])
+    expect(f.stopSignal()).toBe(Signal.SIGTSTP)
+    expect(t.hint()).toBe(Signal.SIGUSR2)
+  })
+
+  test("a stop withdrawn when the group is orphaned lets the held signal act", async () => {
+    const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGXCPU, Signal.SIGTSTP)
+    await f.ownGroup()
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(Signal.SIGTSTP)
+    const leader = directoryState(f.leader)
+    claimOutcome(leader.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+    f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: LEADER_IMAGE })
+    expect(f.stopSignal()).toBe(0)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({ code: Signal.SIGXCPU })
+  })
+
+  test("a stop an orphaned group suppresses leaves the next signal to act", async () => {
+    const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGXCPU, Signal.SIGTSTP)
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(0)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({ code: Signal.SIGXCPU })
+  })
+
   test("acts once a secondary leaves its signal unblocked, though main blocks it", async () => {
     const f = await threadedProcess(1)
     await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTERM))
@@ -406,8 +540,11 @@ describe("THREAD_SIGNAL_WAIT", () => {
     const set = bits(Signal.SIGUSR1, Signal.SIGUSR2)
     await t.mask(SignalMaskHow.BLOCK, set)
     await f.mainMask(SignalMaskHow.BLOCK, set)
-    // Nothing pending is an empty reply.
+    // Nothing pending is an empty reply. It advances the caller's park word exactly once, which
+    // the caller's `sigtimedwait` counts on to sleep on the word it read before asking.
+    const park = t.park()
     expect(await t.wait(set)).toEqual({ result: 0, claim: undefined })
+    expect(t.park()).toBe(park + 1)
     await f.killProcess(Signal.SIGUSR1)
     await f.ask(f.main, encodeOwnerThreadKill(2, Signal.SIGUSR2))
     expect(await t.pending()).toBe(set)

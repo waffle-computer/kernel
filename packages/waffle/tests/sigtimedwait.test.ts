@@ -137,7 +137,56 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     ...(options?.parkIfStopped ? { parkIfStopped: options.parkIfStopped } : {}),
   })
   landingCheck = () => abi.isLandingPending
-  return { memory, dataView: new DataView(memory.buffer), transport, dispatcher, abi }
+  return { memory, dataView: new DataView(memory.buffer), transport, dispatcher, abi, park }
+}
+
+/**
+ * A secondary's `sigtimedwait(SIGUSR1)` against an owner whose every reply advances the park word,
+ * as the process owner's does. `onAsk` runs before the reply's wake and says whether this reply
+ * finds the signal. A sleep is the real one's: it returns at once when the word is not the
+ * expected value, and otherwise takes `sleepNs` unless `onSleep` ends it.
+ */
+function secondaryWait(options: {
+  readonly onAsk?: (ask: number, park: Int32Array) => boolean
+  readonly lateReplyWake?: boolean
+  readonly sleepNs: bigint
+}) {
+  let now = 0n
+  let asks = 0
+  let sleeps = 0
+  let owedWakes = 0
+  const fixture = createSigtimedwaitFixture({
+    signalClaim: SignalClaim.PROCESS_WIDE,
+    threadSignal: new Int32Array(new SharedArrayBuffer(4)).fill(NO_THREAD_SIGNAL),
+    threadSignalWait: () => {
+      const found = options.onAsk?.(++asks, fixture.park) === true
+      if (options.lateReplyWake) owedWakes++
+      else Atomics.add(fixture.park, 0, 1)
+      if (!found) return undefined
+      const info = { code: SiCode.SI_USER, pid: 0, status: 0 }
+      return { signal: Signal.SIGUSR1, info }
+    },
+    nowNs: () => now,
+    wait: (_ms, word, expected) => {
+      if (controlLoad(word, 0) !== expected) return
+      sleeps++
+      if (owedWakes === 0) now += options.sleepNs
+      Atomics.add(fixture.park, 0, owedWakes)
+      owedWakes = 0
+    },
+  })
+  const setPtr = 64
+  const signoPtr = 80
+  const timeoutPtr = 128
+  fixture.dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+  writeTimespec(fixture.dataView, timeoutPtr, 0n, 10_000_000)
+  const { sigtimedwait } = fixture.abi.imports
+  return {
+    run: () => sigtimedwait!(setPtr, signoPtr, 0, timeoutPtr),
+    signo: () => fixture.dataView.getInt32(signoPtr, true),
+    asks: () => asks,
+    sleeps: () => sleeps,
+  }
 }
 
 async function waitForOutput(chunks: readonly Uint8Array[], expected: string): Promise<void> {
@@ -469,6 +518,48 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     writeTimespec(dataView, timeoutPtr, 0n, 5_000_000)
     expect(abi.imports.sigtimedwait!(setPtr, signoPtr, 0, timeoutPtr)).toBe(-EAGAIN)
     expect(waits).toBeGreaterThan(0)
+  })
+
+  test("a secondary with nothing to take asks the owner once and then sleeps", () => {
+    const wait = secondaryWait({
+      sleepNs: 10n * NS_PER_MS,
+      onAsk: (ask) => {
+        if (ask > 100) throw new Error("the wait never slept")
+        return false
+      },
+    })
+    expect(wait.run()).toBe(-EAGAIN)
+    // One ask before the sleep and one after it, at the deadline.
+    expect(wait.sleeps()).toBe(1)
+    expect(wait.asks()).toBe(2)
+  })
+
+  test("a signal that arrives between the owner's empty reply and the sleep is taken", () => {
+    const wait = secondaryWait({
+      sleepNs: 10n * NS_PER_MS,
+      onAsk: (ask, park) => {
+        // Sent just after the first claim found nothing: its wake precedes the sleep.
+        if (ask === 1) Atomics.add(park, 0, 1)
+        return ask > 1
+      },
+    })
+    expect(wait.run()).toBe(0)
+    expect(wait.signo()).toBe(Signal.SIGUSR1)
+    expect(wait.sleeps()).toBe(0)
+  })
+
+  test("a signal whose wake lands before the reply's own is taken when that one lands", () => {
+    const wait = secondaryWait({
+      sleepNs: 10n * NS_PER_MS,
+      lateReplyWake: true,
+      onAsk: (ask, park) => {
+        if (ask === 1) Atomics.add(park, 0, 1)
+        return ask > 1
+      },
+    })
+    expect(wait.run()).toBe(0)
+    expect(wait.signo()).toBe(Signal.SIGUSR1)
+    expect(wait.sleeps()).toBe(1)
   })
 
   test("unblocked handled signal outside set interrupts with -EINTR even when SA_RESTART is set", () => {

@@ -16,8 +16,9 @@ import {
   claimThreadSignal,
   lowestSignal,
   routeSharedSignals,
-  sharedDefaultAction,
+  sharedDefaultActions,
   type SignalTarget,
+  ThreadSignalFate,
   type ThreadSignalStore,
 } from "./pending.ts"
 
@@ -90,10 +91,9 @@ export function takeSharedSignal(
 }
 
 /**
- * Route `row`'s shared signals to its secondaries. A default that ends or stops the process acts
- * first, once a secondary leaves its signal unblocked (`actOnSharedDefault`). Each caught signal
- * goes to its receiver (`routeSharedSignals`), every hint is rewritten, and each thread that
- * gained one is woken: its park word, the root directory's wake word, and a notice to the page
+ * Route `row`'s shared signals to its secondaries. Signals no handler catches act first, once a
+ * secondary leaves them unblocked (`actOnSharedDefaults`). Each caught signal goes to its receiver
+ * (`routeSharedSignals`), every hint is rewritten, and each thread that gained one is woken: its park word, the root directory's wake word, and a notice to the page
  * (`onSignalRouted`), since only the page ends a supervised memory wait. `published` names a
  * signal just made pending; its receiver is woken even when it already held it, since a wait
  * that ran no handler sleeps on with its hint set. A publication the process blocks already
@@ -103,7 +103,7 @@ export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, publ
   const store = root.timers
   const threads = root.threads?.signalThreads(row.pid)
   if (!store || !threads || threads.length === 0) return
-  if (actOnSharedDefault(root, row, store, threads)) return
+  if (actOnSharedDefaults(root, row, store, threads)) return
   const shared = sharedPendingSignals(row, store)
   const woken: SignalThread[] = routeSharedSignals(store, threads, row.signals.signalState, shared)
   const receiver = published === 0 ? undefined : receiverOf(threads, published)
@@ -115,24 +115,40 @@ export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, publ
 }
 
 /**
- * Run the default of a shared signal the main image blocks but a secondary does not, when it
- * ends or stops the process (`sharedDefaultAction`), as Linux's `complete_signal` does. The
- * delivery is taken through the CAS the main image's claim uses, so a racing `sigtimedwait` on
- * the main image wins or loses it cleanly. A protected init keeps it pending. Returns true when
- * the process is ending, so nothing is left to route.
+ * Act on the shared signals the main image blocks but a secondary does not, when no handler
+ * catches them (`sharedDefaultActions`), as Linux's `get_signal` does on the thread that takes
+ * them: an ignored one is dropped, and a default ends or stops the process. Each is taken through
+ * the CAS the main image's claim uses, so a racing `sigtimedwait` on the main image wins or loses
+ * it cleanly. A stopped process takes none: they wait for `SIGCONT`, which routes again. Returns
+ * true when the process is ending, so nothing is left to route.
  */
-function actOnSharedDefault(
+function actOnSharedDefaults(
   root: OwnerRoot,
   row: DirectoryProcess,
   store: SharedSignalStore,
   threads: readonly SignalThread[],
 ): boolean {
-  if (!root.runSharedDefault || isProtectedInit(root, row.processIdentity.pid)) return false
+  if (!root.runSharedDefault) return false
+  const { pid } = row.processIdentity
   const shared = sharedPendingSignals(row, store)
-  const action = sharedDefaultAction(threads, row.signals.signalState, shared)
-  if (!action || !takeSharedSignal(store, row, action.signal)) return false
-  root.runSharedDefault(row, action)
-  return !action.stop
+  const protectedInit = isProtectedInit(root, pid)
+  const actions = sharedDefaultActions(threads, row.signals.signalState, shared, protectedInit)
+  for (const action of actions) {
+    if (root.jobControl.logicalStops.has(pid)) return false
+    if (!takeSharedSignal(store, row, action.signal)) continue
+    if (action.fate === ThreadSignalFate.DISCARD) {
+      dropSharedSignal(store, row, action.signal)
+      continue
+    }
+    root.runSharedDefault(row, action)
+    if (action.fate === ThreadSignalFate.TERMINATE) return true
+  }
+  return false
+}
+
+/** Take every remaining delivery of an ignored shared `signal`: several may be queued. */
+function dropSharedSignal(store: SharedSignalStore, row: DirectoryProcess, signal: number): void {
+  while (takeSharedSignal(store, row, signal)) continue
 }
 
 function receiverOf(threads: readonly SignalThread[], signal: number): SignalThread | undefined {

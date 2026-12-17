@@ -94,7 +94,7 @@ export function lowestSignal(set: bigint): number {
 }
 
 /** What delivering a thread's signal does under the process's current disposition. */
-const ThreadSignalFate = objectFreeze({
+export const ThreadSignalFate = objectFreeze({
   /** A handler runs on the thread: the signal stays pending until the thread claims it. */
   CAUGHT: 0,
   /** Ignored, a default that ignores or continues, or a protected init's default: removed. */
@@ -104,7 +104,7 @@ const ThreadSignalFate = objectFreeze({
   /** A stopping default: removed, and the process stops. */
   STOP: 3,
 } as const)
-type ThreadSignalFate = (typeof ThreadSignalFate)[keyof typeof ThreadSignalFate]
+export type ThreadSignalFate = (typeof ThreadSignalFate)[keyof typeof ThreadSignalFate]
 
 /** The fate of delivering `signal` under the process's cells. An exec's sealed cell discards. */
 function fateOf(cells: ControlCells, signal: number, protectedInit: boolean): ThreadSignalFate {
@@ -143,32 +143,33 @@ function caughtSignals(set: bigint, cells: ControlCells): bigint {
   return caught
 }
 
-/** A shared signal whose default the process takes as a whole, and whether that default stops it. */
+/** A shared signal no handler catches, and what the process does with it as a whole. */
 export interface SharedDefaultAction {
   readonly signal: number
-  readonly stop: boolean
+  readonly fate: Exclude<ThreadSignalFate, typeof ThreadSignalFate.CAUGHT>
 }
 
 /**
- * The lowest shared signal the main image blocks but some secondary leaves unblocked, under a
- * default that ends or stops the process. Linux's `complete_signal` runs such a default for the
- * whole process as soon as any thread would take the signal, whatever the main thread's mask.
+ * The shared signals the main image blocks but some secondary leaves unblocked and no handler
+ * catches, lowest first, the order Linux's `next_signal` takes them in. Any thread that would
+ * take one acts for the whole process, whatever the main thread's mask.
  */
-export function sharedDefaultAction(
+export function sharedDefaultActions(
   threads: readonly SignalTarget[],
   cells: ControlCells,
   shared: bigint,
-): SharedDefaultAction | undefined {
+  protectedInit: boolean,
+): SharedDefaultAction[] {
   let open = 0n
   for (const thread of threads) open |= CATCHABLE_SIGNALS_MASK & ~thread.signals.mask
+  const actions: SharedDefaultAction[] = []
   for (let rest = shared & open & signalMask(cells); rest !== 0n;) {
     const signal = lowestSignal(rest)
     rest &= ~signalBit(signal)
-    const fate = fateOf(cells, signal, false)
-    if (fate === ThreadSignalFate.TERMINATE) return { signal, stop: false }
-    if (fate === ThreadSignalFate.STOP) return { signal, stop: true }
+    const fate = fateOf(cells, signal, protectedInit)
+    if (fate !== ThreadSignalFate.CAUGHT) actions.push({ signal, fate })
   }
-  return undefined
+  return actions
 }
 
 /**
@@ -263,7 +264,10 @@ function discardsEvenBlocked(cells: ControlCells, signal: number): boolean {
   )
 }
 
-/** Remove `signals` from the thread's set (the stop and continue discards) and rewrite the hint. */
+/**
+ * Remove `signals` from the thread's set and from what the process routed to it (the stop and
+ * continue discards), and rewrite the hint. The caller discards them from the process too.
+ */
 export function discardThreadSignals(
   store: ThreadSignalStore,
   thread: SignalTarget,
@@ -273,6 +277,7 @@ export function discardThreadSignals(
   let set = 0n
   for (const signal of signals) set |= signalBit(signal)
   store.discardThreadSignals(thread.key, set)
+  thread.signals.routed &= ~set
   publishThreadHint(thread.signals, store.threadPending(thread.key), cells)
 }
 
