@@ -53,6 +53,7 @@ import {
   TimerOwnerRequestKind,
   SiCode,
   type ClaimedQueuedSignal,
+  type ClaimedSignalInfo,
   type ClaimedQueuedValue,
   type DecodedTimerOwnerRequest,
   type RawItimerspec,
@@ -60,7 +61,7 @@ import {
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
-import { claimThreadSignal } from "./thread-signals/pending.ts"
+import { claimRoutedSignal } from "./thread-signals/shared.ts"
 import {
   claimFatalForLogical,
   isOrphanedProcessGroupLive,
@@ -804,6 +805,14 @@ export class OwnerTimerStore {
     return sent
   }
 
+  /**
+   * Whether `signo`'s oldest queued siginfo on the process is a `thread_kill` to the main image,
+   * the main image's own signal rather than a shared one. Only that path queues `SI_TKILL` here.
+   */
+  mainDirected(logicalPid: number, signo: number): boolean {
+    return this.processes.get(logicalPid)?.queuedValues.get(signo)?.code === SiCode.SI_TKILL
+  }
+
   /** Secondary `key` retired: its pending signals go with it. */
   dropThreadSignals(key: number): void {
     this.threadSignals.delete(key)
@@ -1036,8 +1045,9 @@ export function createOwnerTimerStore(
 }
 
 /**
- * `CLAIM_QUEUED_SIGNAL`: a shared secondary claims the signal its hint named from its own pending
- * set, and waits for none; any other image claims from its process's queue.
+ * `CLAIM_QUEUED_SIGNAL`: a shared secondary claims the signal its hint named, from its own set or
+ * from the process when it is that signal's receiver (`claimRoutedSignal`); its `sigtimedwait`
+ * claims through `THREAD_SIGNAL_WAIT` instead. Any other image claims from its process's queue.
  */
 function claimQueued(
   timers: OwnerTimerStore,
@@ -1045,14 +1055,15 @@ function claimQueued(
   selfRow: DirectoryProcess,
   signo: number,
   allowBlocked: boolean,
-): ClaimedQueuedSignal | null {
+): ClaimedSignalInfo | null {
   const signals = image.threadSignals
   if (!signals)
     return timers.claimQueuedSignal(selfRow.processIdentity.pid, selfRow, signo, allowBlocked)
-  if (allowBlocked) throw new ProcessError(ProcessErrno.INVAL, "a thread waits for no signal")
+  if (allowBlocked)
+    throw new ProcessError(ProcessErrno.INVAL, "a thread waits through THREAD_SIGNAL_WAIT")
   const thread = { key: image.key, signals }
-  const cells = selfRow.signals.signalState
-  return claimThreadSignal(timers, thread, cells, checkedSignalNumber(signo)) ?? null
+  const signal = checkedSignalNumber(signo)
+  return claimRoutedSignal(image.root, timers, thread, selfRow, signal) ?? null
 }
 
 /** Dispatch one owner-serialized timer request for `image`. Caller must already be verified live. */

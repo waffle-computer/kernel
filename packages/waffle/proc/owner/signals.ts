@@ -6,7 +6,6 @@ import {
   SIGNALFD_MAX_CLAIM_BATCH,
   SignalfdSiginfoLayout,
 } from "../../core/wasi/event-fd-constants.js"
-import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   NO_SIGCHLD_INFO,
@@ -84,13 +83,6 @@ import {
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
-/** Encode a 64-bit signal mask reply payload in little-endian wire order. */
-export function encodeSignalMaskReply(mask: bigint): Uint8Array {
-  const out = new Uint8Array(SIGSET_BYTES)
-  new DataView(out.buffer).setBigUint64(0, mask, true)
-  return out
-}
-
 /** Register an owner image's per-lane socket park word for timer-free owner signal wakes (I10). */
 export function addImagePark(root: OwnerRoot, pid: number, park: Int32Array): void {
   const map = root.imageParks
@@ -123,6 +115,22 @@ export interface GuestSignalOutcome {
   readonly pids: readonly number[]
   readonly fatalPids: readonly number[]
   readonly signal: number
+}
+
+/** The page's notice of `outcome` in root `root`, which it acknowledges when `ack` is set. */
+export function signalNoticeMessage(
+  root: number,
+  outcome: GuestSignalOutcome,
+  ack?: number,
+): Extract<ServicePageMessage, { readonly type: typeof OwnerPageType.SIGNAL_NOTICE }> {
+  return {
+    type: OwnerPageType.SIGNAL_NOTICE,
+    root,
+    pids: outcome.pids,
+    fatalPids: outcome.fatalPids,
+    signal: outcome.signal,
+    ...(ack === undefined ? {} : { ack }),
+  }
 }
 
 export interface PageSignalOutcome {
@@ -541,13 +549,25 @@ export function deliverToCallerRow(
   signal: number,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  const sent = {
-    code: SiCode.SI_TKILL,
-    pid: row.processIdentity.pid,
-    uid: image.caller.uid,
-    value: 0,
-  }
-  return deliverWithSiginfo(image.root, row, signal, sent, preSwept)
+  return deliverWithSiginfo(image.root, row, signal, tkillInfo(image, row), preSwept)
+}
+
+/** `tgkill`'s siginfo for a signal the caller sends within its own process. */
+function tkillInfo(image: OwnerImage, row: DirectoryProcess): ClaimedQueuedValue {
+  return { code: SiCode.SI_TKILL, pid: row.processIdentity.pid, uid: image.caller.uid, value: 0 }
+}
+
+/**
+ * Keep a job-control `signal` sent to the caller's main image pending there with `tgkill`'s
+ * siginfo, which no secondary takes. The caller has applied its send-time effects. `REFUSED`
+ * means the main image's cell does not keep it, caught or blocked, and it takes `kill`'s path.
+ */
+export function queueJobControlForMain(
+  image: OwnerImage,
+  row: DirectoryProcess,
+  signal: number,
+): QueuedValueAction {
+  return publishSignalValue(image.root, row, signal, tkillInfo(image, row))
 }
 
 /**
@@ -795,9 +815,9 @@ export function serveGuestSigqueue(
 
 /**
  * Keep a sender's siginfo (`sigqueue`'s value, `tgkill`'s sender) with its pending signal where
- * the target keeps it pending: blocked or handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
- * signals, ignored ones, threads, exited targets, and roots without a queue owner. A signal that
- * is already pending keeps its first delivery.
+ * the target keeps it pending: blocked or handled. False leaves the delivery to `kill`'s path:
+ * job-control signals, whose send-time effects that path applies, and whatever
+ * `publishSignalValue` refuses. A signal that is already pending keeps its first delivery.
  */
 function queueSignalValue(
   root: OwnerRoot,
@@ -805,18 +825,32 @@ function queueSignalValue(
   signal: number,
   value: ClaimedQueuedValue,
 ): boolean {
-  if (!root.timers || target.processKind === "thread") return false
-  if (!isCatchableSignal(signal) || isJobControlSignal(signal)) return false
-  if (isInitSignalIgnored(root, target, signal, false)) return false
-  if (readOutcome(target.signals.outcome) !== null) return false
+  if (isJobControlSignal(signal)) return false
+  return publishSignalValue(root, target, signal, value) !== QueuedValueAction.REFUSED
+}
+
+/**
+ * Publish `signal` with `value` as its siginfo where the target keeps it pending. Refused:
+ * uncatchable signals, default actions, ignored signals, threads, exited targets, and roots
+ * without a queue owner.
+ */
+function publishSignalValue(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  signal: number,
+  value: ClaimedQueuedValue,
+): QueuedValueAction {
+  if (!root.timers || target.processKind === "thread") return QueuedValueAction.REFUSED
+  if (!isCatchableSignal(signal)) return QueuedValueAction.REFUSED
+  if (isInitSignalIgnored(root, target, signal, false)) return QueuedValueAction.REFUSED
+  if (readOutcome(target.signals.outcome) !== null) return QueuedValueAction.REFUSED
   const action = publishQueuedValue(target.signals.signalState, signal, target.signals.interrupt)
-  if (action === QueuedValueAction.REFUSED) return false
-  if (action === QueuedValueAction.PENDING) return true
+  if (action === QueuedValueAction.REFUSED || action === QueuedValueAction.PENDING) return action
   root.timers.queueValue(target.processIdentity.pid, signal, value)
   if (action === QueuedValueAction.HANDLED) controlNotify(target.signals.interrupt, 0)
   wakeRootParks(root, target.pid)
   root.onSignalPublished?.(target.pid, signal)
-  return true
+  return action
 }
 
 /** Guest `killJob(job, sig)` (including SIGKILL) serialized on the process owner. */

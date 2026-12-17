@@ -1,7 +1,7 @@
 import { Wasi, type Stream } from "../../core/index.js"
 import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
-import { SUCCESS } from "../../core/control/errno.ts"
+import { ENOSYS, SUCCESS } from "../../core/control/errno.ts"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
 import {
@@ -13,7 +13,8 @@ import {
   reflectApply,
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
-import { controlWait, type ControlCells } from "../../proc/control.js"
+import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
+import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import {
   captureProcessObserver,
@@ -30,6 +31,7 @@ import {
   SignalClaim,
   claimedSignalPending,
   requestSignal,
+  SIGNAL_BLOCKED,
   SignalAction,
   type SignalView,
 } from "../../proc/signals.js"
@@ -306,6 +308,21 @@ export interface RaiseSigpipeOptions {
   readonly defaultSignal: (signal: number) => void
   readonly checkFatal: () => void
   readonly signalDispatcher?: SignalDispatcher
+  /** This image's process client, once bound; its `threadKill` is `-ENOSYS` without an owner. */
+  readonly runtimeProcess?: () => Pick<WorkerProcessClient, "threadKill"> | null
+}
+
+/**
+ * A `SIGPIPE` the main image blocks stays its own (`SI_TKILL`), as Linux keeps it the writing
+ * thread's: no secondary takes it from the process, and its default waits for main's unblock.
+ */
+function sigpipeBlockedOnMain(options: RaiseSigpipeOptions, view: SignalView): boolean {
+  const client = options.runtimeProcess?.()
+  if (!client) return false
+  if ((controlLoad(view.signals.signalState, Signal.SIGPIPE) & SIGNAL_BLOCKED) === 0) return false
+  if (client.threadKill(MAIN_THREAD_ID, Signal.SIGPIPE) === -ENOSYS) return false
+  options.checkFatal()
+  return true
 }
 
 /**
@@ -324,6 +341,7 @@ export function createRaiseSigpipe(options: RaiseSigpipeOptions): () => void {
       return
     }
     const localChild = view.onTerminalSignal !== undefined
+    if (!localChild && sigpipeBlockedOnMain(options, view)) return
     const protectedInit = !localChild && Boolean(options.isProtectedInit?.())
     const result = requestSignal(view.signals, Signal.SIGPIPE, localChild, protectedInit)
     if (localChild && result.action === SignalAction.DEFAULT) {

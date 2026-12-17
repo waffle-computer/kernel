@@ -409,6 +409,32 @@ describe("T-I2: owner-granted start permits", () => {
     expect(state.threads.quorumAcked(p.handle.pid, p.epoch, 1)).toBe(false)
   })
 
+  test("only a granted secondary takes process signals, and its grant is reported", () => {
+    const p = process()
+    const gate = { stopped: false }
+    const granted: number[] = []
+    let nextTask = 100
+    const threads = new OwnerThreads({
+      allocateTaskId: () => nextTask++,
+      jobStopped: () => gate.stopped,
+      granted: (pid) => granted.push(pid),
+    })
+    threads.registerMain({ key: 11, handle: p.handle, generation: p.epoch, parkLane: lane().lane })
+    expect(granted).toEqual([p.handle.pid])
+    gate.stopped = true
+    const reservation = threads.reserveThread(p.handle, p.epoch)
+    const thread = threads.bindThread(reservation, { key: 12, parkLane: lane().lane }, 0n)
+    threads.settlePermits(p.handle.pid)
+    // A thread held at its start runs nothing: a process signal routed to it would wait there.
+    expect(thread.phase).toBe(ThreadImagePhase.STARTING)
+    expect(threads.signalThreads(p.handle.pid)).toEqual([])
+    expect(granted).toEqual([p.handle.pid])
+    gate.stopped = false
+    threads.settleLogical(p.row.processIdentity.pid)
+    expect(threads.signalThreads(p.handle.pid).map((image) => image.key)).toEqual([thread.key])
+    expect(granted).toEqual([p.handle.pid, p.handle.pid])
+  })
+
   test("an exit while the image is parked on its permit is never followed by a grant", () => {
     const p = process()
     const state = owner()
