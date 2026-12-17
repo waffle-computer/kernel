@@ -78,6 +78,8 @@ import {
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
+import { decodeLimitReply, encodeOwnerPrlimit } from "./owner/limits/codec.js"
+import type { ResourceLimit } from "../core/control/resource-limits.js"
 import {
   decodeSignalSetReply,
   encodeOwnerThreadIdOf,
@@ -1001,20 +1003,27 @@ export class WorkerProcessClient {
     else if (change.stop) this.deliverDirect(this.find(pid), change.stop)
     return change.previous
   }
-  private requireOwnerTimer(pid: number): void {
+  private requireOwnerSelf(pid: number): void {
     this.admit()
     if (pid !== this.pid) throw new ProcessError(ProcessErrno.SRCH, "invalid process")
     if (!this.options.processOwner)
-      throw new ProcessError(ProcessErrno.NOTSUP, "timers require a process owner")
+      throw new ProcessError(ProcessErrno.NOTSUP, "this call requires a process owner")
+  }
+  /** `prlimit` of this process for every resource but `RLIMIT_NOFILE`; returns the old limit. */
+  prlimit(pid: number, resource: number, next?: ResourceLimit): ResourceLimit {
+    this.requireOwnerSelf(pid)
+    return decodeLimitReply(
+      this.runOwnerReplyBlocking(encodeOwnerPrlimit(resource, next), "prlimit refused"),
+    )
   }
   itimerGet(pid: number, which: number): RawItimerval {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return decodeItimervalReply(
       this.runOwnerReplyBlocking(encodeOwnerItimerGet(which), "itimer_get refused"),
     )
   }
   itimerSet(pid: number, which: number, value: RawItimerval): RawItimerval {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return decodeItimervalReply(
       this.runOwnerReplyBlocking(encodeOwnerItimerSet(which, value), "itimer_set refused"),
     )
@@ -1027,14 +1036,14 @@ export class WorkerProcessClient {
     sivalLo: number,
     sivalHi: number,
   ): number {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return this.runOwnerBlocking(
       encodeOwnerTimerCreate(clockId, notify, signo, sivalLo, sivalHi),
       "timer_create refused",
     )
   }
   timerSettime(pid: number, timerId: number, flags: number, value: RawItimerspec): RawItimerspec {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return decodeItimerspecReply(
       this.runOwnerReplyBlocking(
         encodeOwnerTimerSettime(timerId, flags, value),
@@ -1043,17 +1052,17 @@ export class WorkerProcessClient {
     )
   }
   timerGettime(pid: number, timerId: number): RawItimerspec {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return decodeItimerspecReply(
       this.runOwnerReplyBlocking(encodeOwnerTimerGettime(timerId), "timer_gettime refused"),
     )
   }
   timerGetoverrun(pid: number, timerId: number): number {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     return this.runOwnerBlocking(encodeOwnerTimerGetoverrun(timerId), "timer_getoverrun refused")
   }
   timerDelete(pid: number, timerId: number): void {
-    this.requireOwnerTimer(pid)
+    this.requireOwnerSelf(pid)
     this.runOwnerBlocking(encodeOwnerTimerDelete(timerId), "timer_delete refused")
   }
   claimQueuedSignal(pid: number, signo: number, allowBlocked = false): ClaimedSignalInfo | null {

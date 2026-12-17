@@ -53,7 +53,7 @@ import {
 } from "../core/descriptors.js"
 import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
-import { FilesystemError, type FileSystem } from "../core/filesystem.js"
+import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, type PipeEndpoint } from "./pipes.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
@@ -70,6 +70,7 @@ import {
   type EventStreamHost,
 } from "./abi/event-streams.js"
 import { runEpollCreate1, runEpollCtl, runEpollPwait, type EpollAbiHost } from "./abi/epoll.js"
+import { hostErrorErrno } from "./abi/host-error.js"
 export { installEventFdMaterializers }
 import {
   runGetpgidImport,
@@ -92,6 +93,7 @@ import {
   type TimerAbiHost,
   type TimerService,
 } from "./abi/timers.js"
+import { runPrlimit, type LimitService, type PrlimitHost } from "./abi/prlimit.js"
 import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
@@ -125,7 +127,6 @@ import {
 import {
   ProcessExitKind,
   ProcessWaitStateKind,
-  ExitCompletionError,
   ProcessErrno,
   ProcessError,
   WaitIdOptions,
@@ -161,7 +162,7 @@ export interface ExecAccessTicket {
   cancel(): number | undefined
 }
 
-export interface ProcessService extends TimerService {
+export interface ProcessService extends TimerService, LimitService {
   /** Directory services notify signals and cleanup-confirmed child/job readiness here. */
   readonly wake?: Int32Array
   cwd(pid: number): string
@@ -542,10 +543,7 @@ export class ProcessABI {
             () => -EINTR,
           ),
         ),
-      dup: (fd) => {
-        this.assertNotLanding()
-        return options.descriptors.dup(fd! >>> 0)
-      },
+      dup: (fd) => this.result(() => options.descriptors.dup(fd! >>> 0)),
       fd_dup: (fd, target, flags) => this.result(() => this.fdDup(fd!, target!, flags!)),
       fd_cloexec: (fd, mode) => this.result(() => this.fdCloexec(fd!, mode!)),
       fill_stdio: (fd) => this.result(() => this.fillStdio(fd! >>> 0)),
@@ -616,6 +614,8 @@ export class ProcessABI {
         ),
       poll: (ptr, count, timeout, out) =>
         this.result(() => this.poll(ptr!, count!, timeout!, out!)),
+      prlimit: (pid, resource, newPtr, oldPtr) =>
+        this.result(() => runPrlimit(this.prlimitHost(), pid!, resource!, newPtr!, oldPtr!)),
       itimer_get: (which, outPtr) =>
         this.result(() => runItimerGet(this.timerHost(), which!, outPtr!)),
       itimer_set: (which, newPtr, oldPtr) =>
@@ -824,12 +824,10 @@ export class ProcessABI {
     this.assertNotLanding()
     try {
       return operation()
-    } catch (caught) {
-      // When both exit completion callbacks fail, the guest sees the notice's errno.
-      const error = caught instanceof ExitCompletionError ? caught.notice : caught
-      if (error instanceof ProcessError || error instanceof FilesystemError) return -error.errno
-      if (error instanceof RangeError) return -48 // ENOMEM, including host buffer allocation.
-      throw caught
+    } catch (error) {
+      const errno = hostErrorErrno(error)
+      if (errno === undefined) throw error
+      return -errno
     }
   }
   private memory(): WebAssembly.Memory {
@@ -1193,6 +1191,15 @@ export class ProcessABI {
         this.options.ttyOpenPeer?.(master, flags) ??
         this.options.service.ttyOpenPeer?.(this.options.pid, master.endpointId, flags),
       span: (ptr, length) => this.span(ptr, length),
+      view: (ptr, length) => this.view(ptr, length),
+    }
+  }
+  private prlimitHost(): PrlimitHost {
+    return {
+      guestPid: () => (this.childMode ? this.childMode.childPid : this.processIdentity.pid),
+      pid: this.options.pid,
+      service: this.options.service,
+      fs: this.options.fs,
       view: (ptr, length) => this.view(ptr, length),
     }
   }

@@ -32,7 +32,13 @@ export type StageFileAction =
       readonly guestFd?: number
     }
   | { readonly kind: "close"; readonly fd: number }
-  | { readonly kind: "dup2"; readonly oldFd: number; readonly newFd: number }
+  | {
+      readonly kind: "dup2"
+      readonly oldFd: number
+      readonly newFd: number
+      /** The guest number `newFd` stands for in exact descriptor mode; `RLIMIT_NOFILE` bounds it. */
+      readonly guestFd?: number
+    }
   | { readonly kind: "chdir"; readonly path: string; readonly rootFd?: number }
   | { readonly kind: "fchdir"; readonly fd: number; readonly rootFd?: number }
   | { readonly kind: "closefrom"; readonly lowFd: number }

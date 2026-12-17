@@ -12,8 +12,8 @@ import {
 } from "../proc/owner/lane.js"
 
 const doorbell = () => new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-import { OwnerPipeDirectory } from "../proc/owner/pipe-directory.js"
-import { NamedPipeFence, OwnerFaulted } from "../proc/owner/pipe-fence.js"
+import { OwnerPipeDirectory } from "../proc/owner/pipes/directory.js"
+import { NamedPipeFence, OwnerFaulted } from "../proc/owner/pipes/fence.js"
 import type { OwnerImage } from "../proc/owner/spawn.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { directoryState } from "../proc/directory.js"
