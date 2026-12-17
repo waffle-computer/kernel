@@ -29,7 +29,7 @@ export const Resource = {
 export type Resource = (typeof Resource)[keyof typeof Resource]
 
 /** `RLIM_NLIMITS`: a resource at or above it is `EINVAL`. */
-export const RESOURCE_COUNT = 16
+const RESOURCE_COUNT = 16
 
 /** `RLIM_INFINITY`: no limit. */
 export const RLIM_INFINITY = 0xffff_ffff_ffff_ffffn
