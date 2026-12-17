@@ -5,6 +5,7 @@ import {
   DataViewConstructor,
   Uint8ArrayConstructor,
   dataViewGetUint32,
+  isFailedAllocation,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
@@ -77,7 +78,7 @@ export function capture(
       ])
     }
   } catch (error) {
-    errno = !allocated && error instanceof RangeError ? ENOMEM : EAGAIN
+    errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
   const result = live.client.continuationFinish(id, errno)

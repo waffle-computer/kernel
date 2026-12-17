@@ -96,6 +96,7 @@ export {
   SharedArrayBufferConstructor,
   ArrayBufferConstructor,
   RangeErrorConstructor,
+  isFailedAllocation,
   arrayBufferLength,
   createGrowableSharedArrayBuffer,
   sharedArrayBufferByteLength,

@@ -146,6 +146,14 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
+`dispose()` rejects when a volume's last commit failed, whether the volume is still mounted or was
+detached first. `unmount(id, { detach: true })` returns while a file or root still uses the volume,
+and the close that ends that use may belong to a program with no way to hear of a failed commit. So
+`dispose()` rejects even if a page's own `close()` already rejected with the same failure. It does
+not repeat what `unmount()` reported as the volume closed. An `unmount()` whose own commit fails
+leaves the volume mounted, so `dispose()` still reports that one. To learn of a failure sooner, call
+`sync()` on a root or file before closing it.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So
@@ -167,10 +175,11 @@ no lock, so another owner can open the workspace.
 A runtime with several workspaces parks all of them or none. A busy workspace parks later: the
 kernel keeps trying while the page stays hidden, and programs keep running meanwhile. One attempt
 holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
-a workspace mount under way, and a workspace mount requested while parked waits until storage is
-back. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
-its workspaces, or when there is nothing it can park. Closing the handles takes tens of milliseconds
-each in Firefox, so a workspace with many open files parks more slowly there.
+a workspace mount under way, even one waiting for another owner's lock, and a workspace mount
+requested while parked waits until storage is back. Unmounting a workspace during a park or a return
+does not affect the others. The kernel stops trying when the page becomes visible, when the runtime
+is disposed or loses its workspaces, or when there is nothing it can park. Closing the handles takes
+tens of milliseconds each in Firefox, so a workspace with many open files parks more slowly there.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
