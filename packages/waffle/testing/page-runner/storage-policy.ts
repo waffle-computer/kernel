@@ -7,9 +7,12 @@ import {
 import type { CollectorPolicy } from "./collector.js"
 import { record, strings } from "./protocol.js"
 
+/** The case IDs in the storage Worker's list answer, `ListedTests`. */
 export function listIds(value: unknown): string[] {
-  if (!record(value) || !strings(value.opfs)) throw new Error("Invalid storage list backend arrays")
-  const ids = value.opfs.map((label) => `opfs: ${label}`)
+  if (!record(value) || !record(value.tests) || !strings(value.tests.opfs))
+    throw new Error("Invalid storage list backend arrays")
+  if (!strings(value.profileOnDisk)) throw new Error("Invalid storage list profile array")
+  const ids = value.tests.opfs.map((label) => `opfs: ${label}`)
   if (new Set(ids).size !== ids.length) throw new Error("Duplicate storage list IDs")
   return ids
 }

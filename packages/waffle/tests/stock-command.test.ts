@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
@@ -12,6 +12,11 @@ import {
 } from "../../../tools/program-wasi-command.ts"
 import { loadStockLocks } from "../../../tools/program-wasi-locks.ts"
 import { guestPathOf } from "../../../tools/program-wasi-kernel.ts"
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.js"
+
+/** The most host commands one test here runs one after another. */
+const MAX_SEQUENTIAL_COMMANDS = 3
+setDefaultTimeout(testCap(MAX_SEQUENTIAL_COMMANDS))
 
 const runner = resolve(import.meta.dir, "../../../tools/program-wasi-command.ts")
 const compiler = await wabt()
@@ -39,7 +44,7 @@ function invoke(wat: string, options: string[] = [], host = "node") {
     writeFileSync(path, compile(wat))
     return spawnSync(host, [runner].concat(options, "--", path), {
       encoding: "utf8",
-      timeout: 30000,
+      timeout: CHILD_LIMIT_MS,
     })
   } finally {
     rmSync(directory, { recursive: true, force: true })
