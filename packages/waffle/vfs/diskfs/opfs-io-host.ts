@@ -305,7 +305,7 @@ class PageOpfsWorker implements PageOpfsIo {
   private confirmRetired(): void {
     if (this.retiredSent) return
     this.retiredSent = true
-    // The kernel keeps a workspace lock past an unanswered close until this confirms the stop.
+    // The kernel keeps a workspace lock until this confirms the stop, and with it every handle.
     this.control.port1.postMessage(OpfsMessage.RETIRED)
     this.control.port1.close()
   }
@@ -326,10 +326,21 @@ class PageOpfsWorker implements PageOpfsIo {
   }
 
   private markUnprovable(): void {
-    if (this.exitOutcome !== ExitOutcome.PENDING) return
-    this.exitOutcome = ExitOutcome.UNPROVABLE
-    this.releaseWatch()
-    this.exitWait?.reject(new Error("OPFS I/O Worker exit is unproven"))
+    if (this.exitOutcome === ExitOutcome.EXITED) return
+    if (this.exitOutcome === ExitOutcome.PENDING) {
+      this.exitOutcome = ExitOutcome.UNPROVABLE
+      this.releaseWatch()
+      this.exitWait?.reject(new Error("OPFS I/O Worker exit is unproven"))
+    }
+    if (this.stopRequested) this.refuseRetired()
+  }
+
+  /** The kernel stops waiting for the stop it asked for, and keeps the workspace lock. */
+  private refuseRetired(): void {
+    if (this.retiredSent) return
+    this.retiredSent = true
+    this.control.port1.postMessage(OpfsMessage.UNPROVEN)
+    this.control.port1.close()
   }
 }
 

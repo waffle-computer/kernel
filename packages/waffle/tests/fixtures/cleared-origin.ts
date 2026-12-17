@@ -39,6 +39,25 @@ export function clearOnFirstContention(storage: FakeBrowserStorage): void {
   }
 }
 
+/**
+ * Clear site data once the first removal was refused, so the clear lands while that removal waits.
+ * The result counts the removals attempted since the clear, or undefined before it.
+ */
+export function clearAfterFirstRemoval(storage: FakeBrowserStorage): () => number | undefined {
+  let since: number | undefined
+  let scheduled = false
+  storage.hooks.onRemoveEntry = () => {
+    if (since !== undefined) since++
+    if (scheduled) return
+    scheduled = true
+    setTimeout(() => {
+      since = 0
+      storage.opfs.clearBucket()
+    }, 0)
+  }
+  return () => since
+}
+
 /** Break the origin as another page does: one create through a handle from before a clear. */
 export async function breakOrigin(storage: FakeBrowserStorage): Promise<void> {
   const stale = await volumeDir(storage, "other-page")

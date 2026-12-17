@@ -990,10 +990,20 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             bytes: new Uint8Array(BLOCK_SIZE).buffer,
           })
           expect(pubAfterFault.response.ok).toBe(false)
-          // Closing the worker MUST still close the tracked dirty e1 handle and meta handle!
+          // Opening the volume again MUST still close the tracked dirty e1 handle and meta handle!
           closedHandles.length = 0
-          const closeRes = await io.handle({ id: 7, incarnation: 1, kind: "close" })
-          expect(closeRes.response.ok).toBe(true)
+          const reopenRes = await io.handle({
+            id: 7,
+            incarnation: 2,
+            kind: "open",
+            dirName: "test-vol",
+            create: false,
+            readOnly: true,
+            maxHandles: 2,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+            openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
+          })
+          expect(reopenRes.response.ok).toBe(true)
           expect(closedHandles).toContain("e1")
           expect(closedHandles).toContain("meta")
 
@@ -1428,9 +1438,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       expect(read1.response.ok).toBe(false)
       expect(attempts.get("e1")).toBe(1)
 
-      await io.handle({ id: 4, incarnation: 1, kind: "close" })
-      expect(openHandles).toBe(0)
-
+      // The next OPEN closes this incarnation's handles before it opens any.
       // A budget that runs out while the retry sleeps is not retried after the sleep.
       errorsByFile.set("meta", [lockError("NoModificationAllowedError")])
       expect((await open(5, 2, 1)).response).toMatchObject({
@@ -1448,8 +1456,6 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       errorsByFile.set("meta", [lockError("NoModificationAllowedError")])
       expect((await open(6, 3, DEFAULT_HANDOFF_TIMEOUT_MS)).response.ok).toBe(true)
       expect(attempts.get("meta")).toBe(6)
-      await io.handle({ id: 7, incarnation: 3, kind: "close" })
-      expect(openHandles).toBe(0)
 
       errorsByFile.set("meta", [new DOMException("Permission denied", "NotAllowedError")])
       expect((await open(8, 4, DEFAULT_HANDOFF_TIMEOUT_MS)).response).toMatchObject({
