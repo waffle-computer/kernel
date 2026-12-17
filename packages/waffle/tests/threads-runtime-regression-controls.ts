@@ -106,8 +106,18 @@ export async function runOverlappingWaits(images: Images) {
   return { results }
 }
 
+/**
+ * Wait for `count` thread images from tid `first` to start. Filling the thread cap starts its
+ * images one after another, so the hang cap bounds each start, never the whole fill.
+ */
+async function awaitStartsInTurn(images: Images, first: number, count: number): Promise<void> {
+  for (let tid = first; tid < first + count; tid++)
+    await until(() => images.started.has(tid), `thread ${tid} started`)
+}
+
 export async function runThreadAdmission(images: Images) {
   const p = admissionLayout
+  await awaitStartsInTurn(images, FIRST_THREAD_ID, MAX_PROCESS_THREADS)
   await until(() => images.retired(FIRST_THREAD_ID), "the returning thread retired")
   const refused = images.word(p.refused)
   check(refused === SPAWN_AGAIN, `spawn past the cap answered ${refused}`)
