@@ -1495,7 +1495,13 @@ async function runVerificationPhase(): Promise<void> {
         ),
       () =>
         run(
-          ["bun", join(repo, "tests/popen-libc-browser-runner.ts"), "chromium", "firefox", "webkit"],
+          [
+            "bun",
+            join(repo, "tests/popen-libc-browser-runner.ts"),
+            "chromium",
+            "firefox",
+            "webkit",
+          ],
           {
             ...process.env,
             WAFFLE_LIBC_FIXTURES: fixtures,
