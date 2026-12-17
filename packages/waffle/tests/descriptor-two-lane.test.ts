@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { SUCCESS } from "../core/control/errno.js"
-import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import { EVENTTYPE_FD_READ, O_CREAT, O_EXCL } from "../core/wasi/constants.js"
 import { Fdstat } from "../core/wasi/layout.js"
 import {
   EventRecord,
@@ -12,6 +12,7 @@ import { descriptorKernelFd } from "../core/descriptors.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { openInode } from "../core/fd-reopen.js"
 import { FilesystemError } from "../core/filesystem.js"
+import { NodeKinds } from "../core/node-kinds.js"
 import { encodePathBytes } from "../core/path-bytes.js"
 import {
   RIGHTS_ALL,
@@ -29,6 +30,7 @@ import {
   RIGHT_PATH_UNLINK_FILE,
   RIGHT_POLL_FD_READWRITE,
 } from "../core/rights.js"
+import { SLOT_GEN, SLOT_WORDS } from "../vfs/kernel/slot-table.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import {
@@ -437,6 +439,112 @@ test("a slot read that misses just before the acknowledgement lands settles and 
     }
     expect(b.wasi.descriptors.get(3)?.preopen).toBe("/")
     expect(misses.count).toBe(1)
+  })
+})
+
+/**
+ * Leave kernel slot `fd` as the kernel Worker does when it is descheduled partway through
+ * publishing it: the generation stays odd, so no lock-free read settles. `finish` ends the publish.
+ */
+function pausePublish(lane: Lane, fd: number): { readonly finish: () => void } {
+  const cells = lane.fs.client.slotTableCells!
+  const word = fd * SLOT_WORDS + SLOT_GEN
+  const generation = Atomics.load(cells, word)
+  Atomics.store(cells, word, generation - 1)
+  return { finish: () => Atomics.store(cells, word, generation) }
+}
+
+function createExclusive(lane: Lane, dirFd: number, name: string): number {
+  const bytes = utf8.encode(name)
+  new Uint8Array(lane.memory.buffer, PATH_PTR, bytes.byteLength).set(bytes)
+  const errno = lane.call(
+    "path_open",
+    dirFd,
+    0,
+    PATH_PTR,
+    bytes.byteLength,
+    O_CREAT | O_EXCL,
+    RIGHT_FD_READ,
+    0n,
+    0,
+    FD_OUT,
+  )
+  if (errno !== SUCCESS) return errno
+  return lane.call("fd_close", new DataView(lane.memory.buffer).getUint32(FD_OUT, true))
+}
+
+/** Lane A renumbers a directory onto B's cached one while the kernel publishes the new slot. */
+function replaceDirectoryMidPublish(run: (b: Lane, fd: number, finish: () => void) => void): void {
+  withSiblingLanes((a, b) => {
+    const open = () => {
+      const opened = a.pathOpen(3, ".", RIGHTS_ALL, RIGHTS_ALL)
+      if (typeof opened === "number") throw new Error(`open failed: ${opened}`)
+      return opened.fd
+    }
+    const fd = warmInB(a, b, open())
+    expect(createExclusive(b, fd, "before")).toBe(SUCCESS)
+    expect(a.wasi.descriptors.renumber(open(), fd)).toBe(true)
+    // B reads the first replacement and evicts its binding; the second is mid-publish by the time
+    // it looks for the slot to adopt.
+    const client = b.fs.client
+    const read = client.readSlotStatus.bind(client)
+    let finish = () => {}
+    client.readSlotStatus = (slot) => {
+      const status = read(slot)
+      if (slot !== fd) return status
+      client.readSlotStatus = read
+      expect(a.wasi.descriptors.renumber(open(), fd)).toBe(true)
+      finish = pausePublish(b, fd).finish
+      return status
+    }
+    try {
+      run(b, fd, () => finish())
+    } finally {
+      finish()
+    }
+  })
+}
+
+test("creates beneath a directory whose replacement is mid-publish all succeed", () => {
+  replaceDirectoryMidPublish((b, fd, finish) => {
+    const during = ["one", "two", "three"].map((name) => createExclusive(b, fd, name))
+    finish()
+    const after = createExclusive(b, fd, "four")
+    expect({ during, after }).toEqual({ during: [SUCCESS, SUCCESS, SUCCESS], after: SUCCESS })
+  })
+})
+
+test("a fork child keeps a descriptor whose slot is mid-publish", () => {
+  withSiblingLanes((_a, b) => {
+    const opened = b.pathOpen(3, "file", RIGHT_FD_READ, 0n)
+    if (typeof opened === "number") throw new Error(`open failed: ${opened}`)
+    const { descriptors } = b.wasi
+    const publish = pausePublish(b, opened.fd)
+    try {
+      descriptors.enterForkChild()
+      expect(descriptorKernelFd(descriptors.peek(opened.fd)!)).toBe(opened.fd)
+      descriptors.exitForkChild()
+    } finally {
+      publish.finish()
+    }
+  })
+})
+
+test("a lane adopts a kernel descriptor whose slot is mid-publish", () => {
+  withSiblingLanes((a, b) => {
+    const opened = a.pathOpen(3, "file", RIGHT_FD_READ, 0n)
+    if (typeof opened === "number") throw new Error(`open failed: ${opened}`)
+    const { slotIncarnation } = describeSlot(a.fs.client, opened.fd)
+    const publish = pausePublish(b, opened.fd)
+    try {
+      const handle = b.fs.adoptKernelFd(opened.fd, NodeKinds.FILE, slotIncarnation)
+      expect(b.fs.kernelFd(handle)).toBe(opened.fd)
+      expect(() => b.fs.adoptKernelFd(opened.fd, NodeKinds.FILE, slotIncarnation + 1)).toThrow(
+        FilesystemError,
+      )
+    } finally {
+      publish.finish()
+    }
   })
 })
 
