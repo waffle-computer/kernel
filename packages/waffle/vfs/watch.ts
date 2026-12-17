@@ -54,7 +54,6 @@ interface WatchSubscription {
   readonly cleanup: () => void
   queuedBytes: number
   closed: boolean
-  overflowed: boolean
   /** The newest batch a stream queued, until it is read; the stream's next frame may extend it. */
   unread: ChangesBatch | undefined
 }
@@ -275,7 +274,6 @@ export class VfsWatchManager {
       cleanup: detachAndNotify,
       queuedBytes: 0,
       closed: false,
-      overflowed: false,
       unread: undefined,
     }
     const close = () => this.closeSubscription(sub)
@@ -472,8 +470,8 @@ export class VfsWatchManager {
       wakeWatch(sub)
       return
     }
-    if (!sub.overflowed) {
-      sub.overflowed = true
+    // An unread gap already covers this loss. Once it is read, the next loss needs its own.
+    if (sub.queue.at(-1)?.kind !== "gap") {
       clearQueue(sub)
       const gap: GapBatch = { kind: "gap", reason: "overflow" }
       sub.queue.push(gap)
@@ -504,7 +502,6 @@ export class VfsWatchManager {
       this.pushOverflowGap(sub)
       return
     }
-    sub.overflowed = false
     sub.queue.push(batch)
     sub.queuedBytes += size
     if (batch.kind === "changes" && emission?.event.coalesceStream !== undefined) {

@@ -296,9 +296,10 @@ export interface UnifiedWaitLoopOptions<T> {
   /** Non-consuming interrupt/signal pending check. */
   readonly isInterrupted?: () => boolean
   /**
-   * Probe before looking for a signal, so what is ready wins over one. Set for a wait under a
-   * temporary mask, where the signal can stay pending. Other waits take the signal first: a guest
-   * without a signal dispatcher learns of it from the interrupted wait.
+   * Probe before looking for a signal, so what is ready wins over one, as on Linux. Set for a wait
+   * under a temporary mask, where the signal can stay pending, and for a guest with a signal
+   * dispatcher, whose handler runs as the call returns. A guest without one learns of the signal
+   * from the interrupted wait, so that wait takes it first.
    */
   readonly readyBeforeSignal?: boolean
   /** Absolute monotonic deadline in nanoseconds (`undefined` for unbounded wait). */

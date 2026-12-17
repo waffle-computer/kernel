@@ -627,7 +627,7 @@ export class ProcessSupervisor {
           record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
           image.request!.searchPath,
           image.request!.cwdContext,
-          { signal: abort.signal, graphicsEligible: record.commandGraphics?.active },
+          { signal: abort.signal },
         ))
       if (!prepared && executable.lease) leaseHolder = new ExecutableLeaseHolder(executable.lease)
       if (record.result || record.revoked || !this.imageActive(record, image)) return
@@ -915,7 +915,7 @@ export class ProcessSupervisor {
         record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
         undefined,
         replacement.request.cwdContext,
-        { signal: abortSignal, graphicsEligible: record.commandGraphics?.active },
+        { signal: abortSignal },
       )
       adoptLease(resolved.lease)
       active()
