@@ -40,7 +40,6 @@ import {
   type LockWaitControl,
   type KernelEndpoint,
   type SlotCacheSnapshot,
-  type SlotGrantView,
   type WasiOpenRequest,
 } from "./filesystem.js"
 import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
@@ -56,9 +55,12 @@ import {
   descriptorHandle,
   descriptorKernelFd,
   descriptorSlotIncarnation,
+  applyGrant,
+  forgetHandle,
   grantWithinBinding,
   isPipeEnd,
-  isCharacterDevice,
+  isStaleSnapshot,
+  liveHandle,
   isStream,
   matchesForkParentGrant,
   pipeKernelEndpoints,
@@ -570,18 +572,6 @@ export class DescriptorTable {
   #hasSiblingInTable(description: OpenDescription): boolean {
     return (mapGet(this.boundDescriptions, description) ?? 0) > 0
   }
-  /** Take the kernel's exact grant as this binding's rights, close-on-exec and preopen name. */
-  #applyGrant(binding: Binding, grant: SlotGrantView): void {
-    binding.slotGen = grant.generation
-    binding.rightsBase = grant.rightsBase
-    binding.rightsInheriting = grant.rightsInheriting
-    binding.preopen = grant.preopen
-    binding.cloexec = grant.cloexec
-    binding.slotAccess = grant.access
-    const resource = binding.resource
-    if (resource.kind === NodeKinds.FILE && isCharacterDevice(resource) !== grant.characterDevice)
-      binding.resource = { ...resource, characterDevice: grant.characterDevice }
-  }
   /**
    * Bind `binding` to a kernel slot and ask the kernel to narrow the slot's grant to the rights
    * the binding was created with; the kernel's answer becomes the binding's exact grant. Returns
@@ -601,7 +591,7 @@ export class DescriptorTable {
     syncBindingSnapshot(binding, info.snapshot)
     if (!this.#control || !info.snapshot) return 0
     if (info.grant && grantWithinBinding(binding, info.grant)) {
-      this.#applyGrant(binding, info.grant)
+      applyGrant(binding, info.grant)
       return 0
     }
     const preopen = binding.preopen
@@ -615,7 +605,7 @@ export class DescriptorTable {
     // use finds what is there now.
     if (grant === -EBADF || grant === -ESTALE) return 0
     if (typeof grant === "number") return grant
-    this.#applyGrant(binding, grant)
+    applyGrant(binding, grant)
     return 0
   }
   /**
@@ -633,7 +623,7 @@ export class DescriptorTable {
     if (entry.slotIncarnation !== undefined && grant.slotIncarnation !== entry.slotIncarnation) {
       return false
     }
-    this.#applyGrant(entry, grant)
+    applyGrant(entry, grant)
     return true
   }
   /**
@@ -645,28 +635,6 @@ export class DescriptorTable {
     if (!step || entry.slotGen !== step.before) return false
     entry.slotGen = step.after
     return true
-  }
-  #isStaleSnapshot(entry: Binding, status: SlotCacheSnapshot): boolean {
-    if (entry.slotDescId !== undefined && status.descId !== entry.slotDescId) return true
-    if (
-      entry.slotKind !== undefined &&
-      status.slotKind !== undefined &&
-      status.slotKind !== entry.slotKind
-    ) {
-      return true
-    }
-    if (
-      entry.endpointId !== undefined &&
-      status.endpointId !== undefined &&
-      status.endpointId !== entry.endpointId
-    ) {
-      return true
-    }
-    return (
-      entry.slotIncarnation !== undefined &&
-      entry.slotIncarnation !== 0 &&
-      status.slotIncarnation !== entry.slotIncarnation
-    )
   }
   /**
    * The binding at `fd` once its slot cache is checked. A stale binding is evicted; with `adopt`,
@@ -692,7 +660,7 @@ export class DescriptorTable {
     if (status === undefined) return entry
     if (
       status === SLOT_CLOSED ||
-      this.#isStaleSnapshot(entry, status) ||
+      isStaleSnapshot(entry, status) ||
       !this.#applySlotSnapshot(entry, status)
     ) {
       this.#evictStale(fd, entry)
@@ -875,7 +843,7 @@ export class DescriptorTable {
     if (!existing) {
       return isStream(binding.resource) ? this.#installEndpoint(binding, target, replaced) : 0
     }
-    const replacedHandle = replaced === undefined ? undefined : this.#liveHandle(replaced)
+    const replacedHandle = replaced === undefined ? undefined : liveHandle(replaced)
     const shared = duplicate || this.#sharedSlot(existing)
     // The slot is already at `target`: a binding that shares its handle takes a reference of its own.
     if (existing.kernelFd === target) {
@@ -888,7 +856,7 @@ export class DescriptorTable {
       ...(replacedHandle === undefined ? {} : { replaced: replacedHandle }),
     })
     if (typeof placed === "number") return placed
-    if (replaced !== undefined) this.#forgetHandle(replaced)
+    if (replaced !== undefined) forgetHandle(replaced)
     if (shared) return this.#bindOwned(binding, placed)
     if (retainExisting) control.retainHandle(placed.handle)
     // A moved stream endpoint slot handle has no other owner once its binding is gone.
@@ -905,16 +873,6 @@ export class DescriptorTable {
   #replacedAt(target: number, binding: Binding): Binding | undefined {
     const entry = mapGet(this.entries, target)
     return entry === binding ? undefined : entry
-  }
-  /** The kernel handle `entry` still holds, if it holds one. */
-  #liveHandle(entry: Binding): FileHandle | undefined {
-    if (entry.handleReleased || entry.kernelFd === undefined) return undefined
-    return bindingHandle(entry)
-  }
-  /** Mark `entry`'s handle gone: the kernel replaced its slot and the control forgot its record. */
-  #forgetHandle(entry: Binding): void {
-    entry.handleReleased = true
-    entry.ownsHandle = false
   }
   /** Bind the kernel slot `existing` names itself, without duplicating it. */
   #bindExisting(binding: Binding, existing: KernelBinding, retainExisting: boolean): number {
@@ -1616,7 +1574,7 @@ export class DescriptorTable {
     }
     const grant = this.#control.narrowGrant(handle, base, inheriting, { kernelRights: true })
     if (typeof grant === "number") return -grant
-    this.#applyGrant(entry, grant)
+    applyGrant(entry, grant)
     return 0
   }
   /**
@@ -1778,9 +1736,9 @@ export class DescriptorTable {
   /** Move `entry`'s kernel slot to `to`, replacing `replaced`'s slot there when there is one. */
   #moveKernelSlot(entry: Binding, to: number, replaced: Binding | undefined): number {
     const control = this.#control
-    const handle = this.#liveHandle(entry)
+    const handle = liveHandle(entry)
     if (!control || handle === undefined) return 0
-    const replacedHandle = replaced && this.#liveHandle(replaced)
+    const replacedHandle = replaced && liveHandle(replaced)
     const placed = control.placeHandle(handle, to, {
       cloexec: entry.cloexec,
       move: true,
@@ -1788,10 +1746,10 @@ export class DescriptorTable {
       ...(replacedHandle === undefined ? {} : { replaced: replacedHandle }),
     })
     if (typeof placed === "number") return placed
-    if (replaced) this.#forgetHandle(replaced)
+    if (replaced) forgetHandle(replaced)
     entry.kernelFd = to
     syncBindingSnapshot(entry, placed.snapshot)
-    if (placed.grant) this.#applyGrant(entry, placed.grant)
+    if (placed.grant) applyGrant(entry, placed.grant)
     return 0
   }
   #drainCleanupFailures(errors: unknown[]): void {

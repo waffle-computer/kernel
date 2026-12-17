@@ -39,7 +39,7 @@ import {
   type Subscription,
 } from "./abi/poll.js"
 export type { PollSubscription, PollWakeRegistration }
-import { EINTR, EPIPE } from "../core/control/errno.js"
+import { EINTR } from "../core/control/errno.js"
 import { MAIN_IMAGE, ParkLaneWord } from "../core/control/park-lane.js"
 import { PID_MAX } from "./identity.js"
 import { ExecutionUnwind } from "../core/unwind.js"
@@ -49,7 +49,6 @@ import {
   describeResource,
   type Descriptor,
   type DescriptorTable,
-  type Resource,
   type Readiness,
   type Stream,
 } from "../core/descriptors.js"
@@ -58,7 +57,7 @@ import {
   withDescriptor,
   type OpenedDescriptor,
 } from "../core/wasi/descriptor-call.js"
-import { statusFlags } from "../core/wasi/status-flags.js"
+import { transferBytes, transferFileBytes, type TransferHost } from "./abi/transfer.js"
 import { DescriptorSlotChanged } from "../core/relay/endpoint.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import type { FileSystem } from "../core/filesystem.js"
@@ -278,13 +277,6 @@ interface NonblockingFileSystem extends FileSystem {
   ioPending?(handle: number, writing: boolean): boolean
   readiness?(request: number): { ready: boolean } | undefined
 }
-interface NonblockingStream extends Stream {
-  readonly notification?: Int32Array
-  tryRead?(chunks: readonly Uint8Array[]): number
-  tryWrite?(chunks: readonly Uint8Array[]): number
-  registerWake?(wake: Int32Array): (() => void) | void
-}
-type FileResource = Extract<Descriptor["resource"], { kind: "file" }>
 /** Publishes one spawn on the caller's process owner and returns its ticket. */
 export type OwnerSpawnRequester = (parentPid: number, request: SpawnRequest) => OwnerSpawnTicket
 /** The service's own process owner, or none when the service has no `requestSpawn`. */
@@ -394,7 +386,6 @@ const READ = 1n << 1n,
 const DESCRIPTOR_CLOEXEC = 1,
   DUP_EXACT = 2
 const FAULT = 21,
-  ISDIR = 31,
   NOSYS = 52,
   NOTCAPABLE = 76
 // A leading BOM is a filename character, not a byte-order marker to strip.
@@ -1306,7 +1297,7 @@ export class ProcessABI {
     const bytes = this.span(ptr, length)
     if (entry.resource.kind === NodeKinds.FILE && typedArrayLength(bytes) !== 0) {
       try {
-        return this.fileIO(write, entry.resource, bytes)
+        return transferFileBytes(this.options.fs, write, entry.resource, bytes)
       } catch (error) {
         if (!isInstance(error, DescriptorSlotChanged)) throw error
       }
@@ -1314,57 +1305,18 @@ export class ProcessABI {
     let transferred = 0
     const { descriptors } = this.options
     const error = withDescriptor(descriptors, fd >>> 0, write ? WRITE : READ, (entry) => {
-      transferred = this.transfer(write, entry.resource, ptr, length)
+      transferred = transferBytes(
+        this.transferHost(),
+        write,
+        entry.resource,
+        this.span(ptr, length),
+      )
       return 0
     })
     return error === 0 ? transferred : -error
   }
-  private transfer(write: boolean, resource: Resource, ptr: number, length: number): number {
-    // `withDescriptor` already refused a path-only descriptor, which has no right to transfer.
-    if (resource.kind === NodeKinds.PATH) return -ProcessErrno.BADF
-    if (resource.kind === NodeKinds.DIRECTORY) return -ISDIR
-    const bytes = this.span(ptr, length)
-    // An empty socket write still sends, and kernel event FDs require exact minimum byte sizes (EINVAL).
-    const kernelDevice = resource.kind === NodeKinds.DEVICE && resource.kernelHandle !== undefined
-    if (
-      typedArrayLength(bytes) === 0 &&
-      !kernelDevice &&
-      (!write || resource.kind !== NodeKinds.SOCKET)
-    ) {
-      return 0
-    }
-    if (resource.kind === NodeKinds.FILE) return this.fileIO(write, resource, bytes)
-    const stream: NonblockingStream = resource
-    if (write && stream.tryWrite) {
-      const result = stream.tryWrite([bytes])
-      if (
-        result === -EPIPE &&
-        !stream.suppressSigpipe &&
-        (stream.kind === NodeKinds.PIPE || stream.kind === NodeKinds.SOCKET)
-      ) {
-        this.options.raiseSigpipe?.()
-      }
-      return result
-    }
-    if (!write && stream.tryRead) return stream.tryRead([bytes])
-    // readiness describes availability, not whether read/write may enter a blocking callback.
-    // A terminal backed only by preview1 stdin must opt into the immediate I/O contract.
-    return stream.kind === NodeKinds.TERMINAL ? -ProcessErrno.AGAIN : -NOSYS
-  }
-  private fileIO(write: boolean, resource: FileResource, bytes: Uint8Array): number {
-    const fs: NonblockingFileSystem = this.options.fs
-    if (!write) {
-      return fs.tryRead ? fs.tryRead(resource.handle, [bytes]) : fs.read(resource.handle, [bytes])
-    }
-    const liveFlags = statusFlags(fs, resource.handle)
-    const isAppend = liveFlags !== undefined ? (liveFlags & 1) !== 0 : resource.append
-    if (isAppend) {
-      const result = fs.tryAppend
-        ? fs.tryAppend(resource.handle, [bytes])
-        : fs.append(resource.handle, [bytes])
-      return typeof result === "number" ? result : result.written
-    }
-    return fs.tryWrite ? fs.tryWrite(resource.handle, [bytes]) : fs.write(resource.handle, [bytes])
+  private transferHost(): TransferHost {
+    return { fs: this.options.fs, raiseSigpipe: this.options.raiseSigpipe }
   }
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
