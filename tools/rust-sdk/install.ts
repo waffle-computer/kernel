@@ -11,7 +11,8 @@ import { withStopSignal } from "./stop-signal.ts"
 const crate = "tools/rust-sdk/cargo-waffle"
 const host = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: ".build/cargo-waffle" } }
 const offline = ["--locked", "--offline"]
-const suites = ["target", "mixed", "abi", "unix", "threads", "external"].map(
+/** The suites `test:rust-sdk` runs. */
+export const RUST_SDK_SUITES = ["target", "mixed", "abi", "unix", "threads", "external"].map(
   (suite) => `tools/rust-sdk/${suite}.test.ts`,
 )
 
@@ -95,7 +96,7 @@ async function testRustSdk(signal: AbortSignal) {
     )
     const executable = await install(directory, signal)
     // One Bun process runs every suite; each test's own cap names a hung test before this one.
-    await runReported([process.execPath, "test"].concat(suites), {
+    await runReported([process.execPath, "test"].concat(RUST_SDK_SUITES), {
       cwd: root,
       signal,
       env: { ...process.env, WAFFLE_TEST_HOST: executable },

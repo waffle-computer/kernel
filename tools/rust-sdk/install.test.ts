@@ -163,6 +163,8 @@ test.skipIf(process.platform === "win32")(
     const started = join(directory, "started")
     const terminated = join(directory, "terminated")
     const rustup = join(directory, "rustup")
+    const stop = new AbortController()
+    let installed: Promise<unknown> | undefined
     try {
       await writeFile(
         rustup,
@@ -177,8 +179,10 @@ wait
       const install = startOwned([process.execPath, join(import.meta.dir, "install-nightly.ts")], {
         env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
         output: "pipe",
+        signal: stop.signal,
         timeoutMs: CHILD_LIMIT_MS,
       })
+      installed = install.result
       await untilObserved(async () => existsSync(started), "fake rustup start", CHILD_LIMIT_MS)
       // Only the installer gets the signal. The owner's own teardown of what is left is SIGKILL,
       // which the fake rustup's trap would not survive to record.
@@ -188,6 +192,9 @@ wait
       expect(exitCode).not.toBe(0)
       expect(await readFile(terminated, "utf8")).toBe("toolchain install\n")
     } finally {
+      // A failed test may leave the installer running, and it runs the rustup in this directory.
+      stop.abort()
+      await Promise.allSettled([installed])
       await rm(directory, { recursive: true, force: true })
     }
   },

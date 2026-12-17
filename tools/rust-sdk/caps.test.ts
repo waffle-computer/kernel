@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { OWNED_CLEANUP_MS } from "../../packages/waffle/scripts/owned-command.ts"
+import { DESCRIBE_MS } from "../../packages/waffle/testing/browser-processes.ts"
 import { root } from "./cache.ts"
 import {
   CargoCap,
@@ -51,7 +52,7 @@ test("every command of a test ends, with its cleanup, before the test's cap", ()
 
 test("a hung test ends before the run's cap, and the hang report before the run is stopped", () => {
   expect(TEST_CAP_MS).toBeLessThan(SUITES_CAP_MS)
-  expect(LIST_CAP_MS).toBeLessThan(REPORT_MS)
+  expect(LIST_CAP_MS + DESCRIBE_MS).toBeLessThan(REPORT_MS)
 })
 
 test("every command of the CI step ends before the step's cap, and the step before the job's", () => {
