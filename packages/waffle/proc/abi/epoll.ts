@@ -53,21 +53,16 @@ import {
   selectEventWaitWord,
   type EventAbiHost,
 } from "./event-streams.js"
+import { hostErrorErrno } from "./host-error.js"
 import type { SignalHandlerBackend } from "./signal-handlers.js"
 import { enterTemporaryMask, FORK_LANDING_PENDING, leaveTemporaryMask } from "./temporary-mask.js"
 
-const EPOLL_PWAIT_IMPORT = "runtime_proc.epoll_pwait"
 const OUT_COUNT_BYTES = 4
 
 export interface EpollAbiHost extends EventAbiHost {
   readonly span: (ptr: number, length: number) => Uint8Array
   readonly signalBackend: SignalHandlerBackend
   readonly hasPendingLanding: () => boolean
-  /**
-   * The positive errno for an error import `name` threw. Guest exit, a default signal action and
-   * a handler's `siglongjmp` are control flow and rethrow.
-   */
-  readonly failureErrno: (name: string, error: unknown) => number
   readonly nowNs?: (clockId: SupportedClock) => bigint
 }
 
@@ -301,7 +296,7 @@ function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWai
 
 /**
  * A host error in the wait becomes its errno here, so it returns through the caller's mask
- * restore. Guest exit and a handler's `siglongjmp` rethrow and never restore it.
+ * restore. Every other throw propagates: nothing may write or wait while the mask is installed.
  */
 function waitEpollErrno(
   host: EpollAbiHost,
@@ -311,7 +306,9 @@ function waitEpollErrno(
   try {
     return waitEpoll(host, events, call)
   } catch (error) {
-    return -host.failureErrno(EPOLL_PWAIT_IMPORT, error)
+    const errno = hostErrorErrno(error)
+    if (errno === undefined) throw error
+    return -errno
   }
 }
 

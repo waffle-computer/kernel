@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { EFAULT, EINTR, EIO, ENOMEM, ENOSYS, EPERM, EPIPE } from "../core/control/errno.js"
+import { EFAULT, EINTR, ENOMEM, ENOSYS, EPERM, EPIPE } from "../core/control/errno.js"
 import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import {
@@ -54,6 +54,7 @@ import {
   NET_SHUT_RD,
   NET_SHUT_WR,
 } from "../browser/net/socket-lane-layout.js"
+import { ContinuationFailure } from "../browser/worker/completion.js"
 import { ProcessABI } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import {
@@ -1221,7 +1222,6 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       readonly onWait?: () => void
       /** A secondary's park-lane hint word, which its signal view carries. */
       readonly threadSignal?: Int32Array
-      readonly diagnostic?: (data: Uint8Array) => void
     } = {},
   ) {
     const memory = new WebAssembly.Memory({ initial: 1 })
@@ -1345,7 +1345,6 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       park,
       signalClaim: options.signalClaim ?? SignalClaim.MAIN,
       signalDispatcher: options.dispatcher,
-      diagnostic: options.diagnostic,
       wait: () => {
         options.onWait?.()
       },
@@ -1546,28 +1545,20 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
   const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
   const USR2_BIT = 1n << BigInt(Signal.SIGUSR2 - 1)
   const hostFailures = [
-    ["filesystem error", () => new FilesystemError(EPIPE), EPIPE, []],
-    ["process error", () => new ProcessError(ProcessErrno.PERM, "refused"), EPERM, []],
-    ["failed allocation", () => new RangeError("Array buffer allocation failed"), ENOMEM, []],
-    [
-      "unclassified error",
-      () => new TypeError("service went away"),
-      EIO,
-      ["[wasi] runtime_proc.epoll_pwait failed: TypeError: service went away\n"],
-    ],
+    ["filesystem error", () => new FilesystemError(EPIPE), EPIPE],
+    ["process error", () => new ProcessError(ProcessErrno.PERM, "refused"), EPERM],
+    ["failed allocation", () => new RangeError("Array buffer allocation failed"), ENOMEM],
   ] as const
   const waits = [
     ["blocking", -1n],
     ["zero-timeout", 0n],
   ] as const
-  const decoder = new TextDecoder()
 
-  for (const [failure, createError, errno, reports] of hostFailures) {
+  for (const [failure, createError, errno] of hostFailures) {
     for (const [wait, timeoutNs] of waits) {
       test(`epoll_pwait restores the caller's mask after a ${failure} in a ${wait} wait and delivers what it lets in`, () => {
         // The caller blocks USR2. The wait blocks USR1 instead, which arrives before the failure.
         const handlerMasks: bigint[] = []
-        const diagnostics: string[] = []
         let harness!: ReturnType<typeof makeEpollAbiHarness>
         const dispatcher = new SignalDispatcher({
           signalView: () => harness.abi.signalView,
@@ -1580,7 +1571,6 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
         })
         harness = makeEpollAbiHarness({
           dispatcher,
-          diagnostic: (data) => diagnostics.push(decoder.decode(data)),
           onWaitPoll: () => {
             requestSignal(harness.signals, Signal.SIGUSR1, true)
             expect(signalMask(harness.signals.signalState)).toBe(USR1_BIT)
@@ -1603,9 +1593,64 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
         expect(rc).toBe(-errno)
         expect(signalMask(signalState)).toBe(USR2_BIT)
         expect(handlerMasks).toEqual([USR2_BIT])
-        expect(diagnostics).toEqual([...reports])
       })
     }
+  }
+
+  for (const [wait, timeoutNs] of waits) {
+    test(`epoll_pwait rethrows an error without an errno from a ${wait} wait`, () => {
+      const bug = new TypeError("service went away")
+      const harness = makeEpollAbiHarness({
+        onWaitPoll: () => {
+          throw bug
+        },
+      })
+      new DataView(harness.memory.buffer).setBigUint64(64, USR1_BIT, true)
+      const epfd = harness.abi.imports.epoll_create1!(0)
+      const call = () =>
+        harness.abi.imports.epoll_pwait!(epfd, 256, 4, timeoutNs as unknown as number, 64, 128)
+      expect(call).toThrow(bug)
+    })
+  }
+
+  const brokenHandlers = [
+    [
+      "a forbidden import during a fork landing",
+      (abi: ProcessABI) => {
+        abi.markLandingPending()
+        abi.imports.epoll_create1!(0)
+      },
+      "pending fork landing",
+    ],
+    [
+      "a failed continuation",
+      () => {
+        throw new ContinuationFailure("replay diverged")
+      },
+      "replay diverged",
+    ],
+  ] as const
+  for (const [cause, breakWorker, message] of brokenHandlers) {
+    test(`epoll_pwait does not turn ${cause} in a handler into an errno`, () => {
+      let harness!: ReturnType<typeof makeEpollAbiHarness>
+      const dispatcher = new SignalDispatcher({
+        signalView: () => harness.abi.signalView,
+        checkFatal: () => {},
+      })
+      dispatcher.bind(() => {
+        takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
+        breakWorker(harness.abi)
+        return DispatchFlags.RAN
+      })
+      harness = makeEpollAbiHarness({ dispatcher })
+      const { signalState, interrupt } = harness.signals
+      setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+      const epfd = harness.abi.imports.epoll_create1!(0)
+      requestSignal(harness.signals, Signal.SIGUSR1, true)
+      const call = () =>
+        harness.abi.imports.epoll_pwait!(epfd, 256, 4, -1n as unknown as number, 64, 128)
+      expect(call).toThrow(message)
+    })
   }
 
   test("epoll_pwait on a secondary restores the thread's own mask after a host error", () => {
