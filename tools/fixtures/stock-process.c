@@ -1,6 +1,10 @@
+#define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +21,12 @@ int main(void) {
   assert(dup2(fd, 10) == -1 && errno == ENOTSUP);
   int ends[2];
   assert(pipe(ends) == -1 && errno == ENOTSUP);
+  struct rlimit limit;
+  assert(getrlimit(RLIMIT_NOFILE, &limit) == -1 && errno == ENOSYS);
+  struct pollfd output = {.fd = fd, .events = POLLOUT};
+  sigset_t blocked;
+  assert(sigfillset(&blocked) == 0);
+  assert(ppoll(&output, 1, NULL, &blocked) == -1 && errno == ENOSYS);
   const struct timespec interval = {.tv_nsec = 1000000};
   assert(nanosleep(&interval, NULL) == 0);
   struct timespec deadline;
