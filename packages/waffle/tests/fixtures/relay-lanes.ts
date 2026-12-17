@@ -111,7 +111,7 @@ export interface RemoteLane {
 }
 
 /** A pipe a lane installed: its read and write ends at their slot numbers. */
-interface RelayPipe {
+export interface RelayPipe {
   readonly read: number
   readonly write: number
   readonly controller: PipeController

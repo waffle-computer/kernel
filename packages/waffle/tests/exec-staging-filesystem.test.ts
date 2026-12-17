@@ -2285,7 +2285,11 @@ async function threadedSnapshot(secondary: boolean) {
   let retired = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => retired++ },
+    {
+      onLastRef: () => {
+        retired++
+      },
+    },
   )
   table.installAt(target, pipe, { cloexec: true })
   expect(pinning.pinSlot(target, SlotKind.PIPE)?.descId).toBe(pipe.slotDescId)
