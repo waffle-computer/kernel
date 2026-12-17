@@ -10,3 +10,5 @@ login_tty child: session-leader=1 foreground=1 ttyname=1 winsize=1 dev-tty=1
 login_tty: exited=1 code=0
 forkpty child: session-leader=1 foreground=1 ttyname=1 winsize=1 dev-tty=1
 forkpty: exited=1 code=0
+daemon: new-process=1 session-leader=1 root=1 null-stdio=111
+daemon caller: exited=1 code=0

@@ -1,7 +1,7 @@
 // Differential Linux-parity fixture for pseudoterminals, following the calls
 // terminal emulators and multiplexers make: posix_openpt, grantpt, unlockpt
 // and ptsname; the TIOCGPTLCK/TIOCSPTLCK lock; openpty with login_tty in a
-// child; forkpty; controlling-terminal acquisition; ttyname, the /dev/pts
+// child; forkpty; daemon; controlling-terminal acquisition; ttyname, the /dev/pts
 // listing and the /dev/fd, /proc/self/fd and /dev/std* link texts. Built
 // natively and with Waffle's continuation-fork profile; both print
 // libc-pty-parity.expected. Terminal numbers never reach the output.
@@ -108,12 +108,13 @@ static void check_multiplexer(void) {
 
   int lock = 1;
   check(ioctl(master, TIOCSPTLCK, &lock) == 0, "relock");
+  int relocked = lock_state(master);
   slave = open_slave(slave_path);
   const char *relocked_open = error_name(slave < 0 ? errno : 0);
   check(slave < 0 || close(slave) == 0, "close relocked slave");
   lock = 0;
   check(ioctl(master, TIOCSPTLCK, &lock) == 0, "unlock again");
-  say("relock: state=1 open=%s\n", relocked_open);
+  say("relock: state=%d open=%s\n", relocked, relocked_open);
 
   slave = open_slave(slave_path);
   check(slave >= 0, "open slave");
@@ -154,12 +155,12 @@ static void report_terminal(const char *label, const char *expected_name) {
   _exit(0);
 }
 
-// Reads the child's line from the master, without the terminal's CR.
-static void relay_line(int master) {
+// Reads the child's line from the master or a pipe, without the terminal's CR.
+static void relay_line(int from) {
   char line[LINE_MAX_BYTES];
   size_t used = 0;
   while (used < sizeof line - 1) {
-    ssize_t got = read(master, line + used, 1);
+    ssize_t got = read(from, line + used, 1);
     if (got < 0 && errno == EINTR)
       continue;
     check(got == 1, "read child line");
@@ -209,10 +210,37 @@ static void check_forkpty(void) {
   check(close(master) == 0, "close forkpty master");
 }
 
+// daemon() exits its caller with status 0 and goes on in a new process: a new
+// session, the root directory and /dev/null as its standard streams.
+static void check_daemon(void) {
+  int report[2];
+  check(pipe(report) == 0, "pipe");
+  pid_t caller = fork();
+  check(caller >= 0, "fork");
+  if (caller == 0) {
+    close(report[0]);
+    pid_t before = getpid();
+    if (daemon(0, 0) != 0)
+      _exit(3);
+    char cwd[PATH_MAX];
+    int root = getcwd(cwd, sizeof cwd) != NULL && !strcmp(cwd, "/");
+    dprintf(report[1], "daemon: new-process=%d session-leader=%d root=%d null-stdio=%d%d%d\n",
+            getpid() != before, getsid(0) == getpid(), root,
+            link_is("/proc/self/fd/0", "/dev/null"), link_is("/proc/self/fd/1", "/dev/null"),
+            link_is("/proc/self/fd/2", "/dev/null"));
+    _exit(0);
+  }
+  check(close(report[1]) == 0, "close report writer");
+  relay_line(report[0]);
+  reap(caller, "daemon caller");
+  check(close(report[0]) == 0, "close report");
+}
+
 int main(void) {
   check_multiplexer();
   check_std_links();
   check_login_tty();
   check_forkpty();
+  check_daemon();
   return 0;
 }

@@ -16,6 +16,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include "fixture.h"
+#include "live-threads.h"
 
 enum { HANDLERS = 3, LONG_SECONDS = 60, SETTLE_MS = 20, CHUNK = 4096, NOT_RETURNED = -2 };
 
@@ -368,16 +369,12 @@ static int committed(void) {
   return 0;
 }
 
-static void *finish(void *arg) {
-  atomic_store(&ready, 1);
-  return arg;
-}
+static void *finish(void *arg) { return arg; }
 
 /** An exited thread that is not yet joined takes the cancel and keeps its own result. */
 static int exited(void) {
-  atomic_store(&ready, 0);
   pthread_t thread = start(finish, &ready);
-  await_ready();
+  await_other_exits();
   int sent = pthread_cancel(thread);
   say("exited cancel %d result-kept %d\n", sent, join(thread) == &ready);
   return 0;

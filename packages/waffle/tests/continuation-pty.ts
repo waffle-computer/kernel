@@ -6,7 +6,7 @@ import {
   withContinuation,
 } from "./continuation-fork-cases.js"
 
-/** Its transcript is native Linux's, so one program covers forkpty and login_tty in real children. */
+/** Its transcript is native Linux's, so one program covers forkpty, login_tty and daemon in real children. */
 export const PTY_GUEST = "libc-pty-parity"
 
 const decoder = new TextDecoder()

@@ -84,9 +84,10 @@ fn check_multiplexer() {
             lock_state(master)
         );
         set_lock(master, 1);
+        let relocked = lock_state(master);
         let relocked_open = open_error(&slave_path);
         set_lock(master, 0);
-        println!("relock: state=1 open={relocked_open}");
+        println!("relock: state={relocked} open={relocked_open}");
 
         let slave = open_slave(&slave_path);
         check(slave >= 0, "open slave");

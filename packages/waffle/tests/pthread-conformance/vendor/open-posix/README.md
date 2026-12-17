@@ -3,7 +3,8 @@
 These programs come from the Open POSIX Test Suite as vendored in
 [waffle-computer/wasi-libc](https://github.com/waffle-computer/wasi-libc) under
 `test/open-posix-test-suite`, at commit `7275bde73b137c1f1b52ad843dd88b528e2b5f2a`. The suite is
-licensed under GPL-2.0 (its `COPYING`). They are test inputs only and are not part of the published
+licensed under GPL-2.0; [`COPYING`](COPYING) is its licence
+text, from the same commit. They are test inputs only and are not part of the published
 package. `../build.ts` compiles each one natively as the Linux oracle and for Wasm.
 
 `posix-<interface>-<test>.c` is `conformance/interfaces/pthread_<interface>/<test>.c`. `posixtest.h`

@@ -74,6 +74,9 @@ void check_value(size_t i, uint32_t actual) {
 _Static_assert((uintptr_t)SIG_DFL == 0, "default disposition");
 _Static_assert((uintptr_t)SIG_IGN == UINTPTR_MAX - 1, "ignored disposition");
 _Static_assert((uintptr_t)SIG_ERR == UINTPTR_MAX, "invalid disposition");
+// The Rust sigqueue is a wrapper, so the generated checks skip it. It passes the union by address
+// because C takes it by value and wasm32 passes a by-value union indirectly.
+CHECK_TYPE(&sigqueue, int (*)(pid_t, int, union sigval));
 _Static_assert(sizeof(siginfo_t) == 136, "siginfo_t size");
 _Static_assert(_Alignof(siginfo_t) == 8, "siginfo_t align");
 _Static_assert(offsetof(siginfo_t, si_pid) == 16, "siginfo_t.si_pid offset");

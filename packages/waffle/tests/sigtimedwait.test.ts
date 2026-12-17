@@ -70,6 +70,7 @@ function readRawSiginfo(view: DataView, ptr: number) {
     valLo: view.getUint32(ptr + 12, true),
     valHi: view.getUint32(ptr + 16, true),
     overrun: view.getInt32(ptr + 20, true),
+    uid: view.getUint32(ptr + 24, true),
   }
 }
 
@@ -263,6 +264,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
+      uid: 0,
     })
     expect(blockedPendingSignals(transport.signalState)).toBe(0n)
 
@@ -429,6 +431,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
+      uid: 0,
     })
 
     writeTimespec(dataView, timeoutPtr, 1n, 0)
@@ -503,6 +506,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
+      uid: 0,
     })
 
     // 2. Blocked POSIX timer on SIGALRM via real OwnerTimerStore + allowBlocked flag.
@@ -579,6 +583,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0x1234_5678,
       valHi: 0x9abc_def0,
       overrun: 3,
+      uid: 0,
     })
   })
 

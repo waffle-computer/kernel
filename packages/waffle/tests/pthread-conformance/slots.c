@@ -1,8 +1,8 @@
 // Threads that exit give their place back: a process at its thread cap that joins every thread,
 // canceled or not, or waits for its detached threads to finish, can start as many again at once.
 #include "fixture.h"
+#include "live-threads.h"
 #include <semaphore.h>
-#include <time.h>
 #include <spawn.h>
 #include <sys/wait.h>
 
@@ -66,18 +66,6 @@ static void canceled(void) {
   say("canceled %d threads in %d rounds\n", rounds * threads_per_round, rounds);
 }
 
-// The `Threads:` count of /proc/self/status: the process's threads that have not finished exiting.
-static int live_threads(void) {
-  FILE *status = fopen("/proc/self/status", "r");
-  REQUIRE(status != NULL);
-  char line[256];
-  int threads = -1;
-  while (threads < 0 && fgets(line, sizeof line, status)) sscanf(line, "Threads: %d", &threads);
-  REQUIRE(fclose(status) == 0);
-  REQUIRE(threads > 0);
-  return threads;
-}
-
 // Each round starts the cap's worth of threads right after the previous round's were joined.
 static void joined(int count) {
   pthread_t threads[threads_per_round];
@@ -124,12 +112,6 @@ static void reaped(void) {
   say("reaped %d threads one at a time\n", threads_per_round);
 }
 
-// A detached thread's exit is visible only in /proc: wait until each one finished exiting.
-static void await_detached_exits(void) {
-  const struct timespec pause = {.tv_nsec = 1000000};
-  while (live_threads() > 1) REQUIRE(nanosleep(&pause, NULL) == 0);
-}
-
 // Each round starts the cap's worth of detached threads once the previous round's have exited.
 static void detached(void) {
   pthread_attr_t attr;
@@ -142,7 +124,7 @@ static void detached(void) {
       REQUIRE(pthread_create(&thread, &attr, posts, NULL) == 0);
     }
     for (int i = 0; i < threads_per_round; i++) REQUIRE(sem_wait(&finished) == 0);
-    await_detached_exits();
+    await_other_exits();
   }
   REQUIRE(sem_destroy(&finished) == 0);
   REQUIRE(pthread_attr_destroy(&attr) == 0);

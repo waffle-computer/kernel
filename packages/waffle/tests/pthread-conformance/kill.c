@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "live-threads.h"
 #ifdef __wasi__
 int __waffle_thread_kill_hook(int local, int sig);
 #else
@@ -100,20 +101,18 @@ static int to_main(void) {
   return 0;
 }
 
-static void *finish(void *arg) {
-  __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
-  return arg;
-}
+static void *finish(void *arg) { return arg; }
 
 // An exited thread that is not yet joined reads as success in glibc, musl and Waffle.
 static int exited(void) {
   pthread_t thread;
   if (pthread_create(&thread, NULL, finish, NULL)) return 2;
-  while (!__atomic_load_n(&done, __ATOMIC_ACQUIRE)) tick();
-  for (int i = 0; i < 100; ++i) tick();
+  await_other_exits();
   printf("exited 0:%d usr1:%d\n", pthread_kill(thread, 0), pthread_kill(thread, SIGUSR1));
+  if (pthread_join(thread, NULL)) return 2;
+  // A thread that was still running would have handled the signal before its join.
   printf("hits %d\n", (int)hits);
-  return pthread_join(thread, NULL) ? 2 : 0;
+  return 0;
 }
 
 static void *linger(void *arg) {
