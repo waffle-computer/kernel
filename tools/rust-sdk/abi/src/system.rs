@@ -22,6 +22,48 @@ pub fn round_trip() {
         assert_eq!(*__errno_location(), ECHILD);
     }
     missing_command();
+    filesystems();
+    kernel_facts();
+}
+
+fn errno() -> c_int {
+    unsafe { *__errno_location() }
+}
+
+// statfs names procfs by path and through a path-only descriptor, which reads nothing.
+fn filesystems() {
+    unsafe {
+        let mut by_path: statfs = core::mem::zeroed();
+        assert_eq!(statfs(c"/proc".as_ptr(), &mut by_path), 0);
+        assert_eq!(by_path.f_type, PROC_SUPER_MAGIC);
+        let fd = open(c"/proc".as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+        assert!(fd >= 0);
+        let mut by_fd: statfs = core::mem::zeroed();
+        assert_eq!(fstatfs(fd, &mut by_fd), 0);
+        assert_eq!(by_fd.f_type, PROC_SUPER_MAGIC);
+        let mut byte = 0u8;
+        assert_eq!(read(fd, (&raw mut byte).cast(), 1), -1);
+        assert_eq!(errno(), EBADF);
+        assert_eq!(close(fd), 0);
+    }
+}
+
+fn kernel_facts() {
+    unsafe {
+        let mut info: sysinfo = core::mem::zeroed();
+        assert_eq!(sysinfo(&mut info), 0);
+        assert!(info.procs > 0 && info.mem_unit > 0 && info.totalram > 0);
+        let mut bytes = [0u8; 16];
+        let length = bytes.len();
+        assert_eq!(
+            getrandom(bytes.as_mut_ptr().cast(), length, GRND_NONBLOCK),
+            length as ssize_t
+        );
+        *__errno_location() = 0;
+        assert_eq!(syscall(0), -1);
+        assert_eq!(errno(), ENOSYS);
+    }
+    assert_eq!((SIGRTMIN(), SIGRTMAX()), (35, 64));
 }
 
 fn missing_command() {

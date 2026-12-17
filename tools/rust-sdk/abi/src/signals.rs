@@ -69,6 +69,8 @@ fn check_siginfo_accessors() {
         assert_eq!(info.si_pid(), 0x1234_5678);
         assert_eq!(info.si_uid(), 0x2345_6789);
         assert_eq!(info.si_status(), 0x3456_789a);
+        // The value and the status share one slot.
+        assert_eq!(info.si_value().sival_ptr as usize, 0x3456_789a);
     }
 }
 

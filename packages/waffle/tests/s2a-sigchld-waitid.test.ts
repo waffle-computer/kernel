@@ -4,7 +4,11 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { EFAULT, EINTR, EINVAL } from "../core/control/errno.js"
 import { failures } from "../proc/start-errno.js"
-import { DispatchFlags, RuntimeSignalFlags } from "../core/control/signal-restart.js"
+import {
+  DispatchFlags,
+  RAW_SIGINFO_BYTES,
+  RuntimeSignalFlags,
+} from "../core/control/signal-restart.js"
 import { ProcessABI } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
@@ -65,7 +69,6 @@ import { WorkerProcessClient } from "../proc/worker-client.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
-const RAW_SIGINFO_BYTES = 24
 const WAITID_OUT_BYTES = 20
 const SI_USER = 0
 
@@ -125,6 +128,7 @@ function readRawSiginfo(memory: WebAssembly.Memory, ptr: number) {
     siValLo: view.getUint32(12, true),
     siValHi: view.getUint32(16, true),
     siOverrun: view.getInt32(20, true),
+    siUid: view.getUint32(24, true),
   }
 }
 
@@ -857,6 +861,7 @@ describe("S2a: SIGCHLD, zero-window auto-reap, startup receipts, and canonical w
       siValLo: 0,
       siValHi: 0,
       siOverrun: 0,
+      siUid: 0,
     })
 
     // Blocking waitid interrupted by SA_RESTART handler that calls memory.grow() -> restarts,

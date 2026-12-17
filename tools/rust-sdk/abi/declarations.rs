@@ -23,6 +23,7 @@ pub fn c_name(name: &str) -> String {
         "i32" => "int32_t",
         "i64" => "int64_t",
         "DIR" | "fd_set" => name,
+        "sigval" => "union sigval",
         _ if name.ends_with("_t") => name,
         _ => return format!("struct {name}"),
     }
