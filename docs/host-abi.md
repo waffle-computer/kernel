@@ -1664,9 +1664,10 @@ raising `SIGPIPE`, and terminal background checks treat a secondary as blocking 
 [`runtime_proc.spawn`](#process-image-replacement).
 
 When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
-the signals pending on the thread join those pending on the process, as on Linux. Both take
-effect as the exec closes the old image, so a signal sent before the new program starts already
-meets its mask. A handler due on the thread runs before the exec begins.
+the signals pending on the thread join those pending on the process, as on Linux. Signals pending
+on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
+exec closes the old image, so a signal sent before the new program starts already meets its mask.
+A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member
 creates. Both always report every catchable signal blocked: blocking more succeeds and trying to

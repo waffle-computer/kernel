@@ -2,9 +2,14 @@ import { afterEach, expect, test } from "bun:test"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
 import { directoryState } from "../proc/directory.js"
+import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import type { OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import { encodeOwnerSignalDisposition, encodeOwnerSignalMask } from "../proc/owner/request-codec.js"
+import {
+  encodeOwnerSignalDisposition,
+  encodeOwnerSignalMask,
+  encodeOwnerSigqueue,
+} from "../proc/owner/request-codec.js"
 import { encodeOwnerThreadKill } from "../proc/owner/thread-codec.js"
 import { readOutcome } from "../proc/outcome.js"
 import {
@@ -24,6 +29,7 @@ afterEach(() => {
 })
 
 const SECONDARY_ID = 2
+const QUEUED_VALUE = 42
 const SUCCESSOR_CONTEXT = 7
 const bit = (...signals: number[]) =>
   signals.reduce((set, signal) => set | (1n << BigInt(signal - 1)), 0n)
@@ -81,7 +87,11 @@ async function execProcess() {
     dispose: (signal: number, mode: number) =>
       ask(f.main, encodeOwnerSignalDisposition(signal, mode)),
     sendThread: (signal: number) => ask(f.main, encodeOwnerThreadKill(SECONDARY_ID, signal)),
+    sendMain: (signal: number) =>
+      ask(secondary.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, signal)),
     sendProcess,
+    queueProcess: (signal: number) =>
+      ask(f.main, encodeOwnerSigqueue(f.child.pid, signal, QUEUED_VALUE)),
     setMask,
     seal,
     commit,
@@ -118,16 +128,56 @@ test("a signal sent between the seal and the commit meets the caller's mask", as
   expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGTERM))
 })
 
-test("a pending signal only main blocked acts on the new image", async () => {
+/** The process is stopped, so what becomes pending on it next cannot act before the exec does. */
+async function stoppedProcess() {
   const f = await execProcess()
   await f.setMask(f.main, bit(Signal.SIGTERM, Signal.SIGWINCH))
+  f.sendProcess(Signal.SIGSTOP)
+  return f
+}
+
+test("a pending signal that only main blocked acts on the new image", async () => {
+  const f = await stoppedProcess()
   f.sendProcess(Signal.SIGTERM)
   f.sendProcess(Signal.SIGWINCH)
   f.seal(f.secondary.key)
+  // The old main image changes its mask in its own Worker, which takes nothing from the exec.
+  expect(changeSignalMask(f.signalState, SignalMaskHow.BLOCK, bit(Signal.SIGUSR2)).fatal).toBe(0)
   expect(f.outcome()).toBeNull()
   expect(f.commit()).toBe(Signal.SIGTERM)
   expect(f.outcome()).toMatchObject({ code: Signal.SIGTERM })
   expect(blockedPendingSignals(f.signalState)).toBe(0n)
+})
+
+test("a queued signal that only main blocked acts on the new image", async () => {
+  const f = await stoppedProcess()
+  await f.queueProcess(Signal.SIGTERM)
+  f.seal(f.secondary.key)
+  expect(f.outcome()).toBeNull()
+  expect(f.commit()).toBe(Signal.SIGTERM)
+  expect(f.outcome()).toMatchObject({ code: Signal.SIGTERM })
+})
+
+test("a secondary's exec drops the signals pending on main alone", async () => {
+  const f = await execProcess()
+  const both = bit(Signal.SIGUSR1, Signal.SIGUSR2)
+  await f.setMask(f.main, bit(Signal.SIGTERM) | both)
+  await f.setMask(f.secondary.lane, both)
+  for (const signal of [Signal.SIGTERM, Signal.SIGUSR1, Signal.SIGUSR2]) await f.sendMain(signal)
+  f.sendProcess(Signal.SIGUSR1)
+  f.seal(f.secondary.key)
+  expect(f.commit()).toBe(0)
+  expect(f.outcome()).toBeNull()
+  expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGUSR1))
+})
+
+test("main's exec keeps the signals pending on main alone", async () => {
+  const f = await execProcess()
+  await f.setMask(f.main, bit(Signal.SIGTERM))
+  await f.sendMain(Signal.SIGTERM)
+  f.seal(MAIN_IMAGE)
+  expect(f.commit()).toBe(0)
+  expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGTERM))
 })
 
 test("main's exec keeps main's mask whatever its threads block", async () => {

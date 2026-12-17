@@ -47,7 +47,6 @@ import {
   pendingSignalBits,
   processKillPending,
   requestSignal,
-  setSignalDisposition,
   signalDisposition,
   signalMask,
   SignalMaskHow,
@@ -448,7 +447,9 @@ function applyManagedMaskSet(
   if (oldView) dataViewSetBigUint64(oldView, 0, change.previous, true)
   if (change.fatal) return { result: defaultSignal(change.fatal), previous: change.previous }
   if (set !== undefined) retargetNewlyBlocked(host, set & ~change.previous)
-  if (!host.inChildMode() && change.stop) {
+  if (change.stop && host.inChildMode())
+    return { result: defaultSignal(change.stop), previous: change.previous }
+  if (change.stop) {
     requestSignal(host.signalView.signals, change.stop, false)
     host.notifySignalPublished?.(change.stop)
     host.notifyLocalWake()
@@ -719,17 +720,13 @@ export function createManagedSignalBackend(
         host.afterJobControlAction()
         return 0
       }
-      if (
-        setSignalDisposition(
-          host.signalView.signals.signalState,
-          sig,
-          parsed.baseMode,
-          host.signalView.signals.interrupt,
-        )
-      ) {
-        return defaultSignal(sig)
-      }
-      return 0
+      const outcome = applySignalDisposition(
+        host.signalView.signals.signalState,
+        sig,
+        parsed.baseMode,
+        host.signalView.signals.interrupt,
+      )
+      return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
   const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>

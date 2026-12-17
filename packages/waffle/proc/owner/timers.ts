@@ -813,6 +813,22 @@ export class OwnerTimerStore {
     return this.processes.get(logicalPid)?.queuedValues.get(signo)?.code === SiCode.SI_TKILL
   }
 
+  /**
+   * A secondary's exec ends the main image, and its own pending signals go with it. A delivery to
+   * the process that is pending beside one keeps its own bit or its own queued siginfo.
+   */
+  dropMainDirected(logicalPid: number, targetRow: DirectoryProcess): void {
+    const proc = this.processes.get(logicalPid)
+    if (!proc) return
+    const { signalState, interrupt } = targetRow.signals
+    for (const signo of proc.queuedValues.keys()) {
+      if (!this.mainDirected(logicalPid, signo)) continue
+      proc.queuedValues.delete(signo)
+      if (!hasQueued(proc, signo)) clearQueuedPendingBit(signalState, signo, interrupt)
+    }
+    this.pruneEmpty(logicalPid, proc)
+  }
+
   /** Secondary `key` retired: its pending signals go with it. */
   dropThreadSignals(key: number): void {
     this.threadSignals.delete(key)
