@@ -1,26 +1,27 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { SharedFilesystem } from "../browser/shared-fs.js"
-import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
-import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { OwnerLossReason } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
-import { testOpfsWorker } from "./fixtures/opfs-worker.js"
-import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import {
+  failedState,
+  lockReleased,
+  openOpfsVolume,
+  type OpenVolume,
+} from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
-const Kernel = kernelWorkerClass()
 const dec = new TextDecoder()
 /** A volume's whole `meta`: two superblock slots and the open-intent token. */
 const META_SIZE = OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES
@@ -28,38 +29,10 @@ const META_SIZE = OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES
 const FOREIGN_META = new Uint8Array(META_SIZE).fill(0x5a)
 /** The open-intent token each engine-level volume opens with. */
 const TOKEN_BYTE = 1
-/** How long a lost volume may take to let its lock go, and how often the test looks. */
-const LOCK_WAIT_MS = 10_000
-const LOCK_POLL_MS = 10
 /** Writes and checkpoints an unchanged volume goes through. */
 const ROUNDS = 4
 
-interface OpenVolume {
-  readonly fs: SharedFilesystem
-  readonly losses: OwnerLoss[]
-}
-
-function open(name: string): OpenVolume {
-  const fs = new SharedFilesystem({
-    worker: () => new Kernel() as unknown as Worker,
-    opfsIo: testOpfsWorker,
-    storage: "opfs",
-    name,
-  })
-  const losses: OwnerLoss[] = []
-  fs.onOwnershipLost = (loss) => losses.push(loss)
-  cleanup.push(() => fs.dispose())
-  return { fs, losses }
-}
-
-function failed(fs: SharedFilesystem): Promise<SharedFilesystemState> {
-  if (fs.state.status === "failed") return Promise.resolve(fs.state)
-  const seen = Promise.withResolvers<SharedFilesystemState>()
-  fs.onStateChange = (state) => {
-    if (state.status === "failed") seen.resolve(state)
-  }
-  return seen.promise
-}
+const open = (name: string) => openOpfsVolume(cleanup, name)
 
 function disks(storage: FakeBrowserStorage): FakeOpfsDirectory {
   const found = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
@@ -94,7 +67,7 @@ async function checkpointLoses(volume: OpenVolume): Promise<void> {
   const error = await rejection(volume.fs.sync())
   expect(error).toBeInstanceOf(VfsOwnerLostError)
   expect((error as Error).message).toContain("is gone")
-  await failed(volume.fs)
+  await failedState(volume.fs)
   expect(volume.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
 }
 
@@ -358,15 +331,6 @@ test("an unchanged volume never reports a loss", async () => {
   expect(await names(disks(storage))).toEqual([volume.dir])
 })
 
-/** Resolves once nothing holds the Web Lock `name`; a hang cap fails it after `LOCK_WAIT_MS`. */
-async function released(storage: FakeBrowserStorage, name: string): Promise<void> {
-  const deadline = performance.now() + LOCK_WAIT_MS
-  while (storage.locks.held(name)) {
-    if (performance.now() > deadline) throw new Error(`${name} is still held`)
-    await Bun.sleep(LOCK_POLL_MS)
-  }
-}
-
 /** Whether `path` is some volume's `meta` under the disks root. */
 function isVolumeMeta(path: string): boolean {
   return path.startsWith(`${DISKFS_OPFS_ROOT}/`) && path.endsWith(`/${DISKFS_OPFS_META}`)
@@ -380,7 +344,7 @@ test("storage-lost releases the workspace lock", async () => {
 
   await checkpointLoses(volume)
   // The volume closes its handles on the old files, then lets the lock go, on its own.
-  await released(storage, workspaceLockName(volume.dir))
+  await lockReleased(storage, workspaceLockName(volume.dir))
 })
 
 test("storage lost while the filesystem starts rejects its startup with OWNER_LOST", async () => {

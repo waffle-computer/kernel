@@ -194,7 +194,9 @@ When the budget runs out and every failure was contention, startup fails with `V
 `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and message and the OPFS
 file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
-error.
+error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
+fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
+for a site whose OPFS stays broken until the browser restarts.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first, a coordinating owner asks it to let go through `requestTakeover`, or
@@ -216,7 +218,7 @@ Older volumes whose `meta` ends after the superblocks have no token yet and gain
 change; a parked owner never matches a missing token.
 
 A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
-removes a file in the volume directory, the I/O worker reads `meta` through the handle it opened it
+removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
 with and compares every byte with what it read at open and has written since, the token included. A
 `meta` that is gone or was replaced ends the runtime's ownership with reason `"storage-lost"`; see
 [Storage ownership](storage.md#storage-cleared-under-a-live-runtime).
