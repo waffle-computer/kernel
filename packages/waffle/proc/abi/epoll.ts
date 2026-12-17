@@ -214,6 +214,7 @@ function waitEpollBlocking(
   deadlineNs: bigint | undefined,
   callerFlags: number,
   readNow: (clockId: SupportedClock) => bigint,
+  masked: boolean,
 ): WaitLoopOutcome<EpollWaitPollResult> {
   const watchToken = events.nextWaitToken()
   let enrolled = false
@@ -227,6 +228,7 @@ function waitEpollBlocking(
     checkFatal: host.checkFatal ?? host.checkActive,
     parkIfStopped: host.parkIfStopped,
     isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
+    readyBeforeSignal: masked,
     deadlineNs,
     nowMonoNs: () => readNow(CLOCK_MONOTONIC),
     probe: () => {
@@ -307,6 +309,7 @@ export function runEpollPwait(
         deadlineNs,
         callerFlags,
         readNow,
+        oldMask !== undefined,
       )
       if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
       return waited
