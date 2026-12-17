@@ -22,6 +22,7 @@ import {
   TimerNotify,
   type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
+import { PendingSignals } from "../proc/owner/thread-signals/store.ts"
 import {
   createOwnerTimerStore,
   type TimerClockHooks,
@@ -730,7 +731,8 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
         scheduled.delete(handle as unknown as number)
       },
     }
-    const timers = createOwnerTimerStore(() => ownerRoot, {}, clock)
+    const pending = new PendingSignals()
+    const timers = createOwnerTimerStore(() => ownerRoot, pending, {}, clock)
     cleanups.push(() => timers.dispose())
 
     // Block SIGALRM (DEFAULT disposition) and observe blocked wakeup on ownerPark.
@@ -757,9 +759,9 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(Atomics.load(ownerPark, 0)).toBeGreaterThan(parkBeforeTimer)
     expect(controlLoad(ownerRow.signals.interrupt, 0)).toBe(0)
     // Regular claim_signal (allowBlocked = false) must NOT claim a blocked timer signal.
-    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
+    expect(pending.claim(ownerRow, Signal.SIGALRM)).toBeNull()
     // sigtimedwait (allowBlocked = true) DOES claim the blocked timer signal and clears the bit.
-    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+    expect(pending.claim(ownerRow, Signal.SIGALRM, true)).toEqual({
       code: SiCode.SI_TIMER,
       timerId: tid,
       sivalLo: 0xdead_beef,
