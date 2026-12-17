@@ -5,10 +5,10 @@
  *
  *   bun run bench:watch [--runs 9]
  */
-import { VfsEngine } from "../vfs/engine.js"
-import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
-import type { VfsRootedFilesystem } from "../vfs/rooted.js"
-import { RootBinding, type WatchBatch } from "../vfs/types.js"
+import { VfsEngine } from "../../vfs/engine.js"
+import { TmpfsBudget, TmpfsDriver } from "../../vfs/tmpfs.js"
+import type { VfsRootedFilesystem } from "../../vfs/rooted.js"
+import { RootBinding, type WatchBatch } from "../../vfs/types.js"
 
 const DEFAULT_RUNS = 9
 const VOLUME_BYTES = 256 * 1024 * 1024
@@ -60,7 +60,8 @@ const BENCHES: readonly Bench[] = [
 
 /** Keep the queue empty, as a live watcher does, so no run measures overflow handling. */
 async function drain(batches: AsyncIterable<WatchBatch>): Promise<void> {
-  for await (const _ of batches);
+  const reader = batches[Symbol.asyncIterator]()
+  while (!(await reader.next()).done) {}
 }
 
 async function measure(bench: Bench): Promise<number> {

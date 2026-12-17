@@ -7,9 +7,10 @@ import {
   type InodeId,
   type WatchBatch,
 } from "../vfs/types.js"
-import { WatchIndex, type IndexedWatch } from "../vfs/watch-index.js"
 import {
   VfsWatchManager,
+  WatchIndex,
+  type IndexedWatch,
   type MutationWatchEvent,
   type WatchSubscriptionOptions,
 } from "../vfs/watch.js"
