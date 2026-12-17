@@ -1,0 +1,11 @@
+ppoll signal: -1 EINTR handled=1 on-waiter=1 after=1
+ppoll cancel: canceled=1 cleanups=1
+ppoll early cancel: canceled=1 cleanups=2
+pselect signal: -1 EINTR handled=1 on-waiter=1 after=1
+pselect cancel: canceled=1 cleanups=1
+pselect early cancel: canceled=1 cleanups=2
+pselect on signals signal: -1 EINTR handled=1 on-waiter=1 after=1
+pselect on signals cancel: canceled=1 cleanups=1
+pselect on signals early cancel: canceled=1 cleanups=2
+poll on nothing cancel: canceled=1 cleanups=1
+poll on nothing early cancel: canceled=1 cleanups=2

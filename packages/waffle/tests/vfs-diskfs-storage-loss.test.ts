@@ -12,7 +12,7 @@ const DATA_BLOCKS = 512
  * reports itself faulted, and the call that met it rejects with the loss.
  */
 class LosingDisk extends FaultingMemoryDisk {
-  storageLoss: VfsOwnerLostError | undefined
+  loss: VfsOwnerLostError | undefined
   /** Hold the next root publication until `release`. */
   holdPublish = false
   /** Lose storage at the next extent reclaim. */
@@ -23,12 +23,12 @@ class LosingDisk extends FaultingMemoryDisk {
   private readonly entered = Promise.withResolvers<void>()
 
   get faulted(): boolean {
-    return this.storageLoss !== undefined
+    return this.loss !== undefined
   }
 
   lose(): VfsOwnerLostError {
-    this.storageLoss ??= new VfsOwnerLostError("Storage lost")
-    return this.storageLoss
+    this.loss ??= new VfsOwnerLostError("Storage lost")
+    return this.loss
   }
 
   /** Resolves once a publication waits at the hold. */
@@ -50,7 +50,7 @@ class LosingDisk extends FaultingMemoryDisk {
       this.entered.resolve()
       await this.held.promise
     }
-    if (this.storageLoss) throw this.storageLoss
+    if (this.loss) throw this.loss
     return super.publishRoot(expectedSequence, slot, bytes)
   }
 
@@ -60,13 +60,13 @@ class LosingDisk extends FaultingMemoryDisk {
   }
 
   override async readMeta(slot: 0 | 1, into: Uint8Array): Promise<void> {
-    if (this.storageLoss) throw this.storageLoss
+    if (this.loss) throw this.loss
     await super.readMeta(slot, into)
     if (this.loseAfterMetaReads > 0 && --this.loseAfterMetaReads === 0) this.lose()
   }
 
   override async read(address: BlockAddress, into: Uint8Array): Promise<void> {
-    if (this.storageLoss) throw this.storageLoss
+    if (this.loss) throw this.loss
     return super.read(address, into)
   }
 }
@@ -177,7 +177,7 @@ describe("diskfs storage loss", () => {
     disk.loseAfterMetaReads = 2
     const collected = await rejection(driver.collectGarbage())
     expect(collected).toBeInstanceOf(VfsOwnerLostError)
-    expect(collected).toBe(disk.storageLoss)
+    expect(collected).toBe(disk.loss)
     expect(await rejection(driver.sync(0n))).toBe(collected)
   })
 

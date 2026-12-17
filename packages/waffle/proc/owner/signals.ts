@@ -43,7 +43,6 @@ import {
   isJobControlSignal,
   PendingSource,
   processKillPending,
-  publishQueuedValue,
   QueuedValueAction,
   requestSignal,
   resetImageSignalsWithStop,
@@ -72,6 +71,7 @@ import {
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
+import { ProcessSet } from "./thread-signals/store.ts"
 import {
   addLogicalMember,
   removeLogicalMember,
@@ -549,7 +549,14 @@ export function deliverToCallerRow(
   signal: number,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  return deliverWithSiginfo(image.root, row, signal, tkillInfo(image, row), preSwept)
+  return deliverWithSiginfo(
+    image.root,
+    row,
+    ProcessSet.MAIN,
+    signal,
+    tkillInfo(image, row),
+    preSwept,
+  )
 }
 
 /** `tgkill`'s siginfo for a signal the caller sends within its own process. */
@@ -567,21 +574,22 @@ export function queueJobControlForMain(
   row: DirectoryProcess,
   signal: number,
 ): QueuedValueAction {
-  return publishSignalValue(image.root, row, signal, tkillInfo(image, row))
+  return publishSignalValue(image.root, row, ProcessSet.MAIN, signal, tkillInfo(image, row))
 }
 
 /**
- * Deliver `signal` to one process with the siginfo `sent` names, kept beside the pending signal
- * where `queueSignalValue` keeps it; every other delivery takes `kill`'s path and reads `SI_USER`.
+ * Deliver `signal` to one process with the siginfo `sent` names, kept in the process's `set` where
+ * `queueSignalValue` keeps it; every other delivery takes `kill`'s path and reads `SI_USER`.
  */
 function deliverWithSiginfo(
   root: OwnerRoot,
   target: DirectoryProcess,
+  set: ProcessSet,
   signal: number,
   sent: ClaimedQueuedValue,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  if (!queueSignalValue(root, target, signal, sent))
+  if (!queueSignalValue(root, target, set, signal, sent))
     return deliverOwnerTargets(root, [target], signal, false, preSwept, sent.pid)
   return settleOwnerDelivery(root, [target], signal, false, preSwept, [target.pid], new Set())
 }
@@ -810,43 +818,45 @@ export function serveGuestSigqueue(
     uid: image.caller.uid,
     value,
   }
-  return deliverWithSiginfo(image.root, target, sig, queued, preSwept)
+  return deliverWithSiginfo(image.root, target, ProcessSet.SHARED, sig, queued, preSwept)
 }
 
 /**
  * Keep a sender's siginfo (`sigqueue`'s value, `tgkill`'s sender) with its pending signal where
  * the target keeps it pending: blocked or handled. False leaves the delivery to `kill`'s path:
  * job-control signals, whose send-time effects that path applies, and whatever
- * `publishSignalValue` refuses. A signal that is already pending keeps its first delivery.
+ * `publishSignalValue` refuses. A signal already pending in `set` keeps its first delivery.
  */
 function queueSignalValue(
   root: OwnerRoot,
   target: DirectoryProcess,
+  set: ProcessSet,
   signal: number,
   value: ClaimedQueuedValue,
 ): boolean {
   if (isJobControlSignal(signal)) return false
-  return publishSignalValue(root, target, signal, value) !== QueuedValueAction.REFUSED
+  return publishSignalValue(root, target, set, signal, value) !== QueuedValueAction.REFUSED
 }
 
 /**
- * Publish `signal` with `value` as its siginfo where the target keeps it pending. Refused:
+ * Publish `signal` with `value` as its siginfo in `set` where the target keeps it pending. Refused:
  * uncatchable signals, default actions, ignored signals, threads, exited targets, and roots
- * without a queue owner.
+ * without a store.
  */
 function publishSignalValue(
   root: OwnerRoot,
   target: DirectoryProcess,
+  set: ProcessSet,
   signal: number,
   value: ClaimedQueuedValue,
 ): QueuedValueAction {
-  if (!root.timers || target.processKind === "thread") return QueuedValueAction.REFUSED
+  const store = root.pendingSignals
+  if (!store || target.processKind === "thread") return QueuedValueAction.REFUSED
   if (!isCatchableSignal(signal)) return QueuedValueAction.REFUSED
   if (isInitSignalIgnored(root, target, signal, false)) return QueuedValueAction.REFUSED
   if (readOutcome(target.signals.outcome) !== null) return QueuedValueAction.REFUSED
-  const action = publishQueuedValue(target.signals.signalState, signal, target.signals.interrupt)
+  const action = store.publishValue(target, set, signal, value)
   if (action === QueuedValueAction.REFUSED || action === QueuedValueAction.PENDING) return action
-  root.timers.queueValue(target.processIdentity.pid, signal, value)
   if (action === QueuedValueAction.HANDLED) controlNotify(target.signals.interrupt, 0)
   wakeRootParks(root, target.pid)
   root.onSignalPublished?.(target.pid, signal)
@@ -992,7 +1002,8 @@ export function serveExecCommit(
   }
   const logicalPid = state.processIdentity.pid
   const protectedInit = isProtectedInit(root, logicalPid)
-  root.timers?.clearQueuedOnExec(logicalPid, state)
+  root.timers?.clearPosixTimersOnExec(logicalPid)
+  root.pendingSignals?.demoteForExec(state)
   const { transport, primary } = transportWithPark(root, state)
   const { fatal, stop } = resetImageSignalsWithStop(
     state.signals.signalState,
@@ -1222,13 +1233,12 @@ export function serveClaimSignalfd(
   if (selfRow.processKind === "thread" || imageSignalClaim(image, selfRow) !== SignalClaim.MAIN) {
     return { result: 0, replyPayload: EMPTY_SIGNALFD_REPLY }
   }
-  const logicalPid = selfRow.processIdentity.pid
   const limit = Math.min(Math.max(0, maxRecords | 0), SIGNALFD_MAX_CLAIM_BATCH)
   const mask = store.get(ofdId)
   if (limit === 0 || mask === undefined || mask === 0n) {
     return { result: 0, replyPayload: EMPTY_SIGNALFD_REPLY }
   }
-  const timers = image.root.timers
+  const pending = image.root.pendingSignals
   const records: SignalfdRecord[] = []
   let activeMask = mask
   while (records.length < limit && activeMask !== 0n) {
@@ -1243,9 +1253,9 @@ export function serveClaimSignalfd(
       records.push(recordForStandardSignal(claimed.signal, claimed.sigchldInfoWord))
       continue
     }
-    const queued = timers?.claimQueuedSignal(logicalPid, selfRow, claimed.signal, true) ?? null
+    const queued = pending?.claim(selfRow, claimed.signal, true) ?? null
     if (!queued) {
-      if (!timers) activeMask &= ~(1n << BigInt(claimed.signal - 1))
+      if (!pending) activeMask &= ~(1n << BigInt(claimed.signal - 1))
       continue
     }
     records.push(recordForQueuedSignal(claimed.signal, queued))

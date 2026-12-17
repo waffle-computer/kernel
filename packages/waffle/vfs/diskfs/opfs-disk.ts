@@ -146,9 +146,9 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._faulted
   }
 
-  /** The volume's storage is gone: every later request fails with this error. */
-  get storageLoss(): VfsOwnerLostError | undefined {
-    return this._storageLoss
+  /** The volume's storage, or else its I/O Worker, is gone: every later request fails with this. */
+  get loss(): Error | undefined {
+    return this._storageLoss ?? this.lost
   }
 
   /** True once close() or the page's retirement ended the disk. */
@@ -391,7 +391,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     // disk had ended, has nothing left to fail.
     if (this.closed) return
     this.end("OPFS disk closed")
-    if (this.lost) throw this.lost
+    if (this.lost) throw this.loss
   }
 
   private end(message: string): void {
@@ -429,8 +429,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   private assertOpen(): void {
-    if (this._storageLoss) throw this._storageLoss
-    if (this.lost) throw this.lost
+    if (this.loss) throw this.loss
     if (this.closed) throw new VfsErrnoError(Errno.EIO, "OPFS disk is closed")
   }
 

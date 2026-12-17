@@ -4,7 +4,6 @@ import {
   scheduleTimeout,
   arrayFrom,
   isSharedArrayBuffer,
-  BigInt64ArrayConstructor,
   Int32ArrayConstructor,
   NumberConstructor,
   numberIsInteger,
@@ -12,12 +11,10 @@ import {
   mathMin,
   mathAbs,
   atomicsAdd,
-  mathClz32,
   atomicsCompareExchange,
   atomicsExchange,
   atomicsLoad,
   atomicsNotify,
-  atomicsOr,
   atomicsStore,
   atomicsWait,
   workerWrites,
@@ -57,7 +54,7 @@ import {
   allocatePipeBuffer,
   validLimit,
 } from "./pipe/control.js"
-import { RECORD_MASK, high, low, pack, recordCounter, ticketOrder } from "./pipe/cursor-word.js"
+import { high, low, recordCounter } from "./pipe/cursor-word.js"
 import {
   type PipePublicationRegistry,
   attachPipePublicationRegistry,
