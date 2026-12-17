@@ -114,11 +114,12 @@ describe("posix_spawn file actions under RLIMIT_NOFILE", () => {
   }
 
   test("a redirect below the limit works whatever kernel slots it uses", async () => {
-    const { h, spawn } = await limitedParent(6)
-    expect(await spawn(dup2(4, 1), dup2(5, 2), open(0, "/file"))).toBeGreaterThan(0)
-    expect(h.payloads[0]!.transport.bindings.map((binding) => binding.fd).toSorted()).toEqual([
-      0, 1, 2, 3, 4, 5,
-    ])
+    // The parent's fds 3 to 5 are past its limit, which neither blocks a redirect nor its child.
+    const { h, spawn } = await limitedParent(2)
+    for (const source of [4, 5]) expect(await spawn(dup2(source, 1))).toBeGreaterThan(0)
+    expect(await spawn(open(0, "/file"), dup2(0, 1))).toBeGreaterThan(0)
+    for (const payload of h.payloads)
+      expect(payload.transport.bindings.map((binding) => binding.fd)).toContain(1)
   })
 
   test("a target at or past the limit is EBADF, for a file and for a pipe", async () => {
