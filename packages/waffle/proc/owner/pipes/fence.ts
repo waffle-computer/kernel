@@ -1,11 +1,11 @@
-import { directoryState, directoryWake } from "../directory.js"
-import { atomicsLoad, atomicsWaitAsyncFor } from "../intrinsics.ts"
-import { readOutcome } from "../outcome.js"
-import { ProcessErrno, ProcessError } from "../types.js"
-import type { OwnerLaneView } from "./lane.js"
-import type { OwnerPipeDirectory } from "./pipe-directory.js"
-import type { OwnerImage } from "./spawn.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { directoryState, directoryWake } from "../../directory.js"
+import { atomicsLoad, atomicsWaitAsyncFor } from "../../intrinsics.ts"
+import { readOutcome } from "../../outcome.js"
+import { ProcessErrno, ProcessError } from "../../types.js"
+import type { OwnerLaneView } from "../lane.js"
+import type { OwnerPipeDirectory } from "./directory.js"
+import type { OwnerImage } from "../spawn.js"
+import { NodeKinds } from "../../../core/node-kinds.js"
 
 /** The owner faulted while a request waited: the turn ends with no disposition at all. */
 export class OwnerFaulted extends Error {

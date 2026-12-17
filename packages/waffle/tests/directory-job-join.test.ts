@@ -1,3 +1,4 @@
+import { OwnerLimits } from "../proc/owner/limits/store.js"
 import { expect, spyOn, test } from "bun:test"
 import { TaggedCells, controlCas, controlLoad } from "../proc/control.js"
 import {
@@ -27,7 +28,7 @@ import { TtyController } from "../proc/tty/controller.js"
 import { createLogicalStopStore } from "../proc/owner/stop.js"
 import { allocateTtyTable } from "../proc/tty/table.js"
 import { allocateOwnerRequestArea, OwnerLaneView } from "../proc/owner/lane.js"
-import { OwnerPipeDirectory } from "../proc/owner/pipe-directory.js"
+import { OwnerPipeDirectory } from "../proc/owner/pipes/directory.js"
 import { serveSpawn, type OwnerImage } from "../proc/owner/spawn.js"
 import { PipePublicationRegistry } from "../proc/pipes.js"
 import { createWorkerPipeCodec } from "../proc/worker-pipes.js"
@@ -146,6 +147,7 @@ function ownerImage(caller: WorkerProcessTransport): OwnerImage {
       ttys,
       jobControl: createLogicalStopStore(),
       spawnStartReceipts: new Map(),
+      limits: new OwnerLimits(),
       vfsAllocator: new SharedArrayBuffer(8),
     },
     handle: { directory: caller.directory, slot: caller.slot, pid: caller.pid },

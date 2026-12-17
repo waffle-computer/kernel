@@ -1,3 +1,4 @@
+import { OwnerLimits } from "../proc/owner/limits/store.js"
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { AttachmentJoins } from "../browser/process-broker/spawn-attachments.js"
@@ -22,7 +23,7 @@ import { KERNEL_FIFO_HOLDER_PID, ProcessIdentityAllocator } from "../proc/identi
 import { captureProcessObserver, createPresetDirectoryObservation } from "../proc/observation.js"
 import { claimOutcome, readOutcome, startStatus } from "../proc/outcome.js"
 import { allocateOwnerRequestArea, OwnerLaneView } from "../proc/owner/lane.js"
-import { OwnerPipeDirectory } from "../proc/owner/pipe-directory.js"
+import { OwnerPipeDirectory } from "../proc/owner/pipes/directory.js"
 import {
   serveSpawn,
   type OwnerImage,
@@ -95,6 +96,7 @@ function makeOwnerImage(capacity = 4, pidStart?: number, jobStart?: number) {
       ttys,
       jobControl: createLogicalStopStore(),
       spawnStartReceipts: new Map(),
+      limits: new OwnerLimits(),
     },
     handle: { directory: root.directory, slot: root.slot, pid: root.pid },
     generation: 1,

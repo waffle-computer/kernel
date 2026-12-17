@@ -33,11 +33,11 @@ import {
   MAX_OPEN_FDS_PER_PROCESS,
   OfdResourceKind,
   CanonicalOfd,
-  openRightsForAccess,
   type ProcessFdEntry,
   type ProcessFdTable,
   type FdSlotReservation,
 } from "../kernel/ofd.js"
+import { openRightsForAccess } from "../kernel/ofd-metadata.js"
 import type { FsContextTable } from "../kernel/process-table.js"
 import { okResponse, type HandledRequest } from "./page-replies.js"
 import {

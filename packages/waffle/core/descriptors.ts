@@ -205,6 +205,13 @@ export interface PipeRights {
   readonly writeBase: bigint
   readonly cloexec?: boolean
 }
+/** How a binding's kernel slot is placed at an exact number. */
+interface SlotPlacement {
+  /** Keep the source's handle bound beside the new binding. */
+  readonly retainExisting?: boolean
+  /** `RLIMIT_NOFILE` bounds the number: a guest's `dup2`, not a binding the process starts with. */
+  readonly limited?: boolean
+}
 /** Per-binding attributes a new descriptor starts with. */
 export interface DescriptorRights {
   rightsBase: bigint
@@ -810,7 +817,7 @@ export class DescriptorTable {
     target: number,
     duplicate = false,
     srcHandle?: FileHandle,
-    retainExisting = false,
+    { retainExisting = false, limited = false }: SlotPlacement = {},
   ): number {
     const control = this.#control
     if (!control) return 0
@@ -829,6 +836,7 @@ export class DescriptorTable {
     const placed = control.placeHandle(existing.handle, target, {
       cloexec: binding.cloexec,
       move: !shared,
+      limited,
       ...(replacedHandle === undefined ? {} : { replaced: replacedHandle }),
     })
     if (typeof placed === "number") return placed
@@ -1363,7 +1371,7 @@ export class DescriptorTable {
   }
   /** Plain dup: the lowest free descriptor, found from the allocator cursor. */
   dup(fd: number): number {
-    return this.dupFrom(fd, 0, false)
+    return this.#dupLowest(fd, undefined, false)
   }
   /**
    * Create a new alias of `source` with attenuated rights in a single atomic kernel turn
@@ -1384,9 +1392,13 @@ export class DescriptorTable {
     if (bound < 0) return bound
     return this.#commitAllocated(binding)
   }
-  /** F_DUPFD: bind the lowest free descriptor at or above `minimum`. Returns -EBADF, or -EMFILE
-   * when no descriptor at or above `minimum` is free. */
+  /** F_DUPFD: bind the lowest free descriptor at or above `minimum`. Returns -EBADF, -EMFILE
+   * when no descriptor at or above `minimum` is free, or -EINVAL when `minimum` is past the
+   * process's descriptor limit. */
   dupFrom(fd: number, minimum: number, cloexec: boolean): number {
+    return this.#dupLowest(fd, minimum, cloexec)
+  }
+  #dupLowest(fd: number, minFd: number | undefined, cloexec: boolean): number {
     const entry = this.#validate(fd)
     if (!entry) return -EBADF
     // Preopen discovery belongs to the binding, not the shared description.
@@ -1397,12 +1409,13 @@ export class DescriptorTable {
     })
     binding.resource = entry.resource
     if (this.#control) {
-      const bound = this.#bindKernelSlot(binding, true, bindingHandle(entry), { minFd: minimum })
+      const bound = this.#bindKernelSlot(binding, true, bindingHandle(entry), { minFd })
       if (bound >= 0) return this.#commitAllocated(binding)
       if (bound !== -EBADF && bound !== -ESTALE) return bound
       this.#evictStale(fd, entry)
       return -EBADF
     }
+    const minimum = minFd ?? 0
     const target = this.#findDupTarget(minimum)
     if (target < 0) return target
     binding.description.retain()
@@ -1448,7 +1461,9 @@ export class DescriptorTable {
     const replaced = mapGet(this.entries, target)
     let bound: number
     try {
-      bound = this.#bindKernelSlotAt(binding, target, true, bindingHandle(entry))
+      bound = this.#bindKernelSlotAt(binding, target, true, bindingHandle(entry), {
+        limited: true,
+      })
     } catch (error) {
       binding.description.drop()
       throw error
@@ -1459,7 +1474,8 @@ export class DescriptorTable {
         this.#evictStale(fd, entry)
         return -EBADF
       }
-      return bound
+      // `target` is past RLIMIT_NOFILE. dup2 reports EBADF, and the source stays open.
+      return bound === -EMFILE ? -EBADF : bound
     }
     if (replaced) this.#untrackBinding(replaced)
     this.#publish(target, binding)
@@ -1608,7 +1624,7 @@ export class DescriptorTable {
     binding.resource = source.resource
     const srcHandle = this.#ownHandleOf(source)
     const retainExisting = srcHandle !== undefined && ownValue(source, "handleReleased") === true
-    const bound = this.#bindKernelSlotAt(binding, fd, false, srcHandle, retainExisting)
+    const bound = this.#bindKernelSlotAt(binding, fd, false, srcHandle, { retainExisting })
     if (bound < 0) throw bindFailure(bound)
     this.#replace(fd, binding)
   }
@@ -1723,6 +1739,7 @@ export class DescriptorTable {
     const placed = control.placeHandle(handle, to, {
       cloexec: entry.cloexec,
       move: true,
+      limited: false,
       ...(replacedHandle === undefined ? {} : { replaced: replacedHandle }),
     })
     if (typeof placed === "number") return placed

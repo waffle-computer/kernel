@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { EINTR, EINVAL, EIO, EPERM, EPIPE, SUCCESS } from "../core/control/errno.js"
+import { ContinuationFailure } from "../browser/worker/completion.js"
+import { EINTR, EINVAL, ENOMEM, EPERM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import {
   SignalDispatchKind,
   type SignalDispatchResult,
@@ -41,7 +42,6 @@ interface PollHarness {
   readonly wasi: Wasi
   readonly view: DataView
   readonly log: string[]
-  readonly diagnostics: string[]
 }
 
 interface HarnessOptions {
@@ -52,12 +52,9 @@ interface HarnessOptions {
   readonly wait?: WasiOptions["wait"]
 }
 
-const decoder = new TextDecoder()
-
 function harness(options: HarnessOptions): PollHarness {
   const memory = new WebAssembly.Memory({ initial: 1 })
   const log: string[] = []
-  const diagnostics: string[] = []
   const dispatch = options.dispatch
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
     hasDispatcher: true,
@@ -74,7 +71,7 @@ function harness(options: HarnessOptions): PollHarness {
     preopens: {},
     stdout: () => {},
     stderr: () => {},
-    diagnostic: (data) => diagnostics.push(decoder.decode(data)),
+    diagnostic: () => log.push("diagnostic"),
     sleep: () => {},
     interruptPending: options.interruptPending ?? (() => false),
     signalDispatcher,
@@ -83,7 +80,7 @@ function harness(options: HarnessOptions): PollHarness {
   wasi.bindMemory(memory)
   const view = new DataView(memory.buffer)
   view.setBigUint64(SIGMASK, MASK, true)
-  return { wasi, view, log, diagnostics }
+  return { wasi, view, log }
 }
 
 function writeClock(view: DataView, timeoutNs: bigint, at = SUBS, userdata = USERDATA) {
@@ -217,17 +214,44 @@ test("a process error in the wait restores the mask and returns its errno", () =
   expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
 })
 
-test("any other host failure in the wait restores the mask and returns EIO with a diagnostic", () => {
+test("a failed host allocation in the wait restores the mask, writes nothing and returns ENOMEM", () => {
   const h = harness({})
   writeStream(h, () => {
-    throw new TypeError("service went away")
+    throw new RangeError("Array buffer allocation failed")
   })
-  expect(maskedPoll(h)).toBe(-EIO)
+  const result = maskedPoll(h)
   expect(h.log).toEqual([`swap ${MASK}`, "unwatch", `restore ${PREVIOUS}`, "deliver"])
-  expect(h.diagnostics).toEqual([
-    "[wasi] runtime_proc.ppoll failed: TypeError: service went away\n",
-  ])
+  expect(result).toBe(-ENOMEM)
 })
+
+test("an error without an errno propagates out of the wait unreported", () => {
+  const bug = new TypeError("service went away")
+  const h = harness({})
+  writeStream(h, () => {
+    throw bug
+  })
+  expect(() => maskedPoll(h)).toThrow(bug)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch"])
+})
+
+const brokenHandlers = [
+  ["a forbidden import during a fork landing", new Error("pending fork landing")],
+  ["a failed continuation", new ContinuationFailure("replay diverged")],
+] as const
+
+for (const [cause, failure] of brokenHandlers) {
+  test(`${cause} in a handler does not become an errno`, () => {
+    const h = harness({
+      interruptPending: () => true,
+      dispatch: () => {
+        throw failure
+      },
+    })
+    writeClock(h.view, NEVER_NS)
+    expect(() => maskedPoll(h)).toThrow(failure)
+    expect(h.log).toEqual([`swap ${MASK}`, "dispatch"])
+  })
+}
 
 test("a refused restore after a ready wait returns the restore's errno", () => {
   const h = harness({})

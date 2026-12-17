@@ -76,7 +76,7 @@ import {
   type ExactStagePlan,
   type ExactStageResource,
 } from "./exact-stage.js"
-import type { OwnerPipeDirectory } from "./pipe-directory.js"
+import type { OwnerPipeDirectory } from "./pipes/directory.js"
 import type { OwnerRequestBody, OwnerWireBinding } from "./request-codec.js"
 import type { TtyController } from "../tty/controller.js"
 import { TtyRole } from "../tty/table.js"
@@ -88,6 +88,7 @@ import {
   type SpawnStartReceiptStore,
 } from "./sigchld.js"
 import type { OwnerTimerStore } from "./timers.js"
+import type { ChangedLimits, OwnerLimits } from "./limits/store.js"
 import type { OwnerThreads } from "./threads.js"
 import { checkedRequest } from "./spawn-validate.js"
 import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
@@ -128,6 +129,8 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
+  /** Every process's resource limits but `RLIMIT_NOFILE` (`limits/store.ts`). */
+  readonly limits: OwnerLimits
   /** Thread membership, start permits and the main image of each process (`threads.ts`). */
   readonly threads?: OwnerThreads
   /** Serialized boot lifecycle state (sole writer: `ProcessOwner`). */
@@ -165,6 +168,8 @@ export interface OwnerForkReservation {
   readonly childContextKey?: ContextKey
   /** Child-opened TTY holds acquired during this fork reservation (`endpointId -> refCount`). */
   readonly childTtyHolds: Map<number, number>
+  /** The child's own resource limits once it changed one; `undefined` while they are its parent's. */
+  limits?: ChangedLimits
 }
 
 export const ContinuationKind = {
@@ -1587,6 +1592,9 @@ function commit(
       },
     )
     registerSpawnProcessTty(image, parent, prepared)
+    // After the last refusal: a spawn that fails leaves no limits behind.
+    if (prepared.processKind === "process")
+      image.root.limits.adopt(prepared.pid, image.root.limits.snapshot(parent.processIdentity.pid))
     const transport = buildOwnerLaunchTransport(
       image,
       reserved,

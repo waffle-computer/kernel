@@ -206,6 +206,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["claim_signal", fn([I32])],
   ["sigsuspend", fn([I32, I32])],
   ["sigtimedwait", fn([I32, I32, I32, I32])],
+  ["prlimit", fn([I32, I32, I32, I32])],
   ["itimer_get", fn([I32, I32])],
   ["itimer_set", fn([I32, I32, I32])],
   ["timer_create", fn([I32, I32, I32, I32, I32, I32])],

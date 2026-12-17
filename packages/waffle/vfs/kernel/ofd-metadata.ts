@@ -8,13 +8,59 @@ import {
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { OpenAccess } from "../../core/open-access.js"
+import { OpenAccess, type OpenAccessValue } from "../../core/open-access.js"
 import { endpointInode, SlotKind } from "../../core/slot-kind.js"
 import type { VfsOpenFile } from "../ofd.js"
 import type { CallerContext, PathStat } from "../types.js"
 import type { CanonicalOfd, CanonicalOfdResource } from "./ofd.js"
 import { OfdResourceKind } from "./ofd-resource-kind.js"
-import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK, STATUS_FLAG_SYNC } from "./slot-table.js"
+import {
+  FD_RIGHT_IOCTL,
+  FD_RIGHT_LOCK,
+  FD_RIGHT_POLL,
+  FD_RIGHT_READ,
+  FD_RIGHT_SEEK,
+  FD_RIGHT_SET_FLAGS,
+  FD_RIGHT_SOCK,
+  FD_RIGHT_SOCK_SHUTDOWN,
+  FD_RIGHT_STAT,
+  FD_RIGHT_SYNC,
+  FD_RIGHT_WRITE,
+  STATUS_FLAG_APPEND,
+  STATUS_FLAG_NONBLOCK,
+  STATUS_FLAG_SYNC,
+} from "./slot-table.js"
+
+/** Default full monotonic descriptor rights bitmask (Fuchsia/WASI-style attenuation). */
+export const FD_RIGHTS_ALL =
+  FD_RIGHT_READ |
+  FD_RIGHT_WRITE |
+  FD_RIGHT_SEEK |
+  FD_RIGHT_STAT |
+  FD_RIGHT_SYNC |
+  FD_RIGHT_LOCK |
+  FD_RIGHT_IOCTL |
+  FD_RIGHT_POLL |
+  FD_RIGHT_SOCK |
+  FD_RIGHT_SOCK_SHUTDOWN |
+  FD_RIGHT_SET_FLAGS
+
+/** Default kernel descriptor rights for an open of a regular file or directory. */
+export function openRightsForAccess(access: OpenAccessValue, includeIoctl = false): bigint {
+  // A path-only slot holds one right: `fstat`, and use as the directory of a `*at` call.
+  if (access === OpenAccess.PATH) return FD_RIGHT_STAT
+  let rights =
+    FD_RIGHT_SEEK |
+    FD_RIGHT_STAT |
+    FD_RIGHT_SET_FLAGS |
+    FD_RIGHT_LOCK |
+    FD_RIGHT_SYNC |
+    FD_RIGHT_POLL
+  if (includeIoctl && access !== OpenAccess.SEARCH) rights |= FD_RIGHT_IOCTL
+  if (access === OpenAccess.READ || access === OpenAccess.READWRITE) rights |= FD_RIGHT_READ
+  if (access === OpenAccess.WRITE || access === OpenAccess.READWRITE) rights |= FD_RIGHT_WRITE
+  return rights
+}
 
 const STATUS_FLAG_RDONLY = 0x0
 const STATUS_FLAG_WRONLY = 0x1

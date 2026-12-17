@@ -25,13 +25,14 @@ import {
 import { atomicsLoad, atomicsStore } from "../../proc/intrinsics/core.js"
 import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
-import { EBADF } from "../../core/control/errno.js"
+import { EBADF, EIO } from "../../core/control/errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import type { SyncWaitControl, VfsGuestClient } from "../transport/guest-client.js"
 import type { TerminalReply } from "../transport/guest-client-encoding.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { SerializedGuestWatchBatch, SerializedGuestWatchEntry } from "../transport/codec.js"
 import {
+  FileLimitFlagBit,
   LaneState,
   OpenFlagBit,
   openAccessFlags,
@@ -50,6 +51,11 @@ import { posixToWasiErrno, toWasiDirent, wasiErrnoFromError, type WasiDirent } f
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind, WatchDrainKind } from "../../core/watch-batch-kind.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
+import {
+  readLimitRecord,
+  RLIMIT_RECORD_BYTES,
+  type ResourceLimit,
+} from "../../core/control/resource-limits.js"
 export { wasiErrnoFromError as mapErrno }
 
 /**
@@ -114,6 +120,23 @@ export function statfsDescriptorViaClient(client: VfsGuestClient, fd: number): U
   return replyRecord(() =>
     client.invokeSync(VfsOpcode.STATFS_AT, StatFlagBit.EMPTY_PATH, BigInt(fd), 0n, 0n),
   )
+}
+
+/**
+ * `getrlimit`/`setrlimit(RLIMIT_NOFILE)` of the lane's process: the limit it had, or a positive
+ * WASI errno. With `next`, the kernel replaces it first.
+ */
+export function exchangeFileLimitViaClient(
+  client: VfsGuestClient,
+  next: ResourceLimit | undefined,
+): ResourceLimit | number {
+  const flags = next ? FileLimitFlagBit.SET : 0
+  const record = replyRecord(() =>
+    client.invokeSync(VfsOpcode.FILE_LIMIT, flags, next?.cur ?? 0n, next?.max ?? 0n, 0n),
+  )
+  if (typeof record === "number") return record
+  if (record.byteLength !== RLIMIT_RECORD_BYTES) return EIO
+  return readLimitRecord(new DataView(record.buffer, record.byteOffset, record.byteLength), 0)
 }
 
 /** A kernel reply whose payload is a record the guest copies, or a positive WASI errno. */
