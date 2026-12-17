@@ -93,6 +93,11 @@ export {
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
 export {
+  admittedMaximumPages,
+  SHARED_MEMORY_MAX_PAGES,
+  THREAD_DEFAULT_MEMORY_PAGES,
+} from "./shared-memory-limits.ts"
+export {
   createDeterministicTarGz,
   readDeterministicTarGz,
   readDeterministicTarGzEntries,

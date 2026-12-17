@@ -76,6 +76,9 @@ a private connection on first use. A shell can pass eligibility to a child
 without opening a GPU connection itself. Exec retires the previous image's
 connection. Revoking the session closes its ports.
 
+A registered program that links WebGPU also runs without a session, so one binary can serve
+both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
+
 1. In the window manager, call `const binding = await client.bind(surface, 1)`.
    Give the guest `binding.id` for its connection. Use a positive resize
    generation and `await binding.dispose()` before rebinding after a resize.

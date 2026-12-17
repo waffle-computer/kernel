@@ -13,6 +13,7 @@ import {
   type LinuxParityFixtureName,
   type RustParityMode,
 } from "./linux-parity-libc-build.ts"
+import { POPEN_SHELL } from "./popen-libc-build.ts"
 
 const THREADED_ONLY_FLAG = "--threaded-only"
 const THREADS_TARGET: (typeof LINUX_PARITY_TARGETS)[number] = "wasm32-wasip1-threads"
@@ -23,6 +24,8 @@ interface BrowserFixtureEntry {
   readonly wasm: Uint8Array<ArrayBuffer>
   readonly expected: string
   readonly args: readonly string[]
+  /** Where the module is installed a second time, for the shell popen starts. */
+  readonly shell?: string
 }
 
 /** A built Rust parity command (tools/rust-sdk/linux-parity.test.ts) runs beside the C fixtures. */
@@ -73,6 +76,7 @@ function rustFixtures(): BrowserFixtureEntry[] {
     wasm,
     expected: rustParityExpected(mode),
     args: [mode],
+    shell: POPEN_SHELL,
   }))
 }
 
@@ -114,13 +118,13 @@ await runIsolatedPages({
     const results = []
     for (const fixture of fixtures) {
       const report: LibcFixtureReport = await page.evaluate(
-        async ({ id, route, args }) => {
+        async ({ id, route, args, shell }) => {
           const modulePath = "/tests.js"
           const runner: typeof import("./libc-fixture-browser.js") = await import(modulePath)
           const source = new Uint8Array(await (await fetch(route)).arrayBuffer())
-          return runner.runLibcFixture(id, source, args)
+          return runner.runLibcFixture(id, source, args, shell ? { [shell]: source } : {})
         },
-        { id: fixture.id, route: fixture.route, args: fixture.args },
+        { id: fixture.id, route: fixture.route, args: fixture.args, shell: fixture.shell },
       )
       console.log(JSON.stringify({ engine, fixture: fixture.id, exit: report.exit }))
       const exited = report.exit?.kind === ProcessExitKind.EXITED && report.exit.code === 0

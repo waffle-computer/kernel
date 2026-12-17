@@ -119,14 +119,46 @@ static void main_exit(int alone) {
 }
 
 static int release_fd;
-static void forbidden(int sig) { _exit(sig); }
+static sem_t handled;
+static pthread_t ran_on;
+
+static void on_usr1(int sig) {
+  (void)sig;
+  ran_on = pthread_self();
+  REQUIRE(!sem_post(&handled));
+}
+
+static void catch_usr1(void) {
+  REQUIRE(!sem_init(&handled, 0, 0) && signal(SIGUSR1, on_usr1) != SIG_ERR);
+}
+
+static void await(sem_t *semaphore) {
+  while (sem_wait(semaphore)) REQUIRE(errno == EINTR);
+}
+
+static const char *handler_thread(void) {
+  await(&handled);
+  return pthread_equal(ran_on, pthread_self()) ? "this thread" : "another thread";
+}
+
+static void usr1_mask(int how) {
+  sigset_t set;
+  REQUIRE(!sigemptyset(&set) && !sigaddset(&set, SIGUSR1) && !pthread_sigmask(how, &set, NULL));
+}
+
+static int usr1_pending(void) {
+  sigset_t set;
+  REQUIRE(!sigpending(&set));
+  return sigismember(&set, SIGUSR1);
+}
 
 static void *parked(void *arg) {
   REQUIRE(join(main_id) == &token);
   REQUIRE(!kill(getpid(), SIGSTOP));
   char c;
   REQUIRE(read(release_fd, &c, 1) == 1 && c == 'x');
-  say("resumed\n");
+  // Sent while the process was stopped, after main left: the live thread runs it.
+  say("resumed, handled by %s\n", handler_thread());
   return arg;
 }
 
@@ -142,10 +174,7 @@ static void control(char *program, int terminate) {
   REQUIRE(waitpid(child, &status, WUNTRACED) == child);
   REQUIRE(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
   say("parked\n");
-#ifdef __wasi__
-  // Only the original main image can dispatch this handler. It has retired.
   REQUIRE(!kill(child, SIGUSR1));
-#endif
   if (terminate) {
     REQUIRE(!kill(child, SIGKILL));
     REQUIRE(waitpid(child, &status, 0) == child);
@@ -157,6 +186,113 @@ static void control(char *program, int terminate) {
   REQUIRE(write(gate[1], "x", 1) == 1);
   REQUIRE(waitpid(child, &status, 0) == child);
   REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void *after_main(void *arg) {
+  REQUIRE(join(main_id) == arg);
+  REQUIRE(!kill(getpid(), SIGUSR1));
+  say("after main left: %s\n", handler_thread());
+  return NULL;
+}
+
+static void signal_in_cleanup(void *arg) {
+  (void)arg;
+  REQUIRE(!raise(SIGUSR1));
+  say("in main's cleanup: %s\n", handler_thread());
+}
+
+// Main's cleanup handlers still take its signals. Once it has left, the worker does.
+static void caught(void) {
+  catch_usr1();
+  start(after_main, &token);
+  pthread_cleanup_push(signal_in_cleanup, NULL);
+  pthread_exit(&token);
+  pthread_cleanup_pop(0);
+}
+
+static void *takes_pending(void *arg) {
+  REQUIRE(join(main_id) == arg);
+  say("pending after main left: %d\n", usr1_pending());
+  usr1_mask(SIG_UNBLOCK);
+  say("pending signal: %s\n", handler_thread());
+  return NULL;
+}
+
+// The signal is pending on the process, not on main, so it outlives main.
+static void pending(void) {
+  catch_usr1();
+  usr1_mask(SIG_BLOCK);
+  REQUIRE(!kill(getpid(), SIGUSR1));
+  start(takes_pending, &token);
+  pthread_exit(&token);
+}
+
+static void *after_cancel(void *arg) {
+  (void)arg;
+  REQUIRE(!pthread_cancel(main_id));
+  REQUIRE(join(main_id) == PTHREAD_CANCELED && order == 1);
+  REQUIRE(!kill(getpid(), SIGUSR1));
+  say("after main was canceled: %s\n", handler_thread());
+  return NULL;
+}
+
+static void canceled(void) {
+  catch_usr1();
+  start(after_cancel, NULL);
+  pthread_cleanup_push(retired, &token);
+  for (;;) pause();
+  pthread_cleanup_pop(0);
+}
+
+static sem_t release;
+static void *exits_open(void *arg) {
+  usr1_mask(SIG_UNBLOCK);
+  pthread_exit(arg);
+}
+static void *stays_open(void *arg) {
+  usr1_mask(SIG_UNBLOCK);
+  REQUIRE(!sem_post(&ready));
+  say("after a worker left: %s\n", handler_thread());
+  return arg;
+}
+
+static void worker_exit(void) {
+  catch_usr1();
+  REQUIRE(!sem_init(&ready, 0, 0));
+  usr1_mask(SIG_BLOCK);
+  pthread_t first = start(exits_open, &token), second = start(stays_open, &token);
+  REQUIRE(join(first) == &token);
+  await(&ready);
+  REQUIRE(!kill(getpid(), SIGUSR1));
+  REQUIRE(join(second) == &token);
+}
+
+static void *sends_as_main_leaves(void *arg) {
+  await(&release);
+  REQUIRE(!kill(getpid(), SIGUSR1));
+  await(&handled);
+  return arg;
+}
+
+// Races one signal with main's exit: whichever thread it finds, its handler runs.
+static void race_child(void) {
+  catch_usr1();
+  REQUIRE(!sem_init(&release, 0, 0));
+  start(sends_as_main_leaves, NULL);
+  REQUIRE(!sem_post(&release));
+  pthread_exit(NULL);
+}
+
+static void race(char *program) {
+  char *args[] = {program, "race-child", NULL};
+  char *env[] = {NULL};
+  for (int i = 0; i < repeats; ++i) {
+    pid_t child;
+    int status;
+    REQUIRE(!posix_spawn(&child, program, NULL, NULL, args, env));
+    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+  }
+  say("%d signals handled as main left\n", repeats);
 }
 
 static sem_t leaving, never;
@@ -303,14 +439,22 @@ static void *reenter(void *arg) {
 int main(int argc, char **argv) {
   REQUIRE(argc >= 2);
   if (!strcmp(argv[1], "park")) {
-    REQUIRE(argc == 3 && signal(SIGUSR1, forbidden) != SIG_ERR);
+    REQUIRE(argc == 3);
+    catch_usr1();
     main_id = pthread_self();
     release_fd = atoi(argv[2]);
     start(parked, &token);
     pthread_exit(&token);
   }
   const char *mode = argv[1];
+  main_id = pthread_self();
   if (!strcmp(mode, "default-child")) default_child();
+  if (!strcmp(mode, "race-child")) race_child();
+  if (!strcmp(mode, "caught")) caught();
+  if (!strcmp(mode, "pending")) pending();
+  if (!strcmp(mode, "canceled")) canceled();
+  if (!strcmp(mode, "worker")) worker_exit();
+  if (!strcmp(mode, "race")) race(argv[0]);
   if (!strcmp(mode, "default")) default_acts(argv[0]);
   else if (!strcmp(mode, "signaled")) signal_ends_threads();
   else if (!strncmp(mode, "exit-", 5)) signal_ends_process(mode + 5);

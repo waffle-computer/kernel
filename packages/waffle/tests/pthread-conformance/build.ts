@@ -17,8 +17,10 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 const singleton = "exit-only"
 const explicitExit = "exit"
 const threadExec = "exec"
+const signalWait = "sigwait"
+const maskedWait = "maskwait"
 /** Programs that call `pthread_exit` link libc's unwinding. */
-const unwinding: readonly string[] = [explicitExit, threadExec]
+const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
 const cancelProbe = "cancel"
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
@@ -34,7 +36,6 @@ const cancelCases = {
     signal: 0,
     lifo: 0,
     disabled: 0,
-    committed: 0,
     exited: 0,
     main: 0,
     "main-sigwait": 0,
@@ -76,8 +77,15 @@ const cases = {
     "exit-ppoll": 41,
     "exit-read": 41,
     "exit-sem_wait": 41,
+    caught: 0,
+    pending: 0,
+    canceled: 0,
+    worker: 0,
+    race: 0,
   },
   [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
+  [signalWait]: { wait: 0 },
+  [maskedWait]: { ppoll: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
@@ -93,6 +101,16 @@ const cases = {
     raise: 0,
     mask: 0,
     wait: 0,
+  },
+  pending: {
+    separate: 0,
+    shared: 0,
+    "exec-main": 0,
+    "exec-thread": 0,
+    "exec-process": 0,
+    timers: 0,
+    withdrawn: 0,
+    ignored: 0,
   },
   "posix-kill-1-1": { run: 0 },
   "posix-kill-1-2": { run: 0 },
@@ -203,6 +221,14 @@ async function compile(directory: string, signal: AbortSignal) {
     }
     if (program === explicitExit)
       oracle.push({ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) })
+    // Before glibc fixed bug 12683, a read canceled on Linux could take the byte and lose it, so
+    // the native run can't say what is right here.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "committed",
+        code: 0,
+        stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
     fixtures.push({ program, wasm, oracle })
   }
   return fixtures

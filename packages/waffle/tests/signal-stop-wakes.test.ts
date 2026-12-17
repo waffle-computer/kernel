@@ -36,6 +36,8 @@ function makeControlCell(): ControlCells {
   return new Int32Array(new SharedArrayBuffer(4))
 }
 
+const STOP_HANG_CAP_MS = 10_000
+
 async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = performance.now() + timeoutMs
   while (!predicate()) {
@@ -203,24 +205,27 @@ function tryInterruptBlockedWait(
   return woken >= 1 && controlLoad(state.signals.jobStopAck!, 0) === 0
 }
 
+/**
+ * Stop the Worker while it blocks in the cleanup wait. A stop that arrives while the Worker runs
+ * proves nothing, and a busy machine can make any number of them miss, so only time ends the tries.
+ */
 async function interruptCleanupWaitWithSigstop(
   state: ReturnType<typeof workerProcessState>,
   markerView: Int32Array,
-): Promise<boolean> {
-  let token = 9
-  for (let attempt = 0; attempt < 20; attempt++) {
+): Promise<void> {
+  const deadline = performance.now() + STOP_HANG_CAP_MS
+  for (let token = 9; performance.now() < deadline; token++) {
     const checksBeforeStop = Atomics.load(markerView, 0)
     await Bun.sleep(5)
     if (tryInterruptBlockedWait(state, token)) {
       await waitUntil(() => controlLoad(state.signals.jobStopAck!, 0) === token)
-      return true
+      return
     }
     controlStore(state.signals.jobStop!, 0, 0)
     wakeDirectoryCell(state.wake)
     await waitUntil(() => Atomics.load(markerView, 0) > checksBeforeStop)
-    token++
   }
-  return false
+  throw new Error("no SIGSTOP reached the Worker inside its cleanup wait")
 }
 
 describe("Real worker bootstrap STARTED/park latch: defined start, imported start, linked stages, empty-stage allocator, and format classification", () => {
@@ -997,7 +1002,7 @@ describe("Real Worker pure shared-memory CPU loop stop/continue and runtime.disp
     // Positive witness #2: interrupt the live blocking Atomics.wait(state.wake, ...) with SIGSTOP.
     // Retries with a fresh token if SIGSTOP raced pre-wait checkActive() or if jobStopAck became
     // non-zero before the post-notify verification read.
-    expect(await interruptCleanupWaitWithSigstop(state, markerView)).toBe(true)
+    await interruptCleanupWaitWithSigstop(state, markerView)
 
     // While parked, spurious directory wakes must NOT advance jobCleanupReady checks.
     const checksWhileStopped = Atomics.load(markerView, 0)

@@ -76,6 +76,7 @@ import {
   NO_GRANT_AUTHORITY,
   ROOT_GRANT_AUTHORITY,
   openRuntimeSlot,
+  readOpenSlot,
   type OpenGrantRequestWire,
   type SlotClose,
 } from "../transport/slot-description.js"
@@ -1591,7 +1592,7 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   private slotIncarnationFor(fd: number): number | undefined {
-    const inc = this.client.readSlot(fd)?.slotIncarnation
+    const inc = readOpenSlot(this.client, fd)?.slotIncarnation
     return inc !== undefined && inc !== 0 ? inc : undefined
   }
 

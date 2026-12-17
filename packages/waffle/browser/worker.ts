@@ -21,7 +21,8 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import type { GraphicsConnection } from "./display/protocol.js"
+import { importsGpu } from "./display/gpu-imports.js"
+import type { GraphicsGuest } from "./gpu/guest.js"
 import {
   allocateSharedControl,
   createSharedControlAllocator,
@@ -130,23 +131,26 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
+/**
+ * The graphics imports an image links. A program that links WebGPU starts without a graphics
+ * session too, as a Linux program linked to GPU libraries starts on a machine without a GPU.
+ */
 async function prepareGraphics(
-  connection: GraphicsConnection | undefined,
+  req: Pick<RuntimeWorkerRequest, "graphics" | "module">,
   memory: () => WebAssembly.Memory | undefined,
   live: () => void,
-) {
-  if (!connection) return undefined
-  const { createGraphicsGuest } = await import("./gpu/guest.js")
+): Promise<GraphicsGuest | undefined> {
+  const connection = req.graphics
+  if (!connection && !importsGpu(req.module)) return undefined
+  const { createAbsentGraphicsGuest, createGraphicsGuest } = await import("./gpu/guest.js")
   live()
-  return createGraphicsGuest(
-    connection,
-    () => {
-      const value = memory()
-      if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
-      return value
-    },
-    live,
-  )
+  const bound = () => {
+    const value = memory()
+    if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
+    return value
+  }
+  if (!connection) return createAbsentGraphicsGuest(bound, live)
+  return createGraphicsGuest(connection, bound, live)
 }
 import {
   atomicsStore,
@@ -536,7 +540,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const releaseGraphicsPort = captureNetworkPort(req.graphics)
   // Import/capture before executor hooks or guest entry can poison builtins.
   let boundMemory: WebAssembly.Memory | undefined
-  let graphics: ReturnType<(typeof import("./gpu/guest.js"))["createGraphicsGuest"]> | undefined
+  let graphics: GraphicsGuest | undefined
   let writeDiagnostic: ((data: Uint8Array) => number) | undefined
   let pendingFinish: Promise<void> | undefined
   const finish = (result: WorkerResult): void => {
@@ -967,7 +971,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
   try {
     if (!restore) initializeObservation()
-    graphics = await prepareGraphics(req.graphics, () => boundMemory, checkActive)
+    graphics = await prepareGraphics(req, () => boundMemory, checkActive)
     const processModules = requestedProcessModules(req, loads.loadProcessClient)
     const supervisedWaits = loadSupervisedWaits(req)
     const runtime = processModules ? await processModules.client : null
