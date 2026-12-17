@@ -18,6 +18,7 @@ import {
   atomicsStore,
   atomicsWait,
   Int32ArrayConstructor,
+  isFailedAllocation,
   isInstance,
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
@@ -253,7 +254,7 @@ export class CommandContinuation {
       id = client.continuationReserve(request, dispatcher, threaded)
     } catch (error) {
       checkActive()
-      if (isInstance(error, ProcessError) || error instanceof RangeError) {
+      if (isInstance(error, ProcessError) || isFailedAllocation(error)) {
         dispatcher.dispatchAfterEffect()
         return isInstance(error, ProcessError) ? -error.errno : -ENOMEM
       }
