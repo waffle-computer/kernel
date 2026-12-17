@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { runOwned, startOwned, within } from "../../packages/waffle/scripts/owned-command.ts"
 import { describeProcesses, liveInGroup } from "../../packages/waffle/testing/browser-processes.ts"
 import { root } from "./cache.ts"
-import { CargoCap, LIST_CAP_MS, REPORT_MS, SUITES_CAP_MS } from "./caps.ts"
+import { CargoCap, DESCRIBE_CAP_MS, LIST_CAP_MS, REPORT_MS, SUITES_CAP_MS } from "./caps.ts"
 import { logTail } from "./log-tail.ts"
 import { withStopSignal } from "./stop-signal.ts"
 
@@ -39,7 +39,8 @@ interface Reported {
 async function listRunning(pid: number, list: (pid: number) => Promise<number[]>) {
   const pids = await within(list(pid), LIST_CAP_MS)
   if (!pids) return `finding them took over ${LIST_CAP_MS} ms; the leader is PID ${pid}`
-  return logTail(await describeProcesses(pids.length ? pids : [pid]))
+  const running = pids.length ? pids : [pid]
+  return logTail(await describeProcesses(running, { deadlineMs: DESCRIBE_CAP_MS }))
 }
 
 /**

@@ -7,7 +7,7 @@ import { NO_SESSION_BUS } from "./browser-session-bus.js"
 const TAG = "WAFFLE_BROWSER_PROCESS"
 const SWITCH = "--waffle-browser-process"
 /** How long `describeProcesses` waits for `ps` before abandoning it. */
-export const DESCRIBE_MS = 2000
+const DESCRIBE_MS = 2000
 /**
  * Task flags (include/linux/sched.h) that mark a thread as inside `do_exit`: `PF_POSTCOREDUMP`
  * (Linux 5.16+), set by `synchronize_group_exit()` on entry, before any wait for a core dump, and

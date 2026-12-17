@@ -24,6 +24,8 @@ export const SUITES_CAP_MS = 20 * MINUTE_MS
 
 /** Finding the processes of a hung run. One that stalls here is reported by its leader alone. */
 export const LIST_CAP_MS = 5000
+/** The longest describing those processes may take. */
+export const DESCRIBE_CAP_MS = 2000
 
 /** After a run's cap fires, the time to list and report its processes before it is stopped. */
 export const REPORT_MS = 30_000
