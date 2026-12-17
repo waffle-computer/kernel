@@ -178,6 +178,11 @@ request, is stopped, which releases its workspace locks, and `dispose()` rejects
 had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
+After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
+and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
+the handles a moment later, so the next owner's opens and removals wait for them within the handoff
+budget. Closing the handles one by one would cost Firefox a storage round trip for each.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot answer a takeover or
@@ -346,7 +351,8 @@ When `meta` is gone or is another file, the checkpoint fails before it writes, a
 written, created or removed under the path. Pending and later calls reject with `OWNER_LOST`, the
 status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: "storage-lost" }`.
 A volume opened through `workspaces.open()` rejects every later call with the same `OWNER_LOST`
-error. The volume closes its handles and releases the workspace lock. Writes since the last
+error. The volume stops its OPFS I/O Worker, whose exit frees its handles, and releases the workspace
+lock. Writes since the last
 checkpoint are lost. Dispose the runtime and create a new one, which formats a fresh workspace.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
@@ -363,11 +369,14 @@ handle from before the clear fails with `NotFoundError`, and it also breaks OPFS
 site until the browser restarts: every directory create after it waits about 12 seconds and then
 fails with `InvalidStateError`. The volume therefore checks its storage before each of these
 calls, including each retry while it waits for a file another handle holds, and the open waiting
-for `meta` stops once `meta` is gone. A workspace catalog operation that waits for a held catalog
+for `meta` stops once `meta` is gone. `workspaces.remove` and `eraseCorrupt`, while they wait for a
+volume's files, look its directory up again from a fresh OPFS root before each retry, and a volume
+the clear took counts as removed. A workspace catalog operation that waits for a held catalog
 slot stops the same way once the slot is gone and rejects with `OWNER_LOST`, and
-`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose own code keeps such a handle across the
-clear, or a clear that lands between a check and its call, can still break the site. A runtime
-that opens in a broken site fails with `VfsError` code `STORAGE_RESTART_REQUIRED`.
+`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose
+own code keeps such a handle across the clear, or a clear that lands between a check and its call,
+can still break the site. A runtime that opens in a broken site fails with `VfsError` code
+`STORAGE_RESTART_REQUIRED`.
 
 Chromium also splits Web Locks when it clears every storage type: code that ran before the clear
 and Workers started after it see different locks. A runtime the same page creates after such a

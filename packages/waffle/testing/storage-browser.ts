@@ -23,15 +23,23 @@ import {
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { ClearSiteData, ClearStorageTypes, type ListedTests } from "./page-runner/storage-worker.js"
+import { ClearStorageTypes, type ListedTests } from "./page-runner/storage-worker.js"
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
+  afterHandoff,
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
   withStorageCleanup,
   type StorageAllocationHooks,
 } from "./storage-allocation.js"
+import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
+import {
+  clearWhileExtentReclaimWaits,
+  clearWhileVolumeRemovalWaits,
+} from "./storage-cleared-removal.js"
+import { clearSiteData } from "./storage-runner-request.js"
+import { firstMessage, holdOpfsFile } from "./storage-sync-hold.js"
 
 /** One browser storage case. `run()` owns every workspace it allocates. */
 export interface BrowserStorageTest {
@@ -233,21 +241,10 @@ prototype.createSyncAccessHandle = async function () {
 };`
 }
 
-const CLOSE_SEND_FAILURE = "Injected OPFS close send failure"
 /** Each harness open waits this long for a stale OPFS handle before it fails. */
 const HARNESS_HANDOFF_MS = 8_000
 /** A stale `meta` handle closes partway through the successor's handoff budget. */
 const STALE_META_HOLD_MS = 3_500
-
-const CLOSE_SEND_FAILURE_PROBE = `if (self.location.hash !== "#opfs-io") {
-  const send = MessagePort.prototype.postMessage;
-  MessagePort.prototype.postMessage = new Proxy(send, {
-    apply(target, port, args) {
-      if (args[0]?.kind === "close") throw new DOMException(${JSON.stringify(CLOSE_SEND_FAILURE)}, "DataCloneError");
-      return Reflect.apply(target, port, args);
-    },
-  });
-}`
 
 function instrumentWorker(workerURL: string | URL, probe: string): string[] {
   const target = new URL(workerURL, globalThis.location.href).href
@@ -256,59 +253,72 @@ function instrumentWorker(workerURL: string | URL, probe: string): string[] {
   return [URL.createObjectURL(new Blob([entry], { type: "text/javascript" })), probeURL]
 }
 
-async function holdOpfsMetaHandle(workspaceName: string): Promise<() => void> {
-  const source = `
-    (async () => {
-      try {
-        const root = await navigator.storage.getDirectory();
-        const disks = await root.getDirectoryHandle(${JSON.stringify(DISKFS_OPFS_ROOT)});
-        const dir = await disks.getDirectoryHandle(${JSON.stringify(workspaceName)});
-        const meta = await dir.getFileHandle(${JSON.stringify(DISKFS_OPFS_META)});
-        globalThis.__heldMeta = await meta.createSyncAccessHandle();
-        self.postMessage({ ok: true });
-      } catch (error) {
-        self.postMessage({ ok: false, message: String(error) });
-      }
-    })();
-  `
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }))
-  const worker = new Worker(url, { type: "module" })
-  const release = () => {
-    worker.terminate()
-    URL.revokeObjectURL(url)
-  }
-  try {
-    const reply = await firstMessage<{ readonly ok: boolean; readonly message?: string }>(
-      worker,
-      10_000,
-    )
-    check(reply?.ok, `Failed to hold OPFS metadata handle: ${reply?.message ?? "timed out"}`)
-    return release
-  } catch (error) {
-    release()
-    throw error
-  }
+const MIB = 1024 * 1024
+/** Files that together fill several extents, so the I/O Worker holds a handle on each. */
+const SPREAD_FILES = 4
+const SPREAD_FILE_BYTES = 6 * MIB
+/** Disposal ends long before this; reaching it means it hangs. */
+const DISPOSE_HANG_CAP_MS = 60_000
+
+function spreadBytes(file: number): Uint8Array {
+  const bytes = new Uint8Array(SPREAD_FILE_BYTES)
+  for (let offset = 0; offset < bytes.byteLength; offset += BLOCK_SIZE) bytes[offset] = file + 1
+  return bytes
 }
 
-async function remountAfterFailedClose(
+/**
+ * Disposal leaves the volume's handles to the I/O Worker's exit instead of closing each one. It
+ * still completes, frees the workspace lock and leaves every committed byte for the next owner.
+ */
+async function disposeReleasesEveryExtent(
+  open: OpenWorkspace,
+  _measure: (index: number) => Promise<number>,
+  workspace: (index: number) => string,
+): Promise<void> {
+  const first = await open(0)
+  for (let file = 0; file < SPREAD_FILES; file++)
+    await first.writeFile(`/spread-${file}.bin`, spreadBytes(file))
+  await first.sync()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Disposal hung")), DISPOSE_HANG_CAP_MS)
+  })
+  try {
+    await Promise.race([first.dispose(), hung])
+  } finally {
+    clearTimeout(timer)
+  }
+  check(await workspaceLockFree(workspace(0)), "Disposal kept the workspace lock")
+  const second = await open(0)
+  for (let file = 0; file < SPREAD_FILES; file++) {
+    const bytes = await second.readFile(`/spread-${file}.bin`)
+    const expected = spreadBytes(file)
+    check(
+      bytes?.byteLength === expected.byteLength && bytes.every((byte, i) => byte === expected[i]),
+      `/spread-${file}.bin lost its content across disposal`,
+    )
+  }
+  await second.dispose()
+}
+
+/**
+ * A volume's handles go only with its I/O Worker, so the workspace lock waits for the page to
+ * prove that Worker stopped: a remount meanwhile is refused, and one after it opens at once.
+ */
+async function remountAfterOpfsExit(
   open: OpenWorkspace,
   _measure: (index: number) => Promise<number>,
   workspace: (index: number) => string,
 ): Promise<void> {
   const NativeWorker = globalThis.Worker
   let held: (() => void) | undefined
-  let releaseMeta: (() => void) | undefined
+  let releaseMeta: (() => Promise<void>) | undefined
   let selected = false
   let stopTimer: ReturnType<typeof setTimeout> | undefined
   const terminateRequested = Promise.withResolvers<void>()
   const stopHeld = () => {
     const stop = held
     held = undefined
-    stop?.()
-  }
-  const stopMeta = () => {
-    const stop = releaseMeta
-    releaseMeta = undefined
     stop?.()
   }
   globalThis.Worker = class extends NativeWorker {
@@ -331,14 +341,15 @@ async function remountAfterFailedClose(
     }
   }
   try {
-    const first = await open(0, (workerURL) =>
-      instrumentWorker(workerURL, CLOSE_SEND_FAILURE_PROBE),
-    )
+    const first = await open(0)
     await first.writeFileDurable("/handoff.txt", "kept")
     const [root, ...support] = first.mounts.list()
     check(root && held, "Expected a named OPFS root and its page-owned Worker")
     for (const mount of support.toReversed()) await first.mounts.unmount(mount.id)
-    const unmounting = first.mounts.unmount(root.id).catch((reason: unknown) => reason)
+    let unmounted = false
+    const unmounting = first.mounts.unmount(root.id).finally(() => {
+      unmounted = true
+    })
     await terminateRequested.promise
 
     const locked: unknown = await open(0).catch((reason: unknown) => reason)
@@ -347,15 +358,12 @@ async function remountAfterFailedClose(
       `Expected workspace lock contention before OPFS exit proof, got ${String(locked)}`,
     )
 
+    check(!unmounted, "The unmount settled before the OPFS I/O Worker stopped")
     stopHeld()
-    const error = await unmounting
-    check(
-      error instanceof Error && error.message === CLOSE_SEND_FAILURE,
-      "Expected close send failure",
-    )
+    await unmounting
     check(first.mounts.list().length === 0, "Unmount left the old root mounted")
 
-    releaseMeta = await holdOpfsMetaHandle(workspace(0))
+    releaseMeta = await holdOpfsFile(workspace(0), DISKFS_OPFS_META)
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
@@ -366,29 +374,16 @@ async function remountAfterFailedClose(
       `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
 
-    stopTimer = setTimeout(stopMeta, STALE_META_HOLD_MS)
+    // The final release below reports a failure of this one.
+    stopTimer = setTimeout(() => void releaseMeta?.().catch(() => {}), STALE_META_HOLD_MS)
     const successor = await open(0)
     check((await successor.readText("/handoff.txt")) === "kept", "Remount lost committed data")
   } finally {
     clearTimeout(stopTimer)
     stopHeld()
-    stopMeta()
     globalThis.Worker = NativeWorker
+    await releaseMeta?.()
   }
-}
-
-/** The first message on `target`, or undefined after `ms`. */
-function firstMessage<T>(
-  target: { onmessage: ((event: MessageEvent<T>) => void) | null },
-  ms: number,
-): Promise<T | undefined> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms)
-    target.onmessage = (event: MessageEvent<T>) => {
-      clearTimeout(timer)
-      resolve(event.data)
-    }
-  })
 }
 
 const REPLACEMENT_ROUNDS = 30
@@ -533,7 +528,10 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
       const name = workspace(0)
       const volume = await opfsVolumeDirectory(name)
       check(volume, `No OPFS volume for ${name}`)
-      await damage(volume)
+      await afterHandoff(
+        () => opfsVolumeDirectory(name),
+        async (found) => found && damage(found),
+      )
       const before = await entryNames(volume)
       const refused: unknown = await open(0).then(
         (filesystem) => filesystem.dispose().then(() => undefined),
@@ -593,7 +591,51 @@ async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Pro
   }
 }
 
+/**
+ * Remove a catalog workspace as soon as the runtime holding handles on several of its extents is
+ * disposed. Disposal proves the I/O Worker exited; the browser may still be releasing its handles
+ * on its storage thread, which the removal waits out.
+ */
+async function removeAfterDispose(worker: string | URL): Promise<void> {
+  const api = createOpfsWorkspacesApi({
+    channelName: `waffle-storage-remove-${crypto.randomUUID()}`,
+    opfsSource: { worker },
+  })
+  const info = await api.create({ name: "remove-after-dispose" })
+  try {
+    const fs = new SharedFilesystem({
+      worker: () => new Worker(worker, { type: "module" }),
+      opfsIo: () =>
+        new Worker(new URL("#opfs-io", new URL(worker, location.href)), { type: "module" }),
+    })
+    await fs.ready()
+    await fs.mounts.mount({ type: "diskfs", at: "/w", workspace: info.id, createMountPoint: true })
+    for (let file = 0; file < SPREAD_FILES; file++)
+      await fs.writeFile(`/w/spread-${file}.bin`, spreadBytes(file))
+    await fs.sync()
+    await fs.dispose()
+    await api.remove(info.id)
+    const disks = await (
+      await navigator.storage.getDirectory()
+    ).getDirectoryHandle(DISKFS_OPFS_ROOT)
+    const left = await disks.getDirectoryHandle(info.id).then(
+      () => true,
+      () => false,
+    )
+    check(!left, "Removal right after disposal left the volume directory")
+  } finally {
+    await removeOpfsDirectoryEntry(info.id).catch(() => {})
+  }
+}
+
 const workspaceCases: readonly WorkspaceCase[] = [
+  {
+    label: "removes a workspace right after the runtime holding its extents disposes",
+    workspaces: 0,
+    async run(_open, _measure, _workspace, fixture) {
+      await removeAfterDispose(fixture(0).filesystemWorkerURL)
+    },
+  },
   {
     label: "racing catalog mounts with two then eight isolated volumes",
     workspaces: 0,
@@ -821,9 +863,14 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "immediate remount after a failed close send",
+    label: "dispose with handles open on several extents frees the workspace for the next owner",
     workspaces: 1,
-    run: remountAfterFailedClose,
+    run: disposeReleasesEveryExtent,
+  },
+  {
+    label: "a remount waits for the closing owner's OPFS I/O Worker to stop",
+    workspaces: 1,
+    run: remountAfterOpfsExit,
   },
   {
     label: "a hidden page parks its workspace, resumes in place, and is superseded by a writer",
@@ -848,6 +895,19 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     profileOnDisk: true,
     run: staleCreateAfterClearAll,
+  },
+  {
+    label: "clearing all site data while a volume removal waits leaves OPFS working in a new page",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) =>
+      clearWhileVolumeRemovalWaits(workspace(0), removeOpfsVolumeDirectory),
+  },
+  {
+    label: "clearing all site data while an extent reclaim waits leaves OPFS working in a new page",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) => clearWhileExtentReclaimWaits(workspace(0)),
   },
 ]
 
@@ -934,21 +994,6 @@ async function removeLiveVolume(workspace: string): Promise<boolean> {
     check(name === "NoModificationAllowedError", `Removing a live volume failed with ${name}`)
     return false
   }
-}
-
-/** Ask the runner to clear the origin's `storageTypes`, as Clear site data does; false when it cannot. */
-function clearSiteData(storageTypes: ClearStorageTypes): Promise<boolean> {
-  const answered = Promise.withResolvers<boolean>()
-  const receive = (event: MessageEvent) => {
-    const data = event.data as { kind?: string; cleared?: boolean; error?: string } | undefined
-    if (data?.kind !== ClearSiteData.RESULT) return
-    globalThis.removeEventListener("message", receive)
-    if (data.error === undefined) answered.resolve(data.cleared === true)
-    else answered.reject(new Error(data.error))
-  }
-  globalThis.addEventListener("message", receive)
-  globalThis.postMessage({ clearSiteData: storageTypes })
-  return answered.promise
 }
 
 /**
@@ -1063,7 +1108,6 @@ async function staleCreateAfterClearAll(
   )
 }
 
-const MIB = 1024 * 1024
 const CHURN_FILES = 32
 const CHURN_FILE_BYTES = 128 * 1024
 const CHURN_SESSIONS = 4
