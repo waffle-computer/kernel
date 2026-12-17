@@ -3,7 +3,6 @@ import {
   commandTransferFailed,
   recordCommandTransferFailure,
 } from "./command-transfer.js"
-import { captureProcessObserver, type ProcessObservation } from "./observation.js"
 import {
   EXEC_ACCESS_CELL,
   EXEC_ACCESS_NO_RESULT,
@@ -93,13 +92,10 @@ import {
 } from "./owner/thread-codec.ts"
 import {
   allocateForkCompletion,
-  buildCompletionContext,
-  checkedExitRequest,
   checkForkLaneImage,
   hasLiveDirectorySibling,
   readOwnerStartStatus,
   resolveSpawnSources,
-  revokeProcessTargets,
   runForkCancel,
   runContinuationReserve,
   runContinuationFinish,
@@ -108,9 +104,17 @@ import {
   runForkReserve,
   runOwnerFrameAsync,
   runOwnerFrameBlocking,
-  type CompletionContext,
   type ForkLaneContext,
-} from "./client-fork.js"
+} from "./client/fork.js"
+import {
+  buildCompletionContext,
+  checkedExitRequest,
+  completeOutcome,
+  completeSelectedOutcome,
+  defaultSignalWinner,
+  exitWinner,
+  type CompletionContext,
+} from "./client/completion.js"
 import type { OwnerSpawnRequest } from "./owner/spawn.js"
 import { type OwnerAttachmentPort, splitSpawnResources } from "./owner/attachment.js"
 import { type ControlCells, controlCas, controlLoad, isOwnerFaulted } from "./control.js"
@@ -146,7 +150,6 @@ import type { TtyEndpoint } from "./tty/endpoint.js"
 import { ProcessIdentityAllocator } from "./identity.js"
 import { waitIdDirectory } from "./abi/waitid.js"
 import {
-  claimOutcome,
   claimWaitEvent,
   hasWaitContEvent,
   hasWaitStopEvent,
@@ -154,19 +157,13 @@ import {
   markStarted,
   startStatus,
   readStartDiagnostic,
-  OutcomeCell,
 } from "./outcome.js"
 import { ENOSYS } from "../core/control/errno.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
-import {
-  hasLiveDirectoryLeader,
-  memberDisposition,
-  terminateDirectorySiblings,
-} from "./owner/directory-siblings.js"
+import { hasLiveDirectoryLeader, memberDisposition } from "./owner/directory-siblings.js"
 import {
   applySignalDisposition,
   changeSignalMask,
-  defaultSignalTerminates,
   fixedSignalMask,
   isCatchableSignal,
   isJobControlSignal,
@@ -185,7 +182,6 @@ import {
   FIRST_IMAGE_GENERATION,
   ProcessExitKind,
   type ProcessCompletionKind,
-  ExitCompletionError,
   ProcessErrno,
   ProcessError,
   Signal,
@@ -1422,84 +1418,11 @@ export class WorkerProcessClient {
         return
       }
     }
-    this.complete(() => this.defaultSignalWinner(signal))
-  }
-  /** Null when the signal's default action leaves an unsettled, unkilled process running. */
-  private defaultSignalWinner(signal: number): ProcessExit | null {
-    const { outcome, requestedSignal, transport, logicalPid, pid, processKind } = this.completion
-    const settled = readOutcome(outcome)
-    const killed = controlLoad(requestedSignal, 0) === 9
-    if (!settled && !killed && !defaultSignalTerminates(signal)) return null
-    const localSignal =
-      processKind === "thread" && hasLiveDirectoryLeader(transport.directory, logicalPid, pid)
-    return claimOutcome(
-      outcome,
-      {
-        kind: ProcessExitKind.SIGNALED,
-        code: controlLoad(requestedSignal, 0) === 9 ? 9 : signal,
-      },
-      undefined,
-      undefined,
-      localSignal,
-    )
+    this.complete(() => defaultSignalWinner(this.completion, signal))
   }
   /** @internal Bootstrap already authenticated this immutable outcome before bookkeeping. */
   completeSelectedOutcome(winner: ProcessExit): boolean {
-    const {
-      pid,
-      logicalPid,
-      processKind,
-      outcome,
-      requestedSignal,
-      transport,
-      source,
-      revokeProcess,
-    } = this.completion
-    try {
-      // These captured controls can be collected after the caller selected its winner.
-      // Keep callback errors outside this catch, even when they use the same errno.
-      readOutcome(outcome)
-      controlLoad(requestedSignal, 0)
-    } catch (error) {
-      if (!isCollectedProcess(error) || !isInstance(outcome, OutcomeCell) || outcome.valid())
-        throw error
-      this.retireExecAccess()
-      return false
-    }
-    const siblings =
-      winner.kind === ProcessExitKind.SIGNALED
-        ? terminateDirectorySiblings(transport, logicalPid, processKind, winner.code)
-        : []
-    settleDirectoryJobLifetimes(transport.directory)
-    this.retireExecAccess()
-    if (winner.kind !== ProcessExitKind.SIGNALED || !revokeProcess) {
-      this.announceExit()
-      return true
-    }
-    // A failing revocation hook still propagates, but only after the exit is announced. When the
-    // notice fails too, both failures propagate together.
-    const revocation = revokeProcessTargets(revokeProcess, pid, siblings, source)
-    if (!revocation) {
-      this.announceExit()
-      return true
-    }
-    try {
-      this.announceExit()
-    } catch (error) {
-      throw new ExitCompletionError(revocation.error, error)
-    }
-    throw revocation.error
-  }
-  private announceExit(): void {
-    const { pid, transport, notify } = this.completion
-    wakeWorkerProcess(transport)
-    settleDirectoryJobLifetimes(transport.directory)
-    notify({
-      type: WORKER_PROCESS_MESSAGE,
-      operation: ProcOperation.EXIT,
-      transport,
-      targets: [pid],
-    })
+    return completeSelectedOutcome(this.completion, winner, () => this.retireExecAccess())
   }
   /**
    * Select this process's ordinary terminal outcome, an exit status or a terminating signal, and
@@ -1512,50 +1435,10 @@ export class WorkerProcessClient {
    */
   exit(request: WorkerExitRequest): ProcessExit {
     const result = checkedExitRequest(request)
-    return this.complete(() => {
-      const { outcome, transport, logicalPid, pid, processKind } = this.completion
-      const localSignal =
-        result.kind === ProcessExitKind.SIGNALED &&
-        processKind === "thread" &&
-        hasLiveDirectoryLeader(transport.directory, logicalPid, pid)
-      return claimOutcome(outcome, result, undefined, undefined, localSignal)
-    })!
+    return this.complete(() => exitWinner(this.completion, result))!
   }
-  /**
-   * The one completion path behind `exit` and `defaultSignal`. Only selection runs inside the
-   * collection recovery; completion callbacks stay outside it.
-   */
   private complete(select: () => ProcessExit | null): ProcessExit | null {
-    let winner: ProcessExit | null
-    try {
-      winner = select()
-    } catch (error) {
-      const selected = this.collectedOutcome(error)
-      this.retireExecAccess()
-      return selected
-    }
-    if (winner) this.completeSelectedOutcome(winner)
-    return winner
-  }
-  /**
-   * The selected outcome of this collected incarnation, or the original error when it is not
-   * that. The observation lifetime is the boundary: it outlives logical collection, so a parent
-   * that selected and reaped first still leaves the result readable, and it ends at native
-   * return, after which the slot may hold another process.
-   */
-  private collectedOutcome(error: unknown): ProcessExit {
-    const { outcome, observation } = this.completion
-    if (!isCollectedProcess(error) || !isInstance(outcome, OutcomeCell) || outcome.valid())
-      throw error
-    // Capturing the observer only on this path costs ordinary clients nothing.
-    let observed: ProcessObservation
-    try {
-      observed = captureProcessObserver(observation).read()
-    } catch {
-      throw error
-    }
-    if (observed.kind !== "selected") throw error
-    return observed.result
+    return completeOutcome(this.completion, select, () => this.retireExecAccess())
   }
   createPipe(): readonly [Stream, Stream] {
     if (!this.options.createPipe) throw new ProcessError(58, "worker pipe factory is unavailable")
