@@ -1780,8 +1780,9 @@ Then, as Linux's `ppoll` does:
 - On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
   mask comes back, and a signal it lets through runs its handler before the call returns. A
   host failure returns its errno, `-48` (`ENOMEM`) for a failed host allocation. An error without
-  an errno is a fault in the runtime and fails the Worker instead of returning. A `siglongjmp` out
-  of a handler skips the restore, as on Linux.
+  an errno fails the Worker instead of returning: a fault in the runtime, or the loss of the
+  filesystem's owner (`OWNER_LOST`), for example when another tab takes the workspace. A
+  `siglongjmp` out of a handler skips the restore, as on Linux.
 
 The call returns `0` with the events written, a negative WASI errno, or `+1` when a Phase 1 fork
 landing became pending. A `sigmask` of `0` waits exactly as `poll_oneoff` does, with negative

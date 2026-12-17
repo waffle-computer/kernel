@@ -3,10 +3,9 @@ import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   ArrayBufferConstructor,
   DataViewConstructor,
-  RangeErrorConstructor,
   Uint8ArrayConstructor,
   dataViewGetUint32,
-  isInstance,
+  isFailedAllocation,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
@@ -79,7 +78,7 @@ export function capture(
       ])
     }
   } catch (error) {
-    errno = !allocated && isInstance(error, RangeErrorConstructor) ? ENOMEM : EAGAIN
+    errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
   const result = live.client.continuationFinish(id, errno)
