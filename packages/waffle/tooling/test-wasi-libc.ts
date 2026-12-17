@@ -350,7 +350,8 @@ function assertCompleted(result: OwnedResult): void {
   assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
   assert.equal(result.exitCode, 0, result.stderr)
 }
-// The native-compared fixtures that open sockets, so their Waffle build links the sockets object.
+// The native-compared fixtures whose Waffle build links the sockets object. All open sockets but
+// libc-ppoll, whose imports must match linux-parity-libc.test.ts's build, which always links it.
 const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-poll",
   "libc-socket-unconnected",
@@ -359,6 +360,7 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-memfd-seals",
   "libc-linux-events",
   "libc-statfs-parity",
+  "libc-ppoll",
 ])
 const preopenVariants = [
   ["patched", false],
@@ -1364,6 +1366,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/dns-relay-libc.test.ts",
           "./tests/lookup-parity-libc.test.ts",
           "./tests/linux-parity-libc.test.ts",
+          "./tests/popen-libc.test.ts",
         ],
         { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
       ),
@@ -1480,6 +1483,21 @@ async function runVerificationPhase(): Promise<void> {
             "bun",
             join(repo, "tests/linux-parity-libc-browser-runner.ts"),
             "--threaded-only",
+            "chromium",
+            "firefox",
+            "webkit",
+          ],
+          {
+            ...process.env,
+            WAFFLE_LIBC_FIXTURES: fixtures,
+            WASI_LIBC_SCRATCH_ROOT: scratch,
+          },
+        ),
+      () =>
+        run(
+          [
+            "bun",
+            join(repo, "tests/popen-libc-browser-runner.ts"),
             "chromium",
             "firefox",
             "webkit",
