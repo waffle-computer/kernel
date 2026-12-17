@@ -61,7 +61,7 @@ export class ImagePermit {
  * permit and the image's own read of its epoch confirms the grant. A refusal while the process
  * exits leaves the outcome to the exit's claimant.
  */
-export function startPermitted(
+function startPermitted(
   req: RuntimeWorkerRequest,
   runtimeState: RuntimeWorkerState | null,
   checkFatal: () => void,

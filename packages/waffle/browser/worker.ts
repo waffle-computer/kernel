@@ -57,7 +57,7 @@ import {
   createStandaloneProcImports,
 } from "./worker/standalone-proc-imports.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
-import { startupControl } from "./worker/startup-control.js"
+import { startupControl } from "./notification-wait.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
 import {
