@@ -268,6 +268,16 @@ the kernel releases it otherwise, once those operations finish. A closing lane t
 it reads the reply leaves the release to the kernel. A process with one lane makes no extra
 request, and the kernel never maps its pipes.
 
+A close, or a `dup2` that replaces an end, returns once the end it closed is released, so every
+thread then sees the end of file, the `EPIPE` or the hangup. For an end the kernel releases, its reply
+waits for that release and for no other: a request that closes several ends starts every release and
+waits once. An end another thread is still using is the exception, as on Linux. That operation
+keeps the end open, so the close returns at once and the end goes when the operation finishes. A
+release that fails is reported and the close still succeeds. A signal does not end the wait, so a
+close never fails with `EINTR`. The descriptor number is free before the close returns, so a program
+must never close it twice. A terminal's hold belongs to the process, and the closing thread gives it
+back to the process owner itself, whichever thread opened the terminal.
+
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues
 on the original entries, and the next call sees the new slots. Narrowing a live entry's grant

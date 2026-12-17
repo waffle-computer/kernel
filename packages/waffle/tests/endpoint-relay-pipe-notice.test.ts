@@ -40,18 +40,23 @@ test(
 )
 
 test(
-  "B's last close of an end whose pipe's notice is in flight releases it once the notice arrives",
+  "B's last close of an end whose pipe's notice is in flight returns once the end is released",
   async () => {
     await withRelayLanes(async ({ sharedFs, a, b, pipe, holdNotices, mapped, faults }) => {
       const { deliver } = holdNotices()
       const { read, write, controller } = pipe()
+      let answered = false
       // B never held the write end's ring, so the kernel maps the pipe to release A's reference.
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).errno).toBe(0)
+      const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write).finally(() => {
+        answered = true
+      })
       await eventually(() => mapped.includes(controller.sharedHandle().id), true)
       await blockedWindow()
+      expect(answered).toBe(false)
       expect(tryReadA(a, read)).not.toBe(0)
       deliver()
-      await eventually(() => tryReadA(a, read), 0)
+      expect((await reply).errno).toBe(0)
+      expect(tryReadA(a, read)).toBe(0)
       await eventually(() => sharedFs.kernelPipeCount, 0)
       expect(faults).toEqual([])
     })
@@ -124,9 +129,11 @@ test(
       const { write, controller } = pipe()
       const id = controller.sharedHandle().id
       // A retirement's map is the kernel's own request, which the kernel's stop does not wait for.
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).errno).toBe(0)
+      // The stop also ends the close that waits for it.
+      const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)
       await eventually(() => mapped.includes(id), true)
       await sharedFs.dispose()
+      expect((await reply).errno).toBe(0)
       deliver()
       await eventually(() => unmapped.includes(id), true)
       expect(sharedFs.kernelPipeCount).toBe(0)

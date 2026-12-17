@@ -16,7 +16,7 @@ import { allocateSharedControl } from "../../memory/allocator.ts"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { SLOT_CLOSED } from "../../core/slot-closed.js"
 import { SlotKind } from "../../core/slot-kind.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, type ErrnoCode, VfsErrnoError } from "../errno.js"
 import { FD_FLAG_CLOEXEC } from "../fcntl-fd-flags.js"
 import type { GenerationStep, SlotDescription } from "../kernel/ofd.js"
 import type { SharedSlotSnapshot, SlotKindValue } from "../kernel/slot-table.js"
@@ -28,6 +28,8 @@ import { FcntlFdCmd, VfsOpcode } from "../transport/lane-layout.js"
 import {
   ROOT_GRANT_AUTHORITY_FD,
   ROOT_GRANT_BYTES,
+  type Dup2SlotOptions,
+  closeHeldSlot,
   describeSlot,
   dup2Slot,
   dupSlot,
@@ -70,6 +72,10 @@ function toGrantView(description: SlotDescription): SlotGrantView {
     rightsInheriting: description.grant.inheriting,
     ...(description.grant.preopen === undefined ? {} : { preopen: description.grant.preopen }),
   }
+}
+
+function hasErrno(error: unknown, errno: ErrnoCode): boolean {
+  return error instanceof VfsErrnoError && error.errno === errno
 }
 
 /** A kernel slot call's result, or its failure as a negative WASI errno. */
@@ -234,6 +240,12 @@ function rootGrant(client: VfsGuestClient, fd: number) {
   }
 }
 
+/** An endpoint this lane releases when the kernel says so, in the slot incarnation it was read at. */
+interface HeldSlot {
+  readonly release: () => void
+  readonly incarnation: number
+}
+
 export function createVfsDescriptorControl(
   client: VfsGuestClient,
   host: VfsDescriptorControlHost,
@@ -256,7 +268,69 @@ export function createVfsDescriptorControl(
       undefined,
       description,
     )
+  let releaseTerminal: ((endpointId: number) => void) | undefined
+  /** How this lane releases `slot`'s endpoint, when it is a terminal another lane installed. */
+  const terminalHold = (kind: SlotKindValue, endpointId: number): (() => void) | undefined => {
+    const release = releaseTerminal
+    if (release === undefined || kind !== SlotKind.TTY) return undefined
+    return () => release(endpointId)
+  }
+  /**
+   * The endpoint in slot `fd` that this lane can release, with the incarnation it was read at:
+   * `handle`'s own, while `handle` still names the slot, or a terminal. A sibling may have closed
+   * the number and reused it since `handle` was bound, so its hold counts only at its incarnation.
+   */
+  const heldAt = (fd: number, handle?: FileHandle): HeldSlot | undefined => {
+    const own = handle === undefined ? undefined : host.endpointHold(handle)
+    if (own === undefined && releaseTerminal === undefined) return undefined
+    const slot = client.readSlotStatus(fd)
+    if (slot === undefined || slot === SLOT_CLOSED) return undefined
+    const incarnation = slot.slotIncarnation
+    const named =
+      handle !== undefined && host.inspectOpenHandle(handle)?.slotIncarnation === incarnation
+    const release = (named ? own : undefined) ?? terminalHold(slot.kind, slot.endpointId)
+    return release && { release, incarnation }
+  }
+  /**
+   * Replace slot `target` with a duplicate of `src`, releasing `held`, the endpoint it was read to
+   * hold. When a sibling replaced that slot first, the kernel refuses with `ESTALE`, and itself
+   * releases whatever the second try replaces.
+   */
+  const replaceSlot = (
+    src: number,
+    target: number,
+    options: Dup2SlotOptions,
+    held: HeldSlot | undefined,
+  ) => {
+    if (!held) return dup2Slot(client, src, target, options)
+    try {
+      return dup2Slot(client, src, target, {
+        ...options,
+        expectedDestIncarnation: held.incarnation,
+        replacedHold: held.release,
+      })
+    } catch (err) {
+      if (!hasErrno(err, Errno.ESTALE)) throw err
+      return dup2Slot(client, src, target, options)
+    }
+  }
+  /** Close the terminal in slot `fd`, which no handle here names, and release it here. */
+  const closeUnboundTerminal = (fd: number, expected?: number): boolean => {
+    const held = heldAt(fd)
+    if (!held || (expected && held.incarnation !== expected)) return false
+    try {
+      closeHeldSlot(client, fd, held.incarnation, held.release)
+      return true
+    } catch (err) {
+      // A sibling closed or replaced it first: the plain close decides what is there now.
+      if (hasErrno(err, Errno.EBADF)) return false
+      throw err
+    }
+  }
   return {
+    releaseTerminalsWith: (release) => {
+      releaseTerminal = release
+    },
     admitRootAuthority: (fd) => {
       if (!rootGrant(client, fd)) throw new TypeError("invalid root admission")
     },
@@ -310,15 +384,14 @@ export function createVfsDescriptorControl(
       const src = host.inspectOpenHandle(srcHandle)
       if (!src) return -EBADF
       return slotCall(() => {
-        const replacedHold =
-          options.replaced === undefined ? undefined : host.endpointHold(options.replaced)
-        const description = dup2Slot(client, src.fd, target, {
+        const placing = {
           cloexec: options.cloexec,
           move: options.move,
           limited: options.limited,
           expectedSrcIncarnation: src.slotIncarnation,
-          replacedHold,
-        })
+        }
+        const held = heldAt(target, options.replaced)
+        const description = replaceSlot(src.fd, target, placing, held)
         // The replaced slot is gone: forget its record before a record names the new one.
         if (options.replaced !== undefined) host.discardOpenHandle(options.replaced)
         if (!options.move)
@@ -401,8 +474,11 @@ export function createVfsDescriptorControl(
     adoptSlot: (fd) =>
       slotCall((): AdoptedSlot => {
         const description = describeSlot(client, fd)
+        const binding = described(description, describedNodeKind(description))
+        const hold = terminalHold(description.kind, description.endpointId)
+        if (hold) host.holdEndpoint(binding.handle, hold)
         return {
-          binding: described(description, describedNodeKind(description)),
+          binding,
           slotKind: description.kind,
           endpointId: description.endpointId,
           directory: description.directory,
@@ -415,11 +491,12 @@ export function createVfsDescriptorControl(
         }
       }),
     closeSlot: (fd, expected) => {
+      if (closeUnboundTerminal(fd, expected)) return true
       try {
         client.closeFdSync(fd, expected)
         return true
       } catch (err) {
-        if (err instanceof VfsErrnoError && err.errno === Errno.EBADF) return false
+        if (hasErrno(err, Errno.EBADF)) return false
         throw err
       }
     },

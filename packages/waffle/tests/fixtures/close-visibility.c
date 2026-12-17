@@ -1,0 +1,217 @@
+// Once close() or dup2() returns, every thread sees the end closed: read, write, poll and
+// epoll_wait. The same program runs on Linux; both print close-visibility.expected.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <pty.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/epoll.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define FIFO "/tmp/close-visibility.fifo"
+// A stale answer is a race: one round rarely shows it.
+#define ROUNDS 100
+#define SETTLE_US 2000
+#define SETTLE_ROUNDS 5000
+
+#define CHECK(expression)                                                        \
+  do {                                                                           \
+    if (!(expression)) {                                                         \
+      printf("line %d: %s failed: errno %d\n", __LINE__, #expression, errno);    \
+      exit(1);                                                                   \
+    }                                                                            \
+  } while (0)
+
+enum kind { PIPE, FIFO_ENDS, TERMINAL, KINDS };
+enum closer { CLOSE, CLOSE_OTHER_THREAD, DUP2, DUP2_OTHER_THREAD, CLOSERS };
+enum observer { READ, WRITE, POLL_READER, POLL_WRITER, EPOLL, OBSERVERS };
+
+static const char *kind_names[] = {"pipe", "fifo", "terminal"};
+static const char *closer_names[] = {"close", "close in a thread", "dup2", "dup2 in a thread"};
+static const char *observer_names[] = {"read", "write", "poll reader", "poll writer", "epoll"};
+
+struct ends {
+  int reader;
+  int writer;
+};
+
+struct closing {
+  int fd;
+  int over;
+};
+
+static int null_fd;
+// One thread makes every close of another thread, so a round does not pay for a new thread.
+static struct closing handed;
+static sem_t close_now;
+static sem_t close_done;
+
+static void nonblocking(int fd) { CHECK(fcntl(fd, F_SETFL, O_NONBLOCK) == 0); }
+
+// A terminal's reader is its master and its writer is the slave.
+static struct ends open_ends(enum kind kind) {
+  int fds[2];
+  switch (kind) {
+  case PIPE:
+    CHECK(pipe(fds) == 0);
+    break;
+  case FIFO_ENDS:
+    CHECK((fds[0] = open(FIFO, O_RDONLY | O_NONBLOCK)) >= 0);
+    CHECK((fds[1] = open(FIFO, O_WRONLY | O_NONBLOCK)) >= 0);
+    break;
+  default:
+    CHECK(openpty(&fds[0], &fds[1], NULL, NULL, NULL) == 0);
+  }
+  nonblocking(fds[0]);
+  nonblocking(fds[1]);
+  return (struct ends){fds[0], fds[1]};
+}
+
+static void run_closing(struct closing closing) {
+  if (closing.over)
+    CHECK(dup2(null_fd, closing.fd) == closing.fd);
+  else
+    CHECK(close(closing.fd) == 0);
+}
+
+static void *closer_thread(void *argument) {
+  (void)argument;
+  for (;;) {
+    CHECK(sem_wait(&close_now) == 0);
+    if (handed.fd < 0) return NULL;
+    run_closing(handed);
+    CHECK(sem_post(&close_done) == 0);
+  }
+}
+
+static void close_end(int fd, enum closer closer) {
+  struct closing closing = {fd, closer == DUP2 || closer == DUP2_OTHER_THREAD};
+  if (closer == CLOSE || closer == DUP2) {
+    run_closing(closing);
+    return;
+  }
+  handed = closing;
+  CHECK(sem_post(&close_now) == 0);
+  CHECK(sem_wait(&close_done) == 0);
+}
+
+static short polled(int fd, short events) {
+  struct pollfd entry = {fd, events, 0};
+  CHECK(poll(&entry, 1, 0) >= 0);
+  return entry.revents;
+}
+
+static int sees_closed(enum kind kind, enum observer observer, int fd, int epoll) {
+  char byte = 'x';
+  struct epoll_event event;
+  ssize_t moved;
+  switch (observer) {
+  case READ:
+    moved = read(fd, &byte, 1);
+    return kind == TERMINAL ? moved < 0 && errno == EIO : moved == 0;
+  case WRITE:
+    return write(fd, &byte, 1) < 0 && errno == EPIPE;
+  case POLL_READER:
+    return (polled(fd, POLLIN) & POLLHUP) != 0;
+  case POLL_WRITER:
+    return (polled(fd, POLLOUT) & POLLERR) != 0;
+  default:
+    return epoll_wait(epoll, &event, 1, 0) == 1 && (event.events & EPOLLHUP) != 0;
+  }
+}
+
+static int round_misses(enum kind kind, enum closer closer, enum observer observer) {
+  struct ends ends = open_ends(kind);
+  int closes_reader = observer == WRITE || observer == POLL_WRITER;
+  int kept = closes_reader ? ends.writer : ends.reader;
+  int gone = closes_reader ? ends.reader : ends.writer;
+  int epoll = -1;
+  if (observer == EPOLL) {
+    struct epoll_event interest = {.events = EPOLLIN};
+    CHECK((epoll = epoll_create1(0)) >= 0);
+    CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, kept, &interest) == 0);
+  }
+  close_end(gone, closer);
+  int missed = !sees_closed(kind, observer, kept, epoll);
+  if (closer == DUP2 || closer == DUP2_OTHER_THREAD) CHECK(close(gone) == 0);
+  CHECK(close(kept) == 0);
+  if (epoll >= 0) CHECK(close(epoll) == 0);
+  return missed;
+}
+
+static void every_observer(enum kind kind, enum closer closer) {
+  for (enum observer observer = 0; observer < OBSERVERS; observer++) {
+    // A slave has no EPIPE: losing its master is a hangup, which the master's side covers.
+    if (kind == TERMINAL && (observer == WRITE || observer == POLL_WRITER)) continue;
+    int missed = 0;
+    for (int round = 0; round < ROUNDS; round++) missed += round_misses(kind, closer, observer);
+    printf("%s, %s, %s: %d missed\n", kind_names[kind], closer_names[closer],
+           observer_names[observer], missed);
+  }
+}
+
+static void *blocked_read(void *argument) {
+  char byte;
+  CHECK(read(*(int *)argument, &byte, 1) == 1);
+  return NULL;
+}
+
+// A running read keeps its end: the close returns at once, later closes do not wait for that read
+// either, and the end goes when the read finishes.
+static void close_under_read(enum kind kind) {
+  struct ends ends;
+  int fds[2];
+  if (kind == PIPE) {
+    CHECK(pipe(fds) == 0);
+    ends = (struct ends){fds[0], fds[1]};
+  } else {
+    int hold = open(FIFO, O_RDWR);
+    CHECK(hold >= 0);
+    CHECK((ends.reader = open(FIFO, O_RDONLY)) >= 0);
+    CHECK((ends.writer = open(FIFO, O_WRONLY)) >= 0);
+    CHECK(close(hold) == 0);
+  }
+  pthread_t thread;
+  CHECK(pthread_create(&thread, NULL, blocked_read, &ends.reader) == 0);
+  usleep(100000);
+  CHECK(close(ends.reader) == 0);
+  struct ends other = open_ends(kind);
+  CHECK(close(other.writer) == 0);
+  CHECK(close(other.reader) == 0);
+  CHECK(write(ends.writer, "x", 1) == 1);
+  CHECK(pthread_join(thread, NULL) == 0);
+  int refused = 0;
+  for (int round = 0; round < SETTLE_ROUNDS && !refused; round++) {
+    refused = write(ends.writer, "x", 1) < 0 && errno == EPIPE;
+    if (!refused) usleep(SETTLE_US);
+  }
+  CHECK(close(ends.writer) == 0);
+  printf("%s closed under a read: %s\n", kind_names[kind], refused ? "released after it" : "kept");
+}
+
+int main(void) {
+  setvbuf(stdout, NULL, _IOLBF, 256);
+  signal(SIGPIPE, SIG_IGN);
+  CHECK((null_fd = open("/dev/null", O_RDWR)) >= 0);
+  unlink(FIFO);
+  CHECK(mkfifo(FIFO, 0600) == 0);
+  CHECK(sem_init(&close_now, 0, 0) == 0);
+  CHECK(sem_init(&close_done, 0, 0) == 0);
+  pthread_t thread;
+  CHECK(pthread_create(&thread, NULL, closer_thread, NULL) == 0);
+  for (enum kind kind = 0; kind < KINDS; kind++)
+    for (enum closer closer = 0; closer < CLOSERS; closer++) every_observer(kind, closer);
+  handed.fd = -1;
+  CHECK(sem_post(&close_now) == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  close_under_read(PIPE);
+  close_under_read(FIFO_ENDS);
+  CHECK(unlink(FIFO) == 0);
+  return 0;
+}

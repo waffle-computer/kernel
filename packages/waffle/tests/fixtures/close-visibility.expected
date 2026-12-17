@@ -1,0 +1,54 @@
+pipe, close, read: 0 missed
+pipe, close, write: 0 missed
+pipe, close, poll reader: 0 missed
+pipe, close, poll writer: 0 missed
+pipe, close, epoll: 0 missed
+pipe, close in a thread, read: 0 missed
+pipe, close in a thread, write: 0 missed
+pipe, close in a thread, poll reader: 0 missed
+pipe, close in a thread, poll writer: 0 missed
+pipe, close in a thread, epoll: 0 missed
+pipe, dup2, read: 0 missed
+pipe, dup2, write: 0 missed
+pipe, dup2, poll reader: 0 missed
+pipe, dup2, poll writer: 0 missed
+pipe, dup2, epoll: 0 missed
+pipe, dup2 in a thread, read: 0 missed
+pipe, dup2 in a thread, write: 0 missed
+pipe, dup2 in a thread, poll reader: 0 missed
+pipe, dup2 in a thread, poll writer: 0 missed
+pipe, dup2 in a thread, epoll: 0 missed
+fifo, close, read: 0 missed
+fifo, close, write: 0 missed
+fifo, close, poll reader: 0 missed
+fifo, close, poll writer: 0 missed
+fifo, close, epoll: 0 missed
+fifo, close in a thread, read: 0 missed
+fifo, close in a thread, write: 0 missed
+fifo, close in a thread, poll reader: 0 missed
+fifo, close in a thread, poll writer: 0 missed
+fifo, close in a thread, epoll: 0 missed
+fifo, dup2, read: 0 missed
+fifo, dup2, write: 0 missed
+fifo, dup2, poll reader: 0 missed
+fifo, dup2, poll writer: 0 missed
+fifo, dup2, epoll: 0 missed
+fifo, dup2 in a thread, read: 0 missed
+fifo, dup2 in a thread, write: 0 missed
+fifo, dup2 in a thread, poll reader: 0 missed
+fifo, dup2 in a thread, poll writer: 0 missed
+fifo, dup2 in a thread, epoll: 0 missed
+terminal, close, read: 0 missed
+terminal, close, poll reader: 0 missed
+terminal, close, epoll: 0 missed
+terminal, close in a thread, read: 0 missed
+terminal, close in a thread, poll reader: 0 missed
+terminal, close in a thread, epoll: 0 missed
+terminal, dup2, read: 0 missed
+terminal, dup2, poll reader: 0 missed
+terminal, dup2, epoll: 0 missed
+terminal, dup2 in a thread, read: 0 missed
+terminal, dup2 in a thread, poll reader: 0 missed
+terminal, dup2 in a thread, epoll: 0 missed
+pipe closed under a read: released after it
+fifo closed under a read: released after it

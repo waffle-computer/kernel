@@ -460,6 +460,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["close-visibility"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_mkfifo path_open_mode",
+      runtime_proc:
+        "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait fd_cloexec fd_dup pipe2 signal signal_mask thread_exit tty_ioctl tty_openpt",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit sched_yield",
+    },
+  ],
+  [
     ["libc-device-plain"],
     {
       runtime_fs:

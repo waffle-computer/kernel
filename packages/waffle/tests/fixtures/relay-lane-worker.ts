@@ -424,6 +424,8 @@ function run(target: KernelLane, request: RelayLaneRequest): unknown {
         kernelFd: descriptorKernelFd(target.wasi.descriptors.peek(fd)!),
       }
     }
+    case RelayLaneOp.DUP_TO:
+      return target.wasi.descriptors.dupTo(request.fd, request.target!, false)
     case RelayLaneOp.GRANTED_POLL:
       return withDescriptor(target.wasi.descriptors, request.fd, RIGHT_POLL_FD_READWRITE, (entry) =>
         (entry.resource as Stream).readiness(),

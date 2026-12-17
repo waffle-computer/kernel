@@ -42,6 +42,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // Every thread sees a pipe, FIFO or terminal end closed once close or dup2 returns.
+  {
+    name: "close-visibility",
+    programPath: "/bin/close-visibility",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   {
     name: "libc-device",
     programPath: "/bin/device",

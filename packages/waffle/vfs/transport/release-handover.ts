@@ -1,6 +1,28 @@
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReplyFlagBit, WORD_REPLY_FLAGS } from "./lane-layout.js"
 
+/**
+ * Wait for the releases a request's closes started, so every observer sees the ends closed once the
+ * close returns, as Linux's closer waits (`fput_close_sync`). A release that fails was reported,
+ * and the descriptor is gone either way, so the close still succeeds. `signal` aborts when the lane
+ * goes away: nobody collects the reply then, and the releases finish on their own. A close never
+ * fails with `EINTR`: its descriptor number is already free, so a caller must not retry it.
+ */
+export async function releasesSettled(
+  started: readonly Promise<void>[],
+  signal: AbortSignal,
+): Promise<void> {
+  if (started.length === 0 || signal.aborted) return
+  const aborted = Promise.withResolvers<void>()
+  const leave = () => aborted.resolve()
+  signal.addEventListener("abort", leave, { once: true })
+  try {
+    await Promise.race([Promise.allSettled(started), aborted.promise])
+  } finally {
+    signal.removeEventListener("abort", leave)
+  }
+}
+
 /** Ring releases a reply handed a lane, with the reply flags that carried them. */
 interface HandedOver {
   /** The control words of the attachment the reply published on. */

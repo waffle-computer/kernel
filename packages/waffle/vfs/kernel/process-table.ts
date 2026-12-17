@@ -22,6 +22,7 @@ import {
   OfdResourceKind,
 } from "./ofd.js"
 import { holdsInode } from "./canonical-ofd.js"
+import { dropEntries } from "./fd-entry.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
@@ -1500,9 +1501,7 @@ export class FsContextTable {
     const cwdRef = proc.cwdRef
     proc.cwdRef = undefined
     if (cwdRef) await this.engine.releaseRetainedDirectory(cwdRef).catch(() => {})
-    for (const entry of detachedFds) {
-      await entry.ofd.drop()
-    }
+    await dropEntries(detachedFds)
     // Descriptors closed before the release still reclaim their descriptions; the tombstone
     // resolves only after those finish, and their failures fail the release.
     let reclaimFailure: { readonly error: unknown } | undefined

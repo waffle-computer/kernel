@@ -1,0 +1,202 @@
+import { expect, test } from "bun:test"
+import { EAGAIN, EPIPE } from "../core/control/errno.js"
+import { descriptorKernelFd } from "../core/descriptors.js"
+import { PipeDirection } from "../core/slot-kind.js"
+import { LANE_PAYLOAD_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
+import { closeSlots } from "../vfs/transport/slot-description.js"
+import { spawnKeeping } from "./fixtures/endpoint-export-harness.js"
+import { RelayLaneOp, type PipeFds } from "./fixtures/relay-lane-ops.js"
+import {
+  blockedWindow,
+  eventually,
+  PIPE_PID,
+  TEST_CAP_MS,
+  tryReadA,
+  withRelayLanes,
+  type RelayLanes,
+  type RelayPipe,
+  type RemoteLane,
+} from "./fixtures/relay-lanes.js"
+import { siblingLane } from "./fixtures/sibling-lane.js"
+
+// A close returns once the kernel released the end it closed, as Linux's closer waits. Lane B closes
+// a pipe end lane A installed, so the kernel releases it, and maps the pipe from the page first. The
+// page holds the pipe's notice back, so that release, and with it B's close, stays unfinished for as
+// long as a test needs.
+
+const END_OF_FILE = 0
+
+interface WaitingClose {
+  readonly pipe: RelayPipe
+  /** Settles when B's close returns. */
+  readonly closed: Promise<{ readonly errno: number }>
+  returned(): boolean
+  /** The pipe's notice reaches the page, so the release can finish. */
+  deliver(): void
+  /** The pipe's notice is lost, so the release fails. */
+  lose(): void
+}
+
+/** Lane B's close of A's write end, waiting for the kernel's release. */
+async function waitingClose(lanes: RelayLanes, lane: RemoteLane = lanes.b): Promise<WaitingClose> {
+  const { deliver, lose } = lanes.holdNotices()
+  const pipe = lanes.pipe()
+  let returned = false
+  const closed = lane.run<{ errno: number }>(RelayLaneOp.CLOSE, pipe.write).finally(() => {
+    returned = true
+  })
+  await eventually(() => lanes.mapped.includes(pipe.controller.sharedHandle().id), true)
+  await blockedWindow()
+  expect(returned).toBe(false)
+  return { pipe, closed, returned: () => returned, deliver, lose }
+}
+
+test(
+  "a close whose release fails still succeeds, and the failure is reported once",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const close = await waitingClose(lanes)
+      close.lose()
+      expect(await close.closed).toEqual({ errno: 0 })
+      await eventually(() => lanes.faults.length, 1)
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a signal does not end a waiting close",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const close = await waitingClose(lanes)
+      lanes.signalB()
+      await blockedWindow()
+      expect(close.returned()).toBe(false)
+      close.deliver()
+      expect(await close.closed).toEqual({ errno: 0 })
+      expect(tryReadA(lanes.a, close.pipe.read)).toBe(END_OF_FILE)
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "another lane's close does not wait for a release it did not start",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const unrelated = lanes.pipe()
+      const { lane: c } = await lanes.laneOfA()
+      const close = await waitingClose(lanes)
+      expect(await c.run<{ errno: number }>(RelayLaneOp.CLOSE, unrelated.write)).toEqual({
+        errno: 0,
+      })
+      expect(tryReadA(lanes.a, unrelated.read)).toBe(END_OF_FILE)
+      expect(close.returned()).toBe(false)
+      close.deliver()
+      expect(await close.closed).toEqual({ errno: 0 })
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "the process's exit does not wait for a waiting close, and the pipe is let go",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { sharedFs, identity, unmapped } = lanes
+      const close = await waitingClose(lanes)
+      await sharedFs.reapProcess(identity)
+      await close.closed
+      close.deliver()
+      await eventually(() => unmapped.includes(close.pipe.controller.sharedHandle().id), true)
+      expect(sharedFs.kernelPipeCount).toBe(0)
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a spawn stages while a sibling's close waits",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { a, sharedFs, identity } = lanes
+      const kept = lanes.pipe()
+      const slot = descriptorKernelFd(a.wasi.descriptors.get(kept.write)!)!
+      const close = await waitingClose(lanes)
+      const child = await spawnKeeping(sharedFs, identity, slot)
+      expect(close.returned()).toBe(false)
+      close.deliver()
+      expect(await close.closed).toEqual({ errno: 0 })
+      await sharedFs.reapProcess(child.identity)
+      await child.release()
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a lane that goes away during a bulk close leaves the ends it would have released to the kernel",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { a, sharedFs, identity, mapped, holdNotices, pipe } = lanes
+      const c = siblingLane(sharedFs, identity)
+      try {
+        // C installed the first pipe, so C's reply would hand it that end. A installed the second.
+        const own = pipe({}, c.lane)
+        const ownReader = own.controller.retain(PIPE_PID, PipeDirection.READ)
+        const { deliver } = holdNotices()
+        const foreign = pipe()
+        const ownFd = descriptorKernelFd(c.lane.wasi.descriptors.get(own.write)!)!
+        const foreignFd = descriptorKernelFd(a.wasi.descriptors.get(foreign.write)!)!
+        const slots = [
+          { fd: ownFd, incarnation: 0, held: true },
+          { fd: foreignFd, incarnation: 0 },
+        ]
+        c.publishOnly(VfsOpcode.CLOSE_MANY, () =>
+          closeSlots(c.lane.fs.client, slots, LANE_PAYLOAD_BYTES),
+        )
+        await eventually(() => mapped.includes(foreign.controller.sharedHandle().id), true)
+        const byte = [new Uint8Array(1)]
+        expect(ownReader.tryRead(byte)).toBe(-EAGAIN)
+        await sharedFs.detachLane(c.connection)
+        await eventually(() => ownReader.tryRead(byte), END_OF_FILE)
+        deliver()
+        await eventually(() => tryReadA(a, foreign.read), END_OF_FILE)
+        expect(lanes.faults).toEqual([])
+      } finally {
+        c.lane.dispose()
+      }
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "dup2 over a number another thread reused releases the pipe end it replaces",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { b, servedPipe, pipe } = lanes
+      const { lane: c } = await lanes.laneOfA()
+      const old = servedPipe()
+      const ends = await b.run<PipeFds>(RelayLaneOp.PIPE, 0, {
+        pipe: {
+          read: old.retain(PIPE_PID, PipeDirection.READ).handle(),
+          write: old.retain(PIPE_PID, PipeDirection.WRITE).handle(),
+        },
+      })
+      // C closes B's read end and A reuses its number, while B's table still names the old pipe.
+      expect(await c.run(RelayLaneOp.CLOSE, ends.read)).toEqual({ errno: 0 })
+      const reused = pipe()
+      expect(reused.read).toBe(ends.read)
+      const writer = reused.controller.retain(PIPE_PID, PipeDirection.WRITE)
+      const byte = [new Uint8Array(1)]
+      expect(writer.tryWrite(byte)).toBe(1)
+      expect(await b.run<number>(RelayLaneOp.DUP_TO, ends.write, { target: reused.read })).toBe(
+        reused.read,
+      )
+      expect(writer.tryWrite(byte)).toBe(-EPIPE)
+      expect(lanes.faults).toEqual([])
+    })
+  },
+  TEST_CAP_MS,
+)
