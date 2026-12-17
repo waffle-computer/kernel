@@ -1,3 +1,4 @@
+import { ENOMEM } from "../core/control/errno.js"
 import { buildMaskedPollGuests } from "./fixtures/masked-poll-guests.js"
 import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 
@@ -31,7 +32,7 @@ await runIsolatedPages({
   },
   async evaluate(page) {
     const engine = page.context().browser()?.browserType().name() ?? "unknown"
-    const outcomes = await page.evaluate(async (entries) => {
+    const { outcomes, allocation } = await page.evaluate(async (entries) => {
       const modUrl = "/masked-poll-tests.js"
       const suite: typeof import("./masked-poll-browser.js") = await import(modUrl)
       const binaries = await Promise.all(
@@ -40,14 +41,18 @@ await runIsolatedPages({
           return { guest, checks, bytes: new Uint8Array(await response.arrayBuffer()) }
         }),
       )
-      return suite.runMaskedPollBrowser(binaries)
+      const outcomes = await suite.runMaskedPollBrowser(binaries)
+      // Last: it uses up the page's address space.
+      return { outcomes, allocation: suite.failedAllocationErrno() }
     }, manifest)
-    console.log(JSON.stringify({ engine, outcomes }))
+    console.log(JSON.stringify({ engine, outcomes, allocation }))
     const failed = outcomes.filter(
       ({ exit }) => JSON.stringify(exit) !== JSON.stringify({ kind: "exited", code: 0, status: 0 }),
     )
     if (failed.length)
       throw new Error(`${engine}: masked poll guests failed: ${JSON.stringify(failed)}`)
+    if (allocation.errno !== ENOMEM)
+      throw new Error(`${engine}: a failed allocation gave ${JSON.stringify(allocation)}`)
     return { engine, guests: outcomes.length }
   },
 })
