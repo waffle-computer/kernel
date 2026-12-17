@@ -191,6 +191,29 @@ while the underlying behavior persists.
   run the isolated close-after-post control in Firefox and require the message to arrive, then
   run the kernel relay runner on every engine.
 
+## OPFS sync handle close costs a storage round trip
+
+- **Site.** Closing a volume never closes its OPFS sync access handles one by one: the kernel ends
+  the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
+  and handle reservation are held until that Worker's exit is proven.
+  [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts) and
+  [volume open](../packages/waffle/vfs/worker/disk-open.ts).
+- **Evidence.** Reproduced on Linux with Playwright and Firefox 159.0, profile on a disk-backed
+  btrfs volume. Each `FileSystemSyncAccessHandle.close()` in a Worker blocked for 22 to 45 ms
+  (median) whether the handle was clean, read, flushed or dirty; 33 closes took 0.75 to 1.4 s. With
+  the profile on tmpfs, 33 closes took 3 to 6 ms. Terminating the Worker without closing released
+  its lock about 1 ms later, and a new Worker opened all 33 files with no contention, in Chromium
+  159, Firefox 159 and WebKit 27.2. Chromium and WebKit closed a handle in under 0.1 ms. Through
+  the runtime, `bun run bench:vfs --session dispose` measured a Firefox dispose of a 64 MiB volume
+  at 1.4 to 1.6 s with per-handle closes and about 150 ms without. Scope on macOS Safari, iOS
+  Simulator Safari and physical iPhone is unknown.
+- **Cost.** None: the handles' lifetime is the Worker's, and the lock already waited on its exit.
+  A storage park still closes its handles one by one, so on Firefox a park pays the same per-handle
+  cost.
+- **Removal check.** Before closing handles explicitly at volume close, time 33 closes in a
+  Firefox Worker on a disk-backed profile and require each to stay under 1 ms, then run
+  `bun run bench:vfs --session dispose --browser firefox` against this revision.
+
 ## WebKit compile promises in fresh Workers
 
 Playwright WebKit 2370 left 27 of 15,000 fresh Worker compiles pending in isolation.
