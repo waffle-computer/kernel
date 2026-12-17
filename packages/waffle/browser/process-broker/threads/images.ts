@@ -62,12 +62,27 @@ const PRODUCTION_WAITS: ThreadImageWaits = {
   exitGraceMs: THREAD_EXIT_STOP_GRACE_MS,
 }
 
+/** The time the waits run on; tests drive it by hand. */
+export interface ThreadImageClock {
+  now(): number
+  /** Run `fire` once after `ms`; the returned function cancels it. */
+  after(ms: number, fire: () => void): () => void
+}
+
+const HOST_CLOCK: ThreadImageClock = {
+  now: () => performance.now(),
+  after(ms, fire) {
+    const timer = setTimeout(fire, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
 /** A launch that found no room while an image was leaving, waiting for that image to stop. */
 interface QueuedLaunch {
   readonly payload: ThreadLaunchPayload
-  /** `performance.now()` by which the launch fails, fixed when it first found no room. */
+  /** The clock's time by which the launch fails, fixed when it first found no room. */
   readonly deadline: number
-  readonly timer: ReturnType<typeof setTimeout>
+  readonly cancel: () => void
 }
 
 /** A launch on its way to an image; `deadline` once it has waited for room. */
@@ -108,7 +123,7 @@ export class ProcessThreadImages {
   /** Live images whose thread announced its exit; one announcement gets one grace. */
   readonly #announced = new Set<number>()
   /** The grace of each announced image whose stop has not begun. */
-  readonly #graces = new Map<number, ReturnType<typeof setTimeout>>()
+  readonly #graces = new Map<number, () => void>()
   #queued: QueuedLaunch[] = []
   #disposed = false
 
@@ -116,6 +131,7 @@ export class ProcessThreadImages {
     private readonly steps: ThreadImageSteps,
     private readonly replies: ThreadSpawnReplies,
     private readonly waits: ThreadImageWaits = PRODUCTION_WAITS,
+    private readonly clock: ThreadImageClock = HOST_CLOCK,
   ) {}
 
   /** Thread images counted against the runtime cap. */
@@ -142,12 +158,12 @@ export class ProcessThreadImages {
     this.#announced.add(key)
     if (this.#leaving.has(key)) return
     this.#leaving.add(key)
-    const grace = setTimeout(() => {
+    const cancelGrace = this.clock.after(this.waits.exitGraceMs, () => {
       this.#graces.delete(key)
       this.#leaving.delete(key)
       this.#serveQueue()
-    }, this.waits.exitGraceMs)
-    this.#graces.set(key, grace)
+    })
+    this.#graces.set(key, cancelGrace)
   }
 
   /** Main image `mainImage`'s process stopped or replaced its image: its queued launches fail. */
@@ -155,14 +171,15 @@ export class ProcessThreadImages {
     const cancelled = this.#queued.filter((entry) => entry.payload.mainImage === mainImage)
     if (!cancelled.length) return
     this.#queued = this.#queued.filter((entry) => entry.payload.mainImage !== mainImage)
-    for (const entry of cancelled) this.#fail(entry)
+    for (const entry of cancelled) entry.cancel()
+    for (const entry of cancelled) this.#failed(entry.payload)
   }
 
   /** The runtime is going away: queued launches end with it and nothing more launches. */
   dispose(): void {
     this.#disposed = true
-    for (const entry of this.#queued) clearTimeout(entry.timer)
-    for (const grace of this.#graces.values()) clearTimeout(grace)
+    for (const entry of this.#queued) entry.cancel()
+    for (const cancelGrace of this.#graces.values()) cancelGrace()
     this.#queued = []
     this.#graces.clear()
     this.#announced.clear()
@@ -175,35 +192,36 @@ export class ProcessThreadImages {
 
   #refuse(launch: Launch): void {
     if (this.#leaving.size) this.#enqueue(launch)
-    else this.replies.threadFailed(launch.payload.ticket)
+    else this.#failed(launch.payload)
   }
 
   /** Wait for room until the launch's deadline, set the first time it found none. */
-  #enqueue({ payload, deadline = performance.now() + this.waits.stopMs }: Launch): void {
-    const remaining = deadline - performance.now()
-    if (remaining <= 0) {
-      this.replies.threadFailed(payload.ticket)
-      return
-    }
+  #enqueue({ payload, deadline = this.clock.now() + this.waits.stopMs }: Launch): void {
+    const remaining = deadline - this.clock.now()
+    if (remaining <= 0) return this.#failed(payload)
     const entry: QueuedLaunch = {
       payload,
       deadline,
-      timer: setTimeout(() => {
+      cancel: this.clock.after(remaining, () => {
         this.#queued = this.#queued.filter((queued) => queued !== entry)
-        this.replies.threadFailed(payload.ticket)
-      }, remaining),
+        this.#failed(payload)
+      }),
     }
     this.#queued.push(entry)
   }
 
-  #fail(entry: QueuedLaunch): void {
-    clearTimeout(entry.timer)
-    this.replies.threadFailed(entry.payload.ticket)
+  /**
+   * Answer a launch that will not run. Every launch that fails or leaves the queue ends here, so
+   * the room it held or the place it kept in line goes to the next queued launch.
+   */
+  #failed(payload: ThreadLaunchPayload): void {
+    this.replies.threadFailed(payload.ticket)
+    this.#serveQueue()
   }
 
   #stopping(key: number): void {
     if (!this.#live.has(key)) return
-    clearTimeout(this.#graces.get(key))
+    this.#graces.get(key)?.()
     this.#graces.delete(key)
     this.#leaving.add(key)
   }
@@ -213,7 +231,7 @@ export class ProcessThreadImages {
     this.#live.delete(key)
     this.#leaving.delete(key)
     this.#announced.delete(key)
-    clearTimeout(this.#graces.get(key))
+    this.#graces.get(key)?.()
     this.#graces.delete(key)
     this.#serveQueue()
   }
@@ -221,14 +239,15 @@ export class ProcessThreadImages {
   /** Room may have freed: start queued launches while there is room, or fail them if none can. */
   #serveQueue(): void {
     while (this.#queued.length && this.#running < MAX_RUNTIME_THREADS) {
-      const { payload, deadline, timer } = this.#queued.shift()!
-      clearTimeout(timer)
+      const { payload, deadline, cancel } = this.#queued.shift()!
+      cancel()
       this.#start({ payload, deadline })
     }
     if (this.#leaving.size || !this.#queued.length) return
     const failed = this.#queued
     this.#queued = []
-    for (const entry of failed) this.#fail(entry)
+    for (const entry of failed) entry.cancel()
+    for (const entry of failed) this.#failed(entry.payload)
   }
 
   async #launch(launch: Launch): Promise<void> {
@@ -272,9 +291,8 @@ export class ProcessThreadImages {
       this.#refuse(launch)
       return
     }
-    this.replies.threadFailed(launch.payload.ticket)
     if (!gone(error)) this.replies.report(error)
-    this.#serveQueue()
+    this.#failed(launch.payload)
   }
 
   #abort(image: BuiltThreadImage): void {

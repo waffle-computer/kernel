@@ -3,6 +3,7 @@ import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread
 import {
   ProcessThreadImages,
   type BuiltThreadImage,
+  type ThreadImageClock,
   type ThreadImageSteps,
   type ThreadImageWaits,
 } from "../browser/process-broker/threads/images.ts"
@@ -59,7 +60,34 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
 /** Waits no test outlasts, unless it shortens one. */
 const LONG_WAITS: ThreadImageWaits = { stopMs: HANG_CAP_MS, exitGraceMs: HANG_CAP_MS }
 
-function component(build: ThreadImageSteps["build"], waits: Partial<ThreadImageWaits> = {}) {
+/** A clock the test moves by hand: a wait expires only when the test advances past it. */
+function manualClock() {
+  let now = 0
+  let nextId = 0
+  const timers = new Map<number, { readonly at: number; readonly fire: () => void }>()
+  const clock: ThreadImageClock = {
+    now: () => now,
+    after(ms, fire) {
+      const id = nextId++
+      timers.set(id, { at: now + ms, fire })
+      return () => timers.delete(id)
+    },
+  }
+  /** Move time forward by `ms`, firing each timer that comes due, earliest first. */
+  function advance(ms: number): void {
+    now += ms
+    const due = Array.from(timers).filter(([, timer]) => timer.at <= now)
+    due.sort(([, a], [, b]) => a.at - b.at)
+    for (const [id, timer] of due) if (timers.delete(id)) timer.fire()
+  }
+  return { clock, advance }
+}
+
+function component(
+  build: ThreadImageSteps["build"],
+  waits: Partial<ThreadImageWaits> = {},
+  clock?: ThreadImageClock,
+) {
   const replies = { ready: [] as number[], failed: [] as number[], reported: [] as unknown[] }
   const threads = new ProcessThreadImages(
     { build },
@@ -69,22 +97,40 @@ function component(build: ThreadImageSteps["build"], waits: Partial<ThreadImageW
       report: (error) => replies.reported.push(error),
     },
     { ...LONG_WAITS, ...waits },
+    clock,
   )
   return { threads, replies }
 }
 
-/** A component running `MAX_RUNTIME_THREADS` images, each built image kept by its ticket. */
-async function fullPage(waits: Partial<ThreadImageWaits> = {}) {
+/**
+ * A component running `MAX_RUNTIME_THREADS` images, each built image kept by its ticket. A ticket
+ * in `refused` has its build answered by the test through `builds`.
+ */
+async function fullPage(
+  waits: Partial<ThreadImageWaits> = {},
+  clock?: ThreadImageClock,
+  refused: readonly number[] = [],
+) {
   const images = new Map<number, ReturnType<typeof image>>()
-  const parts = component(async (launch) => {
-    const entry = image(FIRST_KEY + launch.ticket)
-    images.set(launch.ticket, entry)
-    return entry.built
-  }, waits)
+  const builds = new Map<number, PromiseWithResolvers<BuiltThreadImage>>()
+  const parts = component(
+    async (launch) => {
+      if (refused.includes(launch.ticket)) {
+        const build = Promise.withResolvers<BuiltThreadImage>()
+        builds.set(launch.ticket, build)
+        return build.promise
+      }
+      const entry = image(FIRST_KEY + launch.ticket)
+      images.set(launch.ticket, entry)
+      return entry.built
+    },
+    waits,
+    clock,
+  )
   for (let ticket = 0; ticket < MAX_RUNTIME_THREADS; ticket++) parts.threads.launch(payload(ticket))
   await settle()
   expect(parts.threads.running).toBe(MAX_RUNTIME_THREADS)
-  return { ...parts, images }
+  return { ...parts, images, builds }
 }
 
 /** Let every queued continuation run. */
@@ -215,8 +261,9 @@ describe("page thread images", () => {
     const STUCK = 0
     const UNRELATED = 20
     const REFUSED = 99
-    const STOP_EVERY_MS = SHORT_WAIT_MS
-    const stopMs = SHORT_WAIT_MS * 2
+    const STOP_MS = 100
+    const STOP_EVERY_MS = 30
+    const { clock, advance } = manualClock()
     const images = new Map<number, ReturnType<typeof image>>()
     let refusedBuilds = 0
     const { threads, replies } = component(
@@ -229,31 +276,85 @@ describe("page thread images", () => {
         images.set(launch.ticket, entry)
         return entry.built
       },
-      { stopMs },
+      { stopMs: STOP_MS },
+      clock,
     )
     for (let ticket = STUCK; ticket <= UNRELATED; ticket++) threads.launch(payload(ticket))
     await settle()
     // One image's stop began and never ends, so something is always leaving.
     images.get(STUCK)!.stopping.resolve()
     await settle()
-    const queuedAt = performance.now()
     threads.launch(payload(REFUSED))
     await settle()
     expect(threads.queued).toBe(1)
-    // Other images stop well past the deadline, and each stop retries the refused launch.
+    // Unrelated images stop one by one, and each stop retries the refused launch.
     let next = STUCK + 1
-    const stops = setInterval(() => {
-      if (next <= UNRELATED) images.get(next++)!.stopped.resolve()
-    }, STOP_EVERY_MS)
-    try {
-      await until(() => replies.failed.includes(REFUSED))
-    } finally {
-      clearInterval(stops)
+    while (!replies.failed.includes(REFUSED) && next <= UNRELATED) {
+      advance(STOP_EVERY_MS)
+      if (replies.failed.includes(REFUSED)) break
+      images.get(next++)!.stopped.resolve()
+      await settle()
     }
-    const waited = performance.now() - queuedAt
-    expect(refusedBuilds).toBeGreaterThan(1)
-    // Each retry kept the first deadline; a fresh wait per stop would outlast every stop.
-    expect(waited).toBeLessThan(UNRELATED * STOP_EVERY_MS)
+    // Stops at 30, 60 and 90 retried it; the first deadline, at 100, failed it before a fourth.
+    expect(replies.failed).toEqual([REFUSED])
+    expect(refusedBuilds).toBe(4)
+    expect(next).toBe(STUCK + 4)
+    expect(threads.queued).toBe(0)
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a retry refused past its deadline hands the freed room to the next queued launch", async () => {
+    const STOP_MS = 100
+    const A = MAX_RUNTIME_THREADS
+    const B = A + 1
+    const C = A + 2
+    const { clock, advance } = manualClock()
+    const { threads, replies, images, builds } = await fullPage({ stopMs: STOP_MS }, clock, [A])
+    // Image 0's stop began and never ends.
+    images.get(0)!.stopping.resolve()
+    await settle()
+    threads.launch(payload(A))
+    advance(STOP_MS / 2)
+    threads.launch(payload(B))
+    expect(threads.queued).toBe(2)
+    // Image 1 stops: A takes its room, and its build is still out when A's deadline passes.
+    images.get(1)!.stopped.resolve()
+    await settle()
+    expect(threads.queued).toBe(1)
+    advance(STOP_MS / 2)
+    builds.get(A)!.reject(budgetRefusal())
+    await settle()
+    expect(replies.failed).toEqual([A])
+    expect(images.get(B)!.calls).toEqual(["admit"])
+    expect(threads.running).toBe(MAX_RUNTIME_THREADS)
+    expect(threads.queued).toBe(0)
+    // A later launch waits for the next stop, not behind a stranded B.
+    threads.launch(payload(C))
+    images.get(2)!.stopped.resolve()
+    await settle()
+    expect(images.get(C)!.calls).toEqual(["admit"])
+    expect(replies.failed).toEqual([A])
+    expect(replies.reported).toEqual([])
+  })
+
+  test("cancelling a ledger-refused head starts the launch queued behind it", async () => {
+    const { threads, replies, images } = await ledgerBlockedQueue(manualClock())
+    threads.cancel(OTHER_MAIN_IMAGE)
+    await settle()
+    expect(replies.failed).toEqual([LEDGER_REFUSED])
+    expect(images.get(QUEUED_BEHIND)!.calls).toEqual(["admit"])
+    expect(threads.queued).toBe(0)
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a ledger-refused head that times out starts the launch queued behind it", async () => {
+    const time = manualClock()
+    const { threads, replies, images } = await ledgerBlockedQueue(time)
+    time.advance(LEDGER_STOP_MS / 2)
+    expect(replies.failed).toEqual([LEDGER_REFUSED])
+    await settle()
+    expect(images.get(QUEUED_BEHIND)!.calls).toEqual(["admit"])
+    expect(threads.queued).toBe(0)
     expect(replies.reported).toEqual([])
   })
 
@@ -342,6 +443,42 @@ describe("page thread images", () => {
     expect(images.has(MAX_RUNTIME_THREADS)).toBe(false)
   })
 })
+
+const LEDGER_REFUSED = 1
+const QUEUED_BEHIND = 2
+const LEDGER_STOP_MS = 100
+
+/**
+ * One image leaving, under the runtime cap. `LEDGER_REFUSED` (another process's) found no room in
+ * the ledger and waits at the head; `QUEUED_BEHIND`, launched half a wait later, would fit but
+ * queues behind it in order.
+ */
+async function ledgerBlockedQueue({ clock, advance }: ReturnType<typeof manualClock>) {
+  const images = new Map<number, ReturnType<typeof image>>()
+  const parts = component(
+    async (launch) => {
+      if (launch.ticket === LEDGER_REFUSED) throw budgetRefusal()
+      const entry = image(FIRST_KEY + launch.ticket)
+      images.set(launch.ticket, entry)
+      return entry.built
+    },
+    { stopMs: LEDGER_STOP_MS },
+    clock,
+  )
+  const { threads } = parts
+  threads.launch(payload(0))
+  await settle()
+  images.get(0)!.stopping.resolve()
+  await settle()
+  threads.launch({ ...payload(LEDGER_REFUSED), mainImage: OTHER_MAIN_IMAGE })
+  await settle()
+  expect(threads.queued).toBe(1)
+  // Half the wait passes before the next launch, so the head expires first.
+  advance(LEDGER_STOP_MS / 2)
+  threads.launch(payload(QUEUED_BEHIND))
+  expect(threads.queued).toBe(2)
+  return { ...parts, images }
+}
 
 function budgetRefusal(): SharedMemoryAdmissionError {
   return new SharedMemoryAdmissionError({
