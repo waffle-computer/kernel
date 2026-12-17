@@ -32,6 +32,7 @@ import {
   type DescriptorControl,
   type DirectoryEntry,
   type EventFdFileSystem,
+  type SemaphoreFileSystem,
   type FileHandle,
   type FileLockSystem,
   type FilePermissions,
@@ -101,6 +102,7 @@ import {
   type RelativeOpenOptions,
 } from "./adapter-helpers.js"
 import { createVfsEventAdapter } from "./adapter-events.js"
+import { createVfsSemaphoreAdapter } from "./adapter-semaphores.js"
 import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
@@ -148,6 +150,7 @@ export class VfsWasiFileSystem implements FileSystem {
   readonly locks: FileLockSystem
   readonly watches: WatchFileSystem
   readonly events: EventFdFileSystem
+  readonly semaphores: SemaphoreFileSystem
   readonly descriptorControl: DescriptorControl
   readonly machineId: string | undefined
   private readonly handles = new Map<FileHandle, HandleRecord>()
@@ -233,6 +236,7 @@ export class VfsWasiFileSystem implements FileSystem {
       cellPublisher: () => this.cellPublisher,
     })
     this.watches = createVfsWatchAdapter(this.client, (handle) => this.requireOpenFd(handle))
+    this.semaphores = createVfsSemaphoreAdapter(this.client, (handle) => this.requireOpenFd(handle))
     this.events = createVfsEventAdapter(this.client, {
       inspectOpen: (handle) => {
         const rec = this.handles.get(handle)

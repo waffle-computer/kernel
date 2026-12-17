@@ -2508,6 +2508,7 @@ describe("Slice S3: Round 1 review regressions", () => {
 
     const results: bigint[] = []
     const host: EventOpsHost = {
+      engine: undefined as never,
       processTable: {
         requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
       } as never,
@@ -2718,6 +2719,7 @@ describe("Slice S3: Round 1 review regressions", () => {
     const maskGate = Promise.withResolvers<void>()
     const results: bigint[] = []
     const host: EventOpsHost = {
+      engine: undefined as never,
       processTable: {
         requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
       } as never,

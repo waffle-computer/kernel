@@ -512,6 +512,8 @@ export interface FileSystem {
   readonly descriptorControl?: DescriptorControl
   /** Kernel event FDs (`eventfd`, `timerfd`, `signalfd`) and dedicated `EventNotify` wake word. */
   readonly events?: EventFdFileSystem
+  /** Named semaphores of this process (`runtime_fs.sem_*`). Their waits use `events`. */
+  readonly semaphores?: SemaphoreFileSystem
   /** Stable 32-char lowercase hex machine identifier served as synthetic `/etc/machine-id`. */
   readonly machineId?: string
   /** Create an anonymous sealable tmpfs file (`runtime_fs.memfd_create`). Returns handle or `{ error: wasiErrno }`. */
@@ -969,6 +971,17 @@ export interface EpollWaitPollResult {
   readonly errno: number
   readonly count: number
   readonly payload: Uint8Array
+}
+
+/** Named semaphores the filesystem kernel counts. Every method returns a WASI errno on failure. */
+export interface SemaphoreFileSystem {
+  /** Open the tmpfs file `handle` names as a semaphore; the id is this process's own. */
+  attach(handle: FileHandle): { readonly id: number } | { readonly error: number }
+  detach(id: number): number
+  /** Take one unit, or fail with `EAGAIN` (`watchToken > 0` enrolls for the next post). */
+  take(id: number, watchToken: number): number
+  post(id: number): number
+  value(id: number): { readonly value: number } | { readonly error: number }
 }
 
 /** Kernel-owned event FD operations (`eventfd`, `timerfd`, `signalfd`, `epoll`) exposed over the VFS lane. */

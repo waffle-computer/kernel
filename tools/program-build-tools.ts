@@ -1408,6 +1408,11 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "fd_add_seals",
   "mmap_shared_attach",
   "mmap_shared_detach",
+  "sem_attach",
+  "sem_detach",
+  "sem_wait",
+  "sem_post",
+  "sem_getvalue",
   "sync",
 ])
 
