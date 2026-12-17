@@ -9,6 +9,7 @@ import {
 import { decodePathBytes, encodePathBytes } from "../core/path-bytes.js"
 import { Wasi } from "../core/wasi.js"
 import { VfsRuntimeClient, revokeVfsIdentity, type VfsConnection } from "../vfs/runtime-bridge.js"
+import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { createWatchKernel, writeThrough } from "./fixtures/watch-kernel.js"
 import type { WatchGuestBatch } from "./fixtures/watch-kernel-guest.js"
 import { watchGuest, watchGuestModule, type WatchRecord } from "./fixtures/watch-guest.js"
@@ -1078,29 +1079,33 @@ function pumpNext(h: ReturnType<typeof harness>): Map<number, WatchRecord[]> {
   }
 }
 
-test("watch_next over 1,500 directory watches drains the written ones in one service call", () => {
-  const h = harness()
-  const ids = Array.from({ length: 1500 }, (_, index) => {
-    h.fs.mkdirp(`/tree/d${index}`)
-    return h.guest.open(h.descriptor(`/tree/d${index}`)).id
-  })
-  expectReady(h, 0)
-  const pages = [7, 700, 1400]
-  for (const page of pages) h.write(`/tree/d${page}/page.ts`, page & 0xff)
-  const before = { ...h.calls }
-  const delivered = pumpNext(h)
-  expect(h.calls.drain - before.drain).toBe(1)
-  expect(h.calls.read - before.read).toBe(0)
-  expect(Array.from(delivered.keys()).toSorted((a, b) => a - b)).toEqual(
-    pages.map((page) => ids[page]!),
-  )
-  for (const records of delivered.values())
-    expect(records.map((record) => record.name)).toContain("page.ts")
-  expectReady(h, 0)
-  expect(h.guest.next().errno).toBe(6)
-  expect(h.calls.drain - before.drain).toBe(1)
-  for (const id of ids) expect(h.guest.close(id)).toBe(0)
-})
+test(
+  "watch_next over 1,500 directory watches drains the written ones in one service call",
+  () => {
+    const h = harness()
+    const ids = Array.from({ length: 1500 }, (_, index) => {
+      h.fs.mkdirp(`/tree/d${index}`)
+      return h.guest.open(h.descriptor(`/tree/d${index}`)).id
+    })
+    expectReady(h, 0)
+    const pages = [7, 700, 1400]
+    for (const page of pages) h.write(`/tree/d${page}/page.ts`, page & 0xff)
+    const before = { ...h.calls }
+    const delivered = pumpNext(h)
+    expect(h.calls.drain - before.drain).toBe(1)
+    expect(h.calls.read - before.read).toBe(0)
+    expect(Array.from(delivered.keys()).toSorted((a, b) => a - b)).toEqual(
+      pages.map((page) => ids[page]!),
+    )
+    for (const records of delivered.values())
+      expect(records.map((record) => record.name)).toContain("page.ts")
+    expectReady(h, 0)
+    expect(h.guest.next().errno).toBe(6)
+    expect(h.calls.drain - before.drain).toBe(1)
+    for (const id of ids) expect(h.guest.close(id)).toBe(0)
+  },
+  TEST_CAP_MS,
+)
 
 test("a drain larger than one reply continues until every ready watch is delivered", () => {
   const h = harness()
