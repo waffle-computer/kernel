@@ -51,6 +51,7 @@ import { MAIN_THREAD_ID } from "../directory/arbiter.js"
 import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
 import {
+  discardsEvenBlocked,
   discardThreadSignals,
   type SharedDefaultAction,
   sweepThreadDisposition,
@@ -194,7 +195,7 @@ function discardRowThreadSignals(
   row: DirectoryProcess,
   signals: readonly number[],
 ): void {
-  const store = root.timers
+  const store = root.pendingSignals
   const threads = root.threads?.signalThreads(row.pid)
   if (!store || !threads || threads.length === 0) return
   try {
@@ -556,6 +557,7 @@ export function reconcileDeadLogicalProcesses(
     if (!liveLogicalPids.has(logicalPid)) store.logicalMembers.delete(logicalPid)
   }
   root.timers?.reconcileDeadProcesses(liveLogicalPids)
+  root.pendingSignals?.reconcileDeadProcesses(liveLogicalPids)
   root.limits.reconcileDeadProcesses(liveLogicalPids)
 }
 
@@ -587,13 +589,12 @@ const EMPTY_IMAGE_KEYS: ReadonlySet<number> = new Set()
  */
 export function discardLogicalPending(
   root: OwnerRoot,
-  logicalPid: number,
   signals: readonly number[],
   liveRows: readonly DirectoryProcess[],
 ): void {
   for (const row of liveRows) discardRowThreadSignals(root, row, signals)
-  if (root.timers) {
-    root.timers.discardPendingSignals(logicalPid, signals, liveRows)
+  if (root.pendingSignals) {
+    root.pendingSignals.discard(liveRows, signals)
     return
   }
   for (let i = 0; i < liveRows.length; i++) {
@@ -615,7 +616,7 @@ export function resumeLogicalStop(
 ): boolean {
   const liveRows =
     members && members.length > 0 ? members : directoryLogicalMembers(root.directory, logicalPid)
-  discardLogicalPending(root, logicalPid, STOP_SIGNALS, liveRows)
+  discardLogicalPending(root, STOP_SIGNALS, liveRows)
   const store = root.jobControl
   const existing = store.logicalStops.get(logicalPid)
   if (existing) {
@@ -686,7 +687,7 @@ function deliverLogicalContinue(
   if (!members.some((m) => rowUnexited(m))) {
     return { delivered: false, stopped: false, handled: false, pids }
   }
-  discardLogicalPending(root, logicalPid, STOP_SIGNALS, members)
+  discardLogicalPending(root, STOP_SIGNALS, members)
   const waiterKeys = takeContinueWaiters(root, logicalPid)
 
   const interruptedImageKeys = new Set<number>()
@@ -732,7 +733,7 @@ export function deliverLogicalJobControlSignal(
   }
 
   const pids = liveRows.map((m) => m.pid)
-  discardLogicalPending(root, logicalPid, [Signal.SIGCONT], liveRows)
+  discardLogicalPending(root, [Signal.SIGCONT], liveRows)
   if (signal === Signal.SIGSTOP) {
     const stopped = requestLogicalStop(root, logicalPid, Signal.SIGSTOP, liveRows)
     return { delivered: stopped, stopped, handled: false, pids }
@@ -822,12 +823,13 @@ export function serveGuestSignalDisposition(
     selfRow.signals.interrupt,
   )
   applySigchldRowPolicy(selfRow, sig, baseMode, chldFlags)
-  image.root.timers?.onDispositionChanged(
-    logicalPid,
-    sig,
-    baseMode,
-    protectedInit ? SignalDispositionOutcome.NONE : outcome,
+  if (outcome === SignalDispositionOutcome.FATAL && !protectedInit)
+    image.root.timers?.cancelProcessTimers(logicalPid)
+  else if (
+    outcome !== SignalDispositionOutcome.NONE ||
+    discardsEvenBlocked(selfRow.signals.signalState, sig)
   )
+    image.root.pendingSignals?.dropSignals(selfRow, [sig])
   const threads = sweepThreadDispositions(image.root, selfRow, sig, protectedInit)
   // A signal that became caught may now be a secondary's, and one that stopped is no one's.
   routeProcessSignals(image.root, selfRow)
@@ -882,7 +884,7 @@ export function serveGuestDefaultStop(
     }
   }
   const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-  discardLogicalPending(image.root, logicalPid, [Signal.SIGCONT], allRows)
+  discardLogicalPending(image.root, [Signal.SIGCONT], allRows)
   const sid = controlLoad(selfRow.membership, 1)
   const pgid = controlLoad(selfRow.membership, 0)
   if (sig === Signal.SIGSTOP || !isOrphanedProcessGroupLive(image.root.directory, sid, pgid)) {
@@ -928,11 +930,10 @@ export function serveGuestSignalMask(
   const change = changeSignalMask(selfRow.signals.signalState, how, set, selfRow.signals.interrupt)
   const logicalPid = selfRow.processIdentity.pid
   const protectedInit = isProtectedInit(image.root, logicalPid)
-  image.root.timers?.onMaskChanged(
-    logicalPid,
-    protectedInit ? { ...change, fatal: 0, stop: undefined } : change,
-  )
+  if (change.consumedQueuedSignals)
+    image.root.pendingSignals?.dropSignals(selfRow, change.consumedQueuedSignals)
   if (change.fatal && !protectedInit) {
+    image.root.timers?.cancelProcessTimers(logicalPid)
     const fatalPids = terminateForDelivery(image.root, selfRow, change.fatal, preSwept)
     return { result: 0, previous: change.previous, fatalPids, fatalSignal: change.fatal }
   }
@@ -959,7 +960,7 @@ function sweepThreadDispositions(
 ): ThreadDelivery {
   let fatal = 0
   let stop = 0
-  const store = root.timers
+  const store = root.pendingSignals
   if (!store) return { fatal, stop }
   for (const thread of root.threads?.signalThreads(row.pid) ?? []) {
     const cells = row.signals.signalState
@@ -993,7 +994,7 @@ export function terminateForDelivery(
 export function stopForDelivery(root: OwnerRoot, selfRow: DirectoryProcess, signal: number): void {
   const logicalPid = selfRow.processIdentity.pid
   const allRows = directoryLogicalMembers(root.directory, logicalPid)
-  discardLogicalPending(root, logicalPid, [Signal.SIGCONT], allRows)
+  discardLogicalPending(root, [Signal.SIGCONT], allRows)
   const sid = controlLoad(selfRow.membership, 1)
   const pgid = controlLoad(selfRow.membership, 0)
   if (signal === Signal.SIGSTOP || !isOrphanedProcessGroupLive(root.directory, sid, pgid))

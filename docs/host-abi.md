@@ -44,6 +44,15 @@ connection ends: on guest close, exit or exec, on revocation and on display shut
 Spawn passes eligibility to children. Exec retires the old connection and rechecks
 eligibility. Session revocation closes all of its images' ports, including pending opens.
 
+A registered program that imports `runtime_gpu` also starts without a graphics session, as a
+Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
+resolve in every thread image and in the images it spawns, forks or execs. `open` returns
+`-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
+`payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
+unopened connection of a session. A direct grant without `gpu` behaves the same. The display
+worker does not start. An executable file that imports `runtime_gpu` and was not registered as
+a program still needs a session: without one its launch fails with `ENOEXEC`.
+
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
 connection. Dispose it before rebinding a resized window. A direct grant lists its initial
@@ -349,17 +358,20 @@ The process owner serves the send in one turn, in Linux's order:
   and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
   `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
-  are sent this way, so they too stay the main thread's. A signal already pending keeps its first
-  sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
+  the first sender. While the main thread blocks the signal, one sent to the process beside it is a
+  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
+  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
+  the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
-  store that holds `sigqueue` values, and drops them when the thread announces its exit or its
-  image retires. A signal the target
-  does not block and whose disposition ignores it is discarded at send. Any other signal becomes
-  pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
-  and no other thread ever takes it.
+  store that holds the process's and the main thread's, and drops them when the thread announces
+  its exit or its image retires. A signal the target does not block and whose disposition ignores
+  it is discarded at send. Any other signal becomes pending on the target. Repeated sends while it
+  is pending coalesce and keep the first sender, and no other thread ever takes it.
 - When the target does not block the signal, a handler runs on the target thread at its next
   delivery point, a terminating default ends the whole process, and a stopping default stops it
   (`SIGTSTP`, `SIGTTIN` and `SIGTTOU` are discarded in an orphaned process group). The main
@@ -1577,8 +1589,10 @@ as Linux `rt_sigqueueinfo` names no process groups. The process owner records th
 logical PID and uid itself; only the value comes from the caller. Where the target keeps the
 signal pending (blocked, or handled), the owner queues the sender and value beside it and
 delivers them as `SI_QUEUE` (`-1`) through `claim_signal`, `sigtimedwait` and `signalfd`. A
-signal that is already pending keeps its first delivery, so a second `sigqueue` of it changes
-nothing: Waffle keeps one pending delivery per signal, real-time signals (`34..64`) included.
+signal already pending on the process keeps its first delivery, so a second `sigqueue` of it
+changes nothing: Waffle keeps one pending delivery per signal there, real-time signals (`34..64`)
+included. One pending on a single thread (`thread_kill`) and a timer's expiry are separate
+deliveries.
 Every other outcome (a default action, an ignored signal, a job-control signal) is `kill`'s. The
 owner drops a queued value when the signal is discarded (ignored, or consumed by a stop or
 continue) and when the process exits; across `exec` the signal stays pending as an ordinary one,
@@ -1940,10 +1954,11 @@ stop cancel every active timer handle.
   `SIGEV_SIGNAL` timer reads 1 ns until ProcessOwner processes the expiration, and a periodic
   `SIGEV_NONE` timer reads the time to its next period. Each timer queues at most one
   pending `SI_TIMER` notification; additional expirations before claim accumulate in the overrun
-  counter (clamped to `DELAYTIMER_MAX`), while ignored or default-ignore dispositions reject
-  notification without altering `overrunLast`. Timer-generated `SIGCONT` always resumes a stopped
-  process immediately at expiration even when `SIGCONT` is blocked, ignored, or default. Rearming
-  or disarming marks an already-queued notification orphaned (delivered with `overrun == 0`);
+  counter (clamped to `DELAYTIMER_MAX`). Expiry follows ordinary signal rules: a blocked signal
+  stays pending even when ignored, and an unblocked ignored one is discarded without altering the
+  overrun count. Timer-generated `SIGCONT` always resumes a stopped process immediately at
+  expiration even when `SIGCONT` is blocked, ignored, or default. Rearming or disarming discards a
+  notification already pending and resets the overrun count, as on Linux;
   `runtime_proc.timer_delete(timer_id: i32) -> i32` cancels the timer and removes any queued
   notification. `runtime_proc.timer_getoverrun(timer_id: i32) -> i32` returns the overrun count
   committed by the most recent delivered `SI_TIMER` for that timer. All four return `-EINVAL` in
