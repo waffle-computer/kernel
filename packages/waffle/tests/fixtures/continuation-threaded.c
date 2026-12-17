@@ -271,6 +271,45 @@ static void secondary(void) {
   check(!pthread_key_delete(key) && !fflush(stdout), "parent cleanup");
 }
 
+// A thread with a cancel pending forks while cancellation is disabled. Waffle's child thread
+// starts without the request; on both systems it can cancel itself, which exits the child with
+// status 0, and the parent's thread acts at its next point.
+static atomic_int cancel_sent;
+
+static void cancel_child(void) {
+#ifdef __wasi__
+  check(!pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL), "child enable");
+  pthread_testcancel();
+  check(!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL), "child disable");
+#endif
+  check(!pthread_cancel(pthread_self()), "child self-cancel");
+  check(!pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL), "child enable");
+  pthread_testcancel();
+  _exit(76);
+}
+
+static void *cancel_caller(void *arg) {
+  check(!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL), "disable");
+  atomic_store(&ready, 1);
+  while (!atomic_load(&cancel_sent)) sched_yield();
+  pid_t pid = fork();
+  check(pid >= 0, "fork");
+  if (!pid) cancel_child();
+  reap(pid);
+  check(!pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL), "enable");
+  pthread_testcancel();
+  return arg;
+}
+
+static void cancel_fork(void) {
+  child_status = 0;
+  pthread_t id = create(cancel_caller, &original);
+  while (!atomic_load(&ready)) sched_yield();
+  check(!pthread_cancel(id), "cancel");
+  atomic_store(&cancel_sent, 1);
+  join(id, PTHREAD_CANCELED);
+}
+
 static void *compete(void *arg) {
   atomic_fetch_add(&concurrent, 1);
   while (atomic_load(&concurrent) < 2) sched_yield();
@@ -437,6 +476,7 @@ int main(int argc, char **argv) {
     compete(NULL);
     join(other, &key);
   } else if (is("demux") || is("demux-pipe")) demux();
+  else if (is("cancel")) cancel_fork();
   else if (is("detached") || is("pending") || is("rollback") || is("pthread-direct") || is("pthread-indirect") || is("filter") ||
            is("filter-pipe") || is("return") || is("return-failed") || is("restricted"))
     secondary();

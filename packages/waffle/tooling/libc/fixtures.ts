@@ -16,6 +16,10 @@ export const nativeComparedFixtures = [
   "libc-poll-fd-state",
   "libc-memfd-seals",
   "libc-linux-events",
+  "libc-opath-parity",
+  "libc-statfs-parity",
+  "libc-signals-parity",
+  "libc-clock-parity",
   "libc-resource-limits",
 ] as const
 

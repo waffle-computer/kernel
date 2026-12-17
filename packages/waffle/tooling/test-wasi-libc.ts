@@ -358,6 +358,7 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-poll-fd-state",
   "libc-memfd-seals",
   "libc-linux-events",
+  "libc-statfs-parity",
 ])
 const preopenVariants = [
   ["patched", false],
@@ -1362,7 +1363,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/dns-libc.test.ts",
           "./tests/dns-relay-libc.test.ts",
           "./tests/lookup-parity-libc.test.ts",
-          "./tests/linux-events-memfd-libc.test.ts",
+          "./tests/linux-parity-libc.test.ts",
         ],
         { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
       ),
@@ -1477,7 +1478,7 @@ async function runVerificationPhase(): Promise<void> {
         run(
           [
             "bun",
-            join(repo, "tests/linux-events-libc-browser-runner.ts"),
+            join(repo, "tests/linux-parity-libc-browser-runner.ts"),
             "--threaded-only",
             "chromium",
             "firefox",
