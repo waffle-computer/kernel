@@ -883,7 +883,7 @@ export function createManagedSignalBackend(
             deadlineNs,
             readNow,
             claimMasked: thread ? claimThreadWaited : claimNextSignal,
-            claimWakes: thread ? OWNER_REPLY_WAKES : 0,
+            claimWakes: thread && (host.park || host.wake) ? OWNER_REPLY_WAKES : 0,
             deliverable: deliverableNow,
           }),
         () => {

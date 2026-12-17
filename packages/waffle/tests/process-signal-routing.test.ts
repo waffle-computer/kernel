@@ -30,8 +30,12 @@ import {
   encodeClaimQueuedSignalReply,
   encodeOwnerClaimQueuedSignal,
   encodeOwnerItimerSet,
+  encodeOwnerTimerCreate,
+  encodeOwnerTimerSettime,
   ItimerWhich,
   SiCode,
+  TimerClock,
+  TimerNotify,
 } from "../proc/owner/timer-codec.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import {
@@ -438,6 +442,26 @@ async function blockedEverywhere(...signals: number[]) {
   return { f, t, unblockOnThread: () => t.mask(SignalMaskHow.UNBLOCK, set) }
 }
 
+type ThreadedProcess = Awaited<ReturnType<typeof threadedProcess>>
+
+/** Make `signal`, already pending from a `kill`, pending a second time from a POSIX timer. */
+async function queueFromTimer(f: ThreadedProcess, signal: number) {
+  const create = encodeOwnerTimerCreate(TimerClock.MONOTONIC, TimerNotify.SIGNAL, signal, 0, 0)
+  const timer = (await f.ask(f.main, create))!
+  expect(timer).toBeGreaterThanOrEqual(0)
+  const soon = { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 1_000_000 }
+  expect(await f.ask(f.main, encodeOwnerTimerSettime(timer, 0, soon))).toBe(0)
+  const cell = () => controlLoad(f.row().signals.signalState, signal)
+  await eventually(() => (cell() & SIGNAL_ANY_PENDING) === SIGNAL_ANY_PENDING, true)
+}
+
+/** The session leader exits, which leaves no parent to keep the process's group from orphaning. */
+function orphanGroup(f: ThreadedProcess) {
+  const leader = directoryState(f.leader)
+  claimOutcome(leader.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+  f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: LEADER_IMAGE })
+}
+
 describe("a default that ends or stops the process", () => {
   test("two stop signals unblocked together stop it on the lower one", async () => {
     const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGTTIN, Signal.SIGTSTP)
@@ -482,9 +506,7 @@ describe("a default that ends or stops the process", () => {
     await f.ownGroup()
     await unblockOnThread()
     expect(f.stopSignal()).toBe(Signal.SIGTSTP)
-    const leader = directoryState(f.leader)
-    claimOutcome(leader.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
-    f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: LEADER_IMAGE })
+    orphanGroup(f)
     expect(f.stopSignal()).toBe(0)
     expect(readOutcome(f.row().signals.outcome)).toMatchObject({ code: Signal.SIGXCPU })
   })
@@ -494,6 +516,45 @@ describe("a default that ends or stops the process", () => {
     await unblockOnThread()
     expect(f.stopSignal()).toBe(0)
     expect(readOutcome(f.row().signals.outcome)).toMatchObject({ code: Signal.SIGXCPU })
+  })
+
+  test("a stop an orphaned group suppresses takes every pending delivery with it", async () => {
+    const { f, t, unblockOnThread } = await blockedEverywhere(Signal.SIGTSTP)
+    await queueFromTimer(f, Signal.SIGTSTP)
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(0)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(false)
+    // A handler installed later never sees one.
+    await f.dispose(Signal.SIGTSTP, RuntimeSignalMode.HANDLE)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+  })
+
+  test("a withdrawn stop lets the next stop act with every pending delivery", async () => {
+    const { f, t, unblockOnThread } = await blockedEverywhere(Signal.SIGTTIN, Signal.SIGTSTP)
+    await queueFromTimer(f, Signal.SIGTTIN)
+    await f.ownGroup()
+    await unblockOnThread()
+    expect(f.stopSignal()).toBe(Signal.SIGTSTP)
+    expect(f.processPending(Signal.SIGTTIN)).toBe(true)
+    orphanGroup(f)
+    expect(f.stopSignal()).toBe(0)
+    expect(f.processPending(Signal.SIGTTIN)).toBe(false)
+    await f.dispose(Signal.SIGTTIN, RuntimeSignalMode.HANDLE)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+  })
+
+  test("a suppressed stop leaves a thread_kill to the main image pending there", async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    // Main blocks SIGTSTP and the thread does not, so the `kill` acts as it is sent.
+    await f.mainMask(SignalMaskHow.BLOCK, bits(Signal.SIGTSTP))
+    await f.ask(f.main, encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGTSTP))
+    await f.killFromLeader(Signal.SIGTSTP)
+    expect(f.stopSignal()).toBe(0)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(true)
+    await f.dispose(Signal.SIGTSTP, RuntimeSignalMode.HANDLE)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect(f.processPending(Signal.SIGTSTP)).toBe(true)
   })
 
   test("acts once a secondary leaves its signal unblocked, though main blocks it", async () => {

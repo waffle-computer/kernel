@@ -142,11 +142,13 @@ function actOnSharedDefaults(
     }
     root.runSharedDefault(row, action)
     if (action.fate === ThreadSignalFate.TERMINATE) return true
+    // An orphaned process group suppressed the stop: the signal acted, so no delivery of it stays.
+    if (!root.jobControl.logicalStops.has(pid)) dropSharedSignal(store, row, action.signal)
   }
   return false
 }
 
-/** Take every remaining delivery of an ignored shared `signal`: several may be queued. */
+/** Take every remaining delivery of a shared `signal` that does nothing: several may be queued. */
 function dropSharedSignal(store: SharedSignalStore, row: DirectoryProcess, signal: number): void {
   while (takeSharedSignal(store, row, signal)) continue
 }
