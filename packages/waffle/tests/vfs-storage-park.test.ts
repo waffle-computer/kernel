@@ -11,6 +11,7 @@ import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/op
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
@@ -254,6 +255,43 @@ test("an owner holding the lock at reattach supersedes the parked one", async ()
   expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Superseded])
   await second.fs.writeFile("/still-mine.txt", "second")
   expect(await text(second.fs, "/still-mine.txt")).toBe("second")
+})
+
+test("a storage check changes nothing, cannot tell while parked, and finds storage that is gone", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-check")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  let writes = 0
+  storage.hooks.write = () => void (writes += 1)
+  expect(await fs.host.checkStorage()).toBe(true)
+  expect(writes).toBe(0)
+
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  expect(await fs.host.checkStorage()).toBe(false)
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  expect(await fs.host.checkStorage()).toBe(true)
+  expect(losses).toEqual([])
+
+  storage.opfs.clearBucket()
+  expect(await rejection(fs.host.checkStorage())).toBeInstanceOf(VfsOwnerLostError)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("a park that finds the storage cleared loses it", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-cleared")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  storage.opfs.clearBucket()
+  page.emit(PageSignal.Hidden)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
 })
 
 test("a removed workspace directory is storage-lost and nothing is created again", async () => {

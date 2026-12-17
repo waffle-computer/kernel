@@ -136,6 +136,11 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CHECK
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.DETACH
       /** Write this incarnation's open-intent token first, unless it already did. */
       readonly stamp: boolean
@@ -527,8 +532,11 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.RECLAIM_EXTENT:
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.CHECK:
+        await this.verifyStorage()
+        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
+        return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -891,12 +899,15 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Let go of the volume without ending it: stamp the token when asked, flush every touched
-   * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
-   * token `meta` holds.
+   * Let go of the volume without ending it: check that its storage is still its own, stamp the
+   * token when asked, flush every touched extent, then close every handle, meta last. The check
+   * comes first because in a Chromium profile on disk, closing a handle on cleared storage blocks
+   * this Worker for good; storage that is gone loses the volume, whose Worker is then terminated.
+   * The port stays for a later `OPEN`. Answers the token `meta` holds.
    */
-  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
+  private async detachVolume(stamp: boolean): Promise<ArrayBuffer | undefined> {
     if (!this.metaHandle) throw new Error("Meta handle not open")
+    await this.verifyStorage()
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()

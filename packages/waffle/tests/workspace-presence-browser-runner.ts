@@ -53,6 +53,14 @@ function join(page: Page, id: string): Promise<void> {
   )
 }
 
+/** Join the workspace of a named persistent root, which needs no catalog row to outlive a clear. */
+function joinNamed(page: Page, name: string): Promise<void> {
+  return page.evaluate(
+    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinNamed(target),
+    name,
+  )
+}
+
 /** Join with a window for `here` that never ends during a test. */
 function joinPatiently(page: Page, id: string): Promise<void> {
   return page.evaluate(
@@ -365,6 +373,131 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
   }
 }
 
+/** Wait until one of `pages` leads and the others follow it, and answer the leader. */
+async function electedLeader(pages: readonly Page[]): Promise<Page> {
+  const [first] = pages
+  assert(first, "No page to lead")
+  const states = await waitFor(
+    first,
+    () => Promise.all(pages.map(snapshot)),
+    (seen) => seen.some(({ state }) => state.role === PresenceRole.Leader),
+    "one of the pages leads",
+  )
+  const leader = pages[states.findIndex(({ state }) => state.role === PresenceRole.Leader)]!
+  const led = await waitForSettled(leader, PresenceRole.Leader)
+  for (const page of pages)
+    if (page !== leader)
+      assertFollows(await waitForSettled(page, PresenceRole.Follower), led, "the other new page")
+  return leader
+}
+
+async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {
+  const ended = await waitForSettled(page, PresenceRole.Ended)
+  assert(
+    ended.error?.includes("Reload the page") && ended.starts === starts,
+    `${what} did not end for a reload: ${JSON.stringify(ended)}`,
+  )
+}
+
+/**
+ * The site's data is cleared while a leader and its follower are open. Two pages opened after it
+ * cannot see the old leader's locks: the old pages end and ask for a reload, one new page leads,
+ * and its files outlive the old pages, whose open handles Chromium would otherwise delete them with.
+ */
+async function verifyClearedSiteData(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared"
+  const old = [await openReadyPage(context, origin), await openReadyPage(context, origin)] as const
+  const [leader, follower] = old
+  await joinNamed(leader, name)
+  await waitForSettled(leader, PresenceRole.Leader)
+  await write(leader, "/old.txt", "old")
+  await joinNamed(follower, name)
+  await waitForSettled(follower, PresenceRole.Follower)
+  const cdp = await context.newCDPSession(leader)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+
+  const fresh = await Promise.all([openReadyPage(context, origin), openReadyPage(context, origin)])
+  const seen = await fresh[0].evaluate(async () => (await navigator.locks.query()).held!.length)
+  assert(seen === 0, `The page opened after the clear sees ${seen} of the old pages' locks`)
+  await Promise.all(fresh.map((page) => joinNamed(page, name)))
+  const elected = await electedLeader(fresh)
+  await write(elected, "/new.txt", "new")
+  await assertOutdated(leader, 1, "The old leader")
+  await assertOutdated(follower, 0, "The old follower")
+  for (const page of old) await page.close()
+  await write(elected, "/after.txt", "after")
+  assert((await read(elected, "/new.txt")) === "new", "The new leader lost its first file")
+
+  for (const page of fresh) await page.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
+  assert(kept.join() === "new,after", `The new storage was not kept: ${kept.join()}`)
+  await reopened.close()
+}
+
+/** Hide or show a page that parks whenever it is hidden. */
+function show(page: Page, visible: boolean): Promise<void> {
+  return page.evaluate((shown) => {
+    const pageApi = (globalThis as unknown as PageHandle).__waffleWorkspacePresence
+    pageApi.parkWhenHidden()
+    pageApi.show(shown)
+  }, visible)
+}
+
+/**
+ * The site's data is cleared while a leader is parked. It let go of its files, so a new page leads
+ * at once. Shown again, the old page ends for a reload and the new one keeps its files.
+ */
+async function verifyClearedWhileParked(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-parked"
+  const old = await openReadyPage(context, origin)
+  await show(old, true)
+  await joinNamed(old, name)
+  await waitForSettled(old, PresenceRole.Leader)
+  await show(old, false)
+  await waitForSettled(old, PresenceRole.Parked)
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  await waitForSettled(next, PresenceRole.Leader)
+  await write(next, "/new.txt", "new")
+  await show(old, true)
+  await assertOutdated(old, 1, "The parked leader")
+  await old.close()
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  assert((await read(reopened, "/new.txt")) === "new", "The parked page cost the new one its file")
+  await reopened.close()
+}
+
+/** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */
+async function verifyClearedProfiles(
+  lifecycle: BrowserRunnerLifecycle,
+  context: BrowserContext,
+  origin: string,
+): Promise<void> {
+  await verifyClearedSiteData(context, origin)
+  await verifyClearedWhileParked(context, origin)
+  const profile = await lifecycle.directory(lifecycle.scratch, "chromium-cleared-profile-")
+  const onDisk = await lifecycle.persistent("chromium", profile)
+  try {
+    await verifyClearedSiteData(onDisk, origin)
+    await verifyClearedWhileParked(onDisk, origin)
+  } finally {
+    await lifecycle.closeContext(onDisk)
+    await lifecycle.removeDirectory(profile)
+  }
+  console.log(
+    "PASS chromium: after the site's data is cleared the old pages end, parked or not, and a new page leads, in memory and on disk",
+  )
+}
+
 async function runBrowser(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
@@ -375,6 +508,7 @@ async function runBrowser(
     await verifyLonePage(context, origin)
     await verifyColdRace(context, origin)
     await verifyMirroring(context, origin)
+    if (engine === "chromium") await verifyClearedProfiles(lifecycle, context, origin)
     console.log(
       `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
     )

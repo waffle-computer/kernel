@@ -191,7 +191,10 @@ storage handoff that runs out or a storage I/O Worker that fails during startup 
 `ready()`. Set `onOwnershipLost` right after `createRuntime()`: it runs once, and a listener set
 after the loss is not called.
 
-Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
+After `"superseded"` or `"fault"`, dispose the runtime and create a new one to boot from what is
+stored. After `"storage-lost"`, reload the page first: once the site's data was cleared, Chromium
+gives new Workers other Web Locks than the page has, so a runtime created in the same page can fail
+to start. A reader that only looked
 does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
 owner writes a random 16-byte open-intent token into `meta` before its first change, and a parked
 page compares that token on return.
@@ -257,13 +260,23 @@ what it created before it rejects. Every page passes the same workspace name to 
 | `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
 | `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |
-| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault`, or the app disposed it. `state.error` holds a failure.                                           |
+| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                       |
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's
 running processes are gone. A leader that parks lets a visible follower take over the same way,
-and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` or loses
-its storage disposes that runtime and joins again, following whoever replaced it.
+and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` disposes
+that runtime and joins again, following whoever replaced it.
+
+When the site's data is cleared while pages are open, presence ends on all of them with an
+`OWNER_LOST` error that asks for a reload, and calling `joinWorkspace` again in such a page ends the
+same way. Show a reload button when `presence.state.error` has that code. A page opened after the
+clear makes the old leader stop first and then leads on empty storage. In Chromium, an old leader
+that is frozen or does not answer for 5 seconds cannot be stopped first: the new page leads anyway,
+and the browser deletes the new page's files when the old page closes or comes back. The new page
+then reports `"storage-lost"`, at its next save at the latest. The same happens when the old page
+leads another workspace, since only pages of one workspace hear each other: after a clear, close or
+reload every old tab of the site.
 
 A page that a desktop browser froze, or that WebKit suspended, keeps the workspace lock its Worker
 holds without answering anyone. A page that starts meanwhile reports `wait: "suspended-leader"`
@@ -326,7 +339,7 @@ status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: 
 A volume opened through `workspaces.open()` rejects every later call with the same `OWNER_LOST`
 error. The volume stops its OPFS I/O Worker, whose exit frees its handles, and releases the workspace
 lock. Writes since the last
-checkpoint are lost. Dispose the runtime and create a new one, which formats a fresh workspace.
+checkpoint are lost. Reload the page and create a new runtime, which formats a fresh workspace.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A

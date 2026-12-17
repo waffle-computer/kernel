@@ -1,3 +1,4 @@
+import type { SharedFilesystemOptions } from "../browser/shared-fs-state.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   joinWorkspace,
@@ -13,6 +14,7 @@ import {
   type WorkspacePresence,
 } from "../workspaces.js"
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
+import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
@@ -26,6 +28,8 @@ export interface PresenceSnapshot {
   readonly changes: number
   /** Whether the current leader lease has ended. */
   readonly leaseEnded: boolean
+  /** The message of the error presence ended with. */
+  readonly error: string | undefined
 }
 
 /** What a page's view of its leader's terminal has shown. */
@@ -41,6 +45,12 @@ export interface PresencePageApi {
   create(name: string): Promise<string>
   /** Join the workspace; the page starts a persistent filesystem on it when it leads. */
   join(id: string): void
+  /** Join the workspace of a named persistent root, which a start creates if it is missing. */
+  joinNamed(name: string): void
+  /** Park this page's runtime whenever the page is hidden, whatever the engine does by itself. */
+  parkWhenHidden(): void
+  /** Hide or show the page as a tab switch does, which a headless browser never reports. */
+  show(visible: boolean): void
   /** Join with a window for `here` longer than any test, so only the lock query can end it. */
   joinPatiently(id: string): void
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
@@ -71,6 +81,9 @@ export interface PresencePageApi {
 /** A window for `here` no test outlives. */
 const ENDLESS_MS = 600_000
 let joined = ""
+/** Whether `joined` names a persistent root instead of a catalog workspace. */
+let named = false
+let park: StorageParkPolicy | undefined
 let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
@@ -139,11 +152,14 @@ function readMirror(remote: RemoteTerminal | undefined): void {
 }
 
 async function start({ signal, onStartupStage }: PresenceStartup): Promise<SharedFilesystem> {
+  const root: Pick<SharedFilesystemOptions, "mounts" | "storage" | "name"> = named
+    ? { storage: "opfs", name: joined }
+    : { mounts: [{ at: "/", type: "diskfs", workspace: joined }] }
   const filesystem = new SharedFilesystem(
     {
-      mounts: [{ at: "/", type: "diskfs", workspace: joined }],
+      ...root,
       worker: "/fs-worker.js",
-      workspaceOwnership: { onBusy: "wait", signal },
+      workspaceOwnership: { onBusy: "wait", signal, park },
     },
     onStartupStage,
   )
@@ -197,6 +213,23 @@ const pageApi: PresencePageApi = {
     take(id, joinWorkspace(id, { start }))
   },
 
+  joinNamed(name) {
+    named = true
+    take(name, joinWorkspace(name, { start }))
+  },
+
+  parkWhenHidden() {
+    park = StorageParkPolicy.Hidden
+  },
+
+  show(visible) {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (visible ? "visible" : "hidden"),
+    })
+    document.dispatchEvent(new Event("visibilitychange"))
+  },
+
   joinPatiently(id) {
     const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS }
     take(id, new PagePresence(id, { start }, host))
@@ -229,6 +262,7 @@ const pageApi: PresencePageApi = {
       starts: started.length,
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
+      error: own.state.error?.message,
     }
   },
 

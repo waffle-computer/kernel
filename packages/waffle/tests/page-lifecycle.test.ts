@@ -26,10 +26,14 @@ function observer() {
 
 function participant(
   policy: StorageParkPolicy | undefined,
-  { starting = false, parks = true }: { starting?: boolean; parks?: boolean } = {},
+  {
+    starting = false,
+    parks = true,
+    intact = true,
+  }: { starting?: boolean; parks?: boolean; intact?: boolean } = {},
 ) {
   const calls: string[] = []
-  const state = { starting, parks }
+  const state = { starting, parks, intact }
   const filesystem: StorageParkParticipant = {
     policy,
     starting: () => state.starting,
@@ -40,6 +44,10 @@ function participant(
     },
     reattach: async () => void calls.push("reattach"),
     checkpoint: async () => void calls.push("checkpoint"),
+    check: async () => {
+      calls.push("check")
+      return state.intact
+    },
   }
   return { filesystem, calls, state }
 }
@@ -171,6 +179,7 @@ test("a filesystem that left is not reported parked or resumed by a park or reat
     park: () => parking.promise,
     reattach: () => reattaching.promise,
     checkpoint: async () => {},
+    check: async () => true,
   }
   const { observing, heard } = observer()
   lifecycle.observe(observing)
@@ -189,4 +198,28 @@ test("a filesystem that left is not reported parked or resumed by a park or reat
   second()
   await Bun.sleep(0)
   expect(heard.slice(4)).toEqual(["hidden", StorageChange.Ended])
+})
+
+test("a check answers for every filesystem, and one still opening cannot tell", async () => {
+  const lifecycle = new PageLifecycle(new DrivenPage())
+  expect(await lifecycle.checkStorage()).toBe(true)
+  const { filesystem, state } = participant(undefined)
+  lifecycle.watch(filesystem)
+  expect(await lifecycle.checkStorage()).toBe(true)
+  const opening = participant(undefined, { starting: true })
+  const leave = lifecycle.watch(opening.filesystem)
+  expect(await lifecycle.checkStorage()).toBe(false)
+  expect(opening.calls).toEqual([])
+  leave()
+  state.intact = false
+  expect(await lifecycle.checkStorage()).toBe(false)
+})
+
+test("only lost storage outdates the document, before observers hear", async () => {
+  const lifecycle = new PageLifecycle(new DrivenPage())
+  const { filesystem } = participant(undefined)
+  lifecycle.watch(filesystem)({ reason: OwnerLossReason.Superseded, message: "replaced" })
+  expect(lifecycle.outdated).toBe(false)
+  lifecycle.watch(filesystem)({ reason: OwnerLossReason.StorageLost, message: "cleared" })
+  expect(lifecycle.outdated).toBe(true)
 })

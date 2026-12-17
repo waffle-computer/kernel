@@ -12,6 +12,15 @@ export interface MountedDiskHandle {
 }
 
 /**
+ * Check that the storage of every OPFS volume among `disks` is still its own, and answer whether
+ * all of them could tell. A volume whose storage is gone reports the loss to the page itself.
+ */
+export async function checkDisks(disks: readonly MountedDiskHandle[]): Promise<boolean> {
+  const answers = await Promise.all(disks.map(({ parkable }) => parkable?.disk.check() ?? true))
+  return answers.every(Boolean)
+}
+
+/**
  * Close every disk a kernel still owns: mounted ones (removed from `mounted` as each closes) and
  * those a detached reference still holds. Each driver's release commits and drains its admitted
  * work and closes the disk, then the transport closes and the workspace lock goes. Every disk

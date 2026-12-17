@@ -140,7 +140,7 @@ import {
   isSocketScopeRequest,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
-import { closeDisks, type MountedDiskHandle } from "./mounted-disks.js"
+import { checkDisks, closeDisks, type MountedDiskHandle } from "./mounted-disks.js"
 
 const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
@@ -931,6 +931,8 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
         return ok(req.id)
+      case KernelRequestType.CHECK_STORAGE:
+        return ok(req.id, await checkDisks(this.ownedDisks()))
     }
     // Every known request has returned by now; a page speaking another protocol is refused.
     const exhaustive: never = req

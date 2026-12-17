@@ -5,7 +5,7 @@
  */
 
 /** This build's presence protocol revision. It also covers the view messages a leader serves. */
-export const PRESENCE_REVISION = 1
+export const PRESENCE_REVISION = 2
 
 export const PresenceMessageKind = Object.freeze({
   /** Asks whether a page leads the workspace. */
@@ -17,6 +17,13 @@ export const PresenceMessageKind = Object.freeze({
    * liveness lock, so the leader it names may serve it.
    */
   Ready: "ready",
+  /**
+   * A follower's locks do not show the liveness lock of the leader it names: one of the two pages
+   * was open when the site's data was cleared. The leader checks its storage and says `storage`.
+   */
+  Unseen: "unseen",
+  /** What became of a leader's storage: the answer to `unseen`, and said whenever it lets go. */
+  Storage: "storage",
 } as const)
 export type PresenceMessageKind = (typeof PresenceMessageKind)[keyof typeof PresenceMessageKind]
 
@@ -28,6 +35,17 @@ export const LeaderPhase = Object.freeze({
   Ready: "ready",
 } as const)
 export type LeaderPhase = (typeof LeaderPhase)[keyof typeof LeaderPhase]
+
+/** What a leader says of the workspace's storage. */
+export const StorageVerdict = Object.freeze({
+  /** It just checked: the storage is its own, and it holds the liveness lock. */
+  Held: "held",
+  /** The storage is gone and its runtime is ending, which still holds handles on the old files. */
+  Lost: "lost",
+  /** Its runtime let go: every handle it had is closed. */
+  Released: "released",
+} as const)
+export type StorageVerdict = (typeof StorageVerdict)[keyof typeof StorageVerdict]
 
 interface ProbeMessage {
   readonly kind: typeof PresenceMessageKind.Probe
@@ -49,7 +67,25 @@ interface ReadyMessage {
   readonly viewerId: string
 }
 
-export type PresenceMessage = ProbeMessage | HereMessage | ReadyMessage
+interface UnseenMessage {
+  readonly kind: typeof PresenceMessageKind.Unseen
+  readonly rev: number
+  readonly leaderId: string
+}
+
+interface StorageMessage {
+  readonly kind: typeof PresenceMessageKind.Storage
+  readonly rev: number
+  readonly leaderId: string
+  readonly verdict: StorageVerdict
+}
+
+export type PresenceMessage =
+  | ProbeMessage
+  | HereMessage
+  | ReadyMessage
+  | UnseenMessage
+  | StorageMessage
 
 /** The channel every page of the origin uses for `workspace`. */
 export const presenceChannelName = (workspace: string): string => `waffle-presence:${workspace}`
@@ -61,28 +97,36 @@ export const presenceChannelName = (workspace: string): string => `waffle-presen
 export const leaderLockName = (workspace: string): string => `waffle-leader-${workspace}`
 
 const phases: ReadonlySet<unknown> = new Set(Object.values(LeaderPhase))
+const verdicts: ReadonlySet<unknown> = new Set(Object.values(StorageVerdict))
 
 /**
  * A message another page sent, or `undefined` for anything this build does not understand. A
- * `here` from another revision keeps only what every revision shares: who leads. A `ready` from
- * another revision is dropped.
+ * `here` from another revision keeps only what every revision shares: who leads. Anything else
+ * from another revision but a `probe` is dropped.
  */
 export function decodePresenceMessage(
   data: unknown,
   revision: number,
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
-  const { kind, rev, leaderId, phase, viewerId } = data as Record<string, unknown>
+  const { kind, rev, leaderId, phase, viewerId, verdict } = data as Record<string, unknown>
   if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
   if (kind === PresenceMessageKind.Probe) return { kind, rev }
   if (typeof leaderId !== "string" || leaderId === "") return undefined
-  if (kind === PresenceMessageKind.Ready) {
-    // Views are served only within one revision.
-    if (rev !== revision || typeof viewerId !== "string" || viewerId === "") return undefined
-    return { kind, rev, leaderId, viewerId }
+  if (rev !== revision)
+    return kind === PresenceMessageKind.Here ? { kind, rev, leaderId } : undefined
+  switch (kind) {
+    case PresenceMessageKind.Here:
+      return phases.has(phase) ? { kind, rev, leaderId, phase: phase as LeaderPhase } : undefined
+    case PresenceMessageKind.Ready:
+      if (typeof viewerId !== "string" || viewerId === "") return undefined
+      return { kind, rev, leaderId, viewerId }
+    case PresenceMessageKind.Unseen:
+      return { kind, rev, leaderId }
+    case PresenceMessageKind.Storage:
+      if (!verdicts.has(verdict)) return undefined
+      return { kind, rev, leaderId, verdict: verdict as StorageVerdict }
+    default:
+      return undefined
   }
-  if (kind !== PresenceMessageKind.Here) return undefined
-  if (rev !== revision) return { kind, rev, leaderId }
-  if (!phases.has(phase)) return undefined
-  return { kind, rev, leaderId, phase: phase as LeaderPhase }
 }
