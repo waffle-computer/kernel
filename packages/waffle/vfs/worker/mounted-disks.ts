@@ -18,9 +18,8 @@ export interface MountedDiskHandle {
 export async function closeUnmountedDisk(disk: MountedDiskHandle): Promise<readonly unknown[]> {
   const failures: unknown[] = []
   const fail = (error: unknown) => failures.push(error)
-  await disk.driver.whenReleased()
-  await disk.driver.release().catch(fail)
-  if (disk.driver.releaseFault) fail(disk.driver.releaseFault)
+  const unsaved = await disk.driver.whenReleased()
+  if (unsaved) fail(unsaved.error)
   await disk.closeDisk().catch(fail)
   return failures
 }

@@ -256,8 +256,11 @@ export class VfsKernelWorkerHost {
   private readonly mountedDisks: MountedDiskHandle[] = []
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
   private readonly retiringDisks = new Map<MountedDiskHandle, Promise<readonly unknown[]>>()
-  /** Why volumes that closed after their unmount returned may lack writes; `dispose` reports it. */
-  private readonly detachedFailures: unknown[] = []
+  /**
+   * What failed as unmounted volumes closed, each recorded once. An unmount that tells its caller
+   * takes the failure out again; `dispose` reports the rest.
+   */
+  private readonly untoldFailures = new Set<unknown>()
   private readonly lockDisk: typeof lockEligibleDisk
   private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
@@ -1047,38 +1050,41 @@ export class VfsKernelWorkerHost {
       ...(commit ? { beforeDriverRelease: commit } : {}),
     })
     if (!mounted) return unmounting
-    return unmounting.then(
-      () => this.retireUnmountedDisk(mounted, !detach),
-      async (error: unknown) => {
-        // The mount can disappear before the driver's close reports its error.
-        await this.retireUnmountedDisk(mounted, true).catch(() => {})
-        throw error
-      },
-    )
+    try {
+      await unmounting
+    } catch (error) {
+      // The mount can disappear before the driver's close reports its error.
+      await this.retireUnmountedDisk(mounted)
+      this.untoldFailures.delete(error)
+      throw error
+    }
+    const closed = this.retireUnmountedDisk(mounted)
+    if (detach) return
+    const failures = (await closed) ?? []
+    for (const failure of failures) this.untoldFailures.delete(failure)
+    throwFailures(failures, "Volume close failed")
   }
 
-  private async retireUnmountedDisk(
-    mounted: MountedDiskHandle,
-    waitForClose: boolean,
-  ): Promise<void> {
-    let retired = this.retiringDisks.get(mounted)
-    if (!retired) {
+  /**
+   * Start closing a volume that just lost its last mount, or join its close. Returns the close
+   * only once the driver is released: until then it waits on a reference nobody may ever drop.
+   */
+  private retireUnmountedDisk(mounted: MountedDiskHandle): Promise<readonly unknown[]> | undefined {
+    if (!this.retiringDisks.has(mounted)) {
       const index = this.mountedDisks.indexOf(mounted)
-      if (index === -1 || this.isMounted(mounted.driver)) return
+      if (index === -1 || this.isMounted(mounted.driver)) return undefined
       this.mountedDisks.splice(index, 1)
-      retired = closeUnmountedDisk(mounted)
-      this.retiringDisks.set(mounted, retired)
+      this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
     }
-    if (waitForClose && mounted.driver.isReleased) {
-      const failures = await retired
-      this.retiringDisks.delete(mounted)
-      return throwFailures(failures, "Volume close failed")
-    }
-    // Recorded before the entry goes, so a disposal finds one or the other.
-    void retired.then((failures) => {
-      this.detachedFailures.push(...failures)
-      this.retiringDisks.delete(mounted)
-    })
+    return mounted.driver.isReleased ? this.retiringDisks.get(mounted) : undefined
+  }
+
+  /** Never rejects. A disposal finds the failures recorded or the volume still retiring. */
+  private async closeUnmounted(mounted: MountedDiskHandle): Promise<readonly unknown[]> {
+    const failures = await closeUnmountedDisk(mounted)
+    for (const failure of failures) this.untoldFailures.add(failure)
+    this.retiringDisks.delete(mounted)
+    return failures
   }
 
   private isMounted(driver: DiskfsDriver): boolean {
@@ -1574,7 +1580,7 @@ export class VfsKernelWorkerHost {
     if (this.initialized && !this.storagePark?.parked) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    failures.push(...this.detachedFailures)
+    failures.push(...this.untoldFailures)
     throwFailures(failures, "VFS kernel disposal failed")
   }
 }

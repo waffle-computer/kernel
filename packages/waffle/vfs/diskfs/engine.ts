@@ -146,6 +146,17 @@ const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Stora
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
 
+/** Why a released volume may lack writes it acknowledged. */
+export interface ReleaseFailure {
+  readonly error: unknown
+}
+
+/** How a release's final commit ended: what its callers hear, and what it left unsaved. */
+interface FinalCommit {
+  readonly rejection?: ReleaseFailure
+  readonly unsaved?: ReleaseFailure
+}
+
 export interface DiskfsOpenOptions {
   readonly volumeId?: VolumeId
   readonly expectedUuid?: Uint8Array
@@ -245,8 +256,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
-  private readonly retirement = Promise.withResolvers<void>()
-  private skippedCommitFault: Error | undefined
+  private readonly retirement = Promise.withResolvers<ReleaseFailure | undefined>()
 
   private constructor(
     disk: ExtentDisk,
@@ -964,15 +974,13 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * The earlier fault that made `release()` skip the final commit: writes the volume acknowledged
-   * may be unsaved. `release()` itself rejects only for a commit it tried.
+   * Resolves once `release()` has closed the disk, whichever reference released it last, with why
+   * writes the volume acknowledged may be unsaved. That is the one record of the retirement: it
+   * covers a final commit skipped because an earlier one had faulted, which `release()` does not
+   * reject for, and leaves out work a relinquished volume dropped, for which `release()` still
+   * rejects to a closer that waited on it.
    */
-  get releaseFault(): Error | undefined {
-    return this.skippedCommitFault
-  }
-
-  /** Resolves once `release()` has closed the disk, whichever reference released it last. */
-  whenReleased(): Promise<void> {
+  whenReleased(): Promise<ReleaseFailure | undefined> {
     return this.retirement.promise
   }
 
@@ -989,10 +997,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private async retire(): Promise<void> {
     this.closing = true
     this.gcSchedule?.stop()
-    const flushed = await this.flushBeforeRelease().then(
-      () => undefined,
-      (error: unknown) => ({ error }),
-    )
+    const { rejection, unsaved } = await this.finalCommit()
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
@@ -1005,23 +1010,29 @@ export class DiskfsDriver implements FilesystemDriver {
     this.btree.clearCache()
     try {
       await this.disk.close()
-    } finally {
-      this.retirement.resolve()
+    } catch (error) {
+      this.retirement.resolve(unsaved ?? { error })
+      throw error
     }
-    if (flushed) throw flushed.error
+    this.retirement.resolve(unsaved)
+    if (rejection) throw rejection.error
   }
 
-  private async flushBeforeRelease(): Promise<void> {
+  private async finalCommit(): Promise<FinalCommit> {
     this.syncDiskFault()
-    if (this.readOnlyDriver || this.relinquished) return
-    if (this.publicationFaulted) {
-      this.skippedCommitFault = publicationFault(this.disk)
-      return
-    }
+    if (this.readOnlyDriver || this.relinquished) return {}
+    if (this.publicationFaulted) return { unsaved: { error: publicationFault(this.disk) } }
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
     // one mutation, even on a clean volume.
-    await this.sync(0n)
+    try {
+      await this.sync(0n)
+      return {}
+    } catch (error) {
+      // Relinquishing meanwhile cancelled this commit, and dropping its work is no failure.
+      const rejection = { error }
+      return this.relinquished ? { rejection } : { rejection, unsaved: rejection }
+    }
   }
 
   private syncDiskFault(): void {
