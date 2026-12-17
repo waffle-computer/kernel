@@ -4,6 +4,7 @@ import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 import { graphicsOpen } from "./fixtures/gpu/core-fixture.js"
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import wabt from "wabt"
+import { ENODEV } from "../core/control/errno.js"
 import { createRuntime, type DisplayGpuClient, type Runtime } from "../runtime.js"
 import * as gpu from "../browser/gpu/service.js"
 import {
@@ -224,11 +225,12 @@ test("stopping a command revokes its live client without revoking the session", 
   expect(result.exit).toMatchObject({ code: 0 })
 })
 
-test("a missing session refuses raw GPU imports before the display starts", async () => {
+test("a file with GPU imports starts without a session and never starts the display", async () => {
   const { runtime, install, worker } = await setup()
-  await install(program, guest(open))
+  const noDevice = `(i32.ne (call $open (i32.const 0)(i32.const 0)) (i32.const ${-ENODEV}))`
+  await install(program, guest(`(if ${noDevice} (then unreachable))`))
   const result = await runtime.spawn(program, []).result
-  expect(result.exit?.kind).toBe("start-failed")
+  expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
   expect(worker.service()).toBeUndefined()
 })
 
