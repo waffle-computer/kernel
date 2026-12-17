@@ -8,7 +8,14 @@ import {
   type FreeIntervalRecord,
 } from "./codec.js"
 import type { ExtentDisk } from "./disk.js"
-import { BLOCKS_PER_EXTENT, NULL_PBN, decodeSuperblockSlot, packPbn, unpackPbn } from "./format.js"
+import {
+  BLOCKS_PER_EXTENT,
+  NULL_PBN,
+  decodeSuperblockSlot,
+  packPbn,
+  unpackPbn,
+  type PhysicalRef,
+} from "./format.js"
 import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
 
 const WORD_SHIFT = 5
@@ -201,6 +208,30 @@ async function traceSingleRootSet(
     )
     counters.metadataPages += visited
   }
+}
+
+/**
+ * The blocks of `pending` that `roots` reach. An operation rewrites every page above the one it
+ * changes, so only a pending page names a pending block, and the walk skips the rest.
+ */
+export async function reachablePendingBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: ReadonlyMap<bigint, Uint8Array>,
+): Promise<ReadonlySet<bigint>> {
+  const reachable = new Set<bigint>()
+  const enter = (ref: PhysicalRef) => pending.has(ref.pbn)
+  for (const key of ALL_TREE_KEYS)
+    await btree.visitAllNodes(
+      roots[key],
+      (ref, entries) => {
+        reachable.add(ref.pbn)
+        if (key !== "fileBlocks" || !entries) return
+        for (const entry of entries) reachable.add(decodeFileBlock(entry.value).ref.pbn)
+      },
+      { enter },
+    )
+  return reachable
 }
 
 async function tracePinnedRevisions(

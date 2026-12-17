@@ -334,28 +334,33 @@ export interface DiskfsPublicCommitMeta {
   readonly durableWatermark?: CommitReceipt
 }
 
-export async function finalizeDiskfsPublicCommit(
+type ReplayableOp = Pick<
+  DiskfsPublicOpResult,
+  "mutationSeq" | "replayed" | "replayedDurable" | "replayedCommit"
+>
+
+/** The operation only answered a receipt that is durable already: it needs no commit. */
+export function replaysDurableReceipt(res: ReplayableOp): boolean {
+  return Boolean(res.replayed && res.replayedDurable)
+}
+
+/** What an operation reports of its commit: `applied` is the receipt it ended with. */
+export function publicCommitMeta(
   volumeId: string,
-  commitSequence: bigint,
   durable: boolean,
-  res: {
-    readonly mutationSeq: bigint
-    readonly replayed?: boolean
-    readonly replayedDurable?: boolean
-    readonly replayedCommit?: bigint
-  },
-  finishCommit: (durable: boolean) => Promise<CommitReceipt>,
-): Promise<DiskfsPublicCommitMeta> {
+  res: ReplayableOp,
+  applied: CommitReceipt,
+): DiskfsPublicCommitMeta {
   const skipCommit = Boolean(res.replayed && (!durable || res.replayedDurable))
   const durableCommitted = durable && !skipCommit
   const committed: CommitReceipt = skipCommit
     ? {
         kind: "durable",
         volume: volumeId,
-        commit: res.replayedCommit ?? commitSequence,
+        commit: res.replayedCommit ?? applied.commit,
         throughMutation: res.mutationSeq,
       }
-    : await finishCommit(durable)
+    : applied
   const receipt = res.replayed ? { ...committed, throughMutation: res.mutationSeq } : committed
   return {
     receipt,

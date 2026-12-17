@@ -204,6 +204,7 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
   const opfs = new FakeOpfsDirectory({
     read: (name) => hooks.read?.(name),
     write: (name) => hooks.write?.(name),
+    writesNothing: (name) => hooks.writesNothing?.(name) ?? false,
     flush: (name) => hooks.flush?.(name),
     close: (name) => hooks.close?.(name),
     onGetDirectory: (path, create) => hooks.onGetDirectory?.(path, create),

@@ -450,7 +450,11 @@ export interface DiskfsStageCommitHost {
   readonly stages: DiskfsStageHost
   withOpRollback<T>(fn: () => Promise<T>): Promise<T>
   tryGetInodeRecord(ino: InodeId): Promise<InodeRecord | undefined>
-  finishCommit(durable: boolean): Promise<CommitReceipt>
+  /** Run `op` and, when `durable`, commit it; a commit that fails undoes it. */
+  applyOp<T>(
+    durable: boolean,
+    op: () => Promise<T>,
+  ): Promise<{ readonly result: T; readonly receipt: CommitReceipt }>
   mutationSeq(): bigint
 }
 
@@ -484,11 +488,10 @@ export async function commitDiskFileStage(
       replayed: true,
     }
   }
-  const committedStage = await host.withOpRollback(() =>
-    applyStageCommitMutations(stages, stage, parentIno, name, options),
-  )
-  stages.markDirty()
-  const receipt = await host.finishCommit(options.durable !== false)
+  const { result: committedStage, receipt } = await host.applyOp(options.durable !== false, () => {
+    stages.markDirty()
+    return applyStageCommitMutations(stages, stage, parentIno, name, options)
+  })
   // Only clear stage state AFTER mutation (and optional durable barrier) succeeds
   stage.tailUsed = 0
   stage.closed = true

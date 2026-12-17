@@ -146,13 +146,43 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when a volume's last commit failed, whether the volume is still mounted or was
-detached first. `unmount(id, { detach: true })` returns while a file or root still uses the volume,
-and the close that ends that use may belong to a program with no way to hear of a failed commit. So
-`dispose()` rejects even if a page's own `close()` already rejected with the same failure. It does
-not repeat what `unmount()` reported as the volume closed. An `unmount()` whose own commit fails
-leaves the volume mounted, so `dispose()` still reports that one. To learn of a failure sooner, call
-`sync()` on a root or file before closing it.
+`dispose()` rejects when it could not save a volume, whether the volume is still mounted or was
+detached first, and the message names each workspace. `unmount(id, { detach: true })` returns while
+a file or root still uses the volume, and the close that ends that use may belong to a program with
+no way to hear of a failed commit. So `dispose()` rejects even if a page's own `close()` already
+rejected with the same failure. It does not repeat what `unmount()` reported as the volume closed.
+An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` still reports that
+one. To learn of a failure sooner, call `sync()` on a root or file.
+
+## When storage is full
+
+A write is saved by a later commit: `sync()`, `O_SYNC` or the background commit that follows a
+change. The browser can refuse that commit, usually because the site's quota is used up. The kernel
+then keeps the writes in memory and tries again:
+
+- Reads keep returning the new data.
+- Every `sync()` and `fsync` tries another commit, and fails with the cause, `ENOSPC` for a full
+  quota, until one succeeds. No sync succeeds before the data is on disk.
+- A call that adds data, such as a write or a create, fails with the same cause. Deleting,
+  truncating and renaming still work, and a file deleted before it was saved needs no room anymore.
+- The kernel retries in the background, at first after a second and then less often, up to every 30
+  seconds, so the data is also saved when space is freed elsewhere.
+- `unmount()` fails and leaves the volume mounted. The last close of a detached volume and
+  `dispose()` try once more, and then report what they could not save. The data is then gone, as it
+  is when the tab closes first.
+
+Deleting a file that was never saved makes room at once. Deleting a saved file frees its space only
+after a commit without it, about a second after the last commit, and not while other writes wait to
+be saved: the next commit has to fit those too. If it does not, delete some of the unsaved files, or
+free space elsewhere on the site.
+
+Nothing limits how much a program can write before the first commit is refused: one that never
+pauses postpones the background commit, and its writes wait in memory.
+
+A failure while the commit itself is being made final is different: a flush that fails, a storage
+Worker that stopped, or storage the browser took away. The kernel cannot tell then what reached the
+disk, so it does not try again. Reads return the last saved data, and every later write and sync on
+the volume fails until it is mounted again.
 
 ## Park a hidden page
 
@@ -177,7 +207,10 @@ kernel keeps trying while the page stays hidden, and programs keep running meanw
 holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
 a workspace mount under way, and a workspace mount requested while parked waits until storage is
 back. The kernel stops trying when the page becomes visible, when the runtime is disposed or loses
-its workspaces, or when there is nothing it can park. Closing the handles takes tens of milliseconds
+its workspaces, or when there is nothing it can park. One workspace whose storage failed stops the
+park for all of them, including a detached one still in use. While storage is
+full, the page keeps its storage and its locks and tries again about once a second, so another
+owner waits until the writes are saved. Closing the handles takes tens of milliseconds
 each in Firefox, so a workspace with many open files parks more slowly there.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens

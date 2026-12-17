@@ -128,7 +128,7 @@ async function openSyncedDiskFile(disk: ExtentDisk) {
   return { root, file, watcher }
 }
 
-test("diskfs preserves post-rename modify after rollback rewinds mutationSeq between frames", async () => {
+test("diskfs numbers changes on from those a failed commit kept between frames", async () => {
   const disk = new FaultingMemoryDisk()
   const { root, file, watcher } = await openSyncedDiskFile(disk)
 
@@ -154,7 +154,7 @@ test("diskfs preserves post-rename modify after rollback rewinds mutationSeq bet
     if (entries.includes("create end")) break
     seen.push(`mut=${batch.value.mutation} [${entries.join(", ")}]`)
   }
-  expect(seen).toEqual(["mut=2 [modify before]", "mut=2 [rename after]", "mut=3 [modify after]"])
+  expect(seen).toEqual(["mut=2 [modify before]", "mut=3 [rename after]", "mut=4 [modify after]"])
 })
 
 test("diskfs does not coalesce non-O_SYNC frames across a concurrent sync epoch freeze", async () => {

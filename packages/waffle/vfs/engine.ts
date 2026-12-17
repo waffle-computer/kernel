@@ -125,6 +125,7 @@ import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-re
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { openPathOnly, openTarget } from "./engine-wasi-ops.js"
+import { throwFailures } from "./shared/failures.js"
 
 export interface MountDriverOptions {
   readonly at: BytePath
@@ -851,17 +852,20 @@ export class VfsEngine {
     }
   }
 
-  /** Sync every mounted filesystem. */
+  /** Sync every mounted filesystem. One that fails does not keep the others from being saved. */
   async syncAll(): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
-    const seen = new Set<FilesystemDriver>()
-    for (const mount of this.mounts.values()) {
-      if (seen.has(mount.driver)) continue
-      seen.add(mount.driver)
-      const res = await mount.driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-      results.push(res)
-      if (res.kind === "durable") await this.emitWatchDurable(mount.driver, res)
+    const failures: unknown[] = []
+    for (const driver of new Set(Array.from(this.mounts.values(), (mount) => mount.driver))) {
+      try {
+        const res = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
+        results.push(res)
+        if (res.kind === "durable") await this.emitWatchDurable(driver, res)
+      } catch (error) {
+        failures.push(error)
+      }
     }
+    throwFailures(failures, "Sync failed")
     return results
   }
 

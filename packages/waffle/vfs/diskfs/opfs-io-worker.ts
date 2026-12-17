@@ -304,10 +304,21 @@ function workerFailure(
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
     return { code: OpfsIoErrorCode.ESTALE }
   }
+  if (error instanceof VfsErrnoError && error.errno === Errno.ENOSPC) {
+    return { code: OpfsIoErrorCode.ENOSPC }
+  }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
   if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
+}
+
+/** Firefox writes less than asked, often nothing, where others throw `QuotaExceededError`. */
+function shortWrite(written: number, asked: number): VfsErrnoError {
+  return new VfsErrnoError(
+    Errno.ENOSPC,
+    `No space left: the browser wrote ${written} of ${asked} bytes`,
+  )
 }
 
 /** A committed block the extent file is too short to hold. */
@@ -754,7 +765,7 @@ export class OpfsIoWorkerEngine {
     if (slot.handle.getSize() < BLOCK_SIZE) {
       const prefix = new Uint8Array(BLOCK_SIZE)
       const written = slot.handle.write(prefix, { at: 0 })
-      if (written !== BLOCK_SIZE) throw new Error(`Short extent prefix write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       if (slot.handle.getSize() < BLOCK_SIZE) throw new Error("Short extent size after init")
       try {
         slot.handle.flush()
@@ -837,7 +848,7 @@ export class OpfsIoWorkerEngine {
       const slot = await this.reserveAndAcquireExtent(run.extent, false)
       const view = new Uint8Array(run.bytes)
       const n = slot.handle.write(view, { at: run.startBlock * BLOCK_SIZE })
-      if (n !== view.byteLength) throw new Error(`Short block run write (${n}/${view.byteLength})`)
+      if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
     }

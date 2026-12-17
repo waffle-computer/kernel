@@ -26,6 +26,7 @@ import {
   VfsError,
 } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { throwFailures } from "../shared/failures.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../types.js"
 import type { WorkspaceId } from "./types.js"
 
@@ -188,20 +189,13 @@ export async function openWorkspaceDisk(
     async close() {
       if (closed) return
       closed = true
-      const released = await activeDriver.release().then(
-        () => undefined,
-        (error: unknown) => ({ error }),
-      )
-      try {
-        await activeRaw.close()
-      } catch (error) {
-        if (!released) throw error
-        throw new AggregateError([released.error, error], "Workspace close failed")
-      } finally {
-        // A no-op once a stop that could not be proven stranded the workspace's lock.
-        releaseLock?.()
-      }
-      if (released) throw released.error
+      const failures: unknown[] = []
+      const fail = (error: unknown) => void failures.push(error)
+      await activeDriver.release().catch(fail)
+      await activeRaw.close().catch(fail)
+      // A no-op once a stop that could not be proven stranded the workspace's lock.
+      releaseLock?.()
+      throwFailures(failures, "Workspace close failed")
     },
   }
 }

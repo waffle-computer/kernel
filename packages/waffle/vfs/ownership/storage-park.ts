@@ -57,6 +57,8 @@ const PARK_CANCELLED = "Storage park cancelled"
 
 /** How long guests run at least between two attempts. */
 const PARK_RETRY_MS = 250
+/** The same while a volume's commits fail, as on full storage: each attempt writes it all again. */
+const PARK_UNSAVED_RETRY_MS = 1_000
 
 /** How one attempt to hold every volume ended. */
 const ParkAttempt = Object.freeze({
@@ -204,7 +206,9 @@ export class StoragePark {
    * gate closed, however long that takes. The next attempt has only what they wrote since.
    */
   private async letGuestsRun(cancelled: AbortSignal): Promise<void> {
-    await whenSettled([new Promise((resolve) => setTimeout(resolve, PARK_RETRY_MS))], cancelled)
+    const unsaved = this.parkable().some((volume) => volume.driver.awaitsRetry)
+    const delay = unsaved ? PARK_UNSAVED_RETRY_MS : PARK_RETRY_MS
+    await whenSettled([new Promise((resolve) => setTimeout(resolve, delay))], cancelled)
     if (cancelled.aborted) return
     await whenSettled(
       this.parkable().map((volume) => volume.driver.sync(0n)),
