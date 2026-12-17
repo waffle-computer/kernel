@@ -9,6 +9,7 @@ import { VfsEngine } from "../../vfs/engine.js"
 import { TmpfsBudget, TmpfsDriver } from "../../vfs/tmpfs.js"
 import type { VfsRootedFilesystem } from "../../vfs/rooted.js"
 import { RootBinding, type WatchBatch } from "../../vfs/types.js"
+import { median } from "./analysis.js"
 
 const DEFAULT_RUNS = 9
 const VOLUME_BYTES = 256 * 1024 * 1024
@@ -107,7 +108,7 @@ for (let run = 0; run < runs; run++)
 console.log(`Bun ${Bun.version}, ${runs} runs after one warm-up; milliseconds in mkdir alone\n`)
 console.log("| Case | Median | Lowest | Highest |\n| --- | ---: | ---: | ---: |")
 for (const [index, bench] of BENCHES.entries()) {
-  const times = samples[index]!.toSorted((a, b) => a - b)
-  const cells = [times[times.length >> 1]!, times[0]!, times.at(-1)!].map((ms) => ms.toFixed(1))
+  const times = samples[index]!
+  const cells = [median(times), Math.min(...times), Math.max(...times)].map((ms) => ms.toFixed(1))
   console.log(`| ${bench.name} | ${cells.join(" | ")} |`)
 }

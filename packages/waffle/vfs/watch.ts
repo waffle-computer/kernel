@@ -55,17 +55,23 @@ interface WatchSubscription {
   queuedBytes: number
   closed: boolean
   overflowed: boolean
+  /** The newest batch a stream queued, until it is read; the stream's next frame may extend it. */
+  unread: ChangesBatch | undefined
 }
 
 type ChangesBatch = Extract<WatchBatch, { readonly kind: "changes" }>
+type GapBatch = Extract<WatchBatch, { readonly kind: "gap" }>
 
 /** One committed change on its way to the watches it reaches. */
 interface Emission {
   readonly event: MutationWatchEvent
   /** Ids count up, so a watch with this id or a higher one opened after the change. */
   readonly nextWatchId: number
-  /** The batch this emission queued for each watch, kept for a stream's next frame to extend. */
-  readonly queued: Map<WatchSubscription, ChangesBatch>
+  /**
+   * The watches this stream frame queued a batch for, or whose unread batch it extended. One stays
+   * here after reading its batch, so the frame does not reach it twice.
+   */
+  readonly queued: Set<WatchSubscription>
 }
 
 /** The watches of one volume; dropped with its last watch. */
@@ -110,6 +116,12 @@ function wakeWatch(sub: WatchSubscription): void {
   } catch {
     // The batch is already available to the watcher.
   }
+}
+
+function clearQueue(sub: WatchSubscription): void {
+  sub.queue.length = 0
+  sub.queuedBytes = 0
+  sub.unread = undefined
 }
 
 function estimateBatchBytes(batch: WatchBatch): number {
@@ -264,6 +276,7 @@ export class VfsWatchManager {
       queuedBytes: 0,
       closed: false,
       overflowed: false,
+      unread: undefined,
     }
     const close = () => this.closeSubscription(sub)
     const onAbort = () => close()
@@ -339,19 +352,18 @@ export class VfsWatchManager {
 
   private terminateWithGap(sub: WatchSubscription, reason: "reopened" | "replaced"): void {
     if (sub.closed) return
-    sub.queue.length = 0
-    sub.queuedBytes = 0
-    this.pushBatch(sub, { kind: "gap", reason })
+    clearQueue(sub)
+    const gap: GapBatch = { kind: "gap", reason }
+    const waiting = sub.waiters.shift()
+    if (waiting) waiting({ value: gap, done: false })
+    else sub.queue.push(gap)
     this.closeSubscription(sub, true)
   }
 
   private closeSubscription(sub: WatchSubscription, preserveQueue = false): void {
     if (sub.closed) return
     sub.closed = true
-    if (!preserveQueue) {
-      sub.queue.length = 0
-      sub.queuedBytes = 0
-    }
+    if (!preserveQueue) clearQueue(sub)
     sub.cleanup()
     while (sub.waiters.length > 0) {
       const resolve = sub.waiters.shift()!
@@ -389,17 +401,18 @@ export class VfsWatchManager {
    * watch that has not read that frame yet gets its batch extended instead of a second one.
    */
   private beginEmission(volume: VolumeWatches, event: MutationWatchEvent): Emission {
-    const emission: Emission = { event, nextWatchId: this.nextId, queued: new Map() }
+    const emission: Emission = { event, nextWatchId: this.nextId, queued: new Set() }
     const previous = volume.newest
     volume.newest = emission
     const stream = event.coalesceStream
     if (stream === undefined || previous?.event.coalesceStream !== stream) return emission
-    for (const [sub, batch] of previous.queued) {
-      if (sub.queue.at(-1) !== batch) continue
-      // Same paths and byte charge. A watcher that read the prefix needs a new batch.
-      const extended = { ...batch, mutation: event.mutation }
-      sub.queue[sub.queue.length - 1] = extended
-      emission.queued.set(sub, extended)
+    for (const sub of previous.queued) {
+      // A watcher that read the prefix needs a new batch, as does one with something queued after it.
+      if (!sub.unread || sub.queue.at(-1) !== sub.unread) continue
+      // Same paths and byte charge.
+      sub.unread = { ...sub.unread, mutation: event.mutation }
+      sub.queue[sub.queue.length - 1] = sub.unread
+      emission.queued.add(sub)
     }
     return emission
   }
@@ -434,16 +447,14 @@ export class VfsWatchManager {
         continue
       }
       if (changes.length === 0) continue
-      const batch: ChangesBatch = { kind: "changes", mutation: event.mutation, changes }
-      this.pushBatch(sub, batch)
-      if (event.coalesceStream === undefined || sub.queue.at(-1) !== batch) continue
-      emission.queued.set(sub, batch)
+      this.pushBatch(sub, { kind: "changes", mutation: event.mutation, changes }, emission)
     }
   }
 
   private nextBatch(sub: WatchSubscription): Promise<IteratorResult<WatchBatch>> {
     if (sub.queue.length > 0) {
       const batch = sub.queue.shift()!
+      if (batch === sub.unread) sub.unread = undefined
       sub.queuedBytes = Math.max(0, sub.queuedBytes - estimateBatchBytes(batch))
       return Promise.resolve({ value: batch, done: false })
     }
@@ -463,15 +474,20 @@ export class VfsWatchManager {
     }
     if (!sub.overflowed) {
       sub.overflowed = true
-      sub.queue.length = 0
-      const gap: WatchBatch = { kind: "gap", reason: "overflow" }
+      clearQueue(sub)
+      const gap: GapBatch = { kind: "gap", reason: "overflow" }
       sub.queue.push(gap)
       sub.queuedBytes = estimateBatchBytes(gap)
     }
     wakeWatch(sub)
   }
 
-  private pushBatch(sub: WatchSubscription, batch: WatchBatch): void {
+  /** Queue or hand over `batch`. The wake comes last: the watcher may start the next change in it. */
+  private pushBatch(
+    sub: WatchSubscription,
+    batch: Exclude<WatchBatch, GapBatch>,
+    emission?: Emission,
+  ): void {
     if (sub.closed) return
     const size = estimateBatchBytes(batch)
     if (batch.kind === "changes" && size > sub.maxQueuedBytes) {
@@ -484,16 +500,17 @@ export class VfsWatchManager {
       wakeWatch(sub)
       return
     }
-    if (
-      batch.kind !== "gap" &&
-      (sub.queue.length >= sub.maxQueuedBatches || sub.queuedBytes + size > sub.maxQueuedBytes)
-    ) {
+    if (sub.queue.length >= sub.maxQueuedBatches || sub.queuedBytes + size > sub.maxQueuedBytes) {
       this.pushOverflowGap(sub)
       return
     }
     sub.overflowed = false
     sub.queue.push(batch)
     sub.queuedBytes += size
+    if (batch.kind === "changes" && emission?.event.coalesceStream !== undefined) {
+      sub.unread = batch
+      emission.queued.add(sub)
+    }
     wakeWatch(sub)
   }
 
@@ -587,7 +604,7 @@ export class VfsWatchManager {
 /** Whether some path watch did not get this change by having its unread batch extended. */
 function awaitedByPathWatch(volume: VolumeWatches, emission: Emission): boolean {
   let awaited = volume.index.pathWatches
-  for (const sub of emission.queued.keys()) if (!sub.inodeTarget) awaited--
+  for (const sub of emission.queued) if (!sub.inodeTarget) awaited--
   return awaited > 0
 }
 

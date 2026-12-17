@@ -434,6 +434,64 @@ test("a batch is extended only directly after its own stream's frame", async () 
   ])
 })
 
+for (const maxQueuedBatches of [1, undefined])
+  test(`a frame started by the wake for the one before extends its batch, capacity ${maxQueuedBatches ?? "default"}`, async () => {
+    const v = volume()
+    const { rootInode } = v.driver
+    const file = await v.file(rootInode, "file")
+    const stream = Symbol("stream")
+    const nested = Promise.withResolvers<void>()
+    let wakes = 0
+    const watch = v.watch(rootInode, {
+      ...(maxQueuedBatches === undefined ? {} : { maxQueuedBatches }),
+      onWake: () => {
+        if (++wakes === 1) nested.resolve(v.written(file, stream))
+      },
+    })
+    await v.written(file, stream)
+    await nested.promise
+    expect(await take(watch, 1)).toMatchObject([{ kind: "changes", mutation: 2n }])
+    expect(wakes).toBe(1)
+    await v.written(file)
+    expect(await take(watch, 1)).toMatchObject([{ kind: "changes", mutation: 3n }])
+  })
+
+test("a batch read while its extending frame is looking up parents is not delivered again", async () => {
+  const v = volume()
+  const { rootInode } = v.driver
+  const file = await v.file(rootInode, "file")
+  const watch = v.watch(rootInode)
+  const stream = Symbol("stream")
+  await v.written(file, stream)
+  // A watch without an unread batch makes the next frame look its parents up.
+  const late = v.watch(rootInode)
+  const { promise: held, resolve: release } = Promise.withResolvers<void>()
+  v.driver.hold = held
+  const extending = v.written(file, stream)
+  expect(await take(watch, 1)).toMatchObject([{ mutation: 2n }])
+  release()
+  await extending
+  expect(await take(late, 1)).toMatchObject([{ mutation: 2n }])
+  await v.written(file)
+  expect(await take(watch, 1)).toMatchObject([{ mutation: 3n }])
+})
+
+test("a watch is already retired when its terminal gap wakes it", async () => {
+  const v = volume()
+  const sizes: number[] = []
+  const watch: Opened = v.watch(v.driver.rootInode, {
+    onWake: () => {
+      sizes.push(v.manager.size)
+      watch.close()
+    },
+  })
+  v.manager.invalidateMount("source", "replaced")
+  expect(sizes).toEqual([0])
+  const iterator = watch.iterable[Symbol.asyncIterator]()
+  expect(await iterator.next()).toEqual({ done: false, value: { kind: "gap", reason: "replaced" } })
+  expect(await iterator.next()).toEqual({ done: true, value: undefined })
+})
+
 test("watches hear one change in the order they were opened", async () => {
   const v = volume()
   const { rootInode } = v.driver
