@@ -13,11 +13,13 @@ import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
+import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import {
   breakOrigin,
+  clearAfterFirstRemoval,
   clearOnFirstContention,
   holdFile,
   volumeDir,
@@ -141,6 +143,31 @@ test("Clear site data during meta's handoff wait ends the open storage-lost with
   clearOnFirstContention(storage)
 
   expect(await engineRequests()(openRequest(dir))).toMatchObject(LOST)
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("Clear site data while an extent reclaim waits ends it storage-lost without removing through the old storage", async () => {
+  const storage = withBrowserStorage()
+  const dir = "cleared-reclaim-wait"
+  const request = await openEngine(dir)
+  await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
+  const removalsSinceClear = clearAfterFirstRemoval(storage)
+
+  expect(await request({ kind: OpfsIoKind.RECLAIM_EXTENT, extent: HELD_EXTENT })).toMatchObject(
+    LOST,
+  )
+  expect(removalsSinceClear()).toBe(0)
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("Clear site data while a volume removal waits ends it without removing through the old storage", async () => {
+  const storage = withBrowserStorage()
+  const dir = "cleared-removal-wait"
+  await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
+  const removalsSinceClear = clearAfterFirstRemoval(storage)
+
+  await removeOpfsVolumeDirectory(dir, HANDOFF_MS)
+  expect(removalsSinceClear()).toBe(0)
   expect(storage.opfs.originBroken).toBe(false)
 })
 

@@ -1,5 +1,5 @@
 import {
-  ClearSiteData,
+  RunnerRequest,
   type ClearStorageTypes,
   storageWorker,
   storageCase,
@@ -19,6 +19,9 @@ import {
   runStoragePage,
 } from "./storage-navigation-diagnostics.js"
 import { forwardBrowserLog } from "./browser-log.js"
+import { navigateTestPage } from "./browser-navigation.js"
+import { browserNavigationTimeoutMs } from "./browser-timeouts.js"
+import { FRESH_PAGE_CAP_MS, within } from "./storage-runner-request.js"
 
 function storageCases(listed: ListedTests) {
   return listed.tests.opfs.map((label) => ({
@@ -52,7 +55,7 @@ async function inWorker<T>(
       context = await lifecycle.persistent(engine, profile, undefined, env)
     } else context = await browser.newContext()
     const page = await context.newPage()
-    if (request.kind === "run" && engine === "chromium") await exposeClearSiteData(context, page)
+    if (request.kind === "run" && engine === "chromium") await exposeRunnerRequests(context, page)
     const caseName =
       request.kind === "list"
         ? `${engine} list storage cases`
@@ -76,16 +79,42 @@ async function inWorker<T>(
   }
 }
 /**
- * Let a case clear the origin's storage under a live runtime, as Chromium's Clear site data does.
- * Firefox and WebKit offer no automation for it, so their cases find no binding. Listing the
- * cases runs none, so it needs no binding either.
+ * Let a case clear the origin's storage under a live runtime, as Chromium's Clear site data does,
+ * and then try OPFS from a new page. Firefox and WebKit offer no automation for it, so their cases
+ * find no binding. Listing the cases runs none, so it needs no binding either.
  */
-async function exposeClearSiteData(context: BrowserContext, page: Page): Promise<void> {
+async function exposeRunnerRequests(context: BrowserContext, page: Page): Promise<void> {
   const cdp = await context.newCDPSession(page)
-  await page.exposeFunction(ClearSiteData.BINDING, async (storageTypes: ClearStorageTypes) => {
-    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes })
-    return true
-  })
+  await page.exposeFunction(
+    RunnerRequest.CLEAR_SITE_DATA,
+    async (storageTypes: ClearStorageTypes) => {
+      await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes })
+      return true
+    },
+  )
+  await page.exposeFunction(RunnerRequest.FRESH_PAGE_OPFS, (directory: string) =>
+    freshPageOpfsError(context, directory),
+  )
+}
+/** Create `directory` in OPFS from a page opened now; the browser's error, or undefined. */
+async function freshPageOpfsError(
+  context: BrowserContext,
+  directory: string,
+): Promise<string | undefined> {
+  const page = await context.newPage()
+  try {
+    await navigateTestPage(page, origin, { timeout: browserNavigationTimeoutMs })
+    const created = page.evaluate(async (name) => {
+      const root = await navigator.storage.getDirectory()
+      return root.getDirectoryHandle(name, { create: true }).then(
+        () => undefined,
+        (error: unknown) => String(error),
+      )
+    }, directory)
+    return await within(created, FRESH_PAGE_CAP_MS, "OPFS in a new page")
+  } finally {
+    await page.close()
+  }
 }
 async function closeStorageContext(context: BrowserContext, persistent: boolean): Promise<void> {
   try {

@@ -281,9 +281,6 @@ test("a late extent is waited out within the budget when it is first touched", a
     await answer(io, { id: 2, incarnation: 1, kind: OpfsIoKind.PROVISION, extent: 7 }),
   ).toMatchObject({ ok: true })
   expect(stale.attempts()).toBe(BRIEF_REFUSALS + 1)
-  expect(await answer(io, { id: 3, incarnation: 1, kind: OpfsIoKind.CLOSE })).toMatchObject({
-    ok: true,
-  })
 })
 
 test("where contention is NoModificationAllowedError, InvalidStateError fails at once with EIO", async () => {
@@ -387,12 +384,10 @@ test("a failed contention probe fails closed with EIO and is asked again next ti
 test("the contention probe stays inside a metadata-only handle cap", async () => {
   const storage = withBrowserStorage()
   reportContentionAsWebKit(storage)
-  const io = new OpfsIoWorkerEngine()
-  expect(await answer(io, openRequest(1, "meta-cap-ws"))).toMatchObject({ ok: true })
-  expect(await answer(io, { id: 2, incarnation: 1, kind: OpfsIoKind.CLOSE })).toMatchObject({
-    ok: true,
-  })
   const watch = watchHandles(storage)
+  const io = new OpfsIoWorkerEngine()
+  // The read-only OPEN below closes this incarnation's handles before it opens any.
+  expect(await answer(io, openRequest(1, "meta-cap-ws"))).toMatchObject({ ok: true })
   refuseSyncHandle(storage, "waffle-disks/meta-cap-ws/meta", {
     name: INVALID_STATE,
     refusals: BRIEF_REFUSALS,
@@ -431,7 +426,7 @@ test("HANDOFF_ABORT ends a wait that blocks the request FIFO with ECANCELED", as
   const { port1 } = ioChannel()
   const next = inbox(port1)
   port1.postMessage(openRequest(1, "fifo-ws"))
-  port1.postMessage({ id: 2, incarnation: 1, kind: OpfsIoKind.CLOSE })
+  port1.postMessage({ id: 2, incarnation: 1, kind: OpfsIoKind.READ_META, slot: 0 })
   expect(await next()).toEqual({
     type: OpfsMessage.HANDOFF_WAIT,
     detail: {
@@ -447,12 +442,11 @@ test("HANDOFF_ABORT ends a wait that blocks the request FIFO with ECANCELED", as
     code: OpfsIoErrorCode.ECANCELED,
     detail: { file: "waffle-disks/fifo-ws/meta" },
   })
-  // The queued CLOSE runs next; the failed open left no volume, so it is stale.
-  expect(await next()).toEqual({ type: OpfsMessage.STARTED, id: 2 })
+  // The queued read runs next; the failed open left no volume, so it is stale.
   expect(await next()).toMatchObject({ id: 2, ok: false, code: OpfsIoErrorCode.ESTALE })
 })
 
-test("closing a mounted disk ends a handoff wait instead of queueing behind it", async () => {
+test("closing a mounted disk fails a request waiting out a handoff without waiting for it", async () => {
   const storage = withBrowserStorage()
   const { port1 } = ioChannel()
   const disk = await OpfsExtentDisk.open({
@@ -467,8 +461,7 @@ test("closing a mounted disk ends a handoff wait instead of queueing behind it",
   const provision = rejection(disk.provisionExtent(1))
   await stale.tried
   await disk.close()
-  expect(disk.handlesClosed).toBe(true)
-  expect(await provision).toMatchObject({ errno: Errno.ECANCELED })
+  expect(await provision).toMatchObject({ errno: Errno.EIO })
 })
 
 test("aborting an open's signal during a handoff wait stops the I/O worker waiting", async () => {

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
+import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import {
   parkLaneStopAck,
   parkLaneWaitCells,
@@ -148,7 +149,7 @@ async function runCase(bytes: Uint8Array<ArrayBuffer>, mode: Case) {
 }
 
 async function checkSharedStd(directory: string) {
-  const build = await stdFixture(directory, WASI_THREADS_TARGET)
+  const build = await stdFixture(directory, WASI_THREADS_TARGET, testDeadline())
   for (const profile of profiles) {
     await testCwd(build, profile)
     await testMman(await build({ project: "process", bin: "mman", profile }))
@@ -158,11 +159,15 @@ async function checkSharedStd(directory: string) {
   }
 }
 
-test("shared Unix std joins pthreads, recovers from refusal and retires interrupted Workers", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "waffle-threads-"))
-  try {
-    await checkSharedStd(directory)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-  }
-}, 1_200_000)
+test(
+  "shared Unix std joins pthreads, recovers from refusal and retires interrupted Workers",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "waffle-threads-"))
+    try {
+      await checkSharedStd(directory)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  TEST_CAP_MS,
+)

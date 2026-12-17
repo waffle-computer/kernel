@@ -111,7 +111,7 @@ function signalCommand(owned: Owned, signal: NodeJS.Signals): void {
 }
 
 /** Settles with the work's value, or `undefined` after `ms`; the timer never outlives it. */
-function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+export function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<undefined>((resolve) => {
     timer = setTimeout(resolve, ms, undefined)

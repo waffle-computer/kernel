@@ -23,7 +23,6 @@ import {
   OPEN_INTENT_OFFSET,
 } from "./format.js"
 import {
-  CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
@@ -34,6 +33,13 @@ import {
 import { MetaImage } from "./opfs-identity.js"
 import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
+import {
+  classifyOpenFailure,
+  OpenFailure,
+  probeContentionName,
+  type ContentionName,
+} from "./opfs-contention.js"
+import { retryHandoff, type HandoffAttempt } from "./opfs-handoff.js"
 import {
   classifySyncAccessHandleError,
   domErrorName,
@@ -137,11 +143,6 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
-      readonly kind: typeof OpfsIoKind.CLOSE
-    }
-  | {
-      readonly id: number
-      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.CATALOG_WRITE
       readonly slot: 0 | 1
       readonly bytes: ArrayBuffer
@@ -186,9 +187,6 @@ interface OpfsSyncFileHandle {
   getFile(): Promise<unknown>
 }
 
-/** Wait between attempts to open a sync handle that another handle may hold. */
-const SYNC_HANDLE_RETRY_MS = 20
-
 /** Requests that change the volume: its incarnation writes the open-intent token before the first. */
 const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.PROVISION,
@@ -201,54 +199,9 @@ const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
 /** Requests a volume still answers once its storage is lost: neither touches the volume. */
 const ANSWERED_AFTER_LOSS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.OPEN,
-  OpfsIoKind.CLOSE,
   OpfsIoKind.CATALOG_WRITE,
   OpfsIoKind.CATALOG_FLUSH,
 ])
-
-/** What one failed `createSyncAccessHandle()` says about its file. */
-const OpenFailure = Object.freeze({
-  /** Another handle holds the file, such as a predecessor still shutting down. */
-  CONTENDED: "contended",
-  /** Worth retrying, but no proof of another handle. */
-  TRANSIENT: "transient",
-  /** The file cannot be opened: fail `EIO` naming it and the browser's error. */
-  FAILED: "failed",
-  /** Not the open's own failure, such as denied storage: rethrown for the caller to classify. */
-  FATAL: "fatal",
-} as const)
-type OpenFailure = (typeof OpenFailure)[keyof typeof OpenFailure]
-
-/**
- * The error name this engine gives a second sync handle on a held file, or undefined when the
- * second open succeeds.
- */
-type ContentionName = string | undefined
-
-/**
- * Learn how this engine reports contention: hold one sync handle on a fresh scratch file and try
- * a second. It runs in place of an open that just failed, on that open's handle permit. Any
- * failure, including removing the scratch file, rejects.
- */
-async function probeContentionName(): Promise<ContentionName> {
-  const root = await requireOpfsRoot("OPFS storage is unavailable")
-  const name = `${CONTENTION_PROBE_PREFIX}${crypto.randomUUID()}`
-  const file = await root.getFileHandle(name, { create: true })
-  try {
-    requireSyncAccessHandleCapable(file)
-    const held = await file.createSyncAccessHandle()
-    try {
-      return await file.createSyncAccessHandle().then(
-        (second) => void second.close(),
-        (error: unknown) => domErrorName(error),
-      )
-    } finally {
-      held.close()
-    }
-  } finally {
-    await root.removeEntry(name)
-  }
-}
 
 /** What a sync handle open that could not wait out another handle reports. */
 type HandleOpenCode =
@@ -317,9 +270,9 @@ async function requireFilePresent(file: OpfsSyncFileHandle, path: string): Promi
 /** One `createSyncAccessHandle()` attempt: the handle, or the browser's error. */
 async function attemptSyncHandle(
   file: OpfsSyncFileHandle,
-): Promise<{ readonly handle: OpfsSyncAccessHandle } | { readonly error: unknown }> {
+): Promise<HandoffAttempt<OpfsSyncAccessHandle>> {
   try {
-    return { handle: await file.createSyncAccessHandle() }
+    return { value: await file.createSyncAccessHandle() }
   } catch (error) {
     return { error }
   }
@@ -394,6 +347,8 @@ interface ExtentHandleSlot {
  * - Reserving a handle permit BEFORE opening an extent (never opening first and evicting later).
  * - Meta sync handle acquired first and closed last.
  * - Flushing dirty extents before eviction close and before meta slot publication.
+ * - No request ends a volume: its owner retires the Worker, whose exit releases every handle at
+ *   once. Firefox spends a durable storage round trip on each sync handle `close()`.
  */
 export class OpfsIoWorkerEngine {
   private dirHandle: FileSystemDirectoryHandle | null = null
@@ -573,10 +528,7 @@ export class OpfsIoWorkerEngine {
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.id, req.stamp), [])
-      case OpfsIoKind.CLOSE:
-        this.closeAll(req.id)
-        return { response: { id: req.id, ok: true }, transfer: [] }
+        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -687,48 +639,31 @@ export class OpfsIoWorkerEngine {
     onContention: HandleOpenCode,
     beforeRetry: () => Promise<void>,
   ): Promise<OpfsSyncAccessHandle> {
-    const deadline = performance.now() + budgetMs
     let contendedOnly = true
     let announced = false
-    for (;;) {
-      const attempt = await attemptSyncHandle(file)
-      if ("handle" in attempt) return attempt.handle
-      const failure = await this.classifyOpenFailure(file, attempt.error)
-      if (failure === OpenFailure.FATAL) throw attempt.error
-      const detail = storageErrorDetail(attempt.error, path)
-      if (failure === OpenFailure.FAILED) throw new OpfsHandleOpenError(OpfsIoErrorCode.EIO, detail)
-      contendedOnly &&= failure === OpenFailure.CONTENDED
-      if (failure === OpenFailure.CONTENDED && !announced) {
-        announced = true
-        this.notify?.({ type: OpfsMessage.HANDOFF_WAIT, detail })
-      }
-      if (!(await this.retryBefore(deadline))) {
-        throw new OpfsHandleOpenError(this.handoffEnd(contendedOnly, onContention), detail)
-      }
-      await beforeRetry()
-    }
-  }
-
-  /**
-   * Chromium and Firefox report contention as `NoModificationAllowedError`. WebKit reports it as
-   * `InvalidStateError`, which Chromium also raises for unrelated failures (`FILE_ERROR_FAILED`),
-   * so `InvalidStateError` counts as contention only on an engine whose probe shows that name,
-   * and only while the file stays readable. Reading the file takes no sync access lock.
-   */
-  private async classifyOpenFailure(
-    file: OpfsSyncFileHandle,
-    error: unknown,
-  ): Promise<OpenFailure> {
-    const name = domErrorName(error)
-    if (name === "NoModificationAllowedError") return OpenFailure.CONTENDED
-    if (name === "NotReadableError") return OpenFailure.TRANSIENT
-    if (name !== "InvalidStateError") return OpenFailure.FATAL
-    if ((await this.contention()) !== name) return OpenFailure.FAILED
-    const readable = await file.getFile().then(
-      () => true,
-      () => false,
-    )
-    return readable ? OpenFailure.CONTENDED : OpenFailure.FAILED
+    return retryHandoff(() => attemptSyncHandle(file), {
+      deadline: performance.now() + budgetMs,
+      aborted: () => this.handoffAborted,
+      retry: async (error) => {
+        const failure = await classifyOpenFailure(file, error, () => this.contention())
+        if (failure === OpenFailure.FATAL) throw error
+        const detail = storageErrorDetail(error, path)
+        if (failure === OpenFailure.FAILED) {
+          throw new OpfsHandleOpenError(OpfsIoErrorCode.EIO, detail)
+        }
+        contendedOnly &&= failure === OpenFailure.CONTENDED
+        if (failure === OpenFailure.CONTENDED && !announced) {
+          announced = true
+          this.notify?.({ type: OpfsMessage.HANDOFF_WAIT, detail })
+        }
+      },
+      expired: (error) =>
+        new OpfsHandleOpenError(
+          this.handoffEnd(contendedOnly, onContention),
+          storageErrorDetail(error, path),
+        ),
+      beforeRetry,
+    })
   }
 
   /** The probe's answer, probing once per engine. A failed probe answers undefined, kept for none. */
@@ -738,14 +673,6 @@ export class OpfsIoWorkerEngine {
       if (this.contentionName === probe) this.contentionName = undefined
       return undefined
     })
-  }
-
-  /** Wait out one retry interval; false once `deadline` has passed or the wait was aborted. */
-  private async retryBefore(deadline: number): Promise<boolean> {
-    if (!this.handoffAborted && performance.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, SYNC_HANDLE_RETRY_MS))
-    }
-    return !this.handoffAborted && performance.now() < deadline
   }
 
   private handoffEnd(contendedOnly: boolean, onContention: HandleOpenCode): HandleOpenCode {
@@ -968,12 +895,12 @@ export class OpfsIoWorkerEngine {
    * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
    * token `meta` holds.
    */
-  private detachVolume(id: number, stamp: boolean): ArrayBuffer | undefined {
+  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
     if (!this.metaHandle) throw new Error("Meta handle not open")
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()
-    this.closeAll(id)
+    this.closeAll()
     return token
   }
 
@@ -1135,13 +1062,30 @@ export class OpfsIoWorkerEngine {
       this.closeExtent(existing)
     }
     // A file left behind keeps the extent RECLAIMING, and the next mount's recovery retries it.
-    await this.dirHandle!.removeEntry(fileName).catch((error: unknown) => {
-      if (domErrorName(error) === "NotFoundError") return
-      const { name, message, file } = storageErrorDetail(error, `${this.volumePath}/${fileName}`)
-      throw new VfsErrnoError(
+    const path = `${this.volumePath}/${fileName}`
+    const failed = (error: unknown) => {
+      const { name, message, file } = storageErrorDetail(error, path)
+      return new VfsErrnoError(
         Errno.EIO,
         `OPFS file ${file} could not be removed (${name}: ${message})`,
       )
+    }
+    // A stopped owner's handle on the file can outlive the proof that its Worker exited: wait for
+    // the browser to let it go, as an open does, checking the storage again before each retry.
+    const remove = () =>
+      this.dirHandle!.removeEntry(fileName).then(
+        () => ({ value: undefined }),
+        (error: unknown) =>
+          domErrorName(error) === "NotFoundError" ? { value: undefined } : { error },
+      )
+    await retryHandoff(remove, {
+      deadline: performance.now() + this.handoffMs,
+      aborted: () => this.handoffAborted,
+      retry: (error) => {
+        if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)
+      },
+      expired: failed,
+      beforeRetry: () => this.verifyStorage(),
     })
   }
 
@@ -1162,17 +1106,11 @@ export class OpfsIoWorkerEngine {
     }
   }
 
-  private closeAll(id?: number): void {
-    let closed = 0
-    const close = (handle: OpfsSyncAccessHandle) => {
-      if (!this.tryClose(handle)) return
-      if (id !== undefined && ++closed % CLOSE_PROGRESS_INTERVAL === 0)
-        this.notify?.({ type: OpfsMessage.PROGRESS, id })
-    }
-    for (const slot of this.extentHandles.values()) close(slot.handle)
+  private closeAll(): void {
+    for (const slot of this.extentHandles.values()) this.tryClose(slot.handle)
     this.extentHandles.clear()
     this.touchedExtents.clear()
-    if (this.metaHandle) close(this.metaHandle)
+    if (this.metaHandle) this.tryClose(this.metaHandle)
     this.metaHandle = null
     this.metaFile = null
     this.metaImage = null
@@ -1181,8 +1119,6 @@ export class OpfsIoWorkerEngine {
     if (this.uncertainClose) throw new Error("OPFS handle close failed")
   }
 }
-
-const CLOSE_PROGRESS_INTERVAL = 8
 
 /** A successful reply carrying the token `meta` holds, transferred with `transfer`. */
 function withOpenToken(
@@ -1234,10 +1170,6 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
       return
     }
     queue = queue.then(async () => {
-      if (data.kind === OpfsIoKind.CLOSE) {
-        endVolume()
-        port.postMessage({ type: OpfsMessage.STARTED, id: data.id })
-      }
       const { response, transfer } = await engine.handle(data)
       port.postMessage(response, transfer)
     })

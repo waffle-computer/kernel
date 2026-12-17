@@ -191,6 +191,40 @@ while the underlying behavior persists.
   run the isolated close-after-post control in Firefox and require the message to arrive, then
   run the kernel relay runner on every engine.
 
+## OPFS sync handle close costs a storage round trip
+
+- **Site.** Closing a volume never closes its OPFS sync access handles one by one: the kernel ends
+  the disk after its final commit, the page retires the volume's I/O Worker, and the workspace lock
+  and handle reservation are held until that Worker's exit is proven. A stop the page cannot prove
+  fails the close with `EIO` and strands the workspace in that realm: no hold of its lock lets go
+  until the realm ends ([workspace lock](../packages/waffle/vfs/diskfs/workspace-lock.ts)). Firefox
+  may release a stopped Worker's handles a moment after its exit is proven, so removing a volume
+  directory or a reclaimed extent waits out `NoModificationAllowedError` within the handoff budget,
+  as a sync handle open does. Each retry first checks that Clear site data did not take the
+  storage: in Chromium a removal through an older handle would then break the site's OPFS. The
+  storage harness changes OPFS files after a dispose through the same wait.
+  [OPFS disk](../packages/waffle/vfs/diskfs/opfs-disk.ts),
+  [volume open](../packages/waffle/vfs/worker/disk-open.ts) and
+  [handoff wait](../packages/waffle/vfs/diskfs/opfs-handoff.ts).
+- **Evidence.** Reproduced on Linux with Playwright and Firefox 159.0, profile on a disk-backed
+  btrfs volume. Each `FileSystemSyncAccessHandle.close()` in a Worker blocked for 22 to 45 ms
+  (median) whether the handle was clean, read, flushed or dirty; 33 closes took 0.75 to 1.4 s. With
+  the profile on tmpfs, 33 closes took 3 to 6 ms. Terminating the Worker without closing released
+  its lock about 1 ms later, and a new Worker opened all 33 files with no contention, in Chromium
+  159, Firefox 159 and WebKit 27.2. Chromium and WebKit closed a handle in under 0.1 ms. Through
+  the runtime, `bun run bench:vfs --session dispose` measured a Firefox dispose of a 64 MiB volume
+  at 1.4 to 1.6 s with per-handle closes and about 150 ms without. Scope on macOS Safari, iOS
+  Simulator Safari and physical iPhone is unknown.
+- **Cost.** A successor can meet the stopped Worker's handles for a moment after the lock handoff,
+  on Firefox under load. Every Waffle access waits that out within the handoff budget. Proving the
+  handles free before releasing the lock would mean opening and closing each file, which is the
+  per-handle cost this avoids.
+  A storage park still closes its handles one by one, so on Firefox a park pays the same per-handle
+  cost.
+- **Removal check.** Before closing handles explicitly at volume close, time 33 closes in a
+  Firefox Worker on a disk-backed profile and require each to stay under 1 ms, then run
+  `bun run bench:vfs --session dispose --browser firefox` against this revision.
+
 ## WebKit compile promises in fresh Workers
 
 Playwright WebKit 2370 left 27 of 15,000 fresh Worker compiles pending in isolation.

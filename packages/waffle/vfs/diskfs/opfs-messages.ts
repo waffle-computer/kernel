@@ -10,10 +10,10 @@ export const OpfsMessage = {
   HANDOFF_WAIT: "handoff-wait",
   /** Disk to I/O Worker, outside the request FIFO: stop every handoff wait, now and later. */
   HANDOFF_ABORT: "handoff-abort",
-  STARTED: "close-started",
-  PROGRESS: "close-progress",
   RETIRE: "retire",
   RETIRED: "retired",
+  /** Page to kernel: the I/O Worker's stop cannot be proven, so its handles may still be open. */
+  UNPROVEN: "unproven",
   LOST: "lost",
   UNAVAILABLE: "unavailable",
 } as const
@@ -25,7 +25,6 @@ export interface OpfsTrim {
 
 export type OpfsNotice =
   | { readonly type: typeof OpfsMessage.FAULTED; readonly message: string }
-  | { readonly type: typeof OpfsMessage.STARTED | typeof OpfsMessage.PROGRESS; readonly id: number }
   | { readonly type: typeof OpfsMessage.HANDOFF_WAIT; readonly detail: StorageErrorDetail }
 
 /** What a disk sends its I/O Worker besides requests. */
@@ -43,9 +42,7 @@ export const DEFAULT_RUNTIME_OPFS_HANDLES = 32
  */
 export const DEFAULT_HANDOFF_TIMEOUT_MS = 20_000
 /**
- * How long an I/O Worker may stay silent on a queued request: a full pool of dirty handles plus
- * message delivery. A closing disk restarts it on each close notice, so only a Worker that stops
- * reporting counts as hung; the close itself completes on the Worker's reply. A close aborts
- * handoff waits first.
+ * How long the page waits for an I/O Worker to answer a handle trim: flushing and closing a full
+ * pool of dirty handles, plus message delivery. A Worker that stays silent keeps its whole grant.
  */
 export const OPFS_QUEUE_WAIT_MS = 10_000

@@ -9,7 +9,12 @@ import {
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
-import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
+import {
+  RestartClass,
+  RestartError,
+  runInterruptibleImport,
+  type InterruptibleImportOptions,
+} from "../control/signal-restart.js"
 import { PollEvent } from "./poll-event.js"
 import {
   isSharedSingleInt32,
@@ -715,17 +720,31 @@ function runPollOneoffAttempt(
   return outcome.status === WaitLoopStatus.READY ? outcome.value : SUCCESS
 }
 
-export function pollOneoff(
+/** A `poll_oneoff` request whose records validated and parsed, ready to wait. */
+export interface PreparedPoll {
+  readonly outPtr: number
+  readonly neventsPtr: number
+  readonly clocks: readonly PollClock[]
+  readonly subscriptions: readonly PollSub[]
+  /** Records answered without waiting: an unsupported clock or an unknown event type. */
+  readonly immediate: readonly PollEvent[]
+}
+
+/**
+ * Validate and parse `poll_oneoff` records. A number is the WASI errno to return without waiting.
+ * `runtime_proc.ppoll` prepares first so that it can validate its mask before it waits.
+ */
+export function preparePollOneoff(
   state: WasiState,
   inPtr: number,
   outPtr: number,
   nsubs: number,
   neventsPtr: number,
-): number {
+): PreparedPoll | number {
   const view = state.memory.view()
   const memoryError = pollMemoryError(view.byteLength, inPtr, outPtr, nsubs, neventsPtr)
   if (memoryError) return memoryError
-  const ready: PollEvent[] = []
+  const immediate: PollEvent[] = []
   const clocks: PollClock[] = []
   const subscriptions: PollSub[] = []
   for (let i = 0; i < nsubs; i++) {
@@ -735,7 +754,7 @@ export function pollOneoff(
     if (type === EVENTTYPE_CLOCK) {
       const clock = view.getUint32(sub + SubscriptionClock.Id, true)
       if (!isSupportedClock(clock)) {
-        arrayAppend(ready, { userdata, type, error: EINVAL, nbytes: 0n, flags: 0 })
+        arrayAppend(immediate, { userdata, type, error: EINVAL, nbytes: 0n, flags: 0 })
         continue
       }
       const timeout = view.getBigUint64(sub + SubscriptionClock.Timeout, true)
@@ -752,33 +771,69 @@ export function pollOneoff(
         type,
         fd: view.getUint32(sub + SubscriptionFdReadwrite.Fd, true),
       })
-    } else arrayAppend(ready, { userdata, type, error: EINVAL, nbytes: 0n, flags: 0 })
+    } else arrayAppend(immediate, { userdata, type, error: EINVAL, nbytes: 0n, flags: 0 })
   }
-  const initialCount = ready.length
+  return { outPtr, neventsPtr, clocks, subscriptions, immediate }
+}
+
+function writePollEvents(state: WasiState, prepared: PreparedPoll, events: readonly PollEvent[]) {
+  // A service may have reentered or grown memory while waiting.
+  const output = state.memory.view()
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]!
+    const at = prepared.outPtr + i * EventRecord.Bytes
+    output.setBigUint64(at, ev.userdata, true)
+    output.setUint16(at + EventRecord.Error, ev.error, true)
+    output.setUint8(at + EventRecord.Type, ev.type)
+    output.setBigUint64(at + EventRecord.Nbytes, ev.nbytes, true)
+    output.setUint16(at + EventRecord.Flags, ev.flags, true)
+  }
+  output.setUint32(prepared.neventsPtr, events.length, true)
+}
+
+/**
+ * Wait for a prepared poll and write its events. A handler that runs ends the wait with `EINTR`
+ * (`NOHAND`). `postEffect: false` leaves delivery after a result to the caller, which
+ * `runtime_proc.ppoll` needs so that it restores its mask first.
+ */
+export function waitPreparedPoll(
+  state: WasiState,
+  prepared: PreparedPoll,
+  options?: InterruptibleImportOptions,
+): number {
   return runInterruptibleImport(
     state.opts.signalDispatcher,
     () => {
       const attemptReady: PollEvent[] = []
-      for (let i = 0; i < initialCount; i++) arrayAppend(attemptReady, ready[i]!)
-      const loopResult = runPollOneoffAttempt(state, clocks, subscriptions, attemptReady)
-      if (loopResult === EINTR && isInterruptPending(state.opts)) {
-        throw new RestartError(RestartClass.NOHAND)
+      for (let i = 0; i < prepared.immediate.length; i++) {
+        arrayAppend(attemptReady, prepared.immediate[i]!)
       }
+      const loopResult = runPollOneoffAttempt(
+        state,
+        prepared.clocks,
+        prepared.subscriptions,
+        attemptReady,
+      )
+      // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
+      // a handler (EINTR) and resuming the wait, even when another thread took the signal first.
+      if (loopResult === EINTR) throw new RestartError(RestartClass.NOHAND)
       if (loopResult !== SUCCESS) return loopResult
-      // A service may have reentered or grown memory while waiting.
-      const output = state.memory.view()
-      for (let i = 0; i < attemptReady.length; i++) {
-        const ev = attemptReady[i]!
-        const at = outPtr + i * EventRecord.Bytes
-        output.setBigUint64(at, ev.userdata, true)
-        output.setUint16(at + EventRecord.Error, ev.error, true)
-        output.setUint8(at + EventRecord.Type, ev.type)
-        output.setBigUint64(at + EventRecord.Nbytes, ev.nbytes, true)
-        output.setUint16(at + EventRecord.Flags, ev.flags, true)
-      }
-      output.setUint32(neventsPtr, attemptReady.length, true)
+      writePollEvents(state, prepared, attemptReady)
       return SUCCESS
     },
     () => EINTR,
+    options,
   )
+}
+
+export function pollOneoff(
+  state: WasiState,
+  inPtr: number,
+  outPtr: number,
+  nsubs: number,
+  neventsPtr: number,
+): number {
+  const prepared = preparePollOneoff(state, inPtr, outPtr, nsubs, neventsPtr)
+  if (typeof prepared === "number") return prepared
+  return waitPreparedPoll(state, prepared)
 }

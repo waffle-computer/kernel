@@ -13,7 +13,13 @@ import {
   withOriginCatalogLock,
   type OpfsCatalogStorage,
 } from "../diskfs/workspace-catalog.js"
-import { diskVolumeId, heldWorkspaceLocks, workspaceLockName } from "../diskfs/workspace-lock.js"
+import {
+  assertNotStranded,
+  diskVolumeId,
+  heldWorkspaceLocks,
+  workspaceLockName,
+  workspaceLockReleasable,
+} from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   cleanupDraftLocked,
@@ -71,7 +77,8 @@ async function retention(): Promise<WorkspaceInfo["retention"]> {
 }
 
 /**
- * Take the workspace's exclusive Web Lock, failing EBUSY at once unless `wait`.
+ * Take the workspace's exclusive Web Lock, failing EBUSY at once unless `wait`, and EIO at once
+ * for a workspace this page stranded, whose lock it still holds and never lets go.
  * Missing or denied Web Locks fails closed with `StorageUnavailableError`.
  */
 function lockWorkspace(
@@ -80,6 +87,7 @@ function lockWorkspace(
 ): Promise<() => Promise<void>> {
   let locks: LockManager
   try {
+    assertNotStranded(id)
     locks = requireWebLocks("Web Locks API is unavailable for workspace ownership")
   } catch (error) {
     return Promise.reject(error as Error)
@@ -95,9 +103,11 @@ function lockWorkspace(
         return
       }
       options.onLocked?.()
-      acquired.resolve(() => {
+      acquired.resolve(async () => {
+        // An I/O Worker that may still hold the workspace's handles keeps the lock held.
+        if (!workspaceLockReleasable(id)) return
         released.resolve()
-        return done.then(() => undefined)
+        await done
       })
       return released.promise
     },
@@ -178,7 +188,7 @@ function createRemovalOps(
     },
     async removeVolumeDirectory(id) {
       const { removeOpfsVolumeDirectory } = await import("./browser-workspace-disk.js")
-      await removeOpfsVolumeDirectory(id)
+      await removeOpfsVolumeDirectory(id, host.handoffMs)
     },
   }
 }
@@ -247,6 +257,8 @@ function createCatalogStore(
   }
 
   const tryCompletePublication = async (id: WorkspaceId): Promise<WorkspaceInfo | undefined> => {
+    // This page holds a stranded workspace's lock for good: its row waits, as a busy one's does.
+    if (!workspaceLockReleasable(id)) return undefined
     let releaseLock: (() => Promise<void>) | undefined
     try {
       releaseLock = await lockWorkspace(id, { wait: false })

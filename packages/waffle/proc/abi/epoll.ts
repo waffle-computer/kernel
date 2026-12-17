@@ -56,6 +56,7 @@ import {
   type EventAbiHost,
 } from "./event-streams.js"
 import type { SignalHandlerBackend } from "./signal-handlers.js"
+import { enterTemporaryMask, FORK_LANDING_PENDING, leaveTemporaryMask } from "./temporary-mask.js"
 
 const OUT_COUNT_BYTES = 4
 
@@ -253,20 +254,6 @@ function waitEpollBlocking(
   })
 }
 
-function finishEpollNormalReturn(
-  host: EpollAbiHost,
-  oldMask: bigint | undefined,
-  result: number,
-): number {
-  if (oldMask !== undefined) {
-    const restoreErr = host.signalBackend.restoreTemporaryMask?.(oldMask) ?? 0
-    if (restoreErr !== 0) return restoreErr
-    host.signalBackend.dispatchIfDeliverable?.()
-    if (host.hasPendingLanding()) return 1
-  }
-  return host.hasPendingLanding() ? 1 : result
-}
-
 export function runEpollPwait(
   getHost: () => EpollAbiHost,
   epfd: number,
@@ -294,19 +281,15 @@ export function runEpollPwait(
   const callerFlags = host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
   const readNow = host.nowNs ?? nowNs
 
-  let oldMask: bigint | undefined
-  if (tempMask !== undefined) {
-    const swap = host.signalBackend.swapTemporaryMask?.(tempMask)
-    if (!swap) return -ENOSYS
-    if (swap.result !== 0) return swap.result
-    oldMask = swap.previous
-  }
+  const mask = enterTemporaryMask(host.signalBackend, tempMask)
+  if (mask.error !== undefined) return mask.error
+  const oldMask = mask.previous
 
   if (timeoutNs === 0n) {
     const polled = events.epollWaitPoll(ep.kernelFd, ep.incarnation, maxevents, 0, callerFlags)
-    if (polled.errno !== 0) return finishEpollNormalReturn(host, oldMask, -polled.errno)
+    if (polled.errno !== 0) return leaveTemporaryMask(host.signalBackend, oldMask, -polled.errno)
     const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
-    return finishEpollNormalReturn(host, oldMask, writeErr)
+    return leaveTemporaryMask(host.signalBackend, oldMask, writeErr)
   }
 
   const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
@@ -333,17 +316,17 @@ export function runEpollPwait(
   )
 
   if (outcome === undefined) {
-    if (host.hasPendingLanding()) return 1
-    return finishEpollNormalReturn(host, oldMask, -EINTR)
+    if (host.hasPendingLanding()) return FORK_LANDING_PENDING
+    return leaveTemporaryMask(host.signalBackend, oldMask, -EINTR)
   }
 
   if (outcome.status === WaitLoopStatus.TIMEOUT) {
     dataViewSetInt32(host.view(outCountPtr, OUT_COUNT_BYTES), 0, 0, true)
-    return finishEpollNormalReturn(host, oldMask, 0)
+    return leaveTemporaryMask(host.signalBackend, oldMask, 0)
   }
 
   const ready = outcome.value
-  if (ready.errno !== 0) return finishEpollNormalReturn(host, oldMask, -ready.errno)
+  if (ready.errno !== 0) return leaveTemporaryMask(host.signalBackend, oldMask, -ready.errno)
   const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
-  return finishEpollNormalReturn(host, oldMask, writeErr)
+  return leaveTemporaryMask(host.signalBackend, oldMask, writeErr)
 }
