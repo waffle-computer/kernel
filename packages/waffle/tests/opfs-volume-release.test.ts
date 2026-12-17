@@ -148,7 +148,6 @@ function stuckWorkspaces(options: OpfsWorkspacesTestOptions = {}) {
   cleanup.push(() => (stuck = false))
   return createOpfsWorkspacesApi({
     ...options,
-    channelName: `stuck-${crypto.randomUUID()}`,
     opfsHost: new OpfsIoHost(),
     opfsSource: { opfsIo: () => new StuckVolumeWorker().asWorker() },
   })
@@ -527,7 +526,6 @@ const RELEASE_LAG = 3
 
 test("a workspace removed right after its I/O Worker stopped waits for the browser to free the handles", async () => {
   const workspaces = createOpfsWorkspacesApi({
-    channelName: `lag-${crypto.randomUUID()}`,
     opfsHost: new OpfsIoHost(),
     opfsSource: {
       opfsIo: () => {

@@ -458,59 +458,6 @@ test.each(["before disposal", "from a disposal hook"])(
   },
 )
 
-test("an undecided takeover consent is declined at disposal and never spends the deadline", async () => {
-  useFakeBrowserStorage()
-  const api = createBrowserWorkspacesApi()
-  const { id } = await api.create({ name: "consent" })
-  const events: string[] = []
-  const asked = Promise.withResolvers<void>()
-  const answer = Promise.withResolvers<"release">()
-  const runtime = trackDispose(
-    createRuntime({
-      mounts: [{ at: "/", type: "diskfs", workspace: id }],
-      filesystem: { shutdownTimeoutMs: DEADLINE_MS },
-      workspaceOwnership: {
-        // The page never decides while disposal runs; its late answer changes nothing.
-        onReleaseRequest: () => {
-          asked.resolve()
-          return answer.promise
-        },
-        releaseTimeoutMs: DEADLINE_MS * 100,
-      },
-      workers: { fs: recordingKernel(events), opfsIo: testOpfsWorker },
-    }),
-  )
-  globalRestores.push(() => answer.resolve("release"))
-  await runtime.filesystem.ready()
-  await runtime.filesystem.writeFile("/kept.txt", "kept")
-  const takeover = api.requestTakeover(id)
-  await asked.promise
-  expect(await outcome(runtime.dispose())).toBe("resolved")
-  expect(events).toEqual(["shutdown", "stop"])
-  answer.resolve("release")
-  expect(await takeover).toEqual({ status: "busy", reason: "declined" })
-  // The final sync ran: a successor reads what the runtime wrote.
-  const openSession = api.open(id, { writable: false })
-  let sessionClosed = false
-  const closeSession = async () => {
-    if (sessionClosed) return
-    sessionClosed = true
-    const opened = await openSession.catch(() => undefined)
-    if (opened) await opened.close()
-  }
-  resourceRestores.push(closeSession)
-  const session = await openSession
-  expect(new TextDecoder().decode((await session.filesystem.readFile("kept.txt")).bytes)).toBe(
-    "kept",
-  )
-  await closeSession()
-})
-
-test("fake browser storage and navigator.locks are restored after takeover consent", () => {
-  assertGlobalsRestored()
-  expect(globalThis.navigator?.locks).toBe(initialGlobals.navigatorLocks)
-})
-
 test("a watch first read from a disposal hook ends, never failing on a released handle", async () => {
   const { runtime, events } = recordedRuntime()
   await runtime.filesystem.ready()

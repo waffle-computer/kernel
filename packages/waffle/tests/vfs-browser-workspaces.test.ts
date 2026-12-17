@@ -17,7 +17,6 @@ import {
   readCatalogRow,
   type CatalogRow,
 } from "../vfs/diskfs/workspace-catalog.js"
-import { diskVolumeId } from "../vfs/diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
@@ -40,7 +39,6 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 let storage: FakeBrowserStorage
 let locks: FakeLocks
-let channels: FakeBrowserStorage["channels"]
 
 function setPersisted(persisted: boolean | undefined): void {
   storage.setPersisted(persisted)
@@ -48,7 +46,7 @@ function setPersisted(persisted: boolean | undefined): void {
 
 beforeEach(() => {
   storage = installFakeBrowserStorage()
-  ;({ locks, channels } = storage)
+  ;({ locks } = storage)
 })
 
 afterEach(() => {
@@ -195,12 +193,10 @@ test("the workspaces entry point exports a lazy browser-backed OPFS API", async 
       "list",
       "open",
       "remove",
-      "requestTakeover",
       "setMetadata",
     ].toSorted(),
   )
   expect(storage.openedSyncHandles).toEqual([])
-  expect(channels.size).toBe(0)
 
   expect(await workspaces.list()).toEqual([])
   // Reading an empty origin creates no catalog directory.
@@ -272,91 +268,6 @@ test("a second owner fails fast with onBusy error and waits with onBusy wait", a
   const next = await waiting
   expect(decoder.decode((await next.filesystem.readFile("file")).bytes)).toBe("first")
   await next.close()
-})
-
-test("requestTakeover closes another owner's session and returns canonical diskfs:<id> receipt", async () => {
-  const owner = createBrowserWorkspacesApi()
-  const successor = createBrowserWorkspacesApi()
-  const { id } = await owner.create({ name: "main" })
-  const session = await owner.open(id)
-  await writeText(session.filesystem, "file", "owned")
-
-  const result = await successor.requestTakeover(id, { timeoutMs: 2_000 })
-  expect(result.status).toBe("released")
-  if (result.status !== "released") throw new Error("takeover was not released")
-  expect(result.lastCommit.kind).toBe("durable")
-  expect(result.lastCommit.volume).toBe(diskVolumeId(id))
-  expect(result.lastCommit.commit).toBeGreaterThan(0n)
-  await session.close()
-  expect(await readText(successor, id, "file")).toBe("owned")
-})
-
-test("a taken-over session posts its receipt before it closes its channel", async () => {
-  const owner = createBrowserWorkspacesApi()
-  const successor = createBrowserWorkspacesApi()
-  const { id } = await owner.create({ name: "main" })
-  const session = await owner.open(id)
-  await writeText(session.filesystem, "file", "owned")
-  const opens = diskOpens()
-  const subscribers = channels.get("waffle-workspaces-v1")
-  expect(subscribers?.size).toBe(1)
-  const [sessionChannel] = subscribers!
-
-  const result = await successor.requestTakeover(id, { timeoutMs: 2_000 })
-  expect(result).toMatchObject({
-    status: "released",
-    lastCommit: { kind: "durable", volume: diskVolumeId(id) },
-  })
-  if (result.status !== "released") throw new Error("takeover was not released")
-  expect(result.lastCommit.commit).toBeGreaterThan(0n)
-  // The receipt came over the channel: the successor never opened the disk to commit it.
-  expect(diskOpens()).toBe(opens)
-  expect(subscribers?.has(sessionChannel)).toBe(false)
-  await session.close()
-  expect(await readText(successor, id, "file")).toBe("owned")
-})
-
-test("a read-only session in a fresh API hands over the volume's durable commit", async () => {
-  const writer = createBrowserWorkspacesApi()
-  const { id } = await writer.create({ name: "main" })
-  const written = await writer.open(id)
-  await writeText(written.filesystem, "file", "owned")
-  await written.close()
-  const reader = await createBrowserWorkspacesApi().open(id, { writable: false })
-
-  const result = await createBrowserWorkspacesApi().requestTakeover(id, { timeoutMs: 2_000 })
-  expect(result).toMatchObject({
-    status: "released",
-    lastCommit: { kind: "durable", volume: diskVolumeId(id) },
-  })
-  if (result.status !== "released") throw new Error("takeover was not released")
-  expect(result.lastCommit.commit).toBeGreaterThan(0n)
-  await reader.close()
-})
-
-test("a closed session closes its channel", async () => {
-  const api = createBrowserWorkspacesApi()
-  const { id } = await api.create({ name: "main" })
-  const session = await api.open(id)
-  expect(channels.get("waffle-workspaces-v1")?.size).toBe(1)
-  await session.close()
-  expect(channels.get("waffle-workspaces-v1")?.size).toBe(0)
-})
-
-test("requestTakeover reports busy when the holder never answers", async () => {
-  const api = createBrowserWorkspacesApi()
-  const { id } = await api.create({ name: "main" })
-  let releaseHolder!: () => void
-  void locks.request(
-    `waffle-diskfs-lock-${id}`,
-    {},
-    () => new Promise<void>((r) => (releaseHolder = r)),
-  )
-  expect(await api.requestTakeover(id, { timeoutMs: 50 })).toEqual({
-    status: "busy",
-    reason: "unresponsive",
-  })
-  releaseHolder()
 })
 
 test("remove deletes the OPFS volume directory and keeps a two-slot deleted anchor", async () => {

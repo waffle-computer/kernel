@@ -145,7 +145,7 @@ It still sends the live kernel its shutdown request, so the kernel releases its 
 
 ### Shutdown deadlines
 
-Disposal first asks the kernel to end every wait that only another owner, a change or the page could end: workspace lock waits, file lock waits, watch reads and an undecided takeover consent. From then on `filesystem.shutdownTimeoutMs` (default 10,000 ms) bounds how long the kernel may go without answering while any request waits on it: a request already in flight, a lane release, the drain, and the shutdown with its final sync. Each answer restarts it. Waits on guest code, such as an open filesystem section, a consumer stop or an `onDispose` hook, do not count.
+Disposal first asks the kernel to end every wait that only another owner, a change or the page could end: workspace lock waits, file lock waits and watch reads. From then on `filesystem.shutdownTimeoutMs` (default 10,000 ms) bounds how long the kernel may go without answering while any request waits on it: a request already in flight, a lane release, the drain, and the shutdown with its final sync. Each answer restarts it. Waits on guest code, such as an open filesystem section, a consumer stop or an `onDispose` hook, do not count.
 
 ### Unresponsive kernels
 
