@@ -136,21 +136,21 @@ static int reset_handler(void) {
   return 0;
 }
 
-// Signal 34, Linux's first real-time signal and Waffle's SIGRTMIN: the set helpers accept it,
+// Signal 35, Waffle's SIGRTMIN (glibc keeps 34 too, musl reserves it). The set helpers accept 35,
 // a full set holds it, and it can be blocked, raised, seen pending and unblocked.
 static int first_realtime(void) {
   sigset_t set, full;
   sigemptyset(&set);
-  int added = sigaddset(&set, 34);
+  int added = sigaddset(&set, 35);
   sigfillset(&full);
-  printf("add %d full 32 %d 33 %d 34 %d\n", added, sigismember(&full, 32),
-         sigismember(&full, 33), sigismember(&full, 34));
+  printf("add %d full 32 %d 33 %d 35 %d\n", added, sigismember(&full, 32),
+         sigismember(&full, 33), sigismember(&full, 35));
   if (sigprocmask(SIG_BLOCK, &set, 0)) return 3;
-  raise(34);
-  printf("pending %d\n", pending(34));
+  raise(35);
+  printf("pending %d\n", pending(35));
   sigset_t removed = set;
-  int deleted = sigdelset(&removed, 34);
-  printf("del %d member %d\n", deleted, sigismember(&removed, 34));
+  int deleted = sigdelset(&removed, 35);
+  printf("del %d member %d\n", deleted, sigismember(&removed, 35));
   fflush(stdout);
   // Its default terminates the process here.
   sigprocmask(SIG_UNBLOCK, &set, 0);

@@ -111,13 +111,17 @@ export interface GuestFunctionImport {
   params: number[]
   result?: boolean
 }
-/** Original binary generator. No external compiler or stored guest artifact is needed. */
+/**
+ * Original binary generator. No external compiler or stored guest artifact is needed. `dispatch`
+ * is the body of an exported `__waffle_signal_dispatch`, which returns libc's dispatch flags.
+ */
 export function guestModule(
   input: {
     imports?: GuestFunctionImport[]
     initial?: number[]
     secondary?: number[]
     start?: number[]
+    dispatch?: number[]
     mutableI32s?: number
   } = {},
 ): Uint8Array<ArrayBuffer> {
@@ -135,25 +139,34 @@ export function guestModule(
   )
   functions.push(text("env").concat(text("memory"), [2, 3, 2], unsigned(512)))
   const n = imports.length
+  // Type indices after the imports' own: () -> (), the thread entry and the dispatcher.
+  const [voidType, threadType, dispatchType] = [n, n + 1, n + 2]
   const bodies = [input.initial ?? [], input.secondary ?? []]
-  if (input.start) bodies.push(input.start)
-  const exports = text("_start").concat(
-    [0],
-    unsigned(n),
-    text("wasi_thread_start"),
-    [0],
-    unsigned(n + 1),
-  )
+  const typeIndices = [voidType, threadType]
+  if (input.start) {
+    bodies.push(input.start)
+    typeIndices.push(voidType)
+  }
+  const exported = [
+    text("_start").concat([0], unsigned(n)),
+    text("wasi_thread_start").concat([0], unsigned(n + 1)),
+  ]
+  if (input.dispatch) {
+    types.push([0x60, 0, 1, 0x7f])
+    exported.push(text("__waffle_signal_dispatch").concat([0], unsigned(n + bodies.length)))
+    bodies.push(input.dispatch)
+    typeIndices.push(dispatchType)
+  }
   const sections = [
     section(1, vector(types)),
     section(2, vector(functions)),
-    section(3, vector(bodies.map((_, index) => unsigned(index === 1 ? n + 1 : n)))),
+    section(3, vector(typeIndices.map((index) => unsigned(index)))),
   ]
   if (input.mutableI32s) {
     const globals = Array.from({ length: input.mutableI32s }, () => [0x7f, 1, 0x41, 0, 0x0b])
     sections.push(section(6, vector(globals)))
   }
-  sections.push(section(7, [2].concat(exports)))
+  sections.push(section(7, vector(exported)))
   if (input.start) sections.push(section(8, unsigned(n + 2)))
   sections.push(
     section(

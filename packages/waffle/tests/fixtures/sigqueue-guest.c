@@ -1,6 +1,5 @@
-// runtime_proc.sigqueue through a compiled C guest. The pinned libc has no sigqueue wrapper yet,
-// so the guest declares the import itself. The 24-byte raw siginfo record carries the sender
-// and the value to sigtimedwait; signalfd also carries the sender's uid.
+// sigqueue through a compiled C guest. The raw siginfo record carries the sender's pid and uid
+// and the value to sigtimedwait and to an SA_SIGINFO handler; signalfd carries them too.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -12,8 +11,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define SIGQUEUE_IMPORT_MODULE "runtime_proc"
-#define SIGQUEUE_IMPORT_NAME "sigqueue"
 #define CHILD_MODE "child"
 #define QUEUED_RT_SIGNAL 40
 #define INVALID_SIGNAL 65
@@ -24,10 +21,6 @@
 #define SIGNALFD_VALUE 0x55aa
 #define HANDLER_VALUE 77
 #define CHILD_VALUE 9
-
-__attribute__((__import_module__(SIGQUEUE_IMPORT_MODULE),
-               __import_name__(SIGQUEUE_IMPORT_NAME))) int32_t
-waffle_sigqueue(int32_t pid, int32_t sig, int32_t value);
 
 extern char **environ;
 
@@ -44,10 +37,8 @@ static void fail(const char *expr, int line) {
   } while (0)
 
 static int queue_signal(pid_t pid, int sig, int value) {
-  int32_t rc = waffle_sigqueue(pid, sig, value);
-  if (rc == 0) return 0;
-  errno = -rc;
-  return -1;
+  union sigval sent = {.sival_int = value};
+  return sigqueue(pid, sig, sent);
 }
 
 static int refused_with(int rc, int expected) { return rc == -1 && errno == expected; }
@@ -91,7 +82,8 @@ static void check_sigtimedwait(void) {
   CHECK(queue_signal(getpid(), SIGUSR1, FIRST_VALUE) == 0);
   siginfo_t info = take_now(&set, SIGUSR1);
   CHECK(info.si_code == SI_QUEUE && info.si_pid == getpid() && info.si_int == FIRST_VALUE);
-  printf("sigtimedwait: code=SI_QUEUE pid=self value=%#x\n", info.si_int);
+  CHECK(info.si_uid == getuid());
+  printf("sigtimedwait: code=SI_QUEUE pid=self uid=self value=%#x\n", info.si_int);
 
   CHECK(queue_signal(getpid(), SIGUSR1, FIRST_VALUE) == 0);
   CHECK(queue_signal(getpid(), SIGUSR1, SECOND_VALUE) == 0);
@@ -155,12 +147,16 @@ static void check_signalfd(void) {
 
 static volatile sig_atomic_t handled_code = 0;
 static volatile sig_atomic_t handled_pid = 0;
+static volatile sig_atomic_t handled_uid = 0;
+static volatile sig_atomic_t handled_value = 0;
 
 static void on_queued(int sig, siginfo_t *info, void *context) {
   (void)sig;
   (void)context;
   handled_code = info->si_code;
   handled_pid = info->si_pid;
+  handled_uid = (sig_atomic_t)info->si_uid;
+  handled_value = info->si_value.sival_int;
 }
 
 static void check_handler(void) {
@@ -172,8 +168,9 @@ static void check_handler(void) {
   CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
   CHECK(queue_signal(getpid(), SIGUSR1, HANDLER_VALUE) == 0);
   CHECK(handled_code == SI_QUEUE && handled_pid == getpid());
+  CHECK(handled_uid == (sig_atomic_t)getuid() && handled_value == HANDLER_VALUE);
   CHECK(signal(SIGUSR1, SIG_DFL) != SIG_ERR);
-  printf("handler: code=SI_QUEUE pid=self\n");
+  printf("handler: code=SI_QUEUE pid=self uid=self value=%d\n", HANDLER_VALUE);
 }
 
 static int run_child(void) {

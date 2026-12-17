@@ -7,16 +7,32 @@ import { createRuntime } from "../runtime.ts"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.ts"
 import {
   compileInlineCProbe,
-  compileLinuxEventsFixture,
+  compileLinuxParityFixture,
   expectedFixtureOutput,
-  LINUX_EVENTS_FIXTURES,
-  LINUX_EVENTS_TARGETS,
+  LINUX_PARITY_FIXTURES,
+  LINUX_PARITY_TARGETS,
   NEW_EVENT_RUNTIME_PROC_IMPORTS,
   sortedFunctionImports,
-  type LinuxEventsFixtureName,
-} from "./linux-events-libc-build.ts"
+  type LinuxParityFixtureName,
+} from "./linux-parity-libc-build.ts"
 
 useGlobalWorkerRestore(afterEach)
+
+/*
+ * Every fixture prints the same lines natively on Linux and on Waffle. The differences Waffle
+ * keeps are left out of the output, each for the reason given here:
+ *
+ * | Difference | Linux | Waffle | Why |
+ * | --- | --- | --- | --- |
+ * | `uname` identity | `Linux`, the host machine | `wasi`, `wasm32` | the program runs on Waffle, not Linux |
+ * | echo chunking | a canonical echo may arrive over several reads | one read | the terminal owner answers whole writes |
+ * | `fchown` on a path-only descriptor | `EBADF` | `ENOSYS` | file ownership has no owner yet; `chown` is `ENOSYS` everywhere |
+ * | `SIGRTMIN` | 34 in glibc | 35, as in musl | musl's threads keep 32 to 34; fixtures print the range, never the number |
+ * | further instances of a pending realtime signal | queued in order | merged into the first | Waffle keeps one pending delivery per signal (`docs/host-abi.md`) |
+ * | `SI_USER` sender in `siginfo_t` | `kill` and `raise` name the sender | `si_pid` and `si_uid` are 0 | the sender is not yet recorded for `kill` |
+ * | `/dev/console` | always present | only on a booted system | `tests/pid1-boot-libc.test.ts` covers its path-only checks |
+ * | `getrandom(GRND_RANDOM \| GRND_INSECURE)` | `EINVAL`, or accepted by glibc's vDSO path | `EINVAL` | not printed: native glibc 2.41 and later answers it without the kernel |
+ */
 
 const CAN_COMPILE_LIBC = Boolean(process.env.WASI_SDK_PATH)
 const DECODER = new TextDecoder()
@@ -45,12 +61,12 @@ const EVENTFD_ONLY_C = [
   "",
 ].join("\n")
 
-const FIXTURE_CASES = LINUX_EVENTS_FIXTURES.flatMap((fixtureName) =>
-  LINUX_EVENTS_TARGETS.map((target) => ({ fixtureName, target })),
+const FIXTURE_CASES = LINUX_PARITY_FIXTURES.flatMap((fixtureName) =>
+  LINUX_PARITY_TARGETS.map((target) => ({ fixtureName, target })),
 )
 
 async function runCompiledFixture(
-  fixtureName: LinuxEventsFixtureName,
+  fixtureName: LinuxParityFixtureName,
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<void> {
   const runtime = createRuntime({
@@ -78,10 +94,10 @@ async function runCompiledFixture(
 }
 
 async function verifyFixtureCase(
-  fixtureName: LinuxEventsFixtureName,
-  target: (typeof LINUX_EVENTS_TARGETS)[number],
+  fixtureName: LinuxParityFixtureName,
+  target: (typeof LINUX_PARITY_TARGETS)[number],
 ): Promise<void> {
-  const bytes = await compileLinuxEventsFixture(fixtureName, target)
+  const bytes = await compileLinuxParityFixture(fixtureName, target)
   if (target === "wasm32-wasip1") {
     const expectedImports = kernelLinkedImports.get(fixtureName)
     expect(expectedImports).toBeDefined()
@@ -113,7 +129,7 @@ async function verifyImportHygiene(): Promise<void> {
     expect(eventfdImports).not.toContain(`${WasmImportModule.RuntimeProc}.${importName}`)
   }
 
-  const fullEventsBytes = await compileLinuxEventsFixture("libc-linux-events", "wasm32-wasip1")
+  const fullEventsBytes = await compileLinuxParityFixture("libc-linux-events", "wasm32-wasip1")
   const fullImports = sortedFunctionImports(fullEventsBytes)
   for (const importName of NEW_EVENT_RUNTIME_PROC_IMPORTS) {
     expect(fullImports).toContain(`${WasmImportModule.RuntimeProc}.${importName}`)
@@ -121,7 +137,7 @@ async function verifyImportHygiene(): Promise<void> {
 }
 
 describe.skipIf(!CAN_COMPILE_LIBC)(
-  "Linux events and sealed memfd compiled C differential parity",
+  "Linux-parity compiled C fixtures against native Linux output",
   () => {
     for (const { fixtureName, target } of FIXTURE_CASES) {
       test(

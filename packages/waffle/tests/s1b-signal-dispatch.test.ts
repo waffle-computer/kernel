@@ -28,6 +28,7 @@ import {
   RestartError,
   runInterruptibleImport,
   SIGSET_BYTES,
+  RAW_SIGINFO_BYTES,
 } from "../core/control/signal-restart.js"
 import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
 import { Wasi } from "../core/wasi.js"
@@ -65,7 +66,6 @@ import { TestVfs } from "./vfs-test-fs.js"
 const CHLD_FLAG_NOCLDSTOP = 0x100
 const CHLD_FLAG_NOCLDWAIT = 0x200
 const SIGMASK_NO_DISPATCH = 0x100
-const RAW_SIGINFO_BYTES = 24
 const WAIT_JOB_CLEANUP = 2
 
 const cleanup: (() => void | Promise<void>)[] = []
@@ -539,7 +539,7 @@ describe("S1b ProcessABI signal imports (claim_signal, sigsuspend, SIGCHLD flags
       expect(imports.claim_signal!(badPtr)).toBe(-EFAULT)
       expect(signalPending(transport)).toBe(true)
 
-      // Valid claim_signal writes zeroed 24-byte raw siginfo and returns SIGUSR1.
+      // Valid claim_signal writes a zeroed raw siginfo record and returns SIGUSR1.
       const infoPtr = 64
       new Uint8Array(memory.buffer, infoPtr, RAW_SIGINFO_BYTES).fill(0xaa)
       const claimed = imports.claim_signal!(infoPtr)
@@ -691,7 +691,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
         (memory (export "memory") 1)
         (data (i32.const 100) "ready\\0a")
         ;; offset 0: volatile flag set by __waffle_signal_dispatch
-        ;; offset 64..88: 24-byte raw siginfo
+        ;; offset 64..92: the 28-byte raw siginfo record
         (func (export "__waffle_signal_dispatch") (result i32)
           (local $sig i32)
           (local.set $sig (call $claim_signal (i32.const 64)))

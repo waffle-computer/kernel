@@ -1,14 +1,18 @@
+import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
+import { Signal } from "../proc/types.js"
 import {
   atomicLoad,
   call,
   count,
   DROP,
+  END,
   guestModule,
   i32,
   i64,
   I32_EQ,
   load,
   local,
+  requireEqual,
   retryWhileRefused,
   role,
   signal,
@@ -26,16 +30,12 @@ import {
 
 const I32_LT_S = 0x48
 const I32_LE_S = 0x4c
-const I32_ADD = 0x6a
-const I32_MUL = 0x6c
+const IF_I32 = [0x04, 0x7f]
+const ELSE = 0x05
 const ATOMIC_WAIT32 = [0xfe, 0x01, 2, 0]
 /** A bounded wait between rechecks of a counter, so a missed wake only costs a recheck. */
 const RECHECK_NS = 100_000_000n
 const WORD_BYTES = 4
-/** `runtime_proc.thread_exit`, the import libc calls before it wakes a joiner. */
-const threadExitImport = { module: "runtime_proc", name: "thread_exit", params: [] }
-/** Function index of `thread_exit` in the storm guest: after `thread-spawn`. */
-const THREAD_EXIT_FUNCTION = 1
 
 const Role = { PARKED: 1, RETURNING: 2 } as const
 
@@ -104,12 +104,39 @@ export function holdModule(threads: number) {
 export const stormLayout = {
   /** Threads that ran, counted by each before it returns. */
   done: 0,
-  answer: 4,
   /** The first spawn answer that was not a thread id; main traps after recording it. */
   refused: 8,
-  /** Threads that started, counted by each before it waits for the rest of its round. */
-  arrived: 12,
+  /** The last round main canceled, counted from 1. */
+  canceled: 16,
+  /** Threads that started, counted by each before it waits. */
+  entered: 20,
+  /** A word nothing writes: only SIGCANCEL ends a thread's wait on it. */
+  parked: 24,
+  /** SIGCANCEL claims the dispatcher answered. */
+  claims: 28,
+  /** `claim_signal`'s record. */
+  info: 64,
+  /** One spawn answer per thread of the current round. */
+  threads: 1024,
 } as const
+
+/** libc's SIGCANCEL, the first signal the kernel numbers real-time. */
+const SIGCANCEL = Signal.SIGRTMIN
+const StormImport = {
+  SPAWN: 0,
+  SIGNAL: 1,
+  THREAD_KILL: 2,
+  CLAIM_SIGNAL: 3,
+  THREAD_EXIT: 4,
+} as const
+const stormImports = [
+  spawnImport,
+  { module: "runtime_proc", name: "signal", params: [0x7f, 0x7f] },
+  { module: "runtime_proc", name: "thread_kill", params: [0x7f, 0x7f] },
+  { module: "runtime_proc", name: "claim_signal", params: [0x7f] },
+  // The import libc's exit calls before it wakes a joiner.
+  { module: "runtime_proc", name: "thread_exit", params: [] },
+]
 
 /** Wait until the word at `address` reaches the value `target` computes, rechecking on change. */
 function awaitAtLeast(address: number, target: number[]) {
@@ -118,34 +145,64 @@ function awaitAtLeast(address: number, target: number[]) {
 }
 
 /**
- * Main runs `rounds` rounds of `threads` threads, the round's index as each start argument, and
- * joins each round before the next. A thread waits for its whole round to start, then announces
- * its exit and counts itself, as libc's exit announces before it wakes `pthread_join`, so main's
- * next round spawns while every exit of the last round is still on its way out. Every spawn must
- * succeed at once: a refusal is recorded and traps.
+ * Main runs `rounds` rounds of `threads` threads and cancels and joins each round before the next,
+ * the way libc's deferred `pthread_cancel` does. Each thread waits on a word nothing writes until
+ * its round is canceled. Main stores the round in `canceled`, then sends every thread SIGCANCEL
+ * through `runtime_proc.thread_kill`; the signal ends the wait, the exported dispatcher claims it,
+ * and the thread finds its round canceled. It then announces its exit and counts itself, as libc's
+ * exit announces before it wakes `pthread_join`, so main's next round spawns while every exit of
+ * the last round is still on its way out. Every spawn must succeed at once: a refusal is recorded
+ * and traps.
  */
 export function stormModule(threads: number, rounds: number) {
   const p = stormLayout
-  const spawnOne = (index: number) =>
-    store(p.answer, spawn(index)).concat(
+  const slots = Array.from({ length: threads }, (_, index) => p.threads + index * WORD_BYTES)
+  const spawnOne = (slot: number, ordinal: number) =>
+    store(slot, spawn(ordinal)).concat(
       when(
-        load(p.answer).concat(i32(0), [I32_LE_S]),
-        store(p.refused, load(p.answer)).concat([UNREACHABLE]),
+        load(slot).concat(i32(0), [I32_LE_S]),
+        store(p.refused, load(slot)).concat([UNREACHABLE]),
       ),
     )
-  const round = (index: number) =>
-    Array.from({ length: threads }, () => spawnOne(index))
-      .flat()
-      .concat(awaitAtLeast(p.done, i32(threads * (index + 1))))
-  const roundStarted = local(1).concat(i32(threads), [I32_MUL], i32(threads), [I32_ADD])
+  const cancel = (slot: number) =>
+    load(slot).concat(i32(SIGCANCEL), call(StormImport.THREAD_KILL), DROP)
+  const round = (index: number) => {
+    const ordinal = index + 1
+    return slots
+      .flatMap((slot) => spawnOne(slot, ordinal))
+      .concat(
+        awaitAtLeast(p.entered, i32(threads * ordinal)),
+        signal(p.canceled, ordinal),
+        slots.flatMap(cancel),
+        awaitAtLeast(p.done, i32(threads * ordinal)),
+      )
+  }
+  const install = requireEqual(
+    i32(SIGCANCEL).concat(i32(RuntimeSignalMode.HANDLE), call(StormImport.SIGNAL)),
+    0,
+  )
+  // A thread's start argument is its round, counted from 1.
+  const waitForCancel = whileTrue(
+    atomicLoad(p.canceled).concat(local(1), [I32_LT_S]),
+    wait32(p.parked),
+  )
+  const claimed = i32(p.info).concat(call(StormImport.CLAIM_SIGNAL), i32(SIGCANCEL), [I32_EQ])
   return guestModule({
-    imports: [spawnImport, threadExitImport],
-    initial: Array.from({ length: rounds }, (_, index) => round(index)).flat(),
-    secondary: count(p.arrived).concat(
-      awaitAtLeast(p.arrived, roundStarted),
-      call(THREAD_EXIT_FUNCTION),
+    imports: stormImports,
+    initial: install.concat(Array.from({ length: rounds }, (_, index) => round(index)).flat()),
+    secondary: count(p.entered).concat(
+      waitForCancel,
+      call(StormImport.THREAD_EXIT),
       DROP,
       count(p.done),
+    ),
+    dispatch: claimed.concat(
+      IF_I32,
+      count(p.claims),
+      i32(DispatchFlags.RAN),
+      [ELSE],
+      i32(DispatchFlags.NONE),
+      [END],
     ),
   })
 }
