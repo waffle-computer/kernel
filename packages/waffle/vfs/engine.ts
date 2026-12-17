@@ -856,7 +856,11 @@ export class VfsEngine {
   async syncAll(): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
     const failures: unknown[] = []
-    for (const driver of new Set(Array.from(this.mounts.values(), (mount) => mount.driver))) {
+    const seen = new Set<FilesystemDriver>()
+    // Read live: a volume unmounted meanwhile made its final commit as it went.
+    for (const { driver } of this.mounts.values()) {
+      if (seen.has(driver)) continue
+      seen.add(driver)
       try {
         const res = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
         results.push(res)
