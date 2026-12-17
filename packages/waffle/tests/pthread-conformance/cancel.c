@@ -62,15 +62,13 @@ static void report(const char *point, void *(*entry)(void *)) {
 static void *wait_read(void *arg) {
   char byte;
   atomic_store(&ready, 1);
-  (void)read(fds[0], &byte, 1);
-  return arg;
+  return read(fds[0], &byte, 1) == 1 ? arg : NULL;
 }
 
 static void *wait_write(void *arg) {
   char byte = 'w';
   atomic_store(&ready, 1);
-  (void)write(fds[1], &byte, 1);
-  return arg;
+  return write(fds[1], &byte, 1) == 1 ? arg : NULL;
 }
 
 static void set_blocking(int fd, int blocking) {
