@@ -8,7 +8,7 @@ import { controlLoad, type ControlCells } from "../proc/control.js"
 import {
   blockedPendingSignals,
   changeSignalMask,
-  clearAllQueuedPendingBits,
+  clearQueuedPendingBit,
   createLocalSignalTransport,
   createSignalState,
   demoteQueuedPending,
@@ -60,11 +60,13 @@ describe("a pending default signal that an exec seal unblocked", () => {
 
   test("outlives the loss of its queued value", () => {
     const { state, reset } = sealedCells((cells) => {
-      publishQueuedValue(cells, Signal.SIGTERM)
-      publishQueuedValue(cells, Signal.SIGTSTP)
+      publishQueuedValue(cells, Signal.SIGTERM, false)
+      publishQueuedValue(cells, Signal.SIGTSTP, false)
     })
-    demoteQueuedPending(state, Signal.SIGTERM)
-    demoteQueuedPending(state, Signal.SIGTSTP)
+    for (const signal of [Signal.SIGTERM, Signal.SIGTSTP]) {
+      demoteQueuedPending(state, signal)
+      clearQueuedPendingBit(state, signal)
+    }
     expect(reset()).toEqual(due)
   })
 
@@ -74,7 +76,8 @@ describe("a pending default signal that an exec seal unblocked", () => {
       publishTimerPendingBit(cells, Signal.SIGTERM)
       publishTimerPendingBit(cells, Signal.SIGTSTP)
     })
-    clearAllQueuedPendingBits(state)
+    clearQueuedPendingBit(state, Signal.SIGTERM)
+    clearQueuedPendingBit(state, Signal.SIGTSTP)
     expect(reset()).toEqual(due)
   })
 })
