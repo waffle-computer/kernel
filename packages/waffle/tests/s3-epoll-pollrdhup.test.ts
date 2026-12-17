@@ -114,6 +114,9 @@ import {
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
+/** Descriptor capacity of the fake slot table a bare `ProcessFdTable` writes to. */
+const FAKE_SLOT_CAPACITY = 64
+
 const cleanups: (() => void | Promise<void>)[] = []
 useGlobalWorkerRestore(afterEach)
 afterEach(async () => {
@@ -1986,6 +1989,7 @@ describe("Slice S3: Round 1 review regressions", () => {
     const fds = new ProcessFdTable(undefined, {
       lockOwnerPid: 10,
       slotTable: {
+        capacity: FAKE_SLOT_CAPACITY,
         syncSlot() {},
         clearSlot() {},
       } as never,

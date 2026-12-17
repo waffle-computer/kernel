@@ -321,6 +321,7 @@ describe("owner request codec", () => {
       "THREAD_KILL",
       "THREAD_SIGNAL_PENDING",
       "THREAD_EXIT",
+      "PRLIMIT",
     ])
     // Each kind has its own wire number: the owner dispatches on the number alone.
     const kinds = Object.values(OwnerRequestKind)
