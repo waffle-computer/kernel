@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
-import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
+import {
+  DispatchFlags,
+  RAW_SIGINFO_BYTES,
+  RawSiginfoOffset,
+  SIGSET_BYTES,
+} from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
@@ -66,13 +71,13 @@ function writeTimespec(view: DataView, ptr: number, sec: bigint, nsec: number): 
 
 function readRawSiginfo(view: DataView, ptr: number) {
   return {
-    code: view.getInt32(ptr, true),
-    pid: view.getInt32(ptr + 4, true),
-    status: view.getInt32(ptr + 8, true),
-    valLo: view.getUint32(ptr + 12, true),
-    valHi: view.getUint32(ptr + 16, true),
-    overrun: view.getInt32(ptr + 20, true),
-    uid: view.getUint32(ptr + 24, true),
+    code: view.getInt32(ptr + RawSiginfoOffset.CODE, true),
+    pid: view.getInt32(ptr + RawSiginfoOffset.PID, true),
+    status: view.getInt32(ptr + RawSiginfoOffset.STATUS, true),
+    valLo: view.getUint32(ptr + RawSiginfoOffset.VAL_LO, true),
+    valHi: view.getUint32(ptr + RawSiginfoOffset.VAL_HI, true),
+    overrun: view.getInt32(ptr + RawSiginfoOffset.OVERRUN, true),
+    uid: view.getUint32(ptr + RawSiginfoOffset.UID, true),
   }
 }
 
@@ -453,12 +458,17 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     dataView.setBigUint64(setPtr, waitSet, true)
     writeTimespec(dataView, timeoutPtr, 0n, 0)
     const { sigtimedwait } = abi.imports
+    new Uint8Array(dataView.buffer, infoPtr, RAW_SIGINFO_BYTES).fill(0x55)
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGCHLD)
-    expect(readRawSiginfo(dataView, infoPtr)).toMatchObject({
+    expect(readRawSiginfo(dataView, infoPtr)).toEqual({
       code: SigchldCode.CLD_EXITED,
       pid: 12,
       status: 3,
+      valLo: 0,
+      valHi: 0,
+      overrun: 0,
+      uid: 0,
     })
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)

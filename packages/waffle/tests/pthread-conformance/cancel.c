@@ -275,8 +275,7 @@ static void *wait_sigwait(void *arg) {
   return arg;
 }
 
-// sigwait is a point as well. The kernel takes synchronous signal waits only on the main thread,
-// so main-sigwait covers it.
+// sigwait is a point as well, on every thread. main-sigwait covers it.
 static int signal_points(void) {
   report("pause", wait_pause);
   report("sigsuspend", wait_sigsuspend);
