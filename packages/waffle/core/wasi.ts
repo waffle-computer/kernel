@@ -1,4 +1,4 @@
-import { workerWrites } from "../proc/intrinsics/core.js"
+import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
@@ -421,7 +421,7 @@ export class Wasi {
     try {
       return reopenFd(this.state, fd >>> 0, oflags, fdflags, base, 0n, out)
     } catch (error) {
-      if (error instanceof FilesystemError) return error.errno
+      if (isInstance(error, FilesystemError)) return error.errno
       throw error
     }
   }
@@ -469,7 +469,7 @@ export class Wasi {
       run()
       return null
     } catch (err) {
-      if (err instanceof WasiExit) return err.code
+      if (isInstance(err, WasiExit)) return err.code
       throw err
     } finally {
       this.descriptors.superviseKernelWaits(undefined)

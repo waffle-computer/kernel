@@ -1,0 +1,276 @@
+import { expect, test } from "bun:test"
+import { NO_WAIT_GENERATION, WaitCell, WAIT_REGISTRATION_WORDS } from "../core/control/park-lane.js"
+import { EINTR, EPIPE } from "../core/control/errno.js"
+import { DispatchFlags } from "../core/control/signal-restart.js"
+import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
+import { FilesystemError } from "../core/filesystem.js"
+import { Wasi } from "../core/index.js"
+import { RIGHTS_ALL } from "../core/rights.js"
+import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import { SubscriptionFdReadwrite, SubscriptionRecord } from "../core/wasi/poll-layout.js"
+import { createSupervisedWaitImports } from "../interrupt/wait.js"
+import { ProcessABI } from "../proc/abi.js"
+import { runMaskedPoll } from "../proc/abi/ppoll.js"
+import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
+import { outcomeWord } from "../proc/outcome.js"
+import {
+  changeSignalMask,
+  createSignalState,
+  requestSignal,
+  setSignalDisposition,
+  SignalDisposition,
+  SignalMaskHow,
+  signalMask,
+  signalPending,
+  takeSignal,
+  type SignalTransport,
+  type SignalView,
+} from "../proc/signals.js"
+import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
+import { HandlerWait } from "./fixtures/handler-error-run.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import { makeBaseService } from "./fixtures/process-service-stub.js"
+import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
+import { TestVfs } from "./vfs-test-fs.js"
+
+// A JavaScript error that an import throws inside a signal handler. No import of the runtime lets
+// one out into guest code, so these tests give a real Wasm handler a host import that does, and run
+// it from the real waits. tests/handler-errors.test.ts covers what guests can do by themselves.
+
+const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
+const CAUGHT = -1
+const Mem = {
+  IOV: 64,
+  COUNT: 96,
+  SUBS: 128,
+  EVENTS: 256,
+  SET: 512,
+  WORD: 520,
+  REQUEST: 1024,
+} as const
+
+/** Calls `host.wait`, whose handler calls `host.fail`, with and without a `catch_all` around it. */
+const guest = await compileWat(
+  "handler-host-error.wat",
+  `(module
+    (import "host" "wait" (func $wait (result i32)))
+    (import "host" "claim" (func $claim))
+    (import "host" "fail" (func $fail))
+    (func (export "dispatch") (result i32)
+      (call $claim)
+      (call $fail)
+      (i32.const ${DispatchFlags.RAN}))
+    (func (export "run") (result i32) (call $wait))
+    (func (export "guarded") (result i32)
+      (try (result i32) (do (call $wait)) (catch_all (i32.const ${CAUGHT})))))`,
+)
+
+interface Guest {
+  readonly dispatch: () => number
+  readonly run: () => number
+  readonly guarded: () => number
+}
+
+interface Rig {
+  readonly guest: Guest
+  readonly transport: SignalTransport
+  readonly dispatcher: SignalDispatcher
+  readonly registration: Int32Array
+  /** How many memory waits are registered with the stop protocol. */
+  registered: number
+  /** How often the handler ran. */
+  handled: number
+  /** Set to make the handler's import throw `error`. */
+  failure: { readonly error: unknown } | undefined
+}
+
+function makeTransport(): SignalTransport {
+  const cell = () => new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const transport = {
+    signalState: createSignalState(),
+    interrupt: cell(),
+    requestedSignal: cell(),
+    outcome: outcomeWord(),
+    park: cell(),
+  }
+  setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
+  return transport
+}
+
+/** Spawning is here beside the three waits because it has its own error handling around a handler. */
+const SPAWN = "spawn"
+type Entry = HandlerWait | typeof SPAWN
+
+function makeRig(entry: Entry): Rig {
+  const transport = makeTransport()
+  const view: SignalView = {
+    physicalOutcome: transport.outcome,
+    physicalInterrupt: transport.interrupt,
+    signals: transport,
+    spawnDiagnostic: "",
+  }
+  const dispatcher = new SignalDispatcher({ signalView: () => view, checkFatal: () => {} })
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })
+  const wasi = new Wasi({
+    args: [],
+    env: {},
+    fs: new TestVfs(),
+    preopens: { "/": "/" },
+    stdout() {},
+    stderr() {},
+    sleep() {},
+    interruptPending: () => signalPending(transport),
+    signalDispatcher: dispatcher,
+  })
+  wasi.bindMemory(memory)
+  const pipe: Stream = {
+    kind: "pipe",
+    read: () => -EINTR,
+    write: () => 0,
+    readiness: () => ({ readable: false, writable: false, hangup: false }),
+    close() {},
+  }
+  const fd = wasi.descriptors.add(new OpenDescription(pipe), {
+    rightsBase: RIGHTS_ALL,
+    rightsInheriting: 0n,
+  })
+  const data = new DataView(memory.buffer)
+  data.setUint32(Mem.IOV, Mem.IOV + 8, true)
+  data.setUint32(Mem.IOV + 4, 1, true)
+  data.setUint8(Mem.SUBS + SubscriptionRecord.Type, EVENTTYPE_FD_READ)
+  data.setUint32(Mem.SUBS + SubscriptionFdReadwrite.Fd, fd, true)
+  const registration = new Int32Array(
+    new SharedArrayBuffer(WAIT_REGISTRATION_WORDS * Int32Array.BYTES_PER_ELEMENT),
+  )
+  const setMask = (mask: bigint) =>
+    changeSignalMask(transport.signalState, SignalMaskHow.SETMASK, mask, transport.interrupt)
+      .previous
+  const backend = stubSignalBackend({
+    dispatcher,
+    swapTemporaryMask: (mask) => ({ result: 0, previous: setMask(mask) }),
+    restoreTemporaryMask: (mask) => {
+      setMask(mask)
+      return 0
+    },
+  })
+  const waits = createSupervisedWaitImports(memory, registration, () => 0, {
+    signals: { park: transport.park!, dispatcher },
+    registered: () => {
+      rig.registered++
+      return true
+    },
+    cleared: () => rig.registered--,
+    resumed: () => false,
+  })
+  const fdRead = wasi["wrap"]("fd_read", wasi["functions"]().fd_read) as (
+    ...args: number[]
+  ) => number
+  const request = new TextEncoder().encode(
+    JSON.stringify({ executable: "/bin/x", argv: ["x"], env: {}, cwd: "/", job: 0, fds: [] }),
+  )
+  new Uint8Array(memory.buffer).set(request, Mem.REQUEST)
+  const abi = new ProcessABI({
+    pid: 1,
+    processIdentity: { pid: 1, parentPid: 0 },
+    memory: () => memory,
+    descriptors: new DescriptorTable(),
+    fs: new TestVfs(),
+    service: makeBaseService({ requestSpawn: () => ({ poll: () => 55, cancel: () => false }) }),
+    wake: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
+    signals: transport,
+    signalView: view,
+    signalDispatcher: dispatcher,
+  })
+  const enter: Readonly<Record<Entry, () => number>> = {
+    [HandlerWait.MASKED]: () =>
+      runMaskedPoll(wasi.state, backend, Mem.SUBS, Mem.EVENTS, 1, Mem.COUNT, Mem.SET),
+    [HandlerWait.IMPORT]: () => fdRead(fd, Mem.IOV, 1, Mem.COUNT),
+    [HandlerWait.MEMORY]: () => waits.__waffle_wait32(Mem.WORD, 0, -1n, 0),
+    [SPAWN]: () => abi.imports.spawn!(Mem.REQUEST, request.length),
+  }
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(guest), {
+    host: {
+      wait: enter[entry],
+      claim: () => {
+        dispatcher.exitCritical()
+        takeSignal(transport.signalState, transport.interrupt)
+        rig.handled++
+      },
+      fail: () => {
+        if (rig.failure) throw rig.failure.error
+      },
+    },
+  })
+  const rig: Rig = {
+    guest: instance.exports as unknown as Guest,
+    transport,
+    dispatcher,
+    registration,
+    registered: 0,
+    handled: 0,
+    failure: undefined,
+  }
+  dispatcher.bind(rig.guest.dispatch)
+  return rig
+}
+
+/** Blocks SIGUSR1 for a masked wait, which lets it in, and leaves it pending for the next wait. */
+function pend(rig: Rig, entry: Entry): void {
+  if (entry === HandlerWait.MASKED)
+    changeSignalMask(
+      rig.transport.signalState,
+      SignalMaskHow.BLOCK,
+      USR1_BIT,
+      rig.transport.interrupt,
+    )
+  requestSignal(rig.transport, Signal.SIGUSR1, true)
+}
+
+function thrownBy(action: () => unknown): { readonly error: unknown } | undefined {
+  try {
+    action()
+  } catch (error) {
+    return { error }
+  }
+  return undefined
+}
+
+/** Each would be an errno if the import itself had failed with it. */
+const errors = [
+  ["an ordinary error", new Error("host import failed")],
+  ["a RangeError", new RangeError("host import failed")],
+  ["a filesystem error", new FilesystemError(EPIPE)],
+  ["a process error", new ProcessError(ProcessErrno.PERM, "refused")],
+  ["Firefox's out-of-memory string", "out of memory"],
+] as const
+
+const entries = (Object.values(HandlerWait) as Entry[]).concat(SPAWN)
+
+for (const entry of entries) {
+  for (const [name, error] of errors) {
+    test(`${name} thrown in a handler leaves ${entry} unchanged`, () => {
+      const rig = makeRig(entry)
+      rig.failure = { error }
+      pend(rig, entry)
+      expect(thrownBy(rig.guest.run)).toEqual({ error })
+      expect(rig.handled).toBe(1)
+    })
+  }
+
+  test(`a program that catches a handler's error from ${entry} can go on`, () => {
+    const rig = makeRig(entry)
+    rig.failure = { error: new RangeError("host import failed") }
+    pend(rig, entry)
+    expect(rig.guest.guarded()).toBe(CAUGHT)
+    // As for a jump, a masked wait keeps its temporary mask: the restore was skipped.
+    expect(signalMask(rig.transport.signalState) & USR1_BIT).toBe(0n)
+    expect(rig.registration[WaitCell.Generation]).toBe(NO_WAIT_GENERATION)
+    expect(rig.registered).toBe(0)
+    expect(rig.dispatcher.isInCriticalSection).toBe(false)
+
+    rig.failure = undefined
+    pend(rig, entry)
+    expect(rig.guest.guarded()).not.toBe(CAUGHT)
+    expect(rig.handled).toBe(2)
+  })
+}

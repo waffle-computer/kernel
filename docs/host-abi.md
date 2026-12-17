@@ -1843,6 +1843,15 @@ signal first or it is blocked, the wait resumes instead of returning `EINTR`. Ra
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
+#### Errors that leave a signal handler
+
+Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
+trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
+JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
+as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
+catches the error can go on: the host has cleared the wait's registration, and later signals run
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does.
+
 Each signal's cell holds its disposition, a pending bit and a blocked bit, so every
 transition below is one compare-and-swap of one cell:
 
