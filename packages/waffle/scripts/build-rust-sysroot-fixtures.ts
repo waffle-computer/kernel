@@ -140,6 +140,7 @@ const threadsFixture: FixtureSpec = {
     "wasi_snapshot_preview1.proc_exit:function",
     "wasi_snapshot_preview1.sched_yield:function",
     "wasi.thread-spawn:function",
+    "runtime_proc.prlimit:function",
     "runtime_proc.thread_exit:function",
     "runtime_proc.signal:function",
     "runtime_fs.nprocessors:function",
