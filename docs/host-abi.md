@@ -1942,8 +1942,9 @@ stop cancel every active timer handle.
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
   Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
-  and optional atomic `sigmask_ptr` swap (restored on normal return only; bypassed on `siglongjmp`
-  unwind).
+  and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
+  it lets through, including a host failure during the wait, which returns its errno, or `-29`
+  (`EIO`) for an unclassified one. Only a `siglongjmp` out of a handler skips the restore.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as

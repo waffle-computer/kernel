@@ -1387,6 +1387,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           signalDispatcher,
           raiseSigpipe,
           checkActive,
+          diagnostic: (data) => post(OutputStream.STDERR, data),
           createPipe: () => runtimeProcess!.createPipe(),
           wait,
           waitFatal: (ms, word, expected) => {

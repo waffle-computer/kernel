@@ -38,7 +38,7 @@ import {
   type Subscription,
 } from "./abi/poll.js"
 export type { PollSubscription, PollWakeRegistration }
-import { EINTR, EPIPE } from "../core/control/errno.js"
+import { EINTR, ENOMEM, EPIPE } from "../core/control/errno.js"
 import { MAIN_IMAGE, ParkLaneWord } from "../core/control/park-lane.js"
 import { PID_MAX } from "./identity.js"
 import { ExecutionUnwind } from "../core/unwind.js"
@@ -52,6 +52,7 @@ import {
   type Stream,
 } from "../core/descriptors.js"
 import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
+import { importFailureErrno } from "../core/wasi/import-failure.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import { FilesystemError, type FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -357,6 +358,17 @@ export interface ProcessABIOptions {
   raiseSigpipe?(): void
   /** Optional worker liveness check wrapped around canonical signal handlers. */
   checkActive?(): void
+  /** Receives the report of an unclassified host error the guest sees as `EIO`. */
+  diagnostic?(data: Uint8Array): void
+}
+
+/** The positive errno of a classified host error; `undefined` for control flow and the rest. */
+function hostErrorErrno(caught: unknown): number | undefined {
+  // When both exit completion callbacks fail, the guest sees the notice's errno.
+  const error = caught instanceof ExitCompletionError ? caught.notice : caught
+  if (error instanceof ProcessError || error instanceof FilesystemError) return error.errno
+  if (error instanceof RangeError) return ENOMEM // Including host buffer allocation.
+  return undefined
 }
 
 /** Explicit default-action unwind; an unrelated WASM trap must never be treated as a signal. */
@@ -706,6 +718,9 @@ export class ProcessABI {
       span: (ptr, length) => this.span(ptr, length),
       signalBackend: this.signalBackend,
       hasPendingLanding: () => this.landingPending,
+      failureErrno: (name, error) =>
+        hostErrorErrno(error) ??
+        importFailureErrno({ stderr: this.options.diagnostic ?? (() => {}) }, name, error),
       nowNs: this.options.nowNs,
     }
   }
@@ -817,12 +832,10 @@ export class ProcessABI {
     this.assertNotLanding()
     try {
       return operation()
-    } catch (caught) {
-      // When both exit completion callbacks fail, the guest sees the notice's errno.
-      const error = caught instanceof ExitCompletionError ? caught.notice : caught
-      if (error instanceof ProcessError || error instanceof FilesystemError) return -error.errno
-      if (error instanceof RangeError) return -48 // ENOMEM, including host buffer allocation.
-      throw caught
+    } catch (error) {
+      const errno = hostErrorErrno(error)
+      if (errno === undefined) throw error
+      return -errno
     }
   }
   private memory(): WebAssembly.Memory {

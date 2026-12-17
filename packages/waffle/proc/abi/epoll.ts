@@ -41,12 +41,10 @@ import {
   dataViewGetBigUint64,
   dataViewGetUint32,
   dataViewSetInt32,
-  isInstance,
   numberIsInteger,
   typedArrayByteLength,
   typedArraySet,
 } from "../intrinsics.ts"
-import { ProcessError } from "../types.js"
 import { SignalClaim, claimedSignalPending } from "../signals.js"
 import {
   createEpollStream,
@@ -58,12 +56,18 @@ import {
 import type { SignalHandlerBackend } from "./signal-handlers.js"
 import { enterTemporaryMask, FORK_LANDING_PENDING, leaveTemporaryMask } from "./temporary-mask.js"
 
+const EPOLL_PWAIT_IMPORT = "runtime_proc.epoll_pwait"
 const OUT_COUNT_BYTES = 4
 
 export interface EpollAbiHost extends EventAbiHost {
   readonly span: (ptr: number, length: number) => Uint8Array
   readonly signalBackend: SignalHandlerBackend
   readonly hasPendingLanding: () => boolean
+  /**
+   * The positive errno for an error import `name` threw. Guest exit, a default signal action and
+   * a handler's `siglongjmp` are control flow and rethrow.
+   */
+  readonly failureErrno: (name: string, error: unknown) => number
   readonly nowNs?: (clockId: SupportedClock) => bigint
 }
 
@@ -191,19 +195,10 @@ function writeEpollReply(
   count: number,
   payload: Uint8Array,
 ): number {
-  try {
-    const bytes = typedArrayByteLength(payload)
-    if (bytes > 0) {
-      const dest = host.span(eventsPtr, bytes)
-      typedArraySet(dest, payload)
-    }
-    const outView = host.view(outCountPtr, OUT_COUNT_BYTES)
-    dataViewSetInt32(outView, 0, count | 0, true)
-    return 0
-  } catch (error) {
-    if (isInstance(error, ProcessError)) return -error.errno
-    throw error
-  }
+  const bytes = typedArrayByteLength(payload)
+  if (bytes > 0) typedArraySet(host.span(eventsPtr, bytes), payload)
+  dataViewSetInt32(host.view(outCountPtr, OUT_COUNT_BYTES), 0, count | 0, true)
+  return 0
 }
 
 function waitEpollBlocking(
@@ -254,6 +249,72 @@ function waitEpollBlocking(
   })
 }
 
+interface EpollWaitCall {
+  readonly ep: ResolvedEpollFd
+  readonly eventsPtr: number
+  readonly maxevents: number
+  readonly timeoutNs: bigint
+  readonly outCountPtr: number
+}
+
+/** Wait and write the reply. Returns `0` or a negative errno; a host error throws. */
+function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWaitCall): number {
+  const { ep, eventsPtr, maxevents, timeoutNs, outCountPtr } = call
+  const callerFlags = host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
+  if (timeoutNs === 0n) {
+    const polled = events.epollWaitPoll(ep.kernelFd, ep.incarnation, maxevents, 0, callerFlags)
+    if (polled.errno !== 0) return -polled.errno
+    return writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
+  }
+
+  const readNow = host.nowNs ?? nowNs
+  const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
+  // Handlers run while the temporary mask is still active, on any image that takes signals.
+  // `NOHAND`: the wait resumes only when no handler ran.
+  const outcome = runInterruptibleImport(
+    host.signalBackend.dispatcher,
+    () => {
+      const waited = waitEpollBlocking(
+        host,
+        events,
+        ep,
+        maxevents,
+        deadlineNs,
+        callerFlags,
+        readNow,
+      )
+      if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
+      return waited
+    },
+    () => undefined,
+    { postEffect: false },
+  )
+  if (outcome === undefined) return -EINTR
+  if (outcome.status === WaitLoopStatus.TIMEOUT) {
+    dataViewSetInt32(host.view(outCountPtr, OUT_COUNT_BYTES), 0, 0, true)
+    return 0
+  }
+  const ready = outcome.value
+  if (ready.errno !== 0) return -ready.errno
+  return writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
+}
+
+/**
+ * A host error in the wait becomes its errno here, so it returns through the caller's mask
+ * restore. Guest exit and a handler's `siglongjmp` rethrow and never restore it.
+ */
+function waitEpollErrno(
+  host: EpollAbiHost,
+  events: EventFdFileSystem,
+  call: EpollWaitCall,
+): number {
+  try {
+    return waitEpoll(host, events, call)
+  } catch (error) {
+    return -host.failureErrno(EPOLL_PWAIT_IMPORT, error)
+  }
+}
+
 export function runEpollPwait(
   getHost: () => EpollAbiHost,
   epfd: number,
@@ -278,55 +339,9 @@ export function runEpollPwait(
   if ("error" in validated) return validated.error
 
   const { ep, tempMask } = validated
-  const callerFlags = host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
-  const readNow = host.nowNs ?? nowNs
-
   const mask = enterTemporaryMask(host.signalBackend, tempMask)
   if (mask.error !== undefined) return mask.error
-  const oldMask = mask.previous
-
-  if (timeoutNs === 0n) {
-    const polled = events.epollWaitPoll(ep.kernelFd, ep.incarnation, maxevents, 0, callerFlags)
-    if (polled.errno !== 0) return leaveTemporaryMask(host.signalBackend, oldMask, -polled.errno)
-    const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
-    return leaveTemporaryMask(host.signalBackend, oldMask, writeErr)
-  }
-
-  const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
-  // Handlers run WHILE tempMask is still active, on any image that takes signals. A handler that
-  // performs `siglongjmp` unwinds via Wasm exception and skips normal-return restore. `NOHAND`:
-  // the wait resumes only when no handler ran.
-  const outcome = runInterruptibleImport(
-    host.signalBackend.dispatcher,
-    () => {
-      const waited = waitEpollBlocking(
-        host,
-        events,
-        ep,
-        maxevents,
-        deadlineNs,
-        callerFlags,
-        readNow,
-      )
-      if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
-      return waited
-    },
-    () => undefined,
-    { postEffect: false },
-  )
-
-  if (outcome === undefined) {
-    if (host.hasPendingLanding()) return FORK_LANDING_PENDING
-    return leaveTemporaryMask(host.signalBackend, oldMask, -EINTR)
-  }
-
-  if (outcome.status === WaitLoopStatus.TIMEOUT) {
-    dataViewSetInt32(host.view(outCountPtr, OUT_COUNT_BYTES), 0, 0, true)
-    return leaveTemporaryMask(host.signalBackend, oldMask, 0)
-  }
-
-  const ready = outcome.value
-  if (ready.errno !== 0) return leaveTemporaryMask(host.signalBackend, oldMask, -ready.errno)
-  const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
-  return leaveTemporaryMask(host.signalBackend, oldMask, writeErr)
+  const result = waitEpollErrno(host, events, { ep, eventsPtr, maxevents, timeoutNs, outCountPtr })
+  if (result === -EINTR && host.hasPendingLanding()) return FORK_LANDING_PENDING
+  return leaveTemporaryMask(host.signalBackend, mask.previous, result)
 }
