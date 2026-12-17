@@ -53,7 +53,6 @@ function toSlotCacheSnapshot(snapshot: OpenSlot): SlotCacheSnapshot {
     slotKind: snapshot.kind,
     endpointId: snapshot.endpointId,
     cloexec: snapshot.cloexec,
-    ...(snapshot.nonBlock === undefined ? {} : { nonBlock: snapshot.nonBlock }),
     datagram: snapshot.datagram,
     access: snapshot.access,
   }

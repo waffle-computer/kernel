@@ -264,10 +264,8 @@ export function describeSlot(
   return decodeSlotReply(fd, reply)
 }
 
-/** An open slot as its table or its description reports it; a description carries no `nonBlock`. */
-export type OpenSlot = Omit<SharedSlotSnapshot, "nonBlock" | "append"> & {
-  readonly nonBlock?: boolean
-}
+/** What both the slot table and a slot's description report; a description has no status flags. */
+export type OpenSlot = Omit<SharedSlotSnapshot, "nonBlock" | "append">
 
 /**
  * The open slot at `fd`, or `undefined` when it is closed or outside the slot table. The kernel
