@@ -169,7 +169,7 @@ import {
   isCatchableSignal,
   isJobControlSignal,
   registerLocalSignalScope,
-  requestSignal,
+  requestSelfSignal,
   type ForkExecSignalInit,
   SIGNAL_BLOCKED,
   signalMask,
@@ -1244,7 +1244,10 @@ export class WorkerProcessClient {
         target.processIdentity.pid,
         target.pid,
       )
-    const delivered = requestSignal(target.signals, signal, localSignal)
+    const delivered = requestSelfSignal(target.signals, signal, localSignal)
+    // An exec is sealed: refused, as the owner refuses every request of this image now.
+    if (delivered.action === SignalAction.FENCED)
+      throw new ProcessError(ProcessErrno.SRCH, "signaling image is no longer current")
     if (
       target.pid === this.pid &&
       (delivered.action === SignalAction.HANDLED ||

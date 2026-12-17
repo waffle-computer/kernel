@@ -46,6 +46,7 @@ import {
   PendingSource,
   pendingSignalBits,
   processKillPending,
+  requestSelfSignal,
   requestSignal,
   signalDisposition,
   signalMask,
@@ -667,7 +668,9 @@ export function createManagedSignalBackend(
     const localScope =
       host.signalView.onTerminalSignal === undefined &&
       isLocalSignalScopeFor(host.service, host.pid)
-    const result = requestSignal(host.signalView.signals, sig, localScope)
+    const result = requestSelfSignal(host.signalView.signals, sig, localScope)
+    // An exec is sealed: refused, as the owner refuses every request of this image now.
+    if (result.action === SignalAction.FENCED) return -ProcessErrno.SRCH
     if (
       result.action === SignalAction.DEFAULT &&
       result.outcome?.kind === ProcessExitKind.SIGNALED

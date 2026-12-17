@@ -299,7 +299,7 @@ export const SignalDispositionOutcome = objectFreeze({
 export type SignalDispositionOutcome =
   (typeof SignalDispositionOutcome)[keyof typeof SignalDispositionOutcome]
 /** What publishing a signal to a process did. `SEALED` is internal to delivery: callers see
- * `SETTLED`. */
+ * `SETTLED`. Only a signal an image sends itself is `FENCED`: an exec sealed the image first. */
 export const SignalAction = objectFreeze({
   DEFAULT: "default",
   STOP: "stop",
@@ -307,6 +307,7 @@ export const SignalAction = objectFreeze({
   HANDLED: "handled",
   BLOCKED: "blocked",
   SEALED: "sealed",
+  FENCED: "fenced",
   SETTLED: "settled",
 } as const)
 export type SignalAction = (typeof SignalAction)[keyof typeof SignalAction]
@@ -782,11 +783,13 @@ function resetExecCell(
  * disposition, as on Linux, since the disposition may change before it is unblocked; an
  * unblocked ignored one is discarded. An unblocked terminating default is published and
  * consumed by the same CAS, which authorizes the caller's claim. SIGKILL is not a cell
- * delivery: it cannot be blocked, ignored or handled, and always claims. */
+ * delivery: it cannot be blocked, ignored or handled, and always claims. With `fromImage` the
+ * same CAS refuses a cell an exec seal has fenced (`requestSelfSignal`). */
 export function publishSignal(
   state: ControlCells,
   signal: number,
   protectedInit = false,
+  fromImage = false,
 ): PublishedSignalAction {
   checkedSignalNumber(signal)
   if (signal === Signal.SIGKILL) return protectedInit ? SignalAction.IGNORE : SignalAction.DEFAULT
@@ -798,6 +801,7 @@ export function publishSignal(
       const disposition = cell & DISPOSITION_MASK
       if (disposition > SignalDisposition.HANDLE)
         throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
+      if (fromImage && (cell & SIGNAL_CLAIM_FENCED) !== 0) return cell
       if (protectedInit && disposition === SignalDisposition.DEFAULT && signal !== Signal.SIGCHLD) {
         return cell
       }
@@ -807,6 +811,7 @@ export function publishSignal(
     protectedInit,
   )
   if (previous & SIGNAL_SEALED) return SignalAction.SEALED
+  if (fromImage && (previous & SIGNAL_CLAIM_FENCED) !== 0) return SignalAction.FENCED
   if (fatal) return SignalAction.DEFAULT
   if (stop) return SignalAction.STOP
   const disposition = previous & DISPOSITION_MASK
@@ -1206,6 +1211,31 @@ export function requestSignal(
   localSignal = false,
   protectedInit = false,
 ): SignalRequestResult {
+  return deliverRequest(transport, signal, localSignal, protectedInit, false)
+}
+
+/**
+ * `requestSignal` for a signal an image sends itself from its own Worker. Once an exec is sealed
+ * the cells belong to the new image, with its caller's mask, while the old main image can still
+ * run. Its signal is then refused (`FENCED`): Linux ends that thread and drops what is pending on
+ * it alone. The CAS that publishes the signal makes the check, so a seal comes before it or after.
+ */
+export function requestSelfSignal(
+  transport: SignalTransport,
+  signal: number,
+  localSignal = false,
+  protectedInit = false,
+): SignalRequestResult {
+  return deliverRequest(transport, signal, localSignal, protectedInit, true)
+}
+
+function deliverRequest(
+  transport: SignalTransport,
+  signal: number,
+  localSignal: boolean,
+  protectedInit: boolean,
+  fromImage: boolean,
+): SignalRequestResult {
   checkedSignalNumber(signal)
   const settled = readOutcome(transport.outcome)
   if (settled) {
@@ -1218,10 +1248,11 @@ export function requestSignal(
   }
   if (isJobControlSignal(signal))
     throw new ProcessError(ProcessErrno.NOTSUP, "job control signals require a process owner")
-  const action = publishSignal(transport.signalState, signal, protectedInit)
+  const action = publishSignal(transport.signalState, signal, protectedInit, fromImage)
   if (action === SignalAction.SEALED)
     return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
-  if (action === SignalAction.IGNORE) return { action, outcome: readOutcome(transport.outcome) }
+  if (action === SignalAction.IGNORE || action === SignalAction.FENCED)
+    return { action, outcome: readOutcome(transport.outcome) }
   // A blocked signal stays pending without setting `interrupt` or claiming an outcome,
   // but wakes `park` so a caller blocked in `sigtimedwait` observes it immediately.
   if (action === SignalAction.BLOCKED) {
