@@ -340,6 +340,8 @@ export type ServicePageMessage =
   | { readonly type: typeof OwnerPageType.RESTORE; readonly event: RestorePageMessage }
   | { readonly type: typeof OwnerPageType.LAUNCH; readonly payload: OwnerLaunchPayload }
   | { readonly type: typeof OwnerPageType.THREAD_LAUNCH; readonly payload: ThreadLaunchPayload }
+  /** Thread image `key` announced its exit: the page may count it as leaving. */
+  | { readonly type: typeof OwnerPageType.THREAD_EXITING; readonly key: number }
   | { readonly type: typeof OwnerPageType.REFUSED; readonly key: number; readonly id: number }
   | {
       readonly type: typeof OwnerPageType.FORK_DISPOSED

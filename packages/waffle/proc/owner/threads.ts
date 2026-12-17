@@ -1,4 +1,5 @@
-import { controlCas, controlLoad } from "../control.js"
+import { ENOSYS } from "../../core/control/errno.js"
+import { controlCas, controlLoad, controlStore } from "../control.js"
 import {
   directoryHasProcessSibling,
   directoryState,
@@ -18,10 +19,16 @@ import {
 } from "../directory/arbiter.js"
 import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
 import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
-import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
+import {
+  COPY_CONTROL_BYTES,
+  NO_THREAD_SIGNAL,
+  ParkLaneWord,
+  PermitState,
+} from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
+import type { OwnerTimerStore } from "./timers.js"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -45,6 +52,12 @@ export interface ThreadImage {
   phase: ThreadImagePhase
   /** The page retired the image: it reports no more readiness but stays in the stop quorum. */
   retired: boolean
+  /**
+   * The thread announced its exit (`thread_exit`): it no longer counts against the thread cap,
+   * publishes no task and takes no signal. Like a retired image it stays in the stop quorum, the
+   * copy fence and fork's sibling check until its stop witness.
+   */
+  exited: boolean
   /** Park-lane views, dropped on retirement: the owner stops mapping the lane before it acks. */
   copy?: Int32Array
   entryPending?: boolean
@@ -113,6 +126,41 @@ export interface ThreadCaller {
   readonly generation: number
 }
 
+/** How an owner record of an image keeps its end: the page retired it, or its thread announced. */
+export interface ImageLife {
+  readonly retired: boolean
+  /** The thread announced its exit (`thread_exit`); only a secondary can. */
+  readonly exited: boolean
+}
+
+/** The image can still make requests and take signals: it neither retired nor announced its exit. */
+export function liveImage(image: ImageLife): boolean {
+  return !image.retired && !image.exited
+}
+
+/** The owner record of an image announcing `thread_exit`, with its process's thread and timer stores. */
+export interface ExitingImage extends ThreadCaller {
+  exited: boolean
+  readonly root: {
+    readonly threads?: OwnerThreads
+    readonly timers?: Pick<OwnerTimerStore, "dropThreadSignals">
+  }
+}
+
+/**
+ * Serve `thread_exit` for `image`, `current` when its row and generation still admit it. The thread
+ * frees its place and its signal life ends in this turn, as at retirement: nothing pending on it
+ * is delivered later. Returns the guest's result.
+ */
+export function announceThreadExit(image: ExitingImage, current: boolean): number {
+  const threads = image.root.threads
+  if (!threads) return -ENOSYS
+  if (!current || !threads.threadExit(image)) return -ProcessErrno.SRCH
+  image.exited = true
+  image.root.timers?.dropThreadSignals(image.key)
+  return 0
+}
+
 /** The root assigns public task ids and owns the process's job-stop state. */
 export interface ThreadGate {
   allocateTaskId(): number
@@ -158,6 +206,8 @@ function epochOpen(row: DirectoryProcess | undefined, epoch: number): boolean {
 function sameRow(a: DirectoryHandle, b: DirectoryHandle): boolean {
   return a.directory === b.directory && a.slot === b.slot && a.pid === b.pid
 }
+
+/** Neither retired nor announced its exit: the image can still run guest code. */
 
 const noBinding = () => new ProcessError(ProcessErrno.SRCH, "no live thread with that local ID")
 
@@ -317,7 +367,7 @@ export class OwnerThreads {
       set.epoch !== epoch ||
       !caller ||
       caller.epoch !== epoch ||
-      caller.retired ||
+      !liveImage(caller) ||
       caller.phase !== ThreadImagePhase.GRANTED ||
       !row ||
       row.processKind !== "process" ||
@@ -417,13 +467,14 @@ export class OwnerThreads {
     return this.#boundLocal(caller, selector).image
   }
 
-  /** Row `pid`'s current-epoch secondaries that have a signal record and have not retired. */
+  /** Row `pid`'s current-epoch secondaries that have a signal record and have not exited. */
   signalThreads(pid: number): SignalThread[] {
     const set = this.#processes.get(pid)
     if (!set) return []
     const threads: SignalThread[] = []
     for (const image of set.images.values()) {
-      if (isSignalThread(image) && !image.retired && image.epoch === set.epoch) threads.push(image)
+      if (isSignalThread(image) && liveImage(image) && image.epoch === set.epoch)
+        threads.push(image)
     }
     return threads
   }
@@ -447,6 +498,32 @@ export class OwnerThreads {
   /** Drop a reservation no image will bind; its thread id is not reused. */
   dropReservation(reservation: ThreadReservation): void {
     this.#processes.get(reservation.pid)?.reserved.delete(reservation)
+  }
+
+  /**
+   * The caller's thread announced its exit (`thread_exit`). libc does so after it takes the thread
+   * list lock and before it wakes a joiner, so the joiner's next spawn finds the place free. Its
+   * retirement follows only after a hop through the page. Only a granted, live secondary can
+   * announce, once; returns whether it did. Its image keeps its Worker, stop-quorum entry and copy
+   * fence until it retires and stops.
+   */
+  threadExit(caller: ThreadCaller): boolean {
+    const set = this.#byKey.get(caller.key)
+    const image = set?.images.get(caller.key)
+    if (!set || !image || !sameRow(set.handle, caller.handle)) return false
+    if (set.epoch !== caller.generation || image.epoch !== caller.generation) return false
+    if (
+      image.tid === MAIN_THREAD_ID ||
+      !liveImage(image) ||
+      image.phase !== ThreadImagePhase.GRANTED
+    )
+      return false
+    this.#unpublish(caller.key)
+    image.exited = true
+    // Its signal life ends as at retirement: the hint names nothing and the owner stops writing it.
+    if (image.signals?.hint) controlStore(image.signals.hint, 0, NO_THREAD_SIGNAL)
+    if (image.signals) image.signals.hint = undefined
+    return true
   }
 
   /** Decide every `PENDING` permit of row `pid` with `grantPermit`. */
@@ -625,13 +702,13 @@ export class OwnerThreads {
     return undefined
   }
 
-  /** The public task of a granted, unretired image of the set's current epoch, if it has one. */
+  /** The public task of a granted, live image of the set's current epoch, if it has one. */
   #boundTask(
     set: ProcessThreadSet,
     image: ThreadImage | undefined,
     row: DirectoryProcess,
   ): number | undefined {
-    if (!image || image.retired || image.epoch !== set.epoch) return undefined
+    if (!image || !liveImage(image) || image.epoch !== set.epoch) return undefined
     if (image.phase !== ThreadImagePhase.GRANTED) return undefined
     if (image.tid === MAIN_THREAD_ID)
       return set.mainImage === image.key ? set.handle.pid : undefined
@@ -688,6 +765,7 @@ export class OwnerThreads {
           ? ThreadImagePhase.REVOKED
           : ThreadImagePhase.STARTING,
       retired: false,
+      exited: false,
       ...(source.copyControl?.byteLength === COPY_CONTROL_BYTES
         ? { copy: new Int32Array(source.copyControl) }
         : {}),
@@ -719,11 +797,16 @@ export class OwnerThreads {
       writePermit(image, PermitState.GRANTED, ThreadImagePhase.GRANTED)
   }
 
-  /** Secondary threads of the current epoch, bound or reserved. */
+  /**
+   * Secondary threads of the current epoch, reserved or bound, that have neither announced their
+   * exit nor retired. Until its stop witness such an image still holds a Worker, which the page's
+   * own cap counts, and stays in the stop quorum and fork's sibling check.
+   */
   #threadCount(set: ProcessThreadSet): number {
     let count = set.reserved.size
     for (const image of set.images.values()) {
-      if (image.epoch === set.epoch && image.tid !== MAIN_THREAD_ID) count++
+      if (image.epoch !== set.epoch || image.tid === MAIN_THREAD_ID) continue
+      if (liveImage(image)) count++
     }
     return count
   }

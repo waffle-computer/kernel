@@ -195,6 +195,7 @@ async function buildThreadImage(
     posted: false,
     entered: false,
     started: Promise.withResolvers<boolean>(),
+    stopBegan: Promise.withResolvers<void>(),
     stopped: Promise.withResolvers<void>(),
   }
   shared.threads.set(record.tid, record)
@@ -229,6 +230,7 @@ async function buildThreadImage(
     },
     abort: () => abortThreadImage(host, main, record),
     started: record.started.promise,
+    stopping: record.stopBegan.promise,
     stopped: record.stopped.promise,
   }
 }
@@ -461,6 +463,7 @@ function stopThreadImage(
     record.started.resolve(false)
     record.stopped.resolve()
   })
+  record.stopBegan.resolve()
   return record.stopping
 }
 

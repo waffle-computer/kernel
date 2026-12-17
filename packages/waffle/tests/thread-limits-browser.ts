@@ -14,6 +14,7 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 import {
   holdLayout,
   holdModule,
+  REFUSED_ATTEMPTS,
   RetryWord,
   stormLayout,
   stormModule,
@@ -47,14 +48,21 @@ function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
 
 /**
  * Wait for `progress` to reach `target`, failing only when it stops advancing for the hang cap, so
- * a slow host that keeps finishing threads never trips it. Resolves with the longest gap between
- * two advances.
+ * a slow host that keeps finishing threads never trips it, or when `failure` reports one. Resolves
+ * with the longest gap between two advances.
  */
-async function untilAdvanced(progress: () => number, target: number, label: string) {
+async function untilAdvanced(
+  progress: () => number,
+  target: number,
+  label: string,
+  failure: () => string | undefined,
+) {
   let seen = progress()
   let advancedAt = performance.now()
   let longestGap = 0
   for (;;) {
+    const failed = failure()
+    if (failed) throw new Error(`${label}: ${failed}`)
     const current = progress()
     const now = performance.now()
     if (current !== seen) {
@@ -93,9 +101,16 @@ class ProcessWords {
     Atomics.notify(words, address / Int32Array.BYTES_PER_ELEMENT)
   }
 
-  answers(count: number): number[] {
+  answers(count: number, base: number = holdLayout.results): number[] {
     return Array.from({ length: count }, (_, index) =>
-      this.word(holdLayout.results + index * Int32Array.BYTES_PER_ELEMENT),
+      this.word(base + index * Int32Array.BYTES_PER_ELEMENT),
+    )
+  }
+
+  /** Every answer to the spawns past a full cap. */
+  refusals(): number[] {
+    return [this.word(holdLayout.extra)].concat(
+      this.answers(REFUSED_ATTEMPTS - 1, holdLayout.extras),
     )
   }
 }
@@ -246,8 +261,11 @@ async function fillProcess(page: LimitsPage): Promise<ProcessWords> {
     tids.every((tid) => tid > 0) && new Set(tids).size === MAX_PROCESS_THREADS,
     `process thread ids ${JSON.stringify(tids)}`,
   )
-  const extra = words.word(holdLayout.extra)
-  check(extra === SPAWN_AGAIN, `spawn past the process cap answered ${extra}`)
+  const refusals = words.refusals()
+  check(
+    refusals.every((answer) => answer === SPAWN_AGAIN),
+    `spawns past the process cap answered ${JSON.stringify(refusals)}`,
+  )
   return words
 }
 
@@ -271,8 +289,11 @@ async function pageCap(page: LimitsPage) {
   }
   const third = await page.start(PROGRAMS.none)
   await until(() => third.word(holdLayout.filled) === 1, "third process spawned")
-  const refused = third.word(holdLayout.extra)
-  check(refused === SPAWN_AGAIN, `spawn past the page cap answered ${refused}`)
+  const refused = third.refusals()
+  check(
+    refused.every((answer) => answer === SPAWN_AGAIN),
+    `spawns past the page cap answered ${JSON.stringify(refused)}`,
+  )
   check(page.images.threadImages === MAX_RUNTIME_THREADS, "a refused spawn launched an image")
   first.signal(holdLayout.returnGate)
   third.signal(holdLayout.retry, RetryWord.RETRY)
@@ -295,7 +316,10 @@ function allEntered(...processes: ProcessWords[]): boolean {
   return processes.every((words) => words.word(holdLayout.entered) === MAX_PROCESS_THREADS)
 }
 
-/** Two processes each spawn and join their full thread cap, round after round. */
+/**
+ * Two processes each spawn and join their full thread cap, round after round, so together they
+ * also fill the page's cap. A joined thread's place frees for the next round: no spawn is refused.
+ */
 async function storm(page: LimitsPage) {
   const started = performance.now()
   const processes: ProcessWords[] = []
@@ -303,7 +327,18 @@ async function storm(page: LimitsPage) {
     processes.push(await page.start(PROGRAMS.storm))
   const threads = MAX_PROCESS_THREADS * STORM_ROUNDS
   const joined = () => processes.reduce((sum, words) => sum + words.word(stormLayout.done), 0)
-  const longestStallMs = await untilAdvanced(joined, threads * STORM_PROCESSES, "storm threads")
+  const refused = () => {
+    const answers = processes.map((words) => words.word(stormLayout.refused))
+    if (answers.some((answer) => answer !== 0))
+      return `a spawn after a join was refused: ${JSON.stringify(answers)}`
+    return undefined
+  }
+  const longestStallMs = await untilAdvanced(
+    joined,
+    threads * STORM_PROCESSES,
+    "storm threads",
+    refused,
+  )
   await page.finish()
   for (const words of processes)
     check(words.word(stormLayout.done) === threads, "a storm round lost a thread")
@@ -315,7 +350,6 @@ async function storm(page: LimitsPage) {
     ms: performance.now() - started,
     longestStallMs,
     threadImages: page.images.threadImages,
-    refusedRetries: processes.map((words) => words.word(stormLayout.refusals)),
     ledger: ledger(page.runtime.sharedMemory.snapshot()),
     heapBytes: heapBytes(),
   }

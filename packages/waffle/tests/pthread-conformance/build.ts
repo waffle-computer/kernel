@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -31,6 +32,7 @@ const cases = {
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
+  slots: { joined: 0, detached: 0, pair: 0 },
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }
@@ -83,7 +85,14 @@ async function compile(directory: string, signal: AbortSignal) {
   const fixtures: Fixture[] = []
   for (const [program, modes] of Object.entries(cases)) {
     const input = join(import.meta.dir, program + ".c")
-    const flags = ["-O2", "-pthread", "-Wall", "-Werror", input]
+    const flags = [
+      "-O2",
+      "-pthread",
+      "-Wall",
+      "-Werror",
+      `-DWAFFLE_MAX_PROCESS_THREADS=${MAX_PROCESS_THREADS}`,
+      input,
+    ]
     const wasmPath = program + ".wasm"
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
     // Keep the fixture raw even when Clang finds Binaryen on PATH.
