@@ -1,3 +1,11 @@
+import {
+  DEFAULT_FILE_LIMIT,
+  LimitRefusal,
+  limitChangeRefusal,
+  Resource,
+  softLimitCount,
+  type ResourceLimit,
+} from "../../core/control/resource-limits.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ProcessFdEntry, ProcessFdTable } from "./ofd.js"
 import { isKernelEventResource, OfdResourceKind } from "./ofd-resource-kind.js"
@@ -63,4 +71,39 @@ export function exportsBySlot(source: ProcessFdTable, entry: ProcessFdEntry): bo
     return true
   }
   return source.relaysBySlot(entry.ofd)
+}
+
+/**
+ * A process's `RLIMIT_NOFILE`, kept beside the descriptor table it bounds and shared by its
+ * threads. New descriptors stay below the soft limit; descriptors already above a lowered limit
+ * stay open, as on Linux.
+ */
+export class OpenFileLimit {
+  #limit: ResourceLimit = DEFAULT_FILE_LIMIT
+
+  get limit(): ResourceLimit {
+    return this.#limit
+  }
+
+  /** `setrlimit(RLIMIT_NOFILE)`: replace the limit under Linux's rule; returns the previous one. */
+  exchange(next: ResourceLimit): ResourceLimit {
+    const refusal = limitChangeRefusal(Resource.NOFILE, this.#limit, next)
+    if (refusal === LimitRefusal.INVALID)
+      throw new VfsErrnoError(Errno.EINVAL, "RLIMIT_NOFILE soft limit is above its hard limit")
+    if (refusal === LimitRefusal.NOT_PERMITTED)
+      throw new VfsErrnoError(Errno.EPERM, "RLIMIT_NOFILE hard limit cannot rise")
+    const previous = this.#limit
+    this.#limit = next
+    return previous
+  }
+
+  /** A new process's limit: a spawned or forked child's parent's, an exec successor's source's. */
+  inherit(limit: ResourceLimit): void {
+    this.#limit = limit
+  }
+
+  /** The first number a new descriptor may not take in a table of `capacity` descriptors. */
+  end(capacity: number): number {
+    return softLimitCount(this.#limit, capacity)
+  }
 }

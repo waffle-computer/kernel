@@ -45,6 +45,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-poll-fd-state",
       "libc-memfd-seals",
       "libc-linux-events",
+      "libc-resource-limits",
     ],
   },
   {

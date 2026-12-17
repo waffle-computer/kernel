@@ -76,6 +76,7 @@ import {
   type TaskBinding,
 } from "./task-binding.js"
 import { checkImage, resolvedImage, type ImageRecord } from "./image-record.js"
+import type { ResourceLimit } from "../../core/control/resource-limits.js"
 export {
   StageForkResourceKind,
   StageGuestFdFlag,
@@ -436,6 +437,7 @@ export class FsContextTable {
       return
     }
     child.caller = cloneCaller(source.caller, contextKey)
+    child.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     const previous = child.cwdRef
     child.cwdRef = source.cwdRef ? this.engine.cloneRetainedDirectory(source.cwdRef) : undefined
     child.cwdGeneration++
@@ -1083,6 +1085,15 @@ export class FsContextTable {
     return previous
   }
 
+  /**
+   * `getrlimit`/`setrlimit(RLIMIT_NOFILE)` of a process: the one limit its threads share. With
+   * `next`, replace it under Linux's rule; return the limit it had.
+   */
+  exchangeFileLimit(contextKey: ContextKey, next?: ResourceLimit): ResourceLimit {
+    const fds = this.requireProcess(contextKey).fds
+    return next ? fds.fileLimit.exchange(next) : fds.fileLimit.limit
+  }
+
   /** Pin the live `cwdRef` for a process context, staged context key, or active fork child across an async callback. */
   withCwdRefForContext<T>(
     cwdContext: ExecutableCwdContext,
@@ -1514,6 +1525,9 @@ export class FsContextTable {
 
   /** Publish a fully built record: shared by create, fork and spawn. */
   private commitChild(proc: FsContext, sourceContextKey?: ContextKey): FsContext {
+    // Every spawn, fork and exec successor names its source, whose RLIMIT_NOFILE it takes.
+    const source = sourceContextKey === undefined ? undefined : this.processes.get(sourceContextKey)
+    if (source) proc.fds.fileLimit.inherit(source.fds.fileLimit.limit)
     this.processes.set(proc.contextKey, proc)
     adjustCount(this.liveLockOwners, proc.fds.lockOwnerPid, 1)
     if (sourceContextKey !== undefined) this.onContextInherited?.(sourceContextKey, proc.contextKey)

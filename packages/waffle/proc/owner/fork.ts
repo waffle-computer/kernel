@@ -661,6 +661,7 @@ function commitForkExec(
       checkParent: (liveParent) => checkLiveParent(image, liveParent, false, true),
     },
   )
+  image.root.limits.inherit(parent.processIdentity.pid, pid)
   image.root.ttys.onSpawnProcess(parent.processIdentity.pid, pid, false)
   const transport = buildOwnerLaunchTransport(
     image,

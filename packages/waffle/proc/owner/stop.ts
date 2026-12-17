@@ -553,6 +553,7 @@ export function reconcileDeadLogicalProcesses(
     if (!liveLogicalPids.has(logicalPid)) store.logicalMembers.delete(logicalPid)
   }
   root.timers?.reconcileDeadProcesses(liveLogicalPids)
+  root.limits.reconcileDeadProcesses(liveLogicalPids)
 }
 
 /** Cancel an incomplete catchable stop (e.g. when a group becomes orphaned mid-stop) without `WCONTINUED`. */

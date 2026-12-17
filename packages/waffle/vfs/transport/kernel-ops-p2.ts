@@ -23,6 +23,7 @@ import {
   EndpointInstallFlag,
   FcntlFdCmd,
   FcntlLockCmd,
+  FileLimitFlagBit,
   LANE_PAYLOAD_BYTES,
   NarrowGrantFlag,
   OpenFlagBit,
@@ -32,6 +33,7 @@ import {
   type LaneView,
 } from "./lane-layout.js"
 import { encodeSysinfo } from "../kernel/sysinfo.js"
+import { RLIMIT_RECORD_BYTES, writeLimitRecord } from "../../core/control/resource-limits.js"
 import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { encodePathStat, POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
 import { decodeCellId, decodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
@@ -147,12 +149,33 @@ export async function dispatchPhase2Op(
         0,
       )
       return true
+    case VfsOpcode.FILE_LIMIT:
+      handleFileLimit(host, contextKey, req)
+      return true
     case VfsOpcode.POLL:
       await handlePoll(host, contextKey, req, signal)
       return true
     default:
       return false
   }
+}
+
+/** `getrlimit`/`setrlimit(RLIMIT_NOFILE)`: reply with the limit the process had. */
+function handleFileLimit(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): void {
+  const next =
+    (req.flags & FileLimitFlagBit.SET) === 0 ? undefined : { cur: req.arg0, max: req.arg1 }
+  const previous = host.processTable.exchangeFileLimit(contextKey, next)
+  const payload = host.getPayloadView()
+  writeLimitRecord(
+    new DataView(payload.buffer, payload.byteOffset, payload.byteLength),
+    0,
+    previous,
+  )
+  host.finishOk(0n, RLIMIT_RECORD_BYTES)
 }
 
 function handleSystemInfo(host: Phase2DispatchHost, req: Phase2OpRequest): void {

@@ -1,6 +1,5 @@
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
-import { exportsBySlot, selectForClone } from "./fd-selection.js"
-import { OpenAccess, type OpenAccessValue } from "../../core/open-access.js"
+import { exportsBySlot, OpenFileLimit, selectForClone } from "./fd-selection.js"
 import type { PathTargetValue } from "../../core/node-kinds.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LockIdentity, VfsLockManager } from "../locks.js"
@@ -51,7 +50,7 @@ import {
   type PipeRingBinding,
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
-import { installGrant, statusFlags } from "./ofd-metadata.js"
+import { FD_RIGHTS_ALL, installGrant, statusFlags } from "./ofd-metadata.js"
 import { slotMetaForResource } from "./ofd-slot-meta.js"
 export {
   FD_RIGHT_IOCTL,
@@ -69,37 +68,6 @@ export {
   STATUS_FLAG_APPEND,
   STATUS_FLAG_NONBLOCK,
   STATUS_FLAG_SYNC,
-}
-
-/** Default full monotonic descriptor rights bitmask (Fuchsia/WASI-style attenuation). */
-const FD_RIGHTS_ALL =
-  FD_RIGHT_READ |
-  FD_RIGHT_WRITE |
-  FD_RIGHT_SEEK |
-  FD_RIGHT_STAT |
-  FD_RIGHT_SYNC |
-  FD_RIGHT_LOCK |
-  FD_RIGHT_IOCTL |
-  FD_RIGHT_POLL |
-  FD_RIGHT_SOCK |
-  FD_RIGHT_SOCK_SHUTDOWN |
-  FD_RIGHT_SET_FLAGS
-
-/** Default kernel descriptor rights for an open of a regular file or directory. */
-export function openRightsForAccess(access: OpenAccessValue, includeIoctl = false): bigint {
-  // A path-only slot holds one right: `fstat`, and use as the directory of a `*at` call.
-  if (access === OpenAccess.PATH) return FD_RIGHT_STAT
-  let rights =
-    FD_RIGHT_SEEK |
-    FD_RIGHT_STAT |
-    FD_RIGHT_SET_FLAGS |
-    FD_RIGHT_LOCK |
-    FD_RIGHT_SYNC |
-    FD_RIGHT_POLL
-  if (includeIoctl && access !== OpenAccess.SEARCH) rights |= FD_RIGHT_IOCTL
-  if (access === OpenAccess.READ || access === OpenAccess.READWRITE) rights |= FD_RIGHT_READ
-  if (access === OpenAccess.WRITE || access === OpenAccess.READWRITE) rights |= FD_RIGHT_WRITE
-  return rights
 }
 
 import {
@@ -335,6 +303,8 @@ export class ProcessFdTable {
   private _slotTable: SharedSlotTableWriter | undefined
   private dirtySlots: Set<number> | undefined
   private maxFds: number
+  /** The process's `RLIMIT_NOFILE`. New descriptors stay below its soft limit. */
+  readonly fileLimit = new OpenFileLimit()
   private staged = false
   /** Deferred POSIX lock release targets recorded while `staged === true` and flushed on commit. */
   private readonly deferredLockReleases = new Map<string, LockIdentity>()
@@ -377,6 +347,11 @@ export class ProcessFdTable {
 
   get slotTable(): SharedSlotTableWriter | undefined {
     return this._slotTable
+  }
+
+  /** The first number a new guest descriptor may not take: the soft limit within the table. */
+  private get openEnd(): number {
+    return this.fileLimit.end(this.maxFds)
   }
 
   /**
@@ -1057,6 +1032,12 @@ export class ProcessFdTable {
     call?: DescriptorBorrow,
   ): number {
     const src = this.requireGrant(oldFd, undefined, options?.expectedSrcIncarnation, call)
+    // Linux's F_DUPFD: a minimum at or above RLIMIT_NOFILE is EINVAL. A plain dup asks for 0
+    // and, like Linux's, fails EMFILE when nothing below the limit is free.
+    const minFd = options?.minFd ?? 0
+    if (minFd > 0 && minFd >= this.openEnd) {
+      throw new VfsErrnoError(Errno.EINVAL, "Minimum descriptor is past RLIMIT_NOFILE")
+    }
     const attenuate = options?.attenuateWasiBase
     const rights =
       attenuate === undefined
@@ -1108,6 +1089,10 @@ export class ProcessFdTable {
       }
     }
     if (options?.move) return this.move(src, newFd)
+    // Linux's dup2/dup3: a target at or above RLIMIT_NOFILE is EBADF.
+    if (newFd >= this.openEnd && newFd < this.maxFds) {
+      throw new VfsErrnoError(Errno.EBADF, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
+    }
     return this.installAt(newFd, src.ofd, {
       cloexec: options?.cloexec ?? false,
       rights: src.rights,
@@ -1864,11 +1849,12 @@ export class ProcessFdTable {
     if (!Number.isInteger(minFd) || minFd < 0 || minFd >= this.maxFds) {
       throw new VfsErrnoError(Errno.EINVAL, `Invalid minimum descriptor ${minFd}`)
     }
+    const end = this.openEnd
     let fd = minFd
-    while (fd < this.maxFds && this.isTaken(fd)) {
+    while (fd < end && this.isTaken(fd)) {
       fd++
     }
-    if (fd >= this.maxFds) {
+    if (fd >= end) {
       throw new VfsErrnoError(Errno.EMFILE, "No available descriptor >= minFd")
     }
     return fd

@@ -1,0 +1,15 @@
+initial soft<=hard: 1
+lowered nofile=8/16
+raise hard: -1 EPERM
+soft above hard: -1 EINVAL
+unknown resource: -1 EINVAL
+fill: errno EMFILE, all below soft=1
+dup2 past soft: -1 EBADF
+F_DUPFD past soft: -1 EINVAL
+write above lowered soft: ok
+core=0/0
+spawned core=0/0
+spawned nofile=8/16
+execed core=0/0
+execed nofile=8/16
+parent nofile=8/16

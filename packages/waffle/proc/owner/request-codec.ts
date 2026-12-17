@@ -46,6 +46,12 @@ import {
   ThreadOwnerRequestKind,
   type DecodedThreadOwnerRequest,
 } from "./thread-codec.ts"
+import {
+  decodeLimitOwnerRequestFrame,
+  isLimitOwnerRequestKind,
+  LimitOwnerRequestKind,
+  type DecodedLimitOwnerRequest,
+} from "./limits/codec.ts"
 import { FILESYSTEM_RESOURCES, NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { syntheticFileCode, syntheticFileFromCode } from "../../core/synthetic-files.js"
@@ -151,6 +157,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_KILL: ThreadOwnerRequestKind.THREAD_KILL,
   THREAD_SIGNAL_PENDING: ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING,
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
+  PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -279,6 +286,7 @@ export type DecodedOwnerRequest =
   | { readonly kind: typeof OwnerRequestKind.RELEASE_START_STATUS; readonly pid: number }
   | { readonly kind: typeof OwnerRequestKind.REBOOT; readonly cmd: number }
   | DecodedTimerOwnerRequest
+  | DecodedLimitOwnerRequest
   | DecodedThreadOwnerRequest
   | { readonly kind: typeof OwnerRequestKind.CONTINUATION_RESERVE; readonly body: OwnerRequestBody }
   | {
@@ -1481,6 +1489,7 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       }
       if (isThreadOwnerRequestKind(kind))
         return decodeThreadOwnerRequestFrame(kind, bytes, frameLength)
+      if (isLimitOwnerRequestKind(kind)) return decodeLimitOwnerRequestFrame(bytes, frameLength)
       throw malformed()
   }
 }

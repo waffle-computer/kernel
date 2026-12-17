@@ -16,9 +16,9 @@ import {
   FD_RIGHT_STAT,
   MAX_OPEN_FDS_PER_PROCESS,
   OfdResourceKind,
-  openRightsForAccess,
   type LastRefDrop,
 } from "./ofd.js"
+import { openRightsForAccess } from "./ofd-metadata.js"
 import type { FsContext, FsContextTable } from "./process-table.js"
 import type { PinWordRegistry } from "./slot-table.js"
 import type { StageFileAction, StagePreopenSpec } from "./stage-context.js"

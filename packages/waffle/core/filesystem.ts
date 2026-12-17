@@ -4,6 +4,7 @@ import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import type { SeekWhence } from "./seek-whence.js"
 import type { SyntheticFileName } from "./synthetic-files.js"
 import { SLOT_CLOSED, type SlotClosed } from "./slot-closed.js"
+import type { ResourceLimit } from "./control/resource-limits.js"
 export class FilesystemError extends Error {
   constructor(
     public errno: number,
@@ -428,6 +429,12 @@ export interface FileSystem {
   /** POSIX `umask`: set the calling process's file-creation mask and return the previous one.
    * Absent means the filesystem keeps no mask. */
   umask?(mask: number): number
+  /**
+   * `getrlimit`/`setrlimit(RLIMIT_NOFILE)` of the calling process: the limit it had, or a positive
+   * WASI errno. With `next`, replace it first. Absent means the filesystem keeps no descriptor
+   * limit.
+   */
+  exchangeFileLimit?(next?: ResourceLimit): ResourceLimit | number
   /** Reserved directory handle naming the process's kernel working directory (`AT_FDCWD`). */
   readonly cwdHandle?: FileHandle
   readonly rootHandle?: FileHandle

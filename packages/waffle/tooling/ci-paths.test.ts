@@ -2998,6 +2998,7 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "libc-poll-fd-state",
     "libc-memfd-seals",
     "libc-linux-events",
+    "libc-resource-limits",
     "libc-sjlj",
     "s1b-signal-dispatch",
     "s2a-sigchld-waitid",

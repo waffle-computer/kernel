@@ -75,6 +75,7 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("claim_signal", &[I32]),
     import("sigsuspend", &[I32, I32]),
     import("sigtimedwait", &[I32, I32, I32, I32]),
+    import("prlimit", &[I32, I32, I32, I32]),
     import("itimer_get", &[I32, I32]),
     import("itimer_set", &[I32, I32, I32]),
     import("timer_create", &[I32, I32, I32, I32, I32, I32]),

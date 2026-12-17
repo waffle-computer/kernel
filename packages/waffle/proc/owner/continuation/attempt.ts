@@ -456,6 +456,7 @@ class Attempt {
     this.close(undefined)
     try {
       this.publishReply!(child.pid)
+      parent.root.limits.inherit(parent.handle.pid, child.pid)
       parent.root.ttys.onSpawnProcess(parent.handle.pid, child.pid, false)
       install()
       ticket.adopt(child)

@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -3208,6 +3208,47 @@ whose budget does not cover that, the new spawns wait for the stops instead of f
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
+
+### Resource limits
+
+`runtime_proc.prlimit(pid: i32, resource: i32, new_ptr: u32, old_ptr: u32) -> i32` is Linux's
+`prlimit64` on the calling process. `new_ptr` and `old_ptr` each name a 16-byte little-endian
+`struct rlimit64` (`cur: u64`, `max: u64`, `RLIM_INFINITY` is all ones) or are 0. With `new_ptr`
+the call replaces the limit, and with `old_ptr` it writes the limit as it was before the call.
+Both spans are checked before anything changes, so a refused or faulting call changes nothing.
+It returns 0 or a negative errno:
+
+- a `resource` outside Linux's 0 to 15 is `-28` (`EINVAL`), as is a soft limit above its hard
+  limit;
+- a `pid` other than 0 or the caller's own is `-63` (`EPERM`). Linux lets a process with the
+  same credentials change another's limits; Waffle has no use for that yet;
+- raising a hard limit is `-63` (`EPERM`), since no Waffle process holds `CAP_SYS_RESOURCE`.
+  Lowering one is allowed and cannot be undone, as on Linux.
+
+| Resource | Starts at (soft and hard) | Enforced |
+| -------- | ------------------------- | -------- |
+| `RLIMIT_NOFILE` (7) | 4096, the descriptor table's size; a hard limit above it is `EPERM` | yes |
+| `RLIMIT_NPROC` (6) | 33: the main thread and the 32 secondary threads of [Thread limits](#thread-limits) | yes, per process |
+| `RLIMIT_STACK` (3) | `RLIM_INFINITY`; libc reports the smaller of this and the stack the program was linked with | no |
+| every other resource | `RLIM_INFINITY` | no; stored and reported |
+
+`RLIMIT_NOFILE` lives in the filesystem kernel beside the descriptor table it bounds. A new
+descriptor, from `open`, `dup`, `pipe`, `socket` or any other call, takes the lowest free number
+below the soft limit, and none free is `EMFILE`. `dup2` and `dup3` onto a number at or above it
+are `EBADF`, and `fcntl(F_DUPFD)` from such a number is `EINVAL`. Lowering the limit leaves
+descriptors above it open and usable.
+
+`RLIMIT_NPROC` counts the tasks of the calling process only, where Linux counts every task of
+the user: a thread spawn that would make the process's main thread and secondary threads exceed
+the soft limit returns `-EAGAIN` (`-6`) at once. The page-wide image limit still applies.
+
+A child created by `spawn`, `posix_spawn` or `fork` starts with its parent's limits, and `exec`
+keeps them. Between `fork` and `exec`, a child that runs on its parent's Worker reads its
+parent's limits, which are its own until `exec`; a change other than `RLIMIT_NOFILE` there
+returns `-52` (`ENOSYS`), as arming a timer does.
+
+Linking without the Waffle process profile leaves `getrlimit`, `setrlimit` and `prlimit` in libc
+returning `ENOSYS`.
 
 ## Canonical path query
 

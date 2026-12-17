@@ -91,6 +91,7 @@ import {
   type TimerAbiHost,
   type TimerService,
 } from "./abi/timers.js"
+import { runPrlimit, type LimitService, type PrlimitHost } from "./abi/prlimit.js"
 import type { ClaimedQueuedSignal } from "./owner/timer-codec.js"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
@@ -159,7 +160,7 @@ export interface ExecAccessTicket {
   cancel(): number | undefined
 }
 
-export interface ProcessService extends TimerService {
+export interface ProcessService extends TimerService, LimitService {
   /** Directory services notify signals and cleanup-confirmed child/job readiness here. */
   readonly wake?: Int32Array
   cwd(pid: number): string
@@ -609,6 +610,8 @@ export class ProcessABI {
         ),
       poll: (ptr, count, timeout, out) =>
         this.result(() => this.poll(ptr!, count!, timeout!, out!)),
+      prlimit: (pid, resource, newPtr, oldPtr) =>
+        this.result(() => runPrlimit(this.prlimitHost(), pid!, resource!, newPtr!, oldPtr!)),
       itimer_get: (which, outPtr) =>
         this.result(() => runItimerGet(this.timerHost(), which!, outPtr!)),
       itimer_set: (which, newPtr, oldPtr) =>
@@ -1181,6 +1184,16 @@ export class ProcessABI {
         this.options.ttyOpenPeer?.(master, flags) ??
         this.options.service.ttyOpenPeer?.(this.options.pid, master.endpointId, flags),
       span: (ptr, length) => this.span(ptr, length),
+      view: (ptr, length) => this.view(ptr, length),
+    }
+  }
+  private prlimitHost(): PrlimitHost {
+    return {
+      guestPid: () => (this.childMode ? this.childMode.childPid : this.processIdentity.pid),
+      pid: this.options.pid,
+      service: this.options.service,
+      fs: this.options.fs,
+      inChildMode: () => this.childMode !== undefined,
       view: (ptr, length) => this.view(ptr, length),
     }
   }

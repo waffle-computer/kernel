@@ -76,7 +76,7 @@ import {
   type ExactStagePlan,
   type ExactStageResource,
 } from "./exact-stage.js"
-import type { OwnerPipeDirectory } from "./pipe-directory.js"
+import type { OwnerPipeDirectory } from "./pipes/directory.js"
 import type { OwnerRequestBody, OwnerWireBinding } from "./request-codec.js"
 import type { TtyController } from "../tty/controller.js"
 import { TtyRole } from "../tty/table.js"
@@ -88,6 +88,7 @@ import {
   type SpawnStartReceiptStore,
 } from "./sigchld.js"
 import type { OwnerTimerStore } from "./timers.js"
+import type { OwnerLimits } from "./limits/store.js"
 import type { OwnerThreads } from "./threads.js"
 import { checkedRequest } from "./spawn-validate.js"
 import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
@@ -128,6 +129,8 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
+  /** Every process's resource limits but `RLIMIT_NOFILE` (`limits.ts`). */
+  readonly limits: OwnerLimits
   /** Thread membership, start permits and the main image of each process (`threads.ts`). */
   readonly threads?: OwnerThreads
   /** Serialized boot lifecycle state (sole writer: `ProcessOwner`). */
@@ -1507,6 +1510,7 @@ function registerSpawnProcessTty(
   prepared: PreparedSpawn,
 ): void {
   if (prepared.processKind !== "process") return
+  image.root.limits.inherit(parent.processIdentity.pid, prepared.pid)
   image.root.ttys.onSpawnProcess(
     parent.processIdentity.pid,
     prepared.pid,

@@ -398,10 +398,22 @@ export const VfsOpcode = {
    * of the description slot `arg0` holds. Replies with the statfs record in the payload.
    */
   STATFS_AT: 103,
+  /**
+   * `getrlimit`/`setrlimit(RLIMIT_NOFILE)` of the calling process. With `FileLimitFlagBit.SET`,
+   * replace the limit with soft `arg0` and hard `arg1` under Linux's rule (`EINVAL`, `EPERM`).
+   * The reply payload holds the limit before the call as a 16-byte `struct rlimit64`.
+   */
+  FILE_LIMIT: 104,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
 objectFreeze(VfsOpcode)
+
+/** `FILE_LIMIT` request flags. */
+export const FileLimitFlagBit = objectFreeze({
+  /** Replace the limit with `arg0` and `arg1`; without it the call only reads. */
+  SET: 1,
+} as const)
 
 /** Set in a `READDIR_FD` reply's `res` when the directory holds entries past the reply's last. */
 export const READDIR_HAS_MORE_BIT = 1n << 32n
