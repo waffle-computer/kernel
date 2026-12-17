@@ -4,7 +4,8 @@
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
  * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
  * `isSameEntry` compares paths, and a file handle's `getFile()` reads whatever file its path
- * reaches now, or fails `NotFoundError` when nothing does.
+ * reaches now, or fails `NotFoundError` when nothing does. `clearBucket()` clears site data the way
+ * Chromium 159 does, stale handles and all.
  */
 interface FakeFile {
   bytes: Uint8Array
@@ -21,6 +22,14 @@ interface RemoveOption {
 
 function notFound(name: string): DOMException {
   return new DOMException(`${name} not found`, "NotFoundError")
+}
+
+/** What Chromium raises for every directory create once a stale bucket's handle broke the origin. */
+function brokenOriginError(): DOMException {
+  return new DOMException(
+    "An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.",
+    "InvalidStateError",
+  )
 }
 
 function lockedError(name: string): DOMException {
@@ -101,6 +110,10 @@ export class FakeOpfsDirectory {
   private readonly files = new Map<string, FakeFile>()
 
   private readonly root: FakeOpfsDirectory
+  /** The root's current bucket; any other directory's, the bucket it was made in. */
+  private bucket: number
+  /** On the root: a stale handle broke the origin, and every directory create fails. */
+  private broken = false
 
   constructor(
     private readonly hooks: FakeOpfsHooks = {},
@@ -108,7 +121,35 @@ export class FakeOpfsDirectory {
     root?: FakeOpfsDirectory,
   ) {
     this.root = root ?? this
+    this.bucket = root?.bucket ?? 0
     handlePaths.set(this, prefix)
+  }
+
+  /**
+   * Clear site data with every storage type, as Chromium 159 does: everything under the root goes
+   * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
+   * no path reaches again. A create, a sync handle open or a remove through a handle made before
+   * this fails `NotFoundError` and breaks the origin: every directory create after it fails
+   * `InvalidStateError` until the browser restarts. Lookups and reads through such a handle only
+   * fail. The root stands for a fresh `getDirectory()`, which reaches the new bucket.
+   */
+  clearBucket(): void {
+    this.files.clear()
+    this.directories.clear()
+    this.bucket++
+  }
+
+  /** Whether the origin is broken: a stale handle created, opened or removed after a clear. */
+  get originBroken(): boolean {
+    return this.root.broken
+  }
+
+  /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
+  private reach(name: string, writes: boolean): void {
+    if (this !== this.root && this.bucket !== this.root.bucket) {
+      if (writes) this.root.broken = true
+      throw notFound(name)
+    }
   }
 
   /** The file `path` reaches from the root now. */
@@ -185,6 +226,8 @@ export class FakeOpfsDirectory {
   async getDirectoryHandle(name: string, options?: CreateOption): Promise<FakeOpfsDirectory> {
     const path = this.childPath(name)
     this.hooks.onGetDirectory?.(path, Boolean(options?.create))
+    this.reach(name, Boolean(options?.create))
+    if (options?.create && this.root.broken) throw brokenOriginError()
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
@@ -196,6 +239,7 @@ export class FakeOpfsDirectory {
   async getFileHandle(name: string, options?: CreateOption) {
     const path = this.childPath(name)
     this.hooks.onGetFile?.(path, Boolean(options?.create))
+    this.reach(name, Boolean(options?.create))
     let file = this.files.get(name)
     if (!file && !options?.create) throw notFound(name)
     if (!file) {
@@ -212,6 +256,7 @@ export class FakeOpfsDirectory {
       },
       createSyncAccessHandle: async () => {
         this.hooks.onOpenSyncAccessHandle?.(path)
+        this.reach(name, true)
         if (opened.locked) throw this.hooks.contentionError?.(name) ?? lockedError(name)
         opened.locked = true
         this.hooks.onSyncHandleOpened?.(path)
@@ -225,6 +270,7 @@ export class FakeOpfsDirectory {
   async removeEntry(name: string, options?: RemoveOption): Promise<void> {
     const path = this.childPath(name)
     this.hooks.onRemoveEntry?.(path)
+    this.reach(name, true)
     const file = this.files.get(name)
     if (file) {
       if (file.locked) throw lockedError(name)
