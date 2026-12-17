@@ -3,14 +3,24 @@ import { connectRuntimeView, createRuntime, type Runtime } from "../index.js"
 import type { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import type { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
-import { TakeoverDeclinedError, consentToRelease } from "../vfs/ownership/takeover.js"
+import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import {
+  TakeoverDeclinedError,
+  WORKSPACE_TAKEOVER_CHANNEL,
+  consentToRelease,
+  type CoordinationMessage,
+} from "../vfs/ownership/takeover.js"
 import type { WorkspaceReleaseHandler, WorkspaceReleaseRequest } from "../vfs/public/types.js"
+import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { createBrowserWorkspacesApi, type WorkspacesApi } from "../workspaces.js"
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
-import { testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { rejection } from "./fixtures/catalog-mount-harness.js"
+import { loseAtStartup } from "./fixtures/opfs-volume.js"
+import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
 import { askPageRelease } from "../vfs/worker/workspace-takeover.js"
 import { DriverKind } from "../vfs/types.js"
@@ -589,6 +599,64 @@ test("a takeover that cancels startup commits and closes before the page stops t
   const reopened = await api.open(first, { writable: false })
   expect((await reopened.filesystem.stat("scratch")).kind).toBe("directory")
   await reopened.close()
+})
+
+/** OPFS I/O Workers: the one that opens `volume` keeps running after its stop until `exit()`. */
+function holdExit(volume: string) {
+  const stopping = Promise.withResolvers<TestOpfsWorker>()
+  class LingeringWorker extends TestOpfsWorker {
+    override postMessage(message: Parameters<TestOpfsWorker["postMessage"]>[0]): void {
+      super.postMessage(message)
+      const engine = this.engine!
+      const handle = engine.handle.bind(engine)
+      engine.handle = (request) => {
+        if (request.kind === OpfsIoKind.OPEN && request.dirName === volume) {
+          this.delayExit = true
+          cleanup.push(() => this.exit())
+          void this.stopping.promise.then(() => stopping.resolve(this))
+        }
+        return handle(request)
+      }
+    }
+  }
+  return { worker: () => new LingeringWorker().asWorker(), stopping: stopping.promise }
+}
+
+test("a startup storage loss waits for a takeover under way, which reports the only loss", async () => {
+  const api = createBrowserWorkspacesApi()
+  const first = (await api.create({ name: "first" })).id
+  const lost = (await api.create({ name: "lost" })).id
+  const channel = new BroadcastChannel(WORKSPACE_TAKEOVER_CHANNEL)
+  cleanup.push(() => channel.close())
+  const acknowledged = new Promise<void>((resolve) => {
+    channel.addEventListener("message", ({ data }: MessageEvent<CoordinationMessage>) => {
+      if (data.kind === "takeover-ack") resolve()
+    })
+  })
+  loseAtStartup(storage, undefined, lost)
+  const held = holdExit(first)
+  const Kernel = kernelWorkerClass()
+  const runtime = createRuntime({
+    mounts: [
+      { at: "/", type: "diskfs", workspace: first },
+      { at: "/lost", type: "diskfs", workspace: lost, createMountPoint: true },
+    ],
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: held.worker },
+  })
+  cleanup.push(() => runtime.dispose())
+  const losses: OwnerLoss[] = []
+  runtime.filesystem.onOwnershipLost = (loss) => losses.push(loss)
+  const ready = rejection(runtime.filesystem.ready())
+
+  // The failed startup is closing the first workspace when the other owner asks for it.
+  const worker = await held.stopping
+  const takeover = api.requestTakeover(first, { timeoutMs: 10_000 })
+  await acknowledged
+  worker.exit()
+
+  expect(await takeover).toMatchObject({ status: "released" })
+  expect(await ready).toBeInstanceOf(VfsOwnerLostError)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Fault])
 })
 
 test.each([
