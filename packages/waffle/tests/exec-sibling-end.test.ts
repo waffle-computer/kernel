@@ -4,17 +4,18 @@ import type { RuntimeWorkerMessage, RuntimeWorkerRequest } from "../browser/work
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { IMAGE_INACTIVE, ParkLaneWord } from "../core/control/park-lane.js"
 import { ArbiterState, readArbiter } from "../proc/directory/arbiter.js"
-import { OwnerControlType } from "../proc/owner/message-types.js"
+import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { ProcessErrno, Signal } from "../proc/types.js"
 import { workerProcessState } from "../proc/worker-client.js"
 import {
   askingEnd,
   attempted,
   execSuccessor,
-  mainOvertakenEnds,
+  mainRefusedEnds,
   missingThread,
   overtakenEnds,
   ranOn,
+  refusedEnds,
   runningSiblingExec,
   sealedGate,
   spinningEnd,
@@ -22,7 +23,7 @@ import {
   successorPath,
   type SiblingEnd,
 } from "./fixtures/thread-exec.js"
-import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { ThreadedProgram, type ThreadedCommand } from "./fixtures/threaded-program.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { ThreadImageWorkers } from "./threads-runtime-images.js"
@@ -67,15 +68,28 @@ function imageWorker(images: ThreadImageWorkers, secondary: boolean): Worker {
   return Array.from(images.images).find((worker) => images.tids.has(worker) === secondary)!
 }
 
+/** Whether the old image's `secondary` or main thread did its last step and left its guest. */
+function hasEnded(images: ThreadImageWorkers, secondary: boolean): boolean {
+  if (images.word(attempted) === 0) return false
+  const lane = new Int32Array(images.parkLanes.get(imageWorker(images, secondary))!)
+  return Atomics.load(lane, ParkLaneWord.ACTIVITY) === IMAGE_INACTIVE
+}
+
 /** Let the old image's `secondary` or main thread end by itself while the page is blocked. */
 function letEnd(images: ThreadImageWorkers, secondary: boolean): void {
   images.signal(sealedGate)
-  blockUntil(() => images.word(attempted) !== 0, "the old thread's last step")
-  const lane = new Int32Array(images.parkLanes.get(imageWorker(images, secondary))!)
-  blockUntil(
-    () => Atomics.load(lane, ParkLaneWord.ACTIVITY) === IMAGE_INACTIVE,
-    "the old thread leaving its guest",
-  )
+  blockUntil(() => hasEnded(images, secondary), "the old thread leaving its guest")
+}
+
+/**
+ * Keep the owner's acceptance of the exec from the page until `sealed` settles. By then the owner
+ * refuses the old image: it closed admission and fenced the signals before it answered.
+ */
+function atAcceptance(images: ThreadImageWorkers, sealed: () => Promise<void>): void {
+  images.hold = (data) => {
+    const reply = data as { readonly type?: unknown; readonly ok?: boolean } | undefined
+    return reply?.type === OwnerPageType.EXEC_SEALED && reply.ok ? sealed() : undefined
+  }
 }
 
 const successor = [{ path: successorPath, source: async () => execSuccessor() }]
@@ -88,23 +102,37 @@ async function replace(images: ThreadImageWorkers, end: SiblingEnd, secondary: b
 }
 
 const directions = [
-  { caller: "main's", secondary: false, ends: overtakenEnds },
-  { caller: "a secondary's", secondary: true, ends: { ...overtakenEnds, ...mainOvertakenEnds } },
+  { caller: "main's", secondary: false, refused: refusedEnds },
+  { caller: "a secondary's", secondary: true, refused: { ...refusedEnds, ...mainRefusedEnds } },
 ]
-for (const { caller, secondary, ends } of directions) {
-  for (const [end, sibling] of Object.entries(ends)) {
+for (const { caller, secondary, refused } of directions) {
+  for (const [end, sibling] of Object.entries(refused)) {
     test(
       `${caller} exec wins over a running thread that ${end}`,
       async () => {
         const images = new ThreadImageWorkers()
         let continued: number | undefined
-        atSeal(images, () => {
-          letEnd(images, !secondary)
+        atAcceptance(images, async () => {
+          images.signal(sealedGate)
+          await eventually(() => hasEnded(images, !secondary), true)
           continued = images.word(ranOn)
         })
         const exit = await replace(images, sibling, secondary)
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
         expect(continued).toBe(0)
+      },
+      TEST_CAP_MS,
+    )
+  }
+
+  for (const [end, sibling] of Object.entries(overtakenEnds)) {
+    test(
+      `${caller} exec wins over a running thread that ${end}`,
+      async () => {
+        const images = new ThreadImageWorkers()
+        atSeal(images, () => letEnd(images, !secondary))
+        const exit = await replace(images, sibling, secondary)
+        expect(exit).toMatchObject({ kind: "exited", code: successorCode })
       },
       TEST_CAP_MS,
     )

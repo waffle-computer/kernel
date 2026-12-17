@@ -373,18 +373,12 @@ export class ProcessRetirement {
     }
     const localSignal =
       result.kind === ProcessExitKind.SIGNALED ? this.isLocalSignalScope(record) : false
+    const startFailed = result.kind === ProcessExitKind.START_FAILED
+    const diagnostic = startFailed ? describeStartError(startError) : undefined
     try {
       const exit =
         failure?.tid === undefined
-          ? claimOutcome(
-              record.outcome,
-              result,
-              ownClaim,
-              result.kind === ProcessExitKind.START_FAILED
-                ? describeStartError(startError)
-                : undefined,
-              localSignal,
-            )
+          ? claimOutcome(record.outcome, result, ownClaim, diagnostic, localSignal)
           : claimThreadOutcome(record.outcome, result, failure.tid, ownClaim)
       if (!exit) {
         this.finishing.delete(pid)

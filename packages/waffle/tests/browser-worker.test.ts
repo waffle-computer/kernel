@@ -844,6 +844,23 @@ test.each([
   ])
 })
 
+test("a new program whose lane is revoked before its start permit still reports an end", async () => {
+  const old = createWorkerProcessTransport()
+  const { signals, imageAdmission } = workerProcessState(old)
+  expect(claimArbiterExecing(signals.arbiter, MAIN_THREAD_ID + 1)).toBe(true)
+  controlStore(imageAdmission, 0, -old.generation)
+  const owner = await ownerSpawns({ ...old, generation: old.generation + 1 })
+  const { messages } = await fixture(
+    {
+      setup: ({ fs }) => revokeFilesystem(fs.connection),
+      run: () => 0,
+    },
+    { ...owner, parkLane: new SharedArrayBuffer(PARK_LANE_BYTES) },
+  )
+  expect(readOutcome(signals.outcome)).toMatchObject({ kind: "exited", code: 1 })
+  expect(messages.some(({ type }) => type === "exit" || type === "error")).toBe(true)
+})
+
 test("ExecutionUnwind thrown from descriptor release still releases filesystem and publishes cleanup-error", async () => {
   const runtimeProcess = createWorkerProcessTransport()
   let restoreDescriptors: (() => void) | undefined

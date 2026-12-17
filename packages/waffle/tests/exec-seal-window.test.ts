@@ -71,6 +71,8 @@ function threadedProcess() {
       unwound.push(readArbiter(arbiterOf(row)).kind)
       throw new Unwound()
     },
+    // The sibling was granted above.
+    () => true,
   )
   return { handle, row, unwound, seal: () => threads.sealExec(handle, MAIN_KEY, generation) }
 }

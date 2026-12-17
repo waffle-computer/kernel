@@ -643,7 +643,8 @@ export class Wasi {
       // an import with no descriptor must never inherit the interrupted operation's grants.
       const control = this.inImport ? this.opts.fs.descriptorControl : undefined
       const result = control ? control.withGrantRights([], () => call(args)) : call(args)
-      // Preview 1 returns a positive errno and runtime_fs a negative one.
+      // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
+      // for `watch_ready`'s answer 1, which is not an error.
       if (result) this.opts.checkRefusal?.()
       return result
     }

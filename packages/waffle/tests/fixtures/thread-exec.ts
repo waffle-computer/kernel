@@ -8,6 +8,7 @@ import {
   i32,
   i64,
   notify,
+  role,
   signal,
   store,
   wait32,
@@ -157,10 +158,13 @@ export interface SiblingEnd {
   readonly body: number[]
 }
 
-/** How a thread that runs guest code through the seal ends afterwards. */
+/** How a thread that runs guest code through the seal ends by itself. */
 export const overtakenEnds: Readonly<Record<string, SiblingEnd>> = {
   "calls proc_exit": { body: untilSealed.concat(endProcess) },
   traps: { body: untilSealed.concat(UNREACHABLE) },
+}
+/** Requests that fail only because of the exec. Any thread can make them. */
+export const refusedEnds: Readonly<Record<string, SiblingEnd>> = {
   "is refused an owner request": {
     body: untilSealed.concat(
       when(threadIdOf(1).concat(i32(0), I32_LT_S), store(ranOn, i32(1))),
@@ -173,8 +177,8 @@ export const overtakenEnds: Readonly<Record<string, SiblingEnd>> = {
 }
 
 const WRITE_VECTOR = 1200
-/** Refused before they wait for anything, so no wait's own check can end the thread. */
-export const mainOvertakenEnds: Readonly<Record<string, SiblingEnd>> = {
+/** Only main makes these. They fail before they wait, so no wait's own check can end the thread. */
+export const mainRefusedEnds: Readonly<Record<string, SiblingEnd>> = {
   "is refused a signal to itself": { body: untilSealed.concat(raise(Signal.SIGUSR1), runOn) },
   "is refused a terminal write": {
     prepare: openTerminal(TERMINAL_OPEN).concat(
@@ -210,6 +214,22 @@ export function runningSiblingExec({ prepare = [], body }: SiblingEnd, secondary
     imports: siblingImports,
     initial: spawn.concat(secondary ? end : exec),
     secondary: secondary ? exec : end,
+  })
+}
+
+/** The test stores 1 here once the late thread's attachment will be held. */
+export const lateGate = 132
+/**
+ * One secondary execs at `execGate` while main starts a second one, which must never run. Main
+ * waits for `lateGate` before it starts that one.
+ */
+export function execDuringThreadStart() {
+  const { write, invoke } = replacement()
+  const exec = write.concat(wait32(execGate), invoke)
+  return guestModule({
+    imports,
+    initial: i32(0).concat(call(SPAWN), [DROP], wait32(lateGate), i32(1), call(SPAWN), [DROP]),
+    secondary: role(0, exec).concat(endProcess),
   })
 }
 

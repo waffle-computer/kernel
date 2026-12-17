@@ -83,7 +83,6 @@ export interface ThreadLaunchHost {
   processMessage(main: RuntimeChild, record: ThreadImageRecord, data: WorkerProcessMessage): void
   /** A thread image reported its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
   processEnded(main: RuntimeChild, data: ThreadProcessEnd): void
-  /** A thread image's Worker failed outside guest code: its process fails. */
   /** The Worker of thread `record` failed while it could run guest code. */
   processFailed(main: RuntimeChild, record: ThreadImageRecord, error: unknown): void
 }
