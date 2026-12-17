@@ -12,7 +12,8 @@ import {
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
-import { OwnerLossReason, VfsError, type OwnerLoss } from "../vfs/runtime-bridge.js"
+import { OwnerLossReason, VfsError, type OwnerLoss, VfsErrorCode } from "../vfs/runtime-bridge.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
   PageLifecycle,
   PageSignal,
@@ -22,6 +23,7 @@ import {
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { ClearSiteData } from "./page-runner/storage-worker.js"
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
@@ -176,7 +178,7 @@ function expectCorrupt(message: string): (error: unknown) => void {
 }
 
 function isCorruptDisk(error: unknown): error is VfsError {
-  return error instanceof VfsError && error.code === "CORRUPT_DISK"
+  return error instanceof VfsError && error.code === VfsErrorCode.CorruptDisk
 }
 
 function isPlainEio(error: unknown): error is Error {
@@ -186,7 +188,7 @@ function isPlainEio(error: unknown): error is Error {
 function expectUnsupported(message: string): (error: unknown) => void {
   return (error) => {
     check(
-      error instanceof VfsError && error.code === "UNSUPPORTED_FORMAT",
+      error instanceof VfsError && error.code === VfsErrorCode.UnsupportedFormat,
       `Expected VfsError UNSUPPORTED_FORMAT, got ${String(error)}`,
     )
     check(error.message === message, `Wrong unsupported-format reason: ${error.message}`)
@@ -337,7 +339,7 @@ async function remountAfterFailedClose(
 
     const locked: unknown = await open(0).catch((reason: unknown) => reason)
     check(
-      locked instanceof VfsError && locked.code === "WORKSPACE_BUSY",
+      locked instanceof VfsError && locked.code === VfsErrorCode.WorkspaceBusy,
       `Expected workspace lock contention before OPFS exit proof, got ${String(locked)}`,
     )
 
@@ -355,7 +357,7 @@ async function remountAfterFailedClose(
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
       contention instanceof VfsError &&
-        contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
+        contention.code === VfsErrorCode.StorageHandoffTimeout &&
         contention.detail?.file === metaPath,
       `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
@@ -514,7 +516,7 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         new RegExp(
           `OPFS diskfs volume "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" has extent files but no "meta" file`,
         ),
-      ["CORRUPT_DISK", isCorruptDisk],
+      [VfsErrorCode.CorruptDisk, isCorruptDisk],
     ],
   ]
   return table.map(([what, damage, pattern, [verdict, isVerdict]]) => ({
@@ -684,7 +686,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
           (error: unknown) => error,
         )
         check(
-          (refusal as { code?: unknown } | undefined)?.code === "UNSUPPORTED_FORMAT",
+          (refusal as { code?: unknown } | undefined)?.code === VfsErrorCode.UnsupportedFormat,
           `Removing a newer-format OPFS workspace reported ${String(refusal)}`,
         )
         const stillListed = await api.inspect(info.id)
@@ -824,6 +826,11 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     run: parkAndReattach,
   },
+  {
+    label: "storage removed under a live runtime is storage-lost, never a silent checkpoint",
+    workspaces: 1,
+    run: storageRemovedUnderLiveRuntime,
+  },
 ]
 
 /** A page lifecycle the case drives, standing in for the document's visibility. */
@@ -893,6 +900,77 @@ async function parkAndReattach(
   check(loss.reason === OwnerLossReason.Superseded, `Reattach reported ${loss.reason}`)
   await first.dispose().catch(() => {})
   check(await workspaceLockFree(workspace(0)), "A superseded owner kept the lock")
+}
+
+/**
+ * Remove the workspace's volume directory while its runtime holds it open. Answers false when the
+ * engine refuses, as Chromium, Firefox and WebKit do while a sync handle is open under it.
+ */
+async function removeLiveVolume(workspace: string): Promise<boolean> {
+  const disks = await (await navigator.storage.getDirectory()).getDirectoryHandle(DISKFS_OPFS_ROOT)
+  try {
+    await disks.removeEntry(workspace, { recursive: true })
+    return true
+  } catch (error) {
+    const name = error instanceof DOMException ? error.name : String(error)
+    check(name === "NoModificationAllowedError", `Removing a live volume failed with ${name}`)
+    return false
+  }
+}
+
+/** Ask the runner to clear the origin's OPFS, as Clear site data does; false when it cannot. */
+function clearSiteData(): Promise<boolean> {
+  const answered = Promise.withResolvers<boolean>()
+  const receive = (event: MessageEvent) => {
+    const data = event.data as { kind?: string; cleared?: boolean; error?: string } | undefined
+    if (data?.kind !== ClearSiteData.RESULT) return
+    globalThis.removeEventListener("message", receive)
+    if (data.error === undefined) answered.resolve(data.cleared === true)
+    else answered.reject(new Error(data.error))
+  }
+  globalThis.addEventListener("message", receive)
+  globalThis.postMessage({ clearSiteData: true })
+  return answered.promise
+}
+
+/**
+ * The volume's storage goes away under a live runtime, by a removal the engine allows or by Clear
+ * site data where the runner can drive it: the next checkpoint fails and the page hears
+ * `storage-lost`. Where neither can happen, the refused removal leaves the runtime working.
+ */
+async function storageRemovedUnderLiveRuntime(
+  open: OpenWorkspace,
+  _physical: (index: number) => Promise<number>,
+  workspace: (index: number) => string,
+): Promise<void> {
+  const filesystem = await open(0)
+  await filesystem.writeFile("/before.txt", "kept")
+  await filesystem.sync()
+  const losses: OwnerLoss[] = []
+  const lost = Promise.withResolvers<OwnerLoss>()
+  filesystem.onOwnershipLost = (loss) => {
+    losses.push(loss)
+    lost.resolve(loss)
+  }
+  const gone = (await removeLiveVolume(workspace(0))) || (await clearSiteData())
+  await filesystem.writeFile("/after.txt", "after").catch(() => {})
+  const synced = await filesystem.sync().then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  if (!gone) {
+    check(synced === undefined, `A checkpoint on untouched storage failed: ${String(synced)}`)
+    check((await filesystem.readText("/after.txt")) === "after", "A write was lost")
+    check(losses.length === 0, `Untouched storage reported ${losses[0]?.reason}`)
+    return
+  }
+  check(
+    synced instanceof VfsOwnerLostError,
+    `A checkpoint into removed storage gave ${String(synced)}`,
+  )
+  const loss = await lost.promise
+  check(loss.reason === OwnerLossReason.StorageLost, `Removed storage reported ${loss.reason}`)
+  check(losses.length === 1, `The loss was reported ${losses.length} times`)
 }
 
 const MIB = 1024 * 1024

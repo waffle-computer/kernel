@@ -1,6 +1,6 @@
 import type { ArchiveMetadata } from "../archive/format.js"
 import { bytesEqual, validateEntryName } from "../bytes.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   assertUnsealedDirectory,
   assertUnsealedForContent,
@@ -63,6 +63,7 @@ import {
   type FileStageHandle,
 } from "./stages.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 
@@ -129,7 +130,7 @@ export async function bootstrapDiskfsVolume(
   if (envelope.lifecycle !== LifecycleState.ACTIVE) {
     // A newer format's volume is never reported as one this build may finish deleting.
     if (selection.unsupported)
-      throw new CorruptDiskError("UNSUPPORTED_FORMAT", selection.unsupported)
+      throw new CorruptDiskError(VfsErrorCode.UnsupportedFormat, selection.unsupported)
     throw new CorruptDiskError("DELETED_WORKSPACE", "Volume is deleting or deleted")
   }
   const address = unpackPbn(envelope.rootRef.pbn)
@@ -164,23 +165,23 @@ function classifiedRootRecord(
 ): RootRecord {
   verifyRootEnvelope(page, envelope.rootRef)
   if (unsupported && !declaresVersion1Root(page)) {
-    throw new CorruptDiskError("UNSUPPORTED_FORMAT", unsupported)
+    throw new CorruptDiskError(VfsErrorCode.UnsupportedFormat, unsupported)
   }
   const rootRecord = decodeRootRecord(page, envelope.rootRef)
   if (rootRecord.highWaterMark !== envelope.highWaterMark) {
     throw new CorruptDiskError(
-      "CORRUPT_DISK",
+      VfsErrorCode.CorruptDisk,
       "Superblock highWaterMark does not match root record",
     )
   }
-  if (unsupported) throw new CorruptDiskError("UNSUPPORTED_FORMAT", unsupported)
+  if (unsupported) throw new CorruptDiskError(VfsErrorCode.UnsupportedFormat, unsupported)
   return rootRecord
 }
 
 /** State for formatting a volume whose superblock slots are both empty. */
 function freshVolume(disk: ExtentDisk, options: BootstrapOptions): VolumeBootstrapResult {
   if (!options.formatIfEmpty) {
-    throw new CorruptDiskError("CORRUPT_DISK", "No valid superblock found")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "No valid superblock found")
   }
   if (disk.readOnly || options.readOnly) {
     throw new VfsErrnoError(Errno.EROFS, "Cannot format a read-only disk")
@@ -928,7 +929,9 @@ async function linkExistingSealedDiskInode(
 ): Promise<DiskInode> {
   let target = destInodesByDestId.get(extLink.targetIno)
   if (!target) {
-    target = await host.requireInode(extLink.targetIno).catch(() => {
+    target = await host.requireInode(extLink.targetIno).catch((error: unknown) => {
+      // Only a missing target is stale; a disk failure, such as lost storage, answers as itself.
+      if (!isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
       throw new VfsErrnoError(Errno.ESTALE, "Linked sealed store inode no longer exists")
     })
     destInodesByDestId.set(target.ino, target)

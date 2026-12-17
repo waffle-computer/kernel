@@ -299,8 +299,10 @@ async function packedConsumerSuite(
   await frameworkConsumer(consumerDirectory, "packed", signal)
   const nodeScript = `
     for (const specifier of ${JSON.stringify(nodeSpecifiers)}) await import(specifier);
-    const { createRuntime } = await import("@waffle-os/runtime");
+    const { createRuntime, RuntimeStartupStage, VfsErrorCode } = await import("@waffle-os/runtime");
     if (typeof createRuntime !== "function") throw new Error("packed runtime entry failed");
+    if (RuntimeStartupStage?.Ready !== "ready" || VfsErrorCode?.CorruptDisk !== "CORRUPT_DISK")
+      throw new Error("packed runtime entry lacks its startup stages or VFS error codes");
     for (const removed of ["runtime", "fs", "command", "browser/shared-fs", "preview/sw"]) {
       try {
         await import("@waffle-os/runtime/" + removed);

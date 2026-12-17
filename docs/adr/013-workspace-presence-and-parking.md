@@ -130,7 +130,8 @@ filesystem port.
 - The same protocol serves `createViewPort` views in the leader's own page, and one registry ends
   either kind. Ending a port view also revokes the kernel's filesystem view behind it. Each copy
   of a terminal a view is sent carries a generation, and what a viewer says names it, so a
-  message in flight for a copy the leader replaced is dropped instead of breaking the protocol. Output flows within a per-terminal window equal to the scrollback (64 KiB by
+  message in flight for a copy the leader replaced or removed is dropped instead of breaking the
+  protocol. A message naming a copy never sent revokes the view. Output flows within a per-terminal window equal to the scrollback (64 KiB by
   default). A view that falls behind gets one framed reset once it has drained: `ESC c` and the
   scrollback from its first line feed. Input is bounded to 16 KiB unacknowledged per terminal.
   The terminal's reader never waits on a view.

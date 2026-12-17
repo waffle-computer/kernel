@@ -12,6 +12,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { hasKeyPrefix } from "./keys.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const NODE_MAGIC = 0x54504257 // "WBPT" little-endian
 const NODE_HEADER_BYTES = 24
@@ -124,31 +125,31 @@ function decodeBTreePage(
   validateKey?: (key: Uint8Array) => void,
 ): BTreeNode {
   if (page.byteLength !== BLOCK_SIZE) {
-    throw new CorruptDiskError("CORRUPT_DISK", "B+tree page is not 4 KiB")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page is not 4 KiB")
   }
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   const actualCrc = crc32(page, 0, NODE_CRC_OFFSET)
   const storedCrc = view.getUint32(NODE_CRC_OFFSET, true)
   if (actualCrc !== storedCrc || actualCrc !== expected.crc >>> 0) {
-    throw new CorruptDiskError("CORRUPT_DISK", "B+tree page CRC mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page CRC mismatch")
   }
   if (view.getUint32(0, true) !== NODE_MAGIC) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid B+tree page magic")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid B+tree page magic")
   }
   const inc = view.getBigUint64(8, true)
   if (inc !== expected.incarnation) {
-    throw new CorruptDiskError("CORRUPT_DISK", "B+tree page incarnation mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page incarnation mismatch")
   }
   const kind = page[4]
   const level = page[5]!
   const count = view.getUint16(6, true)
   const usedEnd = view.getUint32(16, true)
   if (usedEnd < NODE_HEADER_BYTES || usedEnd > NODE_CRC_OFFSET) {
-    throw new CorruptDiskError("CORRUPT_DISK", "B+tree page length out of bounds")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page length out of bounds")
   }
   if (kind === KIND_LEAF) return decodeLeafBody(page, view, count, usedEnd, validateKey)
   if (kind === KIND_INTERNAL) return decodeInternalBody(page, view, level, count, usedEnd)
-  throw new CorruptDiskError("CORRUPT_DISK", `Unknown B+tree node kind: ${kind}`)
+  throw new CorruptDiskError(VfsErrorCode.CorruptDisk, `Unknown B+tree node kind: ${kind}`)
 }
 
 function decodeLeafBody(
@@ -161,12 +162,13 @@ function decodeLeafBody(
   const entries: BTreeEntry[] = []
   let pos = NODE_HEADER_BYTES
   for (let i = 0; i < count; i++) {
-    if (pos + 4 > usedEnd) throw new CorruptDiskError("CORRUPT_DISK", "Truncated leaf header")
+    if (pos + 4 > usedEnd)
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated leaf header")
     const kLen = view.getUint16(pos, true)
     const vLen = view.getUint16(pos + 2, true)
     pos += 4
     if (pos + kLen + vLen > usedEnd) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Truncated leaf entry")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated leaf entry")
     }
     const key = page.slice(pos, pos + kLen)
     pos += kLen
@@ -188,11 +190,12 @@ function decodeInternalBody(
   const children: InternalChild[] = []
   let pos = NODE_HEADER_BYTES
   for (let i = 0; i < count; i++) {
-    if (pos + 2 > usedEnd) throw new CorruptDiskError("CORRUPT_DISK", "Truncated internal header")
+    if (pos + 2 > usedEnd)
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated internal header")
     const kLen = view.getUint16(pos, true)
     pos += 2
     if (pos + kLen + REF_ENCODED_BYTES > usedEnd) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Truncated internal child")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated internal child")
     }
     const key = page.slice(pos, pos + kLen)
     pos += kLen
@@ -326,7 +329,7 @@ export class CowBTree {
       const childIdx = findChildIndex(node.children, key)
       curRef = node.children[childIdx]!.ref
     }
-    throw new CorruptDiskError("CORRUPT_DISK", "B+tree exceeded maximum height")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree exceeded maximum height")
   }
 
   /** Return direct child refs for an internal node (used for bounded batch metadata prefetch). */
@@ -382,7 +385,7 @@ export class CowBTree {
     let leaf: LeafNode | undefined
     while (leaf === undefined) {
       if (path.length >= MAX_TREE_HEIGHT) {
-        throw new CorruptDiskError("CORRUPT_DISK", "B+tree height overflow on insert")
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree height overflow on insert")
       }
       const node: BTreeNode = this.getCachedNode(curRef) ?? (await this.loadNodeFromStorage(curRef))
       if (node.kind === "leaf") {
@@ -466,7 +469,7 @@ export class CowBTree {
     readonly singleNode?: BTreeNode
   }> {
     if (depth >= MAX_TREE_HEIGHT) {
-      throw new CorruptDiskError("CORRUPT_DISK", "B+tree height limit exceeded")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree height limit exceeded")
     }
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
     if (node.kind === "leaf") {
@@ -613,7 +616,7 @@ export class CowBTree {
     depth: number,
   ): Promise<void> {
     if (depth >= MAX_TREE_HEIGHT) {
-      throw new CorruptDiskError("CORRUPT_DISK", "B+tree height overflow during trace")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree height overflow during trace")
     }
     visit(ref)
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
@@ -639,7 +642,7 @@ export class CowBTree {
 
     while (curRef !== undefined) {
       if (stack.length >= MAX_TREE_HEIGHT) {
-        throw new CorruptDiskError("CORRUPT_DISK", "B+tree exceeded maximum height")
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree exceeded maximum height")
       }
       const node: BTreeNode = this.getCachedNode(curRef) ?? (await this.loadNodeFromStorage(curRef))
       if (node.kind === "internal") {
@@ -672,7 +675,7 @@ export class CowBTree {
     depth: number,
   ): Promise<InternalChild[]> {
     if (depth >= MAX_TREE_HEIGHT) {
-      throw new CorruptDiskError("CORRUPT_DISK", "B+tree height overflow on batch insert")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree height overflow on batch insert")
     }
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
     if (node.kind === "leaf") {
@@ -830,7 +833,7 @@ export class CowBTree {
     readonly singleNode?: BTreeNode
   }> {
     if (depth >= MAX_TREE_HEIGHT) {
-      throw new CorruptDiskError("CORRUPT_DISK", "B+tree height overflow on delete")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree height overflow on delete")
     }
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
     if (node.kind === "leaf") {
@@ -1063,7 +1066,10 @@ export class CowBTree {
       const top = stack.pop()!
       if (visitedNodes?.has(top.ref.pbn)) continue
       if (top.depth >= MAX_TREE_HEIGHT) {
-        throw new CorruptDiskError("CORRUPT_DISK", "B+tree height limit exceeded during trace")
+        throw new CorruptDiskError(
+          VfsErrorCode.CorruptDisk,
+          "B+tree height limit exceeded during trace",
+        )
       }
       const node = bypassCache
         ? await this.loadNodeDirect(top.ref)
@@ -1103,7 +1109,10 @@ export class CowBTree {
     depth: number,
   ): Promise<{ readonly ref: PhysicalRef; readonly changed: boolean; readonly relocated: number }> {
     if (depth >= MAX_TREE_HEIGHT) {
-      throw new CorruptDiskError("CORRUPT_DISK", "B+tree height limit exceeded during compaction")
+      throw new CorruptDiskError(
+        VfsErrorCode.CorruptDisk,
+        "B+tree height limit exceeded during compaction",
+      )
     }
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
     const inTarget = targetExtents.has(unpackPbn(ref.pbn).extent)

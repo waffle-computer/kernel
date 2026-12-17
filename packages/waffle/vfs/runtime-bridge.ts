@@ -63,7 +63,7 @@ export {
   VfsError,
   type OwnerLoss,
   type StorageErrorDetail,
-  type VfsErrorCode,
+  VfsErrorCode,
 } from "./runtime-error.js"
 
 /**

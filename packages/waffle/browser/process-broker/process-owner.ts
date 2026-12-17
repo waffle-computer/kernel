@@ -139,6 +139,11 @@ export interface ProcessOwnerHostOptions {
    * `thread-spawn` fails with `EAGAIN`.
    */
   launchThread?(payload: ThreadLaunchPayload): void
+  /**
+   * Thread image `key` announced its exit. The owner posts this before any launch the joiner's
+   * next spawn asks for, so the page counts the image as leaving when that launch finds no room.
+   */
+  threadExiting?(key: number): void
   /** Synchronous host revocation and observation for a guest lane signal request. */
   signalNotice?(notice: OwnerSignalNotice): void
   /** Pre-rewrite fork fence: freeze Page socket lane claims for `imageKey` and await settlement. */
@@ -1661,6 +1666,10 @@ export class ProcessOwnerHost {
         if (this.faulted || this.disposed) return
         if (this.options.launchThread) this.options.launchThread(message.payload)
         else this.threadFailed(message.payload.ticket)
+        return
+      case OwnerPageType.THREAD_EXITING:
+        if (this.faulted || this.disposed) return
+        this.options.threadExiting?.(message.key)
         return
       case OwnerPageType.FAULT:
         if (this.faulted || this.disposed) return

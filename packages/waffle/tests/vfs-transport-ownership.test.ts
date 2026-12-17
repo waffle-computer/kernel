@@ -41,7 +41,6 @@ import {
   VfsGuestClient,
   VfsKernelDispatcher,
   VfsOpcode,
-  VfsOwnerLostError,
   WORD_ATTACH_GENERATION,
   WORD_GUEST_FRAME_SEQ,
   WORD_NAMESPACE_EPOCH,
@@ -70,6 +69,7 @@ import {
   loadI64,
   storeI64,
 } from "../vfs/transport/lane-layout.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -427,6 +427,42 @@ test("detaching during the final read leaves discarded bytes for a duplicate des
     driver.resume.resolve()
     reader.guest.close()
     peer.guest.close()
+    await dispatcher.close()
+    await engine.unmount(mount.id)
+  }
+})
+
+/** A driver whose storage goes away: every read after `lose()` meets the owner's loss. */
+class LostStorageDriver extends TmpfsDriver {
+  private lost = false
+
+  lose(): void {
+    this.lost = true
+  }
+
+  override async readPages(...args: Parameters<TmpfsDriver["readPages"]>) {
+    if (this.lost) throw new VfsOwnerLostError("OPFS volume waffle-disks/lost is gone")
+    return super.readPages(...args)
+  }
+}
+
+test("a request that meets lost storage retires its lane with OWNER_LOST, never an errno", async () => {
+  const engine = new VfsEngine()
+  const driver = new LostStorageDriver({ budget: engine.tmpfsBudget })
+  const mount = await engine.mount({ at: "/", driver })
+  const supervisor = new LaneSupervisor()
+  const dispatcher = new VfsKernelDispatcher(engine, supervisor)
+  const { guest, ctrl } = attachGuest(supervisor, dispatcher, ROOT_CALLER)
+  try {
+    const fd = await guest.open("/lost", { access: "readwrite", create: true })
+    await guest.write(fd, enc.encode("bytes"))
+    await guest.seek(fd, 0n, "set")
+    driver.lose()
+    const read = await guest.read(fd, new Uint8Array(5)).catch((error: unknown) => error)
+    expect(read).toBeInstanceOf(VfsOwnerLostError)
+    expect(Atomics.load(ctrl, WORD_STATE)).toBe(LaneState.OWNER_LOST)
+  } finally {
+    guest.close()
     await dispatcher.close()
     await engine.unmount(mount.id)
   }

@@ -1,6 +1,7 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import type { StorageErrorDetail } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, OPEN_INTENT_BYTES, type BlockAddress } from "./format.js"
@@ -18,6 +19,7 @@ import {
   type OpfsNotice,
 } from "./opfs-messages.js"
 import { StorageGate, StorageGateState } from "./storage-gate.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /** A request as a disk method builds it: the disk numbers it and stamps its incarnation. */
 type OpfsIoBody = OpfsIoRequest extends infer Request
@@ -55,6 +57,11 @@ export interface OpfsExtentDiskOptions {
    * silent.
    */
   readonly onHandoffWait?: (detail: StorageErrorDetail) => void
+  /**
+   * The I/O Worker found the volume's storage cleared or replaced under its open handles. Every
+   * later request fails with `error`; the close still reaches the I/O Worker. Reported once.
+   */
+  readonly onStorageLost?: (error: Error) => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
 }
@@ -94,6 +101,8 @@ export class OpfsExtentDisk implements ExtentDisk {
   /** Until `endStartup()`, handoff waits are reported and a spent budget fails the startup. */
   private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
   private starting = true
+  private onStorageLost: ((error: Error) => void) | undefined
+  private _storageLoss: VfsOwnerLostError | undefined
 
   private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
     const { port, dirName, maxHandles, handoffMs } = options
@@ -102,6 +111,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.incarnation = options.incarnation
     this.readOnly = readOnly
     this.onHandoffWait = options.onHandoffWait
+    this.onStorageLost = options.onStorageLost
     this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
       const msg = event.data
       if ("type" in msg) {
@@ -130,14 +140,20 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.lost) return
     this.lost = error
     this._faulted = true
-    this.gate.fail(error)
+    const answer = this._storageLoss ?? error
+    this.gate.fail(answer)
     this.abortHandoff()
-    for (const entry of this.pending.values()) entry.reject(error)
+    for (const entry of this.pending.values()) entry.reject(answer)
     this.pending.clear()
   }
 
   get faulted(): boolean {
     return this._faulted
+  }
+
+  /** The volume's storage is gone: every later request fails with this error. */
+  get storageLoss(): VfsOwnerLostError | undefined {
+    return this._storageLoss
   }
 
   /** True from the moment close() begins, before its request reaches the I/O Worker. */
@@ -238,7 +254,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       block: address.block,
     })
     if (!res.bytes || res.bytes.byteLength !== BLOCK_SIZE) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS block read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS block read")
     }
     into.set(new Uint8Array(res.bytes), 0)
   }
@@ -252,7 +268,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     const expectedBytes = addresses.length * BLOCK_SIZE
     if (!res.bytes || res.bytes.byteLength !== expectedBytes) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS batch block read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS batch block read")
     }
     const view = new Uint8Array(res.bytes)
     const out: Uint8Array[] = []
@@ -278,7 +294,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       res.bytes.byteLength < BLOCK_SIZE ||
       res.bytes.byteLength % BLOCK_SIZE !== 0
     ) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS read-ahead")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS read-ahead")
     }
     const view = new Uint8Array(res.bytes)
     const count = view.byteLength / BLOCK_SIZE
@@ -319,7 +335,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       slot,
     })
     if (!res.bytes || res.bytes.byteLength !== BLOCK_SIZE) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS meta read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS meta read")
     }
     into.set(new Uint8Array(res.bytes), 0)
   }
@@ -386,7 +402,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   markRetired(): void {
     if (this.lost) return
     this.closed = true
-    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
+    this.gate.fail(this.endedError("OPFS disk retired"))
     this._handlesClosed = true
     clearTimeout(this.closeWatch)
     const closeEntry = this.closeId !== undefined ? this.pending.get(this.closeId) : undefined
@@ -396,7 +412,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     }
     for (const [id, entry] of this.pending) {
       this.pending.delete(id)
-      entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
+      entry.reject(this.endedError("OPFS disk retired"))
     }
     this.port.close()
   }
@@ -405,7 +421,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
+    this.gate.fail(this.endedError("OPFS disk closed"))
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
     this.abortHandoff()
     this.watchClose()
@@ -421,10 +437,30 @@ export class OpfsExtentDisk implements ExtentDisk {
       clearTimeout(this.closeWatch)
       for (const [id, entry] of this.pending) {
         this.pending.delete(id)
-        entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
+        entry.reject(this.endedError("OPFS disk closed"))
       }
       this.port.close()
     }
+  }
+
+  /** Why a request the disk ends unanswered fails: the lost storage, else `EIO` with `message`. */
+  private endedError(message: string): Error {
+    return this._storageLoss ?? new VfsErrnoError(Errno.EIO, message)
+  }
+
+  /**
+   * The volume's storage is gone: fail every waiting and later request through the gate, never
+   * write again, and report it once. Requests past the gate get the same answer from the I/O
+   * Worker; the close still goes through, so its handles on the old files close.
+   */
+  private storageLost(message: string): VfsOwnerLostError {
+    if (this._storageLoss) return this._storageLoss
+    const error = new VfsOwnerLostError(message)
+    this._storageLoss = error
+    this._faulted = true
+    this.gate.fail(error)
+    this.onStorageLost?.(error)
+    return error
   }
 
   private signal(message: OpfsDiskSignal): void {
@@ -432,6 +468,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   private assertOpen(): void {
+    if (this._storageLoss) throw this._storageLoss
     if (this.lost) throw this.lost
     if (this.closed) throw new VfsErrnoError(Errno.EIO, "OPFS disk is closed")
   }
@@ -541,6 +578,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     if (!response.ok) {
       if (response.fatalFault) this._faulted = true
+      if (response.code === OpfsIoErrorCode.STORAGE_LOST) throw this.storageLost(response.message)
       if (!this.starting && response.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
         throw new VfsErrnoError(Errno.EIO, response.message)
       }

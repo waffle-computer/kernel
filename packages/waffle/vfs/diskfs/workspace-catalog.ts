@@ -2,6 +2,7 @@ import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { WorkspaceId, WorkspaceInfo } from "../public/types.js"
 import { UnretiredCatalogWorkerError, UnsupportedFormatError } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
@@ -316,7 +317,7 @@ export function selectCatalogSlots(
   }
   // Established catalog corrupted: (torn, torn) or (missing, torn) -> fail closed!
   if (!v0 && !v1) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Workspace catalog slots are corrupted")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Workspace catalog slots are corrupted")
   }
   if (v0 && !v1) return readySnapshot(0, v0, undefined)
   if (!v0 && v1) return readySnapshot(1, v1, undefined)
@@ -326,7 +327,7 @@ export function selectCatalogSlots(
   if (both0.seq === both1.seq) {
     if (!bytesEqual(both0.raw, both1.raw)) {
       throw new CorruptDiskError(
-        "CORRUPT_DISK",
+        VfsErrorCode.CorruptDisk,
         "Workspace catalog slots have equal sequence with differing bytes",
       )
     }
@@ -371,7 +372,7 @@ async function assertCatalogDirectoryEmpty(dir: FileSystemDirectoryHandle): Prom
     const first = await entries.next()
     if (!first.done) {
       throw new CorruptDiskError(
-        "CORRUPT_DISK",
+        VfsErrorCode.CorruptDisk,
         `Workspace catalog directory is non-empty without slot files (found "${first.value[0]}")`,
       )
     }

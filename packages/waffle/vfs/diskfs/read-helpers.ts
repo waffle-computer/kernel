@@ -44,6 +44,7 @@ import { assertValidFileRange, nowNs, reclaimDetachedSubtreeIfDir } from "./publ
 import type { DiskfsRoots } from "./root-record.js"
 import type { DiskfsStageHost } from "./stages.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const WARM_METADATA_PREFETCH_LIMIT = 96
@@ -62,41 +63,11 @@ export interface DiskReadHelperHost {
   syncDiskFault(): void
 }
 
-export function mergeNestedUndoLog(
-  prevUndoNew: bigint[] | undefined,
-  prevUndoReplaced: Map<bigint, Uint8Array> | undefined,
-  undoNew: readonly bigint[],
-  undoReplaced: ReadonlyMap<bigint, Uint8Array>,
-): void {
-  if (!prevUndoNew || !prevUndoReplaced) return
-  for (const pbn of undoNew) prevUndoNew.push(pbn)
-  for (const [pbn, bytes] of undoReplaced) {
-    if (!prevUndoReplaced.has(pbn)) prevUndoReplaced.set(pbn, bytes)
-  }
-}
-
-/** Undo one failed operation's pending-block writes and drop stale B+tree page cache entries. */
-export function revertPendingBlockUndo(
-  pendingBlocks: Map<bigint, Uint8Array>,
-  btree: CowBTree,
-  undoNew: readonly bigint[],
-  undoReplaced: ReadonlyMap<bigint, Uint8Array>,
-): void {
-  for (const pbn of undoNew) {
-    pendingBlocks.delete(pbn)
-    btree.evictCachedPage(pbn)
-  }
-  for (const [pbn, prevBytes] of undoReplaced) {
-    pendingBlocks.set(pbn, prevBytes)
-    btree.evictCachedPage(pbn)
-  }
-}
-
 function verifyCachedDataBlock(entry: CachedDataBlock, ref: PhysicalRef): Uint8Array {
   const expectedCrc = ref.crc >>> 0
   if (entry.verifiedCrc !== undefined) {
     if (entry.verifiedCrc === expectedCrc) return entry.bytes
-    throw new CorruptDiskError("CORRUPT_DISK", "Data block CRC mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Data block CRC mismatch")
   }
   verifyDataBlock(entry.bytes, ref)
   entry.verifiedCrc = expectedCrc

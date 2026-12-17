@@ -2,7 +2,9 @@
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
  * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
- * open on the same file.
+ * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
+ * `isSameEntry` compares paths, and a file handle's `getFile()` reads whatever file its path
+ * reaches now, or fails `NotFoundError` when nothing does.
  */
 interface FakeFile {
   bytes: Uint8Array
@@ -29,6 +31,10 @@ function lockedError(name: string): DOMException {
 }
 
 export interface FakeOpfsHooks {
+  /** Runs before a sync handle reads `name` or its size; a throw fails the read. */
+  read?(name: string): void
+  /** Runs before a sync handle writes to `name`; a throw fails the write. */
+  write?(name: string): void
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
@@ -42,17 +48,30 @@ export interface FakeOpfsHooks {
   onRemoveEntry?(path: string): void
 }
 
+/** Each handle's path from the root, which `isSameEntry` compares. */
+const handlePaths = new WeakMap<object, string>()
+
+function isSameEntry(handle: object, other: unknown): boolean {
+  if (typeof other !== "object" || other === null) return false
+  return handlePaths.get(other) === handlePaths.get(handle)
+}
+
 function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
   let closed = false
   return {
-    getSize: (): number => file.bytes.byteLength,
+    getSize(): number {
+      hooks.read?.(name)
+      return file.bytes.byteLength
+    },
     read(into: Uint8Array, options?: { readonly at?: number }): number {
+      hooks.read?.(name)
       const at = options?.at ?? 0
       const count = Math.max(0, Math.min(into.byteLength, file.bytes.byteLength - at))
       into.set(file.bytes.subarray(at, at + count))
       return count
     },
     write(bytes: Uint8Array, options?: { readonly at?: number }): number {
+      hooks.write?.(name)
       const at = options?.at ?? 0
       const end = Math.max(file.bytes.byteLength, at + bytes.byteLength)
       const next = new Uint8Array(end)
@@ -81,10 +100,42 @@ export class FakeOpfsDirectory {
   private readonly directories = new Map<string, FakeOpfsDirectory>()
   private readonly files = new Map<string, FakeFile>()
 
+  private readonly root: FakeOpfsDirectory
+
   constructor(
     private readonly hooks: FakeOpfsHooks = {},
     private readonly prefix = "",
-  ) {}
+    root?: FakeOpfsDirectory,
+  ) {
+    this.root = root ?? this
+    handlePaths.set(this, prefix)
+  }
+
+  /** The file `path` reaches from the root now. */
+  private fileAt(path: string): FakeFile {
+    const names = path.split("/")
+    const fileName = names.pop() ?? ""
+    let dir: FakeOpfsDirectory | undefined = this.root
+    for (const name of names) {
+      dir = dir.directories.get(name)
+      if (!dir) throw notFound(name)
+    }
+    const file = dir.files.get(fileName)
+    if (!file) throw notFound(fileName)
+    return file
+  }
+
+  async isSameEntry(other: unknown): Promise<boolean> {
+    return isSameEntry(this, other)
+  }
+
+  /**
+   * The browser deletes `name` and everything under it while handles on it stay open, as Clear
+   * site data does: open sync handles keep their files, which no path reaches again.
+   */
+  evict(name: string): void {
+    if (!this.files.delete(name) && !this.directories.delete(name)) throw notFound(name)
+  }
 
   private childPath(name: string): string {
     return this.prefix ? `${this.prefix}/${name}` : name
@@ -137,7 +188,7 @@ export class FakeOpfsDirectory {
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
-    const created = new FakeOpfsDirectory(this.hooks, path)
+    const created = new FakeOpfsDirectory(this.hooks, path, this.root)
     this.directories.set(name, created)
     return created
   }
@@ -152,11 +203,12 @@ export class FakeOpfsDirectory {
       this.files.set(name, file)
     }
     const opened = file
-    return {
+    const handle = {
       kind: "file" as const,
+      isSameEntry: async (other: unknown) => isSameEntry(handle, other),
       getFile: async () => {
         this.hooks.onReadFile?.(path)
-        return new Blob([opened.bytes.slice()])
+        return new Blob([this.fileAt(path).bytes.slice()])
       },
       createSyncAccessHandle: async () => {
         this.hooks.onOpenSyncAccessHandle?.(path)
@@ -166,6 +218,8 @@ export class FakeOpfsDirectory {
         return syncAccessHandle(opened, name, this.hooks)
       },
     }
+    handlePaths.set(handle, path)
+    return handle
   }
 
   async removeEntry(name: string, options?: RemoveOption): Promise<void> {

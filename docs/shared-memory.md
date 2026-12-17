@@ -27,6 +27,19 @@ A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memo
 
 The full admitted maximum is charged before construction. A bounded runtime refuses a maximum its budget cannot hold, and an engine that cannot reserve it throws a `RangeError` that admission reports the same way; both are `SharedMemoryAdmissionError` (`ENOMEM`) and the process never starts. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
 
+## Growing while Workers start or stop
+
+WebKit before 327337@main ([bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591)) can
+crash a Worker's web process when a shared Wasm memory grows while another Worker instantiates
+a module with it or drops its instance. A threaded guest does both: every thread is a Worker on
+the process's memory, and libc allocates thread stacks from the heap. Waffle cannot order a
+guest's `memory.grow` against its own Workers, so on affected engines, which include Safari
+releases without the fix and Playwright's WebKit build, a threaded program should reach its
+working heap size before it starts threads. Link with `-Wl,--initial-memory=<bytes>`, or
+allocate and free the memory up front through a pointer the compiler cannot drop (a `volatile`
+store or a write to the block). The [threads guide](guides/threads-and-fork.md#start-a-pthread-and-join-it)
+shows the sizes involved.
+
 ## Explicit bounded declarations
 
 An application that knows its capacity passes an issued declaration:

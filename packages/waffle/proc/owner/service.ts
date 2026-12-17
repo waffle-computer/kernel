@@ -138,7 +138,7 @@ import {
 } from "./thread-signals/requests.ts"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
-import { OwnerThreads, refuseStartPermit } from "./threads.js"
+import { announceThreadExit, OwnerThreads, refuseStartPermit } from "./threads.js"
 
 export type { ForkResumeTarget }
 export type { PipeNoticeDisposition } from "./service-messages.js"
@@ -711,6 +711,7 @@ export class ProcessOwnerService {
       lane,
       ...(park ? { park } : {}),
       retired: false,
+      exited: false,
     }
   }
 
@@ -796,6 +797,7 @@ export class ProcessOwnerService {
       lane,
       park,
       retired: false,
+      exited: false,
       startArg: binding.startArg,
       ...(binding.signals ? { threadSignals: binding.signals } : {}),
     }
@@ -1141,6 +1143,10 @@ export class ProcessOwnerService {
         case OwnerRequestKind.THREAD_ID_OF:
           emitRefused = false
           result = this.threadIdOf(image, frame.selector)
+          break
+        case OwnerRequestKind.THREAD_EXIT:
+          emitRefused = false
+          result = this.threadExit(image)
           break
         case OwnerRequestKind.THREAD_SIGNAL_PENDING:
           emitRefused = false
@@ -1499,6 +1505,18 @@ export class ProcessOwnerService {
     this.cancelPendingWork(image.root)
     this.continuations?.dispose(image.root)
     this.publishBootTransition(image.root, result.transition)
+    return 0
+  }
+
+  /**
+   * `thread_exit`: the caller's secondary frees its place in this turn, and the page hears that
+   * its image is leaving before any launch the joiner's next spawn asks for.
+   */
+  private threadExit(image: OwnerImage): number {
+    const result = announceThreadExit(image, this.isImageCurrent(image))
+    if (result !== 0) return result
+    if (!this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key: image.key }))
+      throw new OwnerFaulted()
     return 0
   }
 

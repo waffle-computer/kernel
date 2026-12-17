@@ -244,6 +244,33 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   outcomes, and the missing-arrival control.
   [Navigation removal procedure](../.internal/webkit-navigation.md#remove-after-the-official-engine-fix).
 
+## Shared memory grows while thread Workers start or stop
+
+- **Site.** `commit_thread_stacks()` in the
+  [thread slots conformance program](../packages/waffle/tests/pthread-conformance/slots.c) grows
+  the guest heap once, before its first thread, so no round of thread creates or joins grows
+  memory. `commitSpare` in the running-member reuse test guards the same engine bug.
+- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2). The pthread
+  conformance step lost its WebKit page (`Target page, context or browser has been closed`), and
+  the kernel log showed `WebCore: Worker: segfault at 10` in `libWPEWebKit-2.0.so.1.12.0` at
+  offset `0x13ffcd1`, the signature of
+  [WebKit bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591), fixed in 327337@main.
+  Without a working pre-commit, `slots` crashed WebKit in 3 of 4 isolated runs; a memory-size trace
+  showed the guest memory growing from 2 to 34 pages during the first round, while that round's
+  thread Workers started. A first version of the workaround freed a block it never read, which
+  Clang removed, so memory did not grow up front. Routing the block through a `volatile` grew
+  memory once, to 194 pages, before any thread, and `slots` then ran 8 of 8 isolated runs and
+  3 of 3 full conformance runs without a crash. Chromium and Firefox never crashed. Shipped
+  macOS Safari and iOS Safari scope is unknown.
+- **Cost.** The program's heap starts at its two-round peak. Real programs carry the same
+  limitation on affected engines; the [threads guide](../docs/guides/threads-and-fork.md) and
+  [shared memory](../docs/shared-memory.md#growing-while-workers-start-or-stop) tell them how to
+  grow their heap first.
+- **Removal check.** Once Playwright's WebKit includes 327337@main, remove
+  `commit_thread_stacks()` and run the pthread conformance step on WebKit at least 10 times on
+  4 CPUs. Require no lost page and no Worker segfault in the kernel log, then drop the limitation
+  from the guides for the engines that carry the fix.
+
 ## Reservation and thread qualification
 
 [Named workload qualification (#284)](https://github.com/waffle-computer/kernel/issues/284) owns broader

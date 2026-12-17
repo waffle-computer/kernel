@@ -2,7 +2,6 @@ import type { ContextKey } from "../types.js"
 import { FilesystemError } from "../../core/filesystem.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
 import { isAmbiguousWorkerSend, LaneAdmission, type VfsWorkerHostClient } from "./host-client.js"
 import { ReplySendError } from "./protocol.js"
 import {
@@ -12,6 +11,7 @@ import {
   type VfsIdentity,
 } from "../runtime-bridge.js"
 import { runStopListenerSafe } from "./host-write-queue.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /** True when an attach rejection proves the kernel never mapped the refused park hold. */
 export function isCleanAttachRefusal(error: unknown, unavailable: boolean): boolean {

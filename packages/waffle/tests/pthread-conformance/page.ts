@@ -7,6 +7,8 @@ type Input = { program: string; modes: string[] }
 type Sources = Map<string, Uint8Array<ArrayBuffer>>
 
 const executable = (program: string) => "/bin/" + program
+/** A hang cap for one mode; the thread-slot modes start hundreds of thread images. */
+const MODE_DEADLINE_MS = 120_000
 
 async function load(program: string) {
   const response = await fetch("/" + program + ".wasm")
@@ -28,7 +30,7 @@ export async function execute(inputs: Input[], local?: Sources) {
     const reports = []
     for (const { program, modes } of inputs) {
       for (const mode of modes) {
-        const command = runtime.spawn(executable(program), [mode], { deadlineMs: 30_000 })
+        const command = runtime.spawn(executable(program), [mode], { deadlineMs: MODE_DEADLINE_MS })
         const result = await command.result
         reports.push({
           program,
