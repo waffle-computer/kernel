@@ -204,7 +204,7 @@ See [network.md](network.md) for the consumer launcher contract and browser test
 `browser/net/lookup/name-lookup.ts` gives `RuntimeNetwork.lookup` and `NetHost.lookupStart` the result a
 guest's `getaddrinfo` gets: the same addresses, scope IDs, order and error for the same name,
 flags, egress record and `/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
-(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.27`):
+(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.28`):
 
 - `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
   with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
@@ -636,7 +636,7 @@ Original Waffle files:
 - `libc-bottom-half/headers/private/wasi/waffle_signal_modes.h`: the `runtime_proc.signal` mode numbers (`RP_SIGNAL_*`), shared by the signal, abort and fork sources.
 - `libc-bottom-half/sources/waffle-signal-ops.c`: `pthread_sigmask`, `sigpending`, `raise`, `sigsuspend`, and `pause` over `runtime_proc.{signal,signal_mask,signal_pending,sigsuspend}` without pulling `claim_signal` or the dispatch export.
 - `libc-bottom-half/sources/waffle-signal-dispatch.c`: exports `int32_t __waffle_signal_dispatch(void)` in its own archive member, anchored only when `sigaction()` or `signal()` is linked (`--gc-sections` clean).
-- `libc-bottom-half/sources/waffle-signal.c`: linearizable `sigaction` (`actions[_NSIG]` + `action_set[_NSIG]` under `sigaction_lock` and `RP_SIGNAL_CRITICAL_ENTER/EXIT` with full `(actions[sig], action_set[sig])` rollback on kernel error), host-invoked `__waffle_signal_dispatch_impl` reading 24-byte `waffle_raw_siginfo` from `runtime_proc.claim_signal` and returning `RP_DISPATCH_RAN | RP_DISPATCH_SA_RESTART`, `SA_NOCLDSTOP`/`SA_NOCLDWAIT` encoding on `SIGCHLD`, `RP_SIGMASK_NO_DISPATCH` prelude/epilogue mask updates, defensive null/sentinel handler guards, fork `+1` landing checks via weak `__waffle_fork_longjmp`, and hidden `__waffle_signal_defer_{enter,exit}` hooks for heap-buffered `sendmsg`/`recvmsg` cleanup.
+- `libc-bottom-half/sources/waffle-signal.c`: linearizable `sigaction` (`actions[_NSIG]` + `action_set[_NSIG]` under `sigaction_lock` and `RP_SIGNAL_CRITICAL_ENTER/EXIT` with full `(actions[sig], action_set[sig])` rollback on kernel error), host-invoked `__waffle_signal_dispatch_impl` reading the 28-byte `waffle_raw_siginfo` from `runtime_proc.claim_signal` and returning `RP_DISPATCH_RAN | RP_DISPATCH_SA_RESTART`, `SA_NOCLDSTOP`/`SA_NOCLDWAIT` encoding on `SIGCHLD`, `RP_SIGMASK_NO_DISPATCH` prelude/epilogue mask updates, defensive null/sentinel handler guards, fork `+1` landing checks via weak `__waffle_fork_longjmp`, and hidden `__waffle_signal_defer_{enter,exit}` hooks for heap-buffered `sendmsg`/`recvmsg` cleanup.
 - `libc-bottom-half/signal/empty.c`: an empty unit, so `-lwasi-emulated-signal` keeps resolving.
 - `libc-bottom-half/sources/waffle-process.c` selects the archive hooks for the command profile, including the signal path for `abort`.
 
@@ -806,7 +806,7 @@ Original Waffle additions:
 Adapted upstream files:
 
 - `libc-bottom-half/headers/public/__header_sys_socket.h`: `MSG_TRUNC` becomes `0x20`, the wire flag, instead of WASI's `RECV_DATA_TRUNCATED`; adds `SO_BROADCAST` (`6`).
-- `libc-top-half/musl/src/network/res_msend.c`: closes descriptors with `close()` instead of `__syscall(SYS_close)` and leaves out the TCP Fast Open branch.
+- `libc-top-half/musl/src/network/res_msend.c`: closes descriptors with `__close_nocancel()` (`close()` before `waffle-v0.4.28`) instead of `__syscall(SYS_close)` and leaves out the TCP Fast Open branch.
 - `libc-top-half/musl/src/network/{lookup_ipliteral,lookup_name,getnameinfo}.c`: scoped IPv6 literals and `getnameinfo` use numeric scope ids only, so `if_nametoindex` and `if_indextoname` stay out.
 - `libc-top-half/musl/src/network/freeaddrinfo.c`: uses WASI's `WEAK_LOCK`/`WEAK_UNLOCK`.
 - `libc-top-half/musl/include/netdb.h`: the `const` attribute applies only to `__h_errno_location`, not to the Preview 1 `h_errno` variable.

@@ -1,6 +1,7 @@
 import { EAGAIN, EFAULT, EINTR, ENOSYS } from "../../core/control/errno.js"
 import {
   RAW_SIGINFO_BYTES,
+  RawSiginfoOffset,
   RestartClass,
   RestartError,
   runInterruptibleImport,
@@ -111,22 +112,26 @@ export interface SignalHandlerBackend {
   dispatchIfDeliverable?(): void
 }
 
-/** Write the 24-byte `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
-function writeRawSiginfo(
-  view: DataView,
-  code: number = SiCode.SI_USER,
-  pid = 0,
-  status = 0,
-  valLo = 0,
-  valHi = 0,
-  overrun = 0,
-): void {
-  dataViewSetInt32(view, 0, code | 0, true)
-  dataViewSetInt32(view, 4, pid | 0, true)
-  dataViewSetInt32(view, 8, status | 0, true)
-  dataViewSetUint32(view, 12, valLo >>> 0, true)
-  dataViewSetUint32(view, 16, valHi >>> 0, true)
-  dataViewSetInt32(view, 20, overrun | 0, true)
+/** One claimed signal's fields; each one the claim does not name is zero. */
+interface RawSiginfoFields {
+  readonly code?: number
+  readonly pid?: number
+  readonly status?: number
+  readonly valLo?: number
+  readonly valHi?: number
+  readonly overrun?: number
+  readonly uid?: number
+}
+
+/** Write the `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
+function writeRawSiginfo(view: DataView, fields: RawSiginfoFields = {}): void {
+  dataViewSetInt32(view, RawSiginfoOffset.CODE, (fields.code ?? SiCode.SI_USER) | 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.PID, (fields.pid ?? 0) | 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.STATUS, (fields.status ?? 0) | 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_LO, (fields.valLo ?? 0) >>> 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHi ?? 0) >>> 0, true)
+  dataViewSetInt32(view, RawSiginfoOffset.OVERRUN, (fields.overrun ?? 0) | 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.UID, (fields.uid ?? 0) >>> 0, true)
 }
 
 /** Validate and split `runtime_proc.signal(signal, mode)` into `(baseMode, chldFlags)`. */
@@ -206,21 +211,20 @@ interface ClaimedManagedQueuedSignal {
 
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
-/** Today's 24-byte record carries the sender and value; the sender uid reaches only `signalfd`. */
+/** A queued signal's record: its sender's pid, uid and value, or its timer's id and overrun. */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedQueuedSignal): void {
   if (queued.code !== SiCode.SI_TIMER) {
-    writeRawSiginfo(view, queued.code, queued.pid, 0, queued.value)
+    const { code, pid, uid, value } = queued
+    writeRawSiginfo(view, { code, pid, uid, valLo: value })
     return
   }
-  writeRawSiginfo(
-    view,
-    queued.code,
-    queued.timerId,
-    0,
-    queued.sivalLo,
-    queued.sivalHi,
-    queued.overrun,
-  )
+  writeRawSiginfo(view, {
+    code: queued.code,
+    pid: queued.timerId,
+    valLo: queued.sivalLo,
+    valHi: queued.sivalHi,
+    overrun: queued.overrun,
+  })
 }
 
 function writeClaimedSiginfo(
@@ -235,7 +239,7 @@ function writeClaimedSiginfo(
   }
   if (claimed.signal === Signal.SIGCHLD) {
     const info = unpackSigchldInfo(claimed.sigchldInfoWord)
-    writeRawSiginfo(view, info.code, info.pid, info.status)
+    writeRawSiginfo(view, { code: info.code, pid: info.pid, status: info.status })
     return
   }
   writeRawSiginfo(view)
