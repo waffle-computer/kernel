@@ -13,6 +13,12 @@ import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../testing/browser-tm
  * this limit; the discovery tests run the same command.
  */
 const MATRIX_LIMIT_MS = 45_000
+/** Suites whose own pace is the test, so nothing may run beside them. */
+const TIMING_SENSITIVE_RUNNERS = [
+  "tests/asset-load-recovery-browser-runner.ts",
+  "tests/notification-fairness-browser-runner.ts",
+  "tests/notification-race-browser-runner.ts",
+]
 setDefaultTimeout(testCap(1, MATRIX_LIMIT_MS))
 
 const runners = [
@@ -487,6 +493,8 @@ async function discoverCommands(
   failures: unknown
   failed: boolean
   peakConcurrency: number
+  /** Commands that no other command overlapped. */
+  alone: string[]
   storagePorts: { command: string[]; port: string | null }[]
 }> {
   const root = await mkdtemp(join(tmpdir(), "waffle-native-discovery-"))
@@ -505,12 +513,17 @@ async function discoverCommands(
 import { appendFileSync, writeFileSync } from "node:fs";
 let active = 0;
 let peak = 0;
+const running = new Set();
+const beside = new Set();
 export async function runBrowserSuite(command, options) {
   active++;
   if (active > peak) {
     peak = active;
     writeFileSync("peak-concurrency.txt", String(peak));
   }
+  const run = {};
+  running.add(run);
+  if (running.size > 1) for (const other of running) beside.add(other);
   appendFileSync("commands.jsonl", JSON.stringify(command.slice(1)) + "\\n");
   appendFileSync(
     "storage-ports.jsonl",
@@ -518,6 +531,8 @@ export async function runBrowserSuite(command, options) {
   );
   await Bun.sleep(5);
   active--;
+  running.delete(run);
+  if (!beside.delete(run)) appendFileSync("alone.jsonl", JSON.stringify(command.slice(1)) + "\\n");
   const exactFailures = process.env.MATRIX_FAIL_COMMANDS
     ? JSON.parse(process.env.MATRIX_FAIL_COMMANDS)
     : [];
@@ -570,6 +585,8 @@ export async function runBrowserSuite(command, options) {
           .split("\n")
           .map((line) => JSON.parse(line))
       : []
+    const aloneFile = Bun.file(join(root, "alone.jsonl"))
+    const alone = (await aloneFile.exists()) ? (await aloneFile.text()).trimEnd().split("\n") : []
     const peakFile = Bun.file(join(root, "peak-concurrency.txt"))
     const peakConcurrency = (await peakFile.exists()) ? Number(await peakFile.text()) : 0
     const failures: unknown = JSON.parse(await readFile(join(root, "failures.json"), "utf8"))
@@ -578,6 +595,7 @@ export async function runBrowserSuite(command, options) {
       failures,
       failed: result.exitCode !== 0,
       peakConcurrency,
+      alone,
       storagePorts,
     }
   } finally {
@@ -736,6 +754,12 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(serial.peakConcurrency).toBeGreaterThan(1)
   expect(serial.peakConcurrency).toBeLessThanOrEqual(4)
   expect(reporter.peakConcurrency).toBe(3)
+  for (const runner of TIMING_SENSITIVE_RUNNERS) {
+    const commands = full.commands.filter((command) => command.includes(runner))
+    expect(commands.length).toBeGreaterThan(0)
+    for (const run of [full, serial])
+      expect(commands.filter((command) => !run.alone.includes(command))).toEqual([])
+  }
 })
 
 test.concurrent("a configured STORAGE_TEST_PORT keeps storage Chromium and Firefox paired and stays scoped to storage", async () => {
