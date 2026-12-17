@@ -21,7 +21,7 @@ const decoder = new TextDecoder()
 /** Native Linux is the oracle: the crate built for the host prints the C fixtures' lines. */
 async function checkNative(directory: string) {
   const target = join(directory, "native")
-  await runOwned(["cargo", "build", "--locked", "--offline", "--release"], {
+  await runOwned(["cargo", "build", "--locked", "--release"], {
     cwd: RUST_PARITY_CRATE,
     env: { ...process.env, CARGO_TARGET_DIR: target },
   })
