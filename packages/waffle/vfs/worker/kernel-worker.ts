@@ -39,7 +39,7 @@ import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import type { OwnerLossReason, StorageErrorDetail } from "../runtime-error.js"
+import type { OwnerLoss, OwnerLossReason, StorageErrorDetail } from "../runtime-error.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -290,8 +290,13 @@ export class VfsKernelWorkerHost {
   private initPromise: Promise<void> | undefined
   /** Where the diskfs root at `/` is stored, once it mounted. */
   private rootBackend: "opfs" | "memory" | undefined
-  /** An OPFS I/O Worker lost before startup finished; `init` fails with it. */
-  private startupLoss: Error | undefined
+  /**
+   * A volume lost before startup finished; `init` fails with its error. `reason` is set when the
+   * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
+   */
+  private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
+  /** The storage loss that failed `init`. The page hears it just before the reply that fails `init`. */
+  private failedInitLoss: OwnerLoss | undefined
   /** A takeover is settling which disks it closes: no further diskfs mount attaches. */
   private mountsHeld = false
   private readonly attachingMounts = new Set<Promise<MountInfo>>()
@@ -579,6 +584,7 @@ export class VfsKernelWorkerHost {
       // closes and replies first.
       if (req.type === KernelRequestType.INIT && !handled.response.ok) {
         await this.takeover?.settled()
+        this.reportFailedInitLoss()
       }
       await deliverHandledRequest(handled, deliver)
       return handled
@@ -1179,20 +1185,27 @@ export class VfsKernelWorkerHost {
       if (!mounts.some((m) => m.at === "/tmp")) {
         await mkdirPath(this.engine, "/tmp", true, 0o1777).catch(() => {})
       }
-      if (this.startupLoss) throw this.startupLoss
+      if (this.startupLoss) throw this.startupLoss.error
     } catch (error) {
-      const failure = this.startupLoss ?? error
-      if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
-      try {
-        await this.retireHostMounts()
-      } catch (cleanup) {
-        const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
-        if (isVfsErrnoError(failure)) throw new VfsErrnoError(failure.errno, message)
-        throw new AggregateError([failure, cleanup], message)
-      }
+      const loss = this.startupLoss
+      const failure = await this.retireFailedInit(loss?.error ?? error)
+      if (loss?.reason) this.failedInitLoss = { reason: loss.reason, message: failure.message }
       throw failure
     }
     this.initialized = true
+  }
+
+  /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
+  private async retireFailedInit(failure: unknown): Promise<Error> {
+    if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+    try {
+      await this.retireHostMounts()
+    } catch (cleanup) {
+      const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
+      if (isVfsErrnoError(failure)) return new VfsErrnoError(failure.errno, message)
+      return new AggregateError([failure, cleanup], message)
+    }
+    return failure instanceof Error ? failure : new Error(String(failure))
   }
 
   private async mountOne(
@@ -1399,7 +1412,7 @@ export class VfsKernelWorkerHost {
           return
         }
         // A startup mount still waiting on a workspace lock fails with the same error.
-        this.startupLoss ??= error
+        this.startupLoss ??= reason ? { error, reason } : { error }
         this.lifetime.abort(error)
       },
     }
@@ -1409,6 +1422,18 @@ export class VfsKernelWorkerHost {
   private reportOwnerLost(message: string, reason?: OwnerLossReason): void {
     if (this.disposed) return
     this.emitEvent?.({ type: "owner-lost", message, ...(reason ? { reason } : {}) })
+  }
+
+  /**
+   * Report the storage loss that failed `init`, unless a takeover already reported the runtime lost.
+   * A report that cannot be sent leaves the reply to say why `init` failed.
+   */
+  private reportFailedInitLoss(): void {
+    if (!this.failedInitLoss || this.takeover?.takenOver) return
+    const { message, reason } = this.failedInitLoss
+    try {
+      this.reportOwnerLost(message, reason)
+    } catch {}
   }
 
   /** The storage park coordinator, loaded with the first park: a kernel that never parks skips it. */

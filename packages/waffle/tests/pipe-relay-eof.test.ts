@@ -108,7 +108,9 @@ test("reads and polls recheck the writer slot across last close and reuse", () =
   expectDrained(reader)
 })
 
-test("the last byte prevents EOF in the source, in flight, staged and in another reader", () => {
+// A read waits out a byte in flight, so pipe-relay-inflight-readiness.test.ts covers that from
+// another thread.
+test("the last byte prevents EOF in the source, staged and in another reader", () => {
   const { pipe, page, reader, writer } = inheritedPipe()
   const other = reader.forProcess(4)
   const output = new Uint8Array(1)
@@ -117,10 +119,6 @@ test("the last byte prevents EOF in the source, in flight, staged and in another
   writer.close()
   expect(reader.readiness()).toMatchObject(pending)
   expect(reader.tryRead([output])).toBe(again)
-  // The relay has consumed the source but has yet to publish its staged count.
-  page.pause("relay.staged", () => {
-    expect(reader.tryRead([output])).toBe(again)
-  })
   page.pause("relay.deliver", () => {
     expect(reader.readiness()).toMatchObject(pending)
     expect(reader.tryRead([output])).toBe(again)
