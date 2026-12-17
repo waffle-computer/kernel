@@ -2,7 +2,9 @@
  * The leader liveness lock of one leadership: held exclusively while the leader wants it, so
  * followers waiting on it in shared mode learn when the leader page is gone. See ADR 013.
  */
+import { workspaceLockName } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
+import { leaderLockName } from "./presence-protocol.js"
 
 /** First wait before asking again for a lock the browser refused; it doubles on each refusal. */
 export const LIVENESS_RETRY_MS = 50
@@ -52,6 +54,28 @@ export function holdLock(
       else granted.reject(error)
     })
   return granted.promise
+}
+
+/**
+ * Whether no page runs `workspace`: no runtime holds its storage and no leader its liveness lock.
+ * `false` when the browser refuses to answer. The answer may be stale once it arrives, so it
+ * only decides when to start, never who owns the storage. A shared hold of the liveness lock is
+ * a follower that has just learned its leader is gone, not a leader.
+ */
+export async function nobodyRuns(
+  locks: Pick<LockManager, "query">,
+  workspace: string,
+): Promise<boolean> {
+  const names: readonly (string | undefined)[] = [
+    workspaceLockName(workspace),
+    leaderLockName(workspace),
+  ]
+  try {
+    const { held = [] } = await locks.query()
+    return !held.some((lock) => lock.mode === "exclusive" && names.includes(lock.name))
+  } catch {
+    return false
+  }
 }
 
 export const isAbortError = (error: unknown): boolean =>

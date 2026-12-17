@@ -1085,6 +1085,7 @@ function adoptedShellRoot(fatal: boolean) {
   registry.register("fixture", { module, adapter: "fixture" })
   const stopped: string[] = []
   const children = new Map<number, Worker>()
+  const childStop = Promise.withResolvers<void>()
   const broker = new BrowserProcessBroker({
     reservations: testReservations(),
     identities,
@@ -1106,6 +1107,7 @@ function adoptedShellRoot(fatal: boolean) {
       children.set(context.pid, child)
       return {
         async terminate() {
+          await childStop.promise
           await child.terminate()
           stopped.push(`child ${context.pid}`)
         },
@@ -1142,6 +1144,7 @@ function adoptedShellRoot(fatal: boolean) {
     worker.on("error", (error) => events.push({ kind: "error", error }))
   }
   cleanups.push(async () => {
+    childStop.resolve()
     Atomics.store(gate, 0, 1)
     Atomics.notify(gate, 0)
     await worker?.terminate()
@@ -1155,7 +1158,9 @@ function adoptedShellRoot(fatal: boolean) {
       await new Promise<void>((resolve) => (arrived = resolve))
     }
   }
-  return { broker, transport, rootPid, gate, stopped, next, notices, start }
+  /** Let killed children finish stopping; until then, the root's wait for its job stays blocked. */
+  const allowChildStop = () => childStop.resolve()
+  return { broker, transport, rootPid, gate, stopped, allowChildStop, next, notices, start }
 }
 for (const fatal of [false, true])
   test(`adopted shell root keeps handled TERM through owned-job CLEANUP and real worker retirement (fatal=${fatal})`, async () => {
@@ -1179,7 +1184,9 @@ for (const fatal of [false, true])
     Atomics.store(shell.gate, 0, 1)
     Atomics.notify(shell.gate, 0)
     await shell.next("waiting")
+    // Published while the first TERM is still pending, so the two merge into one delivery.
     await shell.broker.kill(shell.rootPid, 15)
+    shell.allowChildStop()
     if (fatal) {
       await shell.broker.kill(shell.rootPid, 9)
       expect(await shell.next("fatal")).toMatchObject({ signal: 9 })

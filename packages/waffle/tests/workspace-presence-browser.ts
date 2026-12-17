@@ -12,6 +12,8 @@ import {
   type SharedTerminal,
   type WorkspacePresence,
 } from "../workspaces.js"
+import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
+import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 
@@ -39,6 +41,10 @@ export interface PresencePageApi {
   create(name: string): Promise<string>
   /** Join the workspace; the page starts a persistent filesystem on it when it leads. */
   join(id: string): void
+  /** Join with a window for `here` longer than any test, so only the lock query can end it. */
+  joinPatiently(id: string): void
+  /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
+  waitUntilFree(id: string, timeoutMs: number): Promise<void>
   /**
    * Resolves once this page settles in `role`, or rejects after `timeoutMs`: a leader once its
    * runtime is ready, a follower once its leader's runtime is (it waits on nothing).
@@ -62,6 +68,8 @@ export interface PresencePageApi {
   resumeMirror(): void
 }
 
+/** A window for `here` no test outlives. */
+const ENDLESS_MS = 600_000
 let joined = ""
 let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
@@ -170,18 +178,35 @@ function leading(): SharedFilesystem {
   return filesystem
 }
 
+function take(id: string, membership: WorkspacePresence): void {
+  joined = id
+  presence = membership
+  presence.onChange = () => {
+    changes++
+    serveFollowers()
+    watchView()
+  }
+}
+
 const pageApi: PresencePageApi = {
   async create(name) {
     return (await workspaces.create({ name })).id
   },
 
   join(id) {
-    joined = id
-    presence = joinWorkspace(id, { start })
-    presence.onChange = () => {
-      changes++
-      serveFollowers()
-      watchView()
+    take(id, joinWorkspace(id, { start }))
+  },
+
+  joinPatiently(id) {
+    const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS }
+    take(id, new PagePresence(id, { start }, host))
+  },
+
+  async waitUntilFree(id, timeoutMs) {
+    const deadline = performance.now() + timeoutMs
+    while (!(await nobodyRuns(navigator.locks, id))) {
+      if (performance.now() > deadline) throw new Error(`Workspace ${id} is still held`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
     }
   },
 

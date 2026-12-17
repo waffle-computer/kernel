@@ -360,8 +360,11 @@ export class OwnerThreads {
   /**
    * The owner orders the last logical-member check against new spawns. Only a granted
    * image of this exact incarnation can cross the boundary. The caller supplies no tid.
+   * From this turn the process cells hold the caller's mask and pending signals, so a signal
+   * sent before the commit meets the mask the new image starts with. `pending` is the set
+   * pending on a secondary caller itself.
    */
-  sealExec(handle: DirectoryHandle, key: number, epoch: number): void {
+  sealExec(handle: DirectoryHandle, key: number, epoch: number, pending = 0n): void {
     const set = this.#processes.get(handle.pid)
     const caller = set?.images.get(key)
     const row = liveRow(handle)
@@ -388,7 +391,8 @@ export class OwnerThreads {
     if (!claimArbiterExecing(row.signals.arbiter, caller.tid))
       throw new ProcessError(ProcessErrno.SRCH, "process is exiting")
     this.#copies.get(set)?.cancel()
-    fenceSignalClaims(row.signals.signalState)
+    const { signals } = caller
+    fenceSignalClaims(row.signals.signalState, signals && { mask: signals.mask, pending })
     set.reserved.clear()
     this.settlePermits(handle.pid, row)
   }

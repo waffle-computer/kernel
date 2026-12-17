@@ -44,9 +44,11 @@ import {
 /** Shared ABI: cell zero is reserved; signal numbers 1..64 index their own cell. Each cell holds
  * the signal's disposition, its one pending delivery, and whether the process's signal mask
  * blocks it. All three share the cell so a single CAS observes them together: no stale view
- * of one can authorize a terminal claim on another. Every delivery, disposition change, mask
- * change and exec reset goes through `updateCell`; only SIGKILL and the explicit
- * `default_signal` import end a process without it. */
+ * of one can authorize a terminal claim on another. Every change that can deliver a signal (a
+ * delivery, a disposition change, an unblocking or an exec reset) goes through `deliverCell`,
+ * which returns any default action it claims; only SIGKILL and the explicit `default_signal`
+ * import end a process without it. Every other change goes through `updateCell`, which claims
+ * nothing. */
 export const SignalDisposition = objectFreeze({ DEFAULT: 0, IGNORE: 1, HANDLE: 2 })
 export const SIGNAL_PENDING = 4
 export const SIGNAL_BLOCKED = 8
@@ -205,36 +207,55 @@ function claimsStopAction(signal: number, cell: number): boolean {
     stopsByDefault(signal)
   )
 }
+interface CellChange {
+  readonly previous: number
+  readonly next: number
+}
 /**
- * Replace one cell with `update(previous)` in a single CAS. When the updated cell meets
- * `claimsDefaultAction` or `claimsStopAction`, the same CAS consumes the delivery so a delivery
- * authorizes at most one default action. A change that neither alters the cell nor claims needs no CAS.
+ * Replace one cell with `update(previous)` in a single CAS, leaving a sealed cell alone. It never
+ * claims a default action: a delivery this change leaves pending waits for the `deliverCell` that
+ * acts on it. A change that does not alter the cell needs no CAS.
  */
 function updateCell(
   state: ControlCells,
   signal: number,
   update: (previous: number) => number,
-  protectedInit = false,
-): {
-  readonly previous: number
-  readonly next: number
-  readonly fatal: boolean
-  readonly stop: boolean
-} {
+): CellChange {
   for (;;) {
     const previous = controlLoad(state, signal)
-    if (previous & SIGNAL_SEALED) {
-      return { previous, next: previous, fatal: false, stop: false }
-    }
-    const updated = update(previous)
+    const next = previous & SIGNAL_SEALED ? previous : update(previous)
+    if (next === previous || controlCasCommitted(state, signal, previous, next))
+      return { previous, next }
+  }
+}
+/** A change and the default action its CAS claimed. The caller must carry the action out. */
+interface CellDelivery extends CellChange {
+  readonly fatal: boolean
+  readonly stop: boolean
+}
+/**
+ * `updateCell` for a change that can deliver the signal. When the updated cell meets
+ * `claimsDefaultAction` or `claimsStopAction`, the same CAS consumes the delivery, so a delivery
+ * authorizes at most one default action, and the caller gets it in `fatal` or `stop`. A change
+ * that does not alter the cell delivers nothing: what an exec seal leaves pending and unblocked
+ * stays there for the exec reset.
+ */
+function deliverCell(
+  state: ControlCells,
+  signal: number,
+  update: (previous: number) => number,
+  protectedInit = false,
+): CellDelivery {
+  for (;;) {
+    const previous = controlLoad(state, signal)
+    const updated = previous & SIGNAL_SEALED ? previous : update(previous)
+    if (updated === previous) return { previous, next: previous, fatal: false, stop: false }
     const fatal = !protectedInit && claimsDefaultAction(signal, updated)
     const stop = !protectedInit && !fatal && claimsStopAction(signal, updated)
     const next = fatal || stop ? updated & ~SIGNAL_ANY_PENDING : updated
-    if (
-      (next === previous && !fatal && !stop) ||
-      controlCasCommitted(state, signal, previous, next)
-    )
-      return { previous, next, fatal, stop }
+    // A claim can put back the very value it read. It still needs the CAS, which orders it
+    // against every other writer of the cell.
+    if (controlCasCommitted(state, signal, previous, next)) return { previous, next, fatal, stop }
   }
 }
 /** Clear only `SIGNAL_PENDING` on one signal cell (e.g. opposing stop/continue generation). */
@@ -278,7 +299,7 @@ export const SignalDispositionOutcome = objectFreeze({
 export type SignalDispositionOutcome =
   (typeof SignalDispositionOutcome)[keyof typeof SignalDispositionOutcome]
 /** What publishing a signal to a process did. `SEALED` is internal to delivery: callers see
- * `SETTLED`. */
+ * `SETTLED`. Only a signal an image sends itself is `FENCED`: an exec sealed the image first. */
 export const SignalAction = objectFreeze({
   DEFAULT: "default",
   STOP: "stop",
@@ -286,6 +307,7 @@ export const SignalAction = objectFreeze({
   HANDLED: "handled",
   BLOCKED: "blocked",
   SEALED: "sealed",
+  FENCED: "fenced",
   SETTLED: "settled",
 } as const)
 export type SignalAction = (typeof SignalAction)[keyof typeof SignalAction]
@@ -311,22 +333,27 @@ export function applySignalDisposition(
   const kept = keepsPending(signal, disposition)
     ? SIGNAL_ANY_PENDING | SIGNAL_DISPOSITION_PRESERVED
     : SIGNAL_DISPOSITION_PRESERVED
-  const { fatal, stop } = updateCell(state, signal, (previous) => disposition | (previous & kept))
+  const { fatal, stop } = deliverCell(state, signal, (previous) => disposition | (previous & kept))
   if (interrupt && disposition !== SignalDisposition.HANDLE) releaseHint(state, signal, interrupt)
   else if (interrupt) rearmPendingSignal(state, interrupt)
   if (fatal) return SignalDispositionOutcome.FATAL
   return stop ? SignalDispositionOutcome.STOP : SignalDispositionOutcome.NONE
 }
-/** The caller must synchronously claim the default terminal outcome when this returns true. */
+/**
+ * `applySignalDisposition` for a host without job control: it cannot carry out a stop, so a
+ * change that makes one due throws `ENOTSUP`. The caller must synchronously claim the default
+ * terminal outcome when this returns true.
+ */
 export function setSignalDisposition(
   state: ControlCells,
   signal: number,
   disposition: number,
   interrupt?: ControlCells,
 ): boolean {
-  return (
-    applySignalDisposition(state, signal, disposition, interrupt) === SignalDispositionOutcome.FATAL
-  )
+  const outcome = applySignalDisposition(state, signal, disposition, interrupt)
+  if (outcome === SignalDispositionOutcome.STOP)
+    throw new ProcessError(ProcessErrno.NOTSUP, "a stop signal became due without job control")
+  return outcome === SignalDispositionOutcome.FATAL
 }
 
 /** Every signal a handler or mask can take: all but `SIGKILL`, `SIGSTOP` and the unowned cells. */
@@ -418,8 +445,10 @@ export function changeSignalMask(
       next,
       fatal: claimsFatal,
       stop: claimsStop,
-    } = updateCell(state, signal, (cell) => {
-      if (blocked === undefined || unblockable) return cell
+    } = deliverCell(state, signal, (cell) => {
+      // An exec seal froze the mask the new image starts with; the old image no longer changes it.
+      const frozen = (cell & SIGNAL_CLAIM_FENCED) !== 0
+      if (blocked === undefined || unblockable || frozen) return cell
       return blocked ? cell | SIGNAL_BLOCKED : unblockedCell(signal, cell)
     })
     if (previous & SIGNAL_BLOCKED) previousMask |= bit
@@ -428,10 +457,10 @@ export function changeSignalMask(
       clearedQueuedSignals ??= []
       clearedQueuedSignals.push(signal)
     }
-    if (!(previous & SIGNAL_BLOCKED) || next & SIGNAL_BLOCKED) continue
-    if (isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
     if (claimsFatal) fatal ||= signal
     if (claimsStop) stop ||= signal
+    const unblocks = (previous & SIGNAL_BLOCKED) !== 0 && (next & SIGNAL_BLOCKED) === 0
+    if (unblocks && isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
   }
   return {
     previous: previousMask,
@@ -483,17 +512,39 @@ export function initializeSpawnSignals(
   changeSignalMask(child, SignalMaskHow.SETMASK, init?.signalMask ?? parentMask)
 }
 
+/** The signal state of a secondary that calls exec. Main's is already in the process cells. */
+export interface ExecCallerSignals {
+  readonly mask: bigint
+  /** Signals pending on the thread itself, sent by `thread_kill`. */
+  readonly pending: bigint
+}
+
 /**
- * Order each old-image claim against the exec seal on the exact word it compares.
+ * The cell the exec seal installs. The caller becomes the process's only thread, so its mask
+ * replaces main's and its own pending signals join the process's, as after Linux's `de_thread`.
+ * A delivery its mask leaves unblocked stays pending for the exec reset to act on.
+ */
+function sealedExecCell(signal: number, cell: number, caller?: ExecCallerSignals): number {
+  if (!caller) return cell | SIGNAL_CLAIM_FENCED
+  const bit = signalBit(signal)
+  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_PENDING
+  const blocked = (caller.mask & bit) !== 0n
+  const masked = blocked ? pending | SIGNAL_BLOCKED : unblockedCell(signal, pending)
+  return masked | SIGNAL_CLAIM_FENCED
+}
+
+/**
+ * Order each old-image claim against the exec seal on the exact word it compares, and install
+ * a secondary caller's mask and pending signals in the same write.
  * Publication, including default fatal and job control actions, stays live throughout.
  */
-export function fenceSignalClaims(state: ControlCells): void {
+export function fenceSignalClaims(state: ControlCells, caller?: ExecCallerSignals): void {
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal) || signal === Signal.SIGKILL || signal === Signal.SIGSTOP) continue
     for (;;) {
       const cell = controlLoad(state, signal)
       if (cell & (SIGNAL_SEALED | SIGNAL_CLAIM_FENCED)) break
-      if (controlCasCommitted(state, signal, cell, cell | SIGNAL_CLAIM_FENCED)) break
+      if (controlCasCommitted(state, signal, cell, sealedExecCell(signal, cell, caller))) break
     }
   }
 }
@@ -717,7 +768,7 @@ function resetExecCell(
   signal: number,
   interrupt: ControlCells,
 ): SignalDispositionOutcome {
-  const { previous, fatal, stop } = updateCell(state, signal, (cell) =>
+  const { previous, fatal, stop } = deliverCell(state, signal, (cell) =>
     (cell & DISPOSITION_MASK) === SignalDisposition.HANDLE
       ? execTransitionUpdatedCell(signal, cell)
       : cell & ~SIGNAL_CLAIM_FENCED,
@@ -728,26 +779,29 @@ function resetExecCell(
   return stop ? SignalDispositionOutcome.STOP : SignalDispositionOutcome.NONE
 }
 
-/** Publish one delivery through `updateCell`. A blocked signal stays pending whatever its
+/** Publish one delivery through `deliverCell`. A blocked signal stays pending whatever its
  * disposition, as on Linux, since the disposition may change before it is unblocked; an
  * unblocked ignored one is discarded. An unblocked terminating default is published and
  * consumed by the same CAS, which authorizes the caller's claim. SIGKILL is not a cell
- * delivery: it cannot be blocked, ignored or handled, and always claims. */
+ * delivery: it cannot be blocked, ignored or handled, and always claims. With `fromImage` the
+ * same CAS refuses a cell an exec seal has fenced (`requestSelfSignal`). */
 export function publishSignal(
   state: ControlCells,
   signal: number,
   protectedInit = false,
+  fromImage = false,
 ): PublishedSignalAction {
   checkedSignalNumber(signal)
   if (signal === Signal.SIGKILL) return protectedInit ? SignalAction.IGNORE : SignalAction.DEFAULT
   if (signal === Signal.SIGSTOP) return protectedInit ? SignalAction.IGNORE : SignalAction.STOP
-  const { previous, fatal, stop } = updateCell(
+  const { previous, fatal, stop } = deliverCell(
     state,
     signal,
     (cell) => {
       const disposition = cell & DISPOSITION_MASK
       if (disposition > SignalDisposition.HANDLE)
         throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
+      if (fromImage && (cell & SIGNAL_CLAIM_FENCED) !== 0) return cell
       if (protectedInit && disposition === SignalDisposition.DEFAULT && signal !== Signal.SIGCHLD) {
         return cell
       }
@@ -757,6 +811,7 @@ export function publishSignal(
     protectedInit,
   )
   if (previous & SIGNAL_SEALED) return SignalAction.SEALED
+  if (fromImage && (previous & SIGNAL_CLAIM_FENCED) !== 0) return SignalAction.FENCED
   if (fatal) return SignalAction.DEFAULT
   if (stop) return SignalAction.STOP
   const disposition = previous & DISPOSITION_MASK
@@ -767,7 +822,7 @@ export function publishSignal(
   return disposition === SignalDisposition.HANDLE ? SignalAction.HANDLED : SignalAction.IGNORE
 }
 /**
- * Publish one POSIX timer notification (`SIGNAL_QUEUED_PENDING`) through `updateCell`.
+ * Publish one POSIX timer notification (`SIGNAL_QUEUED_PENDING`) through `deliverCell`.
  * Ignored and default-ignore dispositions take the rejection transition even when blocked
  * (`keepsPending` is false), matching POSIX/Linux `posix-timers.c`.
  */
@@ -779,7 +834,7 @@ export function publishTimerPendingBit(
   checkedSignalNumber(signal)
   if (signal === Signal.SIGKILL) return SignalAction.DEFAULT
   if (signal === Signal.SIGSTOP) return SignalAction.STOP
-  const { previous, next, fatal, stop } = updateCell(state, signal, (cell) => {
+  const { previous, next, fatal, stop } = deliverCell(state, signal, (cell) => {
     const disposition = cell & DISPOSITION_MASK
     if (disposition > SignalDisposition.HANDLE)
       throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
@@ -1156,6 +1211,31 @@ export function requestSignal(
   localSignal = false,
   protectedInit = false,
 ): SignalRequestResult {
+  return deliverRequest(transport, signal, localSignal, protectedInit, false)
+}
+
+/**
+ * `requestSignal` for a signal an image sends itself from its own Worker. Once an exec is sealed
+ * the cells belong to the new image, with its caller's mask, while the old main image can still
+ * run. Its signal is then refused (`FENCED`): Linux ends that thread and drops what is pending on
+ * it alone. The CAS that publishes the signal makes the check, so a seal comes before it or after.
+ */
+export function requestSelfSignal(
+  transport: SignalTransport,
+  signal: number,
+  localSignal = false,
+  protectedInit = false,
+): SignalRequestResult {
+  return deliverRequest(transport, signal, localSignal, protectedInit, true)
+}
+
+function deliverRequest(
+  transport: SignalTransport,
+  signal: number,
+  localSignal: boolean,
+  protectedInit: boolean,
+  fromImage: boolean,
+): SignalRequestResult {
   checkedSignalNumber(signal)
   const settled = readOutcome(transport.outcome)
   if (settled) {
@@ -1168,10 +1248,11 @@ export function requestSignal(
   }
   if (isJobControlSignal(signal))
     throw new ProcessError(ProcessErrno.NOTSUP, "job control signals require a process owner")
-  const action = publishSignal(transport.signalState, signal, protectedInit)
+  const action = publishSignal(transport.signalState, signal, protectedInit, fromImage)
   if (action === SignalAction.SEALED)
     return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
-  if (action === SignalAction.IGNORE) return { action, outcome: readOutcome(transport.outcome) }
+  if (action === SignalAction.IGNORE || action === SignalAction.FENCED)
+    return { action, outcome: readOutcome(transport.outcome) }
   // A blocked signal stays pending without setting `interrupt` or claiming an outcome,
   // but wakes `park` so a caller blocked in `sigtimedwait` observes it immediately.
   if (action === SignalAction.BLOCKED) {

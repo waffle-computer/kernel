@@ -90,14 +90,16 @@ interface Subscriber {
   readonly receive: (data: unknown) => void
 }
 
-type Locks = Pick<LockManager, "request">
+export type PageLocks = Pick<LockManager, "request" | "query">
 
 export interface PageOptions {
   readonly visible?: boolean
   readonly revision?: number
   readonly park?: StorageParkPolicy
   /** Wrap the page's lock manager, to refuse or observe its requests. */
-  readonly locks?: (page: Locks) => Locks
+  readonly locks?: (page: PageLocks) => PageLocks
+  /** How long a joining page waits for `here` while the workspace's locks are held. */
+  readonly probeWindowMs?: number
 }
 
 /** The origin: its locks, its channels, and the pages open on it. */
@@ -136,6 +138,8 @@ export class TestPage {
   failStart: Error | undefined
   /** The next start fails with this error once its runtime holds storage, as a mount would. */
   failOpen: Error | undefined
+  /** Work a start does before its runtime asks for storage, as booting its kernel Worker is. */
+  beforeStorage: Promise<void> | undefined
   /** Work the app's start still does after the runtime is ready. */
   afterReady: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
@@ -169,7 +173,7 @@ export class TestPage {
         // The page's own id is its name; each view it opens later gets a fresh one.
         newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
         revision: options.revision ?? PRESENCE_REVISION,
-        probeWindowMs: 30,
+        probeWindowMs: options.probeWindowMs ?? 30,
         suspendedLeaderMs: 150,
         livenessRetryMs: 2,
       },
@@ -239,6 +243,7 @@ export class TestPage {
       return runtime
     }
     try {
+      await this.beforeStorage
       await runtime.open(startup)
       await this.afterReady
     } catch (error) {

@@ -336,7 +336,8 @@ sends to itself is taken at its next delivery point, like one from another threa
 | Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                    |
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
 | `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
-| The process selected its exit or sealed an exec                                    | `0`, nothing is sent         |
+| The process selected its exit                                                      | `0`, nothing is sent         |
+| The process sealed an exec                                                         | `-ESRCH`                     |
 | No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                     |
 | Otherwise                                                                          | `0`                          |
 
@@ -1497,9 +1498,10 @@ Signal numbers use Linux numbering: `1..31` and `34..64`; `32` and `33` are inva
 Stop signals `19..22` (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) and `SIGCONT` (`18`) are
 supported across process-owner logical processes. All `runtime_proc` errors, including `signal`
 registration, use negative WASI errno: `-28` (`EINVAL`) for invalid numbers/dispositions (including
-setting `SIGKILL` or `SIGSTOP` to ignore/handle) and `-58` (`ENOTSUP`) when `default_signal`
-(or Phase 1 fork-child self `SIGSTOP`) cannot perform a stop action on an ownerless process or
-a hidden Phase 1 fork child.
+setting `SIGKILL` or `SIGSTOP` to ignore/handle) and `-58` (`ENOTSUP`) when a stop action cannot
+be performed on an ownerless process or a hidden Phase 1 fork child: from `default_signal`, from a
+fork child's own `SIGSTOP`, or from a `signal` or `signal_mask` call that makes a pending stop
+signal due.
 An executor without a signal adapter returns `-52` (`ENOSYS`), not a Linux errno.
 `signal(0,0)` dequeues a handled signal; `signal(0,4)` checks fatal state without
 consuming a delivery. Modes `0`, `1`, `2`, `3` select default, ignore, handler and
@@ -1662,6 +1664,12 @@ own mask blocks, as Linux's `sigpending` does. A secondary's write to a pipe wit
 raising `SIGPIPE`, and terminal background checks treat a secondary as blocking `SIGTTIN` and
 `SIGTTOU`, whatever its mask holds. A child's starting mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement).
+
+When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
+the signals pending on the thread join those pending on the process, as on Linux. Signals pending
+on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
+exec closes the old image, so a signal sent before the new program starts already meets its mask.
+A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member
 creates. Both always report every catchable signal blocked: blocking more succeeds and trying to

@@ -10,7 +10,13 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { RuntimeStartupObserver } from "../runtime-bridge.js"
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
-import { isAbortError, holdLock, LeaderLiveness, LIVENESS_RETRY_MS } from "./leader-liveness.js"
+import {
+  isAbortError,
+  holdLock,
+  LeaderLiveness,
+  LIVENESS_RETRY_MS,
+  nobodyRuns,
+} from "./leader-liveness.js"
 import type { JsonValue, RuntimeView } from "../public/types.js"
 import { pageLifecycle, StorageChange, type PageLifecycle } from "./page-lifecycle.js"
 import {
@@ -31,7 +37,7 @@ import { ViewRevokeReason } from "./view-revoke.js"
 export const PresenceRole = Object.freeze({
   /** Asking whether another page leads. */
   Joining: "joining",
-  /** No page answered and this page is visible: its runtime is starting. */
+  /** No page leads as far as this visible page can tell: its runtime is starting. */
   Starting: "starting",
   /** Another page leads; this page waits for that leader to go. */
   Follower: "follower",
@@ -132,7 +138,7 @@ export type PresenceChannel<Message = PresenceMessage> = PageChannel<Message>
 
 /** What presence uses of the page. Tests pass their own; `joinWorkspace` passes the page's. */
 export interface PresenceHost {
-  readonly locks: Pick<LockManager, "request">
+  readonly locks: Pick<LockManager, "request" | "query">
   readonly lifecycle: Pick<PageLifecycle, "visible" | "observe">
   /** Open the channel named `name`, calling `receive` with every message another page posts. */
   channel<Message = PresenceMessage>(
@@ -141,7 +147,7 @@ export interface PresenceHost {
   ): PresenceChannel<Message>
   newId(): string
   readonly revision: number
-  /** How long a joining page waits for a leader to answer. */
+  /** How long a joining page waits for a leader to answer while the workspace's locks are held. */
   readonly probeWindowMs: number
   /** How long a starting page waits on held storage before it says the leader is suspended. */
   readonly suspendedLeaderMs: number
@@ -153,7 +159,7 @@ const PROBE_WINDOW_MS = 250
 const SUSPENDED_LEADER_MS = 5_000
 
 /** The page's own locks, channels, lifecycle and the protocol's windows. */
-function pagePresenceHost(): PresenceHost {
+export function pagePresenceHost(): PresenceHost {
   return {
     locks: requireWebLocks("Web Locks API is required for workspace presence"),
     lifecycle: pageLifecycle(),
@@ -245,9 +251,11 @@ function holdsStorage(leadership: Leadership): boolean {
 /**
  * One page's part in a workspace's presence, as a state machine over `PresenceRole`.
  *
- * Joining probes and waits a window for `here`. A visible page that hears nothing starts its
- * runtime; a hidden one waits until shown. Any `here` makes a joining or starting page a follower,
- * aborting its start. A follower waits for the leader liveness lock in shared mode: the grant means
+ * Joining probes and asks the browser whether the workspace or leader liveness lock is held. If
+ * neither is, nobody runs the workspace and the wait ends there; otherwise it lasts a window for
+ * `here`. A visible page that heard nothing then starts its runtime; a hidden one waits until
+ * shown. The query only decides when to start: the workspace lock decides who owns storage. Any
+ * `here` makes a joining or starting page a follower, aborting its start. A follower waits for the leader liveness lock in shared mode: the grant means
  * the leader page is gone or suspended, so it lets go at once and joins again. A starting page
  * leads from the moment its runtime holds the workspace lock. The liveness lock is held, and `here`
  * said, only while that runtime holds storage: parking lets the lock go after storage, and a
@@ -262,7 +270,14 @@ export class PagePresence implements WorkspacePresence {
   private readonly liveness: string
   private readonly channel: PresenceChannel
   private readonly stopObserving: () => void
+  /** The window of the probe this page waits on, and what tells that probe from a later one. */
   private probe: ReturnType<typeof setTimeout> | undefined
+  /**
+   * A `here` reached this page after it had started, so a lock query may have missed that leader.
+   * Chromium gives a page opened after the site's data was cleared a lock manager of its own, which
+   * never shows the old leader: such a page waits the window from then on.
+   */
+  private contradicted = false
   private attempt: StartAttempt | undefined
   /** The last start, settled once its runtime is ready or disposed. */
   private starts: Promise<void> = Promise.resolve()
@@ -277,7 +292,7 @@ export class PagePresence implements WorkspacePresence {
   private ending: Promise<void> | undefined
 
   constructor(
-    workspace: string,
+    private readonly workspace: string,
     private readonly options: JoinWorkspaceOptions,
     private readonly host: PresenceHost,
   ) {
@@ -355,6 +370,7 @@ export class PagePresence implements WorkspacePresence {
     }
     if (role !== PresenceRole.Joining && role !== PresenceRole.Starting) return
     if (this.leadership) return
+    if (role === PresenceRole.Starting) this.contradicted = true
     clearTimeout(this.probe)
     this.probe = undefined
     this.abortStart(ANOTHER_LEADER)
@@ -435,13 +451,22 @@ export class PagePresence implements WorkspacePresence {
   private join(): void {
     if (this.current.role === PresenceRole.Ended) return
     clearTimeout(this.probe)
-    this.probe = setTimeout(() => this.silence(), this.host.probeWindowMs)
+    const probe = setTimeout(() => this.silence(), this.host.probeWindowMs)
+    this.probe = probe
     this.channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision })
+    if (!this.contradicted) void this.startIfFree(probe)
     if (this.current.role !== PresenceRole.Joining) this.update({ role: PresenceRole.Joining })
   }
 
-  /** No leader answered: a visible page starts; a hidden one waits until shown. */
+  /** End `probe`'s window if no page holds the workspace, unless something else ended it first. */
+  private async startIfFree(probe: ReturnType<typeof setTimeout>): Promise<void> {
+    const free = await nobodyRuns(this.host.locks, this.workspace)
+    if (free && this.probe === probe) this.silence()
+  }
+
+  /** No page leads: a visible page starts; a hidden one waits until shown. */
   private silence(): void {
+    clearTimeout(this.probe)
     this.probe = undefined
     if (this.current.role !== PresenceRole.Joining) return
     if (this.host.lifecycle.visible) this.start()

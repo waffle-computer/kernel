@@ -20,6 +20,7 @@ import { OwnerLossReason } from "../vfs/runtime-error.js"
 import {
   follows,
   leads,
+  type PageLocks,
   PresenceWorld,
   starts,
   until,
@@ -167,7 +168,8 @@ test("a frozen desktop leader that kept its locks says here when it thaws", asyn
 
 /** A lock manager that refuses the exclusive liveness request with `AbortError` `times` times. */
 function refusing(times: number, count: { refused: number }) {
-  return (locks: Pick<LockManager, "request">): Pick<LockManager, "request"> => ({
+  return (locks: PageLocks): PageLocks => ({
+    query: () => locks.query(),
     request: ((name: string, options: LockOptions, callback: LockGrantedCallback<unknown>) => {
       if (name !== LIVENESS || options.mode === "shared" || count.refused >= times)
         return locks.request(name, options, callback)
