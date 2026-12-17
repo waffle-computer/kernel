@@ -6,6 +6,7 @@ import {
   cachedFixtureFiles,
   linkedInventoryFixtures,
   nativeComparedFixtures,
+  nativeOnlyFixtures,
   nativeOracles,
   rustSysrootBundle,
   s1bSignalFixture,
@@ -1011,7 +1012,10 @@ async function buildNativeComparedFixtures(sysroot: string, processObject: strin
       ].concat(objects, ["-o", join(root, `${name}.wasm`)]),
     )
   }
-  for (const name of (nativeComparedFixtures as readonly string[]).concat(forkProcFixtures)) {
+  for (const name of (nativeComparedFixtures as readonly string[]).concat(
+    nativeOnlyFixtures,
+    forkProcFixtures,
+  )) {
     const source = join(repo, `tests/fixtures/${name}.c`)
     await run([
       process.env.CC ?? "cc",

@@ -3,11 +3,17 @@
 //! except the pty mode, which leaves out the fork-based children.
 
 mod clock;
+mod limits;
 mod opath;
+mod popen;
 mod pty;
+mod sched;
 mod signals;
 mod statfs;
 mod sys;
+
+/// How popen starts its shell: `sh -c COMMAND`.
+const SHELL_COMMAND: &str = "-c";
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
@@ -17,6 +23,15 @@ fn main() {
         "signals" => signals::run(),
         "clock" => clock::run(),
         "pty" => pty::run(),
-        _ => sys::fail("usage: linux-parity-rust opath|statfs|signals|clock|pty"),
+        "limits" => limits::run(),
+        "popen" => popen::run(),
+        "sched" => sched::run(),
+        SHELL_COMMAND => {
+            let command = std::env::args().nth(2).unwrap_or_default();
+            std::process::exit(popen::shell(&command))
+        }
+        _ => {
+            sys::fail("usage: linux-parity-rust opath|statfs|signals|clock|pty|limits|popen|sched")
+        }
     }
 }
