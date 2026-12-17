@@ -1,0 +1,14 @@
+popen: hello
+pclose: 0
+write: to the child
+write pclose: 0
+status: exited 1 code 3
+cloexec r: 0 re: 1
+cloexec lines: 1 1
+cloexec pclose: 0 0
+first
+second
+concurrent: 0 0
+stdin reuse: 1
+stdin: read through fd 0
+stdin pclose: 0
