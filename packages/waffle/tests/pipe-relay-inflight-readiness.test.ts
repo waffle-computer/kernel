@@ -264,6 +264,29 @@ test("a nonblocking read after the last close reports EOF although a delivery is
   }
 }, 30_000)
 
+// The relay has taken the bytes from the closed writer's ring and has yet to count them as staged,
+// so no place the reader can look holds them.
+test("a nonblocking read never reports EOF for bytes the relay is staging", async () => {
+  const { page, pipe, writer, reader, streams } = relayPipe()
+  writer.close()
+  const read = new GatedWorker("pipe-scan-worker.ts")
+  try {
+    await read.start({ handle: reader.handle(), operation: "read" })
+    page.pause("relay.staged", () => {
+      read.set(1)
+      expect(read.until(2, 3)).toBe(3)
+    })
+    pipe.pumpRelay()
+    expect(page.settled).toBe(true)
+    read.until(2)
+    expect(read.result).toBe(AGAIN)
+    expect(streams.take(reader, 4)).toBe(4)
+    expect(streams.take(reader, 4)).toBe(0)
+  } finally {
+    read.terminate()
+  }
+}, 30_000)
+
 test("disposing the pipe releases a read waiting out a handoff that never ends", async () => {
   const { pipe, supervisor, read } = await readAtParkedEnd()
   try {
