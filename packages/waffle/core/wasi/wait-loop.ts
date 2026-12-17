@@ -295,6 +295,12 @@ export interface UnifiedWaitLoopOptions<T> {
   readonly parkIfStopped?: () => void
   /** Non-consuming interrupt/signal pending check. */
   readonly isInterrupted?: () => boolean
+  /**
+   * Probe before looking for a signal, so what is ready wins over one. Set for a wait under a
+   * temporary mask, where the signal can stay pending. Other waits take the signal first: a guest
+   * without a signal dispatcher learns of it from the interrupted wait.
+   */
+  readonly readyBeforeSignal?: boolean
   /** Absolute monotonic deadline in nanoseconds (`undefined` for unbounded wait). */
   readonly deadlineNs?: bigint | undefined
   /** Monotonic clock reader in nanoseconds (injectable for tests; defaults to `CLOCK_MONOTONIC`). */
@@ -342,10 +348,15 @@ function parkWord(
   else controlWait(word, 0, expected, ms)
 }
 
-function runBoundaryChecks(options: UnifiedWaitLoopOptions<unknown>): boolean {
+function runStopChecks(options: UnifiedWaitLoopOptions<unknown>): void {
   options.checkFatal?.()
   options.parkIfStopped?.()
   options.checkFatal?.()
+}
+
+/** Whether a signal ends the wait, once fatal exits and job stops are handled. */
+function runBoundaryChecks(options: UnifiedWaitLoopOptions<unknown>): boolean {
+  runStopChecks(options)
   return options.isInterrupted?.() === true
 }
 
@@ -511,7 +522,8 @@ export function runUnifiedWaitLoop<T>(options: UnifiedWaitLoopOptions<T>): WaitL
   const readNowNs = options.nowMonoNs ?? (() => nowNs(CLOCK_MONOTONIC))
   try {
     for (;;) {
-      if (runBoundaryChecks(options)) return { status: WaitLoopStatus.INTERRUPTED }
+      if (options.readyBeforeSignal) runStopChecks(options)
+      else if (runBoundaryChecks(options)) return { status: WaitLoopStatus.INTERRUPTED }
       const selected = options.selectWord()
       let outcome: WaitLoopOutcome<T> | undefined
       if (selected.kind === WaitWordKind.DIRECTORY) {
