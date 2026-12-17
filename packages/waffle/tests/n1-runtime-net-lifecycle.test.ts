@@ -94,6 +94,7 @@ import {
   buildWasiEchoZeroNetWasm,
 } from "./fixtures/n1-wasm-programs.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
+import { untilObserved } from "../testing/page-wait.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -1564,8 +1565,7 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
       fd: fdA,
       eventType: 1,
     })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(h.router.pollWatchCount).toBe(1)
+    await untilObserved(async () => h.router.pollWatchCount === 1, "blocked poll watch", 10_000)
     requestSignal(w.signals!.transport, Signal.SIGUSR1)
     expect((await blockedPoll).errno).toBe(EINTR)
     await new Promise((r) => setTimeout(r, 15))

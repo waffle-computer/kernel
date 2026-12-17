@@ -33,6 +33,7 @@ import {
   startLoopbackListener,
   type SocketWorkerRig,
 } from "./fixtures/n1-socket-harness.js"
+import { WaitStat } from "./fixtures/wait-stat.js"
 
 // poll_oneoff's FD_STATE subscription is Linux's pollfd with events 0: it waits for an error, a
 // hangup or a closed descriptor, and a descriptor that is only readable or writable never wakes it.
@@ -166,15 +167,12 @@ async function connectUnix(worker: SocketWorkerRig, peer: SocketWorkerRig) {
   return { watched: client.fd, closing: accepted.fd }
 }
 
-const WAIT_ENTRIES = 0
-const WAIT_TIMEOUTS = 3
-const WAIT_STATS_WORDS = 4
 const Wake = { HANGUP: "hangup", RESET: "reset", SIGNAL: "signal" } as const
 
 async function parkedPoll(wake: (typeof Wake)[keyof typeof Wake]) {
   const h = await createNetHarness()
   try {
-    const waitStats = new SharedArrayBuffer(WAIT_STATS_WORDS * Int32Array.BYTES_PER_ELEMENT)
+    const waitStats = new SharedArrayBuffer(WaitStat.WORDS * Int32Array.BYTES_PER_ELEMENT)
     const stats = new Int32Array(waitStats)
     const worker = await h.spawnWorker({
       parkSab: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
@@ -191,10 +189,10 @@ async function parkedPoll(wake: (typeof Wake)[keyof typeof Wake]) {
       expect(sent).toMatchObject({ errno: SUCCESS, written: 1 })
     }
 
-    const before = Atomics.load(stats, WAIT_ENTRIES)
+    const before = Atomics.load(stats, WaitStat.ENTERED)
     const pending = pollFdState(worker, watched, HANG_NS)
     await untilObserved(
-      async () => h.router.pollWatchCount === 1 && Atomics.load(stats, WAIT_ENTRIES) > before,
+      async () => h.router.pollWatchCount === 1 && Atomics.load(stats, WaitStat.ENTERED) > before,
       "FD_STATE watch and wait entry",
       10_000,
     )
@@ -203,7 +201,7 @@ async function parkedPoll(wake: (typeof Wake)[keyof typeof Wake]) {
     const reply = await pending
     await untilObserved(async () => h.router.pollWatchCount === 0, "FD_STATE watch release", 10_000)
     // A signal first observed on the deadline rescan would also return EINTR.
-    expect(Atomics.load(stats, WAIT_TIMEOUTS)).toBe(0)
+    expect(Atomics.load(stats, WaitStat.TIMED_OUT)).toBe(0)
     return reply
   } finally {
     await h.dispose()

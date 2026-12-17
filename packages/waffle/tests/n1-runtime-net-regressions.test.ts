@@ -77,6 +77,7 @@ import { Wasi } from "../core/wasi.ts"
 import { ProcessABI } from "../proc/abi.ts"
 import { createLocalSignalTransport } from "../proc/signals.ts"
 import { Signal } from "../proc/types.ts"
+import { untilObserved } from "../testing/page-wait.ts"
 import {
   SLOT_FLAG_NONBLOCK,
   SLOT_FLAGS,
@@ -88,6 +89,7 @@ import { VfsRuntimeClient } from "../vfs/runtime-bridge.ts"
 import { createNetHarness, type NetTestHarness } from "./fixtures/n1-socket-harness.js"
 import { buildNetForkChildSigpipeWasm } from "./fixtures/n1-wasm-programs.ts"
 import { replaceNativeProperty } from "./fixtures/native-property.ts"
+import { WaitStat } from "./fixtures/wait-stat.ts"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -1286,6 +1288,9 @@ test("R3 P1 #8: WASI poll_oneoff uses captured Set and TypedArray intrinsics und
 // R3 P2 #3: Blocked runtime_proc.poll wakes directly on wake word (no 10ms fallback)
 // ---------------------------------------------------------------------------
 
+/** Caps a hang only: under the test's own cap, so a failure still disposes the harness. */
+const POLL_OBSERVED_CAP_MS = 10_000
+
 test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream failed connect without 10ms fallback", async () => {
   let openGate: PromiseWithResolvers<Awaited<ReturnType<NetConnect>>> | undefined
   const connect: NetConnect = () => {
@@ -1294,7 +1299,9 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
   }
   const h = await createNetHarness()
   try {
-    const w = await h.spawnWorker({ connect })
+    const waitStats = new SharedArrayBuffer(WaitStat.WORDS * Int32Array.BYTES_PER_ELEMENT)
+    const stats = new Int32Array(waitStats)
+    const w = await h.spawnWorker({ connect, waitStats })
     const sock = await w.call<{ errno: number; fd: number }>({
       op: "socket",
       domain: NET_DOMAIN_INET4,
@@ -1314,6 +1321,7 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
 
     // Block in real runtime_proc.poll with 5000 ms timeout; KernelSocketStream.registerWake(wake)
     // must make poll fullyNotified so wait() parks for ~5000 ms (NOT 10 ms!) and wakes on reject!
+    const waitsBefore = Atomics.load(stats, WaitStat.ENTERED)
     const pendingPoll = w.call<{
       count: number
       userdata: number
@@ -1325,8 +1333,12 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
       kind: 1,
       timeoutMs: 5000,
     })
-    await new Promise((r) => setTimeout(r, 25))
-    expect(h.router.pollWatchCount).toBe(1)
+    await untilObserved(
+      async () =>
+        h.router.pollWatchCount === 1 && Atomics.load(stats, WaitStat.ENTERED) > waitsBefore,
+      "poll watch and wait entry",
+      POLL_OBSERVED_CAP_MS,
+    )
     openGate!.reject(new NetConnectError("ECONNREFUSED", "refused"))
 
     const res = await pendingPoll
@@ -1334,8 +1346,11 @@ test("R3 P2 #3: blocked runtime_proc.poll wakes directly on KernelSocketStream f
     expect(res.userdata).toBe(99)
     expect(res.waitTimeouts.length).toBe(1)
     expect(res.waitTimeouts[0]!).toBeGreaterThan(1000)
-    await new Promise((r) => setTimeout(r, 15))
-    expect(h.router.pollWatchCount).toBe(0)
+    await untilObserved(
+      async () => h.router.pollWatchCount === 0,
+      "poll watch release",
+      POLL_OBSERVED_CAP_MS,
+    )
   } finally {
     await h.dispose()
   }
