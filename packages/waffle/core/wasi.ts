@@ -47,15 +47,11 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
-import {
-  isGuestWasmThrow,
-  RestartClass,
-  RestartError,
-  runInterruptibleImport,
-} from "./control/signal-restart.js"
+import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
 import { ExecutionUnwind } from "./unwind.js"
+import { importFailureErrno } from "./wasi/import-failure.js"
 import { releaseOriginOfd } from "./open-file.js"
 // WASI preview1 adapter over filesystem handles and shared open descriptions.
 // Runs synchronously in a guest worker; services supply blocking I/O and readiness.
@@ -106,7 +102,6 @@ import {
   EFBIG,
   EINTR,
   EINVAL,
-  EIO,
   EISDIR,
   ENOENT,
   ENOSYS,
@@ -632,12 +627,7 @@ export class Wasi {
         if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
         return result
       } catch (err) {
-        if (err instanceof ExecutionUnwind || isGuestWasmThrow(err)) throw err
-        if (err instanceof FilesystemError) return err.errno
-        ;(this.opts.diagnostic ?? this.opts.stderr)(
-          encoder.encode(`[wasi] ${name} failed: ${String(err)}\n`),
-        )
-        return EIO
+        return importFailureErrno(this.opts, name, err)
       } finally {
         this.inImport = outer
         workerWrites?.checkpoint()

@@ -274,7 +274,6 @@ test("a write the old files refuse answers storage-lost, and so does every later
   expect(await request({ kind: OpfsIoKind.WRITE_RUNS, runs: [run] })).toMatchObject(LOST)
   storage.hooks.write = undefined
   expect(await request({ kind: OpfsIoKind.READ, extent: 0, block: 0 })).toMatchObject(LOST)
-  expect(await request({ kind: OpfsIoKind.CLOSE })).toMatchObject({ ok: true })
   expect(replaced.peekFile(DISKFS_OPFS_META)).toEqual(FOREIGN_META)
 })
 

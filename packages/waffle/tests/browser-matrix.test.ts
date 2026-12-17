@@ -52,6 +52,7 @@ const runners = [
   "memfd-parity",
   "s2-event-fds",
   "s3-epoll",
+  "masked-poll",
   "boot-clock",
   "operation-diagnostics",
   "gpu",
@@ -721,6 +722,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(s3EpollRunner))).toEqual([
     JSON.stringify([s3EpollRunner, "chromium", "firefox"]),
     JSON.stringify([s3EpollRunner, "webkit"]),
+  ])
+  const maskedPollRunner = "tests/masked-poll-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(maskedPollRunner))).toEqual([
+    JSON.stringify([maskedPollRunner, "chromium", "firefox"]),
+    JSON.stringify([maskedPollRunner, "webkit"]),
   ])
   const bootClockRunner = "tests/boot-clock-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(bootClockRunner))).toEqual([

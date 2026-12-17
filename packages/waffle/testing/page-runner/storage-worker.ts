@@ -12,14 +12,16 @@ export interface ListedTests {
 export const storageWorkerTimeoutMs = 180_000
 
 /**
- * A case asks the page to clear the origin's OPFS as the browser's Clear site data does, through
- * the runner's page binding. The page answers whether it cleared: false without a binding.
- * `storageCase` runs serialized in the page, so it spells these names out.
+ * What a case asks the runner for, each the name of the page binding that does it. The page calls
+ * the binding and answers with its result, or with undefined when the runner exposes none.
  */
-export const ClearSiteData = Object.freeze({
-  BINDING: "waffleClearSiteData",
-  RESULT: "clear-site-data-result",
+export const RunnerRequest = Object.freeze({
+  /** Clear the origin's storage, as the browser's Clear site data does; answers true. */
+  CLEAR_SITE_DATA: "waffleClearSiteData",
+  /** Create a directory in OPFS from a new page; answers the browser's error, if any. */
+  FRESH_PAGE_OPFS: "waffleFreshPageOpfs",
 } as const)
+export type RunnerRequest = (typeof RunnerRequest)[keyof typeof RunnerRequest]
 
 /** What a case asks the runner to clear, as `Storage.clearDataForOrigin` names it. */
 export const ClearStorageTypes = Object.freeze({
@@ -108,7 +110,7 @@ export function storageWorker(): void {
 
 type StorageReply<T> = {
   allocation?: StorageEntry
-  clearSiteData?: ClearStorageTypes
+  runnerRequest?: { id: number; binding: RunnerRequest; argument?: string }
   error?: string
   result: T
 }
@@ -130,14 +132,13 @@ export function storageCase<T>(
       finish()
       reject(error)
     }
-    if (data.clearSiteData) {
-      // ClearSiteData.BINDING and ClearSiteData.RESULT.
-      const clear: unknown = Reflect.get(globalThis, "waffleClearSiteData")
-      const action =
-        typeof clear === "function" ? clear(data.clearSiteData) : Promise.resolve(false)
+    if (data.runnerRequest) {
+      const { id, binding, argument } = data.runnerRequest
+      const serve: unknown = Reflect.get(globalThis, binding)
+      const action = typeof serve === "function" ? serve(argument) : undefined
       void Promise.resolve(action).then(
-        (cleared) => worker.postMessage({ kind: "clear-site-data-result", cleared }),
-        (error) => worker.postMessage({ kind: "clear-site-data-result", error: String(error) }),
+        (value) => worker.postMessage({ runnerReply: id, value }),
+        (error) => worker.postMessage({ runnerReply: id, error: String(error) }),
       )
       return
     }

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+
 /**
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
  * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
@@ -10,6 +12,17 @@
 interface FakeFile {
   bytes: Uint8Array
   locked: boolean
+  /** Lock checks a released handle still fails, as Firefox frees a stopped Worker's late. */
+  lingering?: number
+}
+
+/** Whether `file` is held now. A lingering release holds through that many checks, then lets go. */
+function held(file: FakeFile): boolean {
+  if (!file.locked || file.lingering === undefined) return file.locked
+  if (file.lingering-- > 0) return true
+  file.locked = false
+  file.lingering = undefined
+  return false
 }
 
 interface CreateOption {
@@ -57,6 +70,37 @@ export interface FakeOpfsHooks {
   onRemoveEntry?(path: string): void
 }
 
+/**
+ * The sync handles one agent, such as a fake I/O Worker, opened. A browser releases them all when
+ * the agent's Worker stops, without a `close()` call: `release()` does the same.
+ */
+export class SyncHandleOwner {
+  private readonly releases = new Set<(lingering?: number) => void>()
+
+  adopt(release: (lingering?: number) => void): void {
+    this.releases.add(release)
+  }
+
+  /** A handle closed itself: the agent no longer holds it. */
+  forget(release: (lingering?: number) => void): void {
+    this.releases.delete(release)
+  }
+
+  /** Whether the agent still holds a handle it never closed. */
+  get holding(): boolean {
+    return this.releases.size > 0
+  }
+
+  /** Each handle still fails `lingering` lock checks after the stop, then lets go. */
+  release(lingering = 0): void {
+    for (const release of this.releases) release(lingering)
+    this.releases.clear()
+  }
+}
+
+/** The agent whose code is running: a sync handle opened now belongs to it. */
+export const syncHandleOwners = new AsyncLocalStorage<SyncHandleOwner>()
+
 /** Each handle's path from the root, which `isSameEntry` compares. */
 const handlePaths = new WeakMap<object, string>()
 
@@ -67,6 +111,15 @@ function isSameEntry(handle: object, other: unknown): boolean {
 
 function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
   let closed = false
+  const release = (lingering = 0) => {
+    if (closed) return false
+    closed = true
+    if (lingering > 0) file.lingering = lingering
+    else file.locked = false
+    return true
+  }
+  const owner = syncHandleOwners.getStore()
+  owner?.adopt(release)
   return {
     getSize(): number {
       hooks.read?.(name)
@@ -96,9 +149,8 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
     },
     flush: () => hooks.flush?.(name),
     close: () => {
-      if (closed) return
-      closed = true
-      file.locked = false
+      if (!release()) return
+      owner?.forget(release)
       hooks.close?.(name)
     },
   }
@@ -184,7 +236,7 @@ export class FakeOpfsDirectory {
 
   private hasLockedDescendant(): boolean {
     for (const file of this.files.values()) {
-      if (file.locked) return true
+      if (held(file)) return true
     }
     for (const dir of this.directories.values()) {
       if (dir.hasLockedDescendant()) return true
@@ -194,7 +246,10 @@ export class FakeOpfsDirectory {
 
   /** Simulate OS/browser release of all SyncAccessHandles owned by a terminated worker. */
   releaseAllLocks(): void {
-    for (const file of this.files.values()) file.locked = false
+    for (const file of this.files.values()) {
+      file.locked = false
+      file.lingering = undefined
+    }
     for (const dir of this.directories.values()) dir.releaseAllLocks()
   }
 
@@ -257,7 +312,7 @@ export class FakeOpfsDirectory {
       createSyncAccessHandle: async () => {
         this.hooks.onOpenSyncAccessHandle?.(path)
         this.reach(name, true)
-        if (opened.locked) throw this.hooks.contentionError?.(name) ?? lockedError(name)
+        if (held(opened)) throw this.hooks.contentionError?.(name) ?? lockedError(name)
         opened.locked = true
         this.hooks.onSyncHandleOpened?.(path)
         return syncAccessHandle(opened, name, this.hooks)
@@ -273,7 +328,7 @@ export class FakeOpfsDirectory {
     this.reach(name, true)
     const file = this.files.get(name)
     if (file) {
-      if (file.locked) throw lockedError(name)
+      if (held(file)) throw lockedError(name)
       this.files.delete(name)
       return
     }

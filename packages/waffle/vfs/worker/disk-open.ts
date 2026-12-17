@@ -2,7 +2,11 @@ import type { ExtentDisk } from "../diskfs/disk.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
-import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import {
+  acquireWorkspaceLock,
+  strandWorkspaceLock,
+  WorkspaceBusy,
+} from "../diskfs/workspace-lock.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   OPFS_VFS,
@@ -271,26 +275,29 @@ export async function openOpfsVolume(
   })
   const close = async () => {
     retiring = true
-    let confirmed = false
     try {
       await disk?.close()
-      confirmed = disk?.handlesClosed === true
     } finally {
       io.opfsPort.close()
-      await control.retire(confirmed)
+      // A stop the page cannot prove strands the lock: it stays held until this Worker exits.
+      await control.retire().catch((error: unknown) => {
+        strandWorkspaceLock(workspace)
+        throw error
+      })
     }
   }
   const lock: WorkspaceLockHold = { release: releaseLock }
   let closing: Promise<void> | undefined
-  // The volume's one close, whoever asks first: the lock goes only once the I/O Worker has closed
-  // every handle or the page has confirmed it stopped.
+  // The volume's one close, whoever asks first: the lock goes only once the page has proven the
+  // I/O Worker, and with it every handle on the volume, stopped.
   const closeDisk = () =>
     (closing ??= close().finally(() => {
       lock.release?.()
       lock.release = undefined
     }))
-  // The I/O Worker found the volume's storage gone. Close the volume so its handles on the old
-  // files close and the lock goes, then report the loss unless the volume was already closing.
+  // The I/O Worker found the volume's storage gone. Close the volume so its I/O Worker stops, its
+  // handles on the old files go with it and the lock follows, then report the loss unless the
+  // volume was already closing.
   const onStorageLost = (error: Error) => {
     const closingAlready = retiring || disk?.closing === true || host.retiring(closeDisk)
     void closeDisk().catch(() => {})
