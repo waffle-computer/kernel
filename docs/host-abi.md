@@ -375,10 +375,11 @@ against [the thread limits](#thread-limits) and its task leaves `/proc`. Its sig
 with the announcement: `thread_id_of` and `thread_kill` no longer find it, process-directed
 signals no longer reach it, and the owner drops every signal still pending on it, so a handler
 for a signal queued before the announcement never runs after it. Its own `thread_spawn`, mask,
-pending and claim requests return `-ESRCH`. Its image keeps its Worker, its memory, its place in
-a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
-code that depends on being a member of the process, and libc runs none. The kernel trusts the
-announcement only with its counts and its signals, never with memory or Workers.
+pending and claim requests return `-ESRCH`. Its image keeps its place in a job stop's quorum and
+its fork fence until [the thread has ended](#when-a-thread-ends), and its memory until its Worker
+stops. The thread must run no more guest code that depends on being a member of the process, and
+libc runs none. The kernel trusts the announcement only with its counts and its signals, never
+with memory or Workers.
 
 | Condition                                                                  | Result                      |
 | -------------------------------------------------------------------------- | --------------------------- |
@@ -3292,6 +3293,21 @@ whose budget does not cover that, the new spawns wait for the stops instead of f
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
+
+### When a thread ends
+
+A thread and its Worker end at two different moments. After `wasi_thread_start` returns, the
+bootstrap finishes what it started for the thread, closes the thread's last port and posts
+`thread-ended`. The page drains what the thread counted on its ports, then frees everything that
+was the thread's: its ids, its filesystem lane and that lane's pin, its sockets' lane, its park
+registration and its place in the process owner. The bytes its Worker maps stay charged, and the
+image keeps its place under the page limit, until the Worker's exit is proven.
+
+The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
+with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped
+by its process, or uses graphics. A Worker script of an embedder's own that imports Waffle's
+bootstrap sends the message without further work. A script that never sent it is waited for once,
+and again only after it does send it.
 
 ### Resource limits
 

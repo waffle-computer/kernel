@@ -11,6 +11,7 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
+import { reportThreadEnded, settleThread } from "./worker/thread-end.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -330,6 +331,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
+  if (req.threadEntry) await reportThreadEnded(req.threadEntry.launch, hooks.postToHost)
 }
 function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
   return Boolean(
@@ -367,6 +369,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // The relays load beside the rest of bootstrap and install before the first adoption.
   const relays = loadRelays(fs, threaded)
   relays.catch(() => {})
+  const background: (Promise<unknown> | undefined)[] = [lifetimeReady, relays]
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
     req.notifications,
     fs,
@@ -723,6 +726,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(() => fs.dispose())
     postToHost({
       type: WorkerMessageType.THREAD_RETURNED,
+      launch: req.threadEntry!.launch,
       ...("error" in result ? { error: describeWorkerError(result.error) } : {}),
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
@@ -969,6 +973,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     graphics = await prepareGraphics(req.graphics, () => boundMemory, checkActive)
     const processModules = requestedProcessModules(req, loads.loadProcessClient)
     const supervisedWaits = loadSupervisedWaits(req)
+    background.push(processModules?.client, processModules?.host, supervisedWaits)
     const runtime = processModules ? await processModules.client : null
     const setup = () => {
       startStep(memorySampler, "runtime-loaded")
@@ -1557,6 +1562,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   } finally {
     try {
       await pendingFinish
+      await settleThread(req, background)
     } finally {
       detachTerminalListeners(removeListener, host, onError, onRejection)
     }

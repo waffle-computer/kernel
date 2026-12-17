@@ -25,6 +25,7 @@ import { attachGraphicsThreadPort, bindSharedGraphicsOpen } from "../graphics-la
 import type { ProcessOwnerChannel } from "../process-owner.js"
 import type { SocketLaneHold, SocketLaneManager } from "../socket-lanes.js"
 import type { ThreadParkHold } from "./park.js"
+import type { WorkerCharge } from "./worker-record.js"
 
 /**
  * Per-thread attachments of one process epoch: the park word, the supervised-wait registration,
@@ -38,6 +39,8 @@ import type { ThreadParkHold } from "./park.js"
  *   stop joins the settlement before it terminates the thread.
  * - detach: after the thread's physical stop witness (or its provider's no-more-access witness).
  *   An unproven stop records debt instead: the provider keeps its resource and does not close.
+ * - end: instead of detach, when the thread ended while its Worker still maps the resource. The
+ *   thread's ownership is free at once; the bytes settle with the Worker's exit.
  * - close: once per epoch per provider, after every thread detached with proof.
  */
 export interface AttachedThread {
@@ -71,6 +74,12 @@ export interface ThreadAttachmentProvider<Posted = unknown> {
   revoke(thread: AttachedThread): void | Promise<void>
   /** After a witness that the thread can no longer reach the resource. */
   detach(thread: AttachedThread, witness: DetachWitness): void
+  /**
+   * The thread ended, but its Worker may still map the resource: free what the thread owned, and
+   * return what settles its bytes when the Worker exits. A thread with an attachment that can't do
+   * this ends with its Worker.
+   */
+  end?(thread: AttachedThread): WorkerCharge | undefined
   /** Once per epoch, after every detach of the epoch. */
   close?(epoch: number): void
 }
@@ -202,6 +211,29 @@ export class ThreadAttachmentEpoch {
     this.#providerSettlements.delete(thread.tid)
   }
 
+  /** Whether every attachment of `thread` can end before its Worker exits. */
+  canEnd({ tid }: AttachedThread): boolean {
+    return this.#providers.every(({ provider, threads }) => !threads.has(tid) || provider.end)
+  }
+
+  /** `thread` ended: free its attachments, and return what settles their bytes. */
+  end(thread: AttachedThread): WorkerCharge[] {
+    const charges: WorkerCharge[] = []
+    for (const state of this.#providers) {
+      if (!state.threads.delete(thread.tid)) continue
+      try {
+        const charge = state.provider.end!(thread)
+        if (charge) charges.push(charge)
+      } catch (error) {
+        this.report(error)
+      }
+      this.#closeIfDue(state)
+    }
+    this.#settlements.delete(thread.tid)
+    this.#providerSettlements.delete(thread.tid)
+    return charges
+  }
+
   /** No thread attaches after this; each provider closes once its last thread detached with proof. */
   retire(): void {
     this.#retired = true
@@ -278,6 +310,11 @@ export function perThreadAttachment<Posted>(
       const provider = providers.get(thread.tid)
       providers.delete(thread.tid)
       provider?.detach(thread, witness)
+    },
+    end: (thread) => {
+      const provider = providers.get(thread.tid)
+      providers.delete(thread.tid)
+      return provider?.end?.(thread)
     },
   }
 }
@@ -358,6 +395,10 @@ export function parkAttachment(
       if (witness === DetachWitness.UNPOSTED) hold.abortUnposted()
       else hold.settleGuest(witnessProven(witness))
     },
+    end: () => {
+      hold.unbindSignalWake()
+      return (proven) => hold.settleGuest(proven)
+    },
   }
 }
 
@@ -386,6 +427,10 @@ export function waitAttachment(
       if (active === first) active = undefined
     }
   }
+  const detach = () => {
+    attached = false
+    active = undefined
+  }
   const reportWake = (error: unknown) => {
     try {
       report(error)
@@ -411,10 +456,8 @@ export function waitAttachment(
       const first = readWaitRegistration(cells)
       if (attached && first) void wake(first, () => !attached)?.catch(reportWake)
     },
-    detach: () => {
-      attached = false
-      active = undefined
-    },
+    detach,
+    end: () => void detach(),
   }
 }
 
@@ -446,6 +489,8 @@ export function filesystemAttachment(
         .then(() => host.revoke())
         .catch(report)
     },
+    // The lane itself ends in the filesystem, which returns what settles its bytes.
+    end: () => undefined,
   }
 }
 
@@ -466,6 +511,8 @@ export function socketAttachment(
       lanes.closeGuestPort(hold)
       void lanes.detach(hold)
     },
+    // Revocation already took the lane from the socket router.
+    end: () => (proven) => lanes.settleGuest(hold, proven),
   }
 }
 
@@ -484,6 +531,8 @@ export interface OwnerAttachmentHost {
    */
   retire(key: number): Promise<void> | undefined
   stopped(key: number, proven: boolean): void
+  /** The image's thread ended: nothing of it runs, though its Worker still maps the area. */
+  ended?(key: number): void
 }
 
 export function ownerAttachment(
@@ -507,6 +556,12 @@ export function ownerAttachment(
       void host.retire(owner.key)
       // No Worker ever received the request area: its guest side is unmapped.
       host.stopped(owner.key, true)
+    },
+    end: () => {
+      if (!owner) return undefined
+      const { key } = owner
+      host.ended?.(key)
+      return (proven) => host.stopped(key, proven)
     },
   }
 }

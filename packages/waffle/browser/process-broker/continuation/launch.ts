@@ -109,7 +109,7 @@ class PendingRestore {
       },
       terminateParent: async () => {
         const parent = this.parent!
-        await this.caller()!.workerImage!.interrupt()
+        await this.callerWorker().interrupt()
         parent.context.fail(new Error("fork: parent worker lost"))
       },
     }
@@ -125,6 +125,12 @@ class PendingRestore {
     return entry ? this.parent?.sharedGuest?.threads.get(entry.tid) : this.parent
   }
 
+  private callerWorker() {
+    const entry = this.key.threaded?.entry
+    const parent = this.parent!
+    return entry ? parent.sharedGuest!.threads.get(entry.tid)!.worker.image : parent.workerImage!
+  }
+
   begin() {
     this.parent = this.host.images.restoreParent(this.key)
     if (this.key.threaded) {
@@ -132,7 +138,7 @@ class PendingRestore {
       this.host.send({ kind: RestoreStep.ADMITTED, attempt: this.key })
     }
     if (!this.probe) return
-    watchFork(this.caller()!.workerImage!, this.probe.attempt)
+    watchFork(this.callerWorker(), this.probe.attempt)
     this.probe.hooks.begin?.(this.probe.attempt)
   }
 

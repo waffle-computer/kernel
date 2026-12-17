@@ -82,6 +82,7 @@ import {
   revokeMainAttachmentsNow,
 } from "./threads/main-revocation.js"
 import type { ImageHost, ImageLaunch, RuntimeChild, ThreadImageRecord } from "./image-records.js"
+import { ThreadWorkerState } from "./threads/worker-record.js"
 import {
   type VfsIdentity as FilesystemIdentity,
   isVfsIdentityRevoked as isRevoked,
@@ -875,7 +876,9 @@ export class ProcessImages {
     if (
       !parent?.continuation ||
       current !== sourceImage ||
-      (entry && (thread?.startArg !== entry.startArg || thread.stopping)) ||
+      (entry &&
+        (thread?.startArg !== entry.startArg ||
+          thread.worker.state !== ThreadWorkerState.RUNNING)) ||
       Boolean(parent.sharedGuest) !== Boolean(threaded) ||
       parent.generation !== generation
     )
@@ -1046,7 +1049,9 @@ export class ProcessImages {
       data,
       main.sharedGuest!.launch!,
       selected,
-      !thread.sibling || isRevoked(thread.sibling) || thread.stopping !== undefined,
+      !thread.sibling ||
+        isRevoked(thread.sibling) ||
+        thread.worker.state !== ThreadWorkerState.RUNNING,
       thread.ownerImage,
     )
   }
@@ -1056,7 +1061,7 @@ export class ProcessImages {
       if (child.ownerImage === key) this.settlePorts(child)
       if (!child.sharedGuest) continue
       for (const thread of child.sharedGuest.threads.values())
-        if (thread.ownerImage === key) thread.workerImage.retireUnstarted()
+        if (thread.ownerImage === key) thread.worker.image.retireUnstarted()
     }
   }
   private childMessage<T extends RuntimeWorkerRequest>(
@@ -1216,9 +1221,7 @@ export class ProcessImages {
       if (!threads?.size)
         return (child.quiescence = this.options.filesystem.quiesce(child.filesystem))
       // The identity is already revoked. Quiescing it also detaches every sibling's port.
-      const settled = Array.from(threads.values(), ({ workerImage }) =>
-        workerImage.settleBootstrap(),
-      )
+      const settled = Array.from(threads.values(), ({ worker }) => worker.image.settleBootstrap())
       return (child.quiescence = Promise.all(settled).then(() =>
         this.options.filesystem.quiesce(child.filesystem),
       ))
@@ -1384,7 +1387,7 @@ export class ProcessImages {
       },
       stopSiblings: async () => {
         this.#threads.cancel(child)
-        if (!child.sharedGuest?.threads.size) return
+        if (!child.sharedGuest?.workers.size) return
         try {
           await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
         } finally {
