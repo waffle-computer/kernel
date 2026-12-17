@@ -371,6 +371,7 @@ function holdChildCompile() {
     },
   )
   cleanups.push(() => spy.mockRestore())
+  cleanups.push(() => released.resolve())
   return { held: held.promise, release: released.resolve }
 }
 
@@ -385,7 +386,12 @@ for (const launch of Object.values(Launch)) {
     const graphics = display.createGraphicsSession((client) => clients.push(client))
     const child = holdChildCompile()
     const command = runtime.spawn("/test/parent", [], { graphics })
-    await child.held
+    await Promise.race([
+      child.held,
+      command.result.then((result) => {
+        throw new Error("parent exited before loading its child " + JSON.stringify(result.exit))
+      }),
+    ])
     graphics.revoke()
     child.release()
     const result = await command.result
