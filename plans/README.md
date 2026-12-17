@@ -6,7 +6,9 @@
 - [Continuation cancellation](continuation-subtree-cancellation.md) covers descendant processes.
 - [Endpoint slots](endpoint-slot-followups.md) tracks descriptor transfer and relay costs.
 - [FIFO inheritance](fifo-ends-across-processes.md) tracks Bash and mkfifo checks.
-- [Procfs](procfs-linux-gaps.md) tracks thread names and Linux process tools.
+- [Procfs](procfs-linux-gaps.md) tracks Linux process tools.
+- [Signal sender and queueing](signal-sender-and-queueing.md) covers who sent a `kill` and queued real-time signals.
+- [Thread stacks](thread-stacks.md) covers overflow detection and the default stack size.
 - [Thread workers](thread-worker-prewarm.md) tracks kill latency with busy siblings.
 - [Shared memory](reservation-defaults-later.md) covers group and pipe capacity measurements.
 

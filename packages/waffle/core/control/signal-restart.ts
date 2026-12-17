@@ -45,7 +45,19 @@ export const RuntimeSigmaskFlags = freeze({
   NO_DISPATCH: 0x100,
 } as const)
 
-export const RAW_SIGINFO_BYTES = 24
+/** Byte offsets of libc's `struct waffle_raw_siginfo` (`<wasi/waffle_siginfo.h>`). */
+export const RawSiginfoOffset = freeze({
+  CODE: 0,
+  PID: 4,
+  STATUS: 8,
+  VAL_LO: 12,
+  VAL_HI: 16,
+  OVERRUN: 20,
+  UID: 24,
+} as const)
+
+/** Size of libc's `struct waffle_raw_siginfo`, which every claim writes whole. */
+export const RAW_SIGINFO_BYTES = 28
 export const SIGSET_BYTES = 8
 
 /**

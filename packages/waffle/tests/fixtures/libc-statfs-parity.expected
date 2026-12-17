@@ -1,0 +1,12 @@
+statfs: proc=1 devpts=1
+fstatfs: pipe=1 socket=1 eventfd=1
+fstatfs path-only: same-type=1 same-bsize=1
+statfs errors: missing=ENOENT bad-fd=EBADF
+statvfs: bsize=1 namemax=1
+sysinfo: procs=1 mem_unit=1 ram=1 free<=total=1 uptime=1
+nprocs: online=1 configured>=online=1
+getrandom: default=1 nonblock=1 insecure=1 empty=1
+getrandom differs=1
+getrandom errors: unknown-flag=EINVAL
+getentropy: 256=ok 257=EIO
+mount: EPERM umount: EPERM umount2: EPERM

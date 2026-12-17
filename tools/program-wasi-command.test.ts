@@ -39,7 +39,7 @@ const TIMER_IMPORTS = [
   "timer_delete",
 ]
 
-test("the command harness answers every runtime_proc import libc.a and waffle-process.o can link", () => {
+test("the command harness answers every kernel import libc.a and waffle-process.o can link", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
   const config = wasiBuildConfiguration(recipe, { profile: true })
@@ -54,30 +54,39 @@ test("the command harness answers every runtime_proc import libc.a and waffle-pr
       [config.processObject],
       ["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"],
     ]
-    const imports = Array.from(
-      new Set(
-        groups.flatMap((objects) => {
-          execFileSync(
-            config.linker,
-            [
-              `--target=${config.target}`,
-              `--sysroot=${config.sysroot}`,
-              "-Wl,--no-gc-sections",
-              main,
-            ].concat(objects, "-o", output),
-          )
-          return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
-            .filter((entry) => entry.module === RUNTIME_PROC)
-            .map((entry) => entry.name)
-        }),
-      ),
-    )
+    const linked = groups.flatMap((objects) => {
+      execFileSync(
+        config.linker,
+        [
+          `--target=${config.target}`,
+          `--sysroot=${config.sysroot}`,
+          "-Wl,--no-gc-sections",
+          main,
+        ].concat(objects, "-o", output),
+      )
+      return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
+    })
+    const importsOf = (module: string) =>
+      Array.from(
+        new Set(linked.filter((entry) => entry.module === module).map((entry) => entry.name)),
+      )
+    const imports = importsOf(RUNTIME_PROC)
     assert.ok(imports.length > 0, "expected libc.a to link runtime_proc imports")
-    const answered = commandProcessImports(() => new WebAssembly.Memory({ initial: 1 }))
+    const memory = () => new WebAssembly.Memory({ initial: 1 })
+    const answered = commandProcessImports(memory)
     assert.deepEqual(
       imports.filter((name) => !Object.hasOwn(answered, name)),
       [],
       "runtime_proc imports a command can link but the harness does not answer",
+    )
+    const filesystem = stockRuntimeFs(
+      () => assert.fail("no Preview 1 call while listing imports"),
+      memory,
+    )
+    assert.deepEqual(
+      importsOf(RUNTIME_FS).filter((name) => !Object.hasOwn(filesystem, name)),
+      [],
+      "runtime_fs imports a command can link but the harness does not answer",
     )
     const timers = imports.filter((name) => TIMER_IMPORTS.includes(name))
     assert.deepEqual(timers.toSorted(), TIMER_IMPORTS.toSorted(), "libc.a's timer imports")

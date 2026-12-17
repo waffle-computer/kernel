@@ -9,6 +9,8 @@ export const assetName = (index: number) => `continuation-${index}.wasm`
 export interface ContinuationAsset {
   readonly name: string
   readonly receipt?: PreparedReceipt
+  /** The native transcript a differential guest must print. */
+  readonly transcript?: string
 }
 
 export async function loadContinuationHost(
@@ -20,13 +22,15 @@ export async function loadContinuationHost(
   )
   const raw: Record<string, Uint8Array<ArrayBuffer>> = {}
   const fixtures: Record<string, WafflifyResult> = {}
-  for (const [index, { name, receipt }] of manifest.entries()) {
+  const transcripts: Record<string, string> = {}
+  for (const [index, { name, receipt, transcript }] of manifest.entries()) {
     const bytes = await read(assetName(index))
     if (!WebAssembly.validate(bytes)) throw new Error(`Malformed fixture: ${name}`)
+    if (transcript !== undefined) transcripts[name] = transcript
     if (receipt === undefined) raw[name] = bytes
     else fixtures[name] = { bytes, receipt: parsePreparedReceipt(receipt) }
   }
   const guest = fixtures[CONTINUATION_GUEST]
   if (!guest) throw new Error("Missing prepared continuation command")
-  return { workers, raw, source: guest.bytes, prepared: guest.receipt, fixtures }
+  return { workers, raw, source: guest.bytes, prepared: guest.receipt, fixtures, transcripts }
 }

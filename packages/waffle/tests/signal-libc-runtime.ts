@@ -29,8 +29,8 @@ export const signalCases: readonly SignalCase[] = [
   { name: "reset-handler", stdout: "handler\nreset 1\n", end: 0 },
   {
     name: "first-realtime",
-    stdout: "add 0 full 32 0 33 0 34 1\npending 1\ndel 0 member 0\n",
-    end: -34,
+    stdout: "add 0 full 32 0 33 0 35 1\npending 1\ndel 0 member 0\n",
+    end: -35,
   },
   { name: "stop-query", stdout: "query 0 default 1\nset -1 einval 1\n", end: 0 },
   { name: "exec-mask-usr1", stdout: "default 1 blocked 1 pending 1\n", end: -10 },

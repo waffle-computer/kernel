@@ -1915,7 +1915,7 @@ const ownScratchRoots: Readonly<Record<string, string>> = {
   "packages/waffle/tests/fork-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/large-memory-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
   "packages/waffle/tests/libc-fixture-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/linux-events-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
+  "packages/waffle/tests/linux-parity-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/signal-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/udp-egress-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/udp-relay-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
@@ -3005,6 +3005,10 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "libc-poll-fd-state",
     "libc-memfd-seals",
     "libc-linux-events",
+    "libc-opath-parity",
+    "libc-statfs-parity",
+    "libc-signals-parity",
+    "libc-clock-parity",
     "libc-resource-limits",
     "libc-sjlj",
     "s1b-signal-dispatch",
@@ -3041,9 +3045,9 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "packages/waffle/tests/node-host/cases.ts",
     "packages/waffle/tests/fixtures/libc-pipe-fstat.c",
     "packages/waffle/tests/fixtures/libc-pipe-fstat.expected",
-    "packages/waffle/tests/linux-events-libc-build.ts",
-    "packages/waffle/tests/linux-events-memfd-libc.test.ts",
-    "packages/waffle/tests/linux-events-libc-browser-runner.ts",
+    "packages/waffle/tests/linux-parity-libc-build.ts",
+    "packages/waffle/tests/linux-parity-libc.test.ts",
+    "packages/waffle/tests/linux-parity-libc-browser-runner.ts",
   ])
     expect(selected("libc", path), path).toBe(true)
   // test:libc passes the browser engines and Node the same list, and the Node run refuses any other.

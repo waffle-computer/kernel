@@ -132,6 +132,9 @@ export function stockRuntimeFs(
     mmap_shared_attach: unsupported,
     mmap_shared_detach: unsupported,
     sync: unsupported,
+    fd_statfs: unsupported,
+    path_statfs: unsupported,
+    sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) =>
       writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
@@ -447,6 +450,7 @@ export function commandProcessImports(
     kill: noSystem,
     kill_group: noSystem,
     probe_process: noSystem,
+    sigqueue: noSystem,
     waitid: noSystem,
     job_of: noSystem,
     spawn: noSystem,
