@@ -129,7 +129,7 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
-  /** Every process's resource limits but `RLIMIT_NOFILE` (`limits.ts`). */
+  /** Every process's resource limits but `RLIMIT_NOFILE` (`limits/store.ts`). */
   readonly limits: OwnerLimits
   /** Thread membership, start permits and the main image of each process (`threads.ts`). */
   readonly threads?: OwnerThreads
