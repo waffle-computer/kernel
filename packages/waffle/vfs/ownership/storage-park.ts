@@ -35,8 +35,11 @@ export interface ParkableVolume extends ParkableStorage {
 export interface StorageParkHost {
   /** Every mounted volume that can park, in mount order. */
   volumes(): readonly ParkableVolume[]
-  /** A diskfs mount is under way: parking now would leave its volume holding storage. */
-  mounting(): boolean
+  /**
+   * Each diskfs mount under way, settled when it ends: parking before then would leave its volume
+   * holding storage.
+   */
+  mounting(): ReadonlySet<Promise<void>>
   /**
    * Take `volume`'s workspace lock again, only if it is free and the workspace is still
    * eligible (a catalog row still `ACTIVE`). Answers the lock's release.
@@ -44,7 +47,7 @@ export interface StorageParkHost {
   relock(volume: ParkableVolume, signal: AbortSignal): Promise<(() => void) | undefined>
   /** Tell the page its runtime lost its workspaces. */
   lost(loss: OwnerLoss): void
-  /** How long a park may take before it sends `DETACH`. */
+  /** How long one attempt may hold requests at closed gates before it opens them again. */
   readonly budgetMs: number
   /** Aborted when shutdown begins. */
   readonly shutdown: AbortSignal
@@ -52,16 +55,32 @@ export interface StorageParkHost {
 
 const PARK_CANCELLED = "Storage park cancelled"
 
+/** How long guests run at least between two attempts. */
+const PARK_RETRY_MS = 250
+
+/** How one attempt to hold every volume ended. */
+const ParkAttempt = Object.freeze({
+  /** Every gate is closed behind a commit. */
+  HELD: "held",
+  /** A volume was busy, or the attempt was cancelled. Nothing changed. */
+  BUSY: "busy",
+  /** There is no volume to park, or one that cannot commit until it is mounted again. */
+  IMPOSSIBLE: "impossible",
+} as const)
+type ParkAttempt = (typeof ParkAttempt)[keyof typeof ParkAttempt]
+
 /**
  * Lets a runtime's OPFS volumes go while its processes stay in memory, and takes them back.
  *
- * A park gives every volume one commit-chain turn that commits and closes its disk gate, all
- * within the budget; any failure or a reattach before then opens every gate again with nothing
- * lost. Past that point every volume sends `DETACH`, and only then are the workspace locks
- * released. A reattach takes each lock again and reopens each volume without writing; the
- * runtime resumes only when every volume's open-intent token is the one it detached with.
- * Otherwise held requests fail `OWNER_LOST` and the page hears why. Park and reattach run one
- * at a time.
+ * A park tries until it succeeds, a reattach or shutdown cancels it, or no attempt can succeed.
+ * Each attempt waits for mounts under way and then gives every volume one commit-chain turn that
+ * commits and closes its disk gate. Requests wait at a closed gate, so that step has a budget, and
+ * running out opens every gate again with nothing lost. Between attempts guests run and the
+ * volumes commit with no gate closed, however long that takes. Past the closed gates every
+ * volume sends `DETACH`, and only then are the workspace locks released. A reattach takes each
+ * lock again and reopens each volume without writing; the runtime resumes only when every
+ * volume's open-intent token is the one it detached with. Otherwise held requests fail
+ * `OWNER_LOST` and the page hears why. Park and reattach run one at a time.
  */
 export class StoragePark {
   /** Volumes past `DETACH`, their requests held at closed gates, until a reattach or a loss. */
@@ -82,7 +101,10 @@ export class StoragePark {
     return this.held !== undefined
   }
 
-  /** Park every volume, or none. Answers whether storage is parked now. */
+  /**
+   * Park every volume, or none, trying again for as long as nothing cancels it. Answers whether
+   * storage is parked now.
+   */
   park(): Promise<boolean> {
     this.parkWanted = true
     return this.serialize(() => this.parkAll())
@@ -128,15 +150,13 @@ export class StoragePark {
   private async parkAll(): Promise<boolean> {
     if (this.ended) throw this.ended
     if (this.held) return true
-    const volumes = this.host.volumes().filter((volume) => !volume.disk.closing)
-    if (!this.parkWanted || volumes.length === 0) return false
-    if (this.host.mounting()) return false
-    void this.mounts.close()
-    if (!(await this.closeGates(volumes))) {
-      this.mounts.open()
-      return false
-    }
-    this.held = volumes
+    if (!this.parkWanted) return false
+    await this.holdVolumes()
+    if (!this.held) return false
+    return this.detachHeld(this.held)
+  }
+
+  private async detachHeld(volumes: readonly ParkableVolume[]): Promise<boolean> {
     const detached = await Promise.allSettled(
       volumes.map((volume) => volume.disk.detach(!volume.driver.readOnlyDriver)),
     )
@@ -153,26 +173,74 @@ export class StoragePark {
     return true
   }
 
+  /** Try to hold every volume until an attempt does, a cancel ends them, or none can. */
+  private async holdVolumes(): Promise<void> {
+    const cancel = new AbortController()
+    this.parking = cancel
+    while ((await this.attemptHold(cancel.signal)) === ParkAttempt.BUSY) {
+      await this.letGuestsRun(cancel.signal)
+      if (cancel.signal.aborted) break
+    }
+    this.parking = undefined
+  }
+
+  private async attemptHold(cancelled: AbortSignal): Promise<ParkAttempt> {
+    await whenSettled(Array.from(this.host.mounting()), cancelled)
+    const volumes = this.parkable()
+    if (volumes.length === 0) return ParkAttempt.IMPOSSIBLE
+    if (volumes.some((volume) => volume.driver.isFaulted)) return ParkAttempt.IMPOSSIBLE
+    if (cancelled.aborted || this.host.mounting().size > 0) return ParkAttempt.BUSY
+    void this.mounts.close()
+    if (await this.closeGates(volumes, cancelled)) {
+      this.held = volumes
+      return ParkAttempt.HELD
+    }
+    this.mounts.open()
+    return ParkAttempt.BUSY
+  }
+
+  /**
+   * Between two attempts: leave guests a moment, then wait for work under way and commit with no
+   * gate closed, however long that takes. The next attempt has only what they wrote since.
+   */
+  private async letGuestsRun(cancelled: AbortSignal): Promise<void> {
+    await whenSettled([new Promise((resolve) => setTimeout(resolve, PARK_RETRY_MS))], cancelled)
+    if (cancelled.aborted) return
+    await whenSettled(
+      this.parkable().map((volume) => volume.driver.sync(0n)),
+      cancelled,
+    )
+  }
+
+  private parkable(): readonly ParkableVolume[] {
+    return this.host.volumes().filter((volume) => !volume.disk.closing)
+  }
+
   /**
    * Every volume's commit-chain turn closes its gate within the budget, or every gate opens again.
    * Answers whether all closed.
    */
-  private async closeGates(volumes: readonly ParkableVolume[]): Promise<boolean> {
-    const cancel = new AbortController()
-    this.parking = cancel
-    const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(this.host.budgetMs)])
+  private async closeGates(
+    volumes: readonly ParkableVolume[],
+    cancelled: AbortSignal,
+  ): Promise<boolean> {
+    const failed = new AbortController()
+    const signal = AbortSignal.any([
+      cancelled,
+      failed.signal,
+      AbortSignal.timeout(this.host.budgetMs),
+    ])
     const turns = volumes.map((volume) =>
       raceAbort(
         volume.driver.park((gate) => volume.disk.closeGate(gate), signal),
         signal,
         PARK_CANCELLED,
       ).catch((error: unknown) => {
-        cancel.abort(error)
+        failed.abort(error)
         throw error
       }),
     )
     const outcomes = await Promise.allSettled(turns)
-    if (this.parking === cancel) this.parking = undefined
     // Shutdown that began meanwhile finds the volumes attached and flushes them itself.
     const closed = outcomes.every((outcome) => outcome.status === "fulfilled")
     if (closed && !signal.aborted && !this.ended) return true
@@ -254,6 +322,14 @@ export class StoragePark {
       volume.driver.relinquish()
     }
   }
+}
+
+/** Wait until every one of `pending` fulfills or rejects, or `cancelled` aborts. */
+async function whenSettled(
+  pending: readonly Promise<unknown>[],
+  cancelled: AbortSignal,
+): Promise<void> {
+  await Promise.allSettled(pending.map((one) => raceAbort(one, cancelled, PARK_CANCELLED)))
 }
 
 function releaseLock(volume: ParkableVolume): void {
