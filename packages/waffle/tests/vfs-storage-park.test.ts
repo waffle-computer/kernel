@@ -10,14 +10,17 @@ import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
+import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
+import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 
@@ -471,6 +474,79 @@ test("disposing a parked runtime drops writes it applied in memory while parked"
   const again = open(storage, "park-dispose-cached", { policy: "never" })
   await again.fs.ready()
   expect(await text(again.fs, "/a.txt")).toBe("committed")
+})
+
+/** A parked runtime whose detached volume took a write the park did not commit. */
+async function parkedWithDetachedWrite(
+  storage: FakeBrowserStorage,
+  name: string,
+  Kernel = defaultKernel,
+) {
+  const { id } = await createBrowserWorkspacesApi().create({ name })
+  const opened = open(storage, `${name}-root`, { Kernel })
+  const { fs, page } = opened
+  await fs.ready()
+  const mount = await fs.mounts.mount(diskMount(id))
+  const root = await fs.root("/mnt")
+  const file = await root.open("a.txt", { access: "readwrite", create: true })
+  await file.write(enc.encode("committed"), { offset: 0n })
+  await file.sync()
+  await root.close()
+  await fs.mounts.unmount(mount.id, { detach: true })
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  await file.write(enc.encode("in memory"), { offset: 0n })
+  return { ...opened, id, file }
+}
+
+test("disposing a parked runtime drops a detached volume's write, whose close waits, without failing", async () => {
+  const storage = withBrowserStorage()
+  const { fs, file, id } = await parkedWithDetachedWrite(storage, "park-detached")
+  // The last reference: the volume's final commit waits at the parked gate.
+  const closing = rejection(file.close())
+  await settle()
+  await fs.dispose()
+  // The closer still hears that its write was not saved.
+  expect(await closing).toMatchObject({ errno: Errno.ECANCELED })
+  expect(diskLocksHeld(storage)).toEqual([])
+  const next = await createBrowserWorkspacesApi().open(id, { writable: false })
+  cleanup.push(() => next.close())
+  expect(dec.decode((await next.filesystem.readFile("a.txt")).bytes)).toBe("committed")
+})
+
+/** A kernel told that the I/O Worker of a volume mounted after startup cannot be proven stopped. */
+class UnprovenStopKernel extends defaultKernel {
+  override postMessage(message: KernelWorkerRequest): void {
+    super.postMessage(withUnprovenStop(message))
+  }
+}
+
+function withUnprovenStop(message: KernelWorkerRequest): KernelWorkerRequest {
+  if (message.type !== KernelRequestType.ANSWER_PAGE_REQUEST || !message.answer.ok) return message
+  const { answer } = message
+  if (!answer.transfer) return message
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = (event) => {
+    if (event.data === OpfsMessage.RETIRE) port1.postMessage(OpfsMessage.UNPROVEN)
+  }
+  cleanup.push(() => port1.close())
+  return { ...message, answer: { ...answer, value: { ...answer.value, opfsControl: port2 } } }
+}
+
+test("disposing a parked runtime still reports a detached volume whose I/O Worker did not stop", async () => {
+  const storage = withBrowserStorage()
+  const { fs, file } = await parkedWithDetachedWrite(
+    storage,
+    "park-detached-stuck",
+    UnprovenStopKernel,
+  )
+  const closing = rejection(file.close())
+  await settle()
+  expect(await rejection(fs.dispose())).toMatchObject({
+    errno: Errno.EIO,
+    message: expect.stringContaining("stop is unproven"),
+  })
+  expect(await closing).toMatchObject({ errno: Errno.ECANCELED })
 })
 
 test("an uncertain close at DETACH is a fault, and the lock outlives the I/O Worker", async () => {
