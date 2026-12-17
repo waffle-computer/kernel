@@ -1702,8 +1702,8 @@ process row, `claim_signal` takes the lowest caught, unblocked signal pending on
 given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
 returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
 with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and `uid` = the sender's
-uid; one from the process writes what the main image's claim would. `runtime_proc.interrupted() ->
-i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
+uid; one from the process writes what the main image's claim would.
+`runtime_proc.interrupted() -> i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
 process on the main image, the lowest caught, unblocked signal sent or given to the thread on a
 secondary, and `0` on an own-memory member and the secondaries it creates. On the main image,
 `claim_signal` validates a 28-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
