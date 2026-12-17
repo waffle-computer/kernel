@@ -6,6 +6,7 @@ import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   OPFS_VFS,
+  OwnerLossReason,
   StorageUnavailableError,
   VfsError,
   type StorageErrorDetail,
@@ -217,8 +218,11 @@ export interface OpfsVolumeHost {
   accept(leaseId: number): void
   /** Whether a mount that closes with `closeDisk` is already retiring. */
   retiring(closeDisk: () => Promise<void>): boolean
-  /** The volume's I/O Worker was lost while the volume was in use or opening. */
-  lost(error: Error): void
+  /**
+   * The volume's I/O Worker was lost while the volume was in use or opening, or, with
+   * `storage-lost`, the volume's storage was cleared or replaced under it.
+   */
+  lost(error: Error, reason?: OwnerLossReason): void
 }
 
 /** One OPFS volume open: the workspace, its mount and the lock the kernel already holds. */
@@ -285,6 +289,13 @@ export async function openOpfsVolume(
       lock.release?.()
       lock.release = undefined
     }))
+  // The I/O Worker found the volume's storage gone. Close the volume so its handles on the old
+  // files close and the lock goes, then report the loss unless the volume was already closing.
+  const onStorageLost = (error: Error) => {
+    const closingAlready = retiring || disk?.closing === true || host.retiring(closeDisk)
+    void closeDisk().catch(() => {})
+    if (!closingAlready) host.lost(error, OwnerLossReason.StorageLost)
+  }
   try {
     host.accept(io.leaseId)
     if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
@@ -299,6 +310,7 @@ export async function openOpfsVolume(
       ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
       handoffMs: host.handoffMs,
       ...(onHandoffWait ? { onHandoffWait } : {}),
+      onStorageLost,
       signal,
     })
   } catch (error) {

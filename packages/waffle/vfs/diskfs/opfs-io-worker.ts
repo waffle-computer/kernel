@@ -31,6 +31,7 @@ import {
   opfsExtentFileName,
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
+import { MetaImage } from "./opfs-identity.js"
 import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
@@ -197,6 +198,14 @@ const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.RECLAIM_EXTENT,
 ])
 
+/** Requests a volume still answers once its storage is lost: neither touches the volume. */
+const ANSWERED_AFTER_LOSS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
+  OpfsIoKind.OPEN,
+  OpfsIoKind.CLOSE,
+  OpfsIoKind.CATALOG_WRITE,
+  OpfsIoKind.CATALOG_FLUSH,
+])
+
 /** What one failed `createSyncAccessHandle()` says about its file. */
 const OpenFailure = Object.freeze({
   /** Another handle holds the file, such as a predecessor still shutting down. */
@@ -258,6 +267,13 @@ const HANDLE_OPEN_MESSAGES: Readonly<
     `OPFS file ${detail.file} could not be opened (${reason})`,
 })
 
+/** The open volume's `meta` path no longer leads to the file it holds open. */
+class OpfsStorageLostError extends Error {
+  constructor(path: string) {
+    super(`OPFS volume ${path} is gone: its ${DISKFS_OPFS_META} is no longer the file held open`)
+  }
+}
+
 /** A sync handle open that failed, ran out of its budget, or was told to stop waiting. */
 class OpfsHandleOpenError extends Error {
   constructor(
@@ -272,6 +288,7 @@ function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
 ): Pick<OpfsIoFailure, "code" | "detail"> {
+  if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
   if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
@@ -328,7 +345,13 @@ export class OpfsIoWorkerEngine {
   private dirHandle: FileSystemDirectoryHandle | null = null
   /** The open volume's OPFS path, for error reports. */
   private volumePath = ""
+  /** The `meta` entry `metaHandle` was opened on, read through again at each identity check. */
+  private metaFile: FileSystemFileHandle | null = null
   private metaHandle: OpfsSyncAccessHandle | null = null
+  /** What the open volume's `meta` holds, as it read and wrote it. */
+  private metaImage: MetaImage | null = null
+  /** The open volume's `meta` is gone or another file now: every volume request fails. */
+  private storageLost = false
   private readonly extentHandles = new Map<number, ExtentHandleSlot>()
   private readonly touchedExtents = new Set<number>()
   private incarnation = 0
@@ -401,7 +424,8 @@ export class OpfsIoWorkerEngine {
     }
     try {
       return await this.dispatch(req)
-    } catch (error) {
+    } catch (failure) {
+      const error = await this.storageLostInstead(req.kind, failure)
       const err = error as { message?: string }
       return {
         response: {
@@ -417,9 +441,46 @@ export class OpfsIoWorkerEngine {
     }
   }
 
+  /**
+   * A volume request that failed may have failed because the volume's storage went away under its
+   * open handles, as Chromium's off-the-record writes do after Clear site data: answer that
+   * instead. When `meta` is still the volume's own, or the check cannot read it for any reason
+   * but a missing entry, the request keeps its own error.
+   */
+  private async storageLostInstead(kind: OpfsIoRequest["kind"], error: unknown): Promise<unknown> {
+    if (this.storageLost || ANSWERED_AFTER_LOSS.has(kind)) return error
+    if (!this.metaImage) return error
+    const moved = await this.storageMoved().catch(() => false)
+    return moved ? this.loseStorage() : error
+  }
+
+  /** Whether the open volume's `meta` is gone, or is a file other than the one it holds. */
+  private async storageMoved(): Promise<boolean> {
+    if (!this.metaFile || !this.metaImage) throw new Error("Meta handle not open")
+    return this.metaImage.movedFrom(this.metaFile)
+  }
+
+  /**
+   * Fail with `STORAGE_LOST` unless the open volume's `meta` is still the file it holds open.
+   * Runs before every checkpoint and before any request resolves a name in the volume directory,
+   * so nothing is written, created or removed under a directory that replaced it.
+   */
+  private async verifyStorage(): Promise<void> {
+    if (await this.storageMoved()) throw this.loseStorage()
+  }
+
+  /** Latch the loss: from now on the volume answers every request with it. */
+  private loseStorage(): OpfsStorageLostError {
+    this.storageLost = true
+    return new OpfsStorageLostError(this.volumePath)
+  }
+
   private async dispatch(
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
+    if (this.storageLost && !ANSWERED_AFTER_LOSS.has(req.kind)) {
+      throw new OpfsStorageLostError(this.volumePath)
+    }
     if (MUTATING_KINDS.has(req.kind)) this.stampOpenToken()
     switch (req.kind) {
       case OpfsIoKind.OPEN: {
@@ -532,7 +593,10 @@ export class OpfsIoWorkerEngine {
     this.handoffMs = handoffMs
     this.volumePath = volumePath
     this.dirHandle = dir
+    this.metaFile = metaFile
     this.metaHandle = meta
+    this.metaImage = MetaImage.read(meta)
+    this.storageLost = false
     this.incarnation = req.incarnation
     this.openToken = new Uint8Array(req.openToken.slice(0))
     this.openTokenWritten = false
@@ -640,6 +704,7 @@ export class OpfsIoWorkerEngine {
     if (this.cap <= META_ONLY_OPFS_HANDLES) {
       throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
     }
+    await this.verifyStorage()
     const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
@@ -822,6 +887,7 @@ export class OpfsIoWorkerEngine {
     if (this.openTokenWritten) return
     try {
       const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
+      this.metaImage!.wrote(this.openToken, OPEN_INTENT_OFFSET, written)
       if (written !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent write (${written})`)
       this.metaHandle!.flush()
     } catch (err) {
@@ -880,12 +946,16 @@ export class OpfsIoWorkerEngine {
     const decoded = decodeSuperblockSlot(bytes)
     const nextSequence = decoded ? decoded.commitSequence : expectedSequence + 1n
 
+    // 0. The checkpoint lands only in the volume's own storage.
+    await this.verifyStorage()
+
     // 1. Flush every touched extent before touching meta (§7.1)
     this.flushTouchedExtents()
 
     // 2. Write complete inactive 4 KiB meta slot, check length, and flush meta (§5.1, §7.1)
     try {
       const written = this.metaHandle.write(bytes, { at: slot * BLOCK_SIZE })
+      this.metaImage!.wrote(bytes, slot * BLOCK_SIZE, written)
       if (written !== BLOCK_SIZE) throw new Error(`Short meta write (${written})`)
       this.metaHandle.flush()
     } catch (err) {
@@ -990,6 +1060,7 @@ export class OpfsIoWorkerEngine {
 
   private async reclaimExtent(extent: number): Promise<void> {
     this.assertWritableVolume()
+    await this.verifyStorage()
     const fileName = opfsExtentFileName(extent)
     const existing = this.extentHandles.get(extent)
     if (existing) {
@@ -1035,6 +1106,8 @@ export class OpfsIoWorkerEngine {
     this.touchedExtents.clear()
     if (this.metaHandle) close(this.metaHandle)
     this.metaHandle = null
+    this.metaFile = null
+    this.metaImage = null
     this.dirHandle = null
     this.lastPublishedSequence = 0n
     if (this.uncertainClose) throw new Error("OPFS handle close failed")

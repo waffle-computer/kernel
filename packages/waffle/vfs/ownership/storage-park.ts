@@ -5,7 +5,7 @@ import { StorageGate } from "../diskfs/storage-gate.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { OwnerLossReason, VfsError, type OwnerLoss } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import type { KernelWorkerMountConfig } from "../worker/protocol.js"
 
 /** The workspace lock a volume holds now: a park lets it go, a reattach takes it again. */

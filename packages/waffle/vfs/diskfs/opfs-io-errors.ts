@@ -17,6 +17,11 @@ export const OpfsIoErrorCode = Object.freeze({
   ECANCELED: "ECANCELED",
   /** The volume directory holds extent files but no `meta`, as a partial clear leaves it. */
   CORRUPT_DISK: VfsErrorCode.CorruptDisk,
+  /**
+   * The volume's `meta` is gone or no longer holds the bytes the volume read and wrote: its
+   * storage was cleared or replaced. The volume answers nothing but this from then on.
+   */
+  STORAGE_LOST: "STORAGE_LOST",
   ESTALE: "ESTALE",
   ENOENT: "ENOENT",
   ENOSPC: "ENOSPC",
@@ -37,6 +42,9 @@ const ERRNO_BY_CODE = Object.freeze({
   [OpfsIoErrorCode.ENOENT]: Errno.ENOENT,
   [OpfsIoErrorCode.ENOSPC]: Errno.ENOSPC,
   [OpfsIoErrorCode.EIO]: Errno.EIO,
+  // The volume owner, `OpfsExtentDisk`, reports this as `OWNER_LOST` before it gets here. Any
+  // other caller sees the I/O failure it is.
+  [OpfsIoErrorCode.STORAGE_LOST]: Errno.EIO,
 } as const)
 
 /** The error an OPFS I/O Worker's failure reply stands for. */

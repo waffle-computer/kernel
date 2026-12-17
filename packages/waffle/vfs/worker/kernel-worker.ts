@@ -1393,9 +1393,9 @@ export class VfsKernelWorkerHost {
       accept: (leaseId) => this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId }),
       retiring: (closeDisk) =>
         Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk),
-      lost: (error) => {
+      lost: (error, reason) => {
         if (this.initialized) {
-          this.reportOwnerLost(error.message)
+          this.reportOwnerLost(error.message, reason)
           return
         }
         // A startup mount still waiting on a workspace lock fails with the same error.

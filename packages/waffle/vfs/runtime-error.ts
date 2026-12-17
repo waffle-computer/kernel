@@ -18,7 +18,7 @@ export interface StorageErrorDetail {
 export const OwnerLossReason = Object.freeze({
   /** Another owner may have changed a workspace while it was parked, or holds it now. */
   Superseded: "superseded",
-  /** A parked workspace's storage is gone. */
+  /** A workspace's storage is gone, as when a parked or live workspace's site data is cleared. */
   StorageLost: "storage-lost",
   /** A storage Worker failed, or a volume could not let go of its storage cleanly. */
   Fault: "fault",

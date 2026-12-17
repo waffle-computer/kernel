@@ -23,12 +23,7 @@ import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { DriverKind } from "../vfs/types.js"
 import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import type { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
-import {
-  LaneState,
-  VfsOwnerLostError,
-  WORD_OWNER_EPOCH,
-  WORD_STATE,
-} from "../vfs/transport/lane-layout.js"
+import { LaneState, WORD_OWNER_EPOCH, WORD_STATE } from "../vfs/transport/lane-layout.js"
 import type { LaneSupervisor } from "../vfs/transport/supervisor.js"
 import type { KernelWorkerInitConfig, KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { SocketScopeRegistry, unlinkSocketEntry } from "../vfs/worker/socket-scopes.js"
@@ -53,6 +48,7 @@ import {
   type KernelWorkerFakeOptions,
 } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
