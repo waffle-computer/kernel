@@ -23,7 +23,7 @@ import {
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { ClearSiteData } from "./page-runner/storage-worker.js"
+import { ClearSiteData, ClearStorageTypes } from "./page-runner/storage-worker.js"
 import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
@@ -36,6 +36,8 @@ import {
 /** One browser storage case. `run()` owns every workspace it allocates. */
 export interface BrowserStorageTest {
   readonly label: string
+  /** The case needs a browser profile on disk, not an off-the-record one. */
+  readonly profileOnDisk?: boolean
   run(): Promise<void>
 }
 
@@ -43,6 +45,8 @@ interface WorkspaceCase {
   readonly label: string
   /** Number of independent workspaces the case opens, suffixed `-0`, `-1`, ... */
   readonly workspaces: number
+  /** Chromium keeps an off-the-record profile's OPFS in memory; this case needs it on disk. */
+  readonly profileOnDisk?: boolean
   run(
     open: OpenWorkspace,
     physicalBytes: (index: number) => Promise<number>,
@@ -831,6 +835,20 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     run: storageRemovedUnderLiveRuntime,
   },
+  {
+    label:
+      "clearing all site data under a live runtime is storage-lost and leaves the site's OPFS working",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: clearAllUnderLiveRuntime,
+  },
+  {
+    label:
+      "a create through a handle from before clearing all site data is STORAGE_RESTART_REQUIRED",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: staleCreateAfterClearAll,
+  },
 ]
 
 /** A page lifecycle the case drives, standing in for the document's visibility. */
@@ -918,8 +936,8 @@ async function removeLiveVolume(workspace: string): Promise<boolean> {
   }
 }
 
-/** Ask the runner to clear the origin's OPFS, as Clear site data does; false when it cannot. */
-function clearSiteData(): Promise<boolean> {
+/** Ask the runner to clear the origin's `storageTypes`, as Clear site data does; false when it cannot. */
+function clearSiteData(storageTypes: ClearStorageTypes): Promise<boolean> {
   const answered = Promise.withResolvers<boolean>()
   const receive = (event: MessageEvent) => {
     const data = event.data as { kind?: string; cleared?: boolean; error?: string } | undefined
@@ -929,7 +947,7 @@ function clearSiteData(): Promise<boolean> {
     else answered.reject(new Error(data.error))
   }
   globalThis.addEventListener("message", receive)
-  globalThis.postMessage({ clearSiteData: true })
+  globalThis.postMessage({ clearSiteData: storageTypes })
   return answered.promise
 }
 
@@ -952,7 +970,8 @@ async function storageRemovedUnderLiveRuntime(
     losses.push(loss)
     lost.resolve(loss)
   }
-  const gone = (await removeLiveVolume(workspace(0))) || (await clearSiteData())
+  const gone =
+    (await removeLiveVolume(workspace(0))) || (await clearSiteData(ClearStorageTypes.FileSystems))
   await filesystem.writeFile("/after.txt", "after").catch(() => {})
   const synced = await filesystem.sync().then(
     () => undefined,
@@ -971,6 +990,77 @@ async function storageRemovedUnderLiveRuntime(
   const loss = await lost.promise
   check(loss.reason === OwnerLossReason.StorageLost, `Removed storage reported ${loss.reason}`)
   check(losses.length === 1, `The loss was reported ${losses.length} times`)
+}
+
+/** Files written after a clear: more than the handle cap keeps open, so new extents are opened. */
+const CLEARED_WRITES = 24
+const CLEARED_WRITE_BYTES = 256 * 1024
+
+/**
+ * Clear every storage type under a live runtime, then keep writing as a busy page does: each new
+ * extent it would open is checked first, so the runtime hears `storage-lost` and never creates
+ * through its old handles, which in Chromium breaks the site's OPFS until the browser restarts.
+ * The site's next directory create then succeeds. Reopening in this page is not the check:
+ * Chromium splits Web Locks between contexts from before and after the clear, so a runtime this
+ * page starts cannot see its own Workers' lifetime locks. A reloaded page has no such split.
+ */
+async function clearAllUnderLiveRuntime(open: OpenWorkspace): Promise<void> {
+  const filesystem = await open(0)
+  await filesystem.writeFile("/before.txt", "kept")
+  await filesystem.sync()
+  const lost = Promise.withResolvers<OwnerLoss>()
+  filesystem.onOwnershipLost = (loss) => lost.resolve(loss)
+  if (!(await clearSiteData(ClearStorageTypes.All))) return
+  const bytes = new Uint8Array(CLEARED_WRITE_BYTES).fill(1)
+  for (let file = 0; file < CLEARED_WRITES; file++) {
+    await filesystem.writeFile(`/after-${file}.bin`, bytes).catch(() => {})
+  }
+  const synced = await filesystem.sync().then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  check(synced instanceof VfsOwnerLostError, `A checkpoint after the clear gave ${String(synced)}`)
+  const loss = await lost.promise
+  check(loss.reason === OwnerLossReason.StorageLost, `The clear reported ${loss.reason}`)
+  await filesystem.dispose().catch(() => {})
+
+  const root = await navigator.storage.getDirectory()
+  const created = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true }).then(
+    () => "created",
+    (error: unknown) => String(error),
+  )
+  check(created === "created", `The site's OPFS broke after the clear: ${created}`)
+}
+
+/**
+ * Chromium's recipe for a broken origin: one create through a handle from before clearing every
+ * storage type, as a closing page's Worker can make. Every directory create in the origin then
+ * fails `InvalidStateError` until the browser restarts, and opening a workspace says so with
+ * `STORAGE_RESTART_REQUIRED` instead of a retryable failure.
+ */
+async function staleCreateAfterClearAll(
+  open: OpenWorkspace,
+  _physical: (index: number) => Promise<number>,
+  workspace: (index: number) => string,
+): Promise<void> {
+  const disks = await (
+    await navigator.storage.getDirectory()
+  ).getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  const stale = await disks.getDirectoryHandle(workspace(0), { create: true })
+  if (!(await clearSiteData(ClearStorageTypes.All))) return
+  const probe = await stale.getFileHandle("probe", { create: true }).then(
+    () => "created",
+    (error: unknown) => (error instanceof DOMException ? error.name : String(error)),
+  )
+  check(probe === "NotFoundError", `A create into cleared storage gave ${probe}`)
+
+  const error: unknown = await open(0).catch((reason: unknown) => reason)
+  check(
+    error instanceof VfsError &&
+      error.code === VfsErrorCode.StorageRestartRequired &&
+      error.detail?.name === "InvalidStateError",
+    `Expected STORAGE_RESTART_REQUIRED with the browser's InvalidStateError, got ${String(error)}`,
+  )
 }
 
 const MIB = 1024 * 1024
@@ -1022,8 +1112,9 @@ export function opfsStorageTests(
   allocation?: StorageAllocationHooks,
 ): BrowserStorageTest[] {
   if (filesystemWorkerURL === undefined) return []
-  return workspaceCases.map(({ label, workspaces, run }) => ({
+  return workspaceCases.map(({ label, workspaces, profileOnDisk, run }) => ({
     label: `OPFS ${label}`,
+    profileOnDisk: profileOnDisk === true,
     async run() {
       const base = allocation?.name() ?? `${OPFS_TEST_PREFIX}${crypto.randomUUID()}`
       const opened: SharedFilesystem[] = []

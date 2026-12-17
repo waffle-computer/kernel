@@ -8,6 +8,12 @@ export const VfsErrorCode = Object.freeze({
   CorruptDisk: "CORRUPT_DISK",
   UnsupportedFormat: "UNSUPPORTED_FORMAT",
   OwnerLost: "OWNER_LOST",
+  /**
+   * The browser refused to resolve the workspace's OPFS directories with `InvalidStateError`.
+   * Chromium does this after site data is cleared while a page still used OPFS, until the browser
+   * restarts; retrying does not help. `detail` names the path and carries the browser's error.
+   */
+  StorageRestartRequired: "STORAGE_RESTART_REQUIRED",
   IoError: "IO_ERROR",
 } as const)
 export type VfsErrorCode = (typeof VfsErrorCode)[keyof typeof VfsErrorCode]
