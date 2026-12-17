@@ -235,15 +235,15 @@ test("two mounts of one volume detached together report its failure once, with i
 
 const CLOSE_FAILED = "volume close failed"
 
-/** Two mounts of one volume whose close fails, after the turns a real I/O Worker stop takes. */
-async function failingCloseMounts() {
+/** Two mounts of one volume whose close fails once `mayClose` settles. */
+async function failingCloseMounts(mayClose: Promise<void>) {
   const Kernel = kernelWorkerClass({
     host: {
       ...memoryDisks(),
       openDisk: async () => ({
         disk: new FaultingMemoryDisk(),
         close: async () => {
-          await Bun.sleep(5)
+          await mayClose
           throw new Error(CLOSE_FAILED)
         },
       }),
@@ -263,41 +263,94 @@ async function failingCloseMounts() {
   return { filesystem, first, second }
 }
 
-type Unmounts = (
-  filesystem: SharedFilesystem,
-  mounts: { readonly first: string; readonly second: string },
-) => Promise<unknown>[]
+interface UnmountRace {
+  readonly name: string
+  /** The unmounts that race, the one that waits for the volume to close last. */
+  readonly unmounts: (
+    mounts: SharedFilesystem["mounts"],
+    ids: { readonly first: string; readonly second: string },
+  ) => Promise<unknown>[]
+  readonly told: readonly string[]
+}
 
-const racingUnmounts: readonly (readonly [string, Unmounts])[] = [
-  [
-    "a detach of the other mount behind it",
-    ({ mounts }, { first, second }) => [
-      mounts.unmount(first),
-      mounts.unmount(second, { detach: true }),
-    ],
-  ],
-  [
-    "a detach of the other mount ahead of it",
-    ({ mounts }, { first, second }) => [
+const GONE = "Unknown mount id"
+
+const unmountRaces: readonly UnmountRace[] = [
+  {
+    name: "a detach of the other mount",
+    unmounts: (mounts, { first, second }) => [
       mounts.unmount(second, { detach: true }),
       mounts.unmount(first),
     ],
-  ],
-  [
-    "a detach of the same mount",
-    ({ mounts }, { first, second }) => [
-      mounts.unmount(second),
-      mounts.unmount(first),
-      mounts.unmount(first, { detach: true }),
-    ],
-  ],
+    told: [OK, CLOSE_FAILED],
+  },
+  {
+    name: "a detach of the same mount",
+    unmounts: (mounts, { first, second }) => {
+      const other = mounts.unmount(second)
+      const waiting = mounts.unmount(first)
+      return [other, mounts.unmount(first, { detach: true }), waiting]
+    },
+    told: [OK, GONE, CLOSE_FAILED],
+  },
 ]
 
-for (const [race, unmounts] of racingUnmounts)
-  test(`a failed close is told once when an unmount races ${race}`, async () => {
-    const { filesystem, first, second } = await failingCloseMounts()
-    const steps = await Promise.all(unmounts(filesystem, { first, second }).map(told))
+for (const { name, unmounts, told: expected } of unmountRaces) {
+  test(`an unmount that waits reports a failed close once while it races ${name}`, async () => {
+    const mayClose = Promise.withResolvers<void>()
+    const { filesystem, ...ids } = await failingCloseMounts(mayClose.promise)
+    const steps = unmounts(filesystem.mounts, ids).map(told)
+    await Promise.all(steps.slice(0, -1))
+    mayClose.resolve()
+    expect(await Promise.all(steps)).toEqual([...expected])
+    expect(await told(filesystem.dispose())).toBe(OK)
+  })
+
+  test(`a close that fails at once is told once while an unmount races ${name}`, async () => {
+    const { filesystem, ...ids } = await failingCloseMounts(Promise.resolve())
+    const steps = await Promise.all(unmounts(filesystem.mounts, ids).map(told))
     steps.push(await told(filesystem.dispose()))
     expect(steps.filter((step) => step === CLOSE_FAILED)).toHaveLength(1)
-    expect(steps).not.toContain("VFS kernel disposal failed")
   })
+}
+
+test("a failed close nobody waited for is told by disposal", async () => {
+  const { filesystem, first, second } = await failingCloseMounts(Promise.resolve())
+  const steps = await Promise.all([
+    told(filesystem.mounts.unmount(first)),
+    told(filesystem.mounts.unmount(second, { detach: true })),
+  ])
+  expect(steps).toEqual([OK, OK])
+  expect(await told(filesystem.dispose())).toBe(CLOSE_FAILED)
+})
+
+test("disposal reports a detached volume's dead I/O Worker as the cause", async () => {
+  const { storage, id } = await createVolume()
+  const workers: TestOpfsWorker[] = []
+  const Kernel = kernelWorkerClass()
+  const filesystem = new SharedFilesystem({
+    storage: "memory",
+    opfsIo: () => {
+      const worker = new TestOpfsWorker()
+      workers.push(worker)
+      return worker.asWorker()
+    },
+    worker: () => new Kernel() as unknown as Worker,
+  })
+  cleanup.push(() => filesystem.dispose())
+  await filesystem.ready()
+  const mount = await filesystem.mounts.mount(diskMount(id))
+  const root = await filesystem.root("/mnt")
+  const file = await root.open("lost.txt", { access: "readwrite", create: true })
+  await root.sync()
+  expect(await told(filesystem.mounts.unmount(mount.id, { detach: true }))).toBe(OK)
+  // Unsaved, so the final commit needs the Worker that is gone.
+  expect(await told(file.write(bytes))).toBe(OK)
+  for (const worker of workers.filter((item) => item.holdsHandles)) worker.exit()
+  // The page's report and the closed port race; either names the Worker, not a generic fault.
+  expect(await rejection(filesystem.dispose())).toMatchObject({
+    errno: Errno.EIO,
+    message: expect.stringMatching(/^OPFS I\/O worker (failed|port closed)$/),
+  })
+  expect(await lockFreed(storage, id)).toBe(true)
+})

@@ -139,6 +139,7 @@ import {
 import { NodeKinds } from "../../core/node-kinds.js"
 import { mergeNestedUndo, revertPendingBlockUndo, type OpUndoLog } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
+import { throwFailures } from "../shared/failures.js"
 
 export type { FileStageHandle } from "./stages.js"
 
@@ -146,16 +147,13 @@ const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Stora
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
 
-/** Why a released volume may lack writes it acknowledged. */
-export interface ReleaseFailure {
-  readonly error: unknown
+/** How a release's final commit ended: why it failed, and why writes may be unsaved. */
+interface FinalCommit {
+  readonly failed: readonly unknown[]
+  readonly unsaved: readonly unknown[]
 }
 
-/** How a release's final commit ended: what its callers hear, and what it left unsaved. */
-interface FinalCommit {
-  readonly rejection?: ReleaseFailure
-  readonly unsaved?: ReleaseFailure
-}
+const COMMITTED: FinalCommit = { failed: [], unsaved: [] }
 
 export interface DiskfsOpenOptions {
   readonly volumeId?: VolumeId
@@ -256,7 +254,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
-  private readonly retirement = Promise.withResolvers<ReleaseFailure | undefined>()
+  private readonly retirement = Promise.withResolvers<readonly unknown[]>()
 
   private constructor(
     disk: ExtentDisk,
@@ -974,13 +972,12 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * Resolves once `release()` has closed the disk, whichever reference released it last, with why
-   * writes the volume acknowledged may be unsaved. That is the one record of the retirement: it
-   * covers a final commit skipped because an earlier one had faulted, which `release()` does not
-   * reject for, and leaves out work a relinquished volume dropped, for which `release()` still
-   * rejects to a closer that waited on it.
+   * Resolves once `release()` has closed the disk, whichever reference released it last, with
+   * everything that failed: why writes the volume acknowledged may be unsaved, and why the disk
+   * did not close cleanly. Unlike what `release()` rejects with, that covers a final commit skipped
+   * because an earlier one had faulted, and leaves out work a relinquished volume dropped.
    */
-  whenReleased(): Promise<ReleaseFailure | undefined> {
+  whenReleased(): Promise<readonly unknown[]> {
     return this.retirement.promise
   }
 
@@ -997,7 +994,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private async retire(): Promise<void> {
     this.closing = true
     this.gcSchedule?.stop()
-    const { rejection, unsaved } = await this.finalCommit()
+    const { failed, unsaved } = await this.finalCommit()
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
@@ -1008,30 +1005,27 @@ export class DiskfsDriver implements FilesystemDriver {
     this.dataCache.clear()
     this.inodeCache.clear()
     this.btree.clearCache()
-    try {
-      await this.disk.close()
-    } catch (error) {
-      this.retirement.resolve(unsaved ?? { error })
-      throw error
-    }
-    this.retirement.resolve(unsaved)
-    if (rejection) throw rejection.error
+    const unclosed = await this.disk.close().then(
+      () => [],
+      (error: unknown) => [error],
+    )
+    this.retirement.resolve(unsaved.concat(unclosed))
+    throwFailures(failed.concat(unclosed), "Volume release failed")
   }
 
   private async finalCommit(): Promise<FinalCommit> {
     this.syncDiskFault()
-    if (this.readOnlyDriver || this.relinquished) return {}
-    if (this.publicationFaulted) return { unsaved: { error: publicationFault(this.disk) } }
+    if (this.readOnlyDriver || this.relinquished) return COMMITTED
+    if (this.publicationFaulted) return { failed: [], unsaved: [publicationFault(this.disk)] }
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
     // one mutation, even on a clean volume.
     try {
       await this.sync(0n)
-      return {}
+      return COMMITTED
     } catch (error) {
       // Relinquishing meanwhile cancelled this commit, and dropping its work is no failure.
-      const rejection = { error }
-      return this.relinquished ? { rejection } : { rejection, unsaved: rejection }
+      return { failed: [error], unsaved: this.relinquished ? [] : [error] }
     }
   }
 
@@ -1238,7 +1232,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private discardWorkingEpoch(): void {
     this.rollbacks++
     this.working.reject(
-      this.disk.storageLoss ??
+      this.disk.loss ??
         new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back"),
     )
     this.working.retire()

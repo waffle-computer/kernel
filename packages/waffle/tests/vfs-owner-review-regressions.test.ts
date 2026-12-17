@@ -2427,7 +2427,9 @@ test("disposal rejects when its final commit fails, and still closes the disk", 
   await fs.writeFile("/unsaved.txt", "unsaved")
   driver.sync = () => Promise.reject(new VfsErrnoError(Errno.EIO, "commit failed"))
   // Both the final sync and the driver's release commit, and both failures are collected.
-  expect(await rejection(fs.dispose())).toMatchObject({ message: "VFS kernel disposal failed" })
+  expect(await rejection(fs.dispose())).toMatchObject({
+    message: "VFS kernel disposal failed: commit failed; commit failed",
+  })
   expect(locks.held(`waffle-diskfs-lock-${id}`)).toBe(false)
   expect(await readFromSession(workspaces, id, "unsaved.txt")).toBe(Errno.ENOENT)
 })

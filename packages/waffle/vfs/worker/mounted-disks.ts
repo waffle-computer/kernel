@@ -16,18 +16,20 @@ export interface MountedDiskHandle {
  * writes the volume acknowledged may be unsaved, or its transport unstopped; never rejects.
  */
 export async function closeUnmountedDisk(disk: MountedDiskHandle): Promise<readonly unknown[]> {
-  const failures: unknown[] = []
-  const fail = (error: unknown) => failures.push(error)
-  const unsaved = await disk.driver.whenReleased()
-  if (unsaved) fail(unsaved.error)
-  await disk.closeDisk().catch(fail)
-  return failures
+  const failures = await disk.driver.whenReleased()
+  return disk.closeDisk().then(
+    () => failures,
+    (error: unknown) => failures.concat([error]),
+  )
 }
 
-/** Throw a lone failure as it is and several as one error; return when there are none. */
-export function throwFailures(failures: readonly unknown[], message: string): void {
-  if (failures.length === 1) throw failures[0]
-  if (failures.length > 1) throw new AggregateError(failures, message)
+/** Whether an unmount rejected with `error` because releasing the volume's driver did. */
+export async function releaseRejectedWith(driver: DiskfsDriver, error: unknown): Promise<boolean> {
+  if (!driver.isReleased) return false
+  return driver.release().then(
+    () => false,
+    (rejection: unknown) => rejection === error,
+  )
 }
 
 /**

@@ -150,8 +150,9 @@ budget. Closing the handles one by one would cost Firefox a storage round trip f
 detached first. `unmount(id, { detach: true })` returns while a file or root still uses the volume,
 and the close that ends that use may belong to a program with no way to hear of a failed commit. So
 `dispose()` rejects even if a page's own `close()` already rejected with the same failure. It does
-not repeat one that `unmount()` reported. To learn of a failure sooner, call `sync()` on a root or
-file before closing it.
+not repeat what `unmount()` reported as the volume closed. An `unmount()` whose own commit fails
+leaves the volume mounted, so `dispose()` still reports that one. To learn of a failure sooner, call
+`sync()` on a root or file before closing it.
 
 ## Park a hidden page
 
