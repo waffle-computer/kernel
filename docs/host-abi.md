@@ -1013,8 +1013,8 @@ the process directory wake word using sample-before-check ordering with no timer
 deliverable handled signal atomically cancels a pending cell, detaches it so no unsettled cell is
 reused, and passes the interruption to the `RestartClass.SYS` signal-restart loop: when the guest
 exports `__waffle_signal_dispatch`, the host attempts to dispatch pending handled signals and
-retries the query only when dispatch completes with either no handler having run or every handler
-that ran requesting `SA_RESTART`, returning `-EINTR` (`-27`) otherwise (including when dispatch is
+retries the query only when dispatch completes with either no handler having run or the first
+handler that ran requesting `SA_RESTART`, returning `-EINTR` (`-27`) otherwise (including when dispatch is
 deferred or capped); when the guest has no dispatcher, `-EINTR` (`-27`) is returned directly with
 the signal left pending. Fatal signals unwind immediately. The broker bounds total in-flight VFS
 `exec-access` queries per process (including cancelled queries still settling in the VFS) to 8,
@@ -1849,8 +1849,8 @@ Memory waits never return `EINTR` or a signal number.
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
-`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
-executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
+`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when the first handler that ran
+set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
 signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
@@ -2908,8 +2908,8 @@ mount, then `EACCES` without write and search permission on the parent. `path_op
 FIFO as POSIX does, after the `EEXIST` of `O_CREAT | O_EXCL` and the `ENOTDIR` of `O_DIRECTORY`:
 read-only and write-only opens wait for the other side, `O_WRONLY | O_NONBLOCK` with no reader
 fails with `ENXIO`, and `O_RDWR` never waits (see [the filesystem kernel](vfs.md)). A handled
-signal ends a waiting open with `EINTR`, or restarts it when every handler is `SA_RESTART`, and a
-job stop stops the process while its open waits. Exec, spawn and fork carry the end by its kernel
+signal ends a waiting open with `EINTR`, or restarts it when the first handler that runs is
+`SA_RESTART`, and a job stop stops the process while its open waits. Exec, spawn and fork carry the end by its kernel
 slot, as one open file description. The descriptor is a pipe end: `fd_filestat_get` reports the
 FIFO's inode, and seeking fails with `ESPIPE`. Its `O_NONBLOCK` belongs to the open file
 description, as on Linux: `fd_fdstat_set_flags` on one descriptor changes it for every duplicate.

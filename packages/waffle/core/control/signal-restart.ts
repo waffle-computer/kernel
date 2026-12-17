@@ -101,7 +101,11 @@ export type SignalDispatchResult =
   | {
       readonly kind: DispatchKind["dispatched"]
       readonly handlersRun: number
-      readonly allRestart: boolean
+      /**
+       * Whether the first handler that ran carried `SA_RESTART`. On Linux only the first signal
+       * taken meets the interrupted call, so it alone decides whether that call restarts.
+       */
+      readonly restart: boolean
     }
 
 /**
@@ -136,7 +140,7 @@ export function shouldRestartInterrupt(
   return (
     outcome.handlersRun === 0 ||
     cls === RestartClass.NOINTR ||
-    (cls === RestartClass.SYS && outcome.allRestart)
+    (cls === RestartClass.SYS && outcome.restart)
   )
 }
 
