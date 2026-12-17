@@ -543,7 +543,6 @@ export interface SlotCacheSnapshot {
   readonly slotKind?: number
   readonly endpointId?: number
   readonly cloexec: boolean
-  readonly nonBlock?: boolean
   /** The kernel published the slot's socket endpoint as a datagram socket. */
   readonly datagram?: boolean
   readonly access: number

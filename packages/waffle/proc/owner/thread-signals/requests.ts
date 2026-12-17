@@ -66,7 +66,7 @@ import {
   type ThreadSignalWaitClaim,
 } from "../thread-codec.ts"
 import { SiCode } from "../timer-codec.js"
-import type { OwnerTimerStore } from "../timers.ts"
+import type { PendingSignals } from "./store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -77,10 +77,9 @@ export function hasThreadSignals(image: OwnerImage): image is ThreadSignalImage 
   return image.threadSignals !== undefined
 }
 
-/** The owner's queued-siginfo store, which holds every secondary's pending signals. */
-function threadStore(root: OwnerRoot): OwnerTimerStore {
-  if (!root.timers) throw new ProcessError(ProcessErrno.NOTSUP, "timer subsystem unavailable")
-  return root.timers
+function pendingStore(root: OwnerRoot): PendingSignals {
+  if (!root.pendingSignals) throw new ProcessError(ProcessErrno.NOTSUP, "signal store unavailable")
+  return root.pendingSignals
 }
 
 function ownerThreads(root: OwnerRoot): OwnerThreads {
@@ -148,15 +147,15 @@ function sendToThread(
   preSwept: readonly number[],
 ): GuestSignalOutcome {
   const root = image.root
-  const store = threadStore(root)
+  const store = pendingStore(root)
   const logicalPid = row.processIdentity.pid
   const cells = row.signals.signalState
   const protectedInit = isProtectedInit(root, logicalPid)
   const members = directoryLogicalMembers(root.directory, logicalPid)
-  if (stopsByDefault(signal)) discardLogicalPending(root, logicalPid, [Signal.SIGCONT], members)
+  if (stopsByDefault(signal)) discardLogicalPending(root, [Signal.SIGCONT], members)
   if (!ignoredAtSend(target.signals, cells, signal, protectedInit)) {
     const sent = { code: SiCode.SI_TKILL, pid: logicalPid, uid: image.caller.uid, value: 0 }
-    store.queueThreadSignal(target.key, signal, sent)
+    store.addThread(target.key, signal, sent)
   }
   const delivery = deliverThreadSignals(store, target, cells, protectedInit)
   const caught = deliverableThreadSignal(store, target, signal)
@@ -184,7 +183,7 @@ function sendJobControlToMain(
   const root = image.root
   const logicalPid = row.processIdentity.pid
   const members = directoryLogicalMembers(root.directory, logicalPid)
-  if (stopsByDefault(signal)) discardLogicalPending(root, logicalPid, [Signal.SIGCONT], members)
+  if (stopsByDefault(signal)) discardLogicalPending(root, [Signal.SIGCONT], members)
   const action = queueJobControlForMain(image, row, signal)
   if (action === QueuedValueAction.REFUSED) return deliverToCallerRow(image, row, signal, preSwept)
   if (signal === Signal.SIGCONT) {
@@ -243,7 +242,7 @@ export function serveThreadSignalMask(
   record.mask = changedMask(previous, how, set)
   const row = directoryState(image.handle)
   const protectedInit = isProtectedInit(image.root, row.processIdentity.pid)
-  const store = threadStore(image.root)
+  const store = pendingStore(image.root)
   const delivery = deliverThreadSignals(
     store,
     ownTarget(image),
@@ -262,7 +261,7 @@ export function serveThreadSignalMask(
 /** Guest `signal_pending` from a shared secondary: (its set ∪ the process's) ∩ its mask. */
 function serveThreadSignalPending(image: ThreadSignalImage): bigint {
   checkImageCaller(image)
-  const store = threadStore(image.root)
+  const store = pendingStore(image.root)
   const shared = sharedPendingSignals(directoryState(image.handle), store)
   return threadPendingSignals(store, ownTarget(image), shared)
 }
@@ -279,7 +278,7 @@ function serveThreadSignalWait(
 ): ThreadSignalWaitClaim | undefined {
   checkImageCaller(image)
   const root = image.root
-  const store = threadStore(root)
+  const store = pendingStore(root)
   const row = directoryState(image.handle)
   const wanted = set & CATCHABLE_SIGNALS_MASK
   const own = store.threadPending(image.key) & wanted
@@ -292,17 +291,17 @@ function serveThreadSignalWait(
 }
 
 function takeOwnSignal(
-  store: OwnerTimerStore,
+  store: PendingSignals,
   key: number,
   signal: number,
 ): ThreadSignalWaitClaim | undefined {
-  const info = store.takeThreadSignal(key, signal)
+  const info = store.takeThread(key, signal)
   return info ? { signal, info } : undefined
 }
 
 /** The lowest of `candidates` still pending on the process; a racing main claim may take one. */
 function takeLowestShared(
-  store: OwnerTimerStore,
+  store: PendingSignals,
   row: DirectoryProcess,
   candidates: bigint,
 ): ThreadSignalWaitClaim | undefined {

@@ -37,6 +37,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
   "browser/display/service-worker.ts":
     "Dedicated display service entry, never a guest implementation.",
+  "browser/display/worker-entry.ts":
+    "Public entry of the dedicated display service, never a guest implementation.",
   "browser/display/service.ts":
     "Dedicated display service coordinator, never a guest implementation.",
   "browser/display/surfaces.ts":
@@ -114,6 +116,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
   "proc/owner/thread-signals/requests.ts":
     "Process-owner Worker one-turn thread requests and signals; guests never import it.",
+  "proc/owner/thread-signals/store.ts":
+    "Process-owner Worker only: its store of pending signals' siginfo, which guests never import.",
   "proc/owner/thread-signals/shared.ts":
     "Process-owner Worker routing of process-directed signals to threads; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",

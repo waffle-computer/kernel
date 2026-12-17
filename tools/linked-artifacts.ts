@@ -51,6 +51,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-clock-parity",
       "libc-resource-limits",
       "libc-ppoll",
+      "libc-sched-parity",
     ],
   },
   {
