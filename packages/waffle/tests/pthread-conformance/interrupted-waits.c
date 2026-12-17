@@ -1,15 +1,20 @@
 // What a signal handler does to a thread that waits on a pthread object. Only
 // the semaphore waits report it: sem_wait unless the action has SA_RESTART, and
-// sem_timedwait always. Every mode but race runs with a worker waiting and then
-// with main waiting.
+// sem_timedwait always. Every mode but race and busy runs with a worker waiting
+// and then with main waiting.
 #include "fixture.h"
 #include <semaphore.h>
 #include <signal.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __wasm__
+#include <wasi/libc.h>
+#endif
 
 #define FAR_SECONDS 100
+// About 317 years, more than 64-bit nanoseconds hold.
+#define LONG_SECONDS 10000000000
 #define SETTLE_US 20000
 #define POLL_US 1000
 #define HANDLERS 5
@@ -32,21 +37,29 @@ static void on_usr2(int signal) {
   atomic_fetch_add(&handled, 1);
 }
 
-static void install(int signal, void (*handler)(int), int flags) {
+// `blocked` is a signal the handler runs with blocked, or 0.
+static void install_blocking(int signal, void (*handler)(int), int flags, int blocked) {
   struct sigaction action;
   memset(&action, 0, sizeof action);
   action.sa_handler = handler;
   action.sa_flags = flags;
   REQUIRE(sigemptyset(&action.sa_mask) == 0);
+  if (blocked) REQUIRE(sigaddset(&action.sa_mask, blocked) == 0);
   REQUIRE(sigaction(signal, &action, NULL) == 0);
 }
 
-static const struct timespec *far(void) {
+static void install(int signal, void (*handler)(int), int flags) {
+  install_blocking(signal, handler, flags, 0);
+}
+
+static const struct timespec *seconds_ahead(time_t seconds) {
   static _Thread_local struct timespec at;
   REQUIRE(clock_gettime(CLOCK_REALTIME, &at) == 0);
-  at.tv_sec += FAR_SECONDS;
+  at.tv_sec += seconds;
   return &at;
 }
+
+static const struct timespec *far(void) { return seconds_ahead(FAR_SECONDS); }
 
 static void wait_for(sem_t *semaphore) {
   while (sem_wait(semaphore) != 0)
@@ -58,19 +71,22 @@ static const char *outcome(int result) {
   return errno == EINTR ? "EINTR" : strerror(errno);
 }
 
+static void run_one(entry *waits, entry *acts, int on_main) {
+  REQUIRE(sem_init(&sem, 0, 0) == 0);
+  REQUIRE(sem_init(&prepared, 0, 0) == 0);
+  atomic_store(&handled, 0);
+  atomic_store(&returned, 0);
+  say("%s waits\n", on_main ? "main" : "worker");
+  waiter = pthread_self();
+  pthread_t other = start(on_main ? acts : waits, NULL);
+  if (!on_main) waiter = other;
+  (on_main ? waits : acts)(NULL);
+  join(other);
+}
+
 static void run(entry *waits, entry *acts) {
-  for (int on_main = 0; on_main < 2; ++on_main) {
-    REQUIRE(sem_init(&sem, 0, 0) == 0);
-    REQUIRE(sem_init(&prepared, 0, 0) == 0);
-    atomic_store(&handled, 0);
-    atomic_store(&returned, 0);
-    say("%s waits\n", on_main ? "main" : "worker");
-    waiter = pthread_self();
-    pthread_t other = start(on_main ? acts : waits, NULL);
-    if (!on_main) waiter = other;
-    (on_main ? waits : acts)(NULL);
-    join(other);
-  }
+  run_one(waits, acts, 0);
+  run_one(waits, acts, 1);
 }
 
 static void *waits_plain(void *unused) {
@@ -84,6 +100,13 @@ static void *waits_timed(void *unused) {
   const char *result = outcome(sem_timedwait(&sem, far()));
   atomic_store(&returned, 1);
   say("sem_timedwait %s\n", result);
+  return unused;
+}
+
+static void *waits_long(void *unused) {
+  const char *result = outcome(sem_timedwait(&sem, seconds_ahead(LONG_SECONDS)));
+  atomic_store(&returned, 1);
+  say("long sem_timedwait %s\n", result);
   return unused;
 }
 
@@ -152,6 +175,112 @@ static void *sends_posts(void *unused) {
     wait_for(&prepared);
   }
   return unused;
+}
+
+// The first handler that interrupts a wait decides whether it goes on. One that
+// runs inside that handler, or right after it, has no say.
+static void on_usr1_raises(int signal) {
+  (void)signal;
+  REQUIRE(raise(SIGUSR2) == 0);
+  atomic_fetch_add(&handled, 1);
+}
+
+static void run_nested(int blocked) {
+  say("first restarts\n");
+  install_blocking(SIGUSR1, on_usr1_raises, SA_RESTART, blocked);
+  install(SIGUSR2, on_usr1, 0);
+  run(waits_plain, sends_then_posts);
+  say("second restarts\n");
+  install_blocking(SIGUSR1, on_usr1_raises, 0, blocked);
+  install(SIGUSR2, on_usr1, SA_RESTART);
+  run(waits_plain, sends_until_returned);
+}
+
+// SIGUSR1's handler waits itself, and SIGUSR2 interrupts that wait. Each wait
+// follows the handler that interrupted it.
+static sem_t inner;
+static atomic_int entered, left;
+static const char *inner_outcome;
+
+static void on_usr1_waits(int signal) {
+  (void)signal;
+  atomic_store(&entered, 1);
+  inner_outcome = outcome(sem_wait(&inner));
+  atomic_store(&left, 1);
+}
+
+static void *waits_around_handler(void *unused) {
+  const char *result = outcome(sem_wait(&sem));
+  atomic_store(&returned, 1);
+  say("inner %s, outer %s\n", inner_outcome, result);
+  return unused;
+}
+
+// Whether the handler runs. It may not when the outer wait has just ended.
+static int enter_handler(void) {
+  REQUIRE(sem_init(&inner, 0, 0) == 0);
+  atomic_store(&entered, 0);
+  atomic_store(&left, 0);
+  usleep(SETTLE_US);
+  pthread_kill(waiter, SIGUSR1);
+  while (!atomic_load(&entered) && !atomic_load(&returned))
+    usleep(POLL_US);
+  return atomic_load(&entered);
+}
+
+static void *interrupts_inner(void *unused) {
+  REQUIRE(enter_handler());
+  while (!atomic_load(&left)) {
+    pthread_kill(waiter, SIGUSR2);
+    usleep(POLL_US);
+  }
+  usleep(SETTLE_US);
+  REQUIRE(!atomic_load(&returned));
+  REQUIRE(sem_post(&sem) == 0);
+  return unused;
+}
+
+// Runs the handler once. The unit also releases one that starts late.
+static void restart_inner_once(void) {
+  int runs = enter_handler();
+  for (int i = 0; runs && i < HANDLERS; ++i)
+    send_and_wait(SIGUSR2);
+  REQUIRE(!runs || !atomic_load(&left));
+  REQUIRE(sem_post(&inner) == 0);
+  while (runs && !atomic_load(&left))
+    usleep(POLL_US);
+}
+
+// Until the outer wait has ended: a handler that ran before it began had no say.
+static void *restarts_inner(void *unused) {
+  while (!atomic_load(&returned)) {
+    restart_inner_once();
+    usleep(SETTLE_US);
+  }
+  return unused;
+}
+
+static void run_inner(void) {
+  install(SIGUSR1, on_usr1_waits, SA_RESTART);
+  install(SIGUSR2, on_usr1, 0);
+  run(waits_around_handler, interrupts_inner);
+  install(SIGUSR1, on_usr1_waits, 0);
+  install(SIGUSR2, on_usr1, SA_RESTART);
+  run(waits_around_handler, restarts_inner);
+}
+
+// Main waits by polling where the platform offers that. A secondary thread runs
+// no handler while it polls.
+static void run_busy(void) {
+#ifdef __wasm__
+  __wasilibc_enable_futex_busywait_on_current_thread();
+#endif
+  install(SIGUSR1, on_usr1, 0);
+  run_one(waits_plain, sends_until_returned, 1);
+  run_one(waits_timed, sends_until_returned, 1);
+  install(SIGUSR1, on_usr1, SA_RESTART);
+  run_one(waits_plain, sends_then_posts, 1);
+  run_one(waits_timed, sends_until_returned, 1);
 }
 
 static pthread_mutex_t mutex, held[2];
@@ -285,6 +414,7 @@ int main(int argc, char **argv) {
     install(SIGUSR1, on_usr1, SA_RESTART);
     run(waits_plain, sends_then_posts);
     run(waits_timed, sends_until_returned);
+    run(waits_long, sends_until_returned);
     return 0;
   }
   install(SIGUSR1, on_usr1, 0);
@@ -295,6 +425,14 @@ int main(int argc, char **argv) {
     run(waits_for_own_post, sends_posts);
   } else if (!strcmp(mode, "objects")) {
     run(waits_on_objects, releases_objects);
+  } else if (!strcmp(mode, "nested")) {
+    run_nested(0);
+  } else if (!strcmp(mode, "pending")) {
+    run_nested(SIGUSR2);
+  } else if (!strcmp(mode, "inner")) {
+    run_inner();
+  } else if (!strcmp(mode, "busy")) {
+    run_busy();
   } else {
     REQUIRE(!strcmp(mode, "race"));
     race();
