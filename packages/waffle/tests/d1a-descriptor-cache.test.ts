@@ -54,6 +54,8 @@ import {
 } from "./vfs-test-fs.js"
 
 const EBADF = 8
+const EINVAL = 28
+const EMFILE = 33
 const ENOTCAPABLE = 76
 const utf8Encode = new TextEncoder()
 const utf8Decode = new TextDecoder()
@@ -780,12 +782,14 @@ test("kernel fd limit (EMFILE) and thrown transport errors in dupTo leave descri
       h.fs.descriptorControl.placeHandle = origPlace
     }
 
-    // Kernel EMFILE (-33) from dupHandle and placeHandle propagates cleanly from dupFrom and dupTo.
+    // Kernel EMFILE (-33) stays EMFILE from dupFrom. From dupTo it is a target past RLIMIT_NOFILE,
+    // which dup2 reports as EBADF without dropping the source.
     h.fs.descriptorControl.dupHandle = () => -33
     h.fs.descriptorControl.placeHandle = () => -33
     try {
       expect(h.wasi.descriptors.dupFrom(fd, 0, false)).toBe(-33)
-      expect(h.wasi.descriptors.dupTo(fd, 50, false)).toBe(-33)
+      expect(h.wasi.descriptors.dupTo(fd, 50, false)).toBe(-EBADF)
+      expect(h.wasi.descriptors.get(fd)?.description).toBe(desc)
       expect(desc.references).toBe(refsBefore)
     } finally {
       h.fs.descriptorControl.dupHandle = origDup
@@ -814,6 +818,20 @@ test("kernel fd limit (EMFILE) and thrown transport errors in dupTo leave descri
     } finally {
       for (const extra of opened) if (extra !== 55) h.fs.client.closeFdSync(extra)
     }
+  })
+})
+
+test("a duplicate refused by RLIMIT_NOFILE leaves its source open", () => {
+  withWasiHarness((h) => {
+    const fd = h.openFile("/soft-limit.txt", "data")
+    const soft = fd + 1
+    h.fs.exchangeFileLimit({ cur: BigInt(soft), max: BigInt(soft) })
+    expect(h.wasi.descriptors.dupTo(fd, soft, false)).toBe(-EBADF)
+    expect(h.wasi.descriptors.dupFrom(fd, soft, false)).toBe(-EINVAL)
+    expect(h.wasi.descriptors.dup(fd)).toBe(-EMFILE)
+    const source = h.wasi.descriptors.get(fd)!
+    expect(source).toBeDefined()
+    expect(h.fs.client.readSlot(descriptorKernelFd(source)!)).toBeDefined()
   })
 })
 

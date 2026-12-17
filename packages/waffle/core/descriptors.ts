@@ -1459,7 +1459,8 @@ export class DescriptorTable {
         this.#evictStale(fd, entry)
         return -EBADF
       }
-      return bound
+      // `target` is past RLIMIT_NOFILE. dup2 reports EBADF, and the source stays open.
+      return bound === -EMFILE ? -EBADF : bound
     }
     if (replaced) this.#untrackBinding(replaced)
     this.#publish(target, binding)

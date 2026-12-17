@@ -1089,9 +1089,10 @@ export class ProcessFdTable {
       }
     }
     if (options?.move) return this.move(src, newFd)
-    // Linux's dup2/dup3: a target at or above RLIMIT_NOFILE is EBADF.
+    // EMFILE, like Linux's expand_files: EBADF here means a stale source, which the guest's
+    // table evicts. `dupTo` and `dup2ForSpawn` report this one as dup2's EBADF.
     if (newFd >= this.openEnd && newFd < this.maxFds) {
-      throw new VfsErrnoError(Errno.EBADF, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
+      throw new VfsErrnoError(Errno.EMFILE, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
     }
     return this.installAt(newFd, src.ofd, {
       cloexec: options?.cloexec ?? false,
@@ -1157,6 +1158,9 @@ export class ProcessFdTable {
       src.cloexec = false
       this.syncSlot(src)
       return src
+    }
+    if (newFd >= this.openEnd) {
+      throw new VfsErrnoError(Errno.EBADF, `Target descriptor ${newFd} is past RLIMIT_NOFILE`)
     }
     this.dup2(oldFd, newFd, { cloexec: false })
     return this.require(newFd)
