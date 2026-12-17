@@ -57,6 +57,7 @@ import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, type PipeEndpoint } from "./pipes.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
+import { FORK_LANDING_PENDING } from "./abi/temporary-mask.js"
 import { runTtyIoctl, runTtyOpenPeer, runTtyOpenpt, type TtyAbiHost } from "./abi/tty.js"
 import {
   installEventFdMaterializers,
@@ -899,6 +900,11 @@ export class ProcessABI {
     return parseSpawnRequestJson(bytes, this.options.descriptors, replacing)
   }
   private exec(ptr: number, length: number): number {
+    // A handler still due runs before the request is read. The new image has none, so there the
+    // signal would end the process. A handler that ends a fork child has already committed its
+    // exit, so nothing is left to replace.
+    if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
+    if (this.landingPending) return FORK_LANDING_PENDING
     this.signalView.spawnDiagnostic = ""
     try {
       if (
