@@ -1,4 +1,5 @@
 import {
+  ClearSiteData,
   storageWorker,
   storageCase,
   type Backend,
@@ -6,7 +7,7 @@ import {
   type TestList,
 } from "./page-runner/storage-worker.js"
 import { resolve } from "node:path"
-import type { Browser, BrowserContext } from "playwright"
+import type { Browser, BrowserContext, Page } from "playwright"
 import { BrowserRunnerLifecycle, browserBundle, engines } from "./browser-runner-lifecycle.js"
 import { storageRepeat, storageRunBudget } from "./storage-run-budget.js"
 import { runStorageCase, StorageCaseTimeout, withStorageTeardown } from "./storage-case-deadline.js"
@@ -43,6 +44,8 @@ async function inWorker<T>(
       context = await lifecycle.persistent("webkit", profile, undefined, webkitReleaseLog)
     } else context = await browser.newContext()
     const page = await context.newPage()
+    if (request.kind === "run" && browser.browserType().name() === "chromium")
+      await exposeClearSiteData(context, page)
     const caseName =
       request.kind === "list"
         ? `${browser.browserType().name()} list storage cases`
@@ -64,6 +67,18 @@ async function inWorker<T>(
       if (profile) await lifecycle.removeDirectory(profile)
     }
   }
+}
+/**
+ * Let a case clear the origin's OPFS under a live runtime, as Chromium's Clear site data does.
+ * Firefox and WebKit offer no automation for it, so their cases find no binding. Listing the
+ * cases runs none, so it needs no binding either.
+ */
+async function exposeClearSiteData(context: BrowserContext, page: Page): Promise<void> {
+  const cdp = await context.newCDPSession(page)
+  await page.exposeFunction(ClearSiteData.BINDING, async () => {
+    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "file_systems" })
+    return true
+  })
 }
 async function closeStorageContext(context: BrowserContext, persistent: boolean): Promise<void> {
   try {

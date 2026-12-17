@@ -63,36 +63,6 @@ export interface DiskReadHelperHost {
   syncDiskFault(): void
 }
 
-export function mergeNestedUndoLog(
-  prevUndoNew: bigint[] | undefined,
-  prevUndoReplaced: Map<bigint, Uint8Array> | undefined,
-  undoNew: readonly bigint[],
-  undoReplaced: ReadonlyMap<bigint, Uint8Array>,
-): void {
-  if (!prevUndoNew || !prevUndoReplaced) return
-  for (const pbn of undoNew) prevUndoNew.push(pbn)
-  for (const [pbn, bytes] of undoReplaced) {
-    if (!prevUndoReplaced.has(pbn)) prevUndoReplaced.set(pbn, bytes)
-  }
-}
-
-/** Undo one failed operation's pending-block writes and drop stale B+tree page cache entries. */
-export function revertPendingBlockUndo(
-  pendingBlocks: Map<bigint, Uint8Array>,
-  btree: CowBTree,
-  undoNew: readonly bigint[],
-  undoReplaced: ReadonlyMap<bigint, Uint8Array>,
-): void {
-  for (const pbn of undoNew) {
-    pendingBlocks.delete(pbn)
-    btree.evictCachedPage(pbn)
-  }
-  for (const [pbn, prevBytes] of undoReplaced) {
-    pendingBlocks.set(pbn, prevBytes)
-    btree.evictCachedPage(pbn)
-  }
-}
-
 function verifyCachedDataBlock(entry: CachedDataBlock, ref: PhysicalRef): Uint8Array {
   const expectedCrc = ref.crc >>> 0
   if (entry.verifiedCrc !== undefined) {

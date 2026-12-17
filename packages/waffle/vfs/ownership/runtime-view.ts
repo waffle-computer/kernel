@@ -2,7 +2,6 @@ import { encodeBytePath } from "../bytes.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { VfsEngine } from "../engine.js"
 import type { VfsRootedFilesystem } from "../rooted.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
 import type { LaneSupervisor } from "../transport/supervisor.js"
 import type {
   BytePath,
@@ -13,6 +12,7 @@ import type {
   UnlinkOptions,
 } from "../types.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 export interface RuntimeViewScope {
   readonly viewId: string

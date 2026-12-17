@@ -18,13 +18,13 @@ import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 import { JobLifetime, ProcessErrno } from "../proc/types.js"
 import { StageActionKind } from "../vfs/kernel/stage-action-kind.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { VfsOwnerLostError } from "../vfs/transport/index.js"
 import type { CallerContext, InodeId } from "../vfs/types.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 import { FORK_TASK } from "./fixtures/continuation-stage.js"
 import { tryReadStream } from "./fixtures/relay-lanes.js"
 
 import { pipeFixture, PARENT } from "./fixtures/continuation-pipe.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 const CHILD = 22
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
