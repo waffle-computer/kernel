@@ -350,16 +350,19 @@ The process owner serves the send in one turn, in Linux's order:
   `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
   are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
-  the first sender. One sent to the process beside it is a second delivery, which the main thread
-  takes after its own. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  the first sender. While the main thread blocks the signal, one sent to the process beside it is a
+  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
+  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
+  the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
   store that holds the process's and the main thread's, and drops them when the thread announces
   its exit or its image retires. A signal the target does not block and whose disposition ignores
-  it is discarded at send. Any other signal becomes pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
-  and no other thread ever takes it.
+  it is discarded at send. Any other signal becomes pending on the target. Repeated sends while it
+  is pending coalesce and keep the first sender, and no other thread ever takes it.
 - When the target does not block the signal, a handler runs on the target thread at its next
   delivery point, a terminating default ends the whole process, and a stopping default stops it
   (`SIGTSTP`, `SIGTTIN` and `SIGTTOU` are discarded in an orphaned process group). The main
@@ -1789,12 +1792,14 @@ Then, as Linux's `ppoll` does:
 - A signal the mask blocks stays pending and leaves the wait running.
 - On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
   mask comes back, and a signal it lets through runs its handler before the call returns. A
-  host failure returns its errno as `poll_oneoff` would, `-29` (`EIO`) for an unclassified one.
-  A `siglongjmp` out of a handler skips the restore, as on Linux.
+  host failure returns its errno, `-48` (`ENOMEM`) for a failed host allocation. An error without
+  an errno fails the Worker instead of returning: a fault in the runtime, or the loss of the
+  filesystem's owner (`OWNER_LOST`), for example when another tab takes the workspace. A
+  `siglongjmp` out of a handler skips the restore, as on Linux.
 
 The call returns `0` with the events written, a negative WASI errno, or `+1` when a Phase 1 fork
-landing became pending. A `sigmask` of `0` behaves exactly as `poll_oneoff` does, with negative
-errnos. A non-zero mask on an executor without a runtime process returns `-52` (`ENOSYS`). An
+landing became pending. A `sigmask` of `0` waits exactly as `poll_oneoff` does, with negative
+errnos and the host failures above. A non-zero mask on an executor without a runtime process returns `-52` (`ENOSYS`). An
 own-memory member blocks every catchable signal, so a mask that unblocks one returns `-28`
 (`EINVAL`) there, before any wait.
 
@@ -1932,11 +1937,11 @@ stop cancel every active timer handle.
   `SIGEV_SIGNAL` timer reads 1 ns until ProcessOwner processes the expiration, and a periodic
   `SIGEV_NONE` timer reads the time to its next period. Each timer queues at most one
   pending `SI_TIMER` notification; additional expirations before claim accumulate in the overrun
-  counter (clamped to `DELAYTIMER_MAX`). Expiry follows ordinary signal rules: a blocked signal stays
-  pending even when ignored, and an unblocked ignored one is discarded without altering the overrun
-  count. Timer-generated `SIGCONT` always resumes a stopped
-  process immediately at expiration even when `SIGCONT` is blocked, ignored, or default. Rearming
-  or disarming discards a notification already pending and resets the overrun count, as on Linux;
+  counter (clamped to `DELAYTIMER_MAX`). Expiry follows ordinary signal rules: a blocked signal
+  stays pending even when ignored, and an unblocked ignored one is discarded without altering the
+  overrun count. Timer-generated `SIGCONT` always resumes a stopped process immediately at
+  expiration even when `SIGCONT` is blocked, ignored, or default. Rearming or disarming discards a
+  notification already pending and resets the overrun count, as on Linux;
   `runtime_proc.timer_delete(timer_id: i32) -> i32` cancels the timer and removes any queued
   notification. `runtime_proc.timer_getoverrun(timer_id: i32) -> i32` returns the overrun count
   committed by the most recent delivered `SI_TIMER` for that timer. All four return `-EINVAL` in

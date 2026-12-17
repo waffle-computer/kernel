@@ -1,5 +1,4 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { BLOCK_SIZE } from "../types.js"
 import {
   BLOCKS_PER_EXTENT,
@@ -23,8 +22,8 @@ export interface ExtentDisk {
   readonly readOnly: boolean
   /** True when the underlying backend experienced a fatal flush/barrier fault requiring reopen. */
   readonly faulted?: boolean
-  /** The volume's storage is gone: every request fails with this error, the owner's loss. */
-  readonly storageLoss?: VfsOwnerLostError
+  /** The volume's storage or its I/O Worker is gone for good: every request fails with this. */
+  readonly loss?: Error
   /** Both 4 KiB superblock slots returned by `OPEN`, avoiding extra meta RPCs on mount. */
   readonly initialMetaSlots?: readonly [Uint8Array, Uint8Array]
   /** Requests wait at a closed gate while the volume is parked; no collection starts. */
@@ -46,11 +45,10 @@ export interface ExtentDisk {
   close(): Promise<void>
 }
 
-/** Why a faulted publication on `disk` refuses work: its lost storage, else the fault itself. */
+/** Why a faulted publication on `disk` refuses work: the disk's loss, else the fault itself. */
 export function publicationFault(disk: ExtentDisk): Error {
   return (
-    disk.storageLoss ??
-    new VfsErrnoError(Errno.EIO, "Publication faulted; reopen required for recovery")
+    disk.loss ?? new VfsErrnoError(Errno.EIO, "Publication faulted; reopen required for recovery")
   )
 }
 
