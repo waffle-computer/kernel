@@ -4,13 +4,14 @@ import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
-import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import { MIN_RUNTIME_OPFS_HANDLES, OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
+import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { breakOrigin, holdFile, volumeDir as makeVolumeDir } from "./fixtures/cleared-origin.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
@@ -421,6 +422,49 @@ test("a loss report the page never gets leaves ready() rejecting with the loss",
   expect(refused).toBe(1)
   expect(error).toBeInstanceOf(VfsOwnerLostError)
   expect((error as Error).message).toContain("is gone")
+})
+
+/** A kernel Worker whose page answers every I/O Worker stop it asks for as unproven. */
+class UnprovenStopKernel extends kernelWorkerClass() {
+  override postMessage(message: KernelWorkerRequest): void {
+    if (message.type !== KernelRequestType.INIT) return super.postMessage(message)
+    const mounts = message.config.mounts.map((mount) =>
+      mount.opfs ? { ...mount, opfs: { ...mount.opfs, opfsControl: unprovenControl() } } : mount,
+    )
+    super.postMessage({ ...message, config: { ...message.config, mounts } })
+  }
+}
+
+function unprovenControl(): MessagePort {
+  const { port1, port2 } = new MessageChannel()
+  cleanup.push(() => port2.close())
+  port2.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (data === OpfsMessage.RETIRE) port2.postMessage(OpfsMessage.UNPROVEN)
+  }
+  return port1
+}
+
+test("a startup storage loss whose I/O Worker stop is unproven is reported once and keeps the lock", async () => {
+  const storage = withBrowserStorage()
+  loseAtStartup(storage)
+  const workspace = "identity-startup-unproven"
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name: workspace },
+    workers: { fs: () => new UnprovenStopKernel() as unknown as Worker, opfsIo: testOpfsWorker },
+  })
+  cleanup.push(() => runtime.dispose())
+  const losses: OwnerLoss[] = []
+  runtime.filesystem.onOwnershipLost = (loss) => losses.push(loss)
+
+  const error = await rejection(runtime.filesystem.ready())
+  expect(error).toBeInstanceOf(VfsOwnerLostError)
+  const { message } = error as Error
+  expect(message).toContain("is gone")
+  await runtime.dispose()
+  expect(losses).toEqual([{ reason: OwnerLossReason.StorageLost, message }])
+  expect(runtime.filesystem.ownershipLost).toBe(true)
+  // The I/O Worker may still hold the volume's handles, so no other owner may take the workspace.
+  expect(storage.locks.held(workspaceLockName(workspace))).toBe(true)
 })
 
 /** A budget short enough that a handle held for good fails the startup quickly. */

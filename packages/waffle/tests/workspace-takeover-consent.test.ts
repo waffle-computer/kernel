@@ -601,31 +601,25 @@ test("a takeover that cancels startup commits and closes before the page stops t
   await reopened.close()
 })
 
-/** OPFS I/O Workers that hold the close of `volume` until `resume()`. */
-function holdClose(volume: string) {
-  const closing = Promise.withResolvers<void>()
-  const resumed = Promise.withResolvers<void>()
-  cleanup.push(() => resumed.resolve())
-  class HoldingWorker extends TestOpfsWorker {
+/** OPFS I/O Workers: the one that opens `volume` keeps running after its stop until `exit()`. */
+function holdExit(volume: string) {
+  const stopping = Promise.withResolvers<TestOpfsWorker>()
+  class LingeringWorker extends TestOpfsWorker {
     override postMessage(message: Parameters<TestOpfsWorker["postMessage"]>[0]): void {
       super.postMessage(message)
       const engine = this.engine!
       const handle = engine.handle.bind(engine)
-      let opened: string | undefined
-      engine.handle = async (request) => {
-        if (request.kind === OpfsIoKind.OPEN) opened = request.dirName
-        if (request.kind !== OpfsIoKind.CLOSE || opened !== volume) return handle(request)
-        closing.resolve()
-        await resumed.promise
+      engine.handle = (request) => {
+        if (request.kind === OpfsIoKind.OPEN && request.dirName === volume) {
+          this.delayExit = true
+          cleanup.push(() => this.exit())
+          void this.stopping.promise.then(() => stopping.resolve(this))
+        }
         return handle(request)
       }
     }
   }
-  return {
-    worker: () => new HoldingWorker().asWorker(),
-    closing: closing.promise,
-    resume: () => resumed.resolve(),
-  }
+  return { worker: () => new LingeringWorker().asWorker(), stopping: stopping.promise }
 }
 
 test("a startup storage loss waits for a takeover under way, which reports the only loss", async () => {
@@ -640,7 +634,7 @@ test("a startup storage loss waits for a takeover under way, which reports the o
     })
   })
   loseAtStartup(storage, undefined, lost)
-  const held = holdClose(first)
+  const held = holdExit(first)
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
     mounts: [
@@ -655,10 +649,10 @@ test("a startup storage loss waits for a takeover under way, which reports the o
   const ready = rejection(runtime.filesystem.ready())
 
   // The failed startup is closing the first workspace when the other owner asks for it.
-  await held.closing
+  const worker = await held.stopping
   const takeover = api.requestTakeover(first, { timeoutMs: 10_000 })
   await acknowledged
-  held.resume()
+  worker.exit()
 
   expect(await takeover).toMatchObject({ status: "released" })
   expect(await ready).toBeInstanceOf(VfsOwnerLostError)
