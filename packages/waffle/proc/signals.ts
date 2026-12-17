@@ -1303,6 +1303,8 @@ export function processKillPending(transport: SignalTransport): boolean {
 /** Nonconsuming readiness: interrupt is only a wake hint and may outlive a delivery. */
 export function signalPending(transport: SignalTransport): boolean {
   if (processKillPending(transport)) return true
+  // Waits ask on every call and almost always find nothing, which one unchecked pass can tell.
+  if (!mayHoldPendingSignal(transport.signalState)) return false
   for (let signal = 1; signal <= 64; signal++)
     if (deliverable(transport.signalState, signal)) return true
   return false
