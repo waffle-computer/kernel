@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
-import { resolve } from "node:path"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { parseSync } from "oxc-parser"
 import { build, type Plugin } from "vite"
+import metadata from "../package.json" with { type: "json" }
 import { waffle } from "../vite.js"
 
 // Vite copies a file named by a bare `new URL("<path>", import.meta.url)` into the build verbatim,
@@ -15,6 +18,8 @@ interface EmittedWorkerChunk {
   readonly fileName: string
   readonly modules: readonly string[]
   readonly imports: readonly string[]
+  readonly dynamicImports: readonly string[]
+  readonly isEntry: boolean
 }
 
 interface EmittedWorkerGraph {
@@ -26,6 +31,8 @@ interface EmittedWorkerGraph {
 }
 
 const DISPLAY_WORKER = "service-worker"
+const PUBLIC_DISPLAY_ENTRY = metadata.exports["./workers/display"].browser
+const PUBLIC_DISPLAY_WORKER = "worker-entry"
 const GPU_REPLAY_MODULE = /\/browser\/gpu\/service\.[jt]s$/
 
 const EXPECTED_SHARED_SPLIT_WORKERS: readonly string[] = [
@@ -54,10 +61,12 @@ function captureEmittedWorkerGraphs(graphs: EmittedWorkerGraph[]): Plugin {
       const parsed = parseSync(entry.fileName, entry.code)
       graphs.push({
         worker: entry.name,
-        chunks: chunks.map(({ fileName, moduleIds, imports }) => ({
+        chunks: chunks.map(({ fileName, moduleIds, imports, dynamicImports, isEntry }) => ({
           fileName,
           modules: moduleIds,
           imports,
+          dynamicImports,
+          isEntry,
         })),
         exports: entry.exports,
         staticExports: parsed.module.staticExports.length,
@@ -142,12 +151,14 @@ for (const [kind, entry] of [
       expect(split.map(({ worker }) => worker)).toEqual([DISPLAY_WORKER])
 
       const chunks = split.flatMap((graph) => graph.chunks)
-      const replay = chunks
-        .filter(({ modules }) => modules.some((module) => GPU_REPLAY_MODULE.test(module)))
-        .map(({ fileName }) => fileName)
-      expect(replay).toHaveLength(1)
+      const replay = chunks.filter(({ modules }) =>
+        modules.some((module) => GPU_REPLAY_MODULE.test(module)),
+      )
+      expect(replay.map(({ isEntry }) => isEntry)).toEqual([false])
       // A static import would load the replay with the service.
-      expect(chunks.filter(({ imports }) => imports.includes(replay[0]!))).toEqual([])
+      const { fileName } = replay[0]!
+      expect(chunks.filter(({ imports }) => imports.includes(fileName))).toEqual([])
+      expect(chunks.some(({ dynamicImports }) => dynamicImports.includes(fileName))).toBe(true)
       expect(reenterable(graphs)).toEqual([])
     },
     BUILD_TIMEOUT_MS,
@@ -171,3 +182,33 @@ for (const [kind, entry] of [
     BUILD_TIMEOUT_MS,
   )
 }
+
+test(
+  "an app can inline the display Worker while the runtime's own keeps its lazy GPU replay",
+  async () => {
+    const packageRoot = resolve(import.meta.dir, "..")
+    const root = await mkdtemp(join(tmpdir(), "waffle-vite-inline-"))
+    try {
+      const entry = join(root, "app.js")
+      const runtime = JSON.stringify(join(packageRoot, "index.ts"))
+      const display = JSON.stringify(`${join(packageRoot, PUBLIC_DISPLAY_ENTRY)}?worker&inline`)
+      await writeFile(
+        entry,
+        `export * from ${runtime}\nexport { default as Display } from ${display}\n`,
+      )
+      const graphs = await buildWorkers(entry, [waffle({ isolationHeaders: false })])
+      const chunksOf = (name: string) =>
+        graphs.filter(({ worker }) => worker === name).map(({ chunks }) => chunks)
+
+      // A Blob Worker cannot resolve a relative chunk, so everything has to be in its one file.
+      const [inlined] = chunksOf(PUBLIC_DISPLAY_WORKER)
+      expect(inlined).toHaveLength(1)
+      expect(inlined![0]!.modules.some((module) => GPU_REPLAY_MODULE.test(module))).toBe(true)
+      expect(inlined![0]!.dynamicImports).toEqual([])
+      expect(chunksOf(DISPLAY_WORKER)[0]!.length).toBeGreaterThan(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  BUILD_TIMEOUT_MS,
+)

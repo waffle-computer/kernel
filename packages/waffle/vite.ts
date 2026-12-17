@@ -7,28 +7,31 @@ export interface WaffleViteOptions {
   readonly excludeOptimizeDeps?: readonly string[]
 }
 
-const packages = [
-  "@waffle-os/runtime",
-  "@waffle-os/relay",
-  "@waffle-os/base",
-  "bash-web",
-  "bun-wasm",
-]
+const RUNTIME_PACKAGE = "@waffle-os/runtime"
+
+const packages = [RUNTIME_PACKAGE, "@waffle-os/relay", "@waffle-os/base", "bash-web", "bun-wasm"]
+
+/** The parsed `package.json` in `directory`, or undefined when it has none. */
+function readManifest(directory: string): unknown {
+  try {
+    return JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
+    throw error
+  }
+}
 
 function familyDependencies(root: string): string[] {
   let directory = resolve(root)
   for (;;) {
-    try {
-      const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))
+    const manifest = readManifest(directory)
+    if (manifest !== undefined)
       return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
         .flatMap((field) => dependencyNames(manifest, field))
         .filter((name) => name.startsWith("@waffle-os/"))
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
-      const parent = dirname(directory)
-      if (parent === directory) return []
-      directory = parent
-    }
+    const parent = dirname(directory)
+    if (parent === directory) return []
+    directory = parent
   }
 }
 
@@ -38,22 +41,35 @@ function dependencyNames(manifest: unknown, field: string): string[] {
   return dependencies && typeof dependencies === "object" ? Object.keys(dependencies) : []
 }
 
-/** The runtime's own display service entry, as source or as the prepared Node build. */
-const DISPLAY_WORKER_ENTRY = /[\\/]browser[\\/]display[\\/]service-worker\.[jt]s$/
+/** Where the runtime keeps the display service it starts, as source or as the prepared Node build. */
+const DISPLAY_WORKER_ENTRY =
+  /^(.+?)[\\/](?:dist[\\/])?browser[\\/]display[\\/]service-worker\.[jt]s$/
+
+/** Whether `input` is the runtime's own display service, not an app's file at the same path. */
+function isRuntimeDisplay(input: unknown): boolean {
+  if (typeof input !== "string") return false
+  const root = DISPLAY_WORKER_ENTRY.exec(input)?.[1]
+  if (root === undefined) return false
+  const manifest = readManifest(root)
+  if (!manifest || typeof manifest !== "object") return false
+  return "name" in manifest && manifest.name === RUNTIME_PACKAGE
+}
 
 /**
  * Emits a Worker as one file. Every command, fork child and thread starts a new Worker, and a split
  * one loads its chunks again in stages. The display service starts once per page and keeps its
  * chunks, so its WebGPU replay loads only when a guest opens the GPU.
  *
- * Vite asks for fresh plugins for each Worker it bundles, so an instance sees one entry.
+ * Vite asks for fresh plugins for each Worker it bundles, so an instance sees one entry. It builds
+ * each entry once and drops the query first, so this cannot tell an inlined Worker from a file. An
+ * inlined Worker cannot load chunks; `browser/display/worker-entry.ts` is the entry apps inline.
  */
 function workerOutput(): Plugin {
   let split = false
   return {
     name: "waffle:worker-output",
     options({ input }) {
-      split = typeof input === "string" && DISPLAY_WORKER_ENTRY.test(input)
+      split = isRuntimeDisplay(input)
     },
     outputOptions(options) {
       if (split) return

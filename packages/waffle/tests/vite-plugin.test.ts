@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { build, createServer } from "vite"
@@ -56,7 +56,8 @@ test("an app's split Worker ships as one file with the app's own output options 
   try {
     await writeFile(
       join(root, "main.js"),
-      'new Worker(new URL("./job-worker.js", import.meta.url), { type: "module" })',
+      // Split so that the scan for stale bundle entries does not read this source as a load.
+      `new Worker(new ${"URL"}("./job-worker.js", import.meta.url), { type: "module" })`,
     )
     await writeFile(join(root, "job-worker.js"), 'import("./job.js").then(({ run }) => run())')
     await writeFile(join(root, "job.js"), "export const run = () => postMessage(APP_ANSWER)")
@@ -81,6 +82,38 @@ test("an app's split Worker ships as one file with the app's own output options 
     if (worker?.type !== "asset") throw new Error("Expected Vite to emit the Worker as an asset")
     expect(String(worker.source)).toContain("postMessage(42)")
     expect(String(worker.source)).toStartWith("/*! app banner */")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("an app's own Worker at the display service's path ships as one file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-vite-display-"))
+  try {
+    const directory = join(root, "browser/display")
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(root, "package.json"), JSON.stringify({ name: "app" }))
+    await writeFile(
+      join(root, "main.js"),
+      `new Worker(new ${"URL"}("./browser/display/service-worker.js", import.meta.url), { type: "module" })`,
+    )
+    await writeFile(
+      join(directory, "service-worker.js"),
+      'import("./lazy.js").then(({ run }) => run())',
+    )
+    await writeFile(join(directory, "lazy.js"), "export const run = () => postMessage(42)")
+    const result = await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: [waffle({ isolationHeaders: false })],
+      build: { write: false, rolldownOptions: { input: join(root, "main.js") } },
+    })
+    if (!("output" in result)) throw new Error("Expected one build output")
+    const assets = result.output.filter(({ type }) => type === "asset")
+    expect(assets.map(({ fileName }) => fileName)).toEqual([
+      expect.stringMatching(/^assets\/service-worker-.*\.js$/),
+    ])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
