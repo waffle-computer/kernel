@@ -267,10 +267,61 @@ const HANDLE_OPEN_MESSAGES: Readonly<
     `OPFS file ${detail.file} could not be opened (${reason})`,
 })
 
-/** The open volume's `meta` path no longer leads to the file it holds open. */
+/**
+ * Storage a request depends on is gone: the open volume's `meta` path no longer leads to the file
+ * it holds open, or a file an open waits for vanished, as Clear site data leaves it.
+ */
 class OpfsStorageLostError extends Error {
-  constructor(path: string) {
-    super(`OPFS volume ${path} is gone: its ${DISKFS_OPFS_META} is no longer the file held open`)
+  constructor(path: string, reason = `its ${DISKFS_OPFS_META} is no longer the file held open`) {
+    super(`OPFS ${path} is gone: ${reason}`)
+  }
+}
+
+/**
+ * The browser refused to resolve a directory or file an open needs with `InvalidStateError`, as
+ * Chromium does for every directory create once a handle from a cleared bucket created, opened
+ * or removed something. No handle contention looks like this, so no wait or retry ends it.
+ */
+class OpfsRestartRequiredError extends Error {
+  constructor(readonly detail: StorageErrorDetail) {
+    super(
+      `OPFS ${detail.file} could not be opened (${detail.name}: ${detail.message}); ` +
+        "the browser's storage for this site fails until the browser restarts",
+    )
+  }
+}
+
+/** Resolve the directory or file at `path` for an open, telling a broken origin apart. */
+async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
+  try {
+    return await resolve()
+  } catch (error) {
+    if (domErrorName(error) !== "InvalidStateError") throw error
+    throw new OpfsRestartRequiredError(storageErrorDetail(error, path))
+  }
+}
+
+/**
+ * Before a retry of a wait for `path`: fail storage-lost once the file is gone, as Clear site data
+ * leaves it, rather than open a handle into storage that was cleared. Reading takes no lock.
+ */
+async function requireFilePresent(file: OpfsSyncFileHandle, path: string): Promise<void> {
+  const error = await file.getFile().then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+  if (domErrorName(error) !== "NotFoundError") return
+  throw new OpfsStorageLostError(path, "the file vanished while the open waited for it")
+}
+
+/** One `createSyncAccessHandle()` attempt: the handle, or the browser's error. */
+async function attemptSyncHandle(
+  file: OpfsSyncFileHandle,
+): Promise<{ readonly handle: OpfsSyncAccessHandle } | { readonly error: unknown }> {
+  try {
+    return { handle: await file.createSyncAccessHandle() }
+  } catch (error) {
+    return { error }
   }
 }
 
@@ -291,6 +342,9 @@ function workerFailure(
   if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
+  if (error instanceof OpfsRestartRequiredError) {
+    return { code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED, detail: error.detail }
+  }
   if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
     return { code: OpfsIoErrorCode.CORRUPT_DISK }
   }
@@ -472,14 +526,14 @@ export class OpfsIoWorkerEngine {
   /** Latch the loss: from now on the volume answers every request with it. */
   private loseStorage(): OpfsStorageLostError {
     this.storageLost = true
-    return new OpfsStorageLostError(this.volumePath)
+    return new OpfsStorageLostError(`volume ${this.volumePath}`)
   }
 
   private async dispatch(
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
     if (this.storageLost && !ANSWERED_AFTER_LOSS.has(req.kind)) {
-      throw new OpfsStorageLostError(this.volumePath)
+      throw new OpfsStorageLostError(`volume ${this.volumePath}`)
     }
     if (MUTATING_KINDS.has(req.kind)) this.stampOpenToken()
     switch (req.kind) {
@@ -573,17 +627,24 @@ export class OpfsIoWorkerEngine {
     }
     this.closeAll()
     const root = await requireOpfsRoot("OPFS storage is unavailable")
-    const disksDir = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create })
-    const dir = await disksDir.getDirectoryHandle(dirName, { create })
-    // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await this.openMetaFile(dir, dirName, create)
-    requireSyncAccessHandleCapable(metaFile)
     const volumePath = `${DISKFS_OPFS_ROOT}/${dirName}`
+    const disksDir = await resolveForOpen(DISKFS_OPFS_ROOT, () =>
+      root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create }),
+    )
+    const dir = await resolveForOpen(volumePath, () =>
+      disksDir.getDirectoryHandle(dirName, { create }),
+    )
+    // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
+    const metaFile = await resolveForOpen(`${volumePath}/${DISKFS_OPFS_META}`, () =>
+      this.openMetaFile(dir, dirName, create),
+    )
+    requireSyncAccessHandleCapable(metaFile)
     const meta = await this.openSyncHandle(
       metaFile,
       `${volumePath}/${DISKFS_OPFS_META}`,
       handoffMs,
       OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
+      () => requireFilePresent(metaFile, `${volumePath}/${DISKFS_OPFS_META}`),
     ).catch((error: unknown) => {
       throw (
         classifySyncAccessHandleError(error, "OPFS FileSystemSyncAccessHandle is unavailable") ??
@@ -614,35 +675,37 @@ export class OpfsIoWorkerEngine {
    * announce the first contention as `HANDOFF_WAIT`. A failure that is not the open's own is
    * rethrown as is. Every other failure carries the browser's last error and `path`: `EIO` when
    * the file cannot be opened, `ECANCELED` once the wait is aborted, and, when the budget runs out,
-   * `onContention` if every attempt met contention or `EIO` otherwise.
+   * `onContention` if every attempt met contention or `EIO` otherwise. `beforeRetry` runs before
+   * each attempt after the first, and a throw from it ends the wait: in Chromium, an open through
+   * a handle from before Clear site data breaks the site's OPFS, so every caller checks that the
+   * storage it waits for is still there.
    */
   private async openSyncHandle(
     file: OpfsSyncFileHandle,
     path: string,
     budgetMs: number,
     onContention: HandleOpenCode,
+    beforeRetry: () => Promise<void>,
   ): Promise<OpfsSyncAccessHandle> {
     const deadline = performance.now() + budgetMs
     let contendedOnly = true
     let announced = false
     for (;;) {
-      try {
-        return await file.createSyncAccessHandle()
-      } catch (error) {
-        const failure = await this.classifyOpenFailure(file, error)
-        if (failure === OpenFailure.FATAL) throw error
-        const detail = storageErrorDetail(error, path)
-        if (failure === OpenFailure.FAILED) {
-          throw new OpfsHandleOpenError(OpfsIoErrorCode.EIO, detail)
-        }
-        contendedOnly &&= failure === OpenFailure.CONTENDED
-        if (failure === OpenFailure.CONTENDED && !announced) {
-          announced = true
-          this.notify?.({ type: OpfsMessage.HANDOFF_WAIT, detail })
-        }
-        if (await this.retryBefore(deadline)) continue
+      const attempt = await attemptSyncHandle(file)
+      if ("handle" in attempt) return attempt.handle
+      const failure = await this.classifyOpenFailure(file, attempt.error)
+      if (failure === OpenFailure.FATAL) throw attempt.error
+      const detail = storageErrorDetail(attempt.error, path)
+      if (failure === OpenFailure.FAILED) throw new OpfsHandleOpenError(OpfsIoErrorCode.EIO, detail)
+      contendedOnly &&= failure === OpenFailure.CONTENDED
+      if (failure === OpenFailure.CONTENDED && !announced) {
+        announced = true
+        this.notify?.({ type: OpfsMessage.HANDOFF_WAIT, detail })
+      }
+      if (!(await this.retryBefore(deadline))) {
         throw new OpfsHandleOpenError(this.handoffEnd(contendedOnly, onContention), detail)
       }
+      await beforeRetry()
     }
   }
 
@@ -715,11 +778,14 @@ export class OpfsIoWorkerEngine {
       const fh = await this.dirHandle.getFileHandle(fileName, { create })
       requireSyncAccessHandleCapable(fh)
       const path = `${this.volumePath}/${fileName}`
+      // In Chromium, opening a sync handle into cleared storage breaks the origin's OPFS as a
+      // create does, and a handoff wait can outlast the storage, so each retry checks it again.
       const handle = await this.openSyncHandle(
         fh,
         path,
         this.handoffMs,
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
+        () => this.verifyStorage(),
       )
       const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
       this.extentHandles.set(extent, slot)
@@ -972,22 +1038,24 @@ export class OpfsIoWorkerEngine {
   ): Promise<OpfsSyncAccessHandle> {
     checkHandoffBudget(handoffMs)
     const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
-    const dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create })
-    const name = workspaceCatalogSlotName(slot)
-    const file = await dir.getFileHandle(name, { create })
-    requireSyncAccessHandleCapable(file)
-    const path = `${WORKSPACE_CATALOG_DIR}/${name}`
-    // The catalog is shared by every workspace, so its contention is never a workspace handoff.
-    return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO).catch(
-      (error: unknown) => {
-        throw (
-          classifySyncAccessHandleError(
-            error,
-            "OPFS workspace catalog SyncAccessHandle is unavailable",
-          ) ?? error
-        )
-      },
+    const dir = await resolveForOpen(WORKSPACE_CATALOG_DIR, () =>
+      root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create }),
     )
+    const name = workspaceCatalogSlotName(slot)
+    const path = `${WORKSPACE_CATALOG_DIR}/${name}`
+    const file = await resolveForOpen(path, () => dir.getFileHandle(name, { create }))
+    requireSyncAccessHandleCapable(file)
+    // The catalog is shared by every workspace, so its contention is never a workspace handoff.
+    return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>
+      requireFilePresent(file, path),
+    ).catch((error: unknown) => {
+      throw (
+        classifySyncAccessHandleError(
+          error,
+          "OPFS workspace catalog SyncAccessHandle is unavailable",
+        ) ?? error
+      )
+    })
   }
 
   private async catalogWrite(slot: 0 | 1, bytes: Uint8Array, handoffMs: number): Promise<void> {

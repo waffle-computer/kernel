@@ -1,9 +1,11 @@
 import {
   ClearSiteData,
+  type ClearStorageTypes,
   storageWorker,
   storageCase,
   type Backend,
   type WorkerRequest,
+  type ListedTests,
   type TestList,
 } from "./page-runner/storage-worker.js"
 import { resolve } from "node:path"
@@ -18,8 +20,12 @@ import {
 } from "./storage-navigation-diagnostics.js"
 import { forwardBrowserLog } from "./browser-log.js"
 
-function storageCases(listed: TestList) {
-  return listed.opfs.map((label) => ({ backend: "opfs" as const, label }))
+function storageCases(listed: ListedTests) {
+  return listed.tests.opfs.map((label) => ({
+    backend: "opfs" as const,
+    label,
+    profileOnDisk: listed.profileOnDisk.includes(label),
+  }))
 }
 /**
  * WebKit writes its process and memory-pressure release log to stderr, which each case keeps:
@@ -39,17 +45,18 @@ async function inWorker<T>(
   activeDiagnostics = diagnostics
   let context: BrowserContext | undefined, profile: string | undefined
   try {
+    const engine = browser.browserType().name() as keyof typeof engines
     if (persistent) {
-      profile = await lifecycle.directory(lifecycle.scratch, "webkit-storage-profile-")
-      context = await lifecycle.persistent("webkit", profile, undefined, webkitReleaseLog)
+      profile = await lifecycle.directory(lifecycle.scratch, `${engine}-storage-profile-`)
+      const env = engine === "webkit" ? webkitReleaseLog : undefined
+      context = await lifecycle.persistent(engine, profile, undefined, env)
     } else context = await browser.newContext()
     const page = await context.newPage()
-    if (request.kind === "run" && browser.browserType().name() === "chromium")
-      await exposeClearSiteData(context, page)
+    if (request.kind === "run" && engine === "chromium") await exposeClearSiteData(context, page)
     const caseName =
       request.kind === "list"
-        ? `${browser.browserType().name()} list storage cases`
-        : `${browser.browserType().name()} ${request.backend}: ${request.label}`
+        ? `${engine} list storage cases`
+        : `${engine} ${request.backend}: ${request.label}`
     return await runStoragePage({
       diagnostics,
       page,
@@ -69,14 +76,14 @@ async function inWorker<T>(
   }
 }
 /**
- * Let a case clear the origin's OPFS under a live runtime, as Chromium's Clear site data does.
+ * Let a case clear the origin's storage under a live runtime, as Chromium's Clear site data does.
  * Firefox and WebKit offer no automation for it, so their cases find no binding. Listing the
  * cases runs none, so it needs no binding either.
  */
 async function exposeClearSiteData(context: BrowserContext, page: Page): Promise<void> {
   const cdp = await context.newCDPSession(page)
-  await page.exposeFunction(ClearSiteData.BINDING, async () => {
-    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "file_systems" })
+  await page.exposeFunction(ClearSiteData.BINDING, async (storageTypes: ClearStorageTypes) => {
+    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes })
     return true
   })
 }
@@ -92,13 +99,14 @@ async function closeStorageContext(context: BrowserContext, persistent: boolean)
 async function runCase(
   browser: Browser,
   name: string,
-  backend: Backend,
-  label: string,
+  { backend, label, profileOnDisk }: { backend: Backend; label: string; profileOnDisk: boolean },
   passed: TestList,
   failures: string[],
 ): Promise<void> {
-  // Ephemeral WebKit profiles expose getDirectory() but reject access to the OPFS root.
-  const persistent = name === "webkit"
+  // Ephemeral WebKit profiles expose getDirectory() but reject access to the OPFS root. Chromium
+  // keeps an off-the-record profile's OPFS in memory, so a case about its storage on disk asks
+  // for a profile there. Elsewhere such a case finds no way to clear site data.
+  const persistent = name === "webkit" || (name === "chromium" && profileOnDisk)
   try {
     const returned = await runStorageCase(
       `${name} ${backend}: ${label}`,
@@ -120,7 +128,7 @@ async function runCase(
 async function runBrowserCases(name: string, browser: Browser, failures: string[]): Promise<void> {
   const listed = await runStorageCase(
     `${name} storage case list`,
-    () => inWorker<TestList>(browser, { kind: "list" }),
+    () => inWorker<ListedTests>(browser, { kind: "list" }),
     () => lifecycle.close(),
   )
   const passed: TestList = { opfs: [] }
@@ -133,8 +141,7 @@ async function runBrowserCases(name: string, browser: Browser, failures: string[
   // STORAGE_TEST_REPEAT reruns the selected cases in one browser to reproduce intermittents.
   const repeat = storageRepeat(process.env.STORAGE_TEST_REPEAT)
   for (let round = 0; round < repeat; round++)
-    for (const { backend, label } of cases)
-      await runCase(browser, name, backend, label, passed, failures)
+    for (const testCase of cases) await runCase(browser, name, testCase, passed, failures)
   console.log(`${name} ${browser.version()}: ${passed.opfs.length} OPFS storage tests passed`)
 }
 async function runBrowser(name: string, failures: string[]): Promise<void> {
