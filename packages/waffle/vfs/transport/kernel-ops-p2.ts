@@ -23,6 +23,7 @@ import {
   EndpointInstallFlag,
   FcntlFdCmd,
   FcntlLockCmd,
+  FileLimitFlagBit,
   LANE_PAYLOAD_BYTES,
   NarrowGrantFlag,
   OpenFlagBit,
@@ -32,6 +33,7 @@ import {
   type LaneView,
 } from "./lane-layout.js"
 import { encodeSysinfo } from "../kernel/sysinfo.js"
+import { RLIMIT_RECORD_BYTES, writeLimitRecord } from "../../core/control/resource-limits.js"
 import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { encodePathStat, POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
 import { decodeCellId, decodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
@@ -147,12 +149,38 @@ export async function dispatchPhase2Op(
         0,
       )
       return true
+    case VfsOpcode.FILE_LIMIT:
+      handleFileLimit(host, contextKey, req)
+      return true
     case VfsOpcode.POLL:
       await handlePoll(host, contextKey, req, signal)
       return true
     default:
       return false
   }
+}
+
+/** `getrlimit`/`setrlimit(RLIMIT_NOFILE)`: reply with the limit the process had. */
+function handleFileLimit(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): void {
+  if ((req.flags & ~FileLimitFlagBit.SET) !== 0)
+    throw new VfsErrnoError(Errno.EINVAL, `Unknown FILE_LIMIT flags ${req.flags}`)
+  // A lane argument arrives signed, and RLIM_INFINITY is all ones.
+  const next =
+    (req.flags & FileLimitFlagBit.SET) === 0
+      ? undefined
+      : { cur: BigInt.asUintN(64, req.arg0), max: BigInt.asUintN(64, req.arg1) }
+  const previous = host.processTable.exchangeFileLimit(contextKey, next)
+  const payload = host.getPayloadView()
+  writeLimitRecord(
+    new DataView(payload.buffer, payload.byteOffset, payload.byteLength),
+    0,
+    previous,
+  )
+  host.finishOk(0n, RLIMIT_RECORD_BYTES)
 }
 
 function handleSystemInfo(host: Phase2DispatchHost, req: Phase2OpRequest): void {
@@ -202,6 +230,7 @@ function dup2Into(
     cloexec,
     isDup3,
     move,
+    limited: (req.flags & Dup2Flag.UNLIMITED) === 0,
     ...(expectedSrcIncarnation !== undefined ? { expectedSrcIncarnation } : {}),
     ...(expectedDestIncarnation !== undefined ? { expectedDestIncarnation } : {}),
   })

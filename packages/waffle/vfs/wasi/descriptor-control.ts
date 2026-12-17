@@ -315,6 +315,7 @@ export function createVfsDescriptorControl(
         const description = dup2Slot(client, src.fd, target, {
           cloexec: options.cloexec,
           move: options.move,
+          limited: options.limited,
           expectedSrcIncarnation: src.slotIncarnation,
           replacedHold,
         })

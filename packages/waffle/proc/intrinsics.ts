@@ -37,6 +37,7 @@ export {
   objectHasOwn,
   BigIntConstructor,
   bigIntAsIntN,
+  bigIntAsUintN,
   NumberConstructor,
   numberIsInteger,
 } from "./intrinsics/core.ts"

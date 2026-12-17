@@ -15,11 +15,11 @@ export {
   STATUS_FLAG_APPEND,
   STATUS_FLAG_NONBLOCK,
   STATUS_FLAG_SYNC,
-  openRightsForAccess,
   slotIncarnationOf,
   type LastRefDrop,
   type ProcessFdEntry,
 } from "./ofd.js"
+export { openRightsForAccess } from "./ofd-metadata.js"
 export { FsContextTable, type EnterForkChildResult } from "./process-table.js"
 export { PollEvent } from "../../core/wasi/poll-event.js"
 export { pollDescriptors, type PollTarget } from "./readiness.js"
