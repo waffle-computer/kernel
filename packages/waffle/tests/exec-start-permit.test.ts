@@ -38,14 +38,15 @@ const pageMessage = (message: unknown) =>
 class HeldRegistration {
   next?: RuntimeWorkerRequest
   #sealed = false
-  #sends: (() => void)[] | undefined
+  #holding = false
+  readonly #sends: (() => void)[] = []
 
   intercept = (message: unknown, send: () => void) => {
     const request = pageMessage(message)
     if (request.type === OwnerControlType.EXEC_SEAL) this.#sealed = true
     if (this.#sealed && request.type === OwnerControlType.IMAGE && request.parkLane)
-      this.#sends ??= []
-    if (this.#sends && ownerControls.has(request.type)) {
+      this.#holding = true
+    if (this.#holding && ownerControls.has(request.type)) {
       this.#sends.push(send)
       return
     }
@@ -54,9 +55,8 @@ class HeldRegistration {
   }
 
   release() {
-    const sends = this.#sends ?? []
-    this.#sends = undefined
-    for (const send of sends) send()
+    this.#holding = false
+    for (const send of this.#sends.splice(0)) send()
   }
 }
 

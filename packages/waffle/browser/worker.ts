@@ -68,7 +68,7 @@ import {
   readArbiter,
 } from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
-import { startPermitted } from "./worker/start-permit.js"
+import { ImagePermit } from "./worker/start-permit.js"
 import { captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
 import {
   attachGroupMember,
@@ -392,7 +392,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const unwindRetired = (): never => {
     // Exec revokes this lane without ending its process. A safe point can unwind
     // the image, but only the page can prove it stopped and retire its context.
-    if (isPermitted() && arbiter && readArbiter(arbiter).kind === ArbiterState.EXECING)
+    if (permit.tid !== undefined && arbiter && readArbiter(arbiter).kind === ArbiterState.EXECING)
       unwindReplaced()
     throw new WasiExit(1)
   }
@@ -445,18 +445,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // proc_exit can win the arbiter before claimOutcome publishes the selection.
   const { exitClaimant } = req
   const tid = req.threadEntry?.tid ?? MAIN_THREAD_ID
-  // Set once the image may start. An exec it saw before could be the one that launched it.
-  let permittedTid: number | undefined
-  const isPermitted = () => permittedTid !== undefined
-  const awaitPermit = (
-    state: RuntimeWorkerState | null,
-    check: () => void,
-    secondaryTask?: Parameters<typeof startPermitted>[3],
-  ): boolean => {
-    if (!startPermitted(req, state, check, secondaryTask)) return false
-    permittedTid = tid
-    return true
-  }
+  const permit = new ImagePermit(req, tid)
   let claimed = false
   const onClaim = () => {
     if (exitClaimant) atomicsStore(exitClaimant, 0, tid)
@@ -464,8 +453,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   }
   /** The owner refuses an image's requests only after the arbiter names the exec that replaces it. */
   const checkRefusal = () => {
-    if (arbiter && permittedTid !== undefined && execOutlives(arbiter, permittedTid))
-      unwindReplaced()
+    if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
   }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
@@ -476,7 +464,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (selected) return selected
     try {
       if (outcome) {
-        const winner = claimThreadOutcome(outcome, result, permittedTid, onClaim, diagnostic)
+        const winner = claimThreadOutcome(outcome, result, permit.tid, onClaim, diagnostic)
         if (!winner) {
           leaveReplaced()
           return undefined
@@ -903,7 +891,15 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       isThreadMember = runtimeState.processKind === "thread"
       outcome = runtimeState.signals.outcome
       requestedSignal = runtimeState.signals.requestedSignal
-      bindImageParks(req, runtimeState, jobStop, threadPark, checkFatal, unwindRetired, isPermitted)
+      bindImageParks(
+        req,
+        runtimeState,
+        jobStop,
+        threadPark,
+        checkFatal,
+        unwindRetired,
+        permit.granted,
+      )
     }
     return { runtimeState, interrupt }
   }
@@ -911,7 +907,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (req.threadEntry) {
       // A granted sibling owes a stop acknowledgement even while waiting for its lane.
       // Keep a lost attachment local to this image until guest code can actually run.
-      if (!awaitPermit(context.runtimeState, checkFatal)) return finish({ threadReturned: true })
+      if (!permit.await(context.runtimeState, checkFatal)) return finish({ threadReturned: true })
       granted = true
       if (!fs.client.settleAttachSync({ checkActive })) return finish({ threadReturned: true })
       checkActive()
@@ -1231,7 +1227,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       })
       wasi = createWorkerWasi({
         onClaim,
-        permittedTid: () => permittedTid,
+        permittedTid: () => permit.tid,
         unwindReplaced,
         checkRefusal,
         signalClaim,
@@ -1464,7 +1460,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         const state = setup()
         command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
         checkControl()
-        if (!awaitPermit(state.runtimeState, checkFatal)) return command.activationFailed()
+        if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
         checkActivation()
         const binding = bind(state)
         if (!binding) return command.activationFailed()
@@ -1504,7 +1500,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         snapshotInherited()
       }
       // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
-      if (!awaitPermit(runtimeState, checkActive, binding.secondaryTask))
+      if (!permit.await(runtimeState, checkActive, binding.secondaryTask))
         return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
       if (executor.kind === "host") {
         // No realm error listeners: finish() reaps the identity, which only run() may allow
