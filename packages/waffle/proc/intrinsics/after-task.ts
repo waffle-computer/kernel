@@ -1,48 +1,44 @@
-import { MapConstructor, mapDelete, mapGet, mapSet, reflectApply as apply } from "./core.ts"
 import { MessageChannelConstructor } from "./channels.ts"
+import { MapConstructor, mapDelete, mapGet, mapSet } from "./core.ts"
 import { postPortMessage, setPortMessageHandler } from "./host.ts"
 
-// Runs a callback in its own task. Browsers clamp nested zero-delay timers to at least 4 ms, so a
-// loop that yields with setTimeout(0) spends most of its time asleep. A message on a private
-// channel runs as soon as the queue reaches it. Guest code cannot replace any step of it.
+// Runs a callback in its own task. Guest code cannot replace any step of it.
+//
+// Node and Bun have `setImmediate`. They handle up to a thousand messages of one port in a single
+// turn, so a loop that posts to its own port would hold up every other task there. Browsers handle
+// one message per task. They clamp nested zero-delay timers to at least 4 ms, so a loop that yields
+// with setTimeout(0) would spend most of its time asleep.
 
-type NodePortMethod = (() => void) | undefined
-const portPrototype = globalThis.MessagePort?.prototype as
-  | (MessagePort & { readonly ref?: NodePortMethod; readonly unref?: NodePortMethod })
-  | undefined
-const portRef = portPrototype?.ref
-const portUnref = portPrototype?.unref
+type ScheduleImmediate = (callback: () => void) => unknown
+const hostImmediate = (globalThis as { setImmediate?: ScheduleImmediate }).setImmediate
+const scheduleImmediate = hostImmediate?.bind(globalThis) as ScheduleImmediate | undefined
 
-let receiver: MessagePort | undefined
 let sender: MessagePort | undefined
-/** The callbacks that wait for their task, numbered from `next` up to `end`. */
+/** The callbacks that wait for their message, numbered from `next` up to `end`. */
 const waiting = new MapConstructor<number, () => void>()
 let next = 0
 let end = 0
-
-/** Node and Bun keep the process alive while a port listens: only while a callback waits. */
-function holdProcess(hold: boolean): void {
-  const method = hold ? portRef : portUnref
-  if (method) apply(method, receiver!, [])
-}
 
 function runNext(): void {
   const callback = mapGet(waiting, next)
   mapDelete(waiting, next)
   next++
-  if (next === end) holdProcess(false)
   callback?.()
 }
 
-/** Calls `callback` in a later task, after the messages and timers that are due before it. */
+function openChannel(): MessagePort {
+  const channel = new MessageChannelConstructor()
+  setPortMessageHandler(channel.port1, runNext)
+  return channel.port2
+}
+
+/** Calls `callback` in a later task, so that other tasks of this thread run in between. */
 export function afterTask(callback: () => void): void {
-  if (!receiver) {
-    const channel = new MessageChannelConstructor()
-    receiver = channel.port1
-    sender = channel.port2
-    setPortMessageHandler(receiver, runNext)
+  if (scheduleImmediate) {
+    scheduleImmediate(callback)
+    return
   }
-  if (next === end) holdProcess(true)
+  sender ??= openChannel()
   mapSet(waiting, end++, callback)
-  postPortMessage(sender!, null)
+  postPortMessage(sender, null)
 }

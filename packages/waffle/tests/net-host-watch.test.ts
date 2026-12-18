@@ -220,6 +220,7 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
   const originalQueue = globalThis.queueMicrotask
   const originalTimeout = globalThis.setTimeout
   const originalPost = MessagePort.prototype.postMessage
+  const originalImmediate = globalThis.setImmediate
   const observed: string[] = []
   let news = 0
   // A pending check that commits forces the not-equal branch on every turn until it stops.
@@ -243,6 +244,10 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
       observed.push("setTimeout")
       return originalTimeout(...args)
     }) as typeof setTimeout
+    globalThis.setImmediate = ((...args: Parameters<typeof setImmediate>) => {
+      observed.push("setImmediate")
+      return originalImmediate(...args)
+    }) as typeof setImmediate
     MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown) {
       observed.push("postMessage")
       originalPost.call(this, message)
@@ -261,6 +266,7 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
     globalThis.queueMicrotask = originalQueue
     globalThis.setTimeout = originalTimeout
     MessagePort.prototype.postMessage = originalPost
+    globalThis.setImmediate = originalImmediate
     host.dispose()
   }
   expect(commits).toBeLessThan(0)
