@@ -554,8 +554,9 @@ const PEER_COUNT = 8
 // Each writable catalog mount spawns one transient catalog durability-proof worker and one isolated volume worker.
 const WORKERS_PER_CATALOG_MOUNT = 2
 
-const CREATE_ROUNDS = 10
-const CREATES_TOGETHER = 8
+/** Enough for a create in WebKit to find every handle held, mostly by a stopping I/O Worker. */
+const CREATE_ROUNDS = 5
+const CREATES_TOGETHER = 2
 
 /** Create several workspaces at once, fail with every refusal, and remove what was created. */
 async function createTogether(api: WorkspacesApi): Promise<void> {

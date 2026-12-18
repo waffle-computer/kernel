@@ -177,8 +177,10 @@ reserved until the stranding realm ends.
 
 A stopping worker keeps its volume's share of that budget until its exit is proven. A volume or
 catalog write that needs handles meanwhile, for example one of two `workspaces.create` calls made at
-once, waits for that exit for up to 20 seconds. It fails with `EMFILE` at once when no worker is
-stopping, or when the exit cannot be proven.
+once, waits up to 20 seconds for handles to come free: from that worker, from a catalog write that
+ends, or from any other volume. It fails with `EMFILE` at once when no handle is on its way back, for
+example because the exit cannot be proven. Stopping its own runtime or aborting the open ends the
+wait.
 
 After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it
