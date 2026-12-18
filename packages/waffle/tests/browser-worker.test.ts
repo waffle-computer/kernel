@@ -25,6 +25,7 @@ import {
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { collectDirectoryJob, confirmDirectoryProcess } from "../proc/directory.js"
+import { claimArbiterExecing, MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { claimOutcome, outcomeWord, readOutcome, selectOutcome } from "../proc/outcome.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import {
@@ -815,6 +816,49 @@ test.each([
   ).toMatchObject([
     { type: "exit", code: 23, cleanupErrors: [expect.stringContaining(expectedError)] },
   ])
+})
+
+// The owner opens the new image's epoch in two writes and only then leaves the exec. A new main
+// thread that fails in between sees another thread's exec, and must still report its failure.
+test.each([
+  ["before the owner opened its epoch", false],
+  ["after the owner opened its epoch, but before it left the exec", true],
+])("a new program that fails %s ends the process", async (_, opened) => {
+  const old = createWorkerProcessTransport()
+  const { signals, imageAdmission } = workerProcessState(old)
+  expect(claimArbiterExecing(signals.arbiter, MAIN_THREAD_ID + 1)).toBe(true)
+  const generation = old.generation + 1
+  controlStore(imageAdmission, 0, opened ? generation : -old.generation)
+  const { messages } = await fixture(
+    {
+      setup() {
+        throw new Error("adapter setup failed")
+      },
+      run: () => 0,
+    },
+    { runtimeProcess: { ...old, generation } },
+  )
+  expect(readOutcome(signals.outcome)).toMatchObject({ code: 126 })
+  expect(messages.filter(({ type }) => type === "error")).toMatchObject([
+    { message: expect.stringContaining("adapter setup failed") },
+  ])
+})
+
+test("a new program whose lane is revoked before its start permit still reports an end", async () => {
+  const old = createWorkerProcessTransport()
+  const { signals, imageAdmission } = workerProcessState(old)
+  expect(claimArbiterExecing(signals.arbiter, MAIN_THREAD_ID + 1)).toBe(true)
+  controlStore(imageAdmission, 0, -old.generation)
+  const owner = await ownerSpawns({ ...old, generation: old.generation + 1 })
+  const { messages } = await fixture(
+    {
+      setup: ({ fs }) => revokeFilesystem(fs.connection),
+      run: () => 0,
+    },
+    { ...owner, parkLane: new SharedArrayBuffer(PARK_LANE_BYTES) },
+  )
+  expect(readOutcome(signals.outcome)).toMatchObject({ kind: "exited", code: 1 })
+  expect(messages.some(({ type }) => type === "exit" || type === "error")).toBe(true)
 })
 
 test("ExecutionUnwind thrown from descriptor release still releases filesystem and publishes cleanup-error", async () => {

@@ -70,6 +70,7 @@ export function bindImageParks(
   park: Int32Array | undefined,
   checkFatal: () => void,
   unwindRetired: () => never,
+  isPermitted: () => boolean,
 ): void {
   const { processOwner: owner, parkLane, copyControl } = request
   stop.bind(
@@ -83,11 +84,10 @@ export function bindImageParks(
   const bell = new Int32ArrayConstructor(owner.doorbell)
   const check = () => {
     checkFatal()
-    if (
-      isOwnerFaulted(owner.fault) ||
-      !epochAdmits(row.signals.arbiter, row.imageAdmission, generation)
-    )
-      unwindRetired()
+    // Until its permit, a new image can wake while the exec that launched it is being finished.
+    const epochEnded =
+      isPermitted() && !epochAdmits(row.signals.arbiter, row.imageAdmission, generation)
+    if (epochEnded || isOwnerFaulted(owner.fault)) unwindRetired()
   }
   const resume = () => {
     check()
