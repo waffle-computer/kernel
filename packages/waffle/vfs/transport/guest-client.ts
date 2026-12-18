@@ -1641,6 +1641,11 @@ export class VfsGuestClient {
     return atomicsLoad(this.view.ctrl, WORD_NAMESPACE_EPOCH)
   }
 
+  /** Whether the kernel holds the current call's descriptors. */
+  get callHeld(): boolean {
+    return this.calls.held
+  }
+
   validatedSlotGeneration(fd: number, right: bigint): number | undefined {
     return this.calls.validatedSlotGeneration(fd, right)
   }
