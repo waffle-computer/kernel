@@ -71,6 +71,7 @@ import {
   type RejectedCleanup,
   type SpawnRefusal,
 } from "./supervisor/worker-broker-helpers.js"
+import { waitTaskTurn } from "./supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { ProcOperation } from "./owner/proc-operation.js"
 import { requestedImage } from "../vfs/kernel/image-record.js"
@@ -1189,7 +1190,7 @@ export class WorkerProcessBroker {
         if (pending === undefined) return false
         if (pending === 0) return true
       }
-      await atomicsWaitAsync(wake, 0, expected).value
+      await waitTaskTurn(atomicsWaitAsync(wake, 0, expected))
     }
   }
   private async rejectAdmitted(
