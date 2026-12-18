@@ -128,7 +128,7 @@ test("an exec in a handler keeps its own download through more signals", async (
 }, 30_000)
 
 test("a program that a handler starts does not keep the outer call's download", async () => {
-  const { outer, inner, deliver, running, kill } = await waitingGuest(sleepingProgram)
+  const { outer, inner, deliver, running, kill, exit } = await waitingGuest(sleepingProgram)
   await deliver(NEST)
   await inner.requested
   expect(aborted(outer)).toEqual([false])
@@ -137,6 +137,7 @@ test("a program that a handler starts does not keep the outer call's download", 
   await until(() => aborted(outer)[0]!, "the outer download to stop")
   expect(running()).toBe(true)
   await kill()
+  expect(await exit()).toMatchObject({ kind: "signaled", code: Signal.SIGKILL })
 }, 30_000)
 
 test("an exec that fails in a handler leaves the outer download alone", async () => {
