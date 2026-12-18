@@ -1,6 +1,5 @@
 import { allocateSharedControl } from "../../memory/control.js"
 import {
-  afterMicrotask,
   afterNativePromise,
   atomicsAdd,
   atomicsLoad,
@@ -21,6 +20,8 @@ import {
   setDelete,
   setForEach,
 } from "../../proc/intrinsics.js"
+import { afterTask } from "../../proc/intrinsics/after-task.js"
+import type { WaitAsyncResult } from "../../proc/intrinsics/host.js"
 // Synchronous handle state for a guest networking bridge. Requests leave through the injected
 // sender; responses arrive through the shared ring. No guest-memory or engine bindings live here.
 
@@ -142,6 +143,15 @@ const now = performance.now.bind(performance)
 // Private wait loops schedule through captured natives; their waits never reject.
 const ignore = () => {}
 
+/**
+ * Runs a wait loop's next turn. When the word changed before the wait, the turn gets its own task:
+ * on microtasks, a loop whose callback is slower than the changes would let no other task run.
+ */
+function continueAfter(wait: WaitAsyncResult, turn: () => void): void {
+  if (wait.async) afterNativePromise(wait.value, turn, ignore)
+  else afterTask(turn)
+}
+
 interface AttachedNotifications {
   readonly set: NotificationWaitSet
   readonly watches: () => GuestWatchReadiness | undefined
@@ -179,6 +189,8 @@ export class NetHost {
   private readonly notificationSinks = new SetConstructor<Int32Array>()
   private fileWrite: { path: string; bytes: Uint8Array; offset: number } | null = null
   private notifications: AttachedNotifications | undefined
+  /** Whether the onNews loop over the ring runs, which it does until the host is disposed. */
+  private watchingRing = false
   /** The filesystem word the onNews loop waits on, while that wait is pending. */
   private filesystemWait: Int32Array | undefined
 
@@ -216,12 +228,18 @@ export class NetHost {
     }
   }
 
-  /** Register the nonblocking consumer's wake callback. Blocking consumers use poll instead. */
+  /**
+   * Register the nonblocking consumer's wake callback, or replace it. Blocking consumers use poll
+   * instead. News that no poll has reported yet also wakes a new consumer.
+   */
   onNews(cb: () => void): void {
     if (this.disposed) return
     this.newsCallback = cb
-    this.watchRing()
+    if (this.localNews) this.wakeConsumer()
     this.watchFilesystem()
+    if (this.watchingRing) return
+    this.watchingRing = true
+    this.watchRing(this.seenGeneration)
   }
 
   /** Wait on the guest's armed set, which covers this host and the filesystem watch counter.
@@ -244,24 +262,31 @@ export class NetHost {
       atomicsAdd(wake, 0, 1)
       atomicsNotify(wake, 0)
     })
-    if (this.newsCallback)
-      queueMicrotask(() => {
-        if (!this.disposed) this.newsCallback?.()
-      })
+    if (this.newsCallback) this.wakeConsumer()
   }
 
-  /** Calls onNews whenever the helper writes to the ring (Atomics.waitAsync, else a short timer). */
-  private watchRing(): void {
+  private wakeConsumer(): void {
+    queueMicrotask(() => {
+      if (!this.disposed) this.newsCallback?.()
+    })
+  }
+
+  /**
+   * Calls onNews for every ring generation after `handled` (Atomics.waitAsync, else a short timer).
+   * The generation is sampled before the drain and the callback, so a record the helper publishes
+   * while they run ends the next wait at once.
+   */
+  private watchRing(handled: number): void {
     if (this.disposed) return
-    const seen = this.ring.generation()
     const again = () => {
       if (this.disposed) return
+      const seen = this.ring.generation()
       this.drain()
-      if (this.ring.generation() !== seen && this.newsCallback) this.newsCallback()
-      this.watchRing()
+      if (seen !== handled) this.newsCallback?.()
+      this.watchRing(seen)
     }
-    const waiting = this.ring.waitAsync(seen)
-    if (waiting) afterNativePromise(waiting, again, ignore)
+    const waiting = this.ring.waitAsync(handled)
+    if (waiting) continueAfter(waiting, again)
     else scheduleTimeout(again, 4)
   }
 
@@ -276,9 +301,9 @@ export class NetHost {
       if (this.disposed) return
       const seen = atomicsLoad(word, WATCH_CELL_SEQ)
       if (this.notifications?.watches()?.pending()) this.newsCallback?.()
-      const waiting = atomicsWaitAsync(word, WATCH_CELL_SEQ, seen)
-      if (waiting.async) afterNativePromise(waiting.value, turn, ignore)
-      else afterMicrotask(turn)
+      // Disposing already settled this loop's waits; one armed after that would never end.
+      if (this.disposed) return
+      continueAfter(atomicsWaitAsync(word, WATCH_CELL_SEQ, seen), turn)
     }
     turn()
   }
