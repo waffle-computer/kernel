@@ -110,7 +110,7 @@ test("cleanup verification failure survives an unconfirmed driver stop", async (
   }
 })
 
-/** Longer than a busy disk needed in a run that failed, and far below the host's hang cap. */
+/** Slow as on a busy disk, and far below the host's hang cap. */
 const SLOW_REMOVAL_MS = 2_500
 
 test("a slow scratch removal is waited for, not reported as unconfirmed", async () => {
