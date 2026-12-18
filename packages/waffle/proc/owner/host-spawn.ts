@@ -1,6 +1,7 @@
 import type { OwnerSpawnTicket } from "../abi.js"
 import { atomicsLoad, atomicsWaitAsync } from "../intrinsics.ts"
 import { spawnError } from "../start-failure.js"
+import { waitTaskTurn } from "../supervisor/task-turn.js"
 import { ProcessErrno, ProcessError, type SpawnRequest } from "../types.js"
 import {
   wakeWorkerProcess,
@@ -96,7 +97,7 @@ async function awaitTicket(
       const sequence = atomicsLoad(client.wake, 0)
       const result = pollTicket(client, ticket, signal)
       if (result !== undefined) return result
-      await atomicsWaitAsync(client.wake, 0, sequence).value
+      await waitTaskTurn(atomicsWaitAsync(client.wake, 0, sequence))
     }
   } catch (error) {
     ticket.cancel()

@@ -1217,7 +1217,7 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         .kernelHandle
 
       // 1. Different-OFD replacement of sSrc1 between validation and kernel dup2:
-      //    dup2Sync and placeHandle must fail EBADF (-8) and leave sDst untouched!
+      //    dup2Sync and placeHandle must fail ESTALE (-72) and leave sDst untouched!
       fs.client.dup2Sync(sOther!.fd, sSrc1!.fd)
       expect(() =>
         fs.client.dup2Sync(sSrc1!.fd, sDst!.fd, {
@@ -1232,12 +1232,12 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
           limited: true,
           replaced: dstHandle,
         }),
-      ).toBe(-8)
+      ).toBe(-ESTALE)
       expect(readSharedSlot(slotCells, sDst!.fd)?.endpointId).toBe(963)
       expect(readSharedSlot(slotCells, sDst!.fd)?.slotIncarnation).toBe(sDst!.slotIncarnation)
 
       // 2. Same-OFD replacement of sSrc2 (with identical rights) between validation and kernel dup2:
-      //    dup2Sync and placeHandle must ALSO fail EBADF (-8) and leave sDst untouched!
+      //    dup2Sync and placeHandle must ALSO fail ESTALE (-72) and leave sDst untouched!
       const peer2 = fs.client.dupSync(sSrc2!.fd)
       fs.client.dup2Sync(peer2, sSrc2!.fd)
       expect(readSharedSlot(slotCells, sSrc2!.fd)?.endpointId).toBe(961)
@@ -1249,11 +1249,12 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
           limited: true,
           replaced: dstHandle,
         }),
-      ).toBe(-8)
+      ).toBe(-ESTALE)
       expect(readSharedSlot(slotCells, sDst!.fd)?.endpointId).toBe(963)
       expect(readSharedSlot(slotCells, sDst!.fd)?.slotIncarnation).toBe(sDst!.slotIncarnation)
 
-      // 3. DescriptorTable.dupTo when source races after validation evicts stale source & returns -8.
+      // 3. DescriptorTable.dupTo when source races after validation evicts the stale source and
+      //    places its replacement.
       const baseControl = fs.descriptorControl
       const raceTable = new DescriptorTable()
       let injectRace = false
@@ -1308,9 +1309,9 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         () => fs.release(rDstH),
       )
       injectRace = true
-      expect(raceTable.dupTo(rSrcFd, rDstFd, false)).toBe(-8)
+      expect(raceTable.dupTo(rSrcFd, rDstFd, false)).toBe(rDstFd)
       expectRebound(raceTable, rSrcFd, staleSrcInc)
-      expect(readSharedSlot(slotCells, sRaceDst!.fd)?.endpointId).toBe(965)
+      expect(readSharedSlot(slotCells, sRaceDst!.fd)?.endpointId).toBe(966)
 
       raceTable.dispose()
       fs.client.closeFdSync(peer2)

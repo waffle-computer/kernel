@@ -3000,6 +3000,7 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "libc-proc",
     "libc-pipe-fstat",
     "libc-descriptor-io",
+    "libc-pipe-writable",
     "libc-socket-poll",
     "libc-socket-unconnected",
     "libc-socket-refused-connect",

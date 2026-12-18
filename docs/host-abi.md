@@ -718,6 +718,13 @@ binding has the flag only when bit 0 is set. It shares the source's description 
 but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bits return
 `-EINVAL`.
 
+When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
+description or the new one, as on Linux, and a call that had to wait stays on the description it
+started with. The call fails with `-EBADF` only after 64 replacements in a row, each just before the
+request reached the kernel. This holds for the calls here, for `fcntl`'s flag changes and for the
+event and epoll calls. Socket calls are the exception: they return `-EBADF` when the socket was
+replaced once before the request reached the kernel.
+
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
 remain non-close-on-exec when mode `1` is requested (returning `0` with mode `2` still
@@ -1905,6 +1912,16 @@ transition below is one compare-and-swap of one cell:
 
 A spawned child starts with nothing pending. Its mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement), and its dispositions follow the rules there.
+
+#### Errors that leave a signal handler
+
+Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
+trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
+JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
+as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
+catches the error can go on: the host has cleared the wait's registration, and later signals run
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
+the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
 
 ### Kernel-internal waits are killable only
 

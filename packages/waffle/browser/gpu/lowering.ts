@@ -163,6 +163,7 @@ export class DescriptorLowering {
       return this.#constants(value)
     if (struct === "render_pass_descriptor" && name === "color_attachments")
       return this.#attachments(value)
+    if (struct === "fragment_state" && name === "targets") return this.#targets(value)
     const selector = bindingArms[name]
     if (struct === "bind_group_layout_entry" && selector && wireObject(value)[selector] === 0)
       return undefined
@@ -201,6 +202,17 @@ export class DescriptorLowering {
         : this.dictionary("render_pass_color_attachment", attachment)
     })
   }
+  /** An Undefined format marks a hole: the browser takes `null` at the same location. */
+  #targets(value: WireValue): (Dictionary | null | undefined)[] {
+    return wireArray(value).map((item, location) => {
+      const target = wireObject(item)
+      if (target.format !== undefinedTextureFormat)
+        return this.dictionary("color_target_state", target)
+      if (target.blend !== null)
+        throw new GpuCallError(`Color target ${location} sets blend state without a format`)
+      return null
+    })
+  }
 }
 function onlyExtension(input: WireObject, chainName: string, struct: string): WireObject {
   const rule = tables.chains[chainName]?.find((entry) => entry.struct === struct)
@@ -236,6 +248,7 @@ export function destroyNative(value: unknown): void {
 }
 
 const tables: WireTables = gpuStream
+const undefinedTextureFormat = gpuStream.enums["enum.texture_format"].undefined
 const bindingArms: Readonly<Record<string, string>> = {
   buffer: "type",
   sampler: "type",

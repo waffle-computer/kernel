@@ -93,6 +93,9 @@ const ABANDONED_RESERVATION = -1n
 // Ring storage is paged, as in Linux's pipe_buffer ring: a ring keeps its full virtual
 // capacity, but holds physical pages only for unread data. See docs/architecture.md.
 const PAGE_LIMIT = 4096
+/** POSIX's `PIPE_BUF`. A write of at most this many bytes goes in whole or not at all, so a ring is
+ * writable only while a write of this many fits. A smaller ring takes its capacity instead. */
+const PIPE_BUF = 4096
 const PAGE_ENTRY_BYTES = BigInt64ArrayConstructor.BYTES_PER_ELEMENT
 /** A write record: its 64-bit ticket, then its 32-bit end position. */
 const RECORD_BYTES = 16
@@ -510,15 +513,28 @@ class PageMap {
     if (sharedOnly && id - 1 >= this.pool.shared) return false
     return this.clear(page, entry)
   }
-  /** Whether the producer could place one more unit at this position now. An exhausted pool
-   * first takes back pages earlier laps left behind, as a write would. */
-  canMap(position: number): boolean {
-    if (this.id(this.page(position))) return true
-    if (this.pool.available > this.floor) return true
-    if (this.reserved >= 0 && (!this.reservedBusy(0) || !this.reservedBusy(1))) return true
-    if (!this.pool.scavenge()) return false
+  /** Whether the producer, whose ring holds unread units from `consumed`, could place one more unit
+   * at `position` now. An exhausted pool first takes back pages earlier laps left behind, as a
+   * write would. */
+  canMap(position: number, consumed: number): boolean {
+    if (this.keeps(this.wrap(position), consumed) || this.hasRoom()) return true
+    return this.pool.scavenge() && this.hasRoom()
+  }
+  private hasRoom(): boolean {
     if (this.pool.available > this.floor) return true
     return this.reserved >= 0 && (!this.reservedBusy(0) || !this.reservedBusy(1))
+  }
+  /** Whether the page at `position` stays mapped until the producer writes there: it is tagged for
+   * that lap, or holds the unread unit at `consumed`. A scavenge may free any other. */
+  private keeps(position: number, consumed: number): boolean {
+    const page = this.page(position)
+    const words = splitWord(atomicsLoad(this.entries, page))
+    const id = words[LOW]!,
+      tag = words[HIGH]!
+    if (!id) return false
+    return (
+      tag === this.lap(position) || (page === this.page(consumed) && tag === this.lap(consumed))
+    )
   }
   private clear(page: number, entry: bigint): boolean {
     if (atomicsCompareExchange(this.entries, page, entry, NO_ENTRY) !== entry) return false
@@ -612,6 +628,8 @@ export class Ring {
   private readonly reservation: BigInt64Array
   readonly capacity: number
   private readonly recordCapacity: number
+  /** The most bytes one write puts in whole or not at all. */
+  private readonly atomicBytes: number
   private readonly bytes: PageMap
   private readonly records: PageMap
   /** Writer rings keep reserved pages; delivery rings borrow shared pages only. */
@@ -638,6 +656,7 @@ export class Ring {
     this.cellWords = registry?.cellWords
     this.capacity = space.capacity
     this.recordCapacity = records(space.capacity)
+    this.atomicBytes = mathMin(PIPE_BUF, space.capacity)
     this.writer = writerSlot >= 0
     let at = offset + RING_HEADER
     const table = (count: number): BigInt64Array => {
@@ -941,6 +960,7 @@ export class Ring {
     const consumed = this.load(1)
     return mathMin(this.capacity, distance(this.load(0), consumed))
   }
+  /** Whether a write of `atomicBytes` would go in now, if nobody else writes first. */
   get writable(): boolean {
     for (;;) {
       const epoch = atomicsLoad(this.epoch, 0)
@@ -950,13 +970,17 @@ export class Ring {
     }
     const consumed = this.load(1),
       published = this.load(0)
-    const position = low(published),
-      record = recordCounter(published)
+    const record = recordCounter(published),
+      consumedRecord = recordCounter(consumed)
+    // A writer's reserved pages hold any write to an empty ring.
+    if (record === consumedRecord) return true
     return (
-      distance(published, consumed) < this.capacity &&
-      ((record - recordCounter(consumed)) & RECORD_MASK) < this.recordCapacity &&
-      this.records.canMap(record) &&
-      this.bytes.canMap(position)
+      this.capacity - distance(published, consumed) >= this.atomicBytes &&
+      ((record - consumedRecord) & RECORD_MASK) < this.recordCapacity &&
+      this.records.canMap(record, consumedRecord) &&
+      // A partly used page at the writer's position holds unread bytes, so it is mapped: at most
+      // the page such a write ends in is missing.
+      this.bytes.canMap(low(published) + this.atomicBytes - 1, low(consumed))
     )
   }
   private freeze(at: 0 | 1): void {
@@ -1061,7 +1085,7 @@ export class Ring {
     const free = this.capacity - ((position - consumedWords[LOW]!) >>> 0)
     const usedRecords = (record - (consumedWords[HIGH]! >>> 2)) & RECORD_MASK
     const requested = length(chunks)
-    const whole = atomic && requested <= mathMin(4096, this.capacity)
+    const whole = atomic && requested <= this.atomicBytes
     if (usedRecords >= this.recordCapacity || (whole && free < requested)) return -PipeErrno.AGAIN
     pipePause("write.loaded")
     let idle = false
