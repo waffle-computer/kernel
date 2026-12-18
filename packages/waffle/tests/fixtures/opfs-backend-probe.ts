@@ -286,7 +286,7 @@ async function probeLockHandoff() {
   locks.request = (lockName, options, callback) =>
     request(lockName, options, (granted) => {
       if (granted && lockName === lock) events.push("successor granted")
-      return callback(granted)
+      return callback?.(granted)
     })
   const successor = new SharedFilesystem({
     storage: "opfs",
