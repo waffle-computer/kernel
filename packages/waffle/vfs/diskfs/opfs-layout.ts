@@ -1,4 +1,3 @@
-import { NodeKinds } from "../../core/node-kinds.js"
 import { MAX_EXTENT_ID } from "./format.js"
 import { domErrorName, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
 
@@ -162,6 +161,9 @@ async function pastRaces<T>(attempt: () => Promise<{ readonly value: T }>): Prom
   throw failure
 }
 
+/** The browser's `kind` of a directory handle. */
+const DIRECTORY_HANDLE: FileSystemHandleKind = "directory"
+
 interface FoundRoots {
   /** Whether there is storage from before roots had a suffix. */
   readonly unsuffixed: boolean
@@ -177,7 +179,7 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
   const suffixes: string[] = []
   let unsuffixed = false
   for await (const [name, { kind }] of (opfs as unknown as ListedDirectory).entries()) {
-    if (kind !== NodeKinds.DIRECTORY) continue
+    if (kind !== DIRECTORY_HANDLE) continue
     if (name === DISKFS_OPFS_ROOT || name === WORKSPACE_CATALOG_DIR) unsuffixed = true
     else if (name.startsWith(`${DISKFS_OPFS_ROOT}-`))
       suffixes.push(name.slice(DISKFS_OPFS_ROOT.length))
