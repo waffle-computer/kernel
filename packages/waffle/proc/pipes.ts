@@ -1245,7 +1245,9 @@ export class PipeEndpoint implements Stream {
       const wanted = mathMin(total, this.state.capacity)
       let result = this.ring.readWhole(chunks, total, wanted)
       if (result === HELD_LESS)
-        result = this.fallsShort(wanted) ? -PipeErrno.AGAIN : this.ring.read(chunks, false, undefined, 0, total)
+        result = this.fallsShort(wanted)
+          ? -PipeErrno.AGAIN
+          : this.ring.read(chunks, false, undefined, 0, total)
       if (result > 0) this.state.signal()
       if (result === -PipeErrno.AGAIN) {
         if (this.state.relayDrained(this)) return 0

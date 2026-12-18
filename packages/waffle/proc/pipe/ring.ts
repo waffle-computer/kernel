@@ -575,7 +575,12 @@ export const HELD_LESS = -0x4000_0000
  * Where the last `copyInto` stopped. A read that crosses records fills the same buffers again
  * from there, so a vector of many small buffers is not walked from its start for every record.
  */
-const scatter = { chunks: undefined as readonly Uint8Array[] | undefined, filled: 0, index: 0, skip: 0 }
+const scatter = {
+  chunks: undefined as readonly Uint8Array[] | undefined,
+  filled: 0,
+  index: 0,
+  skip: 0,
+}
 /** Copy `count` bytes of `copy` into `chunks`, after the first `filled` bytes they hold. */
 function copyInto(
   chunks: readonly Uint8Array[],
@@ -586,7 +591,7 @@ function copyInto(
   const resumes = filled !== 0 && chunks === scatter.chunks && filled === scatter.filled
   let index = resumes ? scatter.index : 0,
     skip = resumes ? scatter.skip : filled
-  for (let at = 0; at < count; ) {
+  for (let at = 0; at < count;) {
     const chunk = chunks[index]!
     const size = typedArrayLength(chunk)
     if (skip >= size) {
