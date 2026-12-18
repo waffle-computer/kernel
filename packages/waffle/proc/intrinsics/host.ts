@@ -426,24 +426,25 @@ export function wasmMemoryByteLength(memory: WebAssembly.Memory): number {
 export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
   return new Uint8ArrayConstructor(wasmMemoryBuffer(memory), 0, wasmMemoryByteLength(memory))
 }
-/** Whether growth can change this buffer's length: the embedder made its memory resizable. */
-function lengthChanges(buffer: ArrayBuffer | SharedArrayBuffer): boolean {
-  const getter = isSharedArrayBuffer(buffer) ? sharedGrowable : arrayBufferResizable
-  return getter ? apply(getter, buffer, noArguments) : false
-}
-/** A repeated {@link wasmMemoryByteLength}. Growth replaces a fixed-length buffer, so the length of
- * the buffer it saw last needs no second read. */
+/** A repeated {@link wasmMemoryByteLength} that asks the memory for its buffer only when needed. */
 export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
+  // A shared memory's growable buffer has the current length, whichever thread grew the memory.
+  let lasting: SharedArrayBuffer | undefined
+  // Growth replaces a fixed-length buffer, so the same one still has the same length.
   let known: ArrayBuffer | SharedArrayBuffer | undefined
   let length = 0
   return () => {
+    if (lasting) return sharedArrayBufferByteLength(lasting)
     const buffer = wasmMemoryBuffer(memory)
     if (buffer === known) return length
-    length = isSharedArrayBuffer(buffer)
-      ? sharedArrayBufferByteLength(buffer)
-      : arrayBufferByteLength(buffer)
-    known = lengthChanges(buffer) ? undefined : buffer
-    return length
+    if (!isSharedArrayBuffer(buffer)) {
+      const resizable = arrayBufferResizable && apply(arrayBufferResizable, buffer, noArguments)
+      known = resizable ? undefined : buffer
+      return (length = arrayBufferByteLength(buffer))
+    }
+    if (sharedGrowable && apply(sharedGrowable, buffer, noArguments)) lasting = buffer
+    known = buffer
+    return (length = sharedArrayBufferByteLength(buffer))
   }
 }
 

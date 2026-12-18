@@ -10,8 +10,11 @@ export async function browserMemoryViewGrowth(): Promise<void> {
   const request = publishRequest(GROWTHS)
   const failed = Promise.withResolvers<never>()
   worker.onerror = (event) => failed.reject(new Error(`publisher failed: ${event.message}`))
+  // The page thread spins from here on, so the Worker must have loaded first.
+  const ready = new Promise((resolve) => (worker.onmessage = resolve))
   try {
     worker.postMessage(request)
+    await Promise.race([ready, failed.promise])
     const unreadable = await Promise.race([readPublishedPages(request), failed.promise])
     if (unreadable) throw new Error(`${unreadable} reads missed a page another thread had added`)
   } finally {

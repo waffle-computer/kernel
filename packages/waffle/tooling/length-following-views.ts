@@ -19,8 +19,13 @@ const fixedBuffers: Readonly<Record<string, Readonly<Record<string, string>>>> =
 const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
 const viewConstructor =
   /^(?:(?:Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|BigInt64|BigUint64|Float32|Float64)Array|DataView)(?:Constructor)?$/
-/** The engine call that makes a guest memory's one buffer growable, for every later view too. */
+/**
+ * The engine call that makes a guest memory's buffer growable, for every later view of it too. With
+ * a private memory, JavaScriptCore can crash even under a view of explicit length.
+ */
 const CONVERSION = "toResizableBuffer"
+/** Converts shared memories only. */
+const converter = "core/memory-views.ts"
 /** A guest memory's whole buffer: `memory.buffer`, `image.memory.buffer`, `wasmMemoryBuffer(x)`. */
 const guestMemory = /^wasmMemoryBuffer\(|(?:^|\.|\b\w*)[mM]emory!?\.buffer$/
 /** What a file uses to make, grow or measure a growable buffer of its own. */
@@ -45,7 +50,8 @@ function followsGrowth(file: string, node: ast.NewExpression, growable: boolean)
   return growable && bufferName.test(source) && !fixedBuffers[file]?.[source]
 }
 
-function converts(node: ast.Node): boolean {
+function converts(file: string, node: ast.Node): boolean {
+  if (file === converter) return false
   return (ast.isIdentifier(node) || ast.isStringLiteralLike(node)) && node.text === CONVERSION
 }
 
@@ -55,7 +61,7 @@ export function lengthFollowingViews(file: string, text: string): LengthFollowin
   const source = ast.createSourceFile(file, text, ast.ScriptTarget.Latest, true)
   const findings: LengthFollowingView[] = []
   function visit(node: ast.Node): void {
-    if (converts(node) || (ast.isNewExpression(node) && followsGrowth(file, node, growable))) {
+    if (converts(file, node) || (ast.isNewExpression(node) && followsGrowth(file, node, growable))) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart())
       findings.push({ file, line: line + 1, expression: node.getText() })
     }
@@ -97,7 +103,7 @@ export function lengthFollowingViewMessage(findings: readonly LengthFollowingVie
     "- memoryViews(memory) from core/memory-views.ts, or wasmMemoryBytes(memory), for guest memory.",
     "- new View(buffer, offset, length) for a growable buffer, made again once it must reach",
     "  further, as PipePublicationRegistry.cellWords does.",
-    "Never call toResizableBuffer(): it makes every later view of memory.buffer follow the length.",
+    "Only core/memory-views.ts calls toResizableBuffer(), and only for a shared memory.",
   ].join("\n")
 }
 

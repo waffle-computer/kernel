@@ -187,6 +187,7 @@ export function installProcessTestWorker(): void {
   globalThis.onmessage = async (event: MessageEvent<Request | HeldPipeRequest | PublishRequest>) => {
     const request = event.data
     if (request.operation === "publish-memory") {
+      send("ready")
       publishPages(request)
       return
     }

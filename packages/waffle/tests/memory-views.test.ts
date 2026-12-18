@@ -49,14 +49,23 @@ for (const shared of [false, true])
     expect(kept.byteLength).toBe(shared ? PAGE : 0)
   })
 
-for (const shared of [false, true])
-  test(`a memory keeps its fixed-length buffer, shared=${shared}`, () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared })
-    const { buffer } = memory
-    expect(memoryViews(memory).bytes().buffer).toBe(buffer)
-    expect(memory.buffer).toBe(buffer)
-    expect(Reflect.get(buffer, shared ? "growable" : "resizable")).toBe(false)
-  })
+test("a private memory keeps its fixed-length buffer", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
+  const { buffer } = memory
+  expect(memoryViews(memory).bytes().buffer).toBe(buffer)
+  expect(memory.buffer).toBe(buffer)
+  expect(Reflect.get(buffer, "resizable")).toBe(false)
+})
+
+test("a shared memory keeps one growable buffer, and growth needs no new one", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true })
+  const { buffer } = memoryViews(memory).bytes()
+  expect(Reflect.get(buffer, "growable")).toBe(true)
+  memory.grow(1)
+  expect(memoryViews(memory).bytes().buffer).toBe(buffer)
+  expect(memoryViews(memory).range(PAGE, 1).buffer).toBe(buffer)
+  expect(memory.buffer).toBe(buffer)
+})
 
 for (const shared of [false, true])
   test(`a memory its embedder made resizable gets views of fixed length, shared=${shared}`, () => {
