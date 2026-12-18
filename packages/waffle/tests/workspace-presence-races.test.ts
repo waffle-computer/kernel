@@ -264,6 +264,20 @@ test("leave() after a fault ended presence waits for the same teardown", async (
   expect(origin.locks.holder(LIVENESS)).toBeUndefined()
 })
 
+test("leave() from the first onChange that says a page follows leaves no lock request", async () => {
+  const origin = world()
+  const a = origin.open("a")
+  await leads(a)
+  const b = origin.open("b")
+  const left = Promise.withResolvers<void>()
+  b.presence.onChange = ({ role }) => {
+    if (role === PresenceRole.Follower) left.resolve(b.presence.leave())
+  }
+  await left.promise
+  expect(b.role).toBe(PresenceRole.Ended)
+  expect(origin.locks.entries("b")).toBe(0)
+})
+
 test("leave() withdraws a liveness request still queued", async () => {
   const origin = world()
   const ghost = hold(origin, "ghost", LIVENESS)
