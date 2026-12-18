@@ -1081,13 +1081,11 @@ webkitTest(
 )
 
 describe("closeWithinLimit", () => {
-  test("a close that never settles fails, and the error names the code that asked for it", async () => {
-    const closeNothing = async () => {
-      await closeWithinLimit({ close: () => new Promise<void>(() => {}) }, 10)
-    }
-    const failure = await closeNothing().catch(caught)
+  test("a close that never settles fails, and the error names the file that asked for it", async () => {
+    const never = { close: () => new Promise<void>(() => {}) }
+    const failure = await closeWithinLimit(never, 10).catch(caught)
     expect(String(failure)).toContain("did not close within 10 ms")
-    expect((failure as Error).stack).toContain("closeNothing")
+    expect((failure as Error).stack).toContain("browser-close-escalation.test.ts")
   })
 
   test("a close that settles keeps its own outcome", async () => {
