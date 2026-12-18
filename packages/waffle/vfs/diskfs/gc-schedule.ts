@@ -51,6 +51,8 @@ export class DiskfsGcSchedule {
   private readonly reserve: SpaceReserve
   private reserveTimer: ReturnType<typeof setTimeout> | undefined
   private reserveDue = false
+  /** The volume is mounted. Until then only crash recovery commits. */
+  private started = false
   private reserveDelayMs = RESERVE_DELAY_MS
   /** Saved blocks deletes and truncations dropped since the last collection, which would free them. */
   private savedBlocksDropped = 0n
@@ -78,6 +80,7 @@ export class DiskfsGcSchedule {
   }
 
   start(): void {
+    this.started = true
     this.pacer.start()
   }
 
@@ -157,6 +160,8 @@ export class DiskfsGcSchedule {
   }
 
   private async lendReserve(): Promise<boolean> {
+    // Recovery only frees space, so no new data can take the room, and it has to land to mount.
+    if (!this.started) return this.reserve.release().catch(() => false)
     if (this.savedBlocksDropped === 0n) return false
     return this.reserve.lend(Number(this.savedBlocksDropped) * BLOCK_SIZE).catch(() => false)
   }
