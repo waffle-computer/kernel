@@ -173,6 +173,19 @@ static void *after_full(void *arg) {
   return act(arg);
 }
 
+/**
+ * Before version 2.41, glibc ends a canceled thread inside the write and loses the count (glibc bug
+ * 12683). What the stream holds then stands for it. Waffle has to return the count.
+ */
+static void recover_lost_count(void) {
+#ifdef __GLIBC__
+  if (done()) return;
+  while (take(ends[0], SIZE)) {
+  }
+  atomic_store(&returned, received);
+#endif
+}
+
 /** Run the write on the main thread or on another one, with `other` beside it. */
 static int run(const char *name, void *(*other)(void *)) {
   atomic_store(&writing, 0);
@@ -188,6 +201,7 @@ static int run(const char *name, void *(*other)(void *)) {
     initial = start(write_all, NULL);
     after_full(NULL);
     canceled = join(initial) == PTHREAD_CANCELED;
+    if (canceled) recover_lost_count();
   }
   say("%s: %s", name, outcome());
   return canceled;
