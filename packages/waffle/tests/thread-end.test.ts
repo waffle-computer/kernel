@@ -15,14 +15,7 @@ import {
 import { outcomeWord } from "../proc/outcome.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import {
-  awaitWord,
-  GO,
-  MAIN_READY,
-  NEVER,
-  spawnThread,
-  threaded,
-} from "./fixtures/sibling-guests.js"
+import { awaitWord, GO, NEVER, spawnThread, threaded } from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 // A thread ends on its Worker's `THREAD_ENDED`, before that Worker exits. Everything that was the
