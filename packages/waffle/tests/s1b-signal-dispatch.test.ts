@@ -170,7 +170,7 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(invoked).toBe(0)
   })
 
-  test("SYS, NOINTR, NOHAND restart classes and mixed multi-handler SA_RESTART arbitration", () => {
+  test("SYS, NOINTR, NOHAND restart classes, and the first of several handlers deciding SA_RESTART", () => {
     const transport = makeTransport()
     const view = makeSignalView(transport)
     setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -207,20 +207,57 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(sysRestarted).toBe(77)
     expect(sysAttempts).toBe(2)
 
-    // SYS + mixed (handler 1 SA_RESTART, handler 2 no SA_RESTART) -> returns EINTR.
+    // SYS + two handlers: the first one alone decides, as on Linux, where only the first signal
+    // taken meets the interrupted call.
     queue = [DispatchFlags.RAN | DispatchFlags.SA_RESTART, DispatchFlags.RAN]
     requestSignal(transport, Signal.SIGUSR1, true)
-    let mixedAttempts = 0
-    const mixedRes = runInterruptibleImport(
+    let firstRestartsAttempts = 0
+    const firstRestarts = runInterruptibleImport(
       dispatcher,
       () => {
-        mixedAttempts++
-        throw new RestartError(RestartClass.SYS)
+        firstRestartsAttempts++
+        if (firstRestartsAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 78
       },
       () => -EINTR,
     )
-    expect(mixedRes).toBe(-EINTR)
-    expect(mixedAttempts).toBe(1)
+    expect(firstRestarts).toBe(78)
+    expect(firstRestartsAttempts).toBe(2)
+
+    queue = [DispatchFlags.RAN, DispatchFlags.RAN | DispatchFlags.SA_RESTART]
+    requestSignal(transport, Signal.SIGUSR1, true)
+    let firstInterruptsAttempts = 0
+    const firstInterrupts = runInterruptibleImport(
+      dispatcher,
+      () => {
+        firstInterruptsAttempts++
+        if (firstInterruptsAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 79
+      },
+      () => -EINTR,
+    )
+    expect(firstInterrupts).toBe(-EINTR)
+    expect(firstInterruptsAttempts).toBe(1)
+
+    // SYS + a cancel during a later handler: libc's NO_RESTART ends the call whatever the first
+    // handler chose, so the canceled thread leaves its cancellation point.
+    queue = [
+      DispatchFlags.RAN | DispatchFlags.SA_RESTART,
+      DispatchFlags.RAN | DispatchFlags.NO_RESTART,
+    ]
+    requestSignal(transport, Signal.SIGUSR1, true)
+    let canceledAttempts = 0
+    const canceled = runInterruptibleImport(
+      dispatcher,
+      () => {
+        canceledAttempts++
+        if (canceledAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 80
+      },
+      () => -EINTR,
+    )
+    expect(canceled).toBe(-EINTR)
+    expect(canceledAttempts).toBe(1)
 
     // NOHAND + SA_RESTART -> still returns EINTR when any handler ran.
     queue = [DispatchFlags.RAN | DispatchFlags.SA_RESTART]
@@ -349,7 +386,7 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(dispatcher.isInCriticalSection).toBe(false)
     // Subsequent dispatch still works cleanly.
     const afterUnwind = dispatcher.dispatchPendingSignals()
-    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, allRestart: false })
+    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, restart: false })
   })
 
   test("CRITICAL_EXIT_DISPATCH preserves deferred RestartClass and isolates nested handlers", () => {

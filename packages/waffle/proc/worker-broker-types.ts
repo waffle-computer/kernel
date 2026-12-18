@@ -51,6 +51,8 @@ export interface WorkerProcessBrokerOptions {
   trackNoWorkerFinalizer?(finalizer: SpawnFinalizer): () => void
   onAdmitted?(transport: WorkerProcessTransport): void
   beforeAdmit?(transport: WorkerProcessTransport): void
+  /** Whether the child's command was stopped, which refuses it without a failure. */
+  commandStopped?(transport: WorkerProcessTransport): boolean
   transferCleanup?(transport: WorkerProcessTransport, cleanup: () => Promise<void>): Promise<void>
   retireRejected?(transport: WorkerProcessTransport): Promise<void> | undefined
   canExec?(transport: WorkerProcessTransport, caller?: ExecCaller): boolean

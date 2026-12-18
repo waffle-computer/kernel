@@ -824,7 +824,7 @@ function pathOnlyOpen(
 
 /**
  * Run a whole open, its lookup included, as Linux restarts `open`: a FIFO open a handled signal
- * interrupted runs again from the lookup when every handler is `SA_RESTART`, and otherwise fails
+ * interrupted runs again from the lookup when the first handler is `SA_RESTART`, and otherwise fails
  * `EINTR`. The interrupted attempt gave its inode handle to the kernel, which closed it.
  */
 function restartableOpen(state: WasiState, open: () => number): number {

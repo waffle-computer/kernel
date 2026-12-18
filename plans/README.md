@@ -25,4 +25,5 @@
 - [Library adoption](library-adoption.md)
 - [Live shell on the site](site-live-shell.md)
 - [UDP over WebTransport](udp-over-webtransport.md)
+- [Named semaphores in CPython](named-semaphores-cpython.md)
 - [wgpu backend](wgpu-backend.md)

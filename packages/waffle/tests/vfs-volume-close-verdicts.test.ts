@@ -77,11 +77,11 @@ class ScriptedDisk extends FaultingMemoryDisk {
 async function scriptedVolume(script: Script) {
   const disk = new ScriptedDisk(script)
   const closed = Promise.withResolvers<void>()
-  const hooks = { disposing: false, beforeUnlink: () => {} }
+  const hooks = { beforeUnlink: () => {} }
   class Engine extends VfsEngine {
-    // Only disposal syncs: the background sync would commit at a time no test controls.
+    // The background sync would commit at a time no test controls.
     override async syncAll() {
-      return hooks.disposing ? super.syncAll() : []
+      return []
     }
 
     override unmount(...[id, options]: Parameters<VfsEngine["unmount"]>) {
@@ -116,23 +116,20 @@ async function scriptedVolume(script: Script) {
   await root.sync()
   await file.write(new TextEncoder().encode("data"))
   await root.close()
-  const dispose = () => {
-    hooks.disposing = true
-    return filesystem.dispose()
-  }
+  const dispose = () => filesystem.dispose()
   return { filesystem, mount, file, disk, closed: closed.promise, hooks, dispose }
 }
 
 type Volume = Awaited<ReturnType<typeof scriptedVolume>>
 
-/** What each caller heard; a lone cause must keep its `EIO`. */
+/** What each caller heard, always with the `EIO` of its causes. */
 async function heard(step: Promise<unknown>): Promise<string> {
   try {
     await step
     return OK
   } catch (error) {
     const { message, errno } = error as { message: string; errno?: number }
-    if (!message.includes(": ")) expect(errno).toBe(Errno.EIO)
+    expect(errno).toBe(Errno.EIO)
     return message
   }
 }
@@ -161,7 +158,8 @@ const ways: Readonly<Record<Way, (volume: Volume, commit: Commit) => Promise<str
   },
 }
 
-const disposal = (...causes: string[]) => `VFS kernel disposal failed: ${causes.join("; ")}`
+/** Disposal covers every volume, so it names the one that failed. */
+const disposal = (...causes: string[]) => `Workspace scripted: ${causes.join("; ")}`
 const close = (...causes: string[]) => `Volume close failed: ${causes.join("; ")}`
 const release = (...causes: string[]) => `Volume release failed: ${causes.join("; ")}`
 
@@ -179,7 +177,7 @@ const unmounted: readonly Row[] = [
   [Commit.Fine, transportOnly, [TRANSPORT, OK]],
   [Commit.Fine, both, [close(DISK, TRANSPORT), OK]],
   // The unmount's own commit fails and the volume stays mounted, so disposal closes it.
-  [Commit.Failed, neither, [COMMIT, FAULT]],
+  [Commit.Failed, neither, [COMMIT, disposal(FAULT)]],
   [Commit.Failed, diskOnly, [COMMIT, disposal(FAULT, DISK)]],
   [Commit.Failed, transportOnly, [COMMIT, disposal(FAULT, TRANSPORT)]],
   [Commit.Failed, both, [COMMIT, disposal(FAULT, DISK, TRANSPORT)]],
@@ -194,35 +192,35 @@ const unmounted: readonly Row[] = [
 /** What the last closer hears, then disposal's caller, who hears everything. */
 const detached: readonly Row[] = [
   [Commit.Fine, neither, [OK, OK]],
-  [Commit.Fine, diskOnly, [DISK, DISK]],
-  [Commit.Fine, transportOnly, [OK, TRANSPORT]],
+  [Commit.Fine, diskOnly, [DISK, disposal(DISK)]],
+  [Commit.Fine, transportOnly, [OK, disposal(TRANSPORT)]],
   [Commit.Fine, both, [DISK, disposal(DISK, TRANSPORT)]],
-  [Commit.Failed, neither, [COMMIT, COMMIT]],
+  [Commit.Failed, neither, [COMMIT, disposal(COMMIT)]],
   [Commit.Failed, diskOnly, [release(COMMIT, DISK), disposal(COMMIT, DISK)]],
   [Commit.Failed, transportOnly, [COMMIT, disposal(COMMIT, TRANSPORT)]],
   [Commit.Failed, both, [release(COMMIT, DISK), disposal(COMMIT, DISK, TRANSPORT)]],
-  [Commit.Skipped, neither, [OK, FAULT]],
+  [Commit.Skipped, neither, [OK, disposal(FAULT)]],
   [Commit.Skipped, diskOnly, [DISK, disposal(FAULT, DISK)]],
   [Commit.Skipped, transportOnly, [OK, disposal(FAULT, TRANSPORT)]],
   [Commit.Skipped, both, [DISK, disposal(FAULT, DISK, TRANSPORT)]],
-  [Commit.Lost, neither, [LOST, LOST]],
+  [Commit.Lost, neither, [LOST, disposal(LOST)]],
   [Commit.Lost, transportOnly, [LOST, disposal(LOST, TRANSPORT)]],
 ]
 
 const open: readonly Row[] = [
   [Commit.Fine, neither, [OK]],
-  [Commit.Fine, diskOnly, [DISK]],
-  [Commit.Fine, transportOnly, [TRANSPORT]],
+  [Commit.Fine, diskOnly, [disposal(DISK)]],
+  [Commit.Fine, transportOnly, [disposal(TRANSPORT)]],
   [Commit.Fine, both, [disposal(DISK, TRANSPORT)]],
-  [Commit.Failed, neither, [COMMIT]],
+  [Commit.Failed, neither, [disposal(COMMIT)]],
   [Commit.Failed, diskOnly, [disposal(COMMIT, DISK)]],
   [Commit.Failed, transportOnly, [disposal(COMMIT, TRANSPORT)]],
   [Commit.Failed, both, [disposal(COMMIT, DISK, TRANSPORT)]],
-  [Commit.Skipped, neither, [FAULT]],
+  [Commit.Skipped, neither, [disposal(FAULT)]],
   [Commit.Skipped, diskOnly, [disposal(FAULT, DISK)]],
   [Commit.Skipped, transportOnly, [disposal(FAULT, TRANSPORT)]],
   [Commit.Skipped, both, [disposal(FAULT, DISK, TRANSPORT)]],
-  [Commit.Lost, neither, [LOST]],
+  [Commit.Lost, neither, [disposal(LOST)]],
   [Commit.Lost, transportOnly, [disposal(LOST, TRANSPORT)]],
 ]
 
@@ -258,5 +256,5 @@ test("an unmount that fails for another reason leaves the volume's record for di
   expect(await Promise.all([first, second])).toEqual([OK, Errno.ENOENT])
   await file.close()
   await closed
-  expect(await heard(dispose())).toBe(FAULT)
+  expect(await heard(dispose())).toBe(disposal(FAULT))
 })
