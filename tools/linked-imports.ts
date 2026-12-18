@@ -662,7 +662,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       wafflify: "suspend",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_unlink_file proc_exit random_get sched_yield",
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_unlink_file poll_oneoff proc_exit random_get sched_yield",
     },
   ],
   [
