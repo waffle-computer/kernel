@@ -1,11 +1,3 @@
-import { Uint8ArrayConstructor, weakMapGet, weakMapSet } from "../proc/intrinsics/core.js"
-import {
-  DataViewConstructor,
-  memoryBufferKind,
-  type MemoryBufferKind,
-  wasmMemoryBuffer,
-} from "../proc/intrinsics/host.js"
-
 /**
  * Views over one guest memory. Take them again for each use instead of keeping them: each call
  * returns a view that covers every page the memory has, including pages another thread just added.
@@ -29,8 +21,15 @@ const GrowthSign = {
 } as const
 type GrowthSign = (typeof GrowthSign)[keyof typeof GrowthSign]
 
-type MemoryBuffer = ArrayBuffer | SharedArrayBuffer
+type MemoryBuffer = (ArrayBuffer | SharedArrayBuffer) & {
+  readonly growable?: boolean
+  readonly resizable?: boolean
+}
 type ConvertibleMemory = WebAssembly.Memory & { toResizableBuffer?(): MemoryBuffer }
+
+function isShared(buffer: MemoryBuffer): boolean {
+  return typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
+}
 
 /**
  * A shared memory's one growable buffer, where the engine has them. Its length is right the moment
@@ -42,16 +41,15 @@ type ConvertibleMemory = WebAssembly.Memory & { toResizableBuffer?(): MemoryBuff
  * an explicit length. Once JavaScriptCore counts those references safely, it can have one buffer
  * as well.
  */
-function lastingBuffer(memory: ConvertibleMemory, kind: MemoryBufferKind): MemoryBuffer {
-  const buffer = wasmMemoryBuffer(memory)
-  if (!kind.shared || kind.growsInPlace(buffer)) return buffer
+function lastingBuffer(memory: ConvertibleMemory): MemoryBuffer {
+  const buffer: MemoryBuffer = memory.buffer
+  if (!isShared(buffer) || buffer.growable) return buffer
   return memory.toResizableBuffer?.() ?? buffer
 }
 
-function growthSign(buffer: MemoryBuffer, kind: MemoryBufferKind): GrowthSign {
-  const growsInPlace = kind.growsInPlace(buffer)
-  if (kind.shared) return growsInPlace ? GrowthSign.NEW_LENGTH : GrowthSign.NEW_BUFFER
-  return growsInPlace ? GrowthSign.NEW_BUFFER : GrowthSign.EMPTY_VIEW
+function growthSign(buffer: MemoryBuffer): GrowthSign {
+  if (buffer.growable) return GrowthSign.NEW_LENGTH
+  return isShared(buffer) || buffer.resizable ? GrowthSign.NEW_BUFFER : GrowthSign.EMPTY_VIEW
 }
 
 /**
@@ -63,9 +61,8 @@ function growthSign(buffer: MemoryBuffer, kind: MemoryBufferKind): GrowthSign {
  * docs/shared-memory.md.
  */
 export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
-  const existing = weakMapGet(hosts, memory)
+  const existing = hosts.get(memory)
   if (existing) return existing
-  const kind = memoryBufferKind(wasmMemoryBuffer(memory))
   let buffer: MemoryBuffer
   let bytes: Uint8Array
   let view: DataView
@@ -74,26 +71,26 @@ export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
 
   function bind(current: MemoryBuffer): void {
     buffer = current
-    size = kind.byteLength(current)
-    bytes = new Uint8ArrayConstructor(current, 0, size)
-    view = new DataViewConstructor(current, 0, size)
-    sign = growthSign(current, kind)
+    size = current.byteLength
+    bytes = new Uint8Array(current, 0, size)
+    view = new DataView(current, 0, size)
+    sign = growthSign(current)
   }
 
   /**
-   * Runs several times in every system call, so it reads what engines inline. Calling the captured
-   * getter for `byteLength` made a short call a third slower in Bun. Guest JavaScript that
+   * Runs several times in every system call, so it reads what engines inline. Calling a captured
+   * getter for `byteLength` made short calls half as slow again in Bun. Guest JavaScript that
    * redefines the property only misleads its own calls about its own memory.
    */
   function refresh(): void {
     // An empty view has no first byte.
     if (sign === GrowthSign.EMPTY_VIEW && bytes[0] !== undefined) return
-    const current = sign === GrowthSign.NEW_LENGTH ? buffer : wasmMemoryBuffer(memory)
+    const current = sign === GrowthSign.NEW_LENGTH ? buffer : memory.buffer
     if (current === buffer && current.byteLength === size) return
     bind(current)
   }
 
-  bind(lastingBuffer(memory, kind))
+  bind(lastingBuffer(memory))
   const views: MemoryViews = {
     bytes: () => {
       refresh()
@@ -106,9 +103,9 @@ export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
     // The engine rejects a range outside the memory.
     range: (ptr, length) => {
       refresh()
-      return new Uint8ArrayConstructor(buffer, ptr, length)
+      return new Uint8Array(buffer, ptr, length)
     },
   }
-  weakMapSet(hosts, memory, views)
+  hosts.set(memory, views)
   return views
 }

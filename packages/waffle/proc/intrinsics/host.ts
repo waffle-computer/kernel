@@ -404,7 +404,7 @@ export function wasmMemoryByteLength(memory: WebAssembly.Memory): number {
   return memoryBufferKind(buffer).byteLength(buffer)
 }
 /** How to read the buffers of one memory, through captured natives. */
-export interface MemoryBufferKind {
+interface MemoryBufferKind {
   readonly shared: boolean
   byteLength(buffer: ArrayBuffer | SharedArrayBuffer): number
   /** Whether growth makes `buffer` itself longer, instead of replacing it. */
@@ -426,7 +426,7 @@ const privateKind: MemoryBufferKind = {
  * The kind of `buffer` and of every later buffer of the same memory. Ask once for each memory, not
  * after each growth: the question throws and catches an error for a private one.
  */
-export function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBufferKind {
+function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBufferKind {
   return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
 }
 /** All of a guest memory as it is now. Growth does not extend the view. */
