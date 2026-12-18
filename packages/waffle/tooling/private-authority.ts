@@ -276,6 +276,7 @@ export const enforcedModules = [
   "proc/outcome.ts",
   "proc/observation.ts",
   "proc/pipes.ts",
+  "proc/pipe/blocking.ts",
   "proc/pipe/control.ts",
   "proc/pipe/cursor-word.ts",
   "proc/pipe/delivery.ts",

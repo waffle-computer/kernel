@@ -10,7 +10,14 @@ import {
 import { descriptorEndpointInode, isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
-import { openedDescriptor, withDescriptor, type OpenedResource } from "./wasi/descriptor-call.js"
+import {
+  isOpenedDescriptor,
+  openedDescriptor,
+  withDescriptor,
+  type OpenedDescriptor,
+  type OpenedResource,
+} from "./wasi/descriptor-call.js"
+import { withPipeHeld } from "./wasi/pipe-hold.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -71,6 +78,7 @@ import {
   OpenDescription,
   MAX_DESCRIPTOR,
   type Descriptor,
+  type HoldWhile,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -721,6 +729,15 @@ export class Wasi {
     return this.opts.interrupt !== undefined && controlLoad(this.opts.interrupt, 0) !== 0
   }
 
+  private streamTransfer(
+    entry: Descriptor,
+    right: bigint,
+    transfer: (held?: HoldWhile) => number,
+  ): number {
+    const { fs, threaded = false } = this.opts
+    return withPipeHeld({ entry, right, table: this.descriptors, fs, threaded }, transfer)
+  }
+
   private finishStreamWrite(
     resource: Stream,
     chunks: readonly Uint8Array[],
@@ -1048,9 +1065,16 @@ export class Wasi {
     right: bigint,
     operation: (resource: OpenedResource, ...args: Args) => number,
   ): (fd: number, ...args: Args) => number {
+    return this.entryCall(right, ({ resource }, ...args) => operation(resource, ...args))
+  }
+
+  private entryCall<Args extends unknown[]>(
+    right: bigint,
+    operation: (entry: OpenedDescriptor, ...args: Args) => number,
+  ): (fd: number, ...args: Args) => number {
     return (fd, ...args) =>
       withDescriptor(this.descriptors, fd, right, (entry) =>
-        entry.resource.kind === NodeKinds.PATH ? EBADF : operation(entry.resource, ...args),
+        isOpenedDescriptor(entry) ? operation(entry, ...args) : EBADF,
       )
   }
 
@@ -1229,9 +1253,10 @@ export class Wasi {
         writePathBytes(entry.preopen, this.state.memory.range(ptr, len))
         return SUCCESS
       },
-      fd_read: this.descriptorCall(
+      fd_read: this.entryCall(
         RIGHT_FD_READ,
-        (resource, iovs: number, count: number, nreadPtr: number) => {
+        (entry, iovs: number, count: number, nreadPtr: number) => {
+          const { resource } = entry
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.SOCKET) {
             return this.runSocketIo(iovs, count, nreadPtr, (chunks) =>
@@ -1249,9 +1274,11 @@ export class Wasi {
           return this.runInterruptibleIo(() => {
             const chunks = this.checkedIovecs(iovs, count, nreadPtr)
             if (typeof chunks === "number") return -chunks
-            return liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-              ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
-              : resource.read(chunks)
+            return this.streamTransfer(entry, RIGHT_FD_READ, (held) =>
+              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
+                ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
+                : resource.read(chunks, held),
+            )
           }, nreadPtr)
         },
       ),
@@ -1327,9 +1354,10 @@ export class Wasi {
         this.view().setBigUint64(ptr, pos, true)
         return SUCCESS
       }),
-      fd_write: this.descriptorCall(
+      fd_write: this.entryCall(
         RIGHT_FD_WRITE,
-        (resource, iovs: number, count: number, nwrittenPtr: number) => {
+        (entry, iovs: number, count: number, nwrittenPtr: number) => {
+          const { resource } = entry
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.FILE) {
             return this.runInterruptibleIo(
@@ -1354,9 +1382,11 @@ export class Wasi {
             return this.finishStreamWrite(
               resource,
               chunks,
-              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-                ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
-                : resource.write(chunks),
+              this.streamTransfer(entry, RIGHT_FD_WRITE, (held) =>
+                liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
+                  ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
+                  : resource.write(chunks, held),
+              ),
             )
           }, nwrittenPtr)
         },
