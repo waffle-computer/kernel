@@ -1,5 +1,6 @@
 import {
   cryptoRandomUUID,
+  objectFreeze,
   objectHasOwn,
   scheduleTimeout,
   arrayFrom,
@@ -46,6 +47,7 @@ import {
   PipeErrno,
   PipeFlag,
   PipeLifetime,
+  PipeReaders,
   RING_UNOWNED,
   RingRefs,
   defaultPipeWake,
@@ -179,6 +181,13 @@ export type PipeSharedHandle = Pick<
 /** `PipeState.reserveHolder`: the home slot refuses a reopen for now; wait and try again. */
 export const REOPEN_REFUSED: unique symbol = Symbol("reopen refused")
 
+/** What a reader finds in a pipe: its unread bytes, and whether every writer has closed. */
+interface PipeContents {
+  readonly nbytes: number
+  readonly ended: boolean
+}
+const DISPOSED_CONTENTS: PipeContents = objectFreeze({ nbytes: -1, ended: true })
+
 function openWriter(ring: Ring): boolean {
   return ring.owner !== RING_UNOWNED && !ring.closed
 }
@@ -208,6 +217,8 @@ const PipeClosedBit = {
   EOF: 2,
   READER_HANGUP: 4,
   HAS_READERS: 8,
+  /** Every writer closed and the relay has nothing left to deliver. */
+  DRAINED: 16,
   HIDE_HANGUP: 0x1000_0000,
 } as const
 
@@ -414,33 +425,47 @@ export class PipeState {
     const pid = ring.owner
     return pid > 0 && ring.references > 0 && !this.registry?.isRevoked(pid)
   }
-  hasReaders(): boolean {
+  /**
+   * Who can still read this pipe, as one observation. A slot scanned empty can take a reader
+   * before a later slot's closes, so a scan that finds no live reader counts only if no end
+   * opened or closed during it. GENERATION moves before a new reader is live, so it alone keeps
+   * the scan from reporting a pipe gone while one is. READER_EPOCH moves once a reader is live or
+   * gone: without it a scan that saw the new reader still opening and the old one closed would
+   * answer PENDING, though a reader was there all along. Each repeat needs another such change,
+   * so the scan ends.
+   */
+  readerPresence(): PipeReaders {
     // Check the reader found alive last time before scanning every slot.
-    if (this.readerAlive(this.readers[this.lastReader]!)) return true
-    for (let index = 0; index < this.readers.length; index++) {
-      if (!this.readerAlive(this.readers[index]!)) continue
-      this.lastReader = index
-      return true
+    if (this.readerAlive(this.readers[this.lastReader]!)) return PipeReaders.LIVE
+    for (;;) {
+      const epoch = atomicsLoad(this.control, PipeControl.READER_EPOCH)
+      const generation = atomicsLoad(this.control, PipeControl.GENERATION)
+      const presence = this.scanReaders()
+      if (presence === PipeReaders.LIVE) return presence
+      if (
+        atomicsLoad(this.control, PipeControl.GENERATION) === generation &&
+        atomicsLoad(this.control, PipeControl.READER_EPOCH) === epoch
+      )
+        return presence
     }
-    return false
   }
-  /** A reservation or reclaiming slot may still publish a reader after the last close. */
-  readerHangup(): boolean {
-    const epoch = atomicsLoad(this.control, PipeControl.READER_EPOCH)
-    const generation = atomicsLoad(this.control, PipeControl.GENERATION)
-    if (ringSome(this.readers, (ring) => this.readerPending(ring))) return false
-    if (
-      atomicsLoad(this.control, PipeControl.GENERATION) === generation &&
-      atomicsLoad(this.control, PipeControl.READER_EPOCH) === epoch
-    )
-      return true
-    this.signal()
-    return false
+  private scanReaders(): PipeReaders {
+    let presence: PipeReaders = PipeReaders.GONE
+    for (let index = 0; index < this.readers.length; index++) {
+      const ring = this.readers[index]!
+      if (this.readerAlive(ring)) {
+        this.lastReader = index
+        return PipeReaders.LIVE
+      }
+      if (this.readerPending(ring)) presence = PipeReaders.PENDING
+    }
+    return presence
   }
   /**
    * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = published bytes +
    * relay moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
-   * closed/hangup/gen bits`).
+   * closed/hangup/gen bits`). After the last close a relay read can return EAGAIN while bytes wait
+   * for their delivery, so both a delivery and the relay becoming empty are edges.
    */
   epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
     const hideHangup = fifo?.hideHangup === true
@@ -454,16 +479,16 @@ export class PipeState {
     const gen = atomicsLoad(this.control, PipeControl.GENERATION) & PIPE_CLOSED_GEN_MASK
     let bits = 0
     if (disposed) bits |= PipeClosedBit.DISPOSED
-    if (this.eof()) bits |= PipeClosedBit.EOF
-    if (this.readerHangup()) bits |= PipeClosedBit.READER_HANGUP
-    if (this.hasReaders()) bits |= PipeClosedBit.HAS_READERS
-    const errHupSeq =
-      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
+    const readers = this.readerPresence()
+    if (readers === PipeReaders.GONE) bits |= PipeClosedBit.READER_HANGUP
+    if (readers === PipeReaders.LIVE) bits |= PipeClosedBit.HAS_READERS
 
+    if (!canRead && this.eof()) bits |= PipeClosedBit.EOF
     if (canRead) {
-      const nbytes = this.readEpollBytes(disposed)
-      const rawHangup = this.readHangup(this, nbytes)
-      const hangup = hideHangup ? false : rawHangup
+      const { nbytes, ended } = disposed ? DISPOSED_CONTENTS : this.contents(this)
+      if (ended) bits |= PipeClosedBit.EOF
+      if (ended && nbytes <= 0 && this.relay) bits |= PipeClosedBit.DRAINED
+      const hangup = !hideHangup && (ended || nbytes < 0)
       const readable = nbytes > 0 || hangup
       mask |= pipePollState(rights & RIGHT_FD_READ, {
         readable,
@@ -471,46 +496,33 @@ export class PipeState {
         hangup,
         nbytes: nbytes > 0 ? nbytes : 0,
       })
-      // The last pass over the writer rings left this count. On an empty relay pipe that is
-      // `relayDrained`'s, which can count a write that `nbytes` missed. The mask then has no
-      // POLLIN, so that write is still news to the next scan. A delivery by the relay is news
-      // too: a read before it returned EAGAIN.
+      // `contents` counted these writes. A delivery by the relay is news too: a read before it
+      // returned EAGAIN.
       inSeq = (this.sources.published + atomicsLoad(this.handoff, 0)) | 0
     }
 
     if (canWrite) {
       const { anyFull, consumed } = this.writerEpollStats()
-      const readers = this.hasReaders()
-      const rawHangup = disposed || (!readers && this.readerHangup())
-      const hangup = hideHangup ? false : rawHangup
+      const rawHangup = disposed || readers === PipeReaders.GONE
+      const hangup = !hideHangup && rawHangup
       const writeMask = pipePollState(rights & RIGHT_FD_WRITE, {
         readable: false,
-        writable: (readers || hangup) && !disposed && !anyFull,
+        writable: (readers === PipeReaders.LIVE || hangup) && !disposed && !anyFull,
         hangup,
         nbytes: 0,
       })
       mask |= canRead ? writeMask & PollEvent.POLLOUT : writeMask
       // Not `hangup`: whether a watch hides it must not look like a change of the pipe.
-      outSeq = this.writableEdges((readers || rawHangup) && !anyFull, attempts, consumed)
+      outSeq = this.writableEdges(
+        (readers === PipeReaders.LIVE || rawHangup) && !anyFull,
+        attempts,
+        consumed,
+      )
     }
 
+    const errHupSeq =
+      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
     return { mask, inSeq, outSeq, errHupSeq }
-  }
-
-  private readEpollBytes(disposed: boolean): number {
-    if (disposed) return -1
-    if (this.relay) return this.relayAvailable(this)
-    return this.queued()
-  }
-
-  /**
-   * Whether a read end that holds `nbytes` hangs up. A stopped delivery does not tell: it stays
-   * stopped for a moment after a writer opens a FIFO again, and then no end has come.
-   */
-  readHangup(reader: { readonly live: boolean }, nbytes: number): boolean {
-    if (nbytes < 0) return true
-    if (this.relay) return nbytes === 0 && this.relayDrained(reader)
-    return this.eof()
   }
 
   /** Whether a live writer's ring is full, and the sum of every ring's consumed cursor. A slot that
@@ -565,23 +577,22 @@ export class PipeState {
     if (pid === 0 || this.registry?.isRevoked(mathAbs(pid))) return false
     return pid < 0 || ring.references > 0
   }
+  /** Whether every writer has closed, as one observation. */
   eof(): boolean {
-    const generation = atomicsLoad(this.control, PipeControl.GENERATION)
-    const writer = ringFind(this.writers, openWriter)
-    if (writer) {
-      this.lastWriter = writer
-      return false
+    // Remember only where to look. A slot may close or change hands between a read and a poll.
+    if (this.lastWriter && openWriter(this.lastWriter)) return false
+    for (;;) {
+      const generation = atomicsLoad(this.control, PipeControl.GENERATION)
+      const writer = ringFind(this.writers, openWriter)
+      if (writer) {
+        this.lastWriter = writer
+        return false
+      }
+      // A child can reserve or reopen an earlier, already-scanned slot before its parent closes a
+      // later slot. Validate the admission epoch so those two observations cannot manufacture EOF
+      // while a reserved writer is still alive. A repeat needs another admission, so this ends.
+      if (atomicsLoad(this.control, PipeControl.GENERATION) === generation) return true
     }
-    // A child can reserve or reopen an earlier, already-scanned slot
-    // before its parent closes a later slot. Validate the admission epoch so those two
-    // observations cannot manufacture EOF while a reserved writer is still alive.
-    if (atomicsLoad(this.control, PipeControl.GENERATION) !== generation) {
-      // Return AGAIN instead of spinning. Wake the caller even when the overlapping
-      // handoff already completed (and sent its last notification) inside this scan.
-      this.signal()
-      return false
-    }
-    return true
   }
   queued(): number {
     return this.sources.queued()
@@ -595,21 +606,35 @@ export class PipeState {
       availableBytes(this.readers)
     )
   }
-  /** A reader can see the last close before the supervisor stops delivery. Check writers first
-   * so a final write cannot follow the byte count. A reopen invalidates the observation. Only
-   * once every writer has closed does `reader` wait for a move to end, also in a nonblocking
-   * read, as Linux's `pipe_read` takes the pipe mutex under O_NONBLOCK: the supervisor publishes
-   * bytes before it uncounts them, so a reader that already took the last ones would otherwise
-   * get AGAIN at end of file. */
+  /** A reader can see the last close before the supervisor stops delivery. Only once every
+   * writer has closed does `reader` wait for a move to end, also in a nonblocking read, as
+   * Linux's `pipe_read` takes the pipe mutex under O_NONBLOCK: the supervisor publishes bytes
+   * before it uncounts them, so a reader that already took the last ones would otherwise get
+   * AGAIN at end of file. */
   relayDrained(reader: { readonly live: boolean }): boolean {
-    // Remember only where to look. A slot may close or change hands between a read and a poll.
-    if (this.lastWriter && openWriter(this.lastWriter)) return false
-    const generation = atomicsLoad(this.control, PipeControl.GENERATION)
-    return (
-      this.eof() &&
-      this.relayAvailable(reader) === 0 &&
-      atomicsLoad(this.control, PipeControl.GENERATION) === generation
-    )
+    for (;;) {
+      const generation = atomicsLoad(this.control, PipeControl.GENERATION)
+      if (!this.eof()) return false
+      const nbytes = this.relayAvailable(reader)
+      if (atomicsLoad(this.control, PipeControl.GENERATION) === generation) return nbytes === 0
+    }
+  }
+  /**
+   * The unread bytes and whether every writer has closed, as one observation; -1 bytes once
+   * `reader` is dead. Writers are checked first, so a final write cannot follow the byte count.
+   * A writer that opened since could have added bytes, and a pipe that began to relay could have
+   * moved them, so either starts over.
+   */
+  contents(reader: { readonly live: boolean }): PipeContents {
+    for (;;) {
+      const relay = this.relay
+      const generation = atomicsLoad(this.control, PipeControl.GENERATION)
+      const ended = this.eof()
+      const nbytes = relay ? this.relayAvailable(reader) : this.queued()
+      if (this.relay !== relay) continue
+      if (!ended || atomicsLoad(this.control, PipeControl.GENERATION) === generation)
+        return { nbytes, ended }
+    }
   }
   /** `relayTotal` for `reader`, read as one snapshot. The generation word is odd while the
    * supervisor moves bytes between the places it sums, and changes with every move. A scan that
@@ -1283,8 +1308,9 @@ export class PipeEndpoint implements Stream {
   private writeNow(chunks: readonly Uint8Array[], wholes: WholeWrite): number {
     if (this.mode !== PipeDirection.WRITE || !this.live) return -PipeErrno.BADF
     if (!length(chunks)) return 0
-    if (!this.state.hasReaders())
-      return this.state.readerHangup() ? -PipeErrno.PIPE : -PipeErrno.AGAIN
+    const readers = this.state.readerPresence()
+    if (readers !== PipeReaders.LIVE)
+      return readers === PipeReaders.GONE ? -PipeErrno.PIPE : -PipeErrno.AGAIN
     const result = this.ring.write(
       chunks,
       () => this.live,
@@ -1374,11 +1400,11 @@ export class PipeEndpoint implements Stream {
   readiness(): Readiness {
     if (!this.live) return this.closedReadiness()
     if (this.mode === PipeDirection.WRITE) {
-      const readers = this.state.hasReaders()
-      const hangup = !readers && this.state.readerHangup()
+      const readers = this.state.readerPresence()
+      const hangup = readers === PipeReaders.GONE
       const readiness = {
         readable: false,
-        writable: (readers || hangup) && this.ring.writable,
+        writable: readers !== PipeReaders.PENDING && this.ring.writable,
         hangup,
         nbytes: 0,
       }
@@ -1388,10 +1414,9 @@ export class PipeEndpoint implements Stream {
       const poll = readiness.writable ? PollEvent.POLLOUT | PollEvent.POLLERR : PollEvent.POLLERR
       return { ...readiness, poll }
     }
-    const nbytes = this.state.relay ? this.state.relayAvailable(this) : this.state.queued()
+    const { nbytes, ended } = this.state.contents(this)
     if (nbytes < 0) return this.closedReadiness()
-    const hangup = this.state.readHangup(this, nbytes)
-    return { readable: nbytes > 0 || hangup, writable: false, hangup, nbytes }
+    return { readable: nbytes > 0 || ended, writable: false, hangup: ended, nbytes }
   }
   private closedReadiness(): Readiness {
     return { readable: this.mode === PipeDirection.READ, writable: false, hangup: true, nbytes: 0 }
@@ -1399,7 +1424,7 @@ export class PipeEndpoint implements Stream {
   async waitReaderHangup(): Promise<void> {
     for (;;) {
       const observed = atomicsLoad(this.notification, 0)
-      if (!this.live || this.state.readerHangup()) return
+      if (!this.live || this.state.readerPresence() === PipeReaders.GONE) return
       await waitChanged(this.notification, observed)
     }
   }
@@ -1422,7 +1447,7 @@ export class PipeEndpoint implements Stream {
           this.mode === PipeDirection.READ &&
           this.state.relay &&
           atomicsLoad(this.ring.demand, 0) > NO_DEMAND &&
-          !state.hangup
+          (state.nbytes ?? 0) > 0
         ) {
           await new Promise<void>((resolve) => scheduleTimeout(resolve, 0))
         }
