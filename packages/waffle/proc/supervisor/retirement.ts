@@ -19,11 +19,11 @@ import {
 } from "../outcome.js"
 import { requestSignal, terminateSignal } from "../signals.js"
 import { describeStartError } from "../start-diagnostic.ts"
+import { releaseKeptDownloads } from "./kept-downloads.js"
 import { joinStarted, type StartedPart } from "./join-started.js"
 import { SpawnFinalizerState, appendDistinctErrors } from "./spawn-finalizer.js"
 import {
   JobLifetimeState,
-  releaseKeptDownload,
   retainReplacementCleanup,
   type ProcessJob,
   type ProcessRecord,
@@ -486,7 +486,7 @@ export class ProcessRetirement {
         ? this.terminateLogicalSiblings(record, winner.code)
         : []
     record.revoked = true
-    releaseKeptDownload(record)
+    releaseKeptDownloads(record)
     if (record.replacement) {
       const cancelled = record.replacement.cancel()
       retainReplacementCleanup(record, cancelled)

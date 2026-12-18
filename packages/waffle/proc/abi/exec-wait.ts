@@ -31,32 +31,36 @@ export interface ExecWaitHost {
   wait?(milliseconds: number, word: ControlCells, expected: number): void
   /** `ProcessService.withdrawExec` and `abandonExec`. */
   withdraw(completion: SharedArrayBuffer): boolean
-  abandon(): void
+  abandon(call: number): void
+  /** A number no other call of this thread has. */
+  newCall(): number
   diagnose(diagnostic: string): void
 }
 
 /**
  * Repeats `request` until the page answers it or a signal ends the wait. A handled signal or a job
  * stop withdraws the request while the old image can still run on, since a handler may change what
- * the request copied. The page keeps the download for the next request.
+ * the request copied. The page keeps the download for this call alone, because a handler may call exec
+ * itself. The call lets go of it however it ends: a `longjmp` or an exit in a handler unwinds it too.
  */
 export function execThroughSignals(
   host: ExecWaitHost,
-  request: (patience: number) => number | undefined,
+  request: (call: number, patience: number) => number | undefined,
 ): number {
+  const call = host.newCall()
   let withdrawn = false
   let patience = 0
   try {
     for (;;) {
-      const result = request(patience)
+      const result = request(call, patience)
       if (result !== undefined) return result
       withdrawn = true
       patience = min(max(patience * 2, PATIENCE_MS.FIRST), PATIENCE_MS.LAST)
       host.afterJobControlAction()
-      if (signalDue(host) && signalsEndDownload(host.dispatcher)) return -EINTR
+      if (signalDue(host) && handlersEndDownload(host)) return -EINTR
     }
   } finally {
-    if (withdrawn) host.abandon()
+    if (withdrawn) host.abandon(call)
   }
 }
 
@@ -116,8 +120,14 @@ function sleep(host: ExecWaitHost, wake: Int32Array, sequence: number, milliseco
 function signalDue(host: ExecWaitHost): boolean {
   const { dispatcher } = host
   if (host.landingPending() || dispatcher?.isInCriticalSection) return false
-  if (dispatcher && !dispatcher.hasDispatcher) return dispatcher.endRequestPending
+  if (!dispatcher?.hasDispatcher) return endRequestPending(host.signalClaim, host.signals())
   return claimedSignalPending(host.signalClaim, host.signals())
+}
+
+/** Runs the handlers that are due. True if the call ends with `EINTR`. */
+export function handlersEndDownload(host: ExecWaitHost): boolean {
+  if (host.dispatcher) return signalsEndDownload(host.dispatcher)
+  return endRequestPending(host.signalClaim, host.signals())
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { ProcessObservationSource } from "./observation.js"
+import type { KeptDownloads } from "./supervisor/kept-downloads.js"
 import type { SpawnFinalizer } from "./supervisor/spawn-finalizer.js"
 import type { ExecutableLeaseHandle, ResolvedExecutable } from "./registry.js"
 import type { ControlCells } from "./control.js"
@@ -49,29 +50,6 @@ export interface ProcessImage {
   stopping?: Promise<void>
   phase: ImagePhase
   readonly revocations: Set<() => void>
-}
-
-/** The download a withdrawn exec left running for the exec that follows it. */
-interface KeptDownload {
-  readonly executable: string
-  release(): void
-}
-
-/** Let go of the download a withdrawn exec of `record` left running, if it did. */
-export function releaseKeptDownload(record: ProcessRecord): void {
-  const kept = record.keptDownload
-  record.keptDownload = undefined
-  kept?.release()
-}
-
-/**
- * An exec of `executable` knows its program, or that it is refused. Its file can arrive before the
- * page is done with the download, for example while it installs more files. That download then ends
- * by itself. One for another program is no longer wanted.
- */
-export function settleKeptDownload(record: ProcessRecord, executable: string): void {
-  if (record.keptDownload?.executable === executable) record.keptDownload = undefined
-  else releaseKeptDownload(record)
 }
 
 /**
@@ -126,7 +104,8 @@ export interface ProcessRecord {
   commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
-  keptDownload?: KeptDownload
+  /** Made by the first exec that is withdrawn while it waits for its program. */
+  keptDownloads?: KeptDownloads
   replacementCleanup?: Promise<void>
   /** The image one exec is staging to replace, until that exec begins or rolls back. */
   staging?: ProcessImage
@@ -208,8 +187,10 @@ export interface ProcessReplacement {
   /** Take the exec past the point where its caller can withdraw it. False if it did. */
   claim(): boolean
   resolution: (typeof ResolutionPhase)[keyof typeof ResolutionPhase]
+  /** The guest's call this exec is an attempt of. */
+  readonly call?: string
   /** Let the resolution outlive this replacement. Returns its release, unless it has settled. */
-  keepDownload(): KeptDownload | undefined
+  keepDownload(): (() => void) | undefined
   install(successor: ProcessImage): boolean
   discard(): Promise<void>
   cancel(error?: unknown): Promise<void>

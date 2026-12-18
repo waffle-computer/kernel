@@ -1053,9 +1053,10 @@ raw VFS `\0asm` header detection) and returns `0` or a negative WASI errno: `-EN
 The result is point-in-time: `spawn` and `exec` revalidate the live file and binding at commit.
 
 Worker guests submit `exec_access` over an 8-byte shared completion cell owned by
-`WorkerProcessClient` (lazily allocated and reused only after observing completion) and wait on
-the process directory wake word using sample-before-check ordering with no timer backstop. The wait
-can be for a [download](#signals-during-a-download), so a deliverable handled signal runs its handler
+`WorkerProcessClient` and wait on
+the process directory wake word using sample-before-check ordering with no timer backstop. A query
+that a signal handler makes while another one still waits gets its own cell. A cell is used again only
+after its query has read the answer. The wait can be for a [download](#signals-during-a-download), so a deliverable handled signal runs its handler
 while the query stays in flight. Only a signal that ends such a wait cancels the pending cell,
 detaches it so no unsettled cell is reused, and returns `-EINTR` (`-27`). So does a signal whose
 dispatch is deferred or capped. Fatal signals unwind immediately. The broker bounds total in-flight VFS
@@ -1174,9 +1175,13 @@ example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail be
 The same goes for a repeating `SIGALRM`.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
-by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. When signals keep
+by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
+keeps its own download, so one that a handler calls neither shares nor ends the download of the call it
+interrupted. The call lets go of it when it returns, when a handler jumps out of it or exits, and
+when another program replaces the process. When signals keep
 coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
-keep the `exec` from going ahead. The four signals above never wait. A job stop does
+keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
+signal, so there one of the four can wait for the handler of a lower one, up to the same second. A job stop does
 the same, and the `exec` goes on after `SIGCONT`. After `-EINTR` the program is as it was before the
 call, and the download stops unless something else waits for it.
 

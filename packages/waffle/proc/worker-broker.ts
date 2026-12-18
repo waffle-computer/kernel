@@ -78,6 +78,7 @@ import {
   type RejectedCleanup,
   type SpawnRefusal,
 } from "./supervisor/worker-broker-helpers.js"
+import { execCall } from "./supervisor/kept-downloads.js"
 import { waitTaskTurn } from "./supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { ProcOperation } from "./owner/proc-operation.js"
@@ -484,7 +485,7 @@ export class WorkerProcessBroker {
       message.operation === ProcOperation.EXEC_WITHDRAW ||
       message.operation === ProcOperation.EXEC_ABANDON
     )
-      return this.notice(message, senderPid)
+      return this.notice(message, senderPid, caller)
     if (message.operation === ProcOperation.EXEC_ACCESS) {
       const sender = this.get(senderPid ?? message.transport.pid)
       let authenticated = false
@@ -555,9 +556,11 @@ export class WorkerProcessBroker {
   }
   /** Off the admission queue, which the withdrawn request may hold. */
   private async notice(
-    { operation, transport }: WorkerProcessNotice,
+    message: WorkerProcessNotice,
     senderPid: number | undefined,
+    caller: ExecCaller | undefined,
   ): Promise<void> {
+    const { transport } = message
     const sender = this.get(senderPid ?? transport.pid)
     if (
       !sender ||
@@ -567,10 +570,13 @@ export class WorkerProcessBroker {
       workerProcessDirectoryId(sender) !== workerProcessDirectoryId(transport)
     )
       return
-    if (operation === ProcOperation.EXEC_WITHDRAW)
+    if (message.operation === ProcOperation.EXEC_WITHDRAW)
       return (await this.ready()).withdrawReplacement(sender.pid)
-    if (operation === ProcOperation.EXEC_ABANDON)
-      return (await this.ready()).releaseKeptDownload(sender.pid)
+    if (message.operation === ProcOperation.EXEC_ABANDON) {
+      const call = execCall(caller, message.call)
+      if (call !== undefined) (await this.ready()).releaseKeptDownload(sender.pid, call)
+      return
+    }
     this.accesses.cancelCancelled(sender.pid, workerProcessDirectoryId(sender), sender.generation)
   }
   rejectExec(
@@ -756,6 +762,7 @@ export class WorkerProcessBroker {
       }
       supervisor.beginReplacement(transport.pid, {
         caller,
+        call: execCall(caller, message.call),
         threadCpuMicros: message.threadCpuMicros,
         request: execRequest,
         descriptors,

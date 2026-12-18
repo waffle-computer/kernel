@@ -10,6 +10,7 @@ import {
 } from "../proc/exec.js"
 import { MAX_ACTIVE_EXEC_ACCESS } from "../proc/exec-access.js"
 import { ProcessErrno } from "../proc/types.js"
+import { ENOENT } from "../core/control/errno.js"
 import { Errno } from "../vfs/errno.js"
 import type { ExecutableCwdContext } from "../vfs/types.js"
 import type { WorkerProcessMessage, WorkerProcessTransport } from "../proc/worker-client.js"
@@ -407,6 +408,30 @@ test("WorkerProcessClient reuses its 8-byte SAB after DONE and allocates a fresh
     expect(Atomics.load(new Int32Array(m3.completion), EXEC_ACCESS_CELL.RESULT)).toBe(0)
     await f.deliver()
     expect(t3.poll()).toBe(0)
+  } finally {
+    f.close()
+  }
+})
+
+test("a query made before the last one read its answer gets its own cell", async () => {
+  const f = createFixture()
+  try {
+    // A signal handler asks while the query it interrupted has an answer it did not read yet.
+    const outer = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
+    await f.deliver()
+    const inner = f.client.requestExecAccess(f.client.pid, "missing", "/bin")
+    await f.deliver()
+    expect(inner.poll()).toBe(-ENOENT)
+    expect(outer.poll()).toBe(0)
+
+    // The other way round, and with an outer query that is given up instead of read.
+    const refused = f.client.requestExecAccess(f.client.pid, "missing", "/bin")
+    await f.deliver()
+    const found = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
+    expect(refused.cancel()).toBe(-ENOENT)
+    await f.deliver()
+    expect(found.poll()).toBe(0)
+    expect(refused.poll()).toBe(-ENOENT)
   } finally {
     f.close()
   }

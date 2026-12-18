@@ -389,11 +389,17 @@ async function fixture(
     )
     /** What the guest does when a signal it handles arrives. False once the page went ahead. */
     const withdraw = () => {
-      if (!client.withdrawExec(completion)) return false
-      image.worker.emit(notices.shift())
-      return true
+      const tellPage = cancel()
+      tellPage?.()
+      return tellPage !== undefined
     }
-    return { completion, admitted, message, withdraw }
+    /** The same, but the page learns of it only from the returned call. */
+    const cancel = () => {
+      if (!client.withdrawExec(completion)) return undefined
+      const notice = notices.shift()
+      return () => image.worker.emit(notice)
+    }
+    return { completion, admitted, message, withdraw, cancel }
   }
 
   /** Open `path` in the source's kernel table, as the guest's own open would. */
@@ -967,6 +973,42 @@ for (const [point, at] of Object.entries(withdrawals))
     expect(f.fs.hasPrimaryLanes).toBe(false)
     expect(f.diagnostics).toEqual([])
   })
+
+test("the page gives up a withdrawn exec at its commit when the notice is late", async () => {
+  const f = await fixture()
+  const { image, descriptors } = await keptSource(f)
+  const found = Promise.withResolvers<void>()
+  const goOn = Promise.withResolvers<void>()
+  const resolve = f.registry.resolve.bind(f.registry)
+  f.registry.resolve = async (...args) => {
+    const resolved = await resolve(...args)
+    found.resolve()
+    await goOn.promise
+    return resolved
+  }
+  const kept = request("cmd", [{ parent: 5, child: 1 }])
+  const attempt = f.exec(image, descriptors, kept)
+  await found.promise
+  const tellPage = attempt.cancel()
+  expect(tellPage).toBeDefined()
+  // The page still knows nothing, and its exec is ready to commit.
+  goOn.resolve()
+  await until(() => readExecCompletion(attempt.completion) !== null, "withdrawn exec")
+  expect(readExecCompletion(attempt.completion)!.result).toBe(-EINTR)
+  expect(image.worker.terminated).toBe(false)
+  expect(await f.readFile(`/proc/${image.pid}/cmdline`)).toBe("source\0")
+
+  // The late notice finds nothing to roll back, and must not touch the exec that follows.
+  const again = f.exec(image, descriptors, kept)
+  tellPage!()
+  await until(() => image.worker.terminated, "predecessor stop")
+  expect(readExecCompletion(again.completion)).toBeNull()
+  await image.exit
+  descriptors.dispose()
+  await f.fs.drain()
+  expect(f.lanes()).toBe(0)
+  expect(f.diagnostics).toEqual([])
+})
 
 for (const scope of ["runtime", "command"] as const)
   test(`a refused staging whose rollback exit fails reaches the ${scope} cleanup report`, async () => {

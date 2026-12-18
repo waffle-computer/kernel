@@ -167,11 +167,12 @@ function shouldRetryInterruptedImport(
  * Run the handlers of the pending signals during a wait for a download, and decide whether the wait
  * ends with `EINTR`. The wait may keep its request meanwhile. If it goes on, the download was never
  * interrupted. A handler that leaves by an exception leaves here too, and the wait must then let go.
- * A guest without a dispatcher has no handler to run: a pending signal that asks it to end ends the
- * wait.
+ * When the handlers cannot run here, because the dispatch is deferred or capped, the wait ends too.
+ * A guest that bound no dispatcher has no handler to run: only a pending signal that asks it to end
+ * ends the wait.
  */
-export function signalsEndDownload(dispatcher: SignalDispatcherHandle | undefined): boolean {
-  if (dispatcher && !dispatcher.hasDispatcher) return dispatcher.endRequestPending
+export function signalsEndDownload(dispatcher: SignalDispatcherHandle): boolean {
+  if (!dispatcher.hasDispatcher) return dispatcher.endRequestPending
   return !shouldRetryInterruptedImport(dispatcher, RestartClass.DOWNLOAD)
 }
 

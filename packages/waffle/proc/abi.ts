@@ -46,6 +46,7 @@ import { waitForExecAccess } from "./exec.js"
 import {
   execThroughSignals,
   type ExecWaitHost,
+  handlersEndDownload,
   replacementWon,
   waitExec,
   waitReplaced,
@@ -133,7 +134,6 @@ import {
   RestartError,
   runInterruptibleImport,
   SignalDispatchKind,
-  signalsEndDownload,
 } from "../core/control/signal-restart.js"
 import {
   claimedSignalPending,
@@ -192,13 +192,18 @@ export interface ProcessService extends TimerService, LimitService {
    * Publish an exec. `threadCpuMicros` is the calling thread's time, which the new program's main
    * thread inherits only if this exec wins the process.
    */
-  exec?(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer
+  exec?(
+    pid: number,
+    request: ExecRequest,
+    threadCpuMicros: number,
+    call?: number,
+  ): SharedArrayBuffer
   /**
    * Withdraw an exec the page has not claimed. True if it did: its completion still follows, and the
-   * page keeps its download until the next exec or `abandonExec`.
+   * page keeps the download for `call` until it finds its program or `abandonExec` ends the call.
    */
   withdrawExec?(completion: SharedArrayBuffer): boolean
-  abandonExec?(): void
+  abandonExec?(call: number): void
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -424,6 +429,7 @@ export class ProcessABI {
   private readonly now: () => number
   private readonly signalClaim: SignalClaim
   private readonly execWait: ExecWaitHost
+  private execCalls = 0
   /** Lazy because the service must not be touched until the first spawn; null means no owner. */
   private spawnOwner: OwnerSpawnRequester | null | undefined
   private readonly processIdentity: LogicalProcessIdentity
@@ -467,7 +473,8 @@ export class ProcessABI {
       afterJobControlAction: () => this.afterJobControlAction(),
       wait: options.waitFatal ?? options.wait,
       withdraw: (completion) => options.service.withdrawExec?.(completion) ?? false,
-      abandon: () => options.service.abandonExec?.(),
+      abandon: (call) => options.service.abandonExec?.(call),
+      newCall: () => ++this.execCalls,
       diagnose: (diagnostic) => (this.signalView.spawnDiagnostic = diagnostic),
     }
     this.signalBackend = createManagedSignalBackend({
@@ -914,7 +921,6 @@ export class ProcessABI {
     if (!service.requestExecAccess) return -ProcessErrno.NOTSUP
     const wake = this.options.wake
     if (!wake) return -ProcessErrno.NOTSUP
-    const dispatcher = this.options.signalDispatcher
     const result = waitForExecAccess(wake, {
       submit: () => service.requestExecAccess!(this.options.pid, path, cwd),
       ...(service.registerRevocation
@@ -922,10 +928,10 @@ export class ProcessABI {
         : {}),
       checkFatal: () => this.checkFatal(),
       afterJobControlAction: () => this.afterJobControlAction(),
-      interrupted: () => this.pending() && signalsEndDownload(dispatcher),
+      interrupted: () => this.pending() && handlersEndDownload(this.execWait),
       wait: this.options.wait,
     })
-    dispatcher?.dispatchAfterEffect()
+    this.options.signalDispatcher?.dispatchAfterEffect()
     return result
   }
   private spawnRequest(ptr: number, length: number, replacing = false): SpawnRequest {
@@ -937,10 +943,17 @@ export class ProcessABI {
     // A handler still due runs before the request is read. The new image has none, so there the
     // signal would end the process.
     if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
-    return execThroughSignals(this.execWait, (patience) => this.requestExec(ptr, length, patience))
+    return execThroughSignals(this.execWait, (call, patience) =>
+      this.requestExec(ptr, length, call, patience),
+    )
   }
   /** Undefined: it was withdrawn, and the page has rolled it back. */
-  private requestExec(ptr: number, length: number, patience: number): number | undefined {
+  private requestExec(
+    ptr: number,
+    length: number,
+    call: number,
+    patience: number,
+  ): number | undefined {
     // A handler that ends a fork child has already committed its exit, so nothing is left to replace.
     if (this.landingPending) return FORK_LANDING_PENDING
     this.signalView.spawnDiagnostic = ""
@@ -980,7 +993,12 @@ export class ProcessABI {
       })
       try {
         const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
-        const completion = this.options.service.exec(this.options.pid, request, threadCpuMicros)
+        const completion = this.options.service.exec(
+          this.options.pid,
+          request,
+          threadCpuMicros,
+          call,
+        )
         return waitExec(this.execWait, wake, completion, patience)
       } finally {
         unregister()

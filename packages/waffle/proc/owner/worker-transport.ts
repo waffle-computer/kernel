@@ -128,6 +128,9 @@ export type WorkerProcessNotice = Extract<
   }
 >
 
+type BodyOf<Message> = Message extends unknown ? Omit<Message, "type" | "transport"> : never
+export type WorkerProcessNoticeBody = BodyOf<WorkerProcessNotice>
+
 export type WorkerProcessMessage =
   | {
       type: typeof WORKER_PROCESS_MESSAGE
@@ -136,6 +139,8 @@ export type WorkerProcessMessage =
       request: ExecRequest
       /** The calling thread's CPU time, left to the new program only by the exec that wins. */
       threadCpuMicros: number
+      /** The calling thread's number for this call. Every attempt of the call carries it. */
+      call: number
       completion: SharedArrayBuffer
     }
   | {
@@ -171,11 +176,18 @@ export type WorkerProcessMessage =
   | {
       type: typeof WORKER_PROCESS_MESSAGE
       /**
-       * Withdraw: roll back the exec whose completion the sender cancelled, but keep its download for
-       * the next one. Abandon: no next one comes, so let that download go.
+       * Roll back the exec whose completion the sender cancelled. The call usually asks again, so it
+       * keeps its download.
        */
-      operation: typeof ProcOperation.EXEC_WITHDRAW | typeof ProcOperation.EXEC_ABANDON
+      operation: typeof ProcOperation.EXEC_WITHDRAW
       transport: WorkerProcessTransport
+    }
+  | {
+      type: typeof WORKER_PROCESS_MESSAGE
+      /** A call that was withdrawn returned: let the download it kept go. */
+      operation: typeof ProcOperation.EXEC_ABANDON
+      transport: WorkerProcessTransport
+      call: number
     }
   | {
       type: typeof WORKER_PROCESS_MESSAGE
