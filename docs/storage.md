@@ -152,7 +152,10 @@ a file or root still uses the volume, and the close that ends that use may belon
 no way to hear of a failed commit. So `dispose()` rejects even if a page's own `close()` already
 rejected with the same failure. It does not repeat what `unmount()` reported as the volume closed.
 An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` still reports that
-one. To learn of a failure sooner, call `sync()` on a root or file.
+one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
+covers detached volumes too. Called while the last close is still saving one, it waits for that
+commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
+next one does, once, whatever the close itself reported.
 
 ## When storage is full
 
@@ -181,6 +184,10 @@ last therefore helps at once.
 Deleting a saved file frees its space only after a commit without it, about a second after the last
 commit, and not while other writes wait to be saved: the next commit has to fit those too. If it does
 not, delete the unsaved files written last, or free space elsewhere on the site.
+
+Renaming a saved file, `chmod` and setting times rewrite the volume's own records, and the new copies
+add to what the next commit has to fit. After such changes to many files it can stay too large even
+with every unsaved file deleted, until space is freed elsewhere on the site.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.

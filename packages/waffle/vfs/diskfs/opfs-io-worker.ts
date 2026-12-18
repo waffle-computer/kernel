@@ -892,7 +892,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
       this.metaImage!.wrote(this.openToken, OPEN_INTENT_OFFSET, written)
-      if (written !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent write (${written})`)
+      if (written !== OPEN_INTENT_BYTES) throw shortWrite(written, OPEN_INTENT_BYTES)
       this.metaHandle!.flush()
     } catch (err) {
       this.faulted = true
@@ -964,7 +964,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle.write(bytes, { at: slot * BLOCK_SIZE })
       this.metaImage!.wrote(bytes, slot * BLOCK_SIZE, written)
-      if (written !== BLOCK_SIZE) throw new Error(`Short meta write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       this.metaHandle.flush()
     } catch (err) {
       this.faulted = true
@@ -1004,9 +1004,7 @@ export class OpfsIoWorkerEngine {
     let closed = false
     try {
       const written = handle.write(bytes, { at: 0 })
-      if (written !== bytes.byteLength) {
-        throw new Error(`Short catalog slot write (${written}/${bytes.byteLength})`)
-      }
+      if (written !== bytes.byteLength) throw shortWrite(written, bytes.byteLength)
       handle.truncate(bytes.byteLength)
       handle.flush()
     } catch (error) {

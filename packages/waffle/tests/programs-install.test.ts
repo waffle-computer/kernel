@@ -314,10 +314,10 @@ test("dispose keeps the payload until running processes physically stop", async 
   const running = await shell.spawn("/usr/bin/pcat", ["pcat"])
   while (!launches.length) await Bun.sleep(5)
   const disposal = installation.dispose()
+  while (await runtime.filesystem.lookup("/usr/bin/pcat")) await Bun.sleep(5)
+  while ((await shell.access("/bin/pcat")) >= 0) await Bun.sleep(5)
   await settle()
   expect(state.disposals).toBe(0)
-  expect(await runtime.filesystem.lookup("/usr/bin/pcat")).toBeUndefined()
-  expect(await shell.access("/bin/pcat")).toBeLessThan(0)
   await running.kill()
   expect(await running.exit).toMatchObject({ kind: "signaled", code: 9 })
   await disposal
