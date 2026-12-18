@@ -75,6 +75,7 @@ class ScriptedVolume {
         await this.onGate()
       },
       reopenGate: () => void this.calls.push("gate open"),
+      check: async () => {},
       failGate: () => void this.calls.push("gate failed"),
       detach: async () => {
         this.calls.push("detach")
