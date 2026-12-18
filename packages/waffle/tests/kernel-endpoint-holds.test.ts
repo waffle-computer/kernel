@@ -31,6 +31,7 @@ function pipeRetirement(pid: number) {
     installer: INSTALLER,
     direction: PipeDirection.READ,
     holdId: 1n,
+    pinned: false,
     unpinned: Promise.resolve(),
   }
 }

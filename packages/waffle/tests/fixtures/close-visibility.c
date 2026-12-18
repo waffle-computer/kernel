@@ -8,6 +8,7 @@
 #include <pty.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/epoll.h>
@@ -29,6 +30,8 @@
       exit(1);                                                                   \
     }                                                                            \
   } while (0)
+
+#include "thread-asleep.h"
 
 enum kind { PIPE, FIFO_ENDS, TERMINAL, KINDS };
 enum closer { CLOSE, CLOSE_OTHER_THREAD, DUP2, DUP2_OTHER_THREAD, CLOSERS };
@@ -149,7 +152,8 @@ static int round_misses(enum kind kind, enum closer closer, enum observer observ
 
 static void every_observer(enum kind kind, enum closer closer) {
   for (enum observer observer = 0; observer < OBSERVERS; observer++) {
-    // A slave has no EPIPE: losing its master is a hangup, which the master's side covers.
+    // Only the slave is closed here, and the master sees it. A slave whose master closed is not
+    // checked: its write fails with EIO, not EPIPE.
     if (kind == TERMINAL && (observer == WRITE || observer == POLL_WRITER)) continue;
     int missed = 0;
     for (int round = 0; round < ROUNDS; round++) missed += round_misses(kind, closer, observer);
@@ -172,25 +176,35 @@ static struct ends open_blocking_ends(enum kind kind) {
   return (struct ends){fds[0], fds[1]};
 }
 
+struct blocked {
+  int fd;
+  atomic_int tid;
+};
+
 static void *blocked_read(void *argument) {
+  struct blocked *blocked = argument;
   char byte;
-  CHECK(read(*(int *)argument, &byte, 1) == 1);
+  atomic_store(&blocked->tid, gettid());
+  CHECK(read(blocked->fd, &byte, 1) == 1);
   return NULL;
 }
 
 // A running read keeps its end: the close returns at once, later closes do not wait for that read
-// either, and the end goes when the read finishes.
+// either, and the end goes shortly after the read returns.
 static void close_under_read(enum kind kind) {
   struct ends ends = open_blocking_ends(kind);
+  struct blocked blocked = {.fd = ends.reader};
   pthread_t thread;
-  CHECK(pthread_create(&thread, NULL, blocked_read, &ends.reader) == 0);
-  usleep(100000);
+  CHECK(pthread_create(&thread, NULL, blocked_read, &blocked) == 0);
+  wait_until_asleep(&blocked.tid);
   CHECK(close(ends.reader) == 0);
   struct ends other = open_ends(kind);
   CHECK(close(other.writer) == 0);
   CHECK(close(other.reader) == 0);
   CHECK(write(ends.writer, "x", 1) == 1);
   CHECK(pthread_join(thread, NULL) == 0);
+  // The kernel releases the end once it learns that the read returned, so a write may still be
+  // accepted for a moment. On Linux the first one is refused.
   int refused = 0;
   for (int round = 0; round < SETTLE_ROUNDS && !refused; round++) {
     refused = write(ends.writer, "x", 1) < 0 && errno == EPIPE;
@@ -203,7 +217,9 @@ static void close_under_read(enum kind kind) {
 static char large[LARGE_WRITE];
 
 static void *blocked_write(void *argument) {
-  CHECK(write(*(int *)argument, large, sizeof large) == sizeof large);
+  struct blocked *blocked = argument;
+  atomic_store(&blocked->tid, gettid());
+  CHECK(write(blocked->fd, large, sizeof large) == sizeof large);
   return NULL;
 }
 
@@ -211,9 +227,10 @@ static void *blocked_write(void *argument) {
 // room, and the reader gets every byte before the end of the file.
 static void close_under_write(enum kind kind) {
   struct ends ends = open_blocking_ends(kind);
+  struct blocked blocked = {.fd = ends.writer};
   pthread_t thread;
-  CHECK(pthread_create(&thread, NULL, blocked_write, &ends.writer) == 0);
-  usleep(100000);
+  CHECK(pthread_create(&thread, NULL, blocked_write, &blocked) == 0);
+  wait_until_asleep(&blocked.tid);
   CHECK(close(ends.writer) == 0);
   static char into[4096];
   ssize_t moved, total = 0;

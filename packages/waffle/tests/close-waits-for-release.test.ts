@@ -2,7 +2,12 @@ import { expect, test } from "bun:test"
 import { EAGAIN, EPIPE } from "../core/control/errno.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
 import { PipeDirection } from "../core/slot-kind.js"
-import { LANE_PAYLOAD_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
+import {
+  LANE_PAYLOAD_BYTES,
+  LaneState,
+  VfsOpcode,
+  WORD_STATE,
+} from "../vfs/transport/lane-layout.js"
 import { closeSlots } from "../vfs/transport/slot-description.js"
 import { spawnKeeping } from "./fixtures/endpoint-export-harness.js"
 import { RelayLaneOp, type PipeFds } from "./fixtures/relay-lane-ops.js"
@@ -49,6 +54,68 @@ async function waitingClose(lanes: RelayLanes, lane: RemoteLane = lanes.b): Prom
   expect(returned).toBe(false)
   return { pipe, closed, returned: () => returned, deliver, lose }
 }
+
+test(
+  "a dup2 returns once the end it replaced is released",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { a, b } = lanes
+      const { deliver } = lanes.holdNotices()
+      const source = lanes.pipe()
+      const replaced = lanes.pipe()
+      let returned = false
+      const dup = b
+        .run<number>(RelayLaneOp.DUP_TO, source.read, { target: replaced.write })
+        .finally(() => {
+          returned = true
+        })
+      await eventually(
+        () => lanes.releasedEnds.includes(replaced.controller.sharedHandle().id),
+        true,
+      )
+      await blockedWindow()
+      expect(returned).toBe(false)
+      deliver()
+      expect(await dup).toBe(replaced.write)
+      expect(tryReadA(a, replaced.read)).toBe(END_OF_FILE)
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a bulk close answers once every end it closed is released",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { a, sharedFs, identity } = lanes
+      const c = siblingLane(sharedFs, identity)
+      try {
+        const { deliver } = lanes.holdNotices()
+        const pipes = [lanes.pipe(), lanes.pipe()]
+        const slots = pipes.map(({ write }) => ({
+          fd: descriptorKernelFd(a.wasi.descriptors.get(write)!)!,
+          incarnation: 0,
+        }))
+        c.publishOnly(VfsOpcode.CLOSE_MANY, () =>
+          closeSlots(c.lane.fs.client, slots, LANE_PAYLOAD_BYTES),
+        )
+        const state = new Int32Array(c.connection.sab)
+        for (const { controller } of pipes) {
+          await eventually(() => lanes.releasedEnds.includes(controller.sharedHandle().id), true)
+        }
+        await blockedWindow()
+        expect(Atomics.load(state, WORD_STATE)).not.toBe(LaneState.DONE)
+        deliver()
+        await eventually(() => Atomics.load(state, WORD_STATE), LaneState.DONE)
+        for (const { read } of pipes) expect(tryReadA(a, read)).toBe(END_OF_FILE)
+        await sharedFs.detachLane(c.connection)
+      } finally {
+        c.lane.dispose()
+      }
+    })
+  },
+  TEST_CAP_MS,
+)
 
 test(
   "a close whose release fails still succeeds, and the failure is reported once",

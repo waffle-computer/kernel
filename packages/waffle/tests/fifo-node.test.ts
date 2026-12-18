@@ -4,6 +4,8 @@ import { OpenAccess } from "../core/open-access.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { FifoTable, type FifoAccess, type FifoEnd } from "../vfs/kernel/fifo.js"
+import { fifoInstallOptions, openFifoDescription } from "../vfs/kernel/fifo-open.js"
+import { ProcessFdTable } from "../vfs/kernel/ofd.js"
 import type { VfsOpenFile } from "../vfs/ofd.js"
 
 // The kernel's FIFO nodes against real pipes, with a page that makes them on request: the open
@@ -47,7 +49,7 @@ function fifo() {
   const holdNextClose = (until: Promise<void>) => {
     heldClose = until
   }
-  return { page, table, open, closed: () => closed, holdNextClose }
+  return { page, table, inode, open, closed: () => closed, holdNextClose }
 }
 
 async function settled<T>(promise: Promise<T>): Promise<"pending" | T> {
@@ -245,4 +247,45 @@ test("a parked writer loses its grant before rendezvous and cannot release a rea
   void close(replacement)
   void close(peer)
   await eventually(() => table.size === 0)
+})
+
+/** A process's only descriptor of a FIFO's read end, whose release the page holds until `release`. */
+async function heldReadEnd() {
+  const { page, table, inode } = fifo()
+  const gate = Promise.withResolvers<void>()
+  page.releaseGate = gate.promise
+  const ofd = await openFifoDescription({
+    table,
+    file: inode(),
+    options: { access: OpenAccess.READ },
+    contextKey: 1,
+    nonBlock: true,
+    signal: new AbortController().signal,
+  })
+  const fds = new ProcessFdTable(undefined, { lockOwnerPid: 1 })
+  const fd = fds.install(ofd, fifoInstallOptions(ofd, undefined, false))
+  const close = () => fds.releasing(false, () => fds.close(fd)).started
+  return { page, ofd, fds, close, release: gate.resolve }
+}
+
+test("closing a FIFO's last descriptor waits for the end's release", async () => {
+  const { page, close, release } = await heldReadEnd()
+  const started = close()
+  expect(started).toHaveLength(1)
+  expect(await settled(Promise.all(started))).toBe("pending")
+  expect(page.released).toBe(0)
+  release()
+  await within(Promise.all(started), "the release")
+  expect(page.released).toBe(1)
+})
+
+test("closing a FIFO end that a running call uses waits for nothing", async () => {
+  const { page, ofd, fds, close, release } = await heldReadEnd()
+  ofd.pinIo()
+  expect(close()).toEqual([])
+  release()
+  expect(page.released).toBe(0)
+  await ofd.unpinIo()
+  await within(fds.reclaimed(), "the release")
+  expect(page.released).toBe(1)
 })
