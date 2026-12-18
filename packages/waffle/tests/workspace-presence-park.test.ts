@@ -22,8 +22,6 @@ const Kernel = kernelWorkerClass()
 const WORKSPACE = "presence-park"
 /** A window for `here` no test outlives: a busy machine cannot make it end before the answer. */
 const ENDLESS_MS = 600_000
-/** A window that ends soon, for a page that should start because no leader answers. */
-const SHORT_MS = 30
 const dec = new TextDecoder()
 
 /** A page whose presence starts real persistent filesystems on the shared fake storage. */
@@ -35,8 +33,6 @@ class StoragePage {
   readonly losses: OwnerLoss[] = []
   readonly suspended = false
   readonly closed = false
-  /** How long the page's next join waits for `here`. */
-  probeWindowMs = ENDLESS_MS
 
   constructor(
     storage: FakeBrowserStorage,
@@ -44,7 +40,6 @@ class StoragePage {
     readonly name: string,
     private readonly park: StorageParkPolicy,
   ) {
-    const probeWindow = () => this.probeWindowMs
     this.presence = new PagePresence(
       WORKSPACE,
       { start: (startup) => this.start(startup) },
@@ -56,9 +51,7 @@ class StoragePage {
         channel: (channel, receive) => hub.open(this, channel, receive),
         newId: () => name,
         revision: PRESENCE_REVISION,
-        get probeWindowMs() {
-          return probeWindow()
-        },
+        probeWindowMs: ENDLESS_MS,
         quietWindowMs: 30,
         suspendedLeaderMs: 5_000,
         livenessRetryMs: 2,
@@ -114,9 +107,6 @@ test("a parked leader's follower boots from its commit, and the superseded leade
   const b = new StoragePage(storage, hub, "b", StorageParkPolicy.Never)
   await until(() => b.presence.state.role === PresenceRole.Follower, "b follows a")
   expect(b.started).toHaveLength(0)
-  // b joins again once a lets go of the leader lock, and a parked a answers nothing. The fake locks
-  // show b's own shared hold of that lock as exclusive, so b waits out its window before it starts.
-  b.probeWindowMs = SHORT_MS
 
   a.page.emit(PageSignal.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Parked, "a parks")
