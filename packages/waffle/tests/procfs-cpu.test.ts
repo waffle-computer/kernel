@@ -1,27 +1,31 @@
 import { afterEach, expect, test } from "bun:test"
-import { startWorkerClock } from "../browser/worker/job-stop.js"
-import { controlStore, OWNER_DOORBELL_BYTES } from "../core/control/cells.js"
-import { PARK_LANE_BYTES, parkLaneUserTicks } from "../core/control/park-lane.js"
-import { clockTicks } from "../core/control/clock-ticks.js"
+import { controlStore } from "../core/control/cells.js"
+import { PARK_LANE_BYTES, parkLaneStartMark } from "../core/control/park-lane.js"
+import { bootClock } from "../core/control/boot-clock.js"
+import { clockTicks, startMark } from "../core/control/clock-ticks.js"
 import { waitIdDirectory } from "../proc/abi/waitid.js"
 import {
   confirmDirectoryProcess,
   confirmDirectoryProcessWithPolicy,
+  type DirectoryHandle,
   directoryState,
   reserveDirectoryProcess,
   returnDirectoryProcess,
 } from "../proc/directory.js"
 import { captureProcRow, procRowCurrent } from "../proc/directory/procfs-rows.js"
-import { atomicsWait } from "../proc/intrinsics/core.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
-import { imageUsage } from "../proc/owner/procfs.js"
 import { claimArbiterExecing, MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { serveExecCommit } from "../proc/owner/signals.js"
 import { WaitIdOptions, WaitIdType } from "../proc/types.js"
+import { VfsEngine } from "../vfs/engine.js"
+import { FsContextTable } from "../vfs/kernel/process-table.js"
+import { TmpfsDriver } from "../vfs/tmpfs.js"
+import { ROOT_CALLER } from "../vfs/types.js"
 import { ProcLoad } from "../vfs/kernel/proc-load.js"
 import { ProcfsSource } from "../vfs/kernel/procfs-source.js"
+import { chargeTicks, usedTicks } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv, mountS2a2OwnerService } from "./fixtures/s2a2-harness.js"
@@ -32,32 +36,8 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).toReversed()) await step()
 })
 
-function image(handle: Parameters<typeof imageUsage>[0]) {
-  const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
-  const read = imageUsage(handle, lane)
-  return (ticks: number) => {
-    Atomics.store(parkLaneUserTicks(lane), 0, ticks)
-    read()
-  }
-}
-
-test("a worker carries fractions across waits and excludes parked wall time", () => {
-  const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
-  const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  const times = [0, 17, 5017, 5024]
-  const finish = startWorkerClock(lane, 1, doorbell, undefined, () => times.shift()!)
-  try {
-    const wait = new Int32Array(new SharedArrayBuffer(4))
-    expect(atomicsWait(wait, 0, 0, 0)).toBe("timed-out")
-    expect(Atomics.load(parkLaneUserTicks(lane), 0)).toBe(1)
-  } finally {
-    finish()
-  }
-  expect(Atomics.load(parkLaneUserTicks(lane), 0)).toBe(2)
-})
-
 test(
-  "owner retirement drains a thread before its last doorbell and drops the lane",
+  "the owner charges each retired image's last stretch once",
   async () => {
     const env = makeS2a2OwnerEnv()
     const main = new SharedArrayBuffer(PARK_LANE_BYTES)
@@ -87,14 +67,24 @@ test(
     })
     service.handle({ type: OwnerControlType.THREAD_READY, key: threadImage })
     await eventually(() => env.guestLane.result(spawn), tid)
-    const ticks = () => captureProcRow(env.root.directory, env.root.pid)?.userTicks
-    Atomics.store(parkLaneUserTicks(thread), 0, 11)
+    const run = (lane: SharedArrayBuffer) =>
+      Atomics.store(parkLaneStartMark(lane), 0, startMark(bootClock.sinceBoot()))
+    const ticks = () => usedTicks(env.root).own!
+    run(thread)
+    await Bun.sleep(60)
+    expect(ticks()).toBe(0)
     service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: threadImage })
-    expect(ticks()).toBe(11)
-    Atomics.store(parkLaneUserTicks(thread), 0, 25)
-    Atomics.store(parkLaneUserTicks(main), 0, 7)
+    const first = ticks()
+    expect(first).toBeGreaterThanOrEqual(4)
+    // A stopped Worker that still writes a mark is not read again.
+    run(thread)
+    run(main)
+    await Bun.sleep(60)
     service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: mainImage })
-    expect(ticks()).toBe(18)
+    const both = ticks()
+    expect(both).toBeGreaterThanOrEqual(first + 4)
+    service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: threadImage })
+    expect(ticks()).toBe(both)
   },
   TEST_CAP_MS,
 )
@@ -102,38 +92,32 @@ test(
 test("typed thread rows charge their logical process even with separate memories", () => {
   const rows = procRows(1, 1)
   const member = rows.thread(rows.root, 2)
-  image(rows.root)(5)
-  image(member)(7)
+  chargeTicks(rows.root, 5)
+  chargeTicks(member, 7, rows.root)
   rows.exit(member)
   rows.reap(member)
-  expect(captureProcRow(rows.directory, 1)?.userTicks).toBe(12)
+  expect(usedTicks(rows.root).own).toBe(12)
 })
 
-test("one process retains each thread's final sample through exec without double counting", () => {
+test("a process keeps its time through exec, and a charge does not make a captured row stale", () => {
   const env = makeS2a2OwnerEnv()
   const { root } = env
-  const capture = () => captureProcRow(root.directory, root.pid)!
-  const main = image(root)
-  const thread = image(root)
-  const before = capture()
-  main(5)
-  thread(7)
-  thread(7)
-  thread(3) // A late, older sample must not roll back the total.
-  expect(procRowCurrent(root.directory, before)).toBe(false)
-  expect(capture().userTicks).toBe(12)
+  const before = captureProcRow(root.directory, root.pid)!
+  chargeTicks(root, 5)
+  chargeTicks(root, 7)
+  expect(procRowCurrent(root.directory, before)).toBe(true)
+  expect(usedTicks(root).own).toBe(12)
   const state = directoryState(root)
   expect(claimArbiterExecing(state.signals.arbiter, MAIN_THREAD_ID)).toBe(true)
   controlStore(state.imageAdmission, 0, -1)
   expect(serveExecCommit(env.image.root, root.slot, root.pid, 1, 2, false).ok).toBe(true)
-  expect(capture().userTicks).toBe(12)
-  const next = image(root)
-  next(3)
-  expect(capture().userTicks).toBe(15)
+  expect(usedTicks(root).own).toBe(12)
+  chargeTicks(root, 3)
+  expect(usedTicks(root).own).toBe(15)
 })
 
 function waitForExit(
-  parent: Parameters<typeof imageUsage>[0],
+  parent: DirectoryHandle,
   pid: number,
   options: number = WaitIdOptions.WEXITED,
 ) {
@@ -153,46 +137,44 @@ test("only the winning consuming wait joins a zombie and its reaped descendants"
   const child = rows.add(2, 2)
   const state = directoryState(child)
   const grandchild = reserveDirectoryProcess(child, 3, 2, state.job, 1, state.jobSlot)
-  const parent = () => captureProcRow(rows.directory, 1)!
-  image(child)(31)
-  image(grandchild)(17)
+  const credited = () => usedTicks(rows.root).children
+  chargeTicks(child, 31)
+  chargeTicks(grandchild, 17)
   rows.exit(grandchild)
   confirmDirectoryProcess(grandchild)
   expect(waitForExit(child, 3)?.pid).toBe(3)
-  expect(captureProcRow(rows.directory, 2)?.childTicks).toBe(17)
+  expect(usedTicks(child).children).toBe(17)
   rows.exit(child)
   confirmDirectoryProcess(child)
-  const before = parent()
-  expect(before.childTicks).toBe(0)
+  expect(credited()).toBe(0)
   expect(waitForExit(rows.root, 2, WaitIdOptions.WEXITED | WaitIdOptions.WNOWAIT)?.pid).toBe(2)
-  expect(parent().childTicks).toBe(0)
+  expect(credited()).toBe(0)
   expect(waitForExit(rows.root, 2)?.pid).toBe(2)
-  expect(procRowCurrent(rows.directory, before)).toBe(false)
-  expect(parent().childTicks).toBe(48)
+  expect(credited()).toBe(48)
   expect(() => waitForExit(rows.root, 2)).toThrow()
-  expect(parent().childTicks).toBe(48)
+  expect(credited()).toBe(48)
 })
 
 test("automatic reaping and orphan cleanup do not credit another process", () => {
   const rows = procRows(1, 1)
   const ignored = rows.add(2, 2)
-  image(ignored)(13)
+  chargeTicks(ignored, 13)
   rows.exit(ignored)
   expect(confirmDirectoryProcessWithPolicy(ignored, { autoReap: true }).autoReaped).toBe(true)
   const parent = rows.add(3, 3)
   const state = directoryState(parent)
   const orphan = reserveDirectoryProcess(parent, 4, 3, state.job, 1, state.jobSlot)
-  image(parent)(5)
-  image(orphan)(19)
+  chargeTicks(parent, 5)
+  chargeTicks(orphan, 19)
   rows.exit(parent)
   confirmDirectoryProcess(parent)
   rows.exit(orphan)
   confirmDirectoryProcess(orphan)
   expect(captureProcRow(rows.directory, 4)).toBeUndefined()
-  expect(captureProcRow(rows.directory, 3)?.childTicks).toBe(0)
-  expect(captureProcRow(rows.directory, 1)?.childTicks).toBe(0)
+  expect(usedTicks(parent).children).toBe(0)
+  expect(usedTicks(rows.root).children).toBe(0)
   expect(waitForExit(rows.root, 3)?.pid).toBe(3)
-  expect(captureProcRow(rows.directory, 1)?.childTicks).toBe(5)
+  expect(usedTicks(rows.root).children).toBe(5)
 })
 
 test("machine ticks survive reap, slot reuse and root removal while late samples are ignored", async () => {
@@ -202,9 +184,8 @@ test("machine ticks survive reap, slot reuse and root removal while late samples
   const rows = procRows(1, 1, 2)
   await source.setDirectory(1, rows.directory)
   const child = rows.add(2, 2)
-  const report = image(child)
-  image(rows.root)(7)
-  report(11)
+  chargeTicks(rows.root, 7)
+  chargeTicks(child, 11)
   expect(source.cpuTicks(2)).toEqual([7, 11])
   rows.exit(child)
   rows.reap(child)
@@ -212,9 +193,10 @@ test("machine ticks survive reap, slot reuse and root removal while late samples
   expect(source.cpuTicks(2)).toEqual([7, 11])
   const next = rows.add(3, 3)
   expect(next.slot).toBe(child.slot)
-  report(60)
-  image(next)(3)
-  expect(captureProcRow(rows.directory, 3)?.userTicks).toBe(3)
+  chargeTicks(child, 60)
+  chargeTicks(next, 3)
+  expect(usedTicks(next).own).toBe(3)
+  expect(usedTicks(child)).toEqual({ own: undefined, children: undefined })
   expect(source.cpuTicks(2)).toEqual([7, 14])
   await source.setDirectory(1, null)
   expect(source.cpuTicks(1)).toEqual([21])
@@ -241,8 +223,8 @@ test("machine totals include both live and reaped CPU time once, in the same 100
     expect(cpus.reduce((sum, line) => sum + Number(line.split(" ")[1]), 0)).toBe(118)
   }
   const child = rows.add(2, 2)
-  image(rows.root)(clockTicks(1000))
-  image(child)(clockTicks(180))
+  chargeTicks(rows.root, clockTicks(1000))
+  chargeTicks(child, clockTicks(180))
   expect(await taskTimes(1)).toEqual([100, 0, 0, 0])
   expect(await taskTimes(2)).toEqual([18, 0, 0, 0])
   await checkMachine()
@@ -272,4 +254,32 @@ test("load samples runnable rows once per kernel period and decays while idle", 
   expect(load.read()).toBe("0.29 0.06 0.02")
   now = 3600_000
   expect(load.read()).toBe("0.00 0.00 0.00")
+})
+
+test("/proc/stat counts no running stretch for longer than its process has lived", async () => {
+  let now = 1000
+  const clock = { sinceBoot: () => now, bootEpochMs: 0 }
+  const engine = new VfsEngine()
+  await engine.mount({ at: "/", driver: new TmpfsDriver({ budget: engine.tmpfsBudget }) })
+  const table = new FsContextTable(engine, { clock })
+  table.createProcess({
+    contextKey: 1,
+    task: { taskPid: 1 },
+    caller: { ...ROOT_CALLER, contextKey: 1 },
+  })
+  const unused = () => {
+    throw new Error("not sampled")
+  }
+  // A stretch that began before its process, as after the realm's clock stepped back.
+  const source = new ProcfsSource(table, undefined, undefined, clock, {
+    runningTicks: () => new Map([[1, [400]]]),
+    counts: unused,
+    secondary: unused,
+    writer: unused,
+    taskParked: unused,
+  })
+  cleanup.push(() => source.clear())
+  await source.setDirectory(1, procRows(1, 1).directory)
+  now += 500
+  expect(source.cpuTicks(1)).toEqual([clockTicks(500)])
 })

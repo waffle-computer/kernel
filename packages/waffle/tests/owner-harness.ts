@@ -388,9 +388,24 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
     },
     launchedImageKey,
     retireAndStopImage,
-    async sealExec(slot: number, pid: number, generation: number, key: number) {
+    async sealExec(
+      slot: number,
+      pid: number,
+      generation: number,
+      key: number,
+      threadCpuMicros = 0,
+    ) {
       const reply = await request((id) =>
-        send({ type: OwnerControlType.EXEC_SEAL, id, root: 1, slot, pid, generation, key }),
+        send({
+          type: OwnerControlType.EXEC_SEAL,
+          id,
+          root: 1,
+          slot,
+          pid,
+          generation,
+          key,
+          threadCpuMicros,
+        }),
       )
       if (reply.type !== OwnerPageType.EXEC_SEALED) throw new Error("unexpected seal reply")
     },

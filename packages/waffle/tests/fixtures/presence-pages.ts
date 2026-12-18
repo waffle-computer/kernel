@@ -97,6 +97,11 @@ export class ChannelHub {
     }
   }
 
+  /** How many channels `page` has open. */
+  openChannels(page: ChannelPeer): number {
+    return Array.from(this.subscribers).filter((subscriber) => subscriber.page === page).length
+  }
+
   /** Keep every message to `page` until `release`, as a page busy with a long task does. */
   hold(page: ChannelPeer): void {
     if (!this.held.has(page.name)) this.held.set(page.name, [])

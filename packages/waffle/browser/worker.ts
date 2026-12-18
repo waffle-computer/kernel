@@ -73,13 +73,13 @@ import {
   attachGroupMember,
   createJobStopController,
   bindImageParks,
-  startWorkerClock,
   entryMemory,
   instantiateGuestModule,
   noGroup,
   writeWorkerFile,
   type GroupAttachment,
 } from "./worker/job-stop.js"
+import { startWorkerCpuClock, type WorkerCpuClock } from "./worker/cpu-clock.js"
 import { type ControlCells, controlLoad, controlWait } from "../proc/control.js"
 import {
   type OutcomeWord,
@@ -393,11 +393,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const checkRetired = () => {
     if (isRetired()) unwindRetired()
   }
+  let cpuClock: WorkerCpuClock | undefined
   const jobStop = createJobStopController(
     req.processOwner?.doorbell,
     () => started || granted,
     checkFatal,
     req.processOwner?.kick,
+    () => cpuClock?.settle(),
   )
   const isJobStopped = () => jobStop.isStopped()
   const parkWhileJobStopped = () => {
@@ -518,7 +520,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let hostOutput: TerminalOutputWriter | undefined
   let memorySampler: ReturnType<typeof createWorkerMemorySampler> | undefined
   let groupMember: GroupAttachment = noGroup
-  let stopClock: (() => void) | undefined
   let done = false
   let socketNetwork:
     | ReturnType<(typeof import("./preview1-socket.js"))["attachPreview1Sockets"]>
@@ -537,7 +538,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const finish = (result: WorkerResult): void => {
     if (done) return
     done = true
-    stopClock?.()
+    cpuClock?.stop()
     // Terminal output and descriptor teardown can still block after guest execution ends.
     if (req.copyControl) observeWorkerWrites(undefined)
     cancellation.abort()
@@ -1146,14 +1147,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       })
       // Thread failures count from the grant, but CPU accounting starts only at guest entry.
       const startClock = () => {
-        if (req.parkLane && req.processOwner)
-          stopClock = startWorkerClock(
-            req.parkLane,
-            req.filesystem.laneId,
-            req.processOwner.doorbell,
-            req.processOwner.kick,
-            perfNow,
-          )
+        if (!req.parkLane || !req.runtimeProcess) return
+        cpuClock = startWorkerCpuClock({
+          lane: req.parkLane,
+          laneId: req.filesystem.laneId,
+          process: req.runtimeProcess,
+          secondary: req.threadEntry !== undefined,
+          now: perfNow,
+        })
       }
       const enter = () => {
         checkFatal()
@@ -1256,6 +1257,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         processImports,
         signalDispatcher,
         raiseSigpipe,
+        cpuClock: () => cpuClock,
       })
       installRelays(
         wasi.descriptors,
@@ -1401,6 +1403,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           signalClaim,
           signalDispatcher,
           raiseSigpipe,
+          cpuClock: () => cpuClock,
           checkActive,
           createPipe: () => runtimeProcess!.createPipe(),
           wait,

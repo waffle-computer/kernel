@@ -831,11 +831,11 @@ describe("I8: one authenticated exec caller", () => {
     const unbound = spawns.begin(threads, caller, 2, true)
     const bound = spawns.begin(threads, caller, 3, true)
     spawns.bind(bound.payload.ticket, handle.pid, { key: 83, parkLane: pending.lane })
-    expect(() => threads.sealExec(handle, 83, epoch)).toThrow(ProcessError)
-    expect(() => threads.sealExec(handle, 81, epoch + 1)).toThrow(ProcessError)
-    expect(() => threads.sealExec(handle, 84, epoch)).toThrow(ProcessError)
+    expect(() => threads.sealExec(handle, 83, epoch, 0n, 0)).toThrow(ProcessError)
+    expect(() => threads.sealExec(handle, 81, epoch + 1, 0n, 0)).toThrow(ProcessError)
+    expect(() => threads.sealExec(handle, 84, epoch, 0n, 0)).toThrow(ProcessError)
     expect(controlLoad(p.row.imageAdmission)).toBe(epoch)
-    threads.sealExec(handle, thread.key, epoch)
+    threads.sealExec(handle, thread.key, epoch, 0n, 0)
     spawns.seal(threads, handle.pid, epoch)
     expect(readArbiter(p.row.signals.arbiter)).toEqual({
       kind: ArbiterState.EXECING,
@@ -852,7 +852,7 @@ describe("I8: one authenticated exec caller", () => {
       spawns.bind(unbound.payload.ticket, handle.pid, { key: 85, parkLane: lane().lane }),
     ).toThrow(ProcessError)
     expect(() => threads.reserveThread(handle, epoch)).toThrow(ProcessError)
-    expect(() => threads.sealExec(handle, main.key, epoch)).toThrow(ProcessError)
+    expect(() => threads.sealExec(handle, main.key, epoch, 0n, 0)).toThrow(ProcessError)
     expect(claimOutcome(p.row.signals.outcome, KILLED)).toMatchObject(KILLED)
     expect(releaseArbiterExecing(p.row.signals.arbiter, thread.tid)).toBe(false)
   })
