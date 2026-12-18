@@ -279,7 +279,10 @@ export class WorkerPipeHost {
       ...(ttyTransport ? { ttyTransport } : {}),
     })
   }
-  createPipe(): readonly [PipeEndpoint, PipeEndpoint] {
+  /** `publish` tells the page of the new pipe. It throws only when the page did not hear of it. */
+  createPipe(
+    publish?: (reader: PipeEndpoint, writer: PipeEndpoint) => void,
+  ): readonly [PipeEndpoint, PipeEndpoint] {
     const controller = new PipeController({
       ...this.options.pipe,
       registry: this.registry,
@@ -298,6 +301,7 @@ export class WorkerPipeHost {
       writer = controller.retain(this.pid, PipeDirection.WRITE)
       // Publish before returning endpoints to guest code. No guest-created MessageChannel or
       // page reply lies on this synchronous path; the page alone starts the relay loop.
+      publish?.(reader, writer)
       published = true
       this.options.notice?.(reader.handle())
       return [reader, writer]

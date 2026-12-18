@@ -957,8 +957,7 @@ export class ProcessImages {
       worker.stopFailed([error])
       shared?.backing.fail(error)
       this.#directories.stopped(main.identity.directory, main.directoryToken, false)
-      this.#lifetimes.workerStopped(main.transport.lifetime, false)
-      this.detachAttachments(main, DetachWitness.UNPROVEN)
+      this.stopUnproven(main)
       this.host.report(error)
     }
     const failed = releases.find((result) => result.status === "rejected")
@@ -1476,6 +1475,7 @@ export class ProcessImages {
   }
   private stopPhysical(child: RuntimeChild, replacing = false): void | Promise<void> {
     if (child.stopping) return child.stopping
+    this.owners.pipeReturns.imageStopping(child.identity.rootPid, child.directoryToken)
     this.host.revokeExecAccess(
       child.context.pid,
       workerProcessDirectoryId(child.transport),
@@ -1489,8 +1489,7 @@ export class ProcessImages {
         // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
         child.group?.failed()
         child.workerImage?.stopFailed(errors)
-        this.#lifetimes.workerStopped(child.transport.lifetime, false)
-        this.detachAttachments(child, DetachWitness.UNPROVEN)
+        this.stopUnproven(child)
         throw new AggregateError(errors, "Child physical stop failed")
       }
       // The launch revocation backing stays strongly owned through physical guest stop.
@@ -1529,8 +1528,7 @@ export class ProcessImages {
       this.host.failObservation(child.context.pid, error)
       child.group?.failed()
       child.workerImage?.stopFailed([error])
-      this.#lifetimes.workerStopped(child.transport.lifetime, false)
-      this.detachAttachments(child, DetachWitness.UNPROVEN)
+      this.stopUnproven(child)
       throw error
     })
     this.#imageStops.set(child.context.pid, child.stopping)
@@ -1544,6 +1542,7 @@ export class ProcessImages {
     const { rootPid } = child.identity
     detached?.observer.whenExited((proven) => {
       if (proven) this.owners.pipeReturns.imageStopped(rootPid, token)
+      else this.owners.pipeReturns.imageUnproven(rootPid, token)
     })
     // A shared alias settles its ticket through its own stop, on the same exit proof.
     const shared = child.sharedGuest
@@ -1581,6 +1580,12 @@ export class ProcessImages {
     // Disposal joins the existing proof promise, never a second handle or a timer per image.
     if (child.continuation) void this.owners.sharedGuests.track(wait)
     return wait
+  }
+  /** The image's stop failed: what its Worker could reach stays held. */
+  private stopUnproven(child: MainImage): void {
+    this.#lifetimes.workerStopped(child.transport.lifetime, false)
+    this.owners.pipeReturns.imageUnproven(child.identity.rootPid, child.directoryToken)
+    this.detachAttachments(child, DetachWitness.UNPROVEN)
   }
   /** The stop witness of the image's Worker: its attachments detach and the epoch closes. */
   private detachAttachments(child: MainImage, witness: DetachWitness): void {

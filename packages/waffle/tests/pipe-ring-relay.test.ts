@@ -7,7 +7,11 @@ import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeController, type PipeSharedHandle } from "../proc/pipes.js"
 import { Errno } from "../vfs/errno.js"
 import { EndpointIoOp, EndpointReadiness } from "../vfs/transport/lane-layout.js"
-import { PipeRingRelay, type PipeRelayTarget } from "../vfs/worker/pipe-ring-relay.js"
+import {
+  PipeRingRelay,
+  type InstalledPipeTarget,
+  type PipeRelayTarget,
+} from "../vfs/worker/pipe-ring-relay.js"
 
 const PID = 1
 /** The installer of the pipe's own root, which the page serves. */
@@ -39,7 +43,7 @@ function writerTarget(
   controller: PipeController,
   user: bigint,
   installer: number,
-): PipeRelayTarget {
+): InstalledPipeTarget {
   const end = controller.retain(PID, PipeDirection.WRITE).handle()
   return {
     ring: {
@@ -88,6 +92,52 @@ test("a refused map is not kept, so the pipe's own root still maps it afterwards
     controller.dispose()
   }
 })
+
+/** A page that answers one map only when told to. */
+function lateSource(handle: PipeSharedHandle) {
+  const answer = Promise.withResolvers<void>()
+  const source = {
+    map: () => answer.promise.then(() => handle),
+    unmap() {},
+  }
+  return { source, answer: () => answer.resolve() }
+}
+
+/** The kernel unmaps a pipe when its last hold ends. Its buffer may then serve another pipe. */
+const lateUses: readonly {
+  readonly use: string
+  run(relay: PipeRingRelay, target: InstalledPipeTarget): Promise<unknown>
+}[] = [
+  { use: "serves no transfer", run: poll },
+  {
+    use: "reserves nothing",
+    run: (relay, { user, ...source }) => relay.reserve(source, PID, user),
+  },
+  {
+    use: "releases nothing",
+    run: (relay, { user, ...source }) =>
+      relay.retire({ ...source, holdId: user, unpinned: Promise.resolve() }),
+  },
+]
+for (const { use, run } of lateUses) {
+  test(`a hold that ended while its pipe was being mapped ${use}`, async () => {
+    const controller = new PipeController({ capacity: 8 })
+    try {
+      const page = lateSource(controller.sharedHandle())
+      const relay = new PipeRingRelay(page.source)
+      const target = writerTarget(controller, 1n, OWN_INSTALLER)
+      const words = () => new Uint8Array(controller.sharedHandle().buffer.slice(0))
+      const before = words()
+      const result = run(relay, target)
+      relay.ended(target.user)
+      page.answer()
+      await expect(result).rejects.toThrow("not served to the kernel")
+      expect(words()).toEqual(before)
+    } finally {
+      controller.dispose()
+    }
+  })
+}
 
 test("descriptions that name a mapped pipe share its mapping without another map", async () => {
   const controller = new PipeController({ capacity: 8 })

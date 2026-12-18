@@ -525,6 +525,7 @@ async function stopThreadImageNow(
   } finally {
     main.attachments?.detach(thread, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
     if (proven) host.pipeReturns.imageStopped(main.identity.rootPid, record)
+    else host.pipeReturns.imageUnproven(main.identity.rootPid, record)
     record.output?.retire()
     host.terminalOutputs.service(main.identity.rootPid)
   }

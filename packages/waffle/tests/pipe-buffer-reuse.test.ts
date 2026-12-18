@@ -3,8 +3,14 @@ import { PipeReturns, inheritedPipes } from "../browser/process-broker/pipes/ret
 import { PipeDirection } from "../core/slot-kind.js"
 import { createSharedControlAllocator, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
 import { OwnPipeBuffers, type OwnPipeBuffersOptions } from "../proc/pipe/own-buffers.js"
-import { returnPipeBuffer } from "../proc/pipe/reuse.js"
-import { LAST_INCARNATION, RING_EPOCH_AT } from "../proc/pipe/ring.js"
+import { BUFFER_USE_AT, returnPipeBuffer, wantPipeBuffer } from "../proc/pipe/reuse.js"
+import {
+  LAST_INCARNATION,
+  RING_EPOCH_AT,
+  newPipeBuffer,
+  pipeLayoutOf,
+  type PipeLimits,
+} from "../proc/pipe/ring.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import {
   PipeController,
@@ -48,8 +54,8 @@ function program(options: Partial<OwnPipeBuffersOptions> = {}) {
   const maker = {}
   returns.imageMapped(ROOT, maker, MAKER)
   const buffers = new OwnPipeBuffers({ registry, limit: Infinity, ...options })
-  const open = (): Ends => {
-    const controller = new PipeController({ ...LIMITS, registry, buffers, relay: "manual" })
+  const open = (limits: PipeLimits = LIMITS): Ends => {
+    const controller = new PipeController({ ...limits, registry, buffers, relay: "manual" })
     const reader = controller.retain(MAKER, PipeDirection.READ)
     const writer = controller.retain(MAKER, PipeDirection.WRITE)
     const handle = reader.handle()
@@ -65,7 +71,21 @@ function program(options: Partial<OwnPipeBuffersOptions> = {}) {
     writer.close()
     broker.pump()
   }
-  return { registry, returns, broker, buffers, open, close, ownerAnswers, retired }
+  /** Whether `pipe()` would wait for the buffer of this closed pipe. */
+  const waits = ({ buffer }: PipeEndpointHandle) => wantPipeBuffer(buffer)
+  return { registry, returns, broker, buffers, open, close, ownerAnswers, retired, waits }
+}
+
+/** A pipe buffer's words before its data, without what reuse advances: the use and incarnations. */
+function control(buffer: SharedArrayBuffer): Uint8Array {
+  const words = new Uint8Array(buffer).slice(0, pipeLayoutOf(LIMITS).recordPool.base)
+  words.fill(0, BUFFER_USE_AT, BUFFER_USE_AT + Int32Array.BYTES_PER_ELEMENT)
+  for (const mode of [PipeDirection.WRITE, PipeDirection.READ])
+    for (let slot = 0; slot < LIMITS.maxWriters; slot++) {
+      const epoch = pipeRingOffset({ ...LIMITS, mode, slot }) + RING_EPOCH_AT
+      words.fill(0, epoch, epoch + BigInt64Array.BYTES_PER_ELEMENT)
+    }
+  return words
 }
 
 const read = (end: PipeEndpoint) => {
@@ -89,6 +109,65 @@ describe("a program uses the buffer of a pipe it closed again", () => {
     const fourth = page.open()
     expect(fourth.handle.buffer).toBe(first.handle.buffer)
     expect(fourth.handle.id).not.toBe(first.handle.id)
+  })
+
+  test("once the owner dropped it, when the kernel dropped it first", () => {
+    const page = program()
+    const first = page.open()
+    expect(page.broker.mapForKernel(first.handle.id)).toBe(true)
+    page.close(first)
+    page.broker.releaseKernelPipe(first.handle.id)
+    expect(page.open().handle.buffer).not.toBe(first.handle.buffer)
+    page.ownerAnswers()
+    expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("a returned buffer is as blank as a new one, apart from its incarnations", () => {
+    const page = program()
+    const first = page.open()
+    const second = first.writer.forProcess(CHILD)
+    for (const writer of [first.writer, second]) writer.tryWrite([bytes("left unread")])
+    expect(first.reader.tryRead([new Uint8Array(4)])).toBe(4)
+    second.close()
+    page.close(first)
+    page.ownerAnswers()
+    const { buffer } = page.buffers.acquire(LIMITS)
+    expect(buffer).toBe(first.handle.buffer)
+    expect(control(buffer)).toEqual(control(newPipeBuffer(LIMITS)))
+  })
+
+  test("pipes closed unread leave no page taken and none shared by two writers", () => {
+    const limits = { capacity: 65_536, maxWriters: 4, maxReaders: 4 }
+    const half = limits.capacity / 2
+    const page = program()
+    let buffer: SharedArrayBuffer | undefined
+    for (let round = 1; round <= 8; round++) {
+      const pipe = page.open(limits)
+      expect((buffer ??= pipe.handle.buffer)).toBe(pipe.handle.buffer)
+      const other = pipe.writer.forProcess(CHILD)
+      const into = new Uint8Array(half)
+      expect(pipe.writer.tryWrite([new Uint8Array(half).fill(round)])).toBe(half)
+      expect(other.tryWrite([new Uint8Array(half).fill(100 + round)])).toBe(half)
+      expect(pipe.reader.tryRead([into])).toBe(half)
+      expect(into.every((byte) => byte === round)).toBe(true)
+      other.close()
+      page.close(pipe)
+      page.ownerAnswers()
+    }
+  })
+
+  test("a holder's view of the old pipe reads nothing of the new one", () => {
+    const page = program()
+    const old = page.open()
+    const { id: pipeId, pid, mode, slot, incarnation } = old.reader.handle()
+    const view = new SharedPipe(old.handle).view({ pipeId, pid, mode, slot, incarnation })
+    page.close(old)
+    page.ownerAnswers()
+    const next = page.open()
+    expect(next.handle.buffer).toBe(old.handle.buffer)
+    expect(next.writer.tryWrite([bytes("new")])).toBe(3)
+    expect(view.tryRead([new Uint8Array(8)])).toBe(-PipeErrno.BADF)
+    expect(read(next.reader)).toBe("new")
   })
 
   test("a reused pipe starts empty after an unread and a partly read one", () => {
@@ -300,6 +379,8 @@ describe("a program whose quota is used up", () => {
       { kind: "bounded", state: new SharedArrayBuffer(CONTROL_GRANT_STATE_BYTES), limit },
       () => {},
     )
+  /** A wait this long makes a test that waits fail. */
+  const NEVER = 60_000
   /** A quota of `pipes` pipes. */
   const quota = (pipes: number) => grant(pipes * PIPE)
 
@@ -315,6 +396,70 @@ describe("a program whose quota is used up", () => {
     const page = program({ allocateShared: quota(1), returnWait: 50 })
     page.close(page.open())
     expect(() => page.open()).toThrow("byte grant exhausted")
+  })
+
+  test("does not wait for a pipe that a child which runs on was started with", () => {
+    const page = program({ allocateShared: quota(1), returnWait: NEVER })
+    const image = {}
+    const first = page.open()
+    page.returns.imageMapped(ROOT, image, CHILD, new Set([first.handle.id]))
+    page.close(first)
+    page.ownerAnswers()
+    for (let round = 0; round < 2; round++)
+      expect(() => page.open()).toThrow("byte grant exhausted")
+    // Its stop makes the return due, and proves it.
+    page.returns.imageStopping(ROOT, image)
+    expect(page.waits(first.handle)).toBe(true)
+    page.returns.imageStopped(ROOT, image)
+    expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("waits for a pipe whose child has ended, until its stop proves nothing", () => {
+    const page = program({ allocateShared: quota(1), returnWait: NEVER })
+    const image = {}
+    const first = page.open()
+    page.returns.imageMapped(ROOT, image, CHILD, new Set([first.handle.id]))
+    page.registry.revoke(CHILD)
+    page.close(first)
+    page.ownerAnswers()
+    expect(page.waits(first.handle)).toBe(true)
+    page.returns.imageUnproven(ROOT, image)
+    expect(() => page.open()).toThrow("byte grant exhausted")
+    page.returns.imageStopped(ROOT, image)
+    expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("a hold wakes a maker that sleeps until the return", () => {
+    const page = program({ allocateShared: quota(1), returnWait: 1 })
+    const image = {}
+    const first = page.open()
+    page.returns.imageMapped(ROOT, image, CHILD, new Set([first.handle.id]))
+    page.returns.imageStopping(ROOT, image)
+    page.close(first)
+    page.ownerAnswers()
+    expect(() => page.open()).toThrow("byte grant exhausted")
+    const asleep = page.registry.wake[0]!
+    page.returns.imageUnproven(ROOT, image)
+    expect(page.registry.wake[0]).toBe(asleep + 1)
+  })
+
+  test("uses the buffer of a pipe again that could not be published", () => {
+    const transport = createWorkerProcessTransport()
+    const registry = new PipePublicationRegistry()
+    registry.registerProcess(workerProcessState(transport).pid)
+    const host = new WorkerPipeHost({
+      transport,
+      registry,
+      allocateShared: quota(1),
+      pipe: LIMITS,
+      reuseLimit: Infinity,
+    })
+    const refuse = () => {
+      throw new Error("not posted")
+    }
+    for (let round = 0; round < 3; round++)
+      expect(() => host.createPipe(refuse)).toThrow("not posted")
+    expect(() => host.createPipe()).not.toThrow()
   })
 
   test("takes a buffer the page returns while it waits", () => {

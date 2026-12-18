@@ -205,9 +205,7 @@ export function processBindingOptions(
     allocateShared: options.allocateShared,
     createPipe: () => {
       checkActive()
-      const ends = pipes.createPipe()
-      attachments?.postPipePair(ends[0], ends[1])
-      return ends
+      return pipes.createPipe((reader, writer) => attachments?.postPipePair(reader, writer))
     },
     revokeProcess: (pid) => pipes.revokeProcess(pid),
     registerRevocation: (hook) => {

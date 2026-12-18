@@ -1,15 +1,32 @@
 import { attachPipePublicationRegistry, type PipeSharedHandle } from "../../../proc/pipes.js"
-import { returnPipeBuffer, wantsReturn } from "../../../proc/pipe/reuse.js"
+import {
+  expectPipeBuffer,
+  holdPipeBuffer,
+  returnPipeBuffer,
+  wantsReturn,
+} from "../../../proc/pipe/reuse.js"
 import { isWorkerPipeDescriptorToken, type PipeReturnSink } from "../../../proc/worker-pipes.js"
 
 const NO_PIPES: ReadonlySet<string> = new Set()
+
+/** How close an image's Workers are to a proven stop. */
+const ImageStop = Object.freeze({
+  /** Nothing stops them: their process may run for any time. */
+  NONE: 0,
+  BEGUN: 1,
+  /** They were stopped, and no proof of it is expected. */
+  UNPROVEN: 2,
+} as const)
+type ImageStop = (typeof ImageStop)[keyof typeof ImageStop]
 
 /** A closed pipe the page has dropped, and what may still touch its buffer. */
 interface PendingReturn {
   readonly root: number
   readonly pipe: PipeSharedHandle
   /** Images that may still move bytes on the pipe, whose Workers are not proven stopped. */
-  readonly images: Set<object>
+  readonly images: Map<object, LaunchedImage>
+  /** The pipe's maker was told not to wait for the buffer. */
+  held: boolean
   ownerHolds: boolean
   kernelHolds: boolean
 }
@@ -18,6 +35,7 @@ interface LaunchedImage {
   readonly pid: number
   /** The pipes the image was started with an end of. */
   readonly inherited: ReadonlySet<string>
+  stop: ImageStop
 }
 
 interface RootImages {
@@ -40,6 +58,9 @@ interface RootImages {
  *   proven.
  *
  * A stop that proves nothing keeps every buffer such a Worker could hold from being used again.
+ *
+ * A maker out of quota waits for a return that is due. While one waits on an image that runs on, or
+ * on a stop without a proof, the maker is told not to.
  */
 export class PipeReturns implements PipeReturnSink {
   readonly #roots = new Map<number, RootImages>()
@@ -59,9 +80,23 @@ export class PipeReturns implements PipeReturnSink {
   ): void {
     const record = this.#roots.get(root) ?? { images: new Map(), pending: new Set() }
     this.#roots.set(root, record)
-    const launched = { pid, inherited }
+    const launched = { pid, inherited, stop: ImageStop.NONE }
     record.images.set(image, launched)
-    for (const entry of record.pending) if (mayTouch(entry.pipe, launched)) entry.images.add(image)
+    for (const entry of record.pending) {
+      if (!mayTouch(entry.pipe, launched)) continue
+      entry.images.set(image, launched)
+      this.#updateHold(entry)
+    }
+  }
+
+  /** The image's Workers are being stopped. */
+  imageStopping(root: number, image: object): void {
+    this.#setStop(root, image, ImageStop.BEGUN)
+  }
+
+  /** The image was stopped, and nothing will prove it. */
+  imageUnproven(root: number, image: object): void {
+    this.#setStop(root, image, ImageStop.UNPROVEN)
   }
 
   /** Every Worker of the image is proven stopped. */
@@ -83,11 +118,14 @@ export class PipeReturns implements PipeReturnSink {
   retired(root: number, pipe: PipeSharedHandle): void {
     const record = this.#roots.get(root)
     if (!record || !wantsReturn(pipe)) return
-    const images = new Set<object>()
-    for (const [image, launched] of record.images) if (mayTouch(pipe, launched)) images.add(image)
-    const entry = { root, pipe, images, ownerHolds: true, kernelHolds: this.#kernel.has(pipe.id) }
+    const images = new Map<object, LaunchedImage>()
+    for (const [image, launched] of record.images)
+      if (mayTouch(pipe, launched)) images.set(image, launched)
+    const kernelHolds = this.#kernel.has(pipe.id)
+    const entry = { root, pipe, images, held: false, ownerHolds: true, kernelHolds }
     record.pending.add(entry)
     this.#pending.set(pipe.id, entry)
+    this.#updateHold(entry)
   }
 
   pending(id: string): boolean {
@@ -114,8 +152,25 @@ export class PipeReturns implements PipeReturnSink {
     this.#settle(entry)
   }
 
+  #setStop(root: number, image: object, stop: ImageStop): void {
+    const record = this.#roots.get(root)
+    const launched = record?.images.get(image)
+    if (!record || !launched) return
+    launched.stop = stop
+    for (const entry of record.pending) if (entry.images.has(image)) this.#updateHold(entry)
+  }
+
+  /** Tell the maker whether the return is due once the Workers being stopped have stopped. */
+  #updateHold(entry: PendingReturn): void {
+    const held = Array.from(entry.images.values()).some((image) => staysMapped(entry.pipe, image))
+    if (held === entry.held) return
+    entry.held = held
+    const move = held ? holdPipeBuffer : expectPipeBuffer
+    move(entry.pipe, entry.pipe.wake)
+  }
+
   #settle(entry: PendingReturn): void {
-    if (entry.ownerHolds || entry.kernelHolds || entry.images.size) return
+    if (entry.ownerHolds || entry.kernelHolds || entry.images.size) return this.#updateHold(entry)
     this.#pending.delete(entry.pipe.id)
     this.#roots.get(entry.root)?.pending.delete(entry)
     returnPipeBuffer(entry.pipe, entry.pipe.wake)
@@ -129,6 +184,12 @@ export function inheritedPipes(tokens: readonly unknown[]): ReadonlySet<string> 
 
 function mayTouch(pipe: PipeSharedHandle, { pid, inherited }: LaunchedImage): boolean {
   return inherited.has(pipe.id) || ended(pipe, pid)
+}
+
+/** Whether the image may map the pipe for any time. One whose process ended is about to be stopped. */
+function staysMapped(pipe: PipeSharedHandle, { pid, stop }: LaunchedImage): boolean {
+  if (stop === ImageStop.NONE) return !ended(pipe, pid)
+  return stop === ImageStop.UNPROVEN
 }
 
 /** Whether process `pid` of the pipe's root has ended. Its registry row goes when it is reaped. */

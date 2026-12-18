@@ -109,7 +109,8 @@ export class OwnPipeBuffers implements PipeBufferSource {
   /**
    * The quota refused a new buffer. Wait while a pipe of this Worker has ended and the page has not
    * returned it yet. The page marks it in a task of its own, so a program that opens and closes
-   * pipes faster than the page runs gets here. `checkActive` ends the wait of a killed program.
+   * pipes faster than the page runs gets here. A pipe the page holds is not waited for: a child that
+   * lives on may have it. `checkActive` ends the wait of a killed program.
    */
   private awaitReturn(limits: PipeLimits): PipeParts | undefined {
     const wake = this.options.registry.wake
@@ -132,8 +133,7 @@ export class OwnPipeBuffers implements PipeBufferSource {
     for (let index = 0; index < this.own.length; index++) {
       const own = this.own[index]!
       if (own.spent || !sameLimits(own.limits, limits) || !this.ended(own)) continue
-      wantPipeBuffer(own.buffer)
-      ended = true
+      if (wantPipeBuffer(own.buffer)) ended = true
     }
     return ended
   }

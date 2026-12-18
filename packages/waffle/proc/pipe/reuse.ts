@@ -22,9 +22,11 @@ const BufferState = objectFreeze({
   RETURNED: 2,
   /** In use, and its maker sleeps until it is returned. */
   WANTED: 3,
+  /** Its pipe has closed, but something that may run for any time keeps it from being returned. */
+  HELD: 4,
 } as const)
-const STATE_MASK = 3
-const USE_SHIFT = 2
+const STATE_MASK = 7
+const USE_SHIFT = 3
 /** What `PipeSharedHandle.use` is for the first pipe in a buffer. */
 export const FIRST_USE = 0
 
@@ -64,6 +66,10 @@ function stateOf(word: number): number {
 function useOf(word: number): number {
   return word >>> USE_SHIFT
 }
+function inUse(word: number): boolean {
+  const state = stateOf(word)
+  return state !== BufferState.UNTRACKED && state !== BufferState.RETURNED
+}
 
 /**
  * The word an end's lifetime cell holds while the end is `lifetime`. It names the pipe too: a cell
@@ -84,22 +90,31 @@ export function servesUse({ buffer, use }: PipeBufferUse): boolean {
 /** Whether the pipe's maker wants its buffer back. */
 export function wantsReturn({ buffer, use }: PipeBufferUse): boolean {
   const word = atomicsLoad(useWord(buffer), 0)
-  return (
-    useOf(word) === use &&
-    (stateOf(word) === BufferState.IN_USE || stateOf(word) === BufferState.WANTED)
-  )
+  return useOf(word) === use && inUse(word)
 }
 /** The page: nothing can touch this pipe any more. Wakes its maker if it waits for the buffer. */
 export function returnPipeBuffer(pipe: PipeBufferUse, wake: Int32Array): void {
-  const word = useWord(pipe.buffer)
+  moveTo(BufferState.RETURNED, pipe, wake)
+}
+/**
+ * The page: this closed pipe's buffer may not come back for any time, so its maker should not wait
+ * for it. Wakes the maker if it does.
+ */
+export function holdPipeBuffer(pipe: PipeBufferUse, wake: Int32Array): void {
+  moveTo(BufferState.HELD, pipe, wake)
+}
+/** The page: the buffer of a held pipe is due soon after all. */
+export function expectPipeBuffer(pipe: PipeBufferUse, wake: Int32Array): void {
+  moveTo(BufferState.IN_USE, pipe, wake)
+}
+/** A maker that waits reads the states again after every move of a buffer it counted, or left out. */
+function moveTo(state: number, { buffer, use }: PipeBufferUse, wake: Int32Array): void {
+  const word = useWord(buffer)
   for (;;) {
     const current = atomicsLoad(word, 0)
-    const state = stateOf(current)
-    if (useOf(current) !== pipe.use) return
-    if (state !== BufferState.IN_USE && state !== BufferState.WANTED) return
-    const returned = (pipe.use << USE_SHIFT) | BufferState.RETURNED
-    if (atomicsCompareExchange(word, 0, current, returned) !== current) continue
-    if (state === BufferState.WANTED) notify(wake)
+    if (useOf(current) !== use || !inUse(current)) return
+    if (atomicsCompareExchange(word, 0, current, (use << USE_SHIFT) | state) !== current) continue
+    if (stateOf(current) !== BufferState.IN_USE) notify(wake)
     return
   }
 }
@@ -107,12 +122,19 @@ export function returnPipeBuffer(pipe: PipeBufferUse, wake: Int32Array): void {
 export function trackPipeBuffer(buffer: SharedArrayBuffer): void {
   atomicsStore(useWord(buffer), 0, BufferState.IN_USE)
 }
-/** The maker, before it sleeps: ask the page for a wake with the return. */
-export function wantPipeBuffer(buffer: SharedArrayBuffer): void {
+/**
+ * The maker, before it sleeps: ask the page for a wake with the return. False when the page holds
+ * the buffer. The page may change the state meanwhile; then it is read again.
+ */
+export function wantPipeBuffer(buffer: SharedArrayBuffer): boolean {
   const word = useWord(buffer)
-  const current = atomicsLoad(word, 0)
-  if (stateOf(current) !== BufferState.IN_USE) return
-  atomicsCompareExchange(word, 0, current, current | BufferState.WANTED)
+  for (;;) {
+    const current = atomicsLoad(word, 0)
+    const state = stateOf(current)
+    if (state !== BufferState.IN_USE) return state !== BufferState.HELD
+    const wanted = (useOf(current) << USE_SHIFT) | BufferState.WANTED
+    if (atomicsCompareExchange(word, 0, current, wanted) === current) return true
+  }
 }
 /** The maker: take a returned buffer for its next pipe. Returns that pipe's use, if it was. */
 export function reclaimPipeBuffer(buffer: SharedArrayBuffer): number | undefined {
