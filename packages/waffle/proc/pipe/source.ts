@@ -86,11 +86,17 @@ export class PipeSources {
   /**
    * Read whole records into `chunks`, oldest first, until it is full or the pipe is empty. The
    * bytes are always consecutive: it stops early if another reader of the same end takes some in
-   * between. Returns the byte count or `-EAGAIN`. `wanted` is the length of `chunks`.
+   * between. Returns the byte count, or `-EAGAIN` once the pipe is empty: a read that got nothing
+   * because another one was faster tries again, since an edge-triggered watch reports the bytes
+   * that are left only once. `wanted` is the length of `chunks`.
    */
   take(chunks: readonly Uint8Array[], wanted: number, supervisor: boolean): number {
-    const source = this.pin(supervisor)
-    return source ? this.takeFrom(source, chunks, wanted, supervisor) : -PipeErrno.AGAIN
+    for (;;) {
+      const source = this.pin(supervisor)
+      if (!source) return -PipeErrno.AGAIN
+      const taken = this.takeFrom(source, chunks, wanted, supervisor)
+      if (taken > 0 || !source.ring.readPast(source.record)) return taken
+    }
   }
   /** `take`, from the record `pin` returned on. */
   takeFrom(
@@ -123,7 +129,14 @@ export class PipeSources {
   }
   /** Pin the oldest record, or return the one pinned already. */
   pin(supervisor: boolean): PipeSource | undefined {
-    const selection = atomicsLoad(this.selection, 0)
+    for (;;) {
+      const selection = atomicsLoad(this.selection, 0)
+      const source = this.pinFrom(selection, supervisor)
+      // Nothing found, though another reader moved the word meanwhile: look from where it is now.
+      if (source || atomicsLoad(this.selection, 0) === selection) return source
+    }
+  }
+  private pinFrom(selection: bigint, supervisor: boolean): PipeSource | undefined {
     const selectionLow = low(selection),
       selectionHigh = high(selection)
     if (!supervisor && selectionHigh & RELAY_HIGH) {
