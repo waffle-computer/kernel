@@ -10,6 +10,7 @@ import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
 import { BootOutcomeKind, type BootOutcome } from "../proc/directory/boot-state.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { waitTaskTurn } from "../proc/supervisor/task-turn.js"
 import {
   checkedProcessCwd,
   CommandPrograms,
@@ -132,8 +133,7 @@ async function waitForBootCleanup(
     if (runtime.disposed) return
     const expected = Atomics.load(wake, 0)
     if (broker.checkBootCleanup(root)) return
-    const wait = atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS)
-    if (wait.async) await wait.value
+    await waitTaskTurn(atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS))
   }
 }
 
