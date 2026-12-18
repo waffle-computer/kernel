@@ -339,8 +339,9 @@ function waitEpoll(
     return 0
   }
   const ready = outcome.value
-  // The wait had started on an epoll that is no longer at `epfd`. Linux never restarts this call.
-  if (interrupted && ready.errno === ESTALE) return -EINTR
+  // The wait had started on an epoll that is no longer at `epfd`, because another thread replaced or
+  // closed it. Linux ends the interrupted call with EINTR and never looks at the descriptor again.
+  if (interrupted && (ready.errno === ESTALE || ready.errno === EBADF)) return -EINTR
   if (ready.errno !== 0) return -ready.errno
   return writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
 }
