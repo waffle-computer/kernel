@@ -176,11 +176,10 @@ export class RingReader extends RingBase {
     Atomics.notify(this.cells, GEN)
   }
 
-  /** Resolves once the generation differs from `seen`; null where Atomics.waitAsync is missing. */
-  waitAsync(seen: number): Promise<unknown> | null {
+  /** Waits until the generation differs from `seen`; null where Atomics.waitAsync is missing. */
+  waitAsync(seen: number): WaitAsyncResult | null {
     if (!this.waitAsyncImpl) return null
-    const result = this.waitAsyncImpl(this.cells, GEN, seen, Infinity)
-    return result.async ? result.value : Promise.resolve(result.value)
+    return this.waitAsyncImpl(this.cells, GEN, seen, Infinity)
   }
 
   /** Takes every complete record out of the ring. Payloads are copies the caller owns. */
