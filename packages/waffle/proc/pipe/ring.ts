@@ -1005,11 +1005,7 @@ export class Ring {
   }
   get available(): number {
     const consumed = this.load(1)
-    return this.unread(this.load(0), consumed)
-  }
-  /** Bytes between two cursors of this ring. `consumed` was loaded first. */
-  unread(published: bigint, consumed: bigint): number {
-    return mathMin(this.capacity, distance(published, consumed))
+    return mathMin(this.capacity, distance(this.load(0), consumed))
   }
   /** Whether a write of `atomicBytes` would go in now, if nobody else writes first. */
   get writable(): boolean {

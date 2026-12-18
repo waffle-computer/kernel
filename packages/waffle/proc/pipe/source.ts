@@ -5,6 +5,7 @@ import {
   atomicsLoad,
   atomicsOr,
   mathClz32,
+  mathMin,
 } from "../intrinsics.ts"
 import { PipeErrno, RING_UNOWNED } from "./control.js"
 import { RECORD_MASK, high, low, pack, ticketOrder } from "./cursor-word.js"
@@ -53,8 +54,8 @@ export class PipeSources {
   private readonly writerMask: Int32Array
   /**
    * Bytes published since the pipe was made, modulo 2^32, as the last `queued` saw them. A slot
-   * keeps its cursor when it closes or changes hands, so this only grows. A ticket is taken before
-   * its bytes can be read, so the ticket count would announce them too early.
+   * keeps its cursor when it closes or changes hands, so this only grows until it wraps. A ticket
+   * is taken before its bytes can be read, so the ticket count would announce them too early.
    */
   published = 0
   /** `relayed` runs when a direct read finds that the pipe switched to the relay. */
@@ -83,17 +84,17 @@ export class PipeSources {
     let mask = atomicsLoad(this.writerMask, 0)
     const overflow = mask & WRITER_MASK_OVERFLOW
     let bytes = 0
-    let published = 0
+    let total = 0
     for (let scan = 0; overflow ? scan < this.writers.length : mask !== 0; scan++) {
       const ring = this.writers[overflow ? scan : writerIndex(mask)]!
       mask &= mask - 1
       if (ring.owner === RING_UNOWNED) continue
-      const consumed = ring.load(1)
-      const cursor = ring.load(0)
-      bytes += ring.unread(cursor, consumed)
-      published = (published + low(cursor)) | 0
+      const consumed = low(ring.load(1))
+      const published = low(ring.load(0))
+      bytes += mathMin(ring.capacity, (published - consumed) >>> 0)
+      total = (total + published) | 0
     }
-    this.published = published
+    this.published = total
     return bytes
   }
   /**

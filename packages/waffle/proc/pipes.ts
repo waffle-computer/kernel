@@ -470,8 +470,10 @@ export class PipeState {
         hangup,
         nbytes: nbytes > 0 ? nbytes : 0,
       })
-      // `readEpollBytes` counted these writes. A delivery by the relay is news too: a read before it
-      // returned EAGAIN.
+      // The last pass over the writer rings left this count. On an empty relay pipe that is
+      // `relayDrained`'s, which can count a write that `nbytes` missed. The mask then has no
+      // POLLIN, so that write is still news to the next scan. A delivery by the relay is news
+      // too: a read before it returned EAGAIN.
       inSeq = (this.sources.published + atomicsLoad(this.handoff, 0)) | 0
     }
 
