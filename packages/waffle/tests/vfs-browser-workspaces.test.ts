@@ -32,8 +32,8 @@ import {
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
-  type FakeLocks,
 } from "./fixtures/fake-browser-storage.js"
+import type { FakeLocks } from "./fixtures/fake-locks.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()
@@ -468,7 +468,8 @@ test("remove reports a sweep's lock failure other than a refusal instead of retr
   const request = locks.request.bind(locks)
   let asked = 0
   locks.request = (name, options, callback) => {
-    if (name !== lockName || !options.ifAvailable) return request(name, options, callback)
+    if (name !== lockName || typeof options === "function" || !options.ifAvailable)
+      return request(name, options, callback)
     asked++
     if (asked > 1) return request(name, options, callback)
     return gate.promise.then(() => Promise.reject(failure))
@@ -508,9 +509,10 @@ test("an aborted remove does not start its own removal when the sweep it joined 
   const request = locks.request.bind(locks)
   let asked = 0
   locks.request = (name, options, callback) => {
-    if (name !== lockName || !options.ifAvailable) return request(name, options, callback)
+    if (name !== lockName || typeof options === "function" || !options.ifAvailable)
+      return request(name, options, callback)
     asked++
-    return request(name, options, (lock) => answer.promise.then(() => callback(lock)))
+    return request(name, options, (lock) => answer.promise.then(() => callback?.(lock)))
   }
 
   const api = createBrowserWorkspacesApi()

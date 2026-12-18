@@ -6,6 +6,7 @@ import {
   isDirectoryAdmissionExhausted,
 } from "../../proc/directory.js"
 import { atomicsWaitAsync } from "../../proc/intrinsics/host.js"
+import { waitTaskTurn } from "../../proc/supervisor/task-turn.js"
 import { ProcessErrno, ProcessError } from "../../proc/types.js"
 
 /** Owns a single change watch per directory while group admission cannot close. */
@@ -57,8 +58,7 @@ export class GroupAdmission {
   private deferGroupAdmission(directory: SharedArrayBuffer, wake: Int32Array, seen: number): void {
     if (this.#watches.has(directory)) return
     this.#watches.set(directory, wake)
-    const waiting = atomicsWaitAsync(wake, 0, seen)
-    void Promise.resolve(waiting.value)
+    void waitTaskTurn(atomicsWaitAsync(wake, 0, seen))
       .then(() => {
         if (this.#watches.get(directory) !== wake) return
         this.#watches.delete(directory)
