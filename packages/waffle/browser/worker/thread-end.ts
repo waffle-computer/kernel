@@ -26,8 +26,8 @@ export async function settleThread(
 }
 
 /**
- * Tell the page the thread ended. It is sent from a new task, so a rejection that is already
- * pending is reported first.
+ * Tell the page the thread ended. A timer sends it, so a rejection that is already pending is
+ * reported first: browsers queue that report only after this task, behind any port message.
  */
 export async function reportThreadEnded(
   launch: number,

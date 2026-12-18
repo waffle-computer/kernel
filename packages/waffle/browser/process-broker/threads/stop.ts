@@ -1,4 +1,5 @@
 import { AliasAdmission } from "../../../memory/shared-guest-phases.js"
+import { readOutcome } from "../../../proc/outcome.js"
 import type { RuntimeWorkerMessage } from "../../worker/contracts.js"
 import type { WorkerMessageType } from "../../worker/message-types.js"
 import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
@@ -106,11 +107,12 @@ export async function threadReturned(
   report: Extract<RuntimeWorkerMessage, { type: typeof WorkerMessageType.THREAD_RETURNED }>,
 ): Promise<void> {
   const { worker } = record
-  const failures = [report.error, report.cleanupErrors?.join("; ")].filter(Boolean)
-  for (const failure of failures) host.images.report(new Error(`thread ${record.tid}: ${failure}`))
+  const { error, cleanupErrors = [] } = report
+  if (error && !threadEnding(main, worker)) reportFailure(host, record, error)
+  if (cleanupErrors.length) reportFailure(host, record, cleanupErrors.join("; "))
   if (worker.state !== ThreadWorkerState.RUNNING) return
   record.stopBegan.resolve()
-  const clean = record.entered && !failures.length
+  const clean = record.entered && !error && !cleanupErrors.length
   let ended = false
   if (clean && worker.ends?.expects(worker.source) && main.attachments?.canEnd(record)) {
     worker.state = ThreadWorkerState.ENDING
@@ -118,6 +120,18 @@ export async function threadReturned(
     ended = await worker.ends.wait(worker)
   }
   await stopThreadWorker(host, main, worker, ended)
+}
+
+function reportFailure(host: ThreadLaunchHost, { tid }: ThreadImageRecord, failure: string): void {
+  host.images.report(new Error(`thread ${tid}: ${failure}`))
+}
+
+/**
+ * Whether the thread's process ends or the page stops its Worker. What the thread still needed to
+ * start may then be revoked under it at any step, so its error is no failure to report.
+ */
+function threadEnding(main: RuntimeChild, worker: ThreadWorkerRecord): boolean {
+  return worker.state === ThreadWorkerState.STOPPING || readOutcome(main.context.outcome) !== null
 }
 
 /** Nothing in the revocation needs the proof, so it runs beside the wait for it. */
