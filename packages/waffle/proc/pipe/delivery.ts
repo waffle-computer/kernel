@@ -42,6 +42,8 @@ export class PipeDelivery {
   private pendingAt = 0
   private pendingTicket = 0n
   private delivery?: Delivery
+  /** The admission generation the last staging saw. */
+  private admissions = 0
   /** How often an unread delivery was taken back since a reader last consumed anything. */
   private takenBack = 0
   /** Pumps for which the outstanding delivery stays with its reader though another one asks. */
@@ -221,14 +223,14 @@ export class PipeDelivery {
     if (source && !this.pending && size <= budget && this.state.sources.isNewest(source))
       return this.stage(source, 0, size) ? Staged.OPEN : Staged.NOTHING
     const held = this.pending ? typedArrayLength(this.pending) - this.pendingAt : 0
+    this.admissions = atomicsLoad(this.state.control, PipeControl.GENERATION)
     const ended = this.state.eof()
     const queued = source ? this.state.queued() : 0
     const total = held + queued
     const all = ended && (!this.reopenable || total <= STAGED_PIPES * this.state.capacity)
     const count = all ? queued : mathMin(mathMax(budget - held, 0), queued)
     const staged = source !== undefined && count > 0 && this.stage(source, held, count)
-    if (staged && all)
-      ringForEach(this.state.writers, (ring) => ring.sweepEnded(this.state.reservationOwner))
+    if (all) ringForEach(this.state.writers, (ring) => ring.sweepEnded(this.state.reservationOwner))
     if (!staged && !held) return Staged.NOTHING
     return ended ? mathMin(budget, total) : Staged.OPEN
   }
@@ -293,7 +295,9 @@ export class PipeDelivery {
       atomicsStore(ring.demand, 0, delivered === -PipeErrno.AGAIN ? destination.budget : NO_DEMAND)
       return delivered
     }
-    ring.answer(delivered < full ? delivered : 0)
+    // A writer that came back since may have taken the pages: then the next turn stages again.
+    const admissions = atomicsLoad(this.state.control, PipeControl.GENERATION)
+    ring.answer(delivered < full && admissions === this.admissions ? delivered : 0)
     this.pendingAt += delivered
     atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending) - this.pendingAt)
     return delivered

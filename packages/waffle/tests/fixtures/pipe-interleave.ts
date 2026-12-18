@@ -27,7 +27,7 @@ export const PIPE_PAUSE_POINTS = [
   "pool.given",
 ] as const
 export type PipePausePoint = (typeof PIPE_PAUSE_POINTS)[number]
-type Pipes = typeof production
+type Pipes = typeof import("./pipes-isolated-entry.ts")
 type Endpoint = ReturnType<InstanceType<Pipes["PipeController"]>["retain"]>
 
 interface Pause {

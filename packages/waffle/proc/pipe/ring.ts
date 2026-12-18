@@ -21,7 +21,7 @@ import {
 } from "../intrinsics.ts"
 import type { PipeEndpointHandle, PipeOptions } from "../pipes.js"
 import { PipeDirection } from "../../core/slot-kind.js"
-import { NO_DEMAND, PipeErrno, RingRefs } from "./control.js"
+import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs } from "./control.js"
 import {
   ALLOCATED,
   HIGH,
@@ -1193,12 +1193,15 @@ export class Ring {
     return 0
   }
   /** A closed writer ring's fenced sweep, for the relay once it has read the ring empty: the
-   * section keeps the slot from a new writer, and a closed ring admits no write. */
+   * section keeps a reopen from starting, and a closed ring admits no write. */
   sweepEnded(imageOwner: number): void {
     if (!this.closed) return
     const section = this.enter(this.incarnation, imageOwner)
     if (section === Section.NONE) return
     try {
+      // A reopen past its advance is not kept out: it has the slot until it stores its pid. One
+      // that died there never stores it, and then nobody else can have the slot.
+      if (this.owner <= RING_UNOWNED && !this.abandoned) return
       if (!this.closed || this.available || low(atomicsLoad(this.epoch, 0)) & EPOCH_WRITING) return
       if (this.sweep(true)) this.wake()
     } finally {
