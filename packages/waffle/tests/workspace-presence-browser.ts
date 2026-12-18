@@ -17,6 +17,7 @@ import {
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
+import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 
@@ -31,6 +32,8 @@ export interface PresenceSnapshot {
   readonly leaseEnded: boolean
   /** The message of the error presence ended with. */
   readonly error: string | undefined
+  /** The `here` messages this page was sent since it joined. */
+  readonly answers: number
   /** Every wait this page reported since it joined, in order. */
   readonly waits: readonly PresenceWait[]
 }
@@ -50,6 +53,8 @@ export interface PresencePageApi {
   join(id: string): void
   /** Join the workspace of a named persistent root, which a start creates if it is missing. */
   joinNamed(name: string): void
+  /** The same, for a page that never notices a clear, as one of an earlier version does not. */
+  joinUnaware(name: string): void
   /** Park this page's runtime whenever the page is hidden, whatever the engine does by itself. */
   parkWhenHidden(): void
   /** Hide or show the page as a tab switch does, which a headless browser never reports. */
@@ -103,6 +108,7 @@ let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
 const waits: PresenceWait[] = []
+let answers = 0
 let runtimeReady = false
 /** A small scrollback, so a stall costs the leader little output to cause. */
 const SCROLLBACK_BYTES = 4096
@@ -213,6 +219,9 @@ function leading(): SharedFilesystem {
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
+  new BroadcastChannel(presenceChannelName(id)).onmessage = ({ data }) => {
+    if (data.kind === PresenceMessageKind.Here) answers++
+  }
   presence.onChange = (state) => {
     changes++
     if (state.wait) waits.push(state.wait)
@@ -233,6 +242,13 @@ const pageApi: PresencePageApi = {
   joinNamed(name) {
     named = true
     take(name, joinWorkspace(name, { start }))
+  },
+
+  joinUnaware(name) {
+    named = true
+    const host = pagePresenceHost()
+    const lifecycle = Object.create(host.lifecycle, { checkStorage: { value: () => {} } })
+    take(name, new PagePresence(name, { start }, { ...host, lifecycle }))
   },
 
   parkWhenHidden() {
@@ -302,6 +318,7 @@ const pageApi: PresencePageApi = {
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
       error: own.state.error?.message,
+      answers,
       waits: waits.slice(),
     }
   },

@@ -19,6 +19,7 @@ import { collect } from "./fixtures/mirror-views.js"
 import {
   follows,
   leads,
+  type PageLocks,
   type PageOptions,
   PresenceWorld,
   starts,
@@ -90,10 +91,15 @@ async function park(page: TestPage): Promise<void> {
   await until(() => page.role === PresenceRole.Parked, `${page.name} parks`)
 }
 
-/** `page` hears all that `held` kept from it, and has looked up each speaker's lock. */
+/** Every message posted so far and not held was heard, and the locks looked up for it. */
+async function delivered(): Promise<void> {
+  for (let turn = 0; turn < 10; turn++) await Bun.sleep(1)
+}
+
+/** `page` hears all that was kept from it. */
 async function hearsAll(origin: PresenceWorld, page: TestPage): Promise<void> {
   origin.channels.release(page)
-  for (let turn = 0; turn < 10; turn++) await Bun.sleep(1)
+  await delivered()
 }
 
 /** A shown parked page hears `leader` answer, after `leader` let its lock go, and asks again. */
@@ -103,6 +109,7 @@ async function doubts(
   leader: TestPage,
   gone: () => unknown,
 ) {
+  await delivered()
   origin.channels.hold(parked)
   const answers = leader.said(PresenceMessageKind.Here)
   parked.page.emit(PageSignal.Visible)
@@ -141,6 +148,96 @@ test("a page whose disposal fails goes on answering, and the new page waits for 
   old.close()
   await leads(next)
   expect(origin.wiped()).toEqual([])
+})
+
+/** Lock lookups whose answers the test keeps from the page between `hold()` and `release()`. */
+function gatedLookups() {
+  let held: PromiseWithResolvers<void> | undefined
+  let looked: PromiseWithResolvers<void> | undefined
+  return {
+    /** Settles once the page has looked a lock up. */
+    hold(): Promise<void> {
+      held = Promise.withResolvers()
+      looked = Promise.withResolvers()
+      return looked.promise
+    },
+    release: () => held?.resolve(),
+    gate: (locks: PageLocks): PageLocks => ({
+      query: () => locks.query(),
+      request: (async (name: string, options: LockOptions, run: LockGrantedCallback<unknown>) => {
+        const free = await locks.request(name, options, run)
+        if (!options.ifAvailable) return free
+        looked?.resolve()
+        await held?.promise
+        return free
+      }) as LockManager["request"],
+    }),
+  }
+}
+
+/** Lock lookups that take a while, as ones that cross processes do, and are answered in order. */
+function slowLookups(locks: PageLocks): PageLocks {
+  return {
+    query: () => locks.query(),
+    request: (async (name: string, options: LockOptions, run: LockGrantedCallback<unknown>) => {
+      if (options.ifAvailable) await Bun.sleep(20)
+      return locks.request(name, options, run)
+    }) as LockManager["request"],
+  }
+}
+
+/** Two pages split by a clear, where the old one never closes its files and `next` waits for it. */
+async function waitingForOldPage(options?: PageOptions) {
+  const { origin, old } = await clearedLeader()
+  const failing = Promise.withResolvers<void>()
+  failing.promise.catch(() => {})
+  old.slowDispose = failing.promise
+  failing.reject(new Error("the I/O Worker did not stop"))
+  const next = origin.open("next", options)
+  await until(() => waitedForOldPage(next), "next hears the old page")
+  return { origin, old, next }
+}
+
+test("a waiting page that stalls past its whole wait asks before it starts", async () => {
+  const { origin, old, next } = await waitingForOldPage()
+  const stalled = performance.now() + next.host.suspendedLeaderMs * 2
+  while (performance.now() < stalled);
+  await keepsAsking(next)
+  expect(starts(next)).toBe(0)
+  old.close()
+  await leads(next)
+  expect(origin.wiped()).toEqual([])
+})
+
+test("a waiting page reads every answer that came before it starts", async () => {
+  const { origin, old, next } = await waitingForOldPage({ locks: slowLookups })
+  origin.channels.hold(next)
+  const answers = old.said(PresenceMessageKind.Here)
+  await until(() => old.said(PresenceMessageKind.Here) > answers, "old answers the next question")
+  // The wait ends with that answer still unread.
+  await Bun.sleep(next.host.suspendedLeaderMs * 2)
+  expect(starts(next)).toBe(0)
+  origin.channels.release(next)
+  await keepsAsking(next)
+  expect(starts(next)).toBe(0)
+  old.close()
+  await leads(next)
+  expect(origin.wiped()).toEqual([])
+})
+
+test("a page on its first visit reads every answer that came before it starts", async () => {
+  const { origin, old } = await clearedLeader()
+  const failing = Promise.withResolvers<void>()
+  failing.promise.catch(() => {})
+  old.slowDispose = failing.promise
+  failing.reject(new Error("the I/O Worker did not stop"))
+  const next = origin.open("next")
+  origin.channels.hold(next)
+  await Bun.sleep(next.host.quietWindowMs * 4)
+  expect(starts(next)).toBe(0)
+  origin.channels.release(next)
+  await until(() => waitedForOldPage(next), "next hears the old page")
+  expect(starts(next)).toBe(0)
 })
 
 test("a page that leaves goes on answering until its runtime is disposed", async () => {
@@ -348,22 +445,49 @@ test("a parked page that hears two leaders once each is not outdated", async () 
   const { parked, reattach } = await parkedPage(origin)
   const first = origin.open("first")
   await leads(first)
-  const second = origin.open("second", { visible: false })
-  const booting = Promise.withResolvers<void>()
-  second.beforeStorage = booting.promise
-  await doubts(origin, parked, first, async () => {
-    first.close()
-    second.page.emit(PageSignal.Visible)
-    await until(() => starts(second) === 1, "second starts")
-    origin.channels.hold(second)
-  })
-  // The second leader answers what the parked page asked because of the first one, and closes.
-  origin.channels.hold(parked)
-  booting.resolve()
+  await doubts(origin, parked, first, () => first.close())
+  const asked = parked.probes
+  const second = origin.open("second")
+  origin.channels.hold(second)
   await leads(second)
+  await until(() => parked.probes > asked, "parked asks the second leader")
+  await hearsAll(origin, parked)
+  origin.channels.hold(parked)
   const answers = second.said(PresenceMessageKind.Here)
   origin.channels.release(second)
-  await until(() => second.said(PresenceMessageKind.Here) > answers, "second answers")
+  const all = answers + parked.probes - asked
+  await until(() => second.said(PresenceMessageKind.Here) >= all, "second answers every question")
+  second.close()
+  await hearsAll(origin, parked)
+  expect(parked.lifecycle.outdated).toBe(false)
+  reattach.resolve()
+  await leads(parked)
+})
+
+test("a parked page starts over when a leader announces itself while it looks for a lock", async () => {
+  const origin = world()
+  const lookups = gatedLookups()
+  const { parked, reattach } = await parkedPage(origin, lookups.gate)
+  const first = origin.open("first")
+  await leads(first)
+  await delivered()
+  origin.channels.hold(parked)
+  const answers = first.said(PresenceMessageKind.Here)
+  parked.page.emit(PageSignal.Visible)
+  await until(() => first.said(PresenceMessageKind.Here) > answers, "first answers")
+  first.close()
+  const looked = lookups.hold()
+  origin.channels.release(parked)
+  await looked
+  // It found the lock free, and hears of the second leader before it can act on that.
+  const asked = parked.probes
+  const second = origin.open("second")
+  await leads(second)
+  await until(() => parked.probes > asked, "parked asks the second leader")
+  await hearsAll(origin, parked)
+  origin.channels.hold(parked)
+  lookups.release()
+  await hearsAll(origin, second)
   second.close()
   await hearsAll(origin, parked)
   expect(parked.lifecycle.outdated).toBe(false)
@@ -388,33 +512,23 @@ test("a parked page shown twice to a leader that parks each time is not outdated
 
 test("a parked page that leaves while it looks for a leader's lock asks nothing more", async () => {
   const origin = world()
-  const looking = Promise.withResolvers<void>()
-  const answer = Promise.withResolvers<void>()
-  let gated = false
-  const { parked, reattach } = await parkedPage(origin, (locks) => ({
-    query: () => locks.query(),
-    request: (async (name: string, options: LockOptions, run: LockGrantedCallback<unknown>) => {
-      const free = await locks.request(name, options, run)
-      if (!gated || !options.ifAvailable) return free
-      looking.resolve()
-      await answer.promise
-      return free
-    }) as LockManager["request"],
-  }))
+  const lookups = gatedLookups()
+  const { parked, reattach } = await parkedPage(origin, lookups.gate)
   const leader = origin.open("leader", { park: StorageParkPolicy.Hidden })
   await leads(leader)
+  await delivered()
   origin.channels.hold(parked)
   const answers = leader.said(PresenceMessageKind.Here)
   parked.page.emit(PageSignal.Visible)
   await until(() => leader.said(PresenceMessageKind.Here) > answers, "leader answers")
   await park(leader)
-  gated = true
+  const looked = lookups.hold()
   origin.channels.release(parked)
-  await looking.promise
+  await looked
   const asked = parked.probes
   reattach.resolve()
   await parked.presence.leave()
-  answer.resolve()
+  lookups.release()
   await hearsAll(origin, parked)
   expect(parked.probes).toBe(asked)
   expect(parked.lifecycle.outdated).toBe(false)
@@ -443,6 +557,7 @@ test("a parked page shown while another page's runtime ends is not outdated", as
   const { parked, reattach } = await parkedPage(origin)
   const leader = origin.open("leader")
   await leads(leader)
+  await delivered()
   // Its Workers are never proven stopped, so it goes on answering without its lock.
   const failing = Promise.withResolvers<void>()
   failing.promise.catch(() => {})
@@ -474,6 +589,47 @@ test("a leader parked before the clear comes back to a new leader, and ends", as
   expect(next.live?.holdsStorage).toBe(true)
   expect(next.lifecycle.outdated).toBe(false)
   expect(origin.wiped()).toEqual([])
+})
+
+test("a leader parked before the clear asks again once a new leader announces itself", async () => {
+  const origin = world()
+  const { parked: old } = await parkedPage(origin)
+  old.beforeReattach = undefined
+  origin.clearSiteData()
+  const leading = Promise.withResolvers<void>()
+  const next = origin.open("next", {
+    locks: (locks) => ({
+      query: () => locks.query(),
+      request: (async (name: string, options: LockOptions, run: LockGrantedCallback<unknown>) => {
+        if (options.mode === "exclusive") await leading.promise
+        return locks.request(name, options, run)
+      }) as LockManager["request"],
+    }),
+  })
+  await until(() => origin.storageHolder() !== undefined, "next holds storage")
+  // Nobody answers yet: the new leader does not hold its liveness lock.
+  old.page.emit(PageSignal.Visible)
+  await hearsAll(origin, old)
+  expect(old.role).toBe(PresenceRole.Parked)
+  leading.resolve()
+  await outdated(old)
+  await leads(next)
+  expect(origin.wiped()).toEqual([])
+})
+
+test("a parked page shown to a leader of another version asks it once", async () => {
+  const origin = world()
+  const { parked, reattach } = await parkedPage(origin)
+  const leader = origin.open("leader", { revision: PRESENCE_REVISION + 1 })
+  await leads(leader)
+  const asked = parked.probes
+  const answers = leader.said(PresenceMessageKind.Here)
+  parked.page.emit(PageSignal.Visible)
+  await until(() => leader.said(PresenceMessageKind.Here) > answers, "leader answers")
+  await hearsAll(origin, parked)
+  expect(parked.probes).toBe(asked + 1)
+  reattach.resolve()
+  await follows(parked, leader)
 })
 
 test("a leader parked before the clear comes back to nothing, and ends", async () => {

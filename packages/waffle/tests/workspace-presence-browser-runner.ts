@@ -619,6 +619,62 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await reopened.close()
 }
 
+/** One task longer than a new page waits for an old one to go silent. */
+const STALL_MS = 6_500
+/** Long enough for an old page to stay busy through the stall and the answers after it. */
+const OLD_BUSY_MS = 30_000
+
+/**
+ * A new page that waits for an old one stalls for longer than its whole wait. The old page never
+ * closed its files, so the new page has to hear it again before it may start.
+ */
+async function verifyClearedStalledWait(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-stalled"
+  const old = await openReadyPage(context, origin)
+  await old.evaluate(
+    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinUnaware(target),
+    name,
+  )
+  await waitForSettled(old, PresenceRole.Leader)
+  await write(old, "/old.txt", "old")
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+  const busy = (page: Page, totalMs: number, taskMs: number) =>
+    page.evaluate(
+      ([total, task]) =>
+        (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(total, task),
+      [totalMs, taskMs] as const,
+    )
+  await busy(old, OLD_BUSY_MS, BUSY_TASK_MS)
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  const waiting = await waitFor(
+    next,
+    () => snapshot(next),
+    ({ waits }) => waits.includes(PresenceWait.OldPage),
+    "the new page waits for the old one",
+  )
+  await busy(next, STALL_MS, STALL_MS)
+  // Two answers later, the page has asked again after its stall, or it has started.
+  const after = await waitFor(
+    next,
+    () => snapshot(next),
+    ({ starts, answers }) => starts > 0 || answers >= waiting.answers + 2,
+    "the new page hears the old one again",
+  )
+  assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
+  await old.close()
+  await waitForSettled(next, PresenceRole.Leader)
+  await write(next, "/new.txt", "new")
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  assert((await read(reopened, "/new.txt")) === "new", "The stalled page lost its file")
+  await reopened.close()
+}
+
 /** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */
 async function verifyClearedProfiles(
   lifecycle: BrowserRunnerLifecycle,
@@ -633,6 +689,7 @@ async function verifyClearedProfiles(
     await verifyClearedSiteData(onDisk, origin)
     await verifyClearedWhileParked(onDisk, origin)
     await verifyClearedBusyLeader(onDisk, origin)
+    await verifyClearedStalledWait(onDisk, origin)
   } finally {
     await lifecycle.closeContext(onDisk)
     await lifecycle.removeDirectory(profile)

@@ -195,9 +195,12 @@ has to close its files before a new page writes anything.
   storage is lost is aborted. A disposal that fails has no proof, so the page answers until it
   closes.
 - A joining or starting page that hears `here` from a page whose liveness lock it cannot see, and
-  finds no mark, aborts its start and waits with `wait: "old-page"`. It asks again
-  every second and starts once that page has been silent for 5 seconds, the time after which a
-  silent page counts as suspended. The wait shows until the start begins, so the app can ask the user
+  finds no mark, aborts its start and waits with `wait: "old-page"`. It asks again 1
+  second after each answer and starts once that page has been silent for 5 seconds, the time after
+  which a silent page counts as suspended. Silence counts only after a question: the last 4 seconds
+  begin when it is sent, so a page whose own main thread stalled still asks and listens before it
+  starts. Nor does it start with an answer unread. When its time is up, here and after the first
+  second, it sends itself a last `probe` on the same channel, and starts once that has arrived. The wait shows until the start begins, so the app can ask the user
   to close the site's other tabs for as long as it matters. With
   the mark, such a `here` is ignored: waiting would not save files already written since the clear.
 - A page that ever followed a leader that says `lost` is from before the clear as well, whether the
@@ -207,10 +210,12 @@ has to close its files before a new page writes anything.
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
   a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
   answers. If the leader's lock does not show once its answer is there, the page asks again with a
-  new id, and if the same leader answers that too and its lock still does not show, the parked
-  page's presence ends. One answer is not enough: the leader may have closed, parked or been
+  new id, and if that is answered too and the lock still does not show, the parked page's presence
+  ends. One answer is not enough: the leader may have closed, parked or been
   suspended right after it. Nor is any `here` without the id: messages wait while a page is stalled,
-  so a page shown again can hear everything a leader said that is long gone.
+  so a page shown again can hear everything a leader said that is long gone. Such a `here` makes the
+  page start over. Every leader sends one when it takes its lock, and it may not have heard the
+  question before. So both answers come from one leader that held its lock throughout.
 - `storage-lost` ends presence for the whole document, with an `OWNER_LOST` error that asks for a
   reload, and a later `joinWorkspace` in it ends the same way. A runtime started there would get
   Workers whose lifetime locks the page cannot see, and the page's liveness lock would tell the new
@@ -231,6 +236,11 @@ closes.
 Followers can mix an old and a new leader up while the old one is frozen or just back, because the liveness lock
 shows that a leader holds it and not which one: an old follower may view the new leader, and a new
 follower may hear the old leader last. They hold no files, and end with a request to reload.
+
+A leader that answers and then closes before any page has left the mark looks like a page from
+before a clear. Another page that joins the workspace just then waits 5 seconds for it with
+`wait: "old-page"`, and asks the user to close tabs that do not exist. This takes a workspace's first
+start, or a browser without usable `localStorage`, and ends by itself.
 
 Presence also covers only pages of the same workspace. Chromium deletes the files of the whole site,
 so an old page that leads another workspace, or holds OPFS handles of its own, costs the new pages

@@ -313,11 +313,17 @@ interface Discovery {
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
+/** A probe a page sends itself, and the channel it sent it on. */
+interface LastProbe {
+  readonly probeId: string
+  readonly channel: PresenceChannel
+}
+
 /** What a returning parked page asked last. Only an answer that names this probe counts. */
 interface Question {
   readonly probeId: string
-  /** The leader whose answer to the question before made this page ask again. */
-  readonly doubted: string | undefined
+  /** The question before was answered too, and the lock that leader should hold was free. */
+  readonly doubted: boolean
 }
 
 /**
@@ -356,10 +362,10 @@ export class PagePresence implements WorkspacePresence {
   private readonly stopObserving: () => void
   /** The wait of the probe this page sent last, until it ends. */
   private probe: Discovery | undefined
-  /** Gives up on a page from before a clear that went silent. */
+  /** Asks a page from before a clear again, then gives up on it once it went silent. */
   private oldPage: ReturnType<typeof setTimeout> | undefined
-  /** Asks that page again, so its silence can be told apart. */
-  private reask: ReturnType<typeof setTimeout> | undefined
+  /** The probe this page sent itself, to read every answer before it starts. */
+  private lastProbe: LastProbe | undefined
   private attempt: StartAttempt | undefined
   /** The last start, settled once its runtime is ready or disposed. */
   private starts: Promise<void> = Promise.resolve()
@@ -425,6 +431,10 @@ export class PagePresence implements WorkspacePresence {
     const message = decodePresenceMessage(data, this.host.revision)
     if (!message) return
     if (message.kind === PresenceMessageKind.Probe) {
+      if (this.lastProbe && message.probeId === this.lastProbe.probeId) {
+        void this.answersRead(this.lastProbe)
+        return
+      }
       this.answer(message.probeId)
       if (this.leads()) this.host.lifecycle.checkStorage()
       return
@@ -526,19 +536,42 @@ export class PagePresence implements WorkspacePresence {
   }
 
   /**
-   * Wait for a page from before a clear to go: ask it again after each quiet window, and go on as
-   * though nobody answered once it has been silent for `suspendedLeaderMs`.
+   * Wait for a page from before a clear to go: ask it again a quiet window after each answer, and
+   * go on as though nobody answered once it has been silent for `suspendedLeaderMs`. The rest of
+   * that time starts only when the question is out, so a page that stalls never counts silence it
+   * did not ask for.
    */
   private heardOldPage(): void {
     this.stopListening()
     this.abortStart(OLD_PAGE)
-    this.oldPage = setTimeout(() => this.silence(), this.host.suspendedLeaderMs)
-    this.reask = setTimeout(() => {
-      this.reask = undefined
+    const { quietWindowMs, suspendedLeaderMs } = this.host
+    this.oldPage = setTimeout(() => {
       this.sayProbe()
-    }, this.host.quietWindowMs)
+      this.oldPage = setTimeout(() => this.readAnswers(), suspendedLeaderMs - quietWindowMs)
+    }, quietWindowMs)
     if (this.current.wait !== PresenceWait.OldPage)
       this.update({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  }
+
+  /**
+   * The time to hear a page from before a clear is over. Answers may still wait to be read if this
+   * page was stalled, so it sends itself a last probe on the same channel, which arrives after
+   * every message that came before it.
+   */
+  private readAnswers(): void {
+    const probeId = this.host.newId()
+    const channel = this.host.channel(presenceChannelName(this.workspace), ignore)
+    this.lastProbe = { probeId, channel }
+    channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision, probeId })
+  }
+
+  /**
+   * The last probe came back. An answer read just before it may still look its speaker's lock up,
+   * and this page's own lookup is answered after that one. Go on if neither ended this wait.
+   */
+  private async answersRead(last: LastProbe): Promise<void> {
+    await this.leaderHidden()
+    if (this.lastProbe === last) this.silence()
   }
 
   /** End the probe's wait and any wait for a page from before a clear. */
@@ -547,30 +580,39 @@ export class PagePresence implements WorkspacePresence {
     this.probe = undefined
     clearTimeout(this.oldPage)
     this.oldPage = undefined
-    clearTimeout(this.reask)
-    this.reask = undefined
+    this.lastProbe?.channel.close()
+    this.lastProbe = undefined
   }
 
   /**
    * A parked page shown again asks who leads, since its reattach would wait for files that a leader
    * in the other half of a cleared site holds open. That leader answers although its lock does not
    * show. One of this half does too if it closed, parked or was suspended after it answered, so this
-   * page asks again once it found the lock free. If the same leader answers that as well and its
-   * lock still does not show, this page is outdated either way: it is from before the clear, or its
-   * files go when that older page closes. Other messages, such as those that waited while this page
-   * was stalled, answer nothing, and a page whose runtime ended holds no lock to show.
+   * page asks again once it found the lock free. If that is answered as well and the lock still does
+   * not show, this page is outdated either way: it is from before the clear, or its files go when
+   * that older page closes. A page whose runtime ended holds no lock to show, so it is not heard.
+   *
+   * Every leader announces itself, without naming a question, once it holds the lock. It may not
+   * have heard the question before, so this page starts over: both answers come from a leader that
+   * held its lock throughout, and what waited while this page was stalled is no answer. A leader of
+   * another version never names a question, so starting over for it would never end.
    */
   private async parkedHeard(message: HereMessage): Promise<void> {
     const { question } = this
-    if (!question || message.answers !== question.probeId) return
+    if (!question) return
+    if (message.answers === undefined && message.rev === this.host.revision) {
+      this.ask()
+      return
+    }
+    if (message.answers !== question.probeId) return
     if (message.phase === LeaderPhase.Ending || !(await this.leaderHidden())) return
-    if (!this.isParked) return
-    if (question.doubted === message.leaderId) this.endOutdated()
-    else this.ask(message.leaderId)
+    if (this.question !== question || !this.isParked) return
+    if (question.doubted) this.endOutdated()
+    else this.ask(true)
   }
 
-  /** Ask who leads, so that only an answer to this counts, with the leader that raised a doubt. */
-  private ask(doubted?: string): void {
+  /** Ask who leads, so that only an answer to this counts. */
+  private ask(doubted = false): void {
     const probeId = this.host.newId()
     this.question = { probeId, doubted }
     this.sayProbe(probeId)
@@ -692,7 +734,7 @@ export class PagePresence implements WorkspacePresence {
     }
     const left = Math.max(0, probe.since + this.host.quietWindowMs - performance.now())
     probe.timer = setTimeout(() => {
-      if (this.probe === probe) this.silence()
+      if (this.probe === probe) this.readAnswers()
     }, left)
   }
 
