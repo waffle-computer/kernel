@@ -414,6 +414,10 @@ export interface WorkspacesApi {
       readonly signal?: AbortSignal
     },
   ): Promise<WorkspaceSession>
+  /**
+   * Delete a workspace. Aborting `signal` ends the removal with `EINTR` while it has changed
+   * nothing; once it has marked the workspace deleted it finishes instead.
+   */
   remove(
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal },
@@ -430,6 +434,12 @@ export interface WorkspacesApi {
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal; readonly limits?: Partial<ArchiveLimits> },
   ): ReadableStream<Uint8Array>
+  /**
+   * Create a workspace from an archive. Aborting `signal` rejects at once, with the abort's reason
+   * or, while the archive is read, an `ArchiveError` `ABORTED`. The unfinished workspace is never
+   * listed, and is deleted in the background. An abort that arrives after the workspace was
+   * published is ignored.
+   */
   import(
     source: ReadableStream<Uint8Array>,
     options: {

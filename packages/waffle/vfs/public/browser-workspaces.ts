@@ -33,6 +33,7 @@ import {
   type DraftWorkspaceSession,
   type VolumeLeaseProvider,
   type WorkspaceCatalogStore,
+  unlessAborted,
 } from "./workspaces.js"
 
 /** Internal typed seams for deterministic OPFS workspace & catalog tests. */
@@ -103,17 +104,17 @@ function createRemovalOps(
   return {
     lockExclusive: (id, onLocked) =>
       lockWorkspace(id, { wait: false, ...(onLocked ? { onLocked } : {}) }),
-    async readDurableEntry(id): Promise<DurableCatalogEntry | undefined> {
-      const snapshot = await catalog.readDurableSnapshot()
+    async readDurableEntry(id, signal): Promise<DurableCatalogEntry | undefined> {
+      const snapshot = await catalog.readDurableSnapshot(signal)
       const row = snapshot.rows.get(id)
       if (!row) return undefined
       return { row, bothSlotsDeleted: isRowDeletedInBothSlots(id, snapshot) }
     },
-    async authorizePhysicalMeta(id, { allowUnformatted }) {
+    async authorizePhysicalMeta(id, options) {
       const { authorizeWorkspaceMeta } = await import("./browser-workspace-disk.js")
-      return authorizeWorkspaceMeta(id, { allowUnformatted, host, source })
+      return authorizeWorkspaceMeta(id, { ...options, host, source })
     },
-    async writeDeleting(id, authorized) {
+    async writeDeleting(id, authorized, signal) {
       await catalog.transact((rows) => {
         const existing = rows.get(id)
         if (!existing) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
@@ -124,7 +125,7 @@ function createRemovalOps(
           row: { state: CatalogRowState.DELETING, authorized, info: stripped },
           result: undefined,
         }
-      })
+      }, signal)
     },
     async writeDeleted(id) {
       await catalog.transact((rows) => {
@@ -175,7 +176,7 @@ function createCatalogStore(
     metadataVersion: 1,
   })
 
-  const insertDraftRow = (info: WorkspaceInfo): Promise<void> =>
+  const insertDraftRow = (info: WorkspaceInfo, signal?: AbortSignal): Promise<void> =>
     catalog.transact((rows) => {
       if (rows.has(info.id)) {
         throw new VfsErrnoError(Errno.EEXIST, `Workspace ${info.id} already exists`)
@@ -186,9 +187,10 @@ function createCatalogStore(
         row: { state: CatalogRowState.DRAFT, info },
         result: undefined,
       }
-    })
+    }, signal)
 
-  const publishDraftRow = async (info: WorkspaceInfo): Promise<void> => {
+  /** `signal` can end only the wait for the first write: a row written `active` is published. */
+  const publishDraftRow = async (info: WorkspaceInfo, signal?: AbortSignal): Promise<void> => {
     await catalog.transact((rows) => {
       const existing = rows.get(info.id)
       if (!existing || existing.state !== CatalogRowState.DRAFT) {
@@ -200,7 +202,7 @@ function createCatalogStore(
         row: { state: CatalogRowState.ACTIVE, info },
         result: undefined,
       }
-    })
+    }, signal)
     await onDraftStage?.("between-publish-slots", info.id)
     // Write `active` to the second slot too so BOTH slots durably agree before acknowledging
     // `create()` or `import()` or exposing the volume for writes.
@@ -282,7 +284,7 @@ function createCatalogStore(
       }
     },
 
-    async createDraftSession(workspaceName, options): Promise<DraftWorkspaceSession> {
+    async createDraftSession(workspaceName, { signal } = {}): Promise<DraftWorkspaceSession> {
       const info = await newWorkspaceInfo(workspaceName, {})
       const releaseLock = await lockWorkspace(info.id, { wait: false })
       let opened:
@@ -294,8 +296,13 @@ function createCatalogStore(
         settled = true
         await releaseLock()
       }
+      const discard = async (): Promise<void> => {
+        await opened?.close().catch(() => undefined)
+        await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
+        await releaseOnce()
+      }
       try {
-        await insertDraftRow(info)
+        await insertDraftRow(info, signal)
         await onDraftStage?.("after-draft-row", info.id)
         const { openWorkspaceDisk } = await import("./browser-workspace-disk.js")
         opened = await openWorkspaceDisk(info.id, {
@@ -303,15 +310,13 @@ function createCatalogStore(
           readOnly: false,
           wait: false,
           heldLock: true,
-          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(signal ? { signal } : {}),
           host,
           source,
         })
         await onDraftStage?.("after-format", info.id)
       } catch (error) {
-        if (opened) await opened.close().catch(() => undefined)
-        await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
-        await releaseOnce()
+        await unlessAborted(discard(), signal)
         throw error
       }
       const activeDisk = opened
@@ -334,7 +339,7 @@ function createCatalogStore(
         },
         async publish() {
           await closeDisk()
-          await publishDraftRow(info)
+          await publishDraftRow(info, signal)
           await releaseOnce()
           return info
         },
@@ -420,7 +425,7 @@ export function createBrowserCatalogStorage(
     readSlots: readOpfsCatalogSlots,
     retirePending: () => host.retirePendingCatalog(),
     withCatalogLock: withOriginCatalogLock,
-    withWriter: (run) => host.withCatalogWorker(run, source),
+    withWriter: (run, signal) => host.withCatalogWorker(run, source, signal && { signal }),
   }
 }
 
@@ -457,7 +462,7 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
           const row = snapshot.rows.get(id)
           if (!isVisibleRow(row)) return
           if (!readOnly || isIncompletePublication(id, snapshot)) {
-            const confirmed = await opfsCatalog.ensureDurablePublication(id)
+            const confirmed = await opfsCatalog.ensureDurablePublication(id, signal)
             if (!confirmed) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
           }
         },

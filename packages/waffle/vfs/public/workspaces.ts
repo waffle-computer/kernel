@@ -46,7 +46,10 @@ export interface VolumeLeaseProvider {
 export interface DraftWorkspaceSession {
   readonly info: WorkspaceInfo
   readonly lease: AcquiredVolumeLease
-  /** Close the open driver and publish the draft row to `"active"` under the same held lock. */
+  /**
+   * Close the open driver and publish the draft row to `"active"` under the same held lock. The
+   * session's `signal` can end this only before the row is written.
+   */
   publish(): Promise<WorkspaceInfo>
   /** Close the open driver and run locked `cleanupDraft` under the same held lock. */
   abort(): Promise<void>
@@ -94,7 +97,11 @@ export interface WorkspaceCatalogListing {
 
 /** Backend-supplied workspace removal and abandoned-draft cleanup hooks. */
 export interface WorkspaceRemover {
-  remove(id: WorkspaceId, options?: { readonly onLocked?: () => void }): Promise<void>
+  /** `signal` ends a removal that has changed nothing yet; one under way finishes. */
+  remove(
+    id: WorkspaceId,
+    options?: { readonly onLocked?: () => void; readonly signal?: AbortSignal },
+  ): Promise<void>
   cleanupDraft?(id: WorkspaceId): Promise<void>
 }
 
@@ -115,6 +122,7 @@ export interface WorkspacesBackendDeps {
 }
 
 const OPEN_ABORTED = "Workspace open aborted"
+const REMOVAL_ABORTED = "Workspace removal aborted"
 
 export type WorkspaceOpenOptions = NonNullable<Parameters<WorkspacesApi["open"]>[1]>
 
@@ -243,6 +251,25 @@ function untilAborted<T>(
       },
     )
   })
+}
+
+/**
+ * Wait for `cleanup` unless `signal` aborted: the caller then gets its answer at once and the
+ * cleanup, which the signal never interrupts, finishes behind it.
+ */
+export async function unlessAborted(
+  cleanup: Promise<void>,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!signal?.aborted) return cleanup
+  quietly(() => cleanup)
+}
+
+/** Whether `error` is `signal`'s abort rather than a failure of the work's own. */
+function abortedBy(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false
+  if (error === signal.reason) return true
+  return error instanceof VfsErrnoError && error.errno === Errno.ECANCELED
 }
 
 /** Hand a value that arrived after the abort to `discard`; a throwing discard stays contained. */
@@ -479,7 +506,7 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       options?: { readonly signal?: AbortSignal },
     ): Promise<WorkspaceRemovalResult> {
       if (options?.signal?.aborted) {
-        throw new VfsErrnoError(Errno.EINTR, "Workspace removal aborted")
+        throw new VfsErrnoError(Errno.EINTR, REMOVAL_ABORTED)
       }
       if (!deps.remover) {
         throw new VfsErrnoError(Errno.ENOTSUP, "Workspace removal backend is not configured")
@@ -492,9 +519,14 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       const joined = sweeping && (await joinResumed(sweeping))
       if (joined) return joined
       if (options?.signal?.aborted) {
-        throw new VfsErrnoError(Errno.EINTR, "Workspace removal aborted")
+        throw new VfsErrnoError(Errno.EINTR, REMOVAL_ABORTED)
       }
-      await deps.remover.remove(id)
+      try {
+        await deps.remover.remove(id, options?.signal ? { signal: options.signal } : {})
+      } catch (error) {
+        if (!abortedBy(error, options?.signal)) throw error
+        throw new VfsErrnoError(Errno.EINTR, REMOVAL_ABORTED)
+      }
       return { status: "deleted" }
     },
 
@@ -533,7 +565,8 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
         await runImportOnLease(source, draft.lease, archive, options)
         return await draft.publish()
       } catch (err) {
-        await draft.abort().catch(() => undefined)
+        const cleanup = draft.abort().catch(() => undefined)
+        await unlessAborted(cleanup, options.signal)
         throw err
       }
     },
@@ -580,6 +613,15 @@ interface ExportStreamState {
 
 function exportAborted(archive: ArchiveModule): Error {
   return new archive.ArchiveError("ABORTED", "Archive export aborted")
+}
+
+function acquireForExport(
+  { leaseProvider }: WorkspacesBackendDeps,
+  id: WorkspaceId,
+  signal: AbortSignal | undefined,
+): Promise<AcquiredVolumeLease> {
+  const options = { tryOnly: true, readOnly: true, ...(signal ? { signal } : {}) }
+  return leaseProvider.acquire(id, options)
 }
 
 async function releaseExportLease(state: ExportStreamState): Promise<void> {
@@ -645,7 +687,9 @@ function exportWorkspaceStream(
         archive = loaded
         loaded.resolveArchiveLimits(options.limits)
         if (signal?.aborted) throw exportAborted(loaded)
-        const lease = await deps.leaseProvider.acquire(id, { tryOnly: true, readOnly: true })
+        const lease = await acquireForExport(deps, id, signal).catch((error: unknown) => {
+          throw signal?.aborted ? exportAborted(loaded) : error
+        })
         state.release = () => lease.releaseLease()
         try {
           if (signal?.aborted) throw exportAborted(loaded)

@@ -4,6 +4,7 @@ import { VfsErrorCode } from "../shared/error-code.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
+import { abortError } from "./opfs-probe.js"
 import { OpfsIoErrorCode, opfsIoError, type OpfsIoFailure } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
@@ -449,6 +450,17 @@ function assertGrantable(owner: OpfsOwner, { io, cap }: Volume): void {
   if (cap || io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
 }
 
+/** What ends a catalog write's wait for its handle early. Neither interrupts a write that has it. */
+interface CatalogBorrower {
+  readonly owner?: OpfsOwner
+  readonly signal?: AbortSignal
+}
+
+function assertWaiting({ owner, signal }: CatalogBorrower): void {
+  if (owner?.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+  if (signal?.aborted) throw abortError(signal, "Catalog write cancelled")
+}
+
 /** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
 export class OpfsIoHost {
   private queue = Promise.resolve()
@@ -502,8 +514,8 @@ export class OpfsIoHost {
   }
 
   /**
-   * Handles came back, or can no longer come back, or an owner or volume that may be waiting for
-   * them stopped: every waiting request looks again.
+   * Handles came back, or can no longer come back, or a request that may be waiting for them was
+   * aborted or lost its owner or volume: every waiting request looks again.
    */
   readonly changed = (): void => {
     this.changes++
@@ -544,15 +556,22 @@ export class OpfsIoHost {
     }
   }
 
-  private borrowCatalogHandle(owner?: OpfsOwner): Promise<void> {
+  private async borrowCatalogHandle(borrower: CatalogBorrower = {}): Promise<void> {
     this.locked = true
-    return this.borrow(async () => {
-      if (owner?.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
-      await this.retryRetiringCatalogLocked()
-      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-      await this.makeRoom(CATALOG_HANDLE)
-      this.catalog = CATALOG_HANDLE
-    })
+    const { signal } = borrower
+    signal?.addEventListener("abort", this.changed, { once: true })
+    try {
+      await this.borrow(async () => {
+        assertWaiting(borrower)
+        await this.retryRetiringCatalogLocked()
+        if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+        await this.makeRoom(CATALOG_HANDLE)
+        assertWaiting(borrower)
+        this.catalog = CATALOG_HANDLE
+      })
+    } finally {
+      signal?.removeEventListener("abort", this.changed)
+    }
   }
 
   /** The catalog Worker is gone: its permit is free, unless its retirement still holds it. */
@@ -631,13 +650,14 @@ export class OpfsIoHost {
   /**
    * Run a catalog transaction on one transient OPFS I/O Worker under the host's catalog handle
    * permit, keeping both the permit and caller's catalog lock held until worker exit is proven.
+   * `borrower` can end only the wait for the permit: a transaction that has it runs to its end.
    */
   async withCatalogWorker<T>(
     run: (client: OpfsCatalogWorkerClient) => Promise<T>,
     source: OpfsSource = {},
-    owner?: OpfsOwner,
+    borrower?: CatalogBorrower,
   ): Promise<T> {
-    await this.borrowCatalogHandle(owner)
+    await this.borrowCatalogHandle(borrower)
     let workerExited = false
     let worker: PageOpfsWorker
     try {
@@ -809,7 +829,7 @@ export class OpfsOwner {
   /** Run a transient catalog worker operation on this owner's `OpfsIoHost` and worker source. */
   withCatalogWorker<T>(run: (client: OpfsCatalogWorkerClient) => Promise<T>): Promise<T> {
     if (this.ended) return Promise.reject(new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped"))
-    return this.host.withCatalogWorker(run, this.source, this)
+    return this.host.withCatalogWorker(run, this.source, { owner: this })
   }
 
   /** Retry stopping any previously unretired catalog OPFS worker on this owner's host. */
