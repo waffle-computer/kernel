@@ -40,6 +40,7 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
   // cancellation acts only at points.
