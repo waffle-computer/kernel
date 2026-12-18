@@ -1,0 +1,17 @@
+filled 0: writable 1, write PIPE_BUF
+filled 1: writable 1, write PIPE_BUF
+filled 4096: writable 1, write PIPE_BUF
+filled 61439: writable 1, write PIPE_BUF
+filled 61440: writable 1, write PIPE_BUF
+filled 61441: writable 0, write EAGAIN
+filled 65535: writable 0, write EAGAIN
+filled 65536: writable 0, write EAGAIN
+drained 1: writable 0, write EAGAIN
+drained 10: writable 0, write EAGAIN
+drained 4095: writable 0, write EAGAIN
+drained 4096: writable 1, write PIPE_BUF
+drained 4097: writable 1, write PIPE_BUF
+drained 65536: writable 1, write PIPE_BUF
+empty pipe: 1 event
+full pipe: 0 events
+emptied in sips of 100: 1 edge, at 4100 bytes
