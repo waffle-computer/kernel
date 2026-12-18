@@ -106,20 +106,22 @@ const LAST_DEADLINE_MS = 6400
  * run's hang cap is its budget plus this, so a longer last deadline never fails a correct one.
  */
 const RETIRE_MARGIN_MS = 5000
+/** Bounds a hang of a test that repeats its run; no outcome depends on it. */
+const HANG_CAP_MS = 60_000
 /**
- * Runs one contained suite. The deadline mode retires children only if the deadline passes while
- * the suite runs, and the supervisor's clock starts before the suite's runtime does: under load,
- * startup can outlast a short deadline. A run the deadline cut short before the suite was ready
- * proves nothing, so it repeats with the deadline doubled.
+ * Repeats `run` with its deadline doubled until the suite was ready when the deadline passed, which
+ * `run` returns. The supervisor's clock starts before the suite's runtime does, so under load
+ * startup can outlast a short deadline, and a run cut short there proves nothing.
  */
-async function containedFixture(mode: ContainedMode): Promise<void> {
-  if (mode !== "deadline") {
-    await containedRun(mode, SUITE_BUDGET_MS)
-    return
-  }
+async function repeatUntilReady(run: (budget: number) => Promise<boolean>): Promise<void> {
   for (let budget = FIRST_DEADLINE_MS; budget <= LAST_DEADLINE_MS; budget *= 2)
-    if (await containedRun(mode, budget)) return
+    if (await run(budget)) return
   throw Error(`the suite never started within a ${LAST_DEADLINE_MS} ms deadline`)
+}
+/** Runs one contained suite. Only the deadline mode needs the deadline to pass while it runs. */
+async function containedFixture(mode: ContainedMode): Promise<void> {
+  if (mode === "deadline") return repeatUntilReady((budget) => containedRun(mode, budget))
+  await containedRun(mode, SUITE_BUDGET_MS)
 }
 /** The suite's process id once it is ready, or undefined if it exited before that. */
 async function suiteReady(path: string, exited: () => boolean): Promise<number | undefined> {
@@ -228,7 +230,7 @@ for (const mode of Object.keys(stopReasons) as ContainedMode[])
   linuxTest(
     `browser containment retires detached children after ${mode}`,
     () => containedFixture(mode),
-    60_000,
+    HANG_CAP_MS,
   )
 
 for (const mode of ["success", "failure", "interrupted"] as const)
@@ -420,8 +422,12 @@ linuxTest(
   },
 )
 
-linuxTest("passing control output cannot clear an outer supervisor deadline", async () => {
-  const root = mkdtempSync(join(tmpdir(), "wc-deadline-"))
+/**
+ * Runs a suite that passes only once its deadline has stopped it, and returns whether it was ready
+ * by then. A deadline that passes earlier says nothing about the suite's verdict.
+ */
+async function passesAfterDeadline(timeoutMs: number): Promise<boolean> {
+  const root = mkdtempSync(join(realpathSync(SHORT_TEMPORARY_DIRECTORY), "wc-late-"))
   const suite = join(root, "suite.ts")
   const recorder = join(root, "recorder.ts")
   try {
@@ -430,6 +436,7 @@ linuxTest("passing control output cannot clear an outer supervisor deadline", as
       `import { writeFileSync } from "node:fs";
 const interrupted=Promise.withResolvers<void>();
 process.on("SIGTERM", () => interrupted.resolve());
+writeFileSync(process.env.PROBE + "/ready", "");
 await interrupted.promise;
 writeFileSync(process.env.PROBE + "/verdict", JSON.stringify({status:"pass"}));
 `,
@@ -448,13 +455,21 @@ process.exitCode=code;
       runBrowserSuite([process.execPath, recorder], {
         cwd: root,
         env: { ...process.env, PROBE: root, STORAGE_SCRATCH_ROOT: root },
-        timeoutMs: 200,
+        timeoutMs,
       }),
     ).rejects.toThrow("Browser suite failed (1)")
+    expect(readdirSync(root).filter((name) => name.startsWith("wb-"))).toEqual([])
+    if (!existsSync(join(root, "ready"))) return false
     expect(readFileSync(join(root, "child-exit"), "utf8")).toBe("0")
     expect(JSON.parse(readFileSync(join(root, "verdict"), "utf8"))).toEqual({ status: "pass" })
-    expect(readdirSync(root).filter((name) => name.startsWith("wb-"))).toEqual([])
+    return true
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
+}
+
+linuxTest(
+  "passing control output cannot clear an outer supervisor deadline",
+  () => repeatUntilReady(passesAfterDeadline),
+  HANG_CAP_MS,
+)
