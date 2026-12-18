@@ -136,8 +136,9 @@ function monotonicDeadline(realtimeNs: bigint): bigint {
 }
 
 /**
- * runtime_fs.sem_wait. A signal handler ends a wait with a deadline whatever its action, and one
- * without only when the action has no `SA_RESTART`, as Linux's futex wait does.
+ * runtime_fs.sem_wait. A signal handler ends a wait with a deadline whatever its action. Without a
+ * deadline the first handler that runs decides, and ends the wait unless its action has
+ * `SA_RESTART`, as in Linux's futex wait. A cancel ends either wait.
  */
 export function semWait(state: WasiState, id: number, mode: number, deadlineNs: bigint): number {
   const { semaphores, events } = state.opts.fs

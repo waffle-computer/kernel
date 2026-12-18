@@ -230,7 +230,8 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
       dispatcher,
       () => {
         firstInterruptsAttempts++
-        throw new RestartError(RestartClass.SYS)
+        if (firstInterruptsAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 79
       },
       () => -EINTR,
     )
@@ -249,7 +250,8 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
       dispatcher,
       () => {
         canceledAttempts++
-        throw new RestartError(RestartClass.SYS)
+        if (canceledAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 80
       },
       () => -EINTR,
     )

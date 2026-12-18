@@ -3658,8 +3658,9 @@ runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
   `2` waits until `deadline_ns` on `CLOCK_REALTIME`, then returns `ETIMEDOUT`. The deadline is
   converted to the monotonic clock when the wait starts, so setting the clock later does not move
   it. A unit that is ready is taken even when the deadline has passed or a signal is pending.
-- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` only a handler
-  without `SA_RESTART` does. A handler may post the semaphore its own thread waits on.
+- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` the first handler
+  that runs decides: the wait goes on only if that handler has `SA_RESTART`. A `pthread_cancel`
+  ends the wait in both modes. A handler may post the semaphore its own thread waits on.
 - `sem_post` adds one unit and wakes every waiter. One takes the unit and the others wait again, in
   no particular order. At `SEM_VALUE_MAX` (`0x7fffffff`) it returns `EOVERFLOW`. It works on a full
   filesystem: when a running program or another reader pins the file's old contents, the copy the
