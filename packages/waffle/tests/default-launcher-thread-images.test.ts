@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { enterClaimedReleases } from "../core/control/bootstrap-claim.js"
 import { parkLaneStopAck } from "../core/control/park-lane.js"
-import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
+import { MAX_ONLINE_CPUS, MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
 import { JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
 import type { createRuntime } from "../index.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
@@ -132,6 +132,31 @@ test("operation diagnostics keep a running thread's row owned until its Worker s
   await settled(command)
   expect(diagnosticTids("owned")).toBe("")
   expect(diagnosticTids("departed")).toBe("1,2")
+})
+
+test("operation diagnostics give every image of a pool sized to the CPU count its own row", async () => {
+  // A pool of one thread per reported CPU, as `git grep` starts, all alive beside main at once.
+  const pool = Array.from({ length: MAX_ONLINE_CPUS }, () => spawnThread).flat()
+  const images = MAX_ONLINE_CPUS + 1
+  const command = await start(
+    { initial: pool.concat(wait32(NEVER)), secondary: wait32(NEVER) },
+    { observeOperations: true },
+  )
+  const recorded = () => {
+    const diagnostics = program.runtime.operationDiagnostics()
+    if (diagnostics.status !== "recording") return diagnostics.status
+    return `${diagnostics.owned.length} owned, ${diagnostics.skippedImages} skipped`
+  }
+  // Every image has enrolled once the rows plus refusals account for all of them.
+  await eventually(() => {
+    const diagnostics = program.runtime.operationDiagnostics()
+    if (diagnostics.status !== "recording") return diagnostics.status
+    return diagnostics.owned.length + diagnostics.skippedImages
+  }, images)
+  expect(recorded()).toBe(`${images} owned, 0 skipped`)
+  expect((await command.kill()).exit).toMatchObject({ kind: "signaled", code: SIGKILL })
+  await settled(command)
+  expect(recorded()).toBe("0 owned, 0 skipped")
 })
 
 test("a kill wakes every image parked in a memory wait, so each unwinds", async () => {

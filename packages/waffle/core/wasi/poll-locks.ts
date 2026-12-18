@@ -813,7 +813,10 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
 }
 
 export interface PreparedPollOptions extends InterruptibleImportOptions {
-  /** Ready descriptors win over a pending signal, as under `ppoll`'s temporary mask. */
+  /**
+   * Ready descriptors win over a pending signal though the guest has no dispatcher, as under
+   * `ppoll`'s temporary mask. With a dispatcher they always do.
+   */
   readonly readyBeforeSignal?: boolean
 }
 
@@ -827,6 +830,8 @@ export function waitPreparedPoll(
   prepared: PreparedPoll,
   options?: PreparedPollOptions,
 ): number {
+  const readyBeforeSignal =
+    options?.readyBeforeSignal === true || state.opts.signalDispatcher?.hasDispatcher === true
   return runInterruptibleImport(
     state.opts.signalDispatcher,
     () => {
@@ -839,7 +844,7 @@ export function waitPreparedPoll(
         prepared.clocks,
         prepared.subscriptions,
         attemptReady,
-        options?.readyBeforeSignal === true,
+        readyBeforeSignal,
       )
       // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
       // a handler (EINTR) and resuming the wait, even when another thread took the signal first.

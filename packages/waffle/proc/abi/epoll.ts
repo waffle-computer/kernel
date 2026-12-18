@@ -204,7 +204,7 @@ function waitEpollBlocking(
   deadlineNs: bigint | undefined,
   callerFlags: number,
   readNow: (clockId: SupportedClock) => bigint,
-  masked: boolean,
+  readyBeforeSignal: boolean,
 ): WaitLoopOutcome<EpollWaitPollResult> {
   const watchToken = events.nextWaitToken()
   let enrolled = false
@@ -218,7 +218,7 @@ function waitEpollBlocking(
     checkFatal: host.checkFatal ?? host.checkActive,
     parkIfStopped: host.parkIfStopped,
     isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
-    readyBeforeSignal: masked,
+    readyBeforeSignal,
     deadlineNs,
     nowMonoNs: () => readNow(CLOCK_MONOTONIC),
     probe: () => {
@@ -252,7 +252,6 @@ interface EpollWaitCall {
   readonly maxevents: number
   readonly timeoutNs: bigint
   readonly outCountPtr: number
-  /** Under a temporary mask, events that are already ready win over a pending signal. */
   readonly masked: boolean
 }
 
@@ -281,7 +280,7 @@ function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWai
         deadlineNs,
         callerFlags,
         readNow,
-        call.masked,
+        call.masked || host.signalBackend.dispatcher?.hasDispatcher === true,
       )
       if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
       return waited
@@ -352,5 +351,8 @@ export function runEpollPwait(
     masked: mask.previous !== undefined,
   })
   if (result === -EINTR && host.hasPendingLanding()) return FORK_LANDING_PENDING
+  // Delivery waits until the reply is written. Without a mask to restore it happens here, so a
+  // descriptor that is always ready cannot keep a thread's signal waiting.
+  if (mask.previous === undefined) host.signalBackend.dispatcher?.dispatchAfterEffect()
   return leaveTemporaryMask(host.signalBackend, mask.previous, result)
 }
