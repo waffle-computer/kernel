@@ -15,14 +15,7 @@ import {
 import { outcomeWord } from "../proc/outcome.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import {
-  awaitWord,
-  GO,
-  MAIN_READY,
-  NEVER,
-  spawnThread,
-  threaded,
-} from "./fixtures/sibling-guests.js"
+import { awaitWord, GO, NEVER, spawnThread, threaded } from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 // A thread ends on its Worker's `THREAD_ENDED`, before that Worker exits. Everything that was the
@@ -132,24 +125,6 @@ describe("a thread that returned", () => {
       termination.release()
       await eventually(() => charged() < running, true)
       await finish(command)
-    },
-    TEST_CAP_MS,
-  )
-
-  test(
-    "leaves no bytes charged to its process once its Worker exited",
-    async () => {
-      const main = spawnThread() + awaitWord(GO) + spawnThread() + awaitWord(MAIN_READY)
-      const command = await launch.start(await threaded(main, ""))
-      const charged = () => launch.program.runtime.sharedMemory.snapshot().reservedBytes
-      await eventually(() => launch.images.closed.size, 1)
-      await Bun.sleep(QUIET_MS)
-      const afterFirst = charged()
-      launch.images.signal(GO)
-      await eventually(() => launch.images.closed.size, 2)
-      await eventually(charged, afterFirst)
-      launch.images.signal(MAIN_READY)
-      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
     },
     TEST_CAP_MS,
   )

@@ -66,7 +66,7 @@ test(
       images.signal(GO)
       await eventually(() => images.word(MAIN_READY), 1)
       await eventually(() => images.closed.size, rounds * THREADS)
-      expect(images.launches).toHaveLength(rounds * THREADS)
+      expect(images.tids.size).toBe(rounds * THREADS)
       await eventually(() => lanes.size, before)
     }
     await runRound(1)
