@@ -2,6 +2,7 @@ import { MAIN_IMAGE } from "../../core/control/park-lane.js"
 import type { ProcRow, ProcTaskGroup } from "../../proc/directory/procfs-rows.js"
 import { ProcLoad } from "./proc-load.js"
 import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
+import { clockTicks, MICROS_PER_TICK } from "../../core/control/clock-ticks.js"
 import type { TtyTableView } from "../../proc/tty/table.js"
 import type { ExecutionActivity, ExecutionCounts } from "../transport/execution-activity.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -18,6 +19,10 @@ type ProcRows = typeof import("../../proc/directory/procfs-rows.js")
 const EMPTY_BYTES = new Uint8Array(0)
 /** Continuous thread churn cannot pin the filesystem Worker in a synchronous read. */
 const MAX_CAPTURE_ATTEMPTS = 8
+
+function usedTicks(micros: number): number {
+  return Math.floor(micros / MICROS_PER_TICK)
+}
 
 /** A working directory that was removed names no path, which link text shows as deleted. */
 function unlinkedDirectory(error: unknown): undefined {
@@ -63,8 +68,8 @@ interface TaskView {
  * Each root's process directory is mapped here read-only while the root lives.
  */
 export class ProcfsSource implements ProcfsHooks {
-  /** Final CPU counts by slot. Each retired root folds into the same bounded array. */
-  private readonly retiredTicks: number[] = []
+  /** Final CPU microseconds by slot. Each retired root folds into the same bounded array. */
+  private readonly retiredCpu: number[] = []
   private readonly load: ProcLoad
   private readonly directories = new Map<number, SharedArrayBuffer>()
   /** Loaded with the first root, so a page that runs no process never loads it. */
@@ -77,10 +82,10 @@ export class ProcfsSource implements ProcfsHooks {
     private readonly contexts: FsContextTable,
     private readonly left = new Map<ContextKey, ProcIdentity>(),
     private readonly ttyTables?: ReadonlyMap<ContextKey, TtyTableView>,
-    clock: BootClock = bootClock,
+    private readonly clock: BootClock = bootClock,
     private readonly activity?: Pick<
       ExecutionActivity,
-      "counts" | "taskParked" | "secondary" | "writer"
+      "counts" | "taskParked" | "secondary" | "writer" | "runningTicks"
     >,
   ) {
     this.load = new ProcLoad(clock, () => this.taskCounts().running)
@@ -90,7 +95,7 @@ export class ProcfsSource implements ProcfsHooks {
   /** Map `root`'s process directory, or drop it with `null`. */
   async setDirectory(root: number, directory: SharedArrayBuffer | null): Promise<void> {
     const previous = this.directories.get(root)
-    if (previous && previous !== directory) this.rows?.addSlotTicks(previous, this.retiredTicks)
+    if (previous && previous !== directory) this.rows?.addSlotCpu(previous, this.retiredCpu)
     if (!directory) {
       this.directories.delete(root)
       if (!this.directories.size) this.load.stop()
@@ -105,7 +110,7 @@ export class ProcfsSource implements ProcfsHooks {
   /** Drop every mapping, as the kernel Worker stops. */
   clear(): void {
     this.load.stop()
-    this.retiredTicks.length = 0
+    this.retiredCpu.length = 0
     this.directories.clear()
     this.left.clear()
   }
@@ -121,14 +126,36 @@ export class ProcfsSource implements ProcfsHooks {
   }
 
   cpuTicks(cpus: number): number[] {
-    const ticks = Array<number>(cpus).fill(0)
-    for (const [slot, count] of this.retiredTicks.entries()) {
+    const micros = Array<number>(cpus).fill(0)
+    for (const [slot, used] of this.retiredCpu.entries()) {
       const cpu = slot % cpus
-      ticks[cpu] = ticks[cpu]! + count
+      micros[cpu] = micros[cpu]! + used
     }
+    const now = this.clock.sinceBoot()
+    const running = this.activity?.runningTicks(now)
     for (const directory of this.directories.values())
-      this.rows?.addSlotTicks(directory, ticks, cpus)
-    return ticks
+      this.addDirectoryCpu(directory, micros, cpus, running, now)
+    return micros.map((used) => Math.floor(used / MICROS_PER_TICK))
+  }
+
+  /** Finished time from the slots, and what each live image has run since its last wait. */
+  private addDirectoryCpu(
+    directory: SharedArrayBuffer,
+    micros: number[],
+    cpus: number,
+    running: RunningTicks | undefined,
+    now: number,
+  ): void {
+    const rows = this.rows
+    if (!rows) return
+    rows.addSlotCpu(directory, micros, cpus)
+    if (!running?.size) return
+    for (const row of rows.captureProcRows(directory, true)) {
+      if (row.state === rows.ProcState.ZOMBIE) continue
+      const cpu = row.slot % cpus
+      const age = ageTicks(now, this.contextOf(rows, row.contextKey)?.started)
+      micros[cpu] = micros[cpu]! + currentTicks(running, row.contextKey, age) * MICROS_PER_TICK
+    }
   }
 
   loadAverages(): string {
@@ -300,8 +327,9 @@ export class ProcfsSource implements ProcfsHooks {
           ppid: anchor.pid,
           contextKey: fork.child.contextKey,
           // The child borrows the parent's execution image until exec, never its CPU history.
-          userTicks: 0,
-          childTicks: 0,
+          cpuMicros: 0,
+          childCpuMicros: 0,
+          contextKeys: [],
         }
       : anchor
     const view = this.viewOf(rows, row, (pid) => rows.captureProcRow(directory, pid))
@@ -314,6 +342,18 @@ export class ProcfsSource implements ProcfsHooks {
         : this.activity?.secondary(anchor.taskContextKey, anchor.tid)
     if (anchor.tid !== anchor.taskRow && !lane) return undefined
     return { row, leader: view, task, lane, state }
+  }
+
+  /** Finished time and the current stretches, none of them longer than the process is old. */
+  private liveTicks(row: ProcTaskGroup, leader: RowView): number {
+    const used = usedTicks(row.cpuMicros)
+    const now = this.clock.sinceBoot()
+    const running = this.activity?.runningTicks(now)
+    if (!running?.size) return used
+    const age = ageTicks(now, leader.identity?.started)
+    let current = 0
+    for (const key of row.contextKeys) current += currentTicks(running, key, age)
+    return used + current
   }
 
   private readonly render = (
@@ -331,8 +371,8 @@ export class ProcfsSource implements ProcfsHooks {
       pgid: row.pgid,
       sid: row.sid,
       state,
-      userTicks: row.userTicks,
-      childTicks: row.childTicks,
+      userTicks: zombie ? usedTicks(row.cpuMicros) : this.liveTicks(row, leader),
+      childTicks: usedTicks(row.childCpuMicros),
       // Only images hosted on the leader's row publish to its linear-memory sample.
       memoryPages: zombie || row.taskRow !== row.pid ? 0 : row.memoryPages,
       terminal: this.terminal(rows, directory, row, leader),
@@ -453,6 +493,21 @@ export class ProcfsSource implements ProcfsHooks {
       if (!named.has(contextKey) && !reserved.has(identity.taskPid)) this.left.delete(contextKey)
     }
   }
+}
+
+/** The current stretch of each live image, in ticks, by the image's context. */
+type RunningTicks = ReadonlyMap<ContextKey, readonly number[]>
+
+/** How long ago a process started, in ticks. */
+function ageTicks(now: number, started = 0): number {
+  return Math.max(0, clockTicks(now - started))
+}
+
+/** The current stretches of one context's images, none longer than its process is old. */
+function currentTicks(running: RunningTicks, key: ContextKey, age: number): number {
+  let current = 0
+  for (const ticks of running.get(key) ?? []) current += Math.min(age, ticks)
+  return current
 }
 
 function identityOf(proc: Readonly<FsContext>): ProcIdentity {

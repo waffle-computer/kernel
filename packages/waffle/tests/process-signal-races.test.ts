@@ -289,7 +289,7 @@ function execRace(tagged: boolean, mask: bigint) {
   const admission = { key: 2, parkLane: new SharedArrayBuffer(PARK_LANE_BYTES) }
   const sibling = threads.bindThread(threads.reserveThread(handle, generation), admission, mask)
   threads.grantPermit(sibling.key)
-  return { transport, seal: () => threads.sealExec(handle, sibling.key, generation) }
+  return { transport, seal: () => threads.sealExec(handle, sibling.key, generation, 0n, 0) }
 }
 
 function takeAcrossExec(state: ControlCells, seal: () => void): number {
