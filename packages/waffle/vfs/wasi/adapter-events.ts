@@ -11,9 +11,10 @@ import type {
   TimerfdSpecResult,
 } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { DescriptorSlotChanged } from "../../core/relay/endpoint.js"
 import { atomicsStore } from "../../proc/intrinsics/core.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
-import { isVfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import {
@@ -101,6 +102,14 @@ export function createVfsEventAdapter(
   >()
   const resolveOpen = (handle: FileHandle) =>
     blockingTargets.get(handle) ?? host.inspectOpen(handle)
+  /**
+   * The WASI errno of a refused request on `fd`. A call that named `fd` in its grant scope starts
+   * again on the replacement; the others get `ESTALE` and look the descriptor up themselves.
+   */
+  const refusal = (fd: number, errno: number): number => {
+    if (errno === Errno.ESTALE && client.holdsDescriptor(fd)) throw new DescriptorSlotChanged()
+    return posixToWasiErrno(errno)
+  }
 
   return {
     eventNotifyWord: () =>
@@ -138,7 +147,7 @@ export function createVfsEventAdapter(
           expectedIncarnation: info.slotIncarnation ?? 0,
           watchToken,
         })
-        if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), value: 0n }
+        if (reply.errno !== 0) return { errno: refusal(info.fd, reply.errno), value: 0n }
         return { errno: 0, value: BigInt.asUintN(64, reply.res) }
       } catch (err) {
         return { errno: mapErrno(err), value: 0n }
@@ -156,7 +165,7 @@ export function createVfsEventAdapter(
           info.slotIncarnation ?? 0,
           watchToken,
         )
-        return reply.errno === 0 ? 0 : posixToWasiErrno(reply.errno)
+        return reply.errno === 0 ? 0 : refusal(info.fd, reply.errno)
       } catch (err) {
         return mapErrno(err)
       }
@@ -254,7 +263,7 @@ export function createVfsEventAdapter(
           expectedIncarnation: info.slotIncarnation ?? 0,
           watchToken,
         })
-        if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), value: 0n }
+        if (reply.errno !== 0) return { errno: refusal(info.fd, reply.errno), value: 0n }
         return { errno: 0, value: BigInt.asUintN(64, reply.res) }
       } catch (err) {
         return { errno: mapErrno(err), value: 0n }
@@ -293,7 +302,7 @@ export function createVfsEventAdapter(
           expectedIncarnation: info.slotIncarnation ?? 0,
           watchToken,
         })
-        if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), ofdId: 0n, mask: 0n }
+        if (reply.errno !== 0) return { errno: refusal(info.fd, reply.errno), ofdId: 0n, mask: 0n }
         const meta = decodeSignalfdMeta(reply.payload)
         return {
           errno: 0,
@@ -319,7 +328,7 @@ export function createVfsEventAdapter(
           },
           callerFlags,
         )
-        if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), events: 0 }
+        if (reply.errno !== 0) return { errno: refusal(info.fd, reply.errno), events: 0 }
         if (reply.payload.byteLength >= SIGNALFD_META_BYTES) {
           const meta = decodeSignalfdMeta(reply.payload)
           return {

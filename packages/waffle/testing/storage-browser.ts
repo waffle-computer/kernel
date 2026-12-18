@@ -11,7 +11,7 @@ import {
 } from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
-import type { RootedFilesystem } from "../vfs/public/types.js"
+import type { RootedFilesystem, WorkspacesApi } from "../vfs/public/types.js"
 import { OwnerLossReason, VfsError, type OwnerLoss, VfsErrorCode } from "../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
@@ -554,6 +554,23 @@ const PEER_COUNT = 8
 // Each writable catalog mount spawns one transient catalog durability-proof worker and one isolated volume worker.
 const WORKERS_PER_CATALOG_MOUNT = 2
 
+/** Enough for a create in WebKit to find every handle held, mostly by a stopping I/O Worker. */
+const CREATE_ROUNDS = 5
+const CREATES_TOGETHER = 2
+
+/** Create several workspaces at once, fail with every refusal, and remove what was created. */
+async function createTogether(api: WorkspacesApi): Promise<void> {
+  const results = await Promise.allSettled(
+    Array.from({ length: CREATES_TOGETHER }, (_, index) => api.create({ name: `peer-${index}` })),
+  )
+  const refusals: string[] = []
+  for (const result of results) {
+    if (result.status === "fulfilled") await api.remove(result.value.id)
+    else refusals.push(String(result.reason))
+  }
+  check(refusals.length === 0, `Creating workspaces together failed: ${refusals.join("; ")}`)
+}
+
 async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Promise<void> {
   let launches = 0
   const fs = new SharedFilesystem({
@@ -653,6 +670,16 @@ const workspaceCases: readonly WorkspaceCase[] = [
       } finally {
         for (const id of created) await api.remove(id).catch(() => {})
       }
+    },
+  },
+  {
+    label: "workspaces created together wait for each other's handles",
+    workspaces: 0,
+    async run(_open, _measure, _workspace, fixture) {
+      const api = createOpfsWorkspacesApi({
+        opfsSource: { worker: fixture(0).filesystemWorkerURL },
+      })
+      for (let round = 0; round < CREATE_ROUNDS; round++) await createTogether(api)
     },
   },
   {

@@ -47,6 +47,7 @@ import {
   directorySlots,
   reserveDirectoryProcess,
 } from "../../dist/proc/directory.js"
+import { CHILD_LIMIT_MS } from "../subprocess-caps.ts"
 import { allocateOwnerRequestArea, OWNER_DOORBELL_BYTES } from "../../dist/proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../../dist/proc/owner/message-types.js"
 import { ProcessOwnerService } from "../../dist/proc/owner/service.js"
@@ -120,6 +121,12 @@ function checkStale(cells: Cells): void {
   }
 }
 
+/**
+ * The longest wait for one message or event. It only catches a hang: a Worker's start can wait
+ * seconds for a core. It ends before the test kills this process, so the error says what was missing.
+ */
+const WAIT_LIMIT_MS = CHILD_LIMIT_MS * 0.75
+
 /** Owns only this test's worker, two ports, listeners and bounded response timer. */
 class Guest {
   readonly channel = new MessageChannel()
@@ -178,7 +185,10 @@ class Guest {
     if (this.failure) return Promise.reject(this.failure)
     assert.equal(this.pending, undefined, "only one response waiter per guest")
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.fail(new Error("Node worker response timed out")), 3_000)
+      const timer = setTimeout(
+        () => this.fail(new Error("Node worker response timed out")),
+        WAIT_LIMIT_MS,
+      )
       this.pending = { resolve, reject, timer }
     })
   }
@@ -497,7 +507,7 @@ async function broker(): Promise<void> {
           const timer = setTimeout(() => {
             pendingNotice = undefined
             reject(new Error("broker notice timed out"))
-          }, 3_000)
+          }, WAIT_LIMIT_MS)
           pendingNotice = { resolve, reject, timer }
         })
   let stopQuiescent: (() => void) | undefined
@@ -529,7 +539,7 @@ async function broker(): Promise<void> {
     const safe = new Promise<void>((resolve, reject) => {
       quiescentTimer = setTimeout(
         () => reject(new Error("broker child did not become quiescent")),
-        3_000,
+        WAIT_LIMIT_MS,
       )
       stopQuiescent = supervisor.onProcessQuiescent((event) => {
         if (event.pid === pid) resolve()
