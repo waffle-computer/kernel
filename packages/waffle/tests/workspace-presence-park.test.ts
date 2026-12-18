@@ -46,10 +46,13 @@ class StoragePage {
       {
         locks: storage.locks as unknown as LockManager,
         lifecycle: this.lifecycle,
+        ledBefore: () => true,
+        rememberLed: () => {},
         channel: (channel, receive) => hub.open(this, channel, receive),
         newId: () => name,
         revision: PRESENCE_REVISION,
         probeWindowMs: ENDLESS_MS,
+        quietWindowMs: 30,
         suspendedLeaderMs: 5_000,
         livenessRetryMs: 2,
       },
