@@ -1,5 +1,4 @@
 import { Wasi, type FileSystem } from "../../core"
-import { withoutResizableBuffer } from "./memory-conversion.js"
 
 const encoder = new TextEncoder()
 const ALL = (1n << 29n) - 1n
@@ -63,7 +62,6 @@ export function atomicHost(fs: FileSystem, preopens: Record<string, string> = { 
     sleep() {},
   })
   const memory = new WebAssembly.Memory({ initial: 4 })
-  withoutResizableBuffer(memory)
   wasi.start({ exports: { memory, _start() {} } } as unknown as WebAssembly.Instance)
   const calls = wasi.imports(module).wasi_snapshot_preview1 as Record<
     string,

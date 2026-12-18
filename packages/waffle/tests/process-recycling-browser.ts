@@ -12,6 +12,8 @@ import {
 } from "./start-failure-quiet-browser.js"
 import { browserFdKindWithoutProcess, browserPipeFilestat } from "./pipe-filestat-browser.js"
 import type { HeldPipeRequest } from "./fixtures/pipe-stop.js"
+import { publishPages, type PublishRequest } from "./fixtures/memory-publish.js"
+import { browserMemoryViewGrowth, browserPrivateMemoryGrowth } from "./memory-views-browser.js"
 import {
   browserPipeRegistryReuse,
   browserPipeStop,
@@ -182,8 +184,15 @@ export function installProcessTestWorker(): void {
   let client: WorkerProcessClient | undefined
   let captured: ReturnType<typeof workerProcessState> | undefined
   let poisoned: ReturnType<typeof poisonProcessIntrinsics> | undefined
-  globalThis.onmessage = async (event: MessageEvent<Request | HeldPipeRequest>) => {
+  globalThis.onmessage = async (
+    event: MessageEvent<Request | HeldPipeRequest | PublishRequest>,
+  ) => {
     const request = event.data
+    if (request.operation === "publish-memory") {
+      send("ready")
+      publishPages(request)
+      return
+    }
     if (request.operation === "hold") {
       await holdPipeWrite(request).catch((error: unknown) => send(String(error)))
       return
@@ -920,6 +929,16 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       label: "pipe registry: retired pipes return cells through a grown clone",
       standalone: true,
       run: async () => browserPipeRegistryReuse(),
+    },
+    {
+      label: "memory views: a page another thread just added is in reach",
+      standalone: true,
+      run: browserMemoryViewGrowth,
+    },
+    {
+      label: "memory views: a page a private memory just added is in reach",
+      standalone: true,
+      run: browserPrivateMemoryGrowth,
     },
     {
       label: "pipe recovery after a Worker stops before publication",
