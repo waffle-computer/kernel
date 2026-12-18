@@ -106,7 +106,7 @@ export function lengthFollowingViewMessage(findings: readonly LengthFollowingVie
     "- memoryViews(memory) from core/memory-views.ts, or wasmMemoryBytes(memory), for guest memory.",
     "- new View(buffer, offset, length) for a growable buffer, made again once it must reach",
     "  further, as PipePublicationRegistry.cellWords does.",
-    "Only core/memory-views.ts calls toResizableBuffer(), and only for a shared memory.",
+    "Only core/memory-views.ts calls toResizableBuffer(): in Bun a private memory must not be resized.",
   ].join("\n")
 }
 

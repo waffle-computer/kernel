@@ -13,7 +13,7 @@ import {
 import { browserFdKindWithoutProcess, browserPipeFilestat } from "./pipe-filestat-browser.js"
 import type { HeldPipeRequest } from "./fixtures/pipe-stop.js"
 import { publishPages, type PublishRequest } from "./fixtures/memory-publish.js"
-import { browserMemoryViewGrowth } from "./memory-views-browser.js"
+import { browserMemoryViewGrowth, browserPrivateMemoryGrowth } from "./memory-views-browser.js"
 import {
   browserPipeRegistryReuse,
   browserPipeStop,
@@ -934,6 +934,11 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       label: "memory views: a page another thread just added is in reach",
       standalone: true,
       run: browserMemoryViewGrowth,
+    },
+    {
+      label: "memory views: a page a private memory just added is in reach",
+      standalone: true,
+      run: browserPrivateMemoryGrowth,
     },
     {
       label: "pipe recovery after a Worker stops before publication",

@@ -8,7 +8,26 @@ export interface MemoryViews {
   range(ptr: number, length: number): Uint8Array
 }
 
+export interface MemoryViewOptions {
+  /** Keep one resizable buffer for a private memory. The default is what the engine does safely. */
+  readonly resizePrivateMemory?: boolean
+}
+
 const hosts = new WeakMap<WebAssembly.Memory, MemoryViews>()
+
+/**
+ * Whether a private memory gets one buffer that grows in place. That saves a new buffer object for
+ * each growth, which costs JavaScriptCore up to 0.4 ms.
+ *
+ * Not in Bun: in Bun 1.4.4 any view of a resizable private memory can crash the process, even one
+ * with an explicit length, because JavaScriptCore counts references to the buffer without a lock.
+ * Remove this exception when the Bun release Waffle pins contains the engine's fix. WebKit has the
+ * same unsafe code. It has not crashed in our runs, and Safari itself was not tested; if it does
+ * crash, make this `false` for every engine.
+ *
+ * Bun's global can be neither replaced nor deleted, so a guest cannot turn this on there.
+ */
+const RESIZE_PRIVATE_MEMORY = typeof (globalThis as { Bun?: unknown }).Bun === "undefined"
 
 /** What shows that a memory has outgrown the kept views. */
 const GrowthSign = {
@@ -16,7 +35,7 @@ const GrowthSign = {
   EMPTY_VIEW: 0,
   /** Growth makes the same buffer longer, in every thread at once. */
   NEW_LENGTH: 1,
-  /** Growth replaces the buffer, or makes it longer if the embedder made the memory resizable. */
+  /** Growth replaces the buffer or makes it longer, and only `memory.buffer` tells which. */
   NEW_BUFFER: 2,
 } as const
 type GrowthSign = (typeof GrowthSign)[keyof typeof GrowthSign]
@@ -32,19 +51,19 @@ function isShared(buffer: MemoryBuffer): boolean {
 }
 
 /**
- * A shared memory's one growable buffer, where the engine has them. Its length is right the moment
- * any thread grows the memory, and it saves a new buffer object for each growth, which
- * JavaScriptCore charges at the memory's full size and may collect garbage for.
- *
- * Do not convert a private memory too, although that would save about 0.2 ms for each growth in
- * Bun: in Bun 1.4.4 any view of a resizable private memory can crash the process, even one with
- * an explicit length. Once JavaScriptCore counts those references safely, it can have one buffer
- * as well.
+ * One buffer for the memory's whole life, where the engine has them and handles them safely. The
+ * length of a shared one is right the moment any thread grows the memory.
  */
-function lastingBuffer(memory: ConvertibleMemory): MemoryBuffer {
+function lastingBuffer(memory: ConvertibleMemory, resizePrivateMemory: boolean): MemoryBuffer {
   const buffer: MemoryBuffer = memory.buffer
-  if (!isShared(buffer) || buffer.growable) return buffer
-  return memory.toResizableBuffer?.() ?? buffer
+  if (buffer.growable || buffer.resizable) return buffer
+  if (!isShared(buffer) && !resizePrivateMemory) return buffer
+  try {
+    return memory.toResizableBuffer?.() ?? buffer
+  } catch {
+    // Chromium and Firefox refuse a memory without a maximum.
+    return buffer
+  }
 }
 
 function growthSign(buffer: MemoryBuffer): GrowthSign {
@@ -53,14 +72,17 @@ function growthSign(buffer: MemoryBuffer): GrowthSign {
 }
 
 /**
- * The views of `memory`, one set per memory.
+ * The views of `memory`, one set per memory: the first call's options decide for all.
  *
  * Every view has an explicit length. One that follows a growable buffer's length would need no
  * check here, but JavaScriptCore counts references to such a buffer without a lock while its
  * optimizing compiler reads the view's length, and can free a buffer that is still in use. See
  * docs/shared-memory.md.
  */
-export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
+export function memoryViews(
+  memory: WebAssembly.Memory,
+  { resizePrivateMemory = RESIZE_PRIVATE_MEMORY }: MemoryViewOptions = {},
+): MemoryViews {
   const existing = hosts.get(memory)
   if (existing) return existing
   let buffer: MemoryBuffer
@@ -90,7 +112,7 @@ export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
     bind(current)
   }
 
-  bind(lastingBuffer(memory))
+  bind(lastingBuffer(memory, resizePrivateMemory))
   const views: MemoryViews = {
     bytes: () => {
       refresh()

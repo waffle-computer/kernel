@@ -2,13 +2,16 @@ import { afterAll, expect, test } from "bun:test"
 import { memoryViews } from "../core/memory-views.ts"
 import { wasmMemoryByteLengthReader } from "../proc/intrinsics.ts"
 import { replaceNativeProperty } from "./fixtures/native-property.ts"
+import { missedPrivatePages } from "./fixtures/memory-private-growth.ts"
 import { publishRequest, readPublishedPages } from "./fixtures/memory-publish.ts"
-import { makeResizable } from "./fixtures/resizable-memory.ts"
+import { makeResizable, type ConvertibleMemory } from "./fixtures/resizable-memory.ts"
 
 const PAGE = 65536
 const MARK = 42
 /** Enough growths for the engine to optimize the reader while another thread keeps growing. */
 const REMOTE_GROWTHS = 2000
+/** Few, because Bun can crash once it optimizes code that uses a resizable private memory. */
+const PRIVATE_GROWTHS = 20
 
 const grower = new Worker(new URL("./fixtures/memory-grow-worker.ts", import.meta.url).href)
 afterAll(() => grower.terminate())
@@ -31,10 +34,14 @@ function expectWholeMemory(memory: WebAssembly.Memory, pages: number): void {
   expect(() => views.range(size, 1)).toThrow(RangeError)
 }
 
-for (const shared of [false, true])
-  test(`the views cover each page added by this thread, shared=${shared}`, () => {
+for (const { shared, resizePrivateMemory } of [
+  { shared: true, resizePrivateMemory: false },
+  { shared: false, resizePrivateMemory: false },
+  { shared: false, resizePrivateMemory: true },
+])
+  test(`the views cover each page added by this thread, shared=${shared}, resize=${resizePrivateMemory}`, () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared })
-    const views = memoryViews(memory)
+    const views = memoryViews(memory, { resizePrivateMemory })
     expect(memoryViews(memory)).toBe(views)
     const kept = views.bytes()
     expect(views.bytes()).toBe(kept)
@@ -47,16 +54,49 @@ for (const shared of [false, true])
     views.bytes()[PAGE] = MARK
     expect(new Uint8Array(memory.buffer)[PAGE]).toBe(MARK)
     // A kept view never follows the memory: it stays as long as it was, or is detached.
-    expect(kept.byteLength).toBe(shared ? PAGE : 0)
+    expect(kept.byteLength).toBe(shared || resizePrivateMemory ? PAGE : 0)
   })
 
-test("a private memory keeps its fixed-length buffer", () => {
+test("in Bun a private memory keeps its fixed-length buffer", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
   const { buffer } = memory
   expect(memoryViews(memory).bytes().buffer).toBe(buffer)
   expect(memory.buffer).toBe(buffer)
   expect(Reflect.get(buffer, "resizable")).toBe(false)
 })
+
+test("a private memory made resizable keeps one buffer until its embedder fixes the length", () => {
+  const memory: ConvertibleMemory = new WebAssembly.Memory({ initial: 1, maximum: 3 })
+  const { buffer } = memoryViews(memory, { resizePrivateMemory: true }).bytes()
+  expect(Reflect.get(buffer, "resizable")).toBe(true)
+  memory.grow(1)
+  expect(memoryViews(memory).bytes().buffer).toBe(buffer)
+  const fixed = memory.toFixedLengthBuffer?.()
+  expectWholeMemory(memory, 2)
+  expect(memoryViews(memory).bytes().buffer).toBe(fixed!)
+  memory.grow(1)
+  expectWholeMemory(memory, 3)
+})
+
+test("a private memory the engine refuses to make resizable keeps its fixed-length buffer", () => {
+  const memory: ConvertibleMemory = new WebAssembly.Memory({ initial: 1 })
+  memory.toResizableBuffer = () => {
+    throw new TypeError("Memory must have a maximum")
+  }
+  const { buffer } = memory
+  expect(memoryViews(memory, { resizePrivateMemory: true }).bytes().buffer).toBe(buffer)
+  memory.grow(1)
+  expectWholeMemory(memory, 2)
+})
+
+for (const resizePrivateMemory of [false, true])
+  test(`an import reaches pages its guest or it just added, resize=${resizePrivateMemory}`, async () => {
+    for (const maximum of [undefined, 2 * PRIVATE_GROWTHS + 1]) {
+      const memory = new WebAssembly.Memory({ initial: 1, maximum })
+      const missed = await missedPrivatePages(memory, PRIVATE_GROWTHS, { resizePrivateMemory })
+      expect(missed).toBe(0)
+    }
+  })
 
 test("a shared memory keeps one growable buffer, and growth needs no new one", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true })

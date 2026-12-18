@@ -40,11 +40,14 @@ Give every typed array and `DataView` over a growable buffer an explicit length,
 For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)` in `packages/waffle/core/memory-views.ts` at each use, and do not keep what they return across a guest callback or a wait:
 
 - A shared memory keeps one growable buffer for its whole life. Its `byteLength` is current as soon as any thread has grown the memory, so each call compares that length with the kept view's. An address in a page that another thread just added is always in reach.
-- A private memory keeps its fixed-length buffer. Growth detaches it, which empties the kept view, and the next call takes the new `memory.buffer`.
+- A private memory also keeps one resizable buffer, except in Bun. Each call compares `memory.buffer` and its length with the kept view's. Chromium and Firefox refuse to make a memory without a maximum resizable, so that one keeps its fixed-length buffer.
+- In Bun a private memory keeps its fixed-length buffer. Growth detaches it, which empties the kept view, and the next call takes the new `memory.buffer`.
 
-Neither adds backing: every buffer and view is over the memory's own pages.
+None of them adds backing: every buffer and view is over the memory's own pages.
 
-A private memory pays for its fixed buffer when it grows. JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes about 0.2 ms longer in Bun. A program that grows in larger steps pays it less often. Once JavaScriptCore counts the references safely, a private memory can keep one resizable buffer too.
+Bun is the exception because no view of a resizable private memory is safe there. The price is paid when such a memory grows: JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes about 0.2 ms longer in Bun. A program that grows in larger steps pays it less often. The exception can go when the Bun release Waffle pins contains the engine's fix.
+
+WebKit has the same unsafe code as Bun. A page that repeated the use that crashes Bun did not crash WebKit 27.2 in 40 runs with private memory, and Safari itself was not tested. Waffle keeps the resizable buffer in WebKit because a new buffer for each growth took 0.3 to 0.4 ms there, against about 4 µs. If WebKit does crash, set `RESIZE_PRIVATE_MEMORY` in `memory-views.ts` to `false` for every engine.
 
 In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a JavaScript function in which another thread's growth became visible. It is current again when the next function starts, so it always covers an address passed to an import. Do not read an address out of shared memory and use `memory.buffer` for it in the same function: use `memoryViews`.
 
