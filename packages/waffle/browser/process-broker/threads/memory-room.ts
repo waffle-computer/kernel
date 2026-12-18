@@ -1,9 +1,9 @@
 import {
   SharedMemoryAdmissionError,
   SharedMemoryRefusalKind,
-} from "../../memory/shared-memory-refusal.ts"
-import { outOfMemory } from "../../proc/start-failure.ts"
-import type { ReadyWorkerPool } from "./worker-pool.js"
+} from "../../../memory/shared-memory-refusal.ts"
+import { outOfMemory } from "../../../proc/start-failure.ts"
+import type { ReadyWorkerPool } from "../worker-pool.js"
 
 /** The ledger or the platform had no room for an image's memory; a stop can make room. */
 export function noRoom(error: unknown): boolean {

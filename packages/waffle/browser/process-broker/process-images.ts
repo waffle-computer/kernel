@@ -107,7 +107,7 @@ import {
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
 import { launchRoom, preview1Launch } from "../../programs/preview1.js"
-import { idleRoom } from "./memory-room.js"
+import { idleRoom } from "./threads/memory-room.js"
 import type { OperationOwner } from "../operations/owner.js"
 import type { OperationDiagnostics } from "../operations/types.js"
 import type { GuestOperationBinding } from "../operations/protocol.js"

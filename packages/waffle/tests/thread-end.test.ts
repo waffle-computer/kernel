@@ -83,10 +83,27 @@ async function finish(command: Awaited<ReturnType<LaunchObserver["start"]>>) {
 }
 
 /** Every buffer the page gave the thread alone. */
-function threadBuffers(): SharedArrayBuffer[] {
+function threadBuffers() {
   const { copyControl, filesystem, parkLane, processOwner, socketLane } = launch.sibling!
-  const buffers = [parkLane, copyControl, filesystem.sab, processOwner?.lane, processOwner?.body]
-  return buffers.concat(socketLane?.lane).filter((buffer) => buffer !== undefined)
+  const buffers = {
+    parkLane,
+    copyControl,
+    filesystem: filesystem.sab,
+    ownerLane: processOwner?.lane,
+    ownerBody: processOwner?.body,
+    socketLane: socketLane?.lane,
+  }
+  return Object.entries(buffers).flatMap(([name, buffer]) =>
+    buffer ? [{ name, bytes: new Uint8Array(buffer) }] : [],
+  )
+}
+
+/** Where each buffer no longer holds the pattern. */
+function written(buffers: ReturnType<typeof threadBuffers>): string[] {
+  return buffers.flatMap(({ name, bytes }) => {
+    const at = bytes.findIndex((byte) => byte !== PATTERN)
+    return at < 0 ? [] : [`${name} at ${at}`]
+  })
 }
 
 describe("a thread that returned", () => {
@@ -97,14 +114,14 @@ describe("a thread that returned", () => {
       const service = await launch.program.runtime.processes()
       launch.images.signal(NEVER)
       await eventually(() => service.isIdleWorker(worker), true)
-      const views = threadBuffers().map((buffer) => new Uint8Array(buffer))
-      expect(views.length).toBeGreaterThanOrEqual(5)
-      for (const view of views) view.fill(PATTERN)
+      const buffers = threadBuffers()
+      expect(buffers.length).toBeGreaterThanOrEqual(5)
+      for (const { bytes } of buffers) bytes.fill(PATTERN)
       await Bun.sleep(QUIET_MS)
       expect(launch.images.closed.has(worker)).toBe(false)
-      for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
+      expect(written(buffers)).toEqual([])
       await finish(command)
-      for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
+      expect(written(buffers)).toEqual([])
     },
     TEST_CAP_MS,
   )

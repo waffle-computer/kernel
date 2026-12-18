@@ -4,8 +4,8 @@ import {
   ProcessThreadImages,
   type BuiltThreadImage,
 } from "../browser/process-broker/threads/images.js"
-import { WorkerAdmissions } from "../browser/process-broker/worker-plan.js"
 import { bytes as reservedBytes } from "../memory/platform.js"
+import { SharedMemoryLedger, type ProcessPlan, type Ticket } from "../memory/reservations.js"
 import {
   SharedMemoryAdmissionError,
   SharedMemoryRefusalKind,
@@ -141,6 +141,7 @@ const replacement = JSON.stringify({
   argv: [successorPath],
   env: {},
   cwd: "/",
+  fds: [],
 })
 const execSuccessorProgram = `(drop (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length})))`
 
@@ -156,18 +157,26 @@ async function idleBesideSuccessor(main: string) {
   return { command, worker }
 }
 
-/** The ledger refuses the next main image once. */
+type Admit = (runtime: symbol, plan: ProcessPlan) => Ticket
+
+/** The ledger refuses the next image once; `images` counts the images that asked. */
 function refuseOnce() {
-  return spyOn(WorkerAdmissions.prototype, "admit").mockImplementationOnce(() => {
-    const none = reservedBytes(0)
-    throw new SharedMemoryAdmissionError({
-      kind: SharedMemoryRefusalKind.BUDGET,
-      requested: none,
-      available: none,
-      budget: none,
-      awaitingRelease: none,
-    })
+  const ledger = SharedMemoryLedger.prototype as unknown as { admit: Admit }
+  const real = ledger.admit
+  const none = reservedBytes(0)
+  const refusal = {
+    kind: SharedMemoryRefusalKind.BUDGET,
+    requested: none,
+    available: none,
+    budget: none,
+    awaitingRelease: none,
+  }
+  let images = 0
+  const admit = spyOn(ledger, "admit").mockImplementation(function (this: unknown, runtime, plan) {
+    if (plan.connection && ++images === 1) throw new SharedMemoryAdmissionError(refusal)
+    return real.call(this, runtime, plan)
   })
+  return { images: () => images, restore: () => admit.mockRestore() }
 }
 
 describe("an idle Worker and a new main image", () => {
@@ -187,14 +196,14 @@ describe("an idle Worker and a new main image", () => {
     "is stopped for an exec the ledger refused, which then succeeds",
     async () => {
       const { command } = await idleBesideSuccessor(execSuccessorProgram)
-      const admit = refuseOnce()
+      const refused = refuseOnce()
       try {
         launch.images.signal(GO)
         const { exit } = await launch.program.settled(command)
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
-        expect(admit).toHaveBeenCalledTimes(2)
+        expect(refused.images()).toBe(2)
       } finally {
-        admit.mockRestore()
+        refused.restore()
       }
     },
     TEST_CAP_MS,
@@ -204,15 +213,15 @@ describe("an idle Worker and a new main image", () => {
     "is stopped for a program the ledger refused, which then starts",
     async () => {
       const { command, worker } = await idleBesideSuccessor("")
-      const admit = refuseOnce()
+      const refused = refuseOnce()
       try {
         const other = launch.program.runtime.spawn(successorPath, [])
         const { exit } = await other.result
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
-        expect(admit).toHaveBeenCalledTimes(2)
+        expect(refused.images()).toBe(2)
         expect(launch.images.closed.has(worker)).toBe(true)
       } finally {
-        admit.mockRestore()
+        refused.restore()
       }
       launch.images.signal(GO)
       expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })

@@ -32,6 +32,7 @@ const runners = [
   "n1-runtime-net",
   "threads-runtime",
   "thread-limits",
+  "idle-thread-worker",
   "link",
   "display-shm",
   "guest-watch",

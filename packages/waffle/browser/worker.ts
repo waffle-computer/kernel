@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1Executor, resolvePreview1Executor } from "./worker/preview1.js"
+import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -11,12 +11,7 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
-import {
-  endIdleWatch,
-  reportThreadEnded,
-  settleThread,
-  watchIdleWorker,
-} from "./worker/thread-end.js"
+import { endIdleWatch, leaveWorkerIdle, settleThread } from "./worker/thread-end.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -27,7 +22,7 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import { prepareGraphics } from "./worker/graphics.js"
+import { importsGpu } from "./display/gpu-imports.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
 import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {
@@ -139,6 +134,27 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
+/**
+ * The graphics imports an image links. A program that links WebGPU starts without a graphics
+ * session too, as a Linux program linked to GPU libraries starts on a machine without a GPU.
+ */
+async function prepareGraphics(
+  req: Pick<RuntimeWorkerRequest, "graphics" | "module">,
+  memory: () => WebAssembly.Memory | undefined,
+  live: () => void,
+): Promise<GraphicsGuest | undefined> {
+  const connection = req.graphics
+  if (!connection && !importsGpu(req.module)) return undefined
+  const { createAbsentGraphicsGuest, createGraphicsGuest } = await import("./gpu/guest.js")
+  live()
+  const bound = () => {
+    const value = memory()
+    if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
+    return value
+  }
+  if (!connection) return createAbsentGraphicsGuest(bound, live)
+  return createGraphicsGuest(connection, bound, live)
+}
 import {
   atomicsStore,
   closePort,
@@ -238,19 +254,6 @@ export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<
   return bootstrap(request, await preview1BootstrapExecutor(request))
 }
 
-async function preview1BootstrapExecutor(request: RuntimeWorkerRequest): Promise<WorkerExecutor> {
-  try {
-    return await resolvePreview1Executor(request)
-  } catch (error) {
-    return {
-      ...preview1Executor,
-      setup() {
-        throw error
-      },
-    }
-  }
-}
-
 /** Internal entry point for the broker envelope. Executor requests never contain the binding. */
 export async function bootstrapObservedPreview1(
   envelope: ObservedPreview1Bootstrap,
@@ -286,10 +289,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
-  if (!req.threadEntry) return
-  const { launch } = req.threadEntry
-  watchIdleWorker(launch, host, hooks)
-  await reportThreadEnded(launch, hooks.postToHost)
+  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
 }
 function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
   return Boolean(

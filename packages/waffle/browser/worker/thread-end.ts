@@ -38,7 +38,7 @@ export async function settleThread(
  * reported first. Node and Bun report it before their next task. Browsers queue the report only
  * after this task, behind any port message, so only a timer is sure to come later.
  */
-export async function reportThreadEnded(
+async function reportThreadEnded(
   launch: number,
   post: (message: RuntimeWorkerMessage) => void,
 ): Promise<void> {
@@ -56,7 +56,7 @@ let stopIdleWatch: (() => void) | undefined
  * Until the next thread starts, whatever fails in this Worker belongs to no thread: tell the page,
  * which runs no other thread here. A browser tells the page nothing of an unhandled rejection.
  */
-export function watchIdleWorker(
+function watchIdleWorker(
   launch: number,
   host: RuntimeWorkerHost,
   { postToHost, addListener, removeListener }: ReturnType<typeof captureWorkerHost>,
@@ -78,4 +78,14 @@ export function watchIdleWorker(
 export function endIdleWatch(): void {
   stopIdleWatch?.()
   stopIdleWatch = undefined
+}
+
+/** The thread of `launch` is over: its Worker is ready for the process's next one. */
+export async function leaveWorkerIdle(
+  launch: number,
+  host: RuntimeWorkerHost,
+  hooks: ReturnType<typeof captureWorkerHost>,
+): Promise<void> {
+  watchIdleWorker(launch, host, hooks)
+  await reportThreadEnded(launch, hooks.postToHost)
 }

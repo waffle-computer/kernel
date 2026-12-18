@@ -27,6 +27,7 @@ const HOLD = 16
 const DROP = 0x1a
 const spawn = i32(0).concat(call(0), [DROP])
 
+/** Each thread ends before main starts the next, or exits. */
 const sequentialSource = guestModule({
   imports: [spawnImport],
   initial: wait32(FIRST).concat(spawn, wait32(SECOND), spawn, wait32(FINISH)),
@@ -150,17 +151,18 @@ test(
   "a refused guest post retires the taken spare without creating a replacement",
   async () => {
     await withThreadProgram(
-      sequentialSource,
+      overlappingSource,
       async (images, runtime) => {
         const command = runtime.spawn("/bin/spare")
         void command.result.catch(() => {})
         await until(() => images.images.size === 1)
         images.signal(FIRST)
-        await until(() => images.retired(2))
+        await until(() => images.started.has(2))
         const spare = Array.from(images.preloads.keys())[0]!
         images.refusedThreadPosts = 1
         images.signal(SECOND)
         await until(() => images.stopped.has(spare))
+        images.signal(HOLD)
         images.signal(FINISH)
         expect((await command.result).exit?.code).toBe(0)
         // The process does not wait for the exit of a Worker it never gave a guest.
@@ -211,18 +213,19 @@ test(
       )
       const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
       await withThreadProgram(
-        sequentialSource,
+        overlappingSource,
         async (images, runtime) => {
           const command = runtime.spawn("/bin/spare")
           void command.result.catch(() => {})
           await until(() => images.images.size === 1)
           images.signal(FIRST)
-          await until(() => images.retired(2))
+          await until(() => images.started.has(2))
           const spare = Array.from(images.preloads.keys())[0]!
           images.signal(SECOND)
           await until(() => images.retired(3))
           expect(images.tids.get(spare)).toBe(3)
           expect(images.started.has(3)).toBe(false)
+          images.signal(HOLD)
           images.signal(FINISH)
           expect((await command.result).exit?.code).toBe(0)
         },
@@ -275,7 +278,7 @@ test(
         ].join("\n"),
       )
       const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
-      const threeSequentialSource = guestModule({
+      const threeAtOnceSource = guestModule({
         imports: [spawnImport],
         initial: wait32(FIRST).concat(
           spawn,
@@ -285,19 +288,20 @@ test(
           spawn,
           wait32(FINISH),
         ),
+        secondary: wait32(HOLD),
       })
       await withThreadProgram(
-        threeSequentialSource,
+        threeAtOnceSource,
         async (images, runtime) => {
           const command = runtime.spawn("/bin/spare")
           void command.result.catch(() => {})
           await until(() => images.images.size === 1)
           images.signal(FIRST)
-          await until(() => images.retired(2))
+          await until(() => images.started.has(2))
           await until(() => existsSync(loadedLog) && statSync(loadedLog).size === 3)
           await writeFile(failNextMarker, "")
           images.signal(SECOND)
-          await until(() => images.retired(3))
+          await until(() => images.started.has(3))
           await until(() => existsSync(loadingMarker))
           const spare = Array.from(images.preloads.keys())[1]!
           images.signal(THIRD)
@@ -305,6 +309,7 @@ test(
           await writeFile(failMarker, "")
           await until(() => images.stopped.has(spare) && images.closed.has(spare))
           expect(images.started.has(4)).toBe(false)
+          images.signal(HOLD)
           images.signal(FINISH)
           expect((await command.result).exit?.code).toBe(0)
         },
