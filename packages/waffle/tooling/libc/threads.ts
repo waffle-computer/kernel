@@ -42,6 +42,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // A pipe read goes on across writes, with one reader, two threads or two processes.
+  {
+    name: "pipe-reads",
+    programPath: "/bin/pipe-reads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   // ppoll and pselect under a temporary mask on a secondary thread, and pthread_cancel in them.
   {
     name: "libc-ppoll-threads",
