@@ -9,7 +9,7 @@ import { startFailure, spawnError } from "./start-failure.js"
 import { describeStartError } from "./start-diagnostic.ts"
 import {
   collectDirectoryProcess,
-  collectWaitedProcess,
+  collectWaitedChild,
   collectDirectoryJob,
   directoryJobIdentity,
   directoryProcesses,
@@ -273,15 +273,15 @@ export class WorkerProcessBroker {
         })
         const stopChildAccess = supervisor.registerChildAccess((pid, consume) => {
           const binding = this.bindings.get(pid)
-          if (!binding) return true
+          if (!binding) return 0
           const handle = bindingHandle(binding)
           try {
-            if (consume) collectWaitedProcess(handle)
-            else directoryState(handle)
-            return true
+            if (consume) return collectWaitedChild(handle).cpuMicros
+            directoryState(handle)
+            return 0
           } catch (error) {
             if (!isCollectedProcess(error)) throw error
-            return false
+            return null
           }
         })
         const stopRemove = supervisor.table.onRemove((record) => {
@@ -742,6 +742,7 @@ export class WorkerProcessBroker {
       }
       supervisor.beginReplacement(transport.pid, {
         caller,
+        threadCpuMicros: message.threadCpuMicros,
         request: execRequest,
         descriptors,
         ...(reservedExec.bindsBeforeSeal ? { bindsBeforeSeal: true } : {}),

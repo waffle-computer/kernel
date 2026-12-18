@@ -234,7 +234,7 @@ export interface ImageHost {
     join: MemoryGroupLaunch,
     ticket: Headroom | null,
   ): MemberLease
-  sealExec(pid: number, generation: number, key: number): Promise<void>
+  sealExec(pid: number, generation: number, key: number, threadCpuMicros: number): Promise<void>
   checkGroupIntents(pid: number, directory: string, buffer: SharedArrayBuffer): void
   collect(pid: number): void
   closeObservation(pid: number): void

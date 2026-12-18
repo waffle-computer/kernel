@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import { bootClock } from "../core/control/boot-clock.js"
 import { Wasi } from "../core/wasi"
+import type { WasiOptions } from "../core/wasi/constants.js"
 import { TestVfs as MemFS } from "./vfs-test-fs.js"
 
-function host() {
+function host(options: Pick<WasiOptions, "cpuClock"> = {}) {
   const wasi = new Wasi({
     args: [],
     env: {},
@@ -14,6 +15,7 @@ function host() {
     sleep() {
       throw new Error("rejected or expired clocks must not wait")
     },
+    ...options,
   })
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
   wasi.bindMemory(memory)
@@ -32,6 +34,32 @@ for (const id of [2, 3, 4, -1, 0xffffffff, -2147483648]) {
     expect(bytes.every((byte) => byte === 0xa5)).toBe(true)
   })
 }
+
+test("clocks 2 and 3 read the process's and the thread's CPU time, and timers refuse them", () => {
+  const clock = {
+    processTime: () => 2_000_001,
+    threadTime: () => 70_000,
+    childrenTime: () => 0,
+    settle() {},
+  }
+  const { calls, memory } = host({ cpuClock: () => clock })
+  const view = new DataView(memory.buffer)
+  for (const [id, ns] of [
+    [2, 2_000_001_000n],
+    [3, 70_000_000n],
+  ] as const) {
+    expect(calls.clock_res_get(id, 0)).toBe(0)
+    expect(view.getBigUint64(0, true)).toBe(1000n)
+    expect(calls.clock_time_get(id, 0n, 8)).toBe(0)
+    expect(view.getBigUint64(8, true)).toBe(ns)
+    expect(calls.clock_time_get(id, 0n, 65529)).toBe(21)
+    view.setBigUint64(128, 0n, true)
+    view.setUint32(128 + 16, id, true)
+    expect(calls.poll_oneoff(128, 1024, 1, 2048)).toBe(0)
+    expect(view.getUint16(1024 + 8, true)).toBe(28)
+  }
+  expect(calls.clock_time_get(4, 0n, 8)).toBe(28)
+})
 
 /** REALTIME reads the Unix epoch; MONOTONIC reads this realm's boot clock. */
 const domains = [() => Date.now(), () => bootClock.sinceBoot()]

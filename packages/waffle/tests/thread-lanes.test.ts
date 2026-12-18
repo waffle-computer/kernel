@@ -58,7 +58,7 @@ test(
     })
     await eventually(() => images.memories.size, 1)
 
-    const bytes = () => program.runtime.sharedMemory.snapshot().reservedBytes
+    const bytes = () => liveBytes(program.runtime)
     const before = lanes.size
 
     /** Run one more round, then take the idle Workers away, which hold what their threads mapped. */

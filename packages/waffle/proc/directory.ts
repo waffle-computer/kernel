@@ -1,5 +1,4 @@
 import type { ContextKey } from "../vfs/types.js"
-import { MAX_USER_TICKS } from "../core/control/clock-ticks.js"
 import {
   type TaggedCells,
   packedControl,
@@ -17,9 +16,9 @@ import {
   PROCESS_SID,
   STAMP_WITNESS,
   PROCESS_SIGCHLD_INFO,
-  SLOT_USER_TICKS,
-  PROCESS_USER_TICKS,
-  PROCESS_CHILD_TICKS,
+  PROCESS_CPU,
+  PROCESS_EXEC_THREAD_CPU,
+  SLOT_CPU,
   ProcessRow,
   JobRow,
   RowPhase,
@@ -54,6 +53,12 @@ import {
   type DirectoryStampUnit,
   ProcessKindWord,
 } from "./directory/admission.js"
+import {
+  cpuAccount,
+  creditChildCpuTime,
+  emptyCpuWord,
+  waitedCpuTime,
+} from "./directory/cpu-time.js"
 import {
   checkDirectoryJobAdmission,
   refuseClosingDirectoryJob,
@@ -607,11 +612,19 @@ function populateProcessRow(
 
 function clearRowWords(raw: BigInt64Array, pid: number, preserveWitness: boolean): void {
   const zero = packedControl(pid, 0)
+  const noTime = emptyCpuWord(pid)
   const length = typedArrayLength(raw)
   for (let i = 1; i < length; i++) {
-    if (i === SLOT_USER_TICKS || (preserveWitness && i === STAMP_WITNESS)) continue
-    atomicsStore(raw, i, i === PROCESS_SIGCHLD_INFO ? NO_SIGCHLD_INFO : zero)
+    if (i === SLOT_CPU || (preserveWitness && i === STAMP_WITNESS)) continue
+    atomicsStore(raw, i, clearedWord(i, zero, noTime))
   }
+}
+
+/** A new process's value of row word `index`: no event, no time, or `zero`. */
+function clearedWord(index: number, zero: bigint, noTime: bigint): bigint {
+  if (index === PROCESS_SIGCHLD_INFO) return NO_SIGCHLD_INFO
+  if (index >= PROCESS_CPU && index <= PROCESS_EXEC_THREAD_CPU) return noTime
+  return zero
 }
 
 function armRowWitness(
@@ -1133,37 +1146,42 @@ export function peekConfirmedDirectoryProcess(handle: DirectoryHandle): ProcessE
   return result
 }
 
+/** A collected child: its exit, and the CPU time credited to its parent, in microseconds. */
+export interface WaitedProcess {
+  readonly exit: ProcessExit
+  readonly cpuMicros: number
+}
+
+export function collectWaitedProcess(handle: DirectoryHandle): ProcessExit {
+  return collectWaitedChild(handle).exit
+}
+
 /**
+ * Collect a confirmed child and credit its CPU time, with that of the children it waited for, to
+ * its parent. The time is read from the row just before it is freed, so a `wait4` result and the
+ * parent's `RUSAGE_CHILDREN` always agree.
+ *
  * Only consuming waits join a child's CPU time. Take the counters before another helper can
  * recycle the slot. Only the successful collector may credit the original parent. Auto-reap,
  * orphan cleanup and non-consuming peeks never pass here.
  */
-export function collectWaitedProcess(handle: DirectoryHandle): ProcessExit {
+export function collectWaitedChild(handle: DirectoryHandle): WaitedProcess {
   // The normal collecting CAS below validates this capture. It must remain possible to
   // collect a confirmed process whose job has already been sealed.
   const raw = row(handle.directory, handle.slot)
-  const own = atomicsLoad(raw, PROCESS_USER_TICKS)
-  const children = atomicsLoad(raw, PROCESS_CHILD_TICKS)
+  const joined = waitedCpuTime(cpuAccount(raw, handle.pid))
   const parentWord = atomicsLoad(raw, PROCESS_PARENT)
   const kind = atomicsLoad(raw, PROCESS_KIND)
-  const result = collectDirectoryProcess(handle)
-  if (kind !== packedControl(handle.pid, ProcessKindWord.LEADER)) return result
-  const joined = Number(own & 0xffffffffn) + Number(children & 0xffffffffn)
-  if (!joined) return result
+  const waited = { exit: collectDirectoryProcess(handle), cpuMicros: joined }
+  if (kind !== packedControl(handle.pid, ProcessKindWord.LEADER) || !joined) return waited
   try {
     const parent = peekDirectoryProcess(handle.directory, Number(parentWord & 0xffffffffn))
-    if (!parent || readOutcome(parent.signals.outcome)) return result
-    const cell = parent.childTicks
-    for (;;) {
-      const before = controlLoad(cell)
-      const next = (before >>> 0) + joined
-      const capped = next > MAX_USER_TICKS ? MAX_USER_TICKS : next
-      if (controlCasCommitted(cell, 0, before, capped)) break
-    }
+    if (!parent || readOutcome(parent.signals.outcome)) return waited
+    creditChildCpuTime(cpuAccount(row(handle.directory, parent.slot), parent.pid), joined)
   } catch (error) {
     rethrowUnlessCollected(error)
   }
-  return result
+  return waited
 }
 
 export function collectDirectoryProcess(handle: DirectoryHandle): ProcessExit {
