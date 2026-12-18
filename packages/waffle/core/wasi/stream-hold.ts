@@ -43,7 +43,10 @@ export function slotHold(
   }
 }
 
-/** Send a call whose stream was replaced before it moved any byte back to its descriptor. */
+/**
+ * Send a call whose stream was replaced before it moved any byte back to its descriptor. Without
+ * threads a signal handler can do that, and then `SA_RESTART` starts the call again.
+ */
 export function orReplaced(entry: Descriptor, result: number): number {
   if (result === -EBADF && descriptorHandle(entry) !== undefined) throw new DescriptorSlotChanged()
   return result

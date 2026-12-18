@@ -23,8 +23,9 @@ const maskedWait = "maskwait"
 const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
 const cancelProbe = "cancel"
 const blockedWrites = "writes"
+const writeHandlers = "write-handlers"
 /** Programs that use Unix sockets. */
-const sockets: readonly string[] = [cancelProbe, blockedWrites]
+const sockets: readonly string[] = [cancelProbe, blockedWrites, writeHandlers]
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
 const MIB = 1024 * 1024
@@ -45,7 +46,7 @@ const threadedSemaphorePrograms: readonly string[] = [
   "posix-sem-unlink-9-1",
 ]
 const unthreaded: ReadonlySet<string> = new Set(
-  [singleton, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
+  [singleton, writeHandlers, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
     semaphorePrograms.filter((program) => !threadedSemaphorePrograms.includes(program)),
   ),
 )
@@ -96,6 +97,7 @@ const cancelCases = {
 } as const
 const cases = {
   [singleton]: { cleanup: 0 },
+  [writeHandlers]: { own: 0, received: 0 },
   [explicitExit]: {
     values: 0,
     handlers: 0,

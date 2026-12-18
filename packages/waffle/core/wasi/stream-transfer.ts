@@ -25,7 +25,7 @@ export function readStream(
 ): number {
   const blocking = !(liveStreamFlags(resource, caller.fs) & FDFLAG_NONBLOCK)
   const replaceable = mayBeReplaced(caller, table, resource)
-  if (blocking && !replaceable) return resource.read(chunks)
+  if (blocking && !replaceable) return orReplaced(entry, resource.read(chunks))
   // A terminal's blocking read waits for as many bytes as VMIN asks, so it can't start with this one.
   const waits = blocking && resource.kind === NodeKinds.TERMINAL
   const ready = waits ? -EAGAIN : (resource.tryRead?.(chunks) ?? -ENOTSUP)
@@ -49,7 +49,7 @@ export function writeStream(
 ): number {
   const blocking = !(liveStreamFlags(resource, caller.fs) & FDFLAG_NONBLOCK)
   if (!mayBeReplaced(caller, table, resource)) {
-    if (blocking) return writeInParts(caller, resource, chunks)
+    if (blocking) return orReplaced(entry, writeInParts(caller, resource, chunks))
     return finishStreamWrite(caller, resource, chunks, resource.tryWrite?.(chunks) ?? -ENOTSUP)
   }
   if (blocking) return orReplaced(entry, writeHeld(caller, table, entry, resource, chunks))
