@@ -12,6 +12,7 @@ import { forgetHandlerError, recordHandlerError } from "../../core/control/handl
 import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
 import {
+  asksToEnd,
   claimedSignalPending,
   deliverableSignalSet,
   mayHoldPendingSignal,
@@ -22,6 +23,7 @@ import {
 } from "../signals.js"
 
 const MAX_EMPTY_DISPATCH_ITERATIONS = 64
+const NO_SIGNAL = 0
 
 interface WaitAttempt {
   readonly sequence: number
@@ -51,6 +53,8 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   private emptyWait: WaitAttempt | undefined
   private criticalDepth = 0
   private hostDispatchDepth = 0
+  /** The signal the running dispatch claimed for its handler. A nested dispatch has its own. */
+  private claimedSignal = NO_SIGNAL
   private deferredRestartClass: RestartClassValue | undefined
   private readonly claim: SignalClaim
 
@@ -106,6 +110,11 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   exitCritical(): void {
     if (this.criticalDepth > 0) this.criticalDepth--
     if (this.criticalDepth === 0) this.deferredRestartClass = undefined
+  }
+
+  /** The guest's dispatch claims one signal, then runs its handler. */
+  noteClaimed(signal: number): void {
+    if (this.dispatching && this.claimedSignal === NO_SIGNAL) this.claimedSignal = signal
   }
 
   recordDeferredRestartClass(cls: RestartClassValue): void {
@@ -209,6 +218,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) return { kind: SignalDispatchKind.capped }
     let handlersRun = 0
     let restart = false
+    let endsDownload = false
     let emptyIterations = 0
     for (;;) {
       this.options.checkFatal()
@@ -216,27 +226,30 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       this.options.checkFatal()
       if (this.options.hasPendingLanding?.()) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
       if (this.criticalDepth > 0) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.deferred }
       }
       if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
       const view = this.options.signalView()
       if (!view || !this.pending(view)) break
-      const flags = this.invokeOnce(dispatch)
+      const { flags, signal } = this.invokeOnce(dispatch)
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined
         if (handlersRun === 0) restart = (flags & DispatchFlags.SA_RESTART) !== 0
         // A cancel can come during any handler of the delivery, after the first chose to restart.
-        if ((flags & DispatchFlags.NO_RESTART) !== 0) restart = false
+        const cancels = (flags & DispatchFlags.NO_RESTART) !== 0
+        if (cancels) restart = false
+        if (cancels || ((flags & DispatchFlags.SA_RESTART) === 0 && asksToEnd(signal)))
+          endsDownload = true
         handlersRun++
         emptyIterations = 0
         continue
@@ -245,25 +258,27 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       if (emptyIterations >= MAX_EMPTY_DISPATCH_ITERATIONS) {
         if (attempt && handlersRun === 0) this.emptyWait = attempt
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
     }
-    return { kind: SignalDispatchKind.dispatched, handlersRun, restart }
+    return { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
   }
 
-  private invokeOnce(dispatch: () => number): number {
+  private invokeOnce(dispatch: () => number): { flags: number; signal: number } {
     const savedCritical = this.criticalDepth
+    const savedSignal = this.claimedSignal
     // Libc's __waffle_signal_dispatch calls CRITICAL_EXIT right before invoking the user handler,
     // so the prelude (claim_signal, SA_RESETHAND, sa_mask block) stays non-reentrant while user
     // handlers still allow nested signals up to MAX_SIGNAL_NESTING.
     this.criticalDepth = savedCritical + 1
     this.hostDispatchDepth++
+    this.claimedSignal = NO_SIGNAL
     try {
       workerWrites?.checkpoint()
       const flags = dispatch() | 0
       forgetHandlerError()
-      return flags
+      return { flags, signal: this.claimedSignal }
     } catch (error) {
       const reason = exitReason(error)
       recordHandlerError(reason)
@@ -271,6 +286,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     } finally {
       this.hostDispatchDepth--
       this.criticalDepth = savedCritical
+      this.claimedSignal = savedSignal
     }
   }
 }

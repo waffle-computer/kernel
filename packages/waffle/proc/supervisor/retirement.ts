@@ -23,6 +23,7 @@ import { joinStarted, type StartedPart } from "./join-started.js"
 import { SpawnFinalizerState, appendDistinctErrors } from "./spawn-finalizer.js"
 import {
   JobLifetimeState,
+  releaseKeptDownload,
   retainReplacementCleanup,
   type ProcessJob,
   type ProcessRecord,
@@ -485,6 +486,7 @@ export class ProcessRetirement {
         ? this.terminateLogicalSiblings(record, winner.code)
         : []
     record.revoked = true
+    releaseKeptDownload(record)
     if (record.replacement) {
       const cancelled = record.replacement.cancel()
       retainReplacementCleanup(record, cancelled)

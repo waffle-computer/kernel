@@ -56,6 +56,13 @@ export interface ProcessImage {
  * it succeeds or is refused, cannot replace an earlier cleanup that failed, so retirement
  * reports it the same way whatever the source did after it.
  */
+/** Let go of the download a withdrawn exec of `record` left running, if it did. */
+export function releaseKeptDownload(record: ProcessRecord): void {
+  const release = record.keptDownload
+  record.keptDownload = undefined
+  release?.()
+}
+
 export function retainReplacementCleanup(record: ProcessRecord, cleanup: Promise<void>): void {
   const earlier = record.replacementCleanup
   const joined = earlier ? Promise.allSettled([earlier, cleanup]).then(throwFirstFailure) : cleanup
@@ -103,6 +110,8 @@ export interface ProcessRecord {
   commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
+  /** Lets go of the download a withdrawn exec left running for the exec that follows it. */
+  keptDownload?: () => void
   replacementCleanup?: Promise<void>
   /** The image one exec is staging to replace, until that exec begins or rolls back. */
   staging?: ProcessImage
@@ -157,6 +166,14 @@ export const ReplacementPhase = objectFreeze({
   CANCELLED: "cancelled",
 } as const)
 
+/** How far an exec's search for its program is. */
+export const ResolutionPhase = objectFreeze({
+  RUNNING: "running",
+  /** Its exec was withdrawn, but the next one waits for the same download. */
+  KEPT: "kept",
+  SETTLED: "settled",
+} as const)
+
 export interface ProcessReplacement {
   readonly caller?: ExecCaller
   releaseImage?: () => Promise<void> | void
@@ -169,6 +186,13 @@ export interface ProcessReplacement {
   publish(): Promise<void>
   readonly descriptors: DescriptorTable
   state: { phase: (typeof ReplacementPhase)[keyof typeof ReplacementPhase] }
+  /** The caller withdrew the exec, so it can no longer be claimed. */
+  withdrawn(): boolean
+  /** Take the exec past the point where its caller can withdraw it. False if it did. */
+  claim(): boolean
+  resolution: (typeof ResolutionPhase)[keyof typeof ResolutionPhase]
+  /** Let the resolution outlive this replacement. Returns its release, unless it has settled. */
+  keepDownload(): (() => void) | undefined
   install(successor: ProcessImage): boolean
   discard(): Promise<void>
   cancel(error?: unknown): Promise<void>

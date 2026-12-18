@@ -9,6 +9,7 @@ import {
   EXEC_ACCESS_COMPLETION_BYTES,
   EXEC_COMPLETION_BYTES,
   ExecAccessState,
+  cancelExecCompletion,
   isValidExecAccessInput,
 } from "./exec.js"
 import {
@@ -222,6 +223,7 @@ import {
   type WorkerProcessClientBaseOptions,
   type WorkerProcessClientOptions,
   type WorkerProcessMessage,
+  type WorkerProcessNotice,
   type WorkerProcessOwner,
   type WorkerProcessTransport,
   type WorkerSpawnDescription,
@@ -245,6 +247,7 @@ export {
   type WorkerProcessClientBaseOptions,
   type WorkerProcessClientOptions,
   type WorkerProcessMessage,
+  type WorkerProcessNotice,
   type WorkerProcessOwner,
   type WorkerProcessTransport,
   type WorkerSpawnDescription,
@@ -426,6 +429,14 @@ export class WorkerProcessClient {
     }
     return completion
   }
+  withdrawExec(completion: SharedArrayBuffer): boolean {
+    if (!cancelExecCompletion(completion)) return false
+    this.postNotice(ProcOperation.EXEC_WITHDRAW)
+    return true
+  }
+  abandonExec(): void {
+    this.postNotice(ProcOperation.EXEC_ABANDON)
+  }
   private admitTransfer(): void {
     this.admit()
     if (commandTransferFailed(this.options.transport.commandTransfer))
@@ -501,20 +512,20 @@ export class WorkerProcessClient {
           return atomicsLoad(cells, EXEC_ACCESS_CELL.RESULT)
         }
         detach()
-        if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
+        if (previous === ExecAccessState.PENDING) this.postNotice(ProcOperation.EXEC_ACCESS_CANCEL)
         return undefined
       },
     }
   }
-  private notifyExecAccessCancel(): void {
+  private postNotice(operation: WorkerProcessNotice["operation"]): void {
     try {
       this.options.postMessage({
         type: WORKER_PROCESS_MESSAGE,
-        operation: ProcOperation.EXEC_ACCESS_CANCEL,
+        operation,
         transport: this.options.transport,
       })
     } catch {
-      // Best-effort cancellation notice; broker teardown revokes remaining queries.
+      // The page also checks the cells itself; teardown revokes what is left.
     }
   }
   private retireExecAccess(): void {
@@ -527,7 +538,7 @@ export class WorkerProcessClient {
       ExecAccessState.CANCELLED,
     )
     this.execAccessCells = undefined
-    if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
+    if (previous === ExecAccessState.PENDING) this.postNotice(ProcOperation.EXEC_ACCESS_CANCEL)
   }
   /** Blocking spawn through the process owner, for a caller that may wait on its process wake. */
   spawn(parentPid: number, request: SpawnRequest): number {

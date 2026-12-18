@@ -386,7 +386,12 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(dispatcher.isInCriticalSection).toBe(false)
     // Subsequent dispatch still works cleanly.
     const afterUnwind = dispatcher.dispatchPendingSignals()
-    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, restart: false })
+    expect(afterUnwind).toEqual({
+      kind: "dispatched",
+      handlersRun: 1,
+      restart: false,
+      endsDownload: false,
+    })
   })
 
   test("CRITICAL_EXIT_DISPATCH preserves deferred RestartClass and isolates nested handlers", () => {

@@ -162,6 +162,19 @@ export function defaultSignalTerminates(signal: number): boolean {
   checkedSignalNumber(signal)
   return terminatesByDefault(signal)
 }
+/**
+ * Whether a user or a supervisor sends `signal` to ask a program to end. Only these, when a handler
+ * takes them without `SA_RESTART`, end a wait for a download, which on Linux would be a disk wait that
+ * no handled signal ends. A child's exit, a timer or a window resize says nothing about the wait.
+ */
+export function asksToEnd(signal: number): boolean {
+  return (
+    signal === Signal.SIGINT ||
+    signal === Signal.SIGTERM ||
+    signal === Signal.SIGHUP ||
+    signal === Signal.SIGQUIT
+  )
+}
 /** Unchecked: `signal` names a cell. Ignore-default and stop-default signals never terminate. */
 function terminatesByDefault(signal: number): boolean {
   return (

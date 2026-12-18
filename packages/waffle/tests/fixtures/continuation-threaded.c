@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include "libc-fixture.h"
 
@@ -143,6 +144,7 @@ static void change_mask(int block) {
 }
 
 #include "continuation-threaded-git.h"
+#include "continuation-threaded-exec.h"
 
 static int order, escape;
 static jmp_buf jump;
@@ -494,6 +496,7 @@ static void explicit_exits(void) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[0], later)) return exec_arrived(argv[1]);
   check(argc == 2 || (argc == 3 && !strcmp(argv[2], "./script")), "case");
   program = argv[0];
   original = getpid();
@@ -509,6 +512,7 @@ int main(int argc, char **argv) {
     return child_status;
   }
   if (is("index-pack") || is("index-pack-pipe")) return git_successor();
+  if (starts("exec-wait-")) return exec_waits();
   if (starts("exit-")) explicit_exits();
   else if (is("compete")) {
     pthread_t other = create(compete, &key);

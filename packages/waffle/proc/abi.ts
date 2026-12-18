@@ -122,6 +122,7 @@ import {
   RestartError,
   runInterruptibleImport,
   SignalDispatchKind,
+  signalsEndDownload,
 } from "../core/control/signal-restart.js"
 import {
   claimedSignalPending,
@@ -177,6 +178,12 @@ export interface ProcessService extends TimerService, LimitService {
    */
   requestSpawn?(parentPid: number, request: SpawnRequest): OwnerSpawnTicket
   exec?(pid: number, request: ExecRequest): SharedArrayBuffer
+  /**
+   * Withdraw an exec the page has not claimed. True if it did: its completion still follows, and the
+   * page keeps its download until the next exec or `abandonExec`.
+   */
+  withdrawExec?(completion: SharedArrayBuffer): boolean
+  abandonExec?(): void
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -870,37 +877,50 @@ export class ProcessABI {
     if (!service.requestExecAccess) return -ProcessErrno.NOTSUP
     const wake = this.options.wake
     if (!wake) return -ProcessErrno.NOTSUP
-    return runInterruptibleImport(
-      this.options.signalDispatcher,
-      () => {
-        const res = waitForExecAccess(wake, {
-          submit: () => service.requestExecAccess!(this.options.pid, path, cwd),
-          ...(service.registerRevocation
-            ? { registerRevocation: (hook) => service.registerRevocation!(this.options.pid, hook) }
-            : {}),
-          checkFatal: () => this.checkFatal(),
-          afterJobControlAction: () => this.afterJobControlAction(),
-          pending: () => Boolean(this.pending()),
-          wait: this.options.wait,
-        })
-        if (res === -EINTR && this.pending()) {
-          throw new RestartError(RestartClass.SYS)
-        }
-        return res
-      },
-      () => -EINTR,
-    )
+    const dispatcher = this.options.signalDispatcher
+    const result = waitForExecAccess(wake, {
+      submit: () => service.requestExecAccess!(this.options.pid, path, cwd),
+      ...(service.registerRevocation
+        ? { registerRevocation: (hook) => service.registerRevocation!(this.options.pid, hook) }
+        : {}),
+      checkFatal: () => this.checkFatal(),
+      afterJobControlAction: () => this.afterJobControlAction(),
+      interrupted: () => this.pending() && signalsEndDownload(dispatcher),
+      wait: this.options.wait,
+    })
+    dispatcher?.dispatchAfterEffect()
+    return result
   }
   private spawnRequest(ptr: number, length: number, replacing = false): SpawnRequest {
     // Guest memory may be resizable; TextDecoder's WebIDL input requires a fixed buffer.
     const bytes = new Uint8ArrayConstructor(this.span(ptr, length))
     return parseSpawnRequestJson(bytes, this.options.descriptors, replacing)
   }
+  /**
+   * A handled signal or a job stop withdraws the request while the old image can still run on, since
+   * a handler may change what the request copied. The page keeps the download for the next request.
+   */
   private exec(ptr: number, length: number): number {
     // A handler still due runs before the request is read. The new image has none, so there the
-    // signal would end the process. A handler that ends a fork child has already committed its
-    // exit, so nothing is left to replace.
+    // signal would end the process.
     if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
+    let withdrawn = false
+    try {
+      for (;;) {
+        const result = this.requestExec(ptr, length)
+        if (result !== undefined) return result
+        withdrawn = true
+        this.afterJobControlAction()
+        if (this.execInterrupted() && signalsEndDownload(this.options.signalDispatcher))
+          return -EINTR
+      }
+    } finally {
+      if (withdrawn) this.options.service.abandonExec?.()
+    }
+  }
+  /** Undefined: it was withdrawn, and the page has rolled it back. */
+  private requestExec(ptr: number, length: number): number | undefined {
+    // A handler that ends a fork child has already committed its exit, so nothing is left to replace.
     if (this.landingPending) return FORK_LANDING_PENDING
     this.signalView.spawnDiagnostic = ""
     try {
@@ -1091,7 +1111,17 @@ export class ProcessABI {
       else controlWait(wake, 0, sequence)
     }
   }
-  private waitExec(completion: SharedArrayBuffer | undefined, wake: Int32Array): number {
+  /** A handler can run now, or the guest takes its signals itself and must see `EINTR`. */
+  private execInterrupted(): boolean {
+    if (this.landingPending || this.options.signalDispatcher?.isInCriticalSection) return false
+    return this.pending()
+  }
+  private waitExec(
+    completion: SharedArrayBuffer | undefined,
+    wake: Int32Array,
+  ): number | undefined {
+    let withdrawable = completion !== undefined
+    let withdrawn = false
     for (;;) {
       const sequence = controlLoad(wake, 0)
       this.checkFatal()
@@ -1102,9 +1132,16 @@ export class ProcessABI {
         result.result < 0 &&
         (!arbiter || readArbiter(arbiter).kind === ArbiterState.RUNNING)
       ) {
+        if (withdrawn && result.result === -EINTR) return undefined
         this.signalView.spawnDiagnostic = result.diagnostic
         this.afterJobControlAction()
         return result.result
+      }
+      // The rollback gives back what the request staged, so its result is waited for.
+      if (withdrawable && (this.options.isJobStopped?.() || this.execInterrupted())) {
+        withdrawable = false
+        withdrawn = this.options.service.withdrawExec?.(completion!) ?? false
+        continue
       }
       const execWait = this.options.waitFatal ?? this.options.wait
       if (execWait) execWait(Infinity, wake, sequence)

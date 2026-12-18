@@ -23,6 +23,7 @@ import {
   registerSupervisorFatalPruner,
   terminateSignal,
 } from "./signals.js"
+import { execWithdrawn } from "./exec.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import {
   ExecutableLeaseHolder,
@@ -61,6 +62,8 @@ import {
   type ProcessReplacement,
   type ExecCaller,
   ReplacementPhase,
+  ResolutionPhase,
+  releaseKeptDownload,
   createProcessImage,
   retainReplacementCleanup,
 } from "./table.js"
@@ -787,6 +790,10 @@ export class ProcessSupervisor {
       populate(): Promise<string | null | undefined>
       descriptors: DescriptorTable
       complete(result: number, error?: unknown): void
+      /** Whether the caller withdrew the exec. */
+      withdrawn?(): boolean
+      /** Ends the caller's chance to withdraw it. False if it did. */
+      claim?(): boolean
       publish?(): void | Promise<void>
       install(): void
       discard(descriptors: DescriptorTable): void | Promise<void>
@@ -808,9 +815,11 @@ export class ProcessSupervisor {
     let publication: Promise<void> | undefined
     let transferred = false
     const abort = new AbortController()
+    const stopResolving = () =>
+      abort.abort(new ProcessError(ProcessErrno.SRCH, "replacement cancelled"))
     let replacementLease: ExecutableLeaseHandle | undefined
     const releaseReplacementLease = () => {
-      abort.abort(new ProcessError(ProcessErrno.SRCH, "replacement cancelled"))
+      if (replacement.resolution !== ResolutionPhase.KEPT) stopResolving()
       const held = replacementLease
       replacementLease = undefined
       held?.release()
@@ -833,6 +842,17 @@ export class ProcessSupervisor {
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
       caller: staged.caller,
+      withdrawn: () => staged.withdrawn?.() ?? false,
+      claim: () => staged.claim?.() ?? true,
+      resolution: ResolutionPhase.RUNNING,
+      keepDownload: () => {
+        if (replacement.resolution !== ResolutionPhase.RUNNING) return undefined
+        replacement.resolution = ResolutionPhase.KEPT
+        return () => {
+          replacement.resolution = ResolutionPhase.SETTLED
+          stopResolving()
+        }
+      },
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
         staged.install()
@@ -887,6 +907,22 @@ export class ProcessSupervisor {
     }).catch((error) => this.report(error))
     return replacement
   }
+  /**
+   * The caller of `pid`'s exec withdrew it to run a handler or to stop: roll it back and answer. It
+   * usually calls exec again, so the download goes on. One that an earlier exec left covers this one.
+   */
+  withdrawReplacement(pid: number): Promise<void> {
+    const record = this.table.get(pid)
+    const replacement = record?.replacement
+    if (!replacement?.withdrawn()) return Promise.resolve()
+    record!.keptDownload ??= replacement.keepDownload()
+    return replacement.cancel(execWithdrawn())
+  }
+  /** The process no longer waits for the program its withdrawn exec asked for. */
+  releaseKeptDownload(pid: number): void {
+    const record = this.table.get(pid)
+    if (record) releaseKeptDownload(record)
+  }
   private replacementActive(record: ProcessRecord, replacement: ProcessReplacement): boolean {
     return (
       !this.disposed &&
@@ -907,18 +943,27 @@ export class ProcessSupervisor {
       if (!this.replacementActive(record, replacement))
         throw new ProcessError(ProcessErrno.SRCH, "process exited during replacement")
     }
+    const resolving = () => {
+      if (replacement.resolution !== ResolutionPhase.KEPT) active()
+    }
     try {
       active()
-      const resolved = await this.options.registry.resolve(
+      const resolution = this.options.registry.resolve(
         replacement.request.executable,
         replacement.request.unresolvedCwd ? null : replacement.request.cwd,
-        active,
+        resolving,
         replacement.request.argv,
         record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
         undefined,
         replacement.request.cwdContext,
         { signal: abortSignal },
       )
+      const resolved = await resolution.finally(() => {
+        const kept = replacement.resolution === ResolutionPhase.KEPT
+        replacement.resolution = ResolutionPhase.SETTLED
+        // With its program or a refusal known, nothing is left to keep for a later exec.
+        if (kept || this.replacementActive(record, replacement)) releaseKeptDownload(record)
+      })
       adoptLease(resolved.lease)
       active()
       if (record.processKind === "thread")
@@ -942,6 +987,7 @@ export class ProcessSupervisor {
         await replacement.populate()
         active()
       }
+      if (!replacement.claim()) throw execWithdrawn()
       await admission.seal()
       active()
       replacement.state = { phase: ReplacementPhase.COMMITTED }

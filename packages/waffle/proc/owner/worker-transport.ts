@@ -117,6 +117,17 @@ export function workerProcessPipeRegistry(
 /** The `type` of every message a guest Worker sends its page for a process operation. */
 export const WORKER_PROCESS_MESSAGE = "runtime-proc"
 
+/** A message that only says the sender let go of something it asked for. Nothing answers it. */
+export type WorkerProcessNotice = Extract<
+  WorkerProcessMessage,
+  {
+    operation:
+      | typeof ProcOperation.EXEC_ACCESS_CANCEL
+      | typeof ProcOperation.EXEC_WITHDRAW
+      | typeof ProcOperation.EXEC_ABANDON
+  }
+>
+
 export type WorkerProcessMessage =
   | {
       type: typeof WORKER_PROCESS_MESSAGE
@@ -153,6 +164,15 @@ export type WorkerProcessMessage =
   | {
       type: typeof WORKER_PROCESS_MESSAGE
       operation: typeof ProcOperation.EXEC_ACCESS_CANCEL
+      transport: WorkerProcessTransport
+    }
+  | {
+      type: typeof WORKER_PROCESS_MESSAGE
+      /**
+       * Withdraw: roll back the exec whose completion the sender cancelled, but keep its download for
+       * the next one. Abandon: no next one comes, so let that download go.
+       */
+      operation: typeof ProcOperation.EXEC_WITHDRAW | typeof ProcOperation.EXEC_ABANDON
       transport: WorkerProcessTransport
     }
   | {
