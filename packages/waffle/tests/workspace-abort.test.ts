@@ -131,7 +131,10 @@ test("an import aborted while its first catalog write waits for a handle writes 
     opfsHost: new OpfsIoHost(HANDLES),
     opfsSource: { opfsIo: testOpfsWorker },
   })
+  const started = performance.now()
   const next = await elsewhere.create({ name: "next" })
+  // A cleanup would hold the catalog's lock until its own wait for a handle ran out.
+  expect(performance.now() - started).toBeLessThan(OPFS_QUEUE_WAIT_MS / 2)
   expect(env.host.reservedHandles).toBe(HANDLES)
   release()
   expect((await env.api.list()).map(({ id }) => id)).toEqual([seed.id, next.id])
