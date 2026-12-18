@@ -68,8 +68,12 @@ export const ParkLaneWord = objectFreeze({
    * `0`. The process owner's stop quorum reads one per image.
    */
   STOP_ACK: WAIT_WORD + WAIT_REGISTRATION_WORDS,
-  /** Cumulative active ticks for this image, sampled before a park and at exit. */
-  USER_TICKS: WAIT_WORD + WAIT_REGISTRATION_WORDS + 1,
+  /**
+   * When the image's current stretch of running began (`startMark`), or `NOT_RUNNING` while it
+   * waits. Whoever swaps the mark out charges that stretch: the image, or the process owner once
+   * for an image it stops.
+   */
+  START_MARK: WAIT_WORD + WAIT_REGISTRATION_WORDS + 1,
   /** The executing filesystem lane ID, negated during a park. An inactive image stores zero. */
   ACTIVITY: WAIT_WORD + WAIT_REGISTRATION_WORDS + 2,
   /** Public secondary task id, written by the owner before the permit. Zero on the main image. */
@@ -101,9 +105,9 @@ export const PermitState = objectFreeze({
   ENTERED: 3,
 } as const)
 
-/** Each image has one writer and a distinct park lane, even across exec. */
-export function parkLaneUserTicks(lane: SharedArrayBuffer): Int32Array {
-  const offset = ParkLaneWord.USER_TICKS * Int32ArrayConstructor.BYTES_PER_ELEMENT
+/** The image's start mark. Every image has a lane of its own, even across exec. */
+export function parkLaneStartMark(lane: SharedArrayBuffer): Int32Array {
+  const offset = ParkLaneWord.START_MARK * Int32ArrayConstructor.BYTES_PER_ELEMENT
   return new Int32ArrayConstructor(lane, offset, 1)
 }
 
