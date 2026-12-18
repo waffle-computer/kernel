@@ -12,6 +12,7 @@ import {
   RIGHT_SOCK_SHUTDOWN,
   RIGHT_SOCK_ACCEPT,
 } from "../core/rights.js"
+import { writeAll } from "../core/wasi/chunks.js"
 import type { DescriptorTable, Readiness, Stream } from "../core/descriptors.js"
 import { Riflags, type StreamReceive } from "../core/sock-flags.js"
 import { NetHost } from "./net/host.js"
@@ -139,7 +140,8 @@ class SocketStream implements Stream {
     }
     return total
   }
-  tryWrite(chunks: readonly Uint8Array[]): number {
+  /** `copied`: bytes this call already sent. An error then stays with the host for the next call. */
+  tryWrite(chunks: readonly Uint8Array[], copied = 0): number {
     if (this.closed || this.reportedOpenFailure) return -EPIPE
     if (this.initialError) {
       this.reportedOpenFailure = true
@@ -149,15 +151,16 @@ class SocketStream implements Stream {
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!
       if (!typedArrayLength(chunk)) continue
-      const count = this.result(this.host.write(this.handle, chunk, total))
+      const count = this.result(this.host.write(this.handle, chunk, copied + total))
       if (count < 0) return total || count
       total += count
       if (count < typedArrayLength(chunk)) break
     }
-    return total || this.result(this.host.write(this.handle, empty))
+    if (total || copied) return total
+    return this.result(this.host.write(this.handle, empty))
   }
   write(chunks: readonly Uint8Array[]): number {
-    return this.io(() => this.tryWrite(chunks), true)
+    return writeAll(chunks, (rest, sent) => this.io(() => this.tryWrite(rest, sent), true))
   }
   shutdown(how: number): number {
     this.checkActive()
