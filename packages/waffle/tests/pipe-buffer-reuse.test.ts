@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
+import { PipeReturns, inheritedPipes } from "../browser/process-broker/pipes/returns.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { createSharedControlAllocator, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
 import { OwnPipeBuffers, type OwnPipeBuffersOptions } from "../proc/pipe/own-buffers.js"
@@ -16,7 +16,9 @@ import {
   type PipeEndpointHandle,
 } from "../proc/pipes.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
+import { PipeRealm } from "./fixtures/pipe-interleave.js"
 import { WorkerPipeBroker, WorkerPipeHost } from "../proc/worker-pipes.js"
+import { NodeKinds } from "../core/node-kinds.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 
 const ROOT = 1
@@ -198,6 +200,48 @@ describe("the page returns no buffer a stopped program may still use", () => {
     page.close(first)
     page.ownerAnswers()
     expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("a live process holds a pipe it was started with until its Worker's stop is proven", () => {
+    const page = program()
+    const image = {}
+    const first = page.open()
+    const child = first.writer.forProcess(CHILD)
+    const descriptors = [
+      { kind: NodeKinds.FILE },
+      { kind: NodeKinds.PIPE, endpoint: child.handle() },
+    ]
+    page.returns.imageMapped(ROOT, image, CHILD, inheritedPipes(descriptors))
+    page.close(first)
+    child.close()
+    page.broker.pump()
+    page.ownerAnswers()
+    expect(page.open().handle.buffer).not.toBe(first.handle.buffer)
+    page.returns.imageStopped(ROOT, image)
+    expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("a write a sibling's close overtakes puts nothing in the next pipe", () => {
+    const page = program()
+    const first = page.open()
+    page.returns.imageMapped(ROOT, {}, CHILD, new Set([first.handle.id]))
+    const inherited = first.writer.forProcess(CHILD)
+    const worker = new PipeRealm()
+    const writer = worker.adopt(inherited)
+    first.writer.close()
+    let next: Ends | undefined
+    worker.pause("write.reserved", () => {
+      // Another thread of the child closes the descriptor, and the maker opens its next pipe.
+      inherited.close()
+      first.reader.close()
+      page.broker.pump()
+      page.ownerAnswers()
+      next = page.open()
+      expect(next.writer.tryWrite([bytes("new")])).toBe(3)
+    })
+    expect(writer.tryWrite([bytes("OLD")])).toBeLessThan(0)
+    expect(worker.settled).toBe(true)
+    expect(read(next!.reader)).toBe("new")
   })
 
   test("a handle that arrives after the return attaches nothing", () => {

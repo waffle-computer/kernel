@@ -11,7 +11,7 @@ import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
-import type { PipeReturns } from "./pipes/returns.js"
+import { inheritedPipes, type PipeReturns } from "./pipes/returns.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import {
@@ -195,7 +195,8 @@ export class ProcessImages {
         this.admissions.claim(child.transport)
         this.#directories.mapped(child.identity.directory, child.directoryToken)
         const { rootPid, pid } = child.identity
-        this.owners.pipeReturns.imageMapped(rootPid, child.directoryToken, pid)
+        const inherited = inheritedPipes(child.transport.resources)
+        this.owners.pipeReturns.imageMapped(rootPid, child.directoryToken, pid, inherited)
         this.#lifetimes.workerMapped(child.transport.lifetime)
       },
       attached: (context) => this.#workerLanes.add(context),
