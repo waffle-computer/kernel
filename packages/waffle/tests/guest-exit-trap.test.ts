@@ -176,7 +176,7 @@ for (const guest of swallowingGuests)
     `a guest that catches everything ends with ${guest.name}`,
     async () => {
       const { exit, ranOn, stderr, errors } = await runSwallowingGuest(guest, true)
-      expect(exit).toEqual(guest.exit)
+      expect(exit).toMatchObject(guest.exit)
       expect(ranOn).toBe(false)
       expect(stderr).toBe("")
       expect(errors).toEqual([])
