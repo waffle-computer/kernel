@@ -13,8 +13,8 @@ interface StreamCaller {
   readonly fs: FileSystem
   /** Whether the program can start threads. */
   readonly threaded?: boolean | undefined
-  /** Parks while the process is stopped, and unwinds when it ended. */
-  readonly checkActive?: (() => void) | undefined
+  /** Parks while the process is stopped. */
+  readonly parkIfJobStopped?: (() => void) | undefined
   readonly raiseSigpipe?: (() => void) | undefined
 }
 
@@ -29,7 +29,7 @@ export function readStream(
   const blocking = !(liveStreamFlags(resource, caller.fs) & FDFLAG_NONBLOCK)
   const replaceable = mayBeReplaced(caller, table, resource)
   if (blocking && !replaceable) return orReplaced(entry, resource.read(chunks))
-  if (blocking) caller.checkActive?.()
+  if (blocking) caller.parkIfJobStopped?.()
   const ready = (blocking ? readNow(resource, chunks) : resource.tryRead?.(chunks)) ?? -ENOTSUP
   if (!replaceable) return ready
   if (!blocking || ready !== -EAGAIN) return orReplaced(entry, ready)
@@ -76,7 +76,7 @@ function writeHeld(
   resource: Stream,
   chunks: readonly Uint8Array[],
 ): number {
-  caller.checkActive?.()
+  caller.parkIfJobStopped?.()
   const whole = resource.writeWhole?.(chunks)
   if (whole !== undefined && whole !== -EAGAIN)
     return finishStreamWrite(caller, resource, chunks, whole)

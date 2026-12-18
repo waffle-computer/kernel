@@ -212,8 +212,8 @@ test(
       const writer = table.get(ends.write)!
       const source = reader.resource as PipeEndpoint
       const queued: number[] = []
-      const checkActive = () => void queued.push(source.readiness().nbytes)
-      const caller = { fs: a.fs, threaded: true, checkActive }
+      const parkIfJobStopped = () => void queued.push(source.readiness().nbytes ?? 0)
+      const caller = { fs: a.fs, threaded: true, parkIfJobStopped }
       const chunks = [new Uint8Array(1)]
       expect(writeStream(caller, table, writer, writer.resource as PipeEndpoint, chunks)).toBe(1)
       expect(readStream(caller, table, reader, source, chunks)).toBe(1)
