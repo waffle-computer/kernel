@@ -623,7 +623,8 @@ export class SharedMemoryLedger {
     if (previous) {
       this.release(headroom)
       // Fixed initial memory is fully guest-addressable, including ungranted pages.
-      new Uint8Array(previous.memory.buffer).fill(0)
+      const { buffer } = previous.memory
+      new Uint8Array(buffer, 0, buffer.byteLength).fill(0)
       const holder = this.values.get(previous.memory)
       if (holder) holder.state = ChargeState.Live
       return previous

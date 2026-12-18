@@ -12,6 +12,7 @@ import {
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
@@ -49,10 +50,7 @@ function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Pois
       throw error
     }
   }
-  typedArraySet(
-    new Uint8ArrayConstructor(wasmMemoryBuffer(memory)),
-    new Uint8ArrayConstructor(snapshot.memory),
-  )
+  typedArraySet(wasmMemoryBytes(memory), new Uint8ArrayConstructor(snapshot.memory))
   // The bootstrap request lives for the whole command. Only the installed bytes remain.
   snapshot.memory = new ArrayBufferConstructor(0)
   readArena(memory, snapshot.arena, snapshot.generation)

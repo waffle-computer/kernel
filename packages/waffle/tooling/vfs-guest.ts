@@ -90,7 +90,12 @@ export class GuestIO implements WorkloadIO {
   private view: DataView
   private encoder = new TextEncoder()
   private fds = new Map<string, number>()
-  constructor(fs: FileSystem, module: WebAssembly.Module) {
+  /** `prepare` gets the guest's memory before anything takes a view of it. */
+  constructor(
+    fs: FileSystem,
+    module: WebAssembly.Module,
+    prepare?: (memory: WebAssembly.Memory) => void,
+  ) {
     this.wasi = new Wasi({
       fs,
       args: [],
@@ -101,9 +106,10 @@ export class GuestIO implements WorkloadIO {
       sleep() {},
     })
     const instance = new WebAssembly.Instance(module, this.wasi.imports(module))
+    const memory = instance.exports.memory as WebAssembly.Memory
+    prepare?.(memory)
     this.wasi.start(instance)
     this.exports = instance.exports as unknown as typeof this.exports
-    const memory = instance.exports.memory as WebAssembly.Memory
     this.bytes = new Uint8Array(memory.buffer)
     this.view = new DataView(memory.buffer)
   }
