@@ -18,6 +18,8 @@ export const PipeClosedBit = {
   EOF: 2,
   READER_HANGUP: 4,
   HAS_READERS: 8,
+  /** Every writer closed and the relay has nothing left to deliver. */
+  DRAINED: 16,
   HIDE_HANGUP: 0x1000_0000,
 } as const
 
