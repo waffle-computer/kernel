@@ -652,7 +652,11 @@ test("stages and operations that need not land are refused like a write", async 
 })
 
 async function names(root: VfsRootedFilesystem): Promise<string[]> {
-  return Array.from((await contents(root)).keys()).toSorted()
+  const found: string[] = []
+  for await (const page of root.readdir(".")) {
+    for (const entry of page) found.push(dec.decode(entry.name))
+  }
+  return found.toSorted()
 }
 
 test("a durable operation that failed and was undone leaves nothing to try again", async () => {
