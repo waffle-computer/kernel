@@ -58,6 +58,7 @@ function harness(options: HarnessOptions): PollHarness {
   const dispatch = options.dispatch
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
     hasDispatcher: true,
+    endRequestPending: false,
     dispatchPendingSignals: () => {
       log.push("dispatch")
       return dispatch()
@@ -365,7 +366,12 @@ for (const [name, poll] of pollers) {
       interruptPending: () => pending,
       dispatch: () => {
         pending = false
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: false, endsDownload: false }
+        return {
+          kind: SignalDispatchKind.dispatched,
+          handlersRun: 0,
+          restart: false,
+          endsDownload: false,
+        }
       },
     })
     writeClock(h.view, 0n)

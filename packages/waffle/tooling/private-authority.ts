@@ -247,6 +247,7 @@ export const enforcedModules = [
   "proc/abi.ts",
   "proc/abi/epoll.ts",
   "proc/abi/event-streams.ts",
+  "proc/abi/exec-wait.ts",
   "proc/abi/host-error.ts",
   "proc/abi/poll.ts",
   "proc/abi/ppoll.ts",

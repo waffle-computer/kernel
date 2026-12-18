@@ -124,6 +124,8 @@ export class RestartError {
 export interface SignalDispatcherHandle {
   /** The guest bound a dispatcher, so a handler can still run once a wait has its result. */
   readonly hasDispatcher: boolean
+  /** A pending handled signal asks the program to end. */
+  readonly endRequestPending: boolean
   dispatchPendingSignals(): SignalDispatchResult
   dispatchAfterEffect(): void
   recordDeferredRestartClass?(cls: RestartClassValue): void
@@ -165,8 +167,11 @@ function shouldRetryInterruptedImport(
  * Run the handlers of the pending signals during a wait for a download, and decide whether the wait
  * ends with `EINTR`. The wait may keep its request meanwhile. If it goes on, the download was never
  * interrupted. A handler that leaves by an exception leaves here too, and the wait must then let go.
+ * A guest without a dispatcher has no handler to run: a pending signal that asks it to end ends the
+ * wait.
  */
 export function signalsEndDownload(dispatcher: SignalDispatcherHandle | undefined): boolean {
+  if (dispatcher && !dispatcher.hasDispatcher) return dispatcher.endRequestPending
   return !shouldRetryInterruptedImport(dispatcher, RestartClass.DOWNLOAD)
 }
 

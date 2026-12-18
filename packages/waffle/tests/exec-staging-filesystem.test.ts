@@ -2283,7 +2283,9 @@ test("a refused threaded successor can retry the same generation before collecti
 
 /** A real owner, lane and permit per Worker. The test controls when each Worker answers. */
 async function threadedSource(f: Fixture, siblings: number) {
-  const bytes = guestModule({ imports: [{ module: "wasi", name: "thread-spawn", params: [0x7f] }] })
+  const bytes = guestModule({
+    imports: [{ module: "wasi", name: "thread-spawn", params: [0x7f] }],
+  })
   const threaded = new WebAssembly.Module(bytes)
   declareThreadModule(threaded, inspectThreadSource(bytes)!)
   f.registry.register("parallel", {

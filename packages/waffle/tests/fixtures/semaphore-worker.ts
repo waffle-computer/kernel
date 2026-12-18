@@ -95,7 +95,12 @@ function createGuest({ connection, park, cells, thread }: SemaphoreWorkerInit) {
       while (Atomics.load(state, SemaphoreWorkerCell.STOPPED) !== 0)
         Atomics.wait(state, SemaphoreWorkerCell.STOPPED, 1)
     },
-    signalDispatcher: { hasDispatcher: true, dispatchPendingSignals, dispatchAfterEffect() {} },
+    signalDispatcher: {
+      hasDispatcher: true,
+      endRequestPending: false,
+      dispatchPendingSignals,
+      dispatchAfterEffect() {},
+    },
   })
   installLibcProfile(wasi)
   const module = guestModule("runtime_fs", [

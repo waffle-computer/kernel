@@ -2,7 +2,12 @@ import { createWiredSupervisor, isolatedRealm } from "./support/owned-supervisor
 import { expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { reserveDirectoryProcess } from "../proc/directory.js"
-import { EXEC_ACCESS_CELL, EXEC_ACCESS_COMPLETION_BYTES, ExecAccessState } from "../proc/exec.js"
+import {
+  EXEC_ACCESS_CELL,
+  EXEC_ACCESS_COMPLETION_BYTES,
+  ExecAccessState,
+  readExecCompletion,
+} from "../proc/exec.js"
 import { MAX_ACTIVE_EXEC_ACCESS } from "../proc/exec-access.js"
 import { ProcessErrno } from "../proc/types.js"
 import { Errno } from "../vfs/errno.js"
@@ -662,13 +667,12 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     if (execMsg.operation !== "exec") throw new Error("expected exec message")
     const wakeBeforeReplace = Atomics.load(childClient.wake, 0)
     await f.broker.handle(execMsg, childPid)
-    const execWords = new Int32Array(execCompletion)
     await stopFence.entered
     const row = workerProcessState(childTransport)
     expect(controlLoad(row.imageAdmission)).toBe(-1)
     expect(controlLoad(row.execCommitted)).toBe(0)
     expect(f.launchedGenerations()).toBe(1)
-    expect(Atomics.load(execWords, 0)).toBe(0)
+    expect(readExecCompletion(execCompletion)).toBeNull()
     // Before stopImage releases (and before install()'s revoke runs), both the direct supervisor
     // query and every uncancelled transport ticket must already settle to -ESRCH (never -EIO).
     expect(await directQuery).toBe(-ProcessErrno.SRCH)
@@ -680,7 +684,7 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     await f.successorReady
     expect(controlLoad(row.imageAdmission)).toBe(2)
     expect(f.launchedGenerations()).toBe(2)
-    expect(Atomics.load(execWords, 0)).toBe(0)
+    expect(readExecCompletion(execCompletion)).toBeNull()
     expect(Atomics.load(childClient.wake, 0)).toBeGreaterThan(wakeBeforeReplace)
     for (let i = 2; i < oldCount; i++) {
       expect(oldTickets[i]!.poll()).toBe(-ProcessErrno.SRCH)

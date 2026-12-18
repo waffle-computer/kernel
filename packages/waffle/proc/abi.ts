@@ -1,4 +1,3 @@
-import { ArbiterState, readArbiter } from "./directory/arbiter.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
 import { createNullDevice } from "../core/devices.js"
 import { FIRST_PREOPEN_FD } from "../core/fd-numbering.js"
@@ -43,7 +42,14 @@ import { EINTR } from "../core/control/errno.js"
 import { MAIN_IMAGE, ParkLaneWord } from "../core/control/park-lane.js"
 import { PID_MAX } from "./identity.js"
 import { ExecutionUnwind } from "../core/unwind.js"
-import { readExecCompletion, waitForExecAccess } from "./exec.js"
+import { waitForExecAccess } from "./exec.js"
+import {
+  execThroughSignals,
+  type ExecWaitHost,
+  replacementWon,
+  waitExec,
+  waitReplaced,
+} from "./abi/exec-wait.js"
 import { type ControlCells, controlLoad, controlWait } from "./control.js"
 import {
   describeResource,
@@ -112,8 +118,6 @@ const UNREGISTERED_JOB_WAIT_MS = 10
 /** `children_cpu_time` writes nanoseconds as a u64. */
 const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
-/** How long an exec that was already withdrawn lets a handler wait; it doubles every time. */
-const EXEC_PATIENCE_MS = objectFreeze({ FIRST: 10, LAST: 1000 } as const)
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
 import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
@@ -133,7 +137,6 @@ import {
 } from "../core/control/signal-restart.js"
 import {
   claimedSignalPending,
-  endRequestPending,
   SignalClaim,
   type SignalTransport,
   type SignalView,
@@ -409,7 +412,6 @@ const FAULT = 21,
 // A leading BOM is a filename character, not a byte-order marker to strip.
 const pathDecode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const clock = performance.now.bind(performance)
-const { min, max } = Math
 
 /** Guest adapter for the runtime_proc WASM namespace. Only poll, blocking wait_job, and
  * bounded regular-file RPCs on direct-disabled backends wait. FileSystem supplies immediate
@@ -421,6 +423,7 @@ export class ProcessABI {
   readonly signalBackend: SignalHandlerBackend
   private readonly now: () => number
   private readonly signalClaim: SignalClaim
+  private readonly execWait: ExecWaitHost
   /** Lazy because the service must not be touched until the first spawn; null means no owner. */
   private spawnOwner: OwnerSpawnRequester | null | undefined
   private readonly processIdentity: LogicalProcessIdentity
@@ -454,6 +457,19 @@ export class ProcessABI {
     const processIdentity = snapshotLogicalProcessIdentity(options.processIdentity)
     const { pid: executionId, secondaryTask } = options
     this.processIdentity = processIdentity
+    this.execWait = {
+      dispatcher: options.signalDispatcher,
+      signalClaim: this.signalClaim,
+      signals: () => this.signalView.signals,
+      landingPending: () => this.landingPending,
+      isJobStopped: options.isJobStopped,
+      checkFatal: () => this.checkFatal(),
+      afterJobControlAction: () => this.afterJobControlAction(),
+      wait: options.waitFatal ?? options.wait,
+      withdraw: (completion) => options.service.withdrawExec?.(completion) ?? false,
+      abandon: () => options.service.abandonExec?.(),
+      diagnose: (diagnostic) => (this.signalView.spawnDiagnostic = diagnostic),
+    }
     this.signalBackend = createManagedSignalBackend({
       service: options.service,
       pid: options.pid,
@@ -917,29 +933,11 @@ export class ProcessABI {
     const bytes = new Uint8ArrayConstructor(this.span(ptr, length))
     return parseSpawnRequestJson(bytes, this.options.descriptors, replacing)
   }
-  /**
-   * A handled signal or a job stop withdraws the request while the old image can still run on, since
-   * a handler may change what the request copied. The page keeps the download for the next request.
-   */
   private exec(ptr: number, length: number): number {
     // A handler still due runs before the request is read. The new image has none, so there the
     // signal would end the process.
     if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
-    let withdrawn = false
-    let patience = 0
-    try {
-      for (;;) {
-        const result = this.requestExec(ptr, length, patience)
-        if (result !== undefined) return result
-        withdrawn = true
-        patience = min(max(patience * 2, EXEC_PATIENCE_MS.FIRST), EXEC_PATIENCE_MS.LAST)
-        this.afterJobControlAction()
-        if (this.execInterrupted() && signalsEndDownload(this.options.signalDispatcher))
-          return -EINTR
-      }
-    } finally {
-      if (withdrawn) this.options.service.abandonExec?.()
-    }
+    return execThroughSignals(this.execWait, (patience) => this.requestExec(ptr, length, patience))
   }
   /** Undefined: it was withdrawn, and the page has rolled it back. */
   private requestExec(ptr: number, length: number, patience: number): number | undefined {
@@ -983,7 +981,7 @@ export class ProcessABI {
       try {
         const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
         const completion = this.options.service.exec(this.options.pid, request, threadCpuMicros)
-        return this.waitExec(completion, wake, patience)
+        return waitExec(this.execWait, wake, completion, patience)
       } finally {
         unregister()
       }
@@ -993,9 +991,8 @@ export class ProcessABI {
       this.checkFatal()
       // A sibling can win while this caller prepares its bindings, before the page
       // even sees a notice. The losing caller still cannot return to the old image.
-      const arbiter = this.signalView.signals.arbiter
-      if (arbiter && this.options.wake && readArbiter(arbiter).kind !== ArbiterState.RUNNING)
-        return this.waitExec(undefined, this.options.wake)
+      const wake = this.options.wake
+      if (wake && replacementWon(this.execWait)) return waitReplaced(this.execWait, wake)
       this.signalView.spawnDiagnostic = describeStartError(error)
       throw spawnError(error)
     }
@@ -1133,58 +1130,6 @@ export class ProcessABI {
       if (sigAction === "claimed") claimed = true
       if (spawnWait) spawnWait(Infinity, wake, sequence)
       else controlWait(wake, 0, sequence)
-    }
-  }
-  /** A handler can run now, or the guest takes its signals itself and must see `EINTR`. */
-  private execInterrupted(): boolean {
-    if (this.landingPending || this.options.signalDispatcher?.isInCriticalSection) return false
-    return this.pending()
-  }
-  /**
-   * How long until a stop or a pending handler withdraws the exec. A withdrawn exec starts over, so a
-   * timer that fires faster than an exec takes would keep it from ever committing. Handlers therefore
-   * wait longer after each withdrawal. A stop, or a signal that asks the program to end, never waits.
-   */
-  private withdrawExecIn(patientUntil: number): number {
-    if (this.options.isJobStopped?.()) return 0
-    if (!this.execInterrupted()) return Infinity
-    if (endRequestPending(this.signalClaim, this.signalView.signals)) return 0
-    return patientUntil - clock()
-  }
-  private waitExec(
-    completion: SharedArrayBuffer | undefined,
-    wake: Int32Array,
-    patience = 0,
-  ): number | undefined {
-    const patientUntil = clock() + patience
-    let withdrawable = completion !== undefined
-    let withdrawn = false
-    for (;;) {
-      const sequence = controlLoad(wake, 0)
-      this.checkFatal()
-      const result = completion && readExecCompletion(completion)
-      const arbiter = this.signalView.signals.arbiter
-      if (
-        result &&
-        result.result < 0 &&
-        (!arbiter || readArbiter(arbiter).kind === ArbiterState.RUNNING)
-      ) {
-        if (withdrawn && result.result === -EINTR) return undefined
-        this.signalView.spawnDiagnostic = result.diagnostic
-        this.afterJobControlAction()
-        return result.result
-      }
-      // The rollback gives back what the request staged, so its result is waited for.
-      const withdrawIn = withdrawable ? this.withdrawExecIn(patientUntil) : Infinity
-      if (withdrawIn <= 0) {
-        withdrawable = false
-        withdrawn = this.options.service.withdrawExec?.(completion!) ?? false
-        continue
-      }
-      const execWait = this.options.waitFatal ?? this.options.wait
-      if (execWait) execWait(withdrawIn, wake, sequence)
-      else controlWait(wake, 0, sequence, withdrawIn)
-      this.checkFatal()
     }
   }
   private pipe(ptr: number, flags: number): number {

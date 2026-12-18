@@ -18,7 +18,10 @@ interface Handled {
   readonly signal: number
   readonly flags: number
 }
-const handles = (signal: number, flags: number = DispatchFlags.NONE): Handled => ({ signal, flags })
+const handles = (signal: number, flags: number = DispatchFlags.NONE): Handled => ({
+  signal,
+  flags,
+})
 
 /** The two calls of this process ABI that wait for a program's download. */
 enum Call {
@@ -31,12 +34,18 @@ const CALL_WAT: Record<Call, string> = {
     (i32.const 300) (i32.const ${TARGET.length}) (i32.const 0) (i32.const 0))`,
 }
 
+/** The name the guest exports its dispatcher by. The kernel doesn't know any other. */
+enum Dispatcher {
+  BOUND = "__waffle_signal_dispatch",
+  NONE = "unknown_dispatch",
+}
+
 /**
  * Handles `handled`, then makes a call that waits for a program's download. Its handler reports on
  * stdout. Exits with HANDLED_EXIT if the call returned EINTR, with ARRIVED_EXIT if it found the
  * program.
  */
-function waitingGuest(call: Call, handled: readonly Handled[]) {
+function waitingGuest(call: Call, handled: readonly Handled[], dispatcher: Dispatcher) {
   const install = handled.map(
     ({ signal }) =>
       `(drop (call $signal (i32.const ${signal}) (i32.const ${RuntimeSignalMode.HANDLE})))`,
@@ -60,7 +69,7 @@ function waitingGuest(call: Call, handled: readonly Handled[]) {
       (data (i32.const 1024) "${REQUEST_WAT}")
       (data (i32.const 200) "${REPORT}")
       (data (i32.const 300) "${TARGET}")
-      (func (export "__waffle_signal_dispatch") (result i32)
+      (func (export "${dispatcher}") (result i32)
         (local $claimed i32)
         (local.set $claimed (call $claim (i32.const 64)))
         (if (i32.eqz (local.get $claimed)) (then (return (i32.const ${DispatchFlags.NONE}))))
@@ -89,11 +98,15 @@ const arrivedProgram = compileWat(
 )
 
 /** A guest whose call waits for a download that ends only when the test says so. */
-async function waitingExec(handled: readonly Handled[], call = Call.EXEC) {
+async function waitingExec(
+  handled: readonly Handled[],
+  call = Call.EXEC,
+  dispatcher = Dispatcher.BOUND,
+) {
   const runtime = createPreview1Runtime()
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
-  const source = await waitingGuest(call, handled)
+  const source = await waitingGuest(call, handled, dispatcher)
   const arrived = await arrivedProgram
   await runtime.filesystem.mkdirp("/bin")
   await runtime.filesystem.mkdirp("/lazy")
@@ -202,16 +215,28 @@ test("a download another process waits for outlives the exec that let go of it",
   expect((await other).exit).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
 }, 30_000)
 
-test("exec_access goes on after SIGCHLD and ends with SIGINT", async () => {
-  const handled = [handles(Signal.SIGCHLD), handles(Signal.SIGINT)]
-  const kept = await waitingExec(handled, Call.EXEC_ACCESS)
-  await kept.deliver(Signal.SIGCHLD)
+const accessHandled = [handles(Signal.SIGCHLD), handles(Signal.SIGINT)]
+test("exec_access goes on after SIGCHLD, with the same download", async () => {
+  const waiting = await waitingExec(accessHandled, Call.EXEC_ACCESS)
+  await waiting.deliver(Signal.SIGCHLD)
   await Bun.sleep(KEPT_MS)
-  kept.finish()
-  expect(await kept.exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
-  expect(kept.downloads.length).toBe(1)
-
-  const ended = await waitingExec(handled, Call.EXEC_ACCESS)
-  await ended.deliver(Signal.SIGINT)
-  expect(await ended.exit()).toMatchObject({ kind: "exited", code: HANDLED_EXIT })
+  waiting.finish()
+  expect(await waiting.exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
+  expect(waiting.downloads.length).toBe(1)
 }, 30_000)
+
+test("handling SIGINT ends exec_access", async () => {
+  const waiting = await waitingExec(accessHandled, Call.EXEC_ACCESS)
+  await waiting.deliver(Signal.SIGINT)
+  expect(await waiting.exit()).toMatchObject({ kind: "exited", code: HANDLED_EXIT })
+}, 30_000)
+
+for (const call of [Call.EXEC, Call.EXEC_ACCESS])
+  test(`a guest that runs no handlers leaves ${call} only for a signal that asks it to end`, async () => {
+    const waiting = await waitingExec(accessHandled, call, Dispatcher.NONE)
+    await waiting.child.signal(Signal.SIGCHLD)
+    await Bun.sleep(KEPT_MS)
+    expect(waiting.downloads.map(({ aborted }) => aborted)).toEqual([false])
+    await waiting.child.signal(Signal.SIGINT)
+    expect(await waiting.exit()).toMatchObject({ kind: "exited", code: HANDLED_EXIT })
+  }, 30_000)

@@ -15,6 +15,7 @@ import {
   asksToEnd,
   claimedSignalPending,
   claimedSignalSet,
+  endRequestPending,
   mayHoldPendingSignal,
   SignalClaim,
   threadSignalPending,
@@ -86,6 +87,11 @@ export class SignalDispatcher implements SignalDispatcherHandle {
 
   get hasDispatcher(): boolean {
     return this.guestDispatch !== undefined && this.options.signalView() !== undefined
+  }
+
+  get endRequestPending(): boolean {
+    const view = this.options.signalView()
+    return view !== undefined && endRequestPending(this.claim, view.signals)
   }
 
   get dispatching(): boolean {

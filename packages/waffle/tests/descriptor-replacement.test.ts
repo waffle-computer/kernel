@@ -577,6 +577,7 @@ test.each([
     // Another thread takes the signal, so no handler runs here and the wait would start again.
     const dispatcher: SignalDispatcherHandle = {
       hasDispatcher: true,
+      endRequestPending: false,
       dispatchPendingSignals: () => {
         held.push(b.fs.client.holdsDescriptor(epoll))
         expect(takeSignal(signalState, interrupt)).toBe(Signal.SIGUSR1)
@@ -585,7 +586,12 @@ test.each([
             ? a.call("fd_close", epoll)
             : a.call("fd_renumber", replacement, epoll)
         expect(result).toBe(SUCCESS)
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: true, endsDownload: false }
+        return {
+          kind: SignalDispatchKind.dispatched,
+          handlersRun: 0,
+          restart: true,
+          endsDownload: false,
+        }
       },
       dispatchAfterEffect() {},
     }
@@ -600,6 +606,7 @@ test.each([
 function throwingDispatcher(error: unknown): SignalDispatcherHandle {
   return {
     hasDispatcher: true,
+    endRequestPending: false,
     dispatchPendingSignals: () => {
       recordHandlerError(error)
       throw error

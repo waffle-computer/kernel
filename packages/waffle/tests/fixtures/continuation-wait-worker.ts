@@ -80,6 +80,7 @@ const describe = () => {
 }
 const dispatcher = {
   hasDispatcher: true,
+  endRequestPending: false,
   dispatchAfterEffect() {
     dispatches++
   },

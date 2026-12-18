@@ -1052,8 +1052,7 @@ the process directory wake word using sample-before-check ordering with no timer
 can be for a [download](#signals-during-a-download), so a deliverable handled signal runs its handler
 while the query stays in flight. Only a signal that ends such a wait cancels the pending cell,
 detaches it so no unsettled cell is reused, and returns `-EINTR` (`-27`). So does a signal whose
-dispatch is deferred or capped. When the guest has no dispatcher, `-EINTR` is returned with
-the signal left pending. Fatal signals unwind immediately. The broker bounds total in-flight VFS
+dispatch is deferred or capped. Fatal signals unwind immediately. The broker bounds total in-flight VFS
 `exec-access` queries per process (including cancelled queries still settling in the VFS) to 8,
 returning `-EAGAIN` (`-6`) when full, and aborts in-flight checks on revocation, image
 replacement, or disposal.
@@ -1161,6 +1160,8 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - It returns `-EINTR` only if a handler without `SA_RESTART` took `SIGINT`, `SIGTERM`, `SIGHUP` or
   `SIGQUIT`, the signals that ask a program to end. When several handlers ran, one of these is
   enough. A `pthread_cancel` that can act at the call ends it too.
+- A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
+  signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
