@@ -962,6 +962,7 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     const half = TTY_OUTPUT_CAP / 2
     expect(d.takesWhole(TtyRole.SLAVE, half)).toBe(true)
     expect(d.takesWhole(TtyRole.SLAVE, half + 1)).toBe(false)
+    expect(d.slaveWriteRoom).toBe(half)
     expect(d.writeSlave(new Uint8Array(half).fill(0x0a))).toBe(half)
     expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(false)
     readAllMaster(d)
@@ -972,6 +973,7 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     d.setTermiosNow(termios)
     expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP)).toBe(true)
     expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP + 1)).toBe(false)
+    expect(d.slaveWriteRoom).toBe(TTY_OUTPUT_CAP)
 
     expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP)).toBe(true)
     expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP + 1)).toBe(false)

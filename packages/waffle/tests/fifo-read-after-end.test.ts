@@ -134,7 +134,7 @@ test("poll reports no hangup while the returned writer is open", async () => {
   writer.tryWrite([new TextEncoder().encode("ab")])
   expect(await poll()).toEqual({ bits: READABLE, nbytes: 2 })
   writer.close()
-  expect(await poll()).toEqual({ bits: READABLE, nbytes: 2 })
+  expect(await poll()).toEqual({ bits: READABLE | HANGUP, nbytes: 2 })
   expect(await read()).toBe(AGAIN)
   pipe.pumpRelay()
   expect(await read()).toBe("ab")

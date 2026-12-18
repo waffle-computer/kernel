@@ -726,12 +726,13 @@ const kernelContracts: readonly LinkedImportContract[] = [
   [
     ["libc-linux-events"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd memfd_create",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_get_seals getcwd memfd_create path_mkfifo path_open_mode",
       runtime_net: "bind connect getsockname recv send shutdown socket socketpair",
       runtime_proc:
         "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait eventfd fd_cloexec fd_dup job_of pipe2 poll ppoll release_start_status signal signal_mask signalfd spawn start_status timerfd_create timerfd_gettime timerfd_settime waitid",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_res_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_write poll_oneoff proc_exit",
+        "args_get args_sizes_get clock_res_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_write path_open path_unlink_file poll_oneoff proc_exit",
     },
   ],
   [
