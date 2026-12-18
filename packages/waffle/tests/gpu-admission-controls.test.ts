@@ -511,6 +511,19 @@ test("no unowned native producer or extra final open can hide outside the cohort
     value.phases[2]!.service.attempts.at(-1)!.beforeHeap++
   }, /service cap or refusal/)
 })
+test("a refused open must leave no charge, whatever another connection holds at the time", () => {
+  rejects((value) => {
+    value.phases[2]!.service.attempts.at(-1)!.afterHeap++
+  }, /service cap or refusal/)
+  const value = proof()
+  const services = value.phases.flatMap((phase) => [phase.before, phase.service])
+  for (const refused of services.concat([value.final]).flatMap((service) => service.attempts)) {
+    if (refused.status !== -48) continue
+    refused.beforeHeap += 24
+    refused.afterHeap += 24
+  }
+  expect(validateAdmissionResult(value)).toMatchObject({ hardwareQualified: false })
+})
 test("recovery must retain its actual new compiled guest pixels", () => {
   rejects((value) => {
     value.phases[5]!.recoveryPixels.center = [0, 255, 0, 255]
