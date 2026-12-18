@@ -3,7 +3,7 @@ import { EINTR } from "../core/control/errno.js"
 import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { type ExecWaitHost, execThroughSignals } from "../proc/abi/exec-wait.js"
 import { Signal } from "../proc/types.js"
-import { ARRIVED_EXIT, lazyProgram, until } from "./fixtures/lazy-exec.js"
+import { ARRIVED_EXIT, lazyProgram, sleepingProgram, until } from "./fixtures/lazy-exec.js"
 import { compileWat, createPreview1Runtime } from "./fixtures/preview1-runtime.js"
 
 // A signal handler that calls `exec` itself, while the `exec` it interrupted still waits for its own
@@ -77,7 +77,7 @@ afterEach(async () => {
 })
 
 /** The guest in its first `exec`. */
-async function waitingGuest() {
+async function waitingGuest(innerProgram?: typeof sleepingProgram) {
   const runtime = createPreview1Runtime()
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -87,7 +87,7 @@ async function waitingGuest() {
   await runtime.filesystem.writeFile("/bin/nested", source, { mode: 0o755 })
   runtime.registerProgram("/bin/nested", { adapter: "preview1", source })
   const outer = await lazyProgram(runtime, OUTER)
-  const inner = await lazyProgram(runtime, INNER)
+  const inner = await lazyProgram(runtime, INNER, innerProgram)
   const ran: number[] = []
   const child = runtime.spawn("/bin/nested", [], {
     stdout: { onChunk: (chunk) => void ran.push(...chunk) },
@@ -100,7 +100,16 @@ async function waitingGuest() {
     await until(() => ran.length > before, `the handler of signal ${signal}`)
   }
   const exit = async () => (await child.result).exit
-  return { outer, inner, deliver, exit }
+  let ended = false
+  void child.result.then(() => (ended = true))
+  return {
+    outer,
+    inner,
+    deliver,
+    exit,
+    running: () => !ended,
+    kill: () => child.signal(Signal.SIGKILL),
+  }
 }
 
 const aborted = ({ downloads }: { readonly downloads: readonly AbortSignal[] }) =>
@@ -115,10 +124,19 @@ test("an exec in a handler keeps its own download through more signals", async (
   expect(aborted(outer)).toEqual([false])
   inner.finish()
   expect(await exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
-  expect(inner.downloads.length).toBe(1)
-  // The handler's program replaced the one that still wanted the other.
-  await until(() => outer.downloads[0]!.aborted, "the outer download to stop")
-  expect(outer.downloads.length).toBe(1)
+  expect([outer.downloads.length, inner.downloads.length]).toEqual([1, 1])
+}, 30_000)
+
+test("a program that a handler starts does not keep the outer call's download", async () => {
+  const { outer, inner, deliver, running, kill } = await waitingGuest(sleepingProgram)
+  await deliver(NEST)
+  await inner.requested
+  expect(aborted(outer)).toEqual([false])
+  inner.finish()
+  // Nobody waits for the outer program any more, though its process runs on.
+  await until(() => aborted(outer)[0]!, "the outer download to stop")
+  expect(running()).toBe(true)
+  await kill()
 }, 30_000)
 
 test("an exec that fails in a handler leaves the outer download alone", async () => {

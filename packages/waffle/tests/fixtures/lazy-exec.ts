@@ -20,9 +20,25 @@ export async function until(probe: () => boolean, what: string): Promise<void> {
   }
 }
 
+/** Sleeps until it is killed: one `poll_oneoff` on a clock that is hours away. */
+export const sleepingProgram = compileWat(
+  "sleeping.wat",
+  `(module
+    (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "_start")
+      (i32.store (i32.const 16) (i32.const 1))
+      (i64.store (i32.const 24) (i64.const 10000000000000))
+      (drop (call $poll (i32.const 0) (i32.const 64) (i32.const 1) (i32.const 128)))))`,
+)
+
 /** A program at `path` whose download ends only when the test says so. */
-export async function lazyProgram(runtime: ReturnType<typeof createPreview1Runtime>, path: string) {
-  const program = await arrivedProgram
+export async function lazyProgram(
+  runtime: ReturnType<typeof createPreview1Runtime>,
+  path: string,
+  source = arrivedProgram,
+) {
+  const program = await source
   /** One signal for every time the download started. It aborts once nobody waits for the file. */
   const downloads: AbortSignal[] = []
   const requested = Promise.withResolvers<void>()
