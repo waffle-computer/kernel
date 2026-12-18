@@ -1,6 +1,9 @@
 import { MutationKind, type InodeId, type PreparedMutation } from "../types.js"
 
-/** Operations that leave the next commit as large as it was. Other file systems take them when full. */
+/**
+ * Operations that neither add data nor free any. Other file systems take them when full. For a saved
+ * file they copy tree pages, so the next commit may grow, by no more than the size of the tree.
+ */
 const INODE_MUTATIONS: ReadonlySet<PreparedMutation["kind"]> = new Set([
   MutationKind.CHMOD,
   MutationKind.SET_TIMES,
