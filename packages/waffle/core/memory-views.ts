@@ -9,7 +9,10 @@ export interface MemoryViews {
 }
 
 export interface MemoryViewOptions {
-  /** Keep one resizable buffer for a private memory. The default is what the engine does safely. */
+  /**
+   * Keep one resizable buffer for a private memory, under views that follow its length. The
+   * default is true in every engine that has not crashed with it.
+   */
   readonly resizePrivateMemory?: boolean
 }
 
@@ -72,19 +75,27 @@ function growthSign(buffer: MemoryBuffer): GrowthSign {
 }
 
 /**
- * The views of `memory`, one set per memory: the first call's options decide for all.
- *
- * Every view has an explicit length. One that follows a growable buffer's length would need no
- * check here, but JavaScriptCore counts references to such a buffer without a lock while its
- * optimizing compiler reads the view's length, and can free a buffer that is still in use. See
- * docs/shared-memory.md.
+ * Views that follow the length of a private memory's resizable buffer, so no call checks for
+ * growth. Explicit lengths are no safer for such a memory and would only add that check. An
+ * embedder must not return the memory to fixed length, which would detach the buffer.
  */
-export function memoryViews(
-  memory: WebAssembly.Memory,
-  { resizePrivateMemory = RESIZE_PRIVATE_MEMORY }: MemoryViewOptions = {},
-): MemoryViews {
-  const existing = hosts.get(memory)
-  if (existing) return existing
+function followingViews(memory: WebAssembly.Memory, buffer: MemoryBuffer): MemoryViews {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  return {
+    bytes: () => bytes,
+    view: () => view,
+    range: (ptr, length) => new Uint8Array(memory.buffer, ptr, length),
+  }
+}
+
+/**
+ * Views with an explicit length, renewed when the memory has grown. Ones that follow a growable
+ * buffer's length would need no check, but JavaScriptCore counts references to such a buffer
+ * without a lock while its optimizing compiler reads the view's length, and can free a buffer that
+ * is still in use. See docs/shared-memory.md.
+ */
+function renewedViews(memory: WebAssembly.Memory, initial: MemoryBuffer): MemoryViews {
   let buffer: MemoryBuffer
   let bytes: Uint8Array
   let view: DataView
@@ -112,8 +123,8 @@ export function memoryViews(
     bind(current)
   }
 
-  bind(lastingBuffer(memory, resizePrivateMemory))
-  const views: MemoryViews = {
+  bind(initial)
+  return {
     bytes: () => {
       refresh()
       return bytes
@@ -128,6 +139,18 @@ export function memoryViews(
       return new Uint8Array(buffer, ptr, length)
     },
   }
+}
+
+/** The views of `memory`, one set per memory: the first call's options decide for all. */
+export function memoryViews(
+  memory: WebAssembly.Memory,
+  { resizePrivateMemory = RESIZE_PRIVATE_MEMORY }: MemoryViewOptions = {},
+): MemoryViews {
+  const existing = hosts.get(memory)
+  if (existing) return existing
+  const buffer = lastingBuffer(memory, resizePrivateMemory)
+  const follows = resizePrivateMemory && buffer.resizable === true
+  const views = follows ? followingViews(memory, buffer) : renewedViews(memory, buffer)
   hosts.set(memory, views)
   return views
 }

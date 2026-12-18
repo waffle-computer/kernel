@@ -34,10 +34,12 @@ function expectWholeMemory(memory: WebAssembly.Memory, pages: number): void {
   expect(() => views.range(size, 1)).toThrow(RangeError)
 }
 
-for (const { shared, resizePrivateMemory } of [
-  { shared: true, resizePrivateMemory: false },
-  { shared: false, resizePrivateMemory: false },
-  { shared: false, resizePrivateMemory: true },
+for (const { shared, resizePrivateMemory, keptLength } of [
+  // A kept view stays as long as it was, is detached, or follows the memory.
+  { shared: true, resizePrivateMemory: false, keptLength: PAGE },
+  { shared: true, resizePrivateMemory: true, keptLength: PAGE },
+  { shared: false, resizePrivateMemory: false, keptLength: 0 },
+  { shared: false, resizePrivateMemory: true, keptLength: 2 * PAGE },
 ])
   test(`the views cover each page added by this thread, shared=${shared}, resize=${resizePrivateMemory}`, () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared })
@@ -53,8 +55,7 @@ for (const { shared, resizePrivateMemory } of [
     expect(views.view().getUint32(8, true)).toBe(MARK)
     views.bytes()[PAGE] = MARK
     expect(new Uint8Array(memory.buffer)[PAGE]).toBe(MARK)
-    // A kept view never follows the memory: it stays as long as it was, or is detached.
-    expect(kept.byteLength).toBe(shared || resizePrivateMemory ? PAGE : 0)
+    expect(kept.byteLength).toBe(keptLength)
   })
 
 test("in Bun a private memory keeps its fixed-length buffer", () => {
@@ -65,17 +66,13 @@ test("in Bun a private memory keeps its fixed-length buffer", () => {
   expect(Reflect.get(buffer, "resizable")).toBe(false)
 })
 
-test("a private memory made resizable keeps one buffer until its embedder fixes the length", () => {
-  const memory: ConvertibleMemory = new WebAssembly.Memory({ initial: 1, maximum: 3 })
+test("a private memory made resizable keeps one buffer as it grows", () => {
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
   const { buffer } = memoryViews(memory, { resizePrivateMemory: true }).bytes()
   expect(Reflect.get(buffer, "resizable")).toBe(true)
   memory.grow(1)
   expect(memoryViews(memory).bytes().buffer).toBe(buffer)
-  const fixed = memory.toFixedLengthBuffer?.()
   expectWholeMemory(memory, 2)
-  expect(memoryViews(memory).bytes().buffer).toBe(fixed!)
-  memory.grow(1)
-  expectWholeMemory(memory, 3)
 })
 
 test("a private memory the engine refuses to make resizable keeps its fixed-length buffer", () => {
@@ -113,22 +110,26 @@ for (const shared of [false, true])
     for (const early of [false, true]) {
       const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared })
       if (early) memoryViews(memory)
+      const readLength = wasmMemoryByteLengthReader(memory)
       const buffer = makeResizable(memory)
+      expect(readLength()).toBe(PAGE)
       expectWholeMemory(memory, 1)
       const kept = memoryViews(memory).bytes()
       expect(kept.buffer).toBe(buffer)
       memory.grow(1)
       expect(kept.byteLength).toBe(PAGE)
+      expect(readLength()).toBe(2 * PAGE)
       expectWholeMemory(memory, 2)
     }
   })
 
-test("a memory without pages gets views once it grows", () => {
-  const memory = new WebAssembly.Memory({ initial: 0, maximum: 1 })
-  expect(memoryViews(memory).bytes().byteLength).toBe(0)
-  memory.grow(1)
-  expectWholeMemory(memory, 1)
-})
+for (const resizePrivateMemory of [false, true])
+  test(`a memory without pages gets views once it grows, resize=${resizePrivateMemory}`, () => {
+    const memory = new WebAssembly.Memory({ initial: 0, maximum: 1 })
+    expect(memoryViews(memory, { resizePrivateMemory }).bytes().byteLength).toBe(0)
+    memory.grow(1)
+    expectWholeMemory(memory, 1)
+  })
 
 test("the views and the length reader cover pages another thread added", async () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 8, shared: true })

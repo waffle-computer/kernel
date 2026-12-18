@@ -7,7 +7,8 @@ import ast from "typescript-api"
  *
  * JavaScriptCore counts references to such a buffer without a lock while its optimizing compiler
  * reads the view's length, and can free a buffer that is still in use: a crash in Bun and Safari.
- * So every view over guest memory or over a growable buffer of our own names its length.
+ * So every view over guest memory or over a growable buffer of our own names its length, except
+ * the views of private memory that core/memory-views.ts makes in engines that have not crashed.
  */
 
 /** Views over a buffer that never grows, in files that also handle one that does. */
@@ -24,7 +25,7 @@ const viewConstructor =
  * a private memory, JavaScriptCore can crash even under a view of explicit length.
  */
 const CONVERSION = "toResizableBuffer"
-/** Converts shared memories only. */
+/** Converts every shared memory, and private ones outside Bun. */
 const converter = "core/memory-views.ts"
 /** A guest memory's whole buffer: `memory.buffer`, `image.memory.buffer`, `wasmMemoryBuffer(x)`. */
 const guestMemory = /^wasmMemoryBuffer\(|(?:^|\.|\b\w*)[mM]emory!?\.buffer$/

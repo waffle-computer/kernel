@@ -448,7 +448,7 @@ export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => nu
     if (kind.shared && growsInPlace) return kind.byteLength(buffer)
     const current = wasmMemoryBuffer(memory)
     // Growth replaces a fixed-length buffer, so the same one still has the same length.
-    if (current === buffer && !growsInPlace) return length
+    if (current === buffer) return growsInPlace ? kind.byteLength(buffer) : length
     buffer = current
     growsInPlace = kind.growsInPlace(current)
     return (length = kind.byteLength(current))
