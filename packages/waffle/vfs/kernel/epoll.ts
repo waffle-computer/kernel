@@ -253,7 +253,6 @@ function buildPipeRelayTargets(
         direction,
         user: fifo.fifo.mappingUser,
         adopted: true,
-        writerOpen: () => fifo.fifo.node.present(PipeDirection.WRITE),
       })
     }
     return targets.length > 0 ? targets : undefined
