@@ -1,9 +1,4 @@
-import {
-  typedArrayLength,
-  Uint8ArrayConstructor,
-  weakMapGet,
-  weakMapSet,
-} from "../proc/intrinsics/core.js"
+import { Uint8ArrayConstructor, weakMapGet, weakMapSet } from "../proc/intrinsics/core.js"
 import {
   DataViewConstructor,
   memoryBufferKind,
@@ -74,20 +69,27 @@ export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
   let buffer: MemoryBuffer
   let bytes: Uint8Array
   let view: DataView
+  let size: number
   let sign: GrowthSign
 
   function bind(current: MemoryBuffer): void {
-    const length = kind.byteLength(current)
     buffer = current
-    bytes = new Uint8ArrayConstructor(current, 0, length)
-    view = new DataViewConstructor(current, 0, length)
+    size = kind.byteLength(current)
+    bytes = new Uint8ArrayConstructor(current, 0, size)
+    view = new DataViewConstructor(current, 0, size)
     sign = growthSign(current, kind)
   }
 
+  /**
+   * Runs several times in every system call, so it reads what engines inline. Calling the captured
+   * getter for `byteLength` made a short call a third slower in Bun. Guest JavaScript that
+   * redefines the property only misleads its own calls about its own memory.
+   */
   function refresh(): void {
-    if (sign === GrowthSign.EMPTY_VIEW && typedArrayLength(bytes) !== 0) return
+    // An empty view has no first byte.
+    if (sign === GrowthSign.EMPTY_VIEW && bytes[0] !== undefined) return
     const current = sign === GrowthSign.NEW_LENGTH ? buffer : wasmMemoryBuffer(memory)
-    if (current === buffer && kind.byteLength(current) === typedArrayLength(bytes)) return
+    if (current === buffer && current.byteLength === size) return
     bind(current)
   }
 

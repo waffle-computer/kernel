@@ -127,25 +127,21 @@ test("an address in a page another thread adds is readable as soon as it is publ
   }
 }, 60_000)
 
-test("guest JavaScript cannot hide growth by redefining the length getters", () => {
+test("guest JavaScript that redefines a view's length does not hide growth", () => {
   const typedArray = Object.getPrototypeOf(Uint8Array.prototype) as object
   for (const shared of [true, false]) {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared })
     const views = memoryViews(memory)
-    const restores = [
-      replaceNativeProperty(typedArray, "length", { get: () => PAGE }),
-      replaceNativeProperty(ArrayBuffer.prototype, "byteLength", { get: () => PAGE }),
-      replaceNativeProperty(SharedArrayBuffer.prototype, "byteLength", { get: () => PAGE }),
-    ]
-    let reached: number
+    const restore = replaceNativeProperty(typedArray, "length", { get: () => PAGE })
+    let reached: number | undefined
     try {
       memory.grow(1)
       const bytes = views.bytes()
-      bytes[2 * PAGE - 1] = 7
-      reached = bytes[2 * PAGE - 1]!
+      bytes[2 * PAGE - 1] = MARK
+      reached = bytes[2 * PAGE - 1]
     } finally {
-      for (const restore of restores) restore()
+      restore()
     }
-    expect(reached).toBe(7)
+    expect(reached).toBe(MARK)
   }
 })
