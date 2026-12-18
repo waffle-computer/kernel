@@ -10,6 +10,10 @@ import {
 import { Errno } from "../vfs/errno.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
+import { openWorkspaceDisk } from "../vfs/public/browser-workspace-disk.js"
+import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
+import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
 import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
@@ -49,6 +53,65 @@ async function volume(
   return { host, owner, worker, disk, lease }
 }
 
+/** Lets every task and microtask queued now run, a few rounds over. */
+async function settle(rounds = 10): Promise<void> {
+  for (let round = 0; round < rounds; round++) await Bun.sleep(0)
+}
+
+function observed<T>(result: Promise<T>) {
+  let settled = false
+  const mark = () => {
+    settled = true
+  }
+  result.then(mark, mark)
+  return { result, settled: () => settled }
+}
+
+/** A volume that holds `handles`, and whose Worker runs on after `begin()` until `finish()`. */
+async function stoppingVolume(host: OpfsIoHost, handles: number) {
+  const worker = new TestOpfsWorker()
+  const owner = borrower(host, () => worker.asWorker())
+  await owner.open(handles)
+  worker.delayExit = true
+  const begin = () => void Promise.resolve(owner.stop(false)).catch(() => {})
+  return { owner, stopping: { begin, finish: () => worker.exit() } }
+}
+
+/** `owner`'s stopping Worker keeps every handle until it exits; `peer` waits for them, then gets them. */
+async function expectGrantOnExit(
+  host: OpfsIoHost,
+  worker: TestOpfsWorker,
+  owner: ReturnType<typeof borrower>,
+  peer: ReturnType<typeof borrower>,
+): Promise<void> {
+  worker.delayExit = true
+  const retired = owner.stop(false)
+  const opening = observed(peer.open())
+  try {
+    await settle()
+    expect(opening.settled()).toBe(false)
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    worker.exit()
+    await retired
+  }
+  expect((await opening.result).maxHandles).toBe(4)
+}
+
+/** Locks that grant the owner its anchors, until `steal` takes them all. */
+function stealableLocks() {
+  const stolen = Promise.withResolvers<never>()
+  stolen.promise.catch(() => {})
+  const never = new Promise<never>(() => {})
+  const request = (name: string, _options: LockOptions, granted: (lock: Lock) => unknown) => {
+    if (!name.includes("-anchor-")) return never
+    void granted({ name, mode: "exclusive" })
+    return stolen.promise
+  }
+  const locks = { request, query: () => never } as unknown as LockManager
+  return { locks, steal: () => stolen.reject(new DOMException("stolen", "AbortError")) }
+}
+
 test("two handles admit one volume and no catalog write", async () => {
   const host = new OpfsIoHost(2)
   const owner = borrower(host)
@@ -64,11 +127,13 @@ test("three permits trim to meta plus one extent before lending the catalog hand
   const host = new OpfsIoHost(3)
   const owner = borrower(host)
   expect((await owner.open()).maxHandles).toBe(3)
-  await host.withCatalogHandle(async () => {
+  const opening = await host.withCatalogHandle(async () => {
     expect(owner.reservedHandles).toBe(2)
     expect(host.reservedHandles).toBe(3)
-    expect(await rejection(owner.open())).toMatchObject({ errno: Errno.EMFILE })
+    return observed(rejection(owner.open()))
   })
+  // The catalog handle is not enough for another volume, and nothing else is on its way back.
+  expect(await opening.result).toMatchObject({ errno: Errno.EMFILE })
   expect(host.reservedHandles).toBe(2)
 })
 
@@ -117,16 +182,7 @@ test("a throwing close during trim keeps the full grant until exit", async () =>
   const peer = borrower(host)
   expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
   expect(closed).toEqual(["e0"])
-  worker.delayExit = true
-  const retired = owner.stop(false)
-  try {
-    expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
-    expect(host.reservedHandles).toBe(4)
-  } finally {
-    worker.exit()
-    await retired
-  }
-  expect((await peer.open()).maxHandles).toBe(4)
+  await expectGrantOnExit(host, worker, owner, peer)
 })
 
 test("a disk close leaves every handle to the Worker, whose proven exit returns the grant", async () => {
@@ -145,17 +201,230 @@ test("a disk close leaves every handle to the Worker, whose proven exit returns 
     errno: Errno.EIO,
   })
   expect(closed).toEqual([])
-  worker.delayExit = true
-  const retired = owner.stop(false)
-  const peer = borrower(host)
+  await expectGrantOnExit(host, worker, owner, borrower(host))
+})
+
+test("a catalog write returns its permit while a grant waits for a stopping Worker", async () => {
+  const host = new OpfsIoHost(4)
+  const { stopping } = await stoppingVolume(host, 4)
   try {
-    expect(await rejection(peer.open())).toMatchObject({ errno: Errno.EMFILE })
+    const opening = await host.withCatalogHandle(async () => {
+      stopping.begin()
+      const waiting = observed(borrower(host).open())
+      await settle()
+      return waiting
+    })
+    expect(opening.settled()).toBe(false)
+    expect(host.reservedHandles).toBe(3)
+    // Another write finds the permit free.
+    await host.withCatalogHandle(async () => {})
+    stopping.finish()
+    expect((await opening.result).maxHandles).toBe(4)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("a catalog write waits for a stopping Worker's handles", async () => {
+  const host = new OpfsIoHost(2)
+  const { stopping } = await stoppingVolume(host, 2)
+  stopping.begin()
+  try {
+    const writing = observed(host.withCatalogHandle(async () => host.reservedHandles))
+    await settle()
+    expect(writing.settled()).toBe(false)
+    stopping.finish()
+    expect(await writing.result).toBe(1)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("a request waiting for one Worker takes handles another volume returns first", async () => {
+  const host = new OpfsIoHost(4)
+  const { stopping } = await stoppingVolume(host, 2)
+  const sibling = borrower(host)
+  await sibling.open(2)
+  stopping.begin()
+  try {
+    const opening = observed(borrower(host).open(2))
+    await settle()
+    expect(opening.settled()).toBe(false)
+    await sibling.stop(false)
+    expect((await opening.result).maxHandles).toBe(2)
     expect(host.reservedHandles).toBe(4)
   } finally {
-    worker.exit()
-    await retired
+    stopping.finish()
   }
-  expect((await peer.open()).maxHandles).toBe(4)
+})
+
+test("a request waiting for a Worker takes the handle a catalog write returns first", async () => {
+  const host = new OpfsIoHost(4)
+  const { stopping } = await stoppingVolume(host, 4)
+  try {
+    const opening = await host.withCatalogHandle(async () => {
+      stopping.begin()
+      const waiting = observed(borrower(host).openMetadataOnly())
+      await settle()
+      expect(waiting.settled()).toBe(false)
+      return waiting
+    })
+    expect((await opening.result).maxHandles).toBe(1)
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("a request waits for the handle of a stopping catalog Worker", async () => {
+  const host = new OpfsIoHost(2)
+  const worker = new TestOpfsWorker()
+  worker.delayExit = true
+  const writing = host.withCatalogWorker(async () => {}, { opfsIo: () => worker.asWorker() })
+  try {
+    await worker.stopping.promise
+    expect(host.reservedHandles).toBe(1)
+    const opening = observed(borrower(host).open())
+    await settle()
+    expect(opening.settled()).toBe(false)
+    worker.exit()
+    expect((await opening.result).maxHandles).toBe(2)
+  } finally {
+    worker.exit()
+    await writing
+  }
+})
+
+test("an owner's own limit does not wait for another owner's stopping Worker", async () => {
+  const host = new OpfsIoHost(12)
+  const { stopping } = await stoppingVolume(host, 8)
+  const owner = host.owner({ opfsIo: testOpfsWorker, limit: 2 })
+  cleanup.push(() => owner.stop(false))
+  await owner.open()
+  stopping.begin()
+  try {
+    // A wait here would outlast the test's deadline: it could end only with the handoff budget.
+    expect(await rejection(owner.open())).toMatchObject({ errno: Errno.EMFILE })
+    expect(host.reservedHandles).toBe(10)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("a waiting request ends once its owner stops or its own volume is rejected", async () => {
+  const host = new OpfsIoHost(4)
+  const { stopping } = await stoppingVolume(host, 4)
+  stopping.begin()
+  try {
+    const stopped = borrower(host)
+    const opening = rejection(stopped.open())
+    const writing = rejection(stopped.withCatalogWorker(async () => {}))
+    const rejected = borrower(host)
+    const { leaseId } = host.stage(rejected, { opfsIo: testOpfsWorker })
+    const granting = rejection(rejected.grant(leaseId))
+    await settle()
+    void stopped.stop(false)
+    rejected.reject(leaseId)
+    expect(await opening).toMatchObject({ errno: Errno.ECANCELED })
+    expect(await writing).toMatchObject({ errno: Errno.ECANCELED })
+    expect(await granting).toMatchObject({ errno: Errno.EIO })
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("an aborted open stops waiting for handles and lets its workspace go", async () => {
+  const { locks } = withBrowserStorage()
+  const host = new OpfsIoHost(2)
+  const { stopping } = await stoppingVolume(host, 2)
+  stopping.begin()
+  const worker = new TestOpfsWorker()
+  const abort = new AbortController()
+  const id = crypto.randomUUID()
+  try {
+    const opening = rejection(
+      openWorkspaceDisk(id, {
+        create: true,
+        readOnly: false,
+        wait: false,
+        signal: abort.signal,
+        host,
+        source: { opfsIo: () => worker.asWorker() },
+      }),
+    )
+    await settle()
+    expect(locks.held(workspaceLockName(id))).toBe(true)
+    const reason = new Error("no longer wanted")
+    abort.abort(reason)
+    expect(await opening).toBe(reason)
+    await worker.stopping.promise
+    expect(locks.held(workspaceLockName(id))).toBe(false)
+    expect(host.reservedHandles).toBe(2)
+  } finally {
+    stopping.finish()
+  }
+})
+
+test("a Worker that does not exit in the handoff budget fails the request, and keeps its handles", async () => {
+  const host = new OpfsIoHost(4, OPFS_QUEUE_WAIT_MS, 20)
+  const { owner, stopping } = await stoppingVolume(host, 4)
+  stopping.begin()
+  try {
+    expect(await rejection(borrower(host).open())).toMatchObject({ errno: Errno.EMFILE })
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    stopping.finish()
+  }
+  await owner.stop(false)
+  expect(host.reservedHandles).toBe(0)
+})
+
+test("a request fails once the exit can no longer be proven, without spending its budget", async () => {
+  const { locks, steal } = stealableLocks()
+  const host = new OpfsIoHost(4)
+  const worker = new TestOpfsWorker()
+  const post = worker.postMessage.bind(worker)
+  const opfsIo = () => {
+    worker.postMessage = (message: Parameters<typeof post>[0] | HoldWorkerLifetime) => {
+      if (!("arm" in message)) return post(message)
+      const data = { type: WorkerLifetimeType.REPORT, name: message.arm.exit, client: "io" }
+      queueMicrotask(() => worker.dispatchEvent(new MessageEvent("message", { data })))
+    }
+    return worker.asWorker()
+  }
+  const owner = host.owner({ opfsIo, locks })
+  await owner.open()
+  worker.delayExit = true
+  const started = performance.now()
+  const retired = rejection(owner.stop(false) as Promise<void>)
+  const opening = observed(rejection(borrower(host).open()))
+  await settle()
+  expect(opening.settled()).toBe(false)
+  steal()
+  expect(await opening.result).toMatchObject({ errno: Errno.EMFILE })
+  expect(String(await retired)).toContain("exit is unproven")
+  expect(host.reservedHandles).toBe(4)
+  // Those handles never come back, so nobody waits for them again.
+  expect(await rejection(borrower(host).open())).toMatchObject({ errno: Errno.EMFILE })
+  // Retrying without a pause would starve the test's own deadline until the budget ran out.
+  expect(performance.now() - started).toBeLessThan(host.handoffMs)
+})
+
+test("workspaces created together wait for each other's stopping Workers", async () => {
+  withBrowserStorage()
+  const host = new OpfsIoHost()
+  const opfsIo = () => {
+    const worker = new TestOpfsWorker()
+    worker.delayExit = true
+    void worker.stopping.promise.then(() => setTimeout(() => worker.exit(), 5))
+    return worker.asWorker()
+  }
+  const api = createOpfsWorkspacesApi({ opfsHost: host, opfsSource: { opfsIo } })
+  const names = ["one", "two", "three"]
+  const created = await Promise.all(names.map((name) => api.create({ name })))
+  expect(created.map((info) => info.name)).toEqual(names)
+  expect(host.reservedHandles).toBe(0)
 })
 
 test("a failed stop cannot be trimmed before the retry proves exit", async () => {
