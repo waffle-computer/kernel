@@ -5,7 +5,7 @@ import {
 } from "../../../core/control/thread-limits.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
-import { noRoom } from "../memory-room.ts"
+import { noRoom } from "./memory-room.ts"
 
 /** A thread image the page built but has not yet bound to its owner reservation. */
 export interface BuiltThreadImage {
