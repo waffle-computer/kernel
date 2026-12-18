@@ -631,20 +631,27 @@ test("a file deleted while its first commit lands frees its space", async () => 
   await close()
 })
 
-/** The volume opened again after its owner is gone, which left a deleted file open. */
-async function reopenAfterCrash(file: string, reserved: number) {
+/**
+ * The volume opened again after its owner is gone, which left a deleted file open. The site has
+ * `room` blocks left.
+ */
+async function reopenAfterCrash(file: string, reserved: number, room = 0) {
   const { driver, root, disk } = await openReserving(Number.POSITIVE_INFINITY, "small")
   await root.open(file, { access: "read" })
   await root.unlink(file)
   await root.sync()
   driver.relinquish()
   disk.reserved = reserved
-  disk.blocks = disk.used
+  disk.blocks = disk.used + room
   return { ...(await open(disk)), disk }
 }
 
-test("a full volume mounts after a crash left a deleted file open, and frees its space", async () => {
-  const { root, disk, close } = await reopenAfterCrash("saved", FULL_RESERVE)
+test.each([
+  { site: "full", room: 0 },
+  // Enough for recovery alone, which then has no need for the reserve.
+  { site: "almost full", room: WAITING },
+])("a crash that left a deleted file open costs no space on a site that is $site", async (site) => {
+  const { root, disk, close } = await reopenAfterCrash("saved", FULL_RESERVE, site.room)
   expect(await names(root)).toEqual(["small"])
   await write(root, "waiting", MOST_WAITING)
   await root.sync()
