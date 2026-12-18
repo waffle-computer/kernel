@@ -13,6 +13,7 @@ import {
 } from "../../directory.js"
 import { epochAdmits } from "../../directory/arbiter.js"
 import { cancelTimeout, scheduleTimeout } from "../../intrinsics.js"
+import { outOfMemory } from "../../start-failure.js"
 import {
   FIRST_IMAGE_GENERATION,
   checkedProcessCwd,
@@ -193,7 +194,7 @@ function admittedBody(body: OwnerRequestBody, job: number): OwnerRequestBody {
 
 function refusal(error: unknown): number {
   try {
-    if (error instanceof RangeError || (error instanceof ProcessError && error.errno === ENOMEM))
+    if (outOfMemory(error) || (error instanceof ProcessError && error.errno === ENOMEM))
       return -ENOMEM
   } catch {
     // A foreign exception may reject even a prototype or property read.

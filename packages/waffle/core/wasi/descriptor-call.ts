@@ -1,3 +1,4 @@
+import { isInstance } from "../../proc/intrinsics/core.js"
 import { EBADF, ENOTCAPABLE } from "../control/errno.js"
 import type { Descriptor, DescriptorTable, Resource } from "../descriptors.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -49,7 +50,7 @@ export function withDescriptor<T>(
     try {
       return table.withGrantRights([{ entry, right, anyOf }], () => run(entry))
     } catch (error) {
-      if (!(error instanceof DescriptorSlotChanged)) throw error
+      if (!isInstance(error, DescriptorSlotChanged)) throw error
       stale = entry
     }
   }

@@ -7,14 +7,18 @@ import {
 } from "../browser/worker/continuation.js"
 import { ContinuationFailure } from "../browser/worker/completion.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
-import { EAGAIN, ENOMEM, EPERM, EPIPE } from "../core/control/errno.js"
+import { EAGAIN, EIO, ENOMEM, EPERM, EPIPE } from "../core/control/errno.js"
 import { ExitCompletionError } from "../core/control/errors.js"
+import { recordHandlerError } from "../core/control/handler-error.js"
 import { FilesystemError } from "../core/filesystem.js"
+import { WafflifyMemoryError } from "../interrupt/wafflify.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { WasmForkImport } from "../memory/wasm-format.js"
 import { ProcessSignalExit } from "../proc/abi.js"
 import { hostErrorErrno } from "../proc/abi/host-error.js"
+import { spawnError, startFailure } from "../proc/start-failure.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
+import { isFailedAllocation } from "../proc/intrinsics.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 
 // Guest code shares the realm with the host imports, so it can change what `instanceof` answers
@@ -173,6 +177,7 @@ for (const [realm, run] of realms) {
 async function rethrownReservation(
   failure: unknown,
   realm: (action: () => void) => void,
+  beforeThrow: () => void = () => {},
 ): Promise<unknown> {
   const bytes = await compileWat(
     "fork-reserve.wat",
@@ -192,6 +197,7 @@ async function rethrownReservation(
   continuation.bind({ exports: {} }, {
     client: {
       continuationReserve: () => {
+        beforeThrow()
         throw failure
       },
     },
@@ -216,3 +222,58 @@ for (const [realm, run] of realms) {
     expect(await rethrownReservation(failure, run)).toBe(failure)
   })
 }
+
+test("a fork reservation rethrows what left a handler, even a failed allocation", async () => {
+  const overflow = new RangeError("Maximum call stack size exceeded")
+  const leaveHandler = () => recordHandlerError(overflow)
+  expect(await rethrownReservation(overflow, (action) => action(), leaveHandler)).toBe(overflow)
+})
+
+for (const [name, error] of [
+  ["a failed allocation", failedAllocation()],
+  ["a failed allocation in Firefox", "out of memory"],
+  [
+    "a module the preparation tool has no memory for",
+    new WafflifyMemoryError("module too large", 1, 1),
+  ],
+] as const) {
+  test(`${name} fails a start and a spawn with ENOMEM`, () => {
+    expect(startFailure(error).error).toBe("ENOMEM")
+    expect(spawnError(error).errno).toBe(ENOMEM)
+  })
+}
+
+test("a revoked proxy is no failed allocation and fails a start and a spawn with EIO", () => {
+  const { proxy, revoke } = Proxy.revocable({}, {})
+  revoke()
+  expect(isFailedAllocation(proxy)).toBe(false)
+  expect(startFailure(proxy).error).toBe("EIO")
+  expect(spawnError(proxy).errno).toBe(EIO)
+})
+
+test("making a runtime error hands it to no setter guest code put on Error.prototype", () => {
+  const seen: unknown[] = []
+  const before = Object.getOwnPropertyDescriptor(Error.prototype, "name")!
+  Object.defineProperty(Error.prototype, "name", {
+    configurable: true,
+    get: () => "Error",
+    set(this: unknown) {
+      seen.push(this)
+    },
+  })
+  try {
+    const made = [
+      new ProcessError(ProcessErrno.PERM, "refused"),
+      new ProcessSignalExit(Signal.SIGKILL),
+      new ExitCompletionError(new Error("revoked"), new Error("notice")),
+    ]
+    expect(made.map((error) => error.name)).toEqual([
+      "ProcessError",
+      "ProcessSignalExit",
+      "ExitCompletionError",
+    ])
+  } finally {
+    Object.defineProperty(Error.prototype, "name", before)
+  }
+  expect(seen).toEqual([])
+})
