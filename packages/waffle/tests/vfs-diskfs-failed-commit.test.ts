@@ -712,15 +712,18 @@ class BreakingDisk extends FaultingMemoryDisk {
   breaks = false
   readsBreak = false
   faulted = false
-  /** Publishing a root waits for this. */
-  hold: Promise<void> | undefined
+  /** Called before blocks are written, which waits for the result. */
+  onWrite = async () => {}
+  /** Called before a root is published, which waits for the result. */
+  onPublish = async () => {}
 
   override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
-    await this.hold
+    await this.onPublish()
     return super.publishRoot(...args)
   }
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+    await this.onWrite()
     if (!this.breaks) return super.writeBatch(items)
     this.break()
   }
@@ -761,7 +764,7 @@ test("a disk that breaks while a root is being published keeps what that root ho
   const stage = await driver.openFileStage()
   const rolledBack = new Promise<void>((resolve) => driver.onRollback(resolve))
   const publishing = Promise.withResolvers<void>()
-  disk.hold = publishing.promise
+  disk.onPublish = () => publishing.promise
   await root.rename("a", "published")
   const syncing = root.sync()
   await root.rename("published", "unsaved")
@@ -830,7 +833,7 @@ test("a broken disk found while a root is being published keeps what that root h
   await root.sync()
   const rolledBack = new Promise<void>((resolve) => driver.onRollback(resolve))
   const publishing = Promise.withResolvers<void>()
-  disk.hold = publishing.promise
+  disk.onPublish = () => publishing.promise
   await root.rename("a", "published")
   const syncing = root.sync()
   await root.rename("published", "unsaved")
@@ -842,6 +845,42 @@ test("a broken disk found while a root is being published keeps what that root h
   await rolledBack
   expect(await later).toBe(Errno.EIO)
   expect(await names(root)).toEqual(["published"])
+  await root.close()
+  await driver.release()
+})
+
+/** A step that says when it was reached and ends only when told to. */
+function heldStep() {
+  const reached = Promise.withResolvers<void>()
+  const ended = Promise.withResolvers<void>()
+  const step = () => {
+    reached.resolve()
+    return ended.promise
+  }
+  return { step, reached: reached.promise, end: ended.resolve, fail: ended.reject }
+}
+
+test("a failed sync answers after unsaved writes are taken back, also on a busy volume", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const stage = await driver.openFileStage()
+  const publish = heldStep()
+  disk.onPublish = publish.step
+  await root.rename("a", "unsaved")
+  const seen = root.sync().catch(() => names(root))
+  await publish.reached
+  const spill = heldStep()
+  disk.onWrite = spill.step
+  const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
+  await spill.reached
+  publish.fail(new VfsErrnoError(Errno.EIO, "the disk broke"))
+  // Long enough for a sync that does not wait to answer too early.
+  await Bun.sleep(10)
+  spill.end()
+  expect(await seen).toEqual(["a"])
+  await append.catch(() => {})
   await root.close()
   await driver.release()
 })
