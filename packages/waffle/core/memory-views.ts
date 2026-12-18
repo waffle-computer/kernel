@@ -35,6 +35,11 @@ function isShared(buffer: MemoryBuffer): boolean {
  * A shared memory's one growable buffer, where the engine has them. Its length is right the moment
  * any thread grows the memory, and it saves a new buffer object for each growth, which
  * JavaScriptCore charges at the memory's full size and may collect garbage for.
+ *
+ * Do not convert a private memory too, although that would save about 0.2 ms for each growth in
+ * Bun: in Bun 1.4.4 any view of a resizable private memory can crash the process, even one with
+ * an explicit length. Once JavaScriptCore counts those references safely, it can have one buffer
+ * as well.
  */
 function lastingBuffer(memory: ConvertibleMemory): MemoryBuffer {
   const buffer: MemoryBuffer = memory.buffer
