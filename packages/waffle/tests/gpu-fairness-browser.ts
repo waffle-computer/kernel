@@ -24,6 +24,21 @@ async function current(page: Page, settled = false) {
     throw new Error(`Missing current fairness service snapshot: ${JSON.stringify(value)}`)
   return value
 }
+/** Only a hang reaches this; the caller's check then fails with the counts it last saw. */
+const RETIREMENT_HANG_MS = 20000
+/**
+ * A guest's close marks its connection terminal and returns. The service sees that on one turn and
+ * retires the connection on a later one, so "GPU_STAGE closed" can be read while it still counts.
+ */
+async function retiredTo(page: Page, live: number) {
+  const deadline = Date.now() + RETIREMENT_HANG_MS
+  let value = await current(page)
+  while (value.connections > live && Date.now() < deadline) {
+    await page.waitForTimeout(10)
+    value = await current(page)
+  }
+  return value
+}
 async function arm(page: Page) {
   await invoke(page, "openIntegration", [false, "fairness", true])
   await invoke(page, "activateDisplay")
@@ -177,7 +192,7 @@ async function interleavedFrames(page: Page, scheduleSeed: number) {
       const chosen = ready[random % ready.length]!
       const cursor = cursors[chosen.slot]!
       await advanceSeed(page, chosen.slot, cursor)
-      const service = await current(page)
+      const service = await retiredTo(page, cursors.filter((item) => item.frame <= 3).length)
       validateSeededCheckpoint(service, progress(), epoch, baseline)
       if (service.slices < previousSlices)
         throw new Error("Fairness service visits moved backwards")
