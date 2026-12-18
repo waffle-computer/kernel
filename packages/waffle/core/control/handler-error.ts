@@ -11,8 +11,9 @@ const NOTHING_THROWN: unknown = objectFreeze({})
 let lastThrown: unknown = NOTHING_THROWN
 
 /**
- * Called by every import that classifies what it catches, before it does anything else, and after
- * a handler returns, which means that the guest handled whatever was thrown inside it.
+ * Called by every import that classifies what it catches, before it runs anything that can fail
+ * with an errno, and after a handler returns, which means that the guest handled whatever was
+ * thrown inside it.
  */
 export function forgetHandlerError(): void {
   lastThrown = NOTHING_THROWN
