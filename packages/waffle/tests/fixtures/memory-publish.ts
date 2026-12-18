@@ -24,11 +24,11 @@ const PublishWord = {
  *       (br_if $spin (i32.eq (i32.atomic.load (i32.const 0)) (local.get $seen))))
  *     (call $read (i32.load (i32.const 8)))))
  */
-const READER = Uint8Array.of(
-  ...[0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 1, 127, 0, 2, 29, 2, 3, 101, 110, 118, 6, 109],
-  ...[101, 109, 111, 114, 121, 2, 3, 1, 128, 128, 4, 3, 101, 110, 118, 4, 114, 101, 97, 100, 0, 0],
-  ...[3, 2, 1, 0, 7, 8, 1, 4, 110, 101, 120, 116, 0, 1, 10, 25, 1, 23, 0, 3, 64, 65, 0, 254, 16, 2],
-  ...[0, 32, 0, 70, 13, 0, 11, 65, 8, 40, 2, 0, 16, 0, 11],
+const READER = Uint8Array.from(
+  atob(
+    "AGFzbQEAAAABBQFgAX8AAh0CA2VudgZtZW1vcnkCAwGAgAQDZW52BHJlYWQAAAMCAQAHCAEEbmV4dAABChkBFwADQEEA/hACACAARg0AC0EIKAIAEAAL",
+  ),
+  (byte) => byte.charCodeAt(0),
 )
 
 export interface PublishRequest {

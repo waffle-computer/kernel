@@ -1,7 +1,6 @@
 import {
   parkLaneWaitCells,
   readWaitRegistration,
-  WAIT32_BYTES,
   WAIT64_BYTES,
   type WaitRegistration,
   type WaitWidth,

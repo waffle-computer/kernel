@@ -400,7 +400,7 @@ test("filesystem timestamp errors propagate for descriptor and path operations",
 test("append writes reacquire guest view after memory growth during append", () => {
   const fs = new MemFS()
   fs.writeFile("/file", "abc")
-  const h = host(fs, {}, true)
+  const h = host(fs)
   const fd = h.open("file")
   expect(h.calls.fd_fdstat_set_flags(fd, 1)).toBe(0)
   h.bytes[512] = 33
