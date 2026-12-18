@@ -152,9 +152,12 @@ test(
   TEST_CAP_MS,
 )
 
-test(
-  "a write in parts to an inherited pipe moves nothing before the kernel holds the descriptor",
-  () =>
+test.each([
+  ["threads moves nothing before the kernel holds the descriptor", true],
+  ["no threads asks for no hold", false],
+])(
+  "a write in parts to an inherited pipe in a program with %s",
+  (_, threaded) =>
     withRelayLanes(async (lanes) => {
       const { read, write } = lanes.pipe()
       const reader = lanes.a.wasi.descriptors.get(read)!.resource as PipeEndpoint
@@ -168,6 +171,7 @@ test(
       install(lane.wasi.descriptors, {
         wake: lanes.wake,
         interrupted: () => false,
+        threaded,
         checkActive: () => readInto(reader, received),
       })
       const direct: unknown[] = []
@@ -184,7 +188,8 @@ test(
           lane.call("fd_write", child.slot, iovec, iovecs, COUNT_OUT),
         )
         expect(count).toBe(LENGTH)
-        expect(direct.slice(0, 2)).toEqual([undefined, 0])
+        // The first attempt's result, then what it left in the pipe.
+        expect(direct.slice(0, 2)).toEqual(threaded ? [undefined, 0] : [CAPACITY, CAPACITY])
         while (received.length < LENGTH) readInto(reader, received)
         expect(received).toEqual(Array.from(bytes))
       } finally {

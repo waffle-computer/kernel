@@ -25,6 +25,8 @@ const required = objectFreeze({
   [EndpointIoOp.WRITE]: { right: RIGHT_FD_WRITE, access: SlotAccess.WRITE },
   [EndpointIoOp.POLL]: { right: RIGHT_POLL_FD_READWRITE, access: SlotAccess.POLL },
 })
+/** The pipe is not ready and the kernel already holds the descriptor: sleep, with nothing to ask. */
+export const NOT_READY: unique symbol = Symbol("pipe not ready")
 type Transfer = typeof EndpointIoOp.READ | typeof EndpointIoOp.WRITE
 
 interface DirectPipe {
@@ -35,8 +37,8 @@ interface DirectPipe {
 }
 
 /**
- * Until the kernel holds the descriptor, a blocking write that would go in parts moves none here.
- * Its first request takes the hold, so every part goes to the pipe the call started on.
+ * Without `parts`, a blocking write that would go in parts moves none here. Its first request to the
+ * kernel takes the hold, so every part goes to the pipe the call started on.
  */
 function transfer(
   endpoint: PipeEndpoint,
@@ -55,6 +57,8 @@ export class DirectPipeCache {
   constructor(
     private readonly attachGeneration: number | undefined,
     private readonly bootstrapClaim: SharedArrayBuffer | undefined,
+    /** Whether another thread may replace a descriptor between two parts of a write. */
+    private readonly threaded: boolean,
   ) {}
 
   receive(data: unknown): void {
@@ -91,7 +95,7 @@ export class DirectPipeCache {
     op: Transfer,
     chunks: readonly Uint8Array[],
     immediate: boolean,
-  ): number | undefined
+  ): number | typeof NOT_READY | undefined
   /** Undefined hands the call to ENDPOINT_IO, always after dropping the pin. */
   tryIo(
     client: VfsGuestClient,
@@ -99,7 +103,7 @@ export class DirectPipeCache {
     op: keyof typeof required,
     chunks?: readonly Uint8Array[],
     immediate?: boolean,
-  ): number | Readiness | undefined {
+  ): number | Readiness | typeof NOT_READY | undefined {
     const { right, access } = required[op]
     const generation = client.validatedSlotGeneration(slot.fd, right)
     if (generation === undefined) return undefined
@@ -117,9 +121,11 @@ export class DirectPipeCache {
       }
       const blocking =
         !immediate && !(entry.fdflags && atomicsLoad(entry.fdflags, 0) & FDFLAG_NONBLOCK)
-      const result = transfer(entry.endpoint, op, chunks!, !blocking || client.callHeld)
+      const parts = !blocking || !this.threaded || client.callHeld
+      const result = transfer(entry.endpoint, op, chunks!, parts)
       if (result === -PipeErrno.BADF) return this.evict(slot, entry)
-      return result === -PipeErrno.AGAIN && blocking ? undefined : result
+      if (result !== -PipeErrno.AGAIN || !blocking) return result
+      return client.callHeld ? NOT_READY : undefined
     } finally {
       client.unpinSlot()
     }

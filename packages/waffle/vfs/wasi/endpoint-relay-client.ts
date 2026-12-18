@@ -1,4 +1,4 @@
-import type { DirectPipeCache } from "./direct-pipe-cache.js"
+import { NOT_READY, type DirectPipeCache } from "./direct-pipe-cache.js"
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
@@ -96,6 +96,7 @@ export function endpointRelayClient(
     },
     read(slot, chunks, immediate) {
       const direct = directPipes?.tryIo(client, slot, EndpointIoOp.READ, chunks, immediate)
+      if (direct === NOT_READY) return undefined
       if (direct !== undefined) return direct
       const count = Math.min(totalLength(chunks), LANE_PAYLOAD_BYTES)
       const reply = invoke(EndpointIoOp.READ, slot, count, undefined, immediate)
@@ -106,6 +107,7 @@ export function endpointRelayClient(
     },
     write(slot, chunks, immediate) {
       const direct = directPipes?.tryIo(client, slot, EndpointIoOp.WRITE, chunks, immediate)
+      if (direct === NOT_READY) return undefined
       if (direct !== undefined) return direct
       return transferResult(
         invoke(EndpointIoOp.WRITE, slot, 0, gather(chunks), immediate),

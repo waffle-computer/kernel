@@ -1262,7 +1262,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       })
       installRelays(
         wasi.descriptors,
-        relayedPipeWait(runtimeState, allocateShared, checkIoActive, workerInterrupted),
+        relayedPipeWait(runtimeState, allocateShared, checkIoActive, workerInterrupted, threaded),
       )
       kernelSockets = prepareKernelSockets(socketModule, {
         socketLane: req.socketLane,
