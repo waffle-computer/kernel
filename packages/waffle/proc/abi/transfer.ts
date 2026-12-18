@@ -34,12 +34,12 @@ export interface TransferHost {
 
 /**
  * `transferBytes` on a descriptor that was just looked up, without a grant scope. `undefined` when
- * another thread may have replaced the descriptor, or when the transfer needs the scope. The caller
- * then looks the descriptor up again, so `undefined` is returned only for a transfer that moved
- * nothing:
+ * another thread may have replaced the descriptor. The caller then looks it up again, so `undefined`
+ * is returned only for a transfer that moved nothing:
  * - a pipe end of this image answers `EBADF` before the one atomic step that publishes or consumes
  *   its bytes. A partial transfer took that step, so it returns its count;
- * - the kernel compares the slot of an event descriptor before it acts, and answers `ESTALE`;
+ * - the kernel compares the slot of an event descriptor, or of another image's pipe end, before it
+ *   acts, and answers `ESTALE` or `EBADF`;
  * - a file write reads its status flags first, and only that read can be refused. The transfer
  *   names no slot, so the kernel acts on whatever file is there.
  */
@@ -49,8 +49,6 @@ export function transferDirect(
   resource: Resource,
   bytes: Uint8Array,
 ): number | undefined {
-  // A pipe end of another image maps its ring only under a grant scope.
-  if (resource.kind === NodeKinds.PIPE && resource.kernelHandle !== undefined) return undefined
   try {
     const result = transferBytes(host, write, resource, bytes)
     return result === -ESTALE || result === -EBADF ? undefined : result
