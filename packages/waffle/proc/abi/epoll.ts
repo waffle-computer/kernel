@@ -8,13 +8,14 @@ import {
   EPERM,
   ESTALE,
 } from "../../core/control/errno.js"
+import { descriptorHandle } from "../../core/descriptor-binding.js"
 import {
   descriptorKernelFd,
   descriptorSlotIncarnation,
   MAX_REPLACEMENTS_FOLLOWED,
   type Descriptor,
 } from "../../core/descriptors.js"
-import type { EpollWaitPollResult, EventFdFileSystem } from "../../core/filesystem.js"
+import type { EpollWaitPollResult, EventFdFileSystem, FileHandle } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
 import { isOpenedDescriptor, openedDescriptor } from "../../core/wasi/descriptor-call.js"
@@ -50,6 +51,7 @@ import {
 import { SignalClaim, claimedSignalPending } from "../signals.js"
 import {
   createEpollStream,
+  holdEventDescription,
   installCreatedEventStream,
   isEpollStream,
   selectEventWaitWord,
@@ -69,6 +71,7 @@ export interface EpollAbiHost extends EventAbiHost {
 }
 
 interface ResolvedEpollFd {
+  readonly handle: FileHandle
   readonly kernelFd: number
   readonly incarnation: number
 }
@@ -128,34 +131,35 @@ export function runEpollCtl(
 
   // Step 2: borrow epfd and targetFd (EBADF).
   if (epfd < 0 || targetFd < 0) return -EBADF
-  const request = { epfd, op: op | 0, targetFd, eventsMask, data }
+  const { descriptors } = host
+  const request = { op: op | 0, eventsMask, data }
   for (let replaced = 0; replaced < MAX_REPLACEMENTS_FOLLOWED; replaced++) {
-    const result = epollCtlSelected(host, events, request)
-    // Another thread replaced one of the two, so nothing changed. Look both up again.
+    const epEntry = openedDescriptor(descriptors, epfd >>> 0)
+    if (!epEntry) return -EBADF
+    // A path-only target is EBADF, as Linux's `fdget` hides an `O_PATH` file.
+    const targetEntry = openedDescriptor(descriptors, targetFd >>> 0)
+    if (!targetEntry) return -EBADF
+    const result = epollCtlSelected(events, epEntry, targetEntry, request)
     if (result !== -ESTALE) return result
+    // Another thread replaced one of the two, so nothing changed. Look that one up again.
+    descriptors.forgetReplaced(epfd >>> 0, epEntry)
+    descriptors.forgetReplaced(targetFd >>> 0, targetEntry)
   }
   return -EBADF
 }
 
 interface EpollCtlRequest {
-  readonly epfd: number
   readonly op: number
-  readonly targetFd: number
   readonly eventsMask: number
   readonly data: bigint
 }
 
 function epollCtlSelected(
-  host: EpollAbiHost,
   events: EventFdFileSystem,
-  { epfd, op, targetFd, eventsMask, data }: EpollCtlRequest,
+  epEntry: Descriptor,
+  targetEntry: Descriptor,
+  { op, eventsMask, data }: EpollCtlRequest,
 ): number {
-  const epEntry = openedDescriptor(host.descriptors, epfd >>> 0)
-  if (!epEntry) return -EBADF
-  // A path-only target is EBADF, as Linux's `fdget` hides an `O_PATH` file.
-  const targetEntry = openedDescriptor(host.descriptors, targetFd >>> 0)
-  if (!targetEntry) return -EBADF
-
   const epKernelFd = descriptorKernelFd(epEntry)
   const targetKernelFd = descriptorKernelFd(targetEntry)
   if (epKernelFd === undefined || targetKernelFd === undefined) {
@@ -205,8 +209,11 @@ function resolveEpoll(entry: Descriptor): ResolvedEpollFd | number {
   if (!isOpenedDescriptor(entry)) return -EBADF
   if ((entry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n) return -ENOTCAPABLE
   const kernelFd = descriptorKernelFd(entry)
-  if (!isEpollStream(entry.resource) || kernelFd === undefined) return -EINVAL
-  return { kernelFd, incarnation: descriptorSlotIncarnation(entry) ?? 0 }
+  const handle = descriptorHandle(entry)
+  if (!isEpollStream(entry.resource) || kernelFd === undefined || handle === undefined) {
+    return -EINVAL
+  }
+  return { handle, kernelFd, incarnation: descriptorSlotIncarnation(entry) ?? 0 }
 }
 
 function writeEpollReply(
@@ -298,22 +305,29 @@ function waitEpoll(
     return writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
   }
 
-  // Handlers run while the temporary mask is still active, on any image that takes signals.
+  // Handlers run while the temporary mask is still active, on any image that takes signals, and
+  // after the hold ended, so their calls look descriptors up afresh.
   // `NOHAND`: the wait resumes only when no handler ran.
+  let interrupted = false
+  const waitHeld = () =>
+    waitEpollBlocking(
+      host,
+      events,
+      ep,
+      maxevents,
+      deadlineNs,
+      callerFlags,
+      host.nowNs ?? nowNs,
+      call.masked || host.signalBackend.dispatcher?.hasDispatcher === true,
+    )
   const outcome = runInterruptibleImport(
     host.signalBackend.dispatcher,
     () => {
-      const waited = waitEpollBlocking(
-        host,
-        events,
-        ep,
-        maxevents,
-        deadlineNs,
-        callerFlags,
-        host.nowNs ?? nowNs,
-        call.masked || host.signalBackend.dispatcher?.hasDispatcher === true,
-      )
-      if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
+      const waited = holdEventDescription(events, ep.handle, RIGHT_POLL_FD_READWRITE, waitHeld)
+      if (waited.status === WaitLoopStatus.INTERRUPTED) {
+        interrupted = true
+        throw new RestartError(RestartClass.NOHAND)
+      }
       return waited
     },
     () => undefined,
@@ -325,6 +339,8 @@ function waitEpoll(
     return 0
   }
   const ready = outcome.value
+  // The wait had started on an epoll that is no longer at `epfd`. Linux never restarts this call.
+  if (interrupted && ready.errno === ESTALE) return -EINTR
   if (ready.errno !== 0) return -ready.errno
   return writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
 }

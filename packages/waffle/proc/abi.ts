@@ -57,8 +57,7 @@ import {
   withDescriptor,
   type OpenedDescriptor,
 } from "../core/wasi/descriptor-call.js"
-import { transferBytes, transferFileBytes, type TransferHost } from "./abi/transfer.js"
-import { DescriptorSlotChanged } from "../core/relay/endpoint.js"
+import { transferDirect, transferSelected, type TransferHost } from "./abi/transfer.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -1290,27 +1289,15 @@ export class ProcessABI {
     )
   }
   private io(write: boolean, fd: number, ptr: number, length: number): number {
-    const entry = this.descriptor(fd, write ? WRITE : READ)
-    // A regular file's transfer names no slot identity: the kernel acts on whatever file is at
-    // `fd`. Only the flag read before a write can be refused, which leaves the call to the path
-    // below, so the common case needs no grant scope.
-    const bytes = this.span(ptr, length)
-    if (entry.resource.kind === NodeKinds.FILE && typedArrayLength(bytes) !== 0) {
-      try {
-        return transferFileBytes(this.options.fs, write, entry.resource, bytes)
-      } catch (error) {
-        if (!isInstance(error, DescriptorSlotChanged)) throw error
-      }
-    }
+    const right = write ? WRITE : READ
+    const host = this.transferHost()
+    const { resource } = this.descriptor(fd, right)
+    // Nearly every transfer ends here, without a grant scope or a second lookup.
+    const direct = transferDirect(host, write, resource, this.span(ptr, length))
+    if (direct !== undefined) return direct
     let transferred = 0
-    const { descriptors } = this.options
-    const error = withDescriptor(descriptors, fd >>> 0, write ? WRITE : READ, (entry) => {
-      transferred = transferBytes(
-        this.transferHost(),
-        write,
-        entry.resource,
-        this.span(ptr, length),
-      )
+    const error = withDescriptor(this.options.descriptors, fd >>> 0, right, (entry) => {
+      transferred = transferSelected(host, write, entry, this.span(ptr, length))
       return 0
     })
     return error === 0 ? transferred : -error

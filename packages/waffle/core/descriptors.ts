@@ -492,6 +492,15 @@ export class DescriptorTable {
     return this.#validate(fd)
   }
   /**
+   * Forget `entry`, a binding at `fd`, if the kernel has another slot or none there. For a request
+   * on several descriptors, whose refusal does not say which of them another thread replaced.
+   */
+  forgetReplaced(fd: number, entry: Descriptor): void {
+    const handle = descriptorHandle(entry)
+    if (!this.#control || handle === undefined) return
+    if (!this.#control.inspectHandle(handle)?.snapshot) this.#evictHeld(fd, entry)
+  }
+  /**
    * Run `request` on the descriptor at `fd`, and again on its replacement each time it returns
    * `-ESTALE`. Returns `-EBADF` when nothing is open there.
    */

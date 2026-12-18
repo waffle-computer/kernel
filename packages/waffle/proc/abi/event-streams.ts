@@ -185,6 +185,19 @@ export function selectEventWaitWord(host: EventStreamHost): SelectedWaitWord {
   }
 }
 
+/**
+ * Run `wait` on the open description `handle` names now. A thread that replaces the descriptor
+ * during the wait does not move the wait to the replacement, as Linux holds the file for the call.
+ */
+export function holdEventDescription<T>(
+  events: EventFdFileSystem,
+  handle: FileHandle,
+  right: bigint,
+  wait: () => T,
+): T {
+  return events.withBlockingOp ? events.withBlockingOp(handle, right, wait) : wait()
+}
+
 function runEventBlockingWait<T>(
   host: EventStreamHost,
   events: EventFdFileSystem,
@@ -231,7 +244,7 @@ function runEventBlockingWait<T>(
     }
     return { interrupted: true }
   }
-  return events.withBlockingOp ? events.withBlockingOp(kernelHandle, right, runWait) : runWait()
+  return holdEventDescription(events, kernelHandle, right, runWait)
 }
 
 function makePollRegisterWake(

@@ -1,10 +1,16 @@
-import { EAGAIN, EBADF, EISDIR, ENOSYS, EPIPE } from "../../core/control/errno.js"
-import type { Resource, Stream } from "../../core/descriptors.js"
+import { EAGAIN, EBADF, EISDIR, ENOSYS, EPIPE, ESTALE } from "../../core/control/errno.js"
+import {
+  descriptorKernelFd,
+  type Descriptor,
+  type Resource,
+  type Stream,
+} from "../../core/descriptors.js"
 import { FDFLAG_APPEND } from "../../core/fd-flags.js"
 import type { FileSystem } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { DescriptorSlotChanged } from "../../core/relay/endpoint.js"
 import { statusFlags } from "../../core/wasi/status-flags.js"
-import { typedArrayLength } from "../intrinsics.ts"
+import { isInstance, typedArrayLength } from "../intrinsics.ts"
 
 // `runtime_proc.read` and `write`: one immediate transfer that never blocks.
 
@@ -26,8 +32,55 @@ export interface TransferHost {
   readonly raiseSigpipe?: () => void
 }
 
+/**
+ * `transferBytes` on a descriptor that was just looked up, without a grant scope. `undefined` when
+ * another thread may have replaced the descriptor, or when the transfer needs the scope. The caller
+ * then looks the descriptor up again, so `undefined` is returned only for a transfer that moved
+ * nothing:
+ * - a pipe end of this image answers `EBADF` before the one atomic step that publishes or consumes
+ *   its bytes. A partial transfer took that step, so it returns its count;
+ * - the kernel compares the slot of an event descriptor before it acts, and answers `ESTALE`;
+ * - a file write reads its status flags first, and only that read can be refused. The transfer
+ *   names no slot, so the kernel acts on whatever file is there.
+ */
+export function transferDirect(
+  host: TransferHost,
+  write: boolean,
+  resource: Resource,
+  bytes: Uint8Array,
+): number | undefined {
+  // A pipe end of another image maps its ring only under a grant scope.
+  if (resource.kind === NodeKinds.PIPE && resource.kernelHandle !== undefined) return undefined
+  try {
+    const result = transferBytes(host, write, resource, bytes)
+    return result === -ESTALE || result === -EBADF ? undefined : result
+  } catch (error) {
+    if (!isInstance(error, DescriptorSlotChanged)) throw error
+    return undefined
+  }
+}
+
+/**
+ * `transferBytes` inside `entry`'s grant scope. The scope refuses a replaced descriptor for the
+ * kernel's transfers. A pipe end of this image never asks the kernel, so its `EBADF` is turned into
+ * the same refusal here.
+ */
+export function transferSelected(
+  host: TransferHost,
+  write: boolean,
+  entry: Descriptor,
+  bytes: Uint8Array,
+): number {
+  const { resource } = entry
+  const result = transferBytes(host, write, resource, bytes)
+  const ownPipeEnd = resource.kind === NodeKinds.PIPE && resource.kernelHandle === undefined
+  if (result === -EBADF && ownPipeEnd && descriptorKernelFd(entry) !== undefined)
+    throw new DescriptorSlotChanged()
+  return result
+}
+
 /** Move `bytes` to or from `resource`. Returns the byte count or a negative WASI errno. */
-export function transferBytes(
+function transferBytes(
   host: TransferHost,
   write: boolean,
   resource: Resource,
@@ -76,7 +129,7 @@ function transferStreamBytes(
  * Move `bytes` to or from a regular file. A write first reads the status flags, which throws
  * `DescriptorSlotChanged` when another thread replaced the descriptor.
  */
-export function transferFileBytes(
+function transferFileBytes(
   files: FileSystem,
   write: boolean,
   resource: FileResource,

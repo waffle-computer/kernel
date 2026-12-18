@@ -719,9 +719,11 @@ but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bit
 `-EINVAL`.
 
 When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
-description or the new one, as on Linux. It does not fail for that reason. This holds for the
-calls here, for `fcntl`'s flag changes and for the event and epoll calls. Socket calls are the
-exception: they return `-EBADF` when the socket was replaced before the request reached the kernel.
+description or the new one, as on Linux, and a call that had to wait stays on the description it
+started with. The call fails with `-EBADF` only after 64 replacements in a row, each just before the
+request reached the kernel. This holds for the calls here, for `fcntl`'s flag changes and for the
+event and epoll calls. Socket calls are the exception: they return `-EBADF` when the socket was
+replaced once before the request reached the kernel.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors

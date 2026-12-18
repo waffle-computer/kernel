@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { EBADF, ESTALE, SUCCESS } from "../core/control/errno.js"
+import { EBADF, EINTR, ESTALE, SUCCESS } from "../core/control/errno.js"
+import { SignalDispatchKind, type SignalDispatcherHandle } from "../core/control/signal-restart.js"
+import { descriptorHandle } from "../core/descriptor-binding.js"
 import { MAX_REPLACEMENTS_FOLLOWED } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
@@ -11,6 +13,7 @@ import {
   EpollCtlOp,
 } from "../core/wasi/event-fd-constants.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
+import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import {
   runEpollCreate1,
   runEpollCtl,
@@ -25,7 +28,17 @@ import {
   runTimerfdGettime,
   runTimerfdSettime,
 } from "../proc/abi/event-streams.js"
-import { SignalClaim, createLocalSignalTransport } from "../proc/signals.js"
+import type { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
+import {
+  SignalClaim,
+  SignalDisposition,
+  createLocalSignalTransport,
+  requestSignal,
+  setSignalDisposition,
+  takeSignal,
+} from "../proc/signals.js"
+import { Signal } from "../proc/types.js"
+import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { SLOT_GEN, SLOT_WORDS } from "../vfs/kernel/slot-table.js"
 import { FcntlFdCmd, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { describeSlot } from "../vfs/transport/slot-description.js"
@@ -272,8 +285,11 @@ test("rights are narrowed on a descriptor whose slot is mid-publish", () => {
   })
 })
 
-/** The host the event calls run on in `lane`, and its descriptor table's event streams. */
-function eventHost(lane: KernelLane): () => EpollAbiHost {
+/**
+ * The host the event calls run on in `lane`, and its descriptor table's event streams. A wait runs
+ * `onWait` instead of sleeping.
+ */
+function eventHost(lane: KernelLane, onWait?: () => void): () => EpollAbiHost {
   const signals = createLocalSignalTransport()
   const host: EpollAbiHost = {
     fs: lane.fs,
@@ -286,6 +302,7 @@ function eventHost(lane: KernelLane): () => EpollAbiHost {
     },
     signalClaim: SignalClaim.MAIN,
     inChildMode: () => false,
+    ...(onWait ? { wait: onWait } : {}),
     view: (ptr, length) => new DataView(lane.memory.buffer, ptr, length),
     span: (ptr, length) => new Uint8Array(lane.memory.buffer, ptr, length),
     hasPendingLanding: () => false,
@@ -329,12 +346,16 @@ function armedTimer(host: () => EpollAbiHost, replacement: boolean): number {
 function readyEpoll(host: () => EpollAbiHost, replacement: boolean): number {
   const epoll = runEpollCreate1(host, 0)
   if (!replacement) return epoll
-  const ready = runEventfd(host, INITIAL_VALUE, 0)
+  watchReads(host, epoll, runEventfd(host, INITIAL_VALUE, 0))
+  return epoll
+}
+
+/** Add `fd` to `epoll` with `TAG` as its data. */
+function watchReads(host: () => EpollAbiHost, epoll: number, fd: number): void {
   const event = host().view(EVENT, EPOLL_EVENT_BYTES)
   event.setUint32(0, PollEvent.POLLIN, true)
   event.setBigUint64(EPOLL_EVENT_DATA_OFFSET, TAG, true)
-  expect(runEpollCtl(host, epoll, EpollCtlOp.ADD, ready, EVENT)).toBe(0)
-  return epoll
+  expect(runEpollCtl(host, epoll, EpollCtlOp.ADD, fd, EVENT)).toBe(0)
 }
 
 const EVENT_CASES: readonly EventCase[] = [
@@ -426,3 +447,162 @@ for (const { name, opcode, create, check } of EVENT_CASES) {
     })
   })
 }
+
+test("epoll_ctl forgets only the descriptor that was replaced", () => {
+  withSiblingKernelLanes(guest, (a, b) => {
+    const hostA = eventHost(a)
+    const hostB = eventHost(b)
+    const epoll = runEpollCreate1(hostA, 0)
+    const target = runEventfd(hostA, 0, 0)
+    const replacement = runEventfd(hostA, 0, 0)
+    const { descriptors } = b.wasi
+    const epollEntry = descriptors.get(epoll)
+    const targetEntry = descriptors.get(target)
+    const requests = beforeRequest(b, VfsOpcode.EPOLL_CTL, () =>
+      expect(a.call("fd_renumber", replacement, target)).toBe(SUCCESS),
+    )
+    watchReads(hostB, epoll, target)
+    expect(requests.sent).toBe(2)
+    expect(descriptors.peek(epoll)).toBe(epollEntry!)
+    expect(descriptors.peek(target)).not.toBe(targetEntry)
+  })
+})
+
+/** `runtime_proc.read` and `write` in `lane`. */
+function transfers(lane: KernelLane) {
+  const { imports } = new ProcessABI({
+    pid: 1,
+    processIdentity: { pid: 1, parentPid: 0 },
+    memory: lane.memory,
+    descriptors: lane.wasi.descriptors,
+    fs: lane.fs,
+    service: {} as ProcessService,
+    signals: workerProcessState(createWorkerProcessTransport()).signals,
+    wake: new Int32Array(new SharedArrayBuffer(4)),
+  })
+  return { read: imports.read!, write: imports.write! }
+}
+
+test("runtime_proc.read and write act once on the eventfd another thread put there", () => {
+  withSiblingKernelLanes(guest, (a, b) => {
+    const hostA = eventHost(a)
+    eventHost(b)
+    const view = new DataView(b.memory.buffer)
+    const { read, write } = transfers(b)
+    const value = (fd: number) => {
+      const bytes = new DataView(a.memory.buffer)
+      expect(transfers(a).read(fd, PATH, 8)).toBe(8)
+      return bytes.getBigUint64(PATH, true)
+    }
+    for (const call of ["read", "write"] as const) {
+      const old = runEventfd(hostA, 1, 0)
+      const alias = a.wasi.descriptors.dup(old)
+      const replacement = runEventfd(hostA, INITIAL_VALUE, 0)
+      const kept = a.wasi.descriptors.dup(replacement)
+      expect(b.wasi.descriptors.get(old)).toBeDefined()
+      const opcode = call === "read" ? VfsOpcode.EVENTFD_READ : VfsOpcode.EVENTFD_WRITE
+      const requests = beforeRequest(b, opcode, () =>
+        expect(a.call("fd_renumber", replacement, old)).toBe(SUCCESS),
+      )
+      view.setBigUint64(PATH, 2n, true)
+      expect(call === "read" ? read(old, PATH, 8) : write(old, PATH, 8)).toBe(8)
+      expect(requests.sent).toBe(2)
+      if (call === "read") expect(view.getBigUint64(PATH, true)).toBe(BigInt(INITIAL_VALUE))
+      else expect(value(kept)).toBe(BigInt(INITIAL_VALUE) + 2n)
+      expect(value(alias)).toBe(1n)
+    }
+  })
+})
+
+/** The waits a blocked call makes before its wake, and the most it may make in all. */
+const REPLACED_AT = 1
+const WOKEN_AT = 2
+const WAITS_CAP = 6
+
+/** Replace the descriptor in the first wait, and wake its old description in the second. */
+function replacedWhileBlocked(replace: () => void, wake: () => void): () => void {
+  let waits = 0
+  return () => {
+    waits++
+    if (waits === REPLACED_AT) replace()
+    if (waits === WOKEN_AT) wake()
+    if (waits > WAITS_CAP) throw new Error("the wait moved away from its description")
+  }
+}
+
+for (const kind of ["epoll", "eventfd"] as const) {
+  test(`a blocked epoll_pwait keeps its epoll after another thread puts an ${kind} there`, () => {
+    withSiblingKernelLanes(guest, (a, b) => {
+      const hostA = eventHost(a)
+      const epoll = runEpollCreate1(hostA, 0)
+      const watched = runEventfd(hostA, 0, 0)
+      watchReads(hostA, epoll, watched)
+      const replacement = kind === "epoll" ? runEpollCreate1(hostA, 0) : runEventfd(hostA, 0, 0)
+      const hostB = eventHost(
+        b,
+        replacedWhileBlocked(
+          () => expect(a.call("fd_renumber", replacement, epoll)).toBe(SUCCESS),
+          () => expect(a.fs.events!.eventfdWrite(eventHandle(a, watched), 1n, 0)).toBe(0),
+        ),
+      )
+      expect(runEpollPwait(hostB, epoll, EVENTS_OUT, 1, -1n, 0, COUNT_OUT)).toBe(0)
+      const view = new DataView(b.memory.buffer)
+      expect(view.getInt32(COUNT_OUT, true)).toBe(1)
+      expect(view.getBigUint64(EVENTS_OUT + EPOLL_EVENT_DATA_OFFSET, true)).toBe(TAG)
+    })
+  })
+}
+
+test("an interrupted epoll_pwait does not move to the epoll another thread put there", () => {
+  withSiblingKernelLanes(guest, (a, b) => {
+    const hostA = eventHost(a)
+    const epoll = runEpollCreate1(hostA, 0)
+    const replacement = readyEpoll(hostA, true)
+    const hostB = eventHost(b, () => requestSignal(signals, Signal.SIGUSR1))
+    const { signals } = hostB().signalView
+    const { signalState, interrupt } = signals
+    setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+    const held: boolean[] = []
+    // Another thread takes the signal, so no handler runs here and the wait would start again.
+    const dispatcher: SignalDispatcherHandle = {
+      hasDispatcher: true,
+      dispatchPendingSignals: () => {
+        held.push(b.fs.client.holdsDescriptor(epoll))
+        expect(takeSignal(signalState, interrupt)).toBe(Signal.SIGUSR1)
+        expect(a.call("fd_renumber", replacement, epoll)).toBe(SUCCESS)
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: true }
+      },
+      dispatchAfterEffect() {},
+    }
+    const backend = { ...hostB().signalBackend, dispatcher: dispatcher as SignalDispatcher }
+    const host = { ...hostB(), signalBackend: backend }
+    expect(runEpollPwait(() => host, epoll, EVENTS_OUT, 1, -1n, 0, COUNT_OUT)).toBe(-EINTR)
+    expect(held).toEqual([false])
+  })
+})
+
+test("a blocked eventfd read keeps its eventfd after another thread puts one there", () => {
+  withSiblingKernelLanes(guest, (a, b) => {
+    const hostA = eventHost(a)
+    const fd = runEventfd(hostA, 0, 0)
+    const alias = a.wasi.descriptors.dup(fd)
+    const replacement = runEventfd(hostA, 0, 0)
+    const hostB = eventHost(
+      b,
+      replacedWhileBlocked(
+        () => expect(a.call("fd_renumber", replacement, fd)).toBe(SUCCESS),
+        () => expect(a.fs.events!.eventfdWrite(eventHandle(a, alias), 1n, 0)).toBe(0),
+      ),
+    )
+    const value = new Uint8Array(8)
+    const read = withDescriptor(hostB().descriptors, fd, RIGHT_FD_READ, ({ resource }) => {
+      if (!("read" in resource)) throw new Error("not an eventfd")
+      return resource.read([value]) as number
+    })
+    expect(read).toBe(value.length)
+    expect(value[0]).toBe(1)
+  })
+})
+
+const eventHandle = (lane: KernelLane, fd: number) =>
+  descriptorHandle(lane.wasi.descriptors.get(fd)!)!
