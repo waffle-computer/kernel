@@ -256,6 +256,28 @@ for (const relay of [false, true]) {
   })
 }
 
+// An edge-triggered watch reports again when `errHupSeq` changes. If a check looked at the writers
+// once for the hangup and once for `errHupSeq`, the next check could report the same close again.
+test("a check that reports the last close leaves no second event for it", () => {
+  const results = resultsOf(false, ({ view, writer }) => {
+    let reported = 0
+    return {
+      step: () => writer.close(),
+      call: () => {
+        const { mask, errHupSeq } = view.epollState(RIGHT_FD_READ)
+        reported = errHupSeq
+        return mask
+      },
+      after: (mask) => {
+        const next = view.epollState(RIGHT_FD_READ)
+        expect(next.mask).toBe(POLLHUP)
+        expect(next.errHupSeq === reported).toBe(mask === POLLHUP)
+      },
+    }
+  })
+  expect(results).toEqual([NOTHING_READY, POLLHUP])
+})
+
 // A new reader takes slot 0 while the old one in slot 1 closes. A scan that passed slot 0 too early
 // and slot 1 too late sees no live reader, though there was one at every moment.
 const ATOMICS = ["load", "store", "add", "compareExchange", "or", "and", "notify"] as const
@@ -378,6 +400,22 @@ describe("an edge-triggered watch after the last close", () => {
   function readOne(end: PipeEndpoint): number {
     return end.tryRead([new Uint8Array(1)])
   }
+
+  test("on a direct pipe hears the bytes, the close and nothing for the read after it", async () => {
+    const pipe = new PipeController({ relay: "manual" })
+    controllers.push(pipe)
+    const reader = pipe.retain(10, PipeDirection.READ)
+    const writer = pipe.retain(12, PipeDirection.WRITE)
+    const watch = await watchPipeEdges(pipe, reader)
+    expect(writer.tryWrite([byte])).toBe(1)
+    expect(watch.wait()).toBe(POLLIN)
+    writer.close()
+    expect(watch.wait()).toBe(POLLIN | POLLHUP)
+    expect(readOne(reader)).toBe(1)
+    expect(watch.wait()).toBe(NOTHING_READY)
+    expect(readOne(reader)).toBe(END_OF_FILE)
+    watch.close()
+  })
 
   test("hears the end once another reader drains the last byte", async () => {
     const { pipe, reader, other, writer, watch } = await watched()
