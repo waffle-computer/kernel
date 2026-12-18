@@ -72,7 +72,7 @@ for (const loss of losses) {
     `a thread that starts without ${loss.lost} is not reported once its process is killed`,
     async () => {
       const { command, release } = await failedStart(loss)
-      command.kill()
+      void command.kill()
       await eventually(() => readOutcome(launch.signals.outcome)?.kind, "signaled")
       release()
       expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "signaled" })
@@ -88,7 +88,7 @@ for (const loss of losses) {
       release()
       await eventually(() => reports().some((report) => report.includes(loss.message)), true)
       expect(readOutcome(launch.signals.outcome)).toBeNull()
-      command.kill()
+      void command.kill()
       await launch.program.settled(command)
     },
     TEST_CAP_MS,
