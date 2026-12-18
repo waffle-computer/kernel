@@ -53,6 +53,7 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
     started: started.promise,
     stopping: stopping.promise,
     stopped: stopped.promise,
+    workerExited: stopped.promise,
   }
   return { built, calls, started, stopping, stopped }
 }

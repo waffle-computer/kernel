@@ -287,6 +287,7 @@ export class SharedGuestBackings {
     const alias: SharedGuestAlias = Object.freeze({
       id: Symbol("waffle.shared-guest.alias"),
       transfer: () => this.transferSharedGuest(item, alias.id),
+      reuse: () => this.reuseSharedGuest(item),
       abortBeforeTransfer: () => this.abortSharedGuestAlias(item),
       stop: (lifecycle: SharedGuestStop) => this.stopSharedGuestAlias(item, alias.id, lifecycle),
       failed: (_cause: unknown) => {
@@ -312,6 +313,15 @@ export class SharedGuestBackings {
     alias.phase = AliasPhase.Transferred
     alias.exposure = "escaped"
     return Object.freeze({ memory, alias: id })
+  }
+  private reuseSharedGuest(alias: SharedGuestAliasRecord): WebAssembly.Memory {
+    this.assertSharedGuestAdmission(alias.backing)
+    if (alias.phase !== AliasPhase.Transferred || alias.stop)
+      throw new Error("Shared guest alias has no running Worker")
+    const memory = alias.backing.memory
+    if (!memory) throw new Error("Shared guest backing is retired")
+    this.trackSharedGuestBuffer(alias.backing, memory.buffer)
+    return memory
   }
   private abortSharedGuestAlias(alias: SharedGuestAliasRecord): void {
     if (alias.phase === AliasPhase.Aborted) return

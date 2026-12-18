@@ -171,8 +171,10 @@ export interface ThreadImageRecord {
   revocation?: Promise<void>
   /** Settles true once the image reported its start section ran, false when it stops first. */
   readonly started: ReturnType<typeof Promise.withResolvers<boolean>>
-  /** Settles once the thread returned or its stop began: its Worker is on its way out. */
+  /** Settles once the thread returned or its stop began: it is on its way out. */
   readonly stopBegan: ReturnType<typeof Promise.withResolvers<void>>
+  /** Settles once the thread is over and its Worker stopped or waits for another thread. */
+  readonly over: ReturnType<typeof Promise.withResolvers<void>>
 }
 
 export interface ImageLaunch {

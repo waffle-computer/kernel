@@ -6,17 +6,25 @@ import {
 } from "../../../core/worker-exit-lock.js"
 import { THREAD_PRELOAD, type ThreadPreload } from "../../worker/preload.js"
 import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
-import { WorkerExitObserver } from "../worker-image.js"
+import type { SharedGuestImages } from "../image-records.js"
+import { WorkerExitObserver, type PreparedWorker } from "../worker-image.js"
 import { MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
 import type { ProcessThreadImages } from "./images.js"
 import { ThreadEndWaits } from "./thread-end.js"
+import type { ThreadWorkerRecord } from "./worker-record.js"
 
 type Release = () => Promise<void>
 
-interface Spare {
+interface Spare extends PreparedWorker {
   readonly source: WorkerSource
-  readonly worker: Worker
-  readonly exit: WorkerExitObserver
+}
+
+/** A Worker that ran a thread and waits for the next one of the same process image. */
+interface IdleWorker {
+  readonly owner: SharedGuestImages
+  readonly worker: ThreadWorkerRecord
+  /** Begin its one stop, which takes it out of the pool. */
+  readonly stop: () => void
 }
 
 interface StoppingSpare {
@@ -28,23 +36,78 @@ interface StoppingSpare {
 }
 
 /**
- * A runtime has one Preview 1 entry. Only secondary images share its unused Worker.
- * The observer follows the Worker into an image or proves the spare's own stop.
+ * The Workers no thread has. A runtime has one Preview 1 entry, and only secondary images use
+ * these. The spare never ran anything, so any process may take it; its observer follows it into an
+ * image or proves the spare's own stop. An idle Worker still reaches the memory of the process
+ * image it ran for, so only that image may take it, and the image's stop stops it.
  */
 export class ThreadWorkerPool {
   #spare?: Spare
+  /** Longest idle first. */
+  #idle: IdleWorker[] = []
   readonly #users = new Map<Release, () => boolean>()
   #disposed = false
   readonly #stopping = new Set<StoppingSpare>()
 
   constructor(
     private readonly report: (error: unknown) => void,
-    private readonly images: Pick<ProcessThreadImages, "running">,
+    private readonly images: Pick<ProcessThreadImages, "running" | "idleStopping">,
     readonly ends = new ThreadEndWaits(),
   ) {}
 
+  get disposed(): boolean {
+    return this.#disposed
+  }
+
   isIdle(worker: object): boolean {
-    return this.#spare?.worker === worker
+    if (this.#spare?.worker === worker) return true
+    return this.#idle.some((entry) => entry.worker.image.runs(worker))
+  }
+
+  /** How many idle Workers process image `owner` has. */
+  idleOf(owner: SharedGuestImages): number {
+    return this.#idle.filter((entry) => entry.owner === owner).length
+  }
+
+  /** Keep `worker` for the next thread of `owner`. */
+  keep(owner: SharedGuestImages, worker: ThreadWorkerRecord, stop: () => void): void {
+    const entry: IdleWorker = { owner, worker, stop }
+    this.#idle.push(entry)
+    // A Worker that dies idle must still leave its process. The proof must not keep it alive.
+    const kept = new WeakRef(entry)
+    void worker.image.exitProof().then(() => {
+      const exited = kept.deref()
+      if (exited && this.#idle.includes(exited)) exited.stop()
+    })
+  }
+
+  /** The idle Worker `owner` used last. Its caller publishes a thread on it or stops it. */
+  takeIdle(owner: SharedGuestImages): ThreadWorkerRecord | undefined {
+    const index = this.#idle.findLastIndex((entry) => entry.owner === owner)
+    return index < 0 ? undefined : this.#idle.splice(index, 1)[0]!.worker
+  }
+
+  /** `worker`'s stop began: a launch that needs its place may wait for it. */
+  idleStopping(worker: ThreadWorkerRecord): void {
+    const index = this.#idle.findIndex((entry) => entry.worker === worker)
+    if (index < 0) return
+    this.#idle.splice(index, 1)
+    this.images.idleStopping(worker.exited.promise)
+  }
+
+  /** Stop the longest idle Worker of any process. False without one. */
+  evict(): boolean {
+    const [oldest] = this.#idle
+    oldest?.stop()
+    return oldest !== undefined
+  }
+
+  /** Stop every idle Worker. Settles once they are gone, or undefined without one. */
+  evictAll(): Promise<void> | undefined {
+    if (!this.#idle.length) return undefined
+    const evicted = this.#idle.slice()
+    for (const { stop } of evicted) stop()
+    return Promise.all(evicted.map(({ worker }) => worker.exited.promise)).then(() => {})
   }
 
   /** Each process epoch joins once, regardless of how many threads it creates. */
@@ -72,9 +135,13 @@ export class ThreadWorkerPool {
     return spare
   }
 
-  /** The real launch has already posted. Speculation cannot refuse that launch. */
-  fill(source: WorkerSource): void {
+  /**
+   * The real launch of one of `owner`'s threads has already posted. Speculation cannot refuse that
+   * launch. A process with an idle Worker of its own needs no spare.
+   */
+  fill(source: WorkerSource, owner: SharedGuestImages): void {
     this.#retryFailed()
+    if (this.idleOf(owner)) return
     if (this.#spare || this.#disposed || this.#hasUnstopped() || !this.#hasRoom()) return
     const locks = bunWorkers ? undefined : lifetimeLocks()
     if (!bunWorkers && !locks) return

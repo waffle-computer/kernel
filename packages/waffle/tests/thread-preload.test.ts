@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread-limits.js"
+import type { SharedGuestImages } from "../browser/process-broker/image-records.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { THREAD_PRELOAD } from "../browser/worker/preload.js"
@@ -314,13 +315,15 @@ test(
 )
 
 const entry = new URL("../browser/preview1-worker.ts", import.meta.url)
+const owner = {} as SharedGuestImages
+const pageOf = (running: number) => ({ running, idleStopping() {} })
 
 test(
   "Worker capacity goes to demand before a shared spare, recovering on retry",
   async () => {
     const workers = new ReadyWorkerPool()
     const errors: unknown[] = []
-    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 0 })
+    const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(0))
     workers.threads = pool
     const leaveFirst = pool.join(() => true)
     const leaveLast = pool.join(() => true)
@@ -328,8 +331,8 @@ test(
     const restore = images.install()
     let recovered: Worker | undefined
     try {
-      pool.fill(entry)
-      pool.fill(entry)
+      pool.fill(entry, owner)
+      pool.fill(entry, owner)
       await leaveFirst()
       expect(images.created).toHaveLength(1)
       const spare = images.created[0]!
@@ -344,7 +347,7 @@ test(
       expect(calls).toBe(2)
       expect(workers.isIdle(spare)).toBe(false)
 
-      pool.fill(entry)
+      pool.fill(entry, owner)
       const secondSpare = images.created[1]!
       expect(workers.isIdle(secondSpare)).toBe(true)
       let retryCalls = 0
@@ -374,13 +377,13 @@ test(
   "failed idle spare termination retains the Worker handle for retry without rejecting epoch leave",
   async () => {
     const errors: unknown[] = []
-    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+    const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(1))
     const leaveFirst = pool.join(() => true)
     const leaveSecond = pool.join(() => true)
     const images = new ThreadImageWorkers()
     const restore = images.install()
     try {
-      pool.fill(entry)
+      pool.fill(entry, owner)
       const spare = images.created[0]!
       const realTerminate = spare.terminate.bind(spare)
       let terminateCalls = 0
@@ -416,13 +419,13 @@ async function withSparePool(
   }) => Promise<void>,
 ) {
   const errors: unknown[] = []
-  const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+  const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(1))
   const leave = pool.join(() => true)
   const images = new ThreadImageWorkers()
   const restore = images.install()
   let realTerminate: (() => void) | undefined
   try {
-    pool.fill(entry)
+    pool.fill(entry, owner)
     const spare = images.created[0]!
     realTerminate = spare.terminate.bind(spare)
     await run({ errors, pool, leave, images, spare, realTerminate })
@@ -445,7 +448,7 @@ test(
       await leave()
       expect(terminateCalls).toBe(1)
       const leaveLater = pool.join(() => true)
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(1)
       await leaveLater()
       expect(terminateCalls).toBeGreaterThanOrEqual(2)
@@ -471,14 +474,14 @@ test(
       expect(pool.discard()).toBe(true)
       await until(() => errors.length === 1)
       // First fill triggers retry attempt 2 (still pending); second fill must not create another spare.
-      pool.fill(entry)
-      pool.fill(entry)
+      pool.fill(entry, owner)
+      pool.fill(entry, owner)
       expect(terminateCalls).toBe(2)
       expect(images.created).toHaveLength(1)
       realTerminate()
       retryStop.resolve()
       await pool.settled()
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(2)
       await leave()
       pool.dispose()
@@ -500,7 +503,7 @@ test(
       await leave()
       expect(terminateCalls).toBe(1)
       const leaveLater = pool.join(() => true)
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(1)
       await leaveLater()
       pool.dispose()
@@ -516,7 +519,7 @@ test(
 )
 
 test("fill respects both per-process room and runtime thread cap", async () => {
-  const imagesState = { running: 1 }
+  const imagesState = pageOf(1)
   let room = false
   const pool = new ThreadWorkerPool((error) => {
     throw error
@@ -528,14 +531,14 @@ test("fill respects both per-process room and runtime thread cap", async () => {
     throw new Error("Worker construction refused")
   }
   try {
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(0)
     room = true
     imagesState.running = MAX_RUNTIME_THREADS
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(0)
     imagesState.running = MAX_RUNTIME_THREADS - 1
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(1)
   } finally {
     await leave()

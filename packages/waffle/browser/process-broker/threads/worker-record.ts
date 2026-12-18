@@ -15,6 +15,8 @@ export const ThreadWorkerState = Object.freeze({
   RUNNING: "running",
   /** Its thread returned, and the page waits for `THREAD_ENDED`. */
   ENDING: "ending",
+  /** No thread has it: its process may run the next one on it. */
+  IDLE: "idle",
   /** Its stop began: it is terminated and then waited for. */
   STOPPING: "stopping",
 } as const)
@@ -28,7 +30,8 @@ export type WorkerCharge = (proven: boolean) => void
  * stops or fences the process goes through these records, whether or not a thread has the Worker.
  */
 export interface ThreadWorkerRecord {
-  readonly image: WorkerImage
+  /** The launch the Worker runs or last ran; each thread brings its own. */
+  image: WorkerImage
   readonly ticket: Ticket
   /** The Worker's alias of the process memory. */
   readonly alias: SharedGuestAlias
@@ -39,11 +42,17 @@ export interface ThreadWorkerRecord {
   thread?: ThreadImageRecord
   state: ThreadWorkerState
   /** Counts the Worker's launches. Its messages about a thread's end name the one they mean. */
-  readonly launch: number
+  launch: number
   /** What its ended threads left mapped. */
   readonly charges: WorkerCharge[]
+  /** The bytes of every buffer its threads were given, which its realm may hold until it exits. */
+  mappedBytes: number
+  /** It failed outside any thread, so no other thread may run on it. */
+  failed: boolean
   /** Settles `true` on `THREAD_ENDED`, and `false` when the page stops waiting for it. */
-  readonly ended: ReturnType<typeof Promise.withResolvers<boolean>>
+  ended: ReturnType<typeof Promise.withResolvers<boolean>>
+  /** The end of the thread that has it, once `THREAD_ENDED` proved it. */
+  ending?: Promise<void>
   /** Its one stop, which also ends the thread that has it. */
   stopping?: Promise<void>
   /** Settles once the Worker stopped, proven or not. */

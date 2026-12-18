@@ -1,5 +1,13 @@
+import { reflectApply } from "../../proc/intrinsics/core.ts"
 import { closePort, scheduleImmediate, scheduleTimeout } from "../../proc/intrinsics/host.ts"
-import type { RuntimeWorkerMessage, ThreadEntry } from "./contracts.js"
+import { describeWorkerError } from "./completion.js"
+import type {
+  RuntimeWorkerHost,
+  RuntimeWorkerMessage,
+  ThreadEntry,
+  WorkerTerminalEvent,
+} from "./contracts.js"
+import type { captureWorkerHost } from "./host-hooks.js"
 import { WorkerMessageType } from "./message-types.js"
 
 // What a secondary thread's bootstrap does after the thread returned, so that its Worker can
@@ -39,4 +47,35 @@ export async function reportThreadEnded(
     else scheduleTimeout(resolve, 0)
   })
   post({ type: WorkerMessageType.THREAD_ENDED, launch })
+}
+
+/** Removes the listeners of the idle Worker, while it has them. */
+let stopIdleWatch: (() => void) | undefined
+
+/**
+ * Until the next thread starts, whatever fails in this Worker belongs to no thread: tell the page,
+ * which runs no other thread here. A browser tells the page nothing of an unhandled rejection.
+ */
+export function watchIdleWorker(
+  launch: number,
+  host: RuntimeWorkerHost,
+  { postToHost, addListener, removeListener }: ReturnType<typeof captureWorkerHost>,
+): void {
+  if (!addListener || !removeListener) return
+  const failed = (event: WorkerTerminalEvent) => {
+    event.preventDefault()
+    const message = describeWorkerError(event.reason ?? event.error)
+    postToHost({ type: WorkerMessageType.IDLE_FAILED, launch, message })
+  }
+  const events = ["error", "unhandledrejection"] as const
+  for (const event of events) reflectApply(addListener, host, [event, failed])
+  stopIdleWatch = () => {
+    for (const event of events) reflectApply(removeListener, host, [event, failed])
+  }
+}
+
+/** A start request arrived: its own thread answers for failures from here. */
+export function endIdleWatch(): void {
+  stopIdleWatch?.()
+  stopIdleWatch = undefined
 }

@@ -40,6 +40,11 @@ export class ThreadImageWorkers {
   readonly #postedAt = new Map<Worker, number>()
   readonly started = new Set<number>()
   readonly returned = new Set<number>()
+  /** Thread ids whose Worker proved them over; the Worker may then run another thread. */
+  readonly ended = new Set<number>()
+  /** Every thread start the page posted, in order. One Worker can be in it more than once. */
+  readonly launches: { readonly worker: Worker; readonly request: Partial<RuntimeWorkerRequest> }[] =
+    []
   /** Every native memory an image Worker received; a process maps exactly one. */
   readonly memories = new Set<WebAssembly.Memory>()
   /** Each image's park lane, which holds its job-stop acknowledgement. */
@@ -177,9 +182,10 @@ export class ThreadImageWorkers {
     return Atomics.notify(words, address / BigInt64Array.BYTES_PER_ELEMENT, 1)
   }
 
-  /** Whether the thread image with `tid` returned and its Worker was stopped. */
+  /** Whether the thread image with `tid` returned and ended, or its Worker was stopped. */
   retired(tid: number): boolean {
     if (!this.returned.has(tid)) return false
+    if (this.ended.has(tid)) return true
     return Array.from(this.tids).some(
       ([worker, owned]) => owned === tid && this.stopped.has(worker),
     )
@@ -189,7 +195,7 @@ export class ThreadImageWorkers {
   peakThreadImages = 0
 
   get threadImages(): number {
-    return this.tids.size
+    return this.launches.length
   }
 
   #words(): Int32Array {
@@ -213,6 +219,7 @@ export class ThreadImageWorkers {
     const tid = request.threadEntry?.tid
     if (tid === undefined) return
     this.tids.set(worker, tid)
+    this.launches.push({ worker, request })
     const alive = Array.from(this.tids.keys()).filter((image) => !this.closed.has(image))
     this.peakThreadImages = Math.max(this.peakThreadImages, alive.length)
     this.#postedAt.set(worker, performance.now())
@@ -234,5 +241,6 @@ export class ThreadImageWorkers {
     }
     if (data.type === WorkerMessageType.THREAD_STARTED) this.started.add(tid)
     if (data.type === WorkerMessageType.THREAD_RETURNED) this.returned.add(tid)
+    if (data.type === WorkerMessageType.THREAD_ENDED) this.ended.add(tid)
   }
 }

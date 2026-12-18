@@ -64,12 +64,15 @@ export interface SupervisorOptions extends ProcessRetirementOptions {
   table: ProcessTable
   /** The image owner joins its exact accepted adapter handle and native resources before release. */
   stopImage(pid: number, generation: number, signal: AbortSignal): Promise<void>
-  /** Ticket a known image plan before the exec snapshot. Releases an unclaimed ticket. */
+  /**
+   * Ticket a known image plan before the exec snapshot, once there is room for it. The result
+   * releases an unclaimed ticket.
+   */
   reserveReplacement(
     pid: number,
     executable: string,
     resolved: ResolvedExecutable,
-  ): (() => Promise<void> | void) | undefined
+  ): Promise<(() => Promise<void> | void) | undefined>
   /** Final reversible source checks, followed by the owner seal and lane-only quiescence. */
   commitReplacement(
     pid: number,

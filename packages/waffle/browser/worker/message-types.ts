@@ -17,6 +17,7 @@ export const WorkerMessageType = objectFreeze({
   THREAD_STARTED: "thread-started",
   THREAD_RETURNED: "thread-returned",
   THREAD_ENDED: "thread-ended",
+  IDLE_FAILED: "idle-failed",
 })
 
 /** The two output streams a guest process writes to the host. */

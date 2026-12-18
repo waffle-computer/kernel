@@ -119,6 +119,11 @@ export class WorkerExitObserver {
     worker.addEventListener("close", onClose)
   }
 
+  /** Whether this observer will see the exit: a Worker that never identified itself has no proof. */
+  get provable(): boolean {
+    return this.outcome === undefined && (this.watchingClose || this.watch?.ready === true)
+  }
+
   get armed(): boolean {
     return this.watch !== undefined
   }
@@ -262,6 +267,12 @@ async function leaveStopSections(
   }
 }
 
+/** A Worker that already runs, with the observer of its exit. */
+export interface PreparedWorker {
+  readonly worker: Worker
+  readonly exit: WorkerExitObserver
+}
+
 /** Owns one native Worker and the allocation receipt for that image. */
 export class WorkerImage {
   #start?: ProcessStartRecord
@@ -313,7 +324,7 @@ export class WorkerImage {
     commit: () => LaunchedTicket,
     graphics: GraphicsGrant | undefined,
     report: (error: unknown) => void,
-    prepared?: { readonly worker: Worker; readonly exit: WorkerExitObserver },
+    prepared?: PreparedWorker,
   ): void {
     const worker = (this.#worker = prepared?.worker ?? pool.take(source))
     if (prepared) {
@@ -401,6 +412,28 @@ export class WorkerImage {
 
   get acquired(): boolean {
     return this.#worker !== undefined
+  }
+
+  /** Whether its Worker is `worker`. */
+  runs(worker: object): boolean {
+    return this.#worker === worker
+  }
+
+  /** Whether the Worker's exit, whenever it comes, will be proven. */
+  get exitProvable(): boolean {
+    return this.#exit.provable
+  }
+
+  /**
+   * Give the Worker of an ended thread to the next launch, with the observer of its exit. This
+   * image has nothing left to stop.
+   */
+  handOver(): PreparedWorker {
+    const worker = this.#worker
+    if (!worker || !this.#threadEnded) throw new Error("Worker image has no idle Worker")
+    this.#worker = undefined
+    this.clearLiveState()
+    return { worker, exit: this.#exit }
   }
 
   get guestEnded(): boolean {

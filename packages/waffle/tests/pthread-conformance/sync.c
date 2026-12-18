@@ -1,5 +1,6 @@
 #include "fixture.h"
 #include <semaphore.h>
+#include <signal.h>
 #include <time.h>
 
 static pthread_mutex_t mutex;
@@ -156,12 +157,50 @@ static void detach(void) {
   say("detached handoff\n");
 }
 
+enum { successors = 12, name_size = 16 };
+static char main_name[name_size];
+
+// Changes everything that is a thread's own. The next thread must find none of it.
+static void *dirty(void *unused) {
+  char name[name_size];
+  int state = -1, type = -1;
+  sigset_t mask;
+  REQUIRE(local == 7 && pthread_getspecific(key) == NULL);
+  REQUIRE(pthread_getname_np(pthread_self(), name, sizeof name) == 0);
+  REQUIRE(!strcmp(name, main_name));
+  REQUIRE(pthread_sigmask(SIG_SETMASK, NULL, &mask) == 0 && !sigismember(&mask, SIGUSR1));
+  REQUIRE(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state) == 0);
+  REQUIRE(state == PTHREAD_CANCEL_ENABLE);
+  REQUIRE(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &type) == 0);
+  REQUIRE(type == PTHREAD_CANCEL_DEFERRED);
+  local = 99;
+  REQUIRE(pthread_setspecific(key, &local) == 0);
+  REQUIRE(pthread_setname_np(pthread_self(), "used") == 0);
+  REQUIRE(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGUSR1) == 0);
+  REQUIRE(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
+  REQUIRE(pthread_kill(pthread_self(), SIGUSR1) == 0);
+  return unused;
+}
+
+static void succeed(void) {
+  // Long enough for the Worker of one thread to wait for the next one.
+  const struct timespec pause = {.tv_nsec = 10 * 1000 * 1000};
+  REQUIRE(pthread_key_create(&key, NULL) == 0);
+  REQUIRE(pthread_getname_np(pthread_self(), main_name, sizeof main_name) == 0);
+  for (int i = 0; i < successors; i++) {
+    join(start(dirty, NULL));
+    REQUIRE(nanosleep(&pause, NULL) == 0);
+  }
+  say("%d threads, each with a state of its own\n", successors);
+}
+
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   if (!strcmp(argv[1], "locks")) locks();
   else if (!strcmp(argv[1], "conditions")) conditions();
   else if (!strcmp(argv[1], "storage")) storage();
   else if (!strcmp(argv[1], "detach")) detach();
+  else if (!strcmp(argv[1], "succeed")) succeed();
   else return 2;
   return 0;
 }

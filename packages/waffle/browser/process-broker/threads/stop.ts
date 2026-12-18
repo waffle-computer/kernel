@@ -7,10 +7,12 @@ import type { StopDrain, WorkerImage } from "../worker-image.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
 import { revokeMainAttachments } from "./main-revocation.js"
+import { keepWorker } from "./reuse.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 
 // How a secondary thread ends, and how its Worker does. A thread that returned ends on the
-// Worker's own proof (`THREAD_ENDED`); every other one ends with its Worker.
+// Worker's own proof (`THREAD_ENDED`), and may leave the Worker to the process's next thread. Every
+// other one ends with its Worker.
 
 /**
  * Stop every thread Worker of `main`'s process, after the process's own stop started: their
@@ -83,22 +85,29 @@ export function abortThreadImage(
 }
 
 async function stopAbortedAlias(
-  { alias, image }: ThreadWorkerRecord,
+  { alias, charges, image }: ThreadWorkerRecord,
   terminated: Promise<void> | undefined,
 ): Promise<void> {
-  await alias.stop({
-    idle: () => {},
-    terminate: async () => {
-      await terminated
-      if (!(await exitProof(image))) throw unprovenExit()
-    },
-    cleanup: () => {},
-  })
+  let proven = false
+  try {
+    await alias.stop({
+      idle: () => {},
+      terminate: async () => {
+        await terminated
+        proven = await exitProof(image)
+        if (!proven) throw unprovenExit()
+      },
+      cleanup: () => {},
+    })
+  } finally {
+    for (const settle of charges) settle(proven)
+  }
 }
 
 /**
  * The thread's guest is over. If its Worker can prove that nothing of the thread is left running,
- * the thread ends on that proof. Otherwise, or once the limit passes, it ends with the Worker.
+ * the thread ends on that proof and the Worker may wait for the process's next thread. Otherwise,
+ * or once the limit passes, the thread ends with the Worker.
  */
 export async function threadReturned(
   host: ThreadLaunchHost,
@@ -113,13 +122,57 @@ export async function threadReturned(
   if (worker.state !== ThreadWorkerState.RUNNING) return
   record.stopBegan.resolve()
   const clean = record.entered && !error && !cleanupErrors.length
-  let ended = false
   if (clean && worker.ends?.expects(worker.source) && main.attachments?.canEnd(record)) {
     worker.state = ThreadWorkerState.ENDING
     startRevocation(main, record)
-    ended = await worker.ends.wait(worker)
+    if (await worker.ends.wait(worker)) {
+      worker.ending = endThread(host, main, record)
+      if (await leftIdle(host, main, record, worker.ending)) return
+    }
   }
-  await stopThreadWorker(host, main, worker, ended)
+  await stopThreadWorker(host, main, worker)
+}
+
+/** Whether the thread ended cleanly and its Worker now waits for the process's next thread. */
+async function leftIdle(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  { over, worker }: ThreadImageRecord,
+  ending: Promise<void>,
+): Promise<boolean> {
+  const { threads: pool } = host.workers
+  const ended = await ending.then(
+    () => true,
+    () => false, // The Worker's stop joins the same end and fails with it.
+  )
+  if (!ended || !pool) return false
+  const stop = () => stopIdleWorker(host, main, worker)
+  if (!keepWorker(main, worker, pool, host.reservations, stop)) return false
+  over.resolve()
+  return true
+}
+
+function stopIdleWorker(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  worker: ThreadWorkerRecord,
+): void {
+  stopThreadWorker(host, main, worker).catch((error) => host.images.report(error))
+}
+
+/**
+ * The Worker failed outside any thread, so no thread answers for it and none may run on it again.
+ * A thread that already took it keeps it until that thread ends.
+ */
+export function workerFailed(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  worker: ThreadWorkerRecord,
+  failure: string,
+): void {
+  host.images.report(new Error(`a thread Worker failed after its thread ended: ${failure}`))
+  worker.failed = true
+  if (worker.state === ThreadWorkerState.IDLE) stopIdleWorker(host, main, worker)
 }
 
 function reportFailure(host: ThreadLaunchHost, { tid }: ThreadImageRecord, failure: string): void {
@@ -144,51 +197,63 @@ function startRevocation(main: RuntimeChild, record: ThreadImageRecord): void {
 }
 
 /**
- * Stop one thread Worker and the thread that has it: revoke the thread's attachments, end the
- * Worker, and settle its alias once its exit is proven. An unproven exit keeps the backing charged
- * as debt. `ended` says the Worker already proved its thread over.
+ * Stop one thread Worker and the thread that has it, if any: revoke the thread's attachments, end
+ * the Worker, and settle its alias once its exit is proven. An unproven exit keeps the backing
+ * charged as debt.
  */
 export function stopThreadWorker(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   worker: ThreadWorkerRecord,
-  ended = false,
 ): Promise<void> {
   const { thread } = worker
+  if (worker.state === ThreadWorkerState.IDLE) host.workers.threads?.idleStopping(worker)
   worker.state = ThreadWorkerState.STOPPING
   worker.ended.resolve(false)
-  worker.stopping ??= stopThreadWorkerNow(host, main, worker, thread!, ended).finally(() =>
-    workerLeft(main, worker),
-  )
+  // An end that began finishes first: everything of the thread is freed there, once.
+  const stop = worker.ending
+    ? () => stopEndedWorker(main, worker, worker.ending!)
+    : () => stopRunningWorker(host, main, worker, thread!)
+  worker.stopping ??= stop().finally(() => workerLeft(main, worker))
   thread?.stopBegan.resolve()
   return worker.stopping
 }
 
-async function stopThreadWorkerNow(
+/** Stop a Worker whose thread ended, or is ending, on its own proof. */
+async function stopEndedWorker(
+  main: RuntimeChild,
+  { alias, charges, image }: ThreadWorkerRecord,
+  ending: Promise<void>,
+): Promise<void> {
+  let proven = false
+  try {
+    await alias.stop({
+      idle: () => ending,
+      terminate: async () => {
+        await image.terminate(true, undefined, () => {})
+        proven = await exitProof(image)
+        if (!proven) throw unprovenExit()
+      },
+      cleanup: () => {},
+    })
+  } finally {
+    for (const settle of charges) settle(proven)
+  }
+}
+
+/** Stop a Worker whose thread may still run, which ends the thread with it. */
+async function stopRunningWorker(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   worker: ThreadWorkerRecord,
   record: ThreadImageRecord,
-  ended: boolean,
 ): Promise<void> {
   const { image } = worker
-  // As main's stop does, an unstarted bootstrap is retired before any of its ports' peers close.
-  if (!record.revocation) await image.settleBootstrap()
-  record.revocation ??= revokeThread(main, record)
-  // The revoked owner attachment closed the image to new claims: what it counted is drained.
-  let retired = false
-  await record.revocation.then(
-    () => void (retired = true),
-    (error) => host.images.report(error),
-  )
-  const drain =
-    record.ownerImage === undefined
-      ? undefined
-      : host.images.processOwnerImageDrain(record.ownerImage, () => retired)
+  const drain = await revokedDrain(host, main, record)
   let proven = false
   try {
     await worker.alias.stop({
-      idle: () => (ended ? endThread(host, main, record, drain) : record.revocation!),
+      idle: () => record.revocation!,
       terminate: async () => {
         // A thread that returned has no guest code left to unwind; one its process stops does.
         const returned = image.guestEnded
@@ -198,22 +263,39 @@ async function stopThreadWorkerNow(
           () => host.images.signalStop(main.context.pid),
           drain,
         )
-        if (!ended && record.ownerImage !== undefined)
+        if (record.ownerImage !== undefined)
           host.images.processOwnerImageStopSettled(record.ownerImage)
         proven = await exitProof(image)
         if (!proven) throw unprovenExit(record.tid)
-        if (!ended && record.sibling) await host.filesystem.detachLane?.(record.sibling)
+        if (record.sibling) await host.filesystem.detachLane?.(record.sibling)
       },
       cleanup: () => {},
     })
   } finally {
     for (const settle of worker.charges) settle(proven)
-    if (!ended) {
-      main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
-      threadLeft(main, record)
-      host.terminalOutputs.service(main.identity.rootPid)
-    }
+    main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
+    threadLeft(main, record)
+    host.terminalOutputs.service(main.identity.rootPid)
   }
+}
+
+/** Settle the thread's revocation. Returns what its attachment port still has to drain. */
+async function revokedDrain(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  record: ThreadImageRecord,
+): Promise<StopDrain | undefined> {
+  // As main's stop does, an unstarted bootstrap is retired before any of its ports' peers close.
+  if (!record.revocation) await record.worker.image.settleBootstrap()
+  record.revocation ??= revokeThread(main, record)
+  // The revoked owner attachment closed the image to new claims: what it counted is drained.
+  let retired = false
+  await record.revocation.then(
+    () => void (retired = true),
+    (error) => host.images.report(error),
+  )
+  if (record.ownerImage === undefined) return undefined
+  return host.images.processOwnerImageDrain(record.ownerImage, () => retired)
 }
 
 /**
@@ -224,11 +306,10 @@ async function endThread(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   record: ThreadImageRecord,
-  drain: StopDrain | undefined,
 ): Promise<void> {
   const { charges, image } = record.worker
   try {
-    await image.endThread(drain)
+    await image.endThread(await revokedDrain(host, main, record))
     const unmapped = record.sibling && (await host.filesystem.endLane?.(record.sibling))
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {

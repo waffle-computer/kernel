@@ -923,11 +923,15 @@ export class ProcessSupervisor {
       active()
       if (record.processKind === "thread")
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-      replacement.releaseImage = this.options.reserveReplacement(
+      const release = await this.options.reserveReplacement(
         record.pid,
         replacement.request.executable,
         resolved,
       )
+      // A cancellation that came first had no reservation to release.
+      if (!this.replacementActive(record, replacement)) await release?.()
+      active()
+      replacement.releaseImage = release
       const admission = this.options.commitReplacement(
         record.pid,
         replacement.image.generation,

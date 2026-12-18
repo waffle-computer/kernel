@@ -108,7 +108,8 @@ import {
 } from "../../proc/worker-client.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
-import { preview1Launch } from "../../programs/preview1.js"
+import { launchRoom, preview1Launch } from "../../programs/preview1.js"
+import { idleRoom } from "./memory-room.js"
 import type { OperationOwner } from "../operations/owner.js"
 import type { OperationDiagnostics } from "../operations/types.js"
 import type { GuestOperationBinding } from "../operations/protocol.js"
@@ -728,8 +729,13 @@ export class ProcessImages {
         this.options.table.get(context.pid)?.image.execution?.kind !== ExecutionKind.HOST &&
         typeof error === "object" &&
         error !== null
-      )
+      ) {
+        // The first try gave up the grant of an image with graphics, so there is no second one.
+        const room =
+          options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers)
+        if (room) launchRoom.set(error, room)
         this.host.neverConstructed(error, context.pid)
+      }
       try {
         graphics?.dispose()
       } catch (cleanup) {
@@ -745,16 +751,21 @@ export class ProcessImages {
   }
   /** The default launcher has a complete plan at resolution. The successor transport
    * claims this admission once, or the replacement releases it on every aborted path. */
-  reserveReplacement(pid: number, executable: string, resolved: ResolvedExecutable) {
+  async reserveReplacement(pid: number, executable: string, resolved: ResolvedExecutable) {
     if (resolved.kind !== "module" || !resolved.execution?.preview1) return
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    return this.admissions.reserve(
-      transport,
-      executable,
-      filesystemIdentity(transport).laneId,
-      resolved.module,
-    )
+    const { module } = resolved
+    const { laneId } = filesystemIdentity(transport)
+    const reserve = () => this.admissions.reserve(transport, executable, laneId, module)
+    try {
+      return reserve()
+    } catch (error) {
+      const room = idleRoom(error, this.owners.workers)
+      if (!room) throw error
+      await room
+      return reserve()
+    }
   }
 
   private launchOwnedWorker<T extends RuntimeWorkerRequest>(
