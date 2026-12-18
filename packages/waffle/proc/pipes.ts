@@ -1317,9 +1317,22 @@ export class PipeEndpoint implements Stream {
     return this.state.eof() && this.state.relayAvailable(this) > held
   }
 
-  /** Wake the relay to pump: a reader met a stopped delivery while a writer is open again. */
-  requestDelivery(): void {
-    if (this.state.relay) this.state.signal()
+  /**
+   * Whether a FIFO goes on although a read returned 0. The relay stops a delivery at each last close
+   * and restarts it on a later turn, so a read can meet that stop after a writer returned, and even
+   * closed again. If so, this asks the relay for `count` bytes of what the writer left. Only a new ask
+   * wakes the relay: the signal also wakes this reader, which would otherwise never get to wait.
+   */
+  resumesAfterEnd(count: number): boolean {
+    if (!this.state.relay || this.state.relayDrained(this)) return false
+    const section = this.ring.enter(this.incarnation, this.state.reservationOwner)
+    if (section === Section.NONE) return true
+    try {
+      if (this.ring.request(count)) this.state.signal()
+    } finally {
+      this.ring.leave(section)
+    }
+    return true
   }
 
   read(chunks: readonly Uint8Array[], held?: HoldWhile): number {

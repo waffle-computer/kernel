@@ -11,7 +11,6 @@
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <wasi/waffle_siginfo.h>
 
 #define CHILD_MODE "child"
 #define QUEUED_RT_SIGNAL 40
@@ -25,10 +24,6 @@
 #define CHILD_VALUE 9
 #define DIRTY_STACK_BYTES 4096
 #define DIRTY_BYTE 0xa5
-// The kernel's record is 24 bytes, with the uid inside it. A libc whose own record is longer looks
-// for the uid behind those bytes, where the kernel writes nothing, and has to report 0.
-#define KERNEL_RECORD_BYTES 24
-#define REPORTED_UID (WAFFLE_RAW_SIGINFO_SIZE == KERNEL_RECORD_BYTES ? getuid() : 0)
 
 extern char **environ;
 
@@ -96,7 +91,7 @@ static void check_sigtimedwait(void) {
   CHECK(queue_signal(getpid(), SIGUSR1, FIRST_VALUE) == 0);
   siginfo_t info = take_now(&set, SIGUSR1);
   CHECK(info.si_code == SI_QUEUE && info.si_pid == getpid() && info.si_int == FIRST_VALUE);
-  CHECK(info.si_uid == REPORTED_UID);
+  CHECK(info.si_uid == getuid());
   printf("sigtimedwait: code=SI_QUEUE pid=self value=%#x\n", info.si_int);
 
   CHECK(queue_signal(getpid(), SIGUSR1, FIRST_VALUE) == 0);
@@ -183,7 +178,7 @@ static void check_handler(void) {
   dirty_stack();
   CHECK(queue_signal(getpid(), SIGUSR1, HANDLER_VALUE) == 0);
   CHECK(handled_code == SI_QUEUE && handled_pid == getpid());
-  CHECK(handled_uid == (sig_atomic_t)REPORTED_UID && handled_value == HANDLER_VALUE);
+  CHECK(handled_uid == (sig_atomic_t)getuid() && handled_value == HANDLER_VALUE);
   CHECK(signal(SIGUSR1, SIG_DFL) != SIG_ERR);
   printf("handler: code=SI_QUEUE pid=self value=%d\n", HANDLER_VALUE);
 }
