@@ -47,6 +47,8 @@ import {
   type EndpointHoldHooks,
   type EndpointRelease,
   type HeldPipeRing,
+  type InheritedEnd,
+  inheritEnds,
   type PipeRingBinding,
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
@@ -252,6 +254,7 @@ export interface ProcessFdTableOptions {
  * refcounted OFDs, enforces POSIX close-any record-lock release, and supports atomic `fork`.
  */
 const EMPTY_DIRTY_SLOTS: ReadonlySet<number> = new Set()
+const NO_DESCRIPTIONS: ReadonlySet<CanonicalOfd> = new Set()
 
 export class ProcessFdTable {
   private _lockOwnerPid: number
@@ -1503,11 +1506,10 @@ export class ProcessFdTable {
     keep?: readonly number[],
     reserved?: readonly ProcessFdEntry[],
   ): Promise<ReadonlySet<CanonicalOfd>> {
-    const unserved = new Set<CanonicalOfd>()
     const hooks = this.holdHooks
-    if (!hooks) return unserved
+    if (!hooks) return NO_DESCRIPTIONS
     const sources = this.inheritedSources(child, keep, reserved)
-    if (sources.length === 0) return unserved
+    if (sources.length === 0) return NO_DESCRIPTIONS
     if (!Number.isInteger(pid) || pid <= 0) {
       throw new VfsErrnoError(Errno.ENOTSUP, "A context with no task cannot hold a pipe end")
     }
@@ -1516,39 +1518,14 @@ export class ProcessFdTable {
     const fullFork = child.staged && keep === undefined && this.lockOwnerPid !== child.lockOwnerPid
     const taking = fullFork ? Promise.withResolvers<void>() : undefined
     if (taking) child.trackReclaim(taking.promise)
-    for (const { ofd } of sources) ofd.pinIo()
-    let next = 0
-    try {
-      while (next < sources.length && !child.exited) {
-        const { ofd, source } = sources[next]!
-        const holdId = allocateDescriptionId()
-        const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
-        if (ring)
-          child.holdInherited(
-            ofd,
-            {
-              ...source,
-              ring: { ...ring, directoryWake: source.ring.directoryWake },
-              holdId,
-            },
-            reserved !== undefined,
-          )
-        else {
-          unserved.add(ofd)
-          this.holds?.unserved(ofd)
-        }
-        // Past this one before its unpin settles, so a rejected unpin never runs twice.
-        next++
-        await ofd.unpinIo()
-      }
-    } finally {
-      try {
-        for (let index = next; index < sources.length; index++) await sources[index]!.ofd.unpinIo()
-      } finally {
-        taking?.resolve()
-      }
-    }
-    return unserved
+    const inherited = inheritEnds(sources, {
+      hooks,
+      pid,
+      stopped: () => child.exited,
+      adopt: (ofd, held) => child.holdInherited(ofd, held, reserved !== undefined),
+      unserved: (ofd) => this.holds?.unserved(ofd),
+    })
+    return inherited.finally(() => taking?.resolve())
   }
 
   /**
@@ -1559,8 +1536,8 @@ export class ProcessFdTable {
     child: ProcessFdTable,
     keep: readonly number[] | undefined,
     reserved: readonly ProcessFdEntry[] | undefined,
-  ): { readonly ofd: CanonicalOfd; readonly source: HeldPipeRing }[] {
-    const sources: { readonly ofd: CanonicalOfd; readonly source: HeldPipeRing }[] = []
+  ): InheritedEnd<CanonicalOfd>[] {
+    const sources: InheritedEnd<CanonicalOfd>[] = []
     const kept = keep === undefined ? undefined : new Set(keep)
     const seen = new Set<CanonicalOfd>()
     for (const entry of reserved ?? child.entries.values()) {
