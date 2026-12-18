@@ -2,8 +2,7 @@ import { allocateSharedControl } from "../../memory/allocator.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
-import type { CanonicalOfd } from "../kernel/ofd.js"
-import type { AttachedLaneState, SlotWatchTarget } from "./dispatcher-state.js"
+import type { AttachedLaneState, EventWaitSource, SlotWatchTarget } from "./dispatcher-state.js"
 import {
   EVENT_NOTIFY_BYTES,
   MAX_ADMITTED_LANES,
@@ -104,7 +103,7 @@ export class VfsEventNotifyManager {
 
   enrollWait(
     state: AttachedLaneState,
-    ofd: CanonicalOfd,
+    source: EventWaitSource,
     tokenId: number,
     waiters: Set<EventWaitToken>,
     slotWatch?: SlotWatchTarget,
@@ -113,7 +112,7 @@ export class VfsEventNotifyManager {
     const existing = state.eventWaitTokens.get(tokenId)
     if (existing) {
       if (
-        existing.ofd === ofd &&
+        existing.source === source &&
         waiters.has(existing.token) &&
         sameSlotWatch(existing.slotWatch, slotWatch)
       ) {
@@ -133,7 +132,7 @@ export class VfsEventNotifyManager {
       ? slotWatch.fds.watchSlot(slotWatch.fd, slotWatch.slotId, token)
       : false
     state.eventWaitTokens.set(tokenId, {
-      ofd,
+      source,
       token,
       slotWatch,
       unwatch: () => {

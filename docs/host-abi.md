@@ -23,7 +23,7 @@ and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -1833,7 +1833,7 @@ after instantiation before `_start()` runs. The host invokes it iteratively acro
 delivery points:
 
 1. Interrupted blocking imports (`Wasi` `fd_read`/`fd_write`/`fd_pread`/`fd_pwrite`/`poll_oneoff`,
-   `runtime_fs.fd_flock`/`fd_lock`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
+   `runtime_fs.fd_flock`/`fd_lock`/`sem_wait`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
    owner-backed `runtime_proc.exec_access`, `runtime_proc.spawn` unclaimed cancellation, and
    `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
    results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
@@ -2871,6 +2871,8 @@ runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_
 runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
 
+The five `sem_*` imports are in [Named semaphores](#named-semaphores).
+
 `nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
 `navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
 secondary pthreads, regardless of current occupancy. Both
@@ -3241,7 +3243,8 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`), `F_SEAL_FUTURE_WRITE` (`16`) or `F_SEAL_EXEC` (`32`).
   It returns `EINVAL` for non-sealable files or unknown bits, `EPERM` when the descriptor is not
   writable or `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` (explicitly or
-  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active.
+  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active or a
+  process has the file open as a [named semaphore](#named-semaphores).
   `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
   increase file size, `F_SEAL_WRITE` blocks writes, truncates and new writable `MAP_SHARED`
   mappings, `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new writable `MAP_SHARED` mappings
@@ -3265,7 +3268,8 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   Re-attaching from the same producer with `length >= old_length` performs atomic copy-on-grow
   (draining active pins, reserving old and new ranges concurrently, copying the live prefix and
   any tmpfs tail, marking the old id superseded, and leaving the old mapping untouched on failure).
-  Concurrent independent aliases from another producer fail with `ENOTSUP`.
+  Concurrent independent aliases from another producer fail with `ENOTSUP`. A file that a process
+  has open as a [named semaphore](#named-semaphores) fails with `EBUSY`.
 - `runtime_fs.mmap_shared_detach(mapping_id) -> errno` retires a superseded handle without writing
   back, or fences new reads, drains pins, copies live bytes (`min(file_size, mapped_length)`) back
   into ordinary tmpfs and detaches the active extent. On the producer's last active unmap, or on
@@ -3619,6 +3623,49 @@ return `EINVAL` (`28`); offsets above `Number.MAX_SAFE_INTEGER` return `EOVERFLO
   whose sole remaining live holder was that session (and releases POSIX locks only once the last
   live thread/session of that logical process exits). Locks follow the inode across `rename` and
   `unlink`.
+
+## Named semaphores
+
+A named semaphore is a tmpfs file whose first little-endian u32 is the count, as in musl and
+glibc. Linux maps that file into each process and waits on it with a futex. Two Waffle processes
+share no memory, so the filesystem kernel holds the count instead, as XNU and FreeBSD do, and each
+operation on it is one step that no other process can divide. The imports return a positive WASI
+errno, `0` on success, and `EFAULT` for an output pointer outside guest memory.
+
+```text
+runtime_fs.sem_attach(fd: u32, out_id_ptr: u32) -> errno
+runtime_fs.sem_detach(id: u32) -> errno
+runtime_fs.sem_wait(id: u32, mode: u32, deadline_ns: i64) -> errno
+runtime_fs.sem_post(id: u32) -> errno
+runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
+```
+
+- `sem_attach` opens the file `fd` names as a semaphore and writes its id. The semaphore keeps the
+  file, so `fd` can be closed and the file unlinked. It returns `EACCES` unless `fd` is open for
+  reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
+  (`sizeof(sem_t)`), `ENOTSUP` for a file outside tmpfs, `EPERM` for a file sealed against writes,
+  `EBUSY` while a shared mapping holds the file, and `EMFILE` when the process already has 4,096
+  semaphores open.
+- An id belongs to the process and all its threads. It is not a descriptor and is never used again
+  in the process, so an id that is closed, invented or another process's returns `EINVAL`. `fork`
+  copies the open semaphores with their ids. `exec` and `posix_spawn` start without any. They close
+  when the process ends.
+- `sem_detach` closes the id. A thread still waiting on it wakes with `EINVAL`.
+- `sem_wait` takes one unit. Mode `0` returns `EAGAIN` when there is none, `1` waits for one, and
+  `2` waits until `deadline_ns` on `CLOCK_REALTIME`, then returns `ETIMEDOUT`. The deadline is
+  converted to the monotonic clock when the wait starts, so setting the clock later does not move
+  it. A unit that is ready is taken even when the deadline has passed or a signal is pending.
+- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` only a handler
+  without `SA_RESTART` does. A handler may post the semaphore its own thread waits on.
+- `sem_post` adds one unit and wakes every waiter. One takes the unit and the others wait again, in
+  no particular order. At `SEM_VALUE_MAX` (`0x7fffffff`) it returns `EOVERFLOW`. It works on a full
+  filesystem: when a running program or another reader pins the file's old contents, the copy the
+  post needs is charged beyond the tmpfs budget until that reader lets go.
+- `sem_getvalue` writes the count as a little-endian u32.
+
+Whoever may write the file may set its count, as on Linux, and such a write wakes nobody. Waiting,
+posting and reading return `EINVAL` while the file is shorter than 16 bytes or holds a count above
+`SEM_VALUE_MAX`.
 
 ## Kernel POSIX sockets (`runtime_net`)
 
