@@ -595,25 +595,26 @@ export class Wasi {
   ): WebAssembly.ImportValue | undefined {
     const guard = this.opts.guardImport
     if (!guard || imp.kind !== "function" || typeof resolved !== "function") return resolved
-    if (
-      imp.module === WasmImportModule.RuntimeProc &&
-      (imp.name === WasmForkImport.Restore ||
-        imp.name === "__waffle_fatal" ||
-        imp.name === "signal")
-    ) {
+    const runtimeProc = imp.module === WasmImportModule.RuntimeProc
+    if (runtimeProc && (imp.name === WasmForkImport.Restore || imp.name === "__waffle_fatal"))
       return resolved
-    }
     const fn = resolved as (...args: unknown[]) => unknown
+    const refuse = (result: unknown) => {
+      if (typeof result === "number" && result < 0) this.opts.checkRefusal?.()
+      return result
+    }
+    // Its modes guard and park for themselves.
+    if (runtimeProc && imp.name === "signal") return (...args: unknown[]) => refuse(fn(...args))
     // Supervised waits own their resume gate. Their terminal sentinel must reach
     // the Wasm trap instruction without another, guest-catchable host callback.
     const supervisedWait =
-      imp.module === WasmImportModule.RuntimeProc &&
-      (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
+      runtimeProc && (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
     return (...args: unknown[]) => {
       guard(imp.name)
       const result = fn(...args)
-      if (!supervisedWait) workerWrites?.checkpoint()
-      return result
+      if (supervisedWait) return result
+      workerWrites?.checkpoint()
+      return refuse(result)
     }
   }
 
@@ -640,10 +641,12 @@ export class Wasi {
       }
       // A signal handler can enter another import before its caller returns. In particular
       // an import with no descriptor must never inherit the interrupted operation's grants.
-      if (this.inImport && this.opts.fs.descriptorControl) {
-        return this.opts.fs.descriptorControl.withGrantRights([], () => call(args))
-      }
-      return call(args)
+      const control = this.inImport ? this.opts.fs.descriptorControl : undefined
+      const result = control ? control.withGrantRights([], () => call(args)) : call(args)
+      // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
+      // for `watch_ready`'s answer 1, which is not an error.
+      if (result) this.opts.checkRefusal?.()
+      return result
     }
   }
 

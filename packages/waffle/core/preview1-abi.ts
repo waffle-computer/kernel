@@ -149,6 +149,11 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["fd_add_seals", fn([I32, I32])],
   ["mmap_shared_attach", fn([I32, I32, I32, I64, I32])],
   ["mmap_shared_detach", fn([I32])],
+  ["sem_attach", fn([I32, I32])],
+  ["sem_detach", fn([I32])],
+  ["sem_wait", fn([I32, I32, I64])],
+  ["sem_post", fn([I32])],
+  ["sem_getvalue", fn([I32, I32])],
   ["sync", fn([])],
 ])
 

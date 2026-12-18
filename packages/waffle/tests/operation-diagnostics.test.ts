@@ -15,11 +15,13 @@ import { DescriptorTable } from "../core/descriptors.js"
 import { RIGHT_FD_READ, RIGHT_POLL_FD_READWRITE } from "../core/rights.js"
 import { PipeController } from "../proc/pipes.js"
 
-function setup(start?: OperationOwnerStart) {
+/** An owner whose page charges at most `buffers` table buffers. */
+function setup(start?: OperationOwnerStart, buffers = Number.POSITIVE_INFINITY) {
   const live = new Map<number, { generation: number; captureId: number }>()
   const allocations: number[] = []
   const owner = new OperationOwner(
     (length) => {
+      if (allocations.length >= buffers) throw new RangeError("page reservation refused")
       allocations.push(length)
       return new SharedArrayBuffer(length)
     },
@@ -104,15 +106,46 @@ test("retirement uses the last stable sample and rejects every old writer after 
   })
 })
 
-test("bounds backing, capture count and history, and saturates confirmed counts", () => {
+test("the table grows a buffer when every row is owned and reuses free rows first", () => {
+  const { live, enroll, sample, allocations } = setup()
+  const bindings = Array.from({ length: OPERATION_SLOTS + 1 }, (_, index) => enroll(index + 1)!)
+  expect(allocations).toEqual([OPERATION_BYTES, OPERATION_BYTES])
+  const [first] = bindings
+  const last = bindings.at(-1)!
+  expect(last.buffer).not.toBe(first!.buffer)
+  expect(last.slot).toBe(0)
+  // Each image writes only its own row: the grown buffer's row reads back on its own.
+  createOperationWriters(last).pipe.begin()
+  const { owned, skippedImages } = sample()
+  expect(skippedImages).toBe(0)
+  expect(owned).toHaveLength(OPERATION_SLOTS + 1)
+  expect(owned.filter((row) => row.pipeReadWait?.active).map((row) => row.pid)).toEqual([
+    OPERATION_SLOTS + 1,
+  ])
+  // A departed image frees its row, which the next image takes before the table grows again.
+  live.delete(1)
+  const reused = enroll(OPERATION_SLOTS + 2)!
+  expect(reused.buffer).toBe(first!.buffer)
+  expect(reused.slot).toBe(first!.slot)
+  expect(allocations).toHaveLength(2)
+})
+
+test("an image is refused only when the page cannot charge another buffer", () => {
   // A new owner counts its first refused image from zero.
-  const fresh = setup()
+  const fresh = setup(undefined, 1)
   for (let pid = 1; pid <= OPERATION_SLOTS; pid++) expect(fresh.enroll(pid)).toBeDefined()
   expect(fresh.sample().skippedImages).toBe(0)
-  expect(fresh.enroll(17)).toBeUndefined()
-  expect(fresh.sample().skippedImages).toBe(1)
+  expect(fresh.enroll(OPERATION_SLOTS + 1)).toBeUndefined()
+  expect(fresh.sample()).toMatchObject({ status: "recording", skippedImages: 1 })
+  // A row freed after a refusal takes the next image without another charge.
+  fresh.live.delete(1)
+  expect(fresh.enroll(OPERATION_SLOTS + 2)).toBeDefined()
+  expect(fresh.allocations).toEqual([OPERATION_BYTES])
+})
+
+test("bounds capture count and history, and saturates refusals and confirmed counts", () => {
   // Two refusals short of the limit: the first counts one, the next two saturate.
-  const { live, enroll, sample, allocations } = setup({ skippedImages: MAX_VALUE - 2 })
+  const { live, enroll, sample, allocations } = setup({ skippedImages: MAX_VALUE - 2 }, 1)
   const first = enroll(1)!
   const cells = new OperationCells(first)
   for (let pid = 2; pid <= OPERATION_SLOTS; pid++) expect(enroll(pid)).toBeDefined()

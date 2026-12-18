@@ -8,6 +8,7 @@ import {
 } from "./fixtures/fake-browser-storage.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 let storage: FakeBrowserStorage
 
@@ -15,9 +16,7 @@ beforeEach(() => {
   storage = installFakeBrowserStorage()
 })
 
-afterEach(() => {
-  storage.restore()
-})
+afterEach(() => storage.retire(), SUBPROCESS_TEST_MS)
 
 const liveness = { liveness: true } as const
 

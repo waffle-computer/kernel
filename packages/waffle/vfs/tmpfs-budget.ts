@@ -37,6 +37,11 @@ export class TmpfsBudget {
     this.usedBytes += bytes
   }
 
+  /** Charge bytes an operation that has no error for a full filesystem cannot do without. */
+  charge(bytes: number): void {
+    this.usedBytes += bytes
+  }
+
   release(bytes: number): void {
     if (bytes <= 0) return
     this.usedBytes = Math.max(0, this.usedBytes - bytes)
