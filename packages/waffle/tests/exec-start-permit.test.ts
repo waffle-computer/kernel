@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { CopyWord, ParkLaneWord, PermitState, WriterState } from "../core/control/park-lane.js"
-import { controlStore } from "../proc/control.js"
+import { controlLoad, controlStore } from "../proc/control.js"
 import { ArbiterState, readArbiter } from "../proc/directory/arbiter.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { workerProcessState } from "../proc/worker-client.js"
@@ -73,6 +73,23 @@ function wakeQuiet({ parkLane, copyControl }: RuntimeWorkerRequest): boolean {
   return wakePark(new Int32Array(parkLane!))
 }
 
+/** Wake the new program once it sleeps on its permit. A failure says what it was doing instead. */
+async function wakeWaiting(next: RuntimeWorkerRequest): Promise<void> {
+  try {
+    await eventually(() => wakeQuiet(next), true)
+  } catch (cause) {
+    const { signals, imageAdmission } = workerProcessState(next.runtimeProcess!)
+    const state = {
+      copyControl: Array.from(new Int32Array(next.copyControl!)),
+      parkLane: Array.from(new Int32Array(next.parkLane!)),
+      arbiter: readArbiter(signals.arbiter),
+      admission: controlLoad(imageAdmission, 0),
+    }
+    const detail = JSON.stringify(state)
+    throw new Error(`the new program never slept on its start permit: ${detail}`, { cause })
+  }
+}
+
 for (const [caller, secondary] of [
   ["main", false],
   ["a secondary", true],
@@ -94,7 +111,7 @@ for (const [caller, secondary] of [
       const { generation } = next.runtimeProcess!
       if (opened) controlStore(imageAdmission, 0, generation)
       // A wake that finds it asleep again proves that the last one did not end it.
-      for (let wake = 0; wake < WAKES; wake++) await eventually(() => wakeQuiet(next), true)
+      for (let wake = 0; wake < WAKES; wake++) await wakeWaiting(next)
       expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.EXECING)
       if (opened) controlStore(imageAdmission, 0, -(generation - 1))
       held.release()

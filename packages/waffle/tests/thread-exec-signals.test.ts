@@ -62,7 +62,7 @@ async function execProcess() {
   }
   const seal = (key: number) => {
     const id = f.pages.length + 1
-    f.service.handle({ type: OwnerControlType.EXEC_SEAL, id, key, ...target })
+    f.service.handle({ type: OwnerControlType.EXEC_SEAL, id, key, threadCpuMicros: 0, ...target })
     expect(f.pages.at(-1)).toMatchObject({ type: OwnerPageType.EXEC_SEALED, id, ok: true })
   }
   /** Ask for the new image after a proven stop of each of `stopped`. */

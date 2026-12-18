@@ -16,6 +16,7 @@ import { ProcfsSource } from "../vfs/kernel/procfs-source.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
 import { requestedImage } from "../vfs/kernel/image-record.js"
 import { ROOT_CALLER, RootBinding, type CallerContext } from "../vfs/types.js"
+import { chargeTicks, creditChildTicks } from "./fixtures/cpu-time.js"
 import { mapProcRows, procfsKernelHost } from "./helpers/procfs-kernel.js"
 
 const PARENT = 20
@@ -128,8 +129,8 @@ test("a fork child keeps the terminal but starts with its own CPU history across
   new TtyTableWriter(tty).publishForeground(0, PARENT, PARENT)
   const state = directoryState(rows.root)
   controlStore(state.controllingTty, 0, 1)
-  controlStore(state.userTicks, 0, 37)
-  controlStore(state.childTicks, 0, 17)
+  chargeTicks(rows.root, 37)
+  creditChildTicks(rows.root, 17)
 
   const { child, read, slot, fork } = subshell(env)
   const times = async (caller: CallerContext) => {
@@ -164,7 +165,7 @@ test("a fork child keeps the terminal but starts with its own CPU history across
   table.publishProcess(EXEC_CONTEXT)
   const caller = table.requireProcess(EXEC_CONTEXT).caller
   expect(await times(caller)).toEqual([0, 0, 0, 0])
-  controlStore(successor.userTicks, 0, 3)
+  chargeTicks({ ...rows.root, ...published }, 3)
   expect(await times(caller)).toEqual([3, 0, 0, 0])
   expect(await times(parent.caller)).toEqual(history)
 })

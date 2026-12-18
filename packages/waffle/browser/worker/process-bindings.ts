@@ -1,6 +1,7 @@
 import { Wasi, type Stream } from "../../core/index.js"
 import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
+import type { CpuClock } from "../../core/control/cpu-clock.js"
 import { ENOSYS, SUCCESS } from "../../core/control/errno.ts"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
@@ -627,6 +628,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly processImports: Record<string, (...args: number[]) => number | void>
   readonly signalDispatcher?: SignalDispatcher
   readonly raiseSigpipe?: () => void
+  readonly cpuClock: () => CpuClock | undefined
 }): Wasi {
   const { req, checkActive } = options
   return new Wasi({
@@ -671,6 +673,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     interruptPending: workerSignalProbe(options.signalView, options.executor, options.signalClaim),
     ...(options.signalDispatcher ? { signalDispatcher: options.signalDispatcher } : {}),
     ...(options.raiseSigpipe ? { raiseSigpipe: options.raiseSigpipe } : {}),
+    cpuClock: options.cpuClock,
     wait: (word, expected, ms) => {
       checkActive()
       controlWait(word, 0, expected, ms)

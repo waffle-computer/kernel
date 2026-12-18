@@ -119,6 +119,7 @@ function sealRequest(f: Fixture) {
     slot: transport.slot,
     pid: transport.pid,
     generation: transport.generation,
+    threadCpuMicros: 0,
   } as const
 }
 
