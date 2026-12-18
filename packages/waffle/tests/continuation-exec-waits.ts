@@ -37,7 +37,7 @@ const waits: readonly ExecWait[] = [
   { name: "exec-wait-child", ends: true, requests: 2 },
   { name: "exec-wait-restart", fromPage: true, requests: 1 },
   { name: "exec-wait-job", requests: 1 },
-  { name: "exec-wait-timer", requests: 1 },
+  { name: "exec-wait-often", requests: 1 },
   { name: "exec-wait-stop", requests: 1 },
   { name: "exec-wait-kept", requests: 1 },
 ]

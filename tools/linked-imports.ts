@@ -658,7 +658,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_fs:
         "chdir cwd_route fd_add_seals fd_filestat_ext fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode sem_attach sem_detach sem_post sem_wait",
       runtime_proc:
-        "claim_signal exec fd_cloexec fd_dup fork_reserve fork_resume itimer_set kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending thread_exit thread_kill waitid",
+        "claim_signal clock_nanosleep exec fd_cloexec fd_dup fork_reserve fork_resume kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending thread_exit thread_kill waitid",
       wafflify: "suspend",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:

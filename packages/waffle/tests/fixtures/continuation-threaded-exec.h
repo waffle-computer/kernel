@@ -87,12 +87,19 @@ static void exec_with_job(void) {
   exec_later();
 }
 
-// A timer without SA_RESTART that fires faster than an exec takes. On Linux it can neither fail an
-// exec nor keep it from going ahead.
-static void exec_with_timer(void) {
-  handle(SIGALRM, on_unrelated, 0);
-  struct itimerval often = {{0, 1000}, {0, 1000}};
-  check(!setitimer(ITIMER_REAL, &often, NULL), "start the timer");
+static void *signal_often(void *arg) {
+  for (;;) {
+    check(!kill(original, SIGURG), "signal the process");
+    usleep(1000);
+  }
+  return arg;
+}
+
+// Signals without SA_RESTART that come faster than an exec takes. On Linux they can neither fail an
+// exec nor keep it from going ahead. The new program ignores SIGURG by default.
+static void exec_signalled_often(void) {
+  handle(SIGURG, on_unrelated, 0);
+  create(signal_often, &key);
   exec_later();
 }
 
@@ -135,7 +142,7 @@ static int exec_waits(void) {
   if (is("exec-wait-unchanged")) exec_unchanged();
   else if (is("exec-wait-thread")) exec_second_thread();
   else if (is("exec-wait-job")) exec_with_job();
-  else if (is("exec-wait-timer")) exec_with_timer();
+  else if (is("exec-wait-often")) exec_signalled_often();
   else if (is("exec-wait-child") || is("exec-wait-stop") || is("exec-wait-kept")) {
     exec_forked();
     return 0;
@@ -149,10 +156,6 @@ static int exec_waits(void) {
 
 static int exec_arrived(const char *from) {
   scenario = from;
-  if (is("exec-wait-timer")) {
-    struct itimerval never = {{0, 0}, {0, 0}};
-    check(!setitimer(ITIMER_REAL, &never, NULL), "stop the timer");
-  }
   if (is("exec-wait-kept")) {
     sigset_t pending;
     check(!sigpending(&pending) && sigismember(&pending, SIGINT), "SIGINT stays pending");
