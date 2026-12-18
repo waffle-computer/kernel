@@ -89,6 +89,18 @@ function waitForSettled(page: Page, role: PresenceRole): Promise<PresenceSnapsho
   )
 }
 
+/**
+ * Wait until `page`'s runtime, which saved a file, has taken its space reserve: the last thing it
+ * does to its storage by itself. The site's data cleared after that, it keeps its files open until
+ * another page asks it or it closes.
+ */
+function waitForReserve(page: Page): Promise<void> {
+  return page.evaluate(
+    (cap) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.waitForReserve(cap),
+    ROLE_CAP_MS,
+  )
+}
+
 function snapshot(page: Page): Promise<PresenceSnapshot> {
   return page.evaluate(() =>
     (globalThis as unknown as PageHandle).__waffleWorkspacePresence.snapshot(),
@@ -429,6 +441,7 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await joinNamed(leader, name)
   await waitForSettled(leader, PresenceRole.Leader)
   await write(leader, "/old.txt", "old")
+  await waitForReserve(leader)
   await joinNamed(follower, name)
   await waitForSettled(follower, PresenceRole.Follower)
   const cdp = await context.newCDPSession(leader)
@@ -591,6 +604,7 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await joinNamed(old, name)
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   await old.evaluate(
@@ -637,6 +651,7 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
   )
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   const busy = (page: Page, totalMs: number, taskMs: number) =>
@@ -663,6 +678,8 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
     ({ starts, answers }) => starts > 0 || answers >= waiting.answers + 2,
     "the new page hears the old one again",
   )
+  const { state } = await snapshot(old)
+  assert(state.role === PresenceRole.Leader, `The old page let go of its files: ${state.role}`)
   assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
   await old.close()
   await waitForSettled(next, PresenceRole.Leader)
