@@ -372,7 +372,7 @@ async function fixture(
       registerRevocation: () => () => {},
       prepareExec: () => ({ data: {} }),
     })
-    const completion = client.exec(image.pid, request)
+    const completion = client.exec(image.pid, request, 0)
     const message = notices.shift()
     if (message?.operation !== "exec") throw new Error("missing exec notice")
     const record = supervisor.table.require(image.pid)

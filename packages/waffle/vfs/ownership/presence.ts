@@ -531,8 +531,9 @@ export class PagePresence implements WorkspacePresence {
   private yieldTo(message: HereMessage): void {
     this.stopListening()
     this.abortStart(ANOTHER_LEADER)
-    this.follow(message)
+    // Watch before the app hears it follows: a `leave()` in its `onChange` ends the watch.
     this.watchLeader()
+    this.follow(message)
   }
 
   /**
@@ -556,9 +557,11 @@ export class PagePresence implements WorkspacePresence {
   /**
    * The time to hear a page from before a clear is over. Answers may still wait to be read if this
    * page was stalled, so it sends itself a last probe on the same channel, which arrives after
-   * every message that came before it.
+   * every message that came before it. The time can end twice, as when a slow lock query answers
+   * after the window, and one last probe is enough.
    */
   private readAnswers(): void {
+    if (this.lastProbe) return
     const probeId = this.host.newId()
     const channel = this.host.channel(presenceChannelName(this.workspace), ignore)
     this.lastProbe = { probeId, channel }

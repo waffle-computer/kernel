@@ -139,7 +139,7 @@ for (const rejection of ["external", "unknown-sender"] as const)
       prepareExec: () => ({}),
       registerRevocation: () => () => {},
     })
-    const completion = foreignClient.exec(pid, { ...request, fds: [] })
+    const completion = foreignClient.exec(pid, { ...request, fds: [] }, 0)
     const rejected = foreignMessages.shift()!
     expect(rejected.operation).toBe("exec")
     if (rejection === "external") broker.rejectRuntimeMessage(rejected, client.pid)

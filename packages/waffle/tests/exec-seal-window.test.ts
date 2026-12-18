@@ -74,7 +74,7 @@ function threadedProcess() {
     // The sibling was granted above.
     () => true,
   )
-  return { handle, row, unwound, seal: () => threads.sealExec(handle, MAIN_KEY, generation) }
+  return { handle, row, unwound, seal: () => threads.sealExec(handle, MAIN_KEY, generation, 0n, 0) }
 }
 type Process = ReturnType<typeof threadedProcess>
 
