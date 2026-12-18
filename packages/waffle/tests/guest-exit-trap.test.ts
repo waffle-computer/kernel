@@ -1,16 +1,21 @@
 import { afterEach, expect, test } from "bun:test"
-import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
-import { Wasi } from "../core/index.js"
-import type { Runtime } from "../runtime.js"
-import { Signal } from "../proc/types.js"
-import { compileWat, createPreview1Runtime } from "./fixtures/preview1-runtime.js"
+import { GuestExit } from "../core/guest-exit.js"
+import { Wasi, WasiExit } from "../core/index.js"
+import {
+  catchAllOutcomes,
+  runSwallowingGuest,
+  swallowingGuests,
+} from "./fixtures/guest-exit-run.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 // A guest whose `catch_all` swallows everything still leaves its program for good when it exits,
 // takes a fatal signal or is killed. Its own crashes, its own exceptions and an embedder's errors
 // stay what they were.
 
-const HANG_CAP_MS = 10_000
+useGlobalWorkerRestore(afterEach)
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).toReversed()) await step()
@@ -19,8 +24,6 @@ afterEach(async () => {
 /** Where a guest notes that it ran on after the call that should have ended it. */
 const RAN_ON = 0
 const EXIT_CODE = 7
-const HANDLER_EXIT_CODE = 9
-const decoder = new TextDecoder()
 
 const ENCODINGS = {
   legacy: (call: string, caught: string) => `(try (do ${call}) (catch_all ${caught}))`,
@@ -95,8 +98,8 @@ test("an embedder that swallows a nested guest's exit cannot keep the guest runn
       (func (export "leave") (call $exit (i32.const ${EXIT_CODE})))
       (func (export "_start")
         (drop (call $call))
-        ${ranOn}
-        (drop (call $yield))))`,
+        (drop (call $yield))
+        ${ranOn}))`,
   )
   instance = guest.instance
   expect(guest.run()).toBe(EXIT_CODE)
@@ -138,144 +141,45 @@ test("a guest's own trap, its own exceptions and an embedder's errors stay what 
   expect([words[1], words[2]]).toEqual([1, 1])
 })
 
-// Through the real runtime and Workers.
+test("only an exit leaves a catch_all, in both encodings", () => {
+  const outcome = { exit: "left with its reason", error: "caught" }
+  expect(catchAllOutcomes()).toEqual([
+    { encoding: "legacy", ...outcome },
+    { encoding: "try_table", ...outcome },
+  ])
+})
 
-function runtime(): Runtime {
-  const created = createPreview1Runtime()
-  cleanup.push(() => created.dispose())
-  return created
-}
-
-const workerPreamble = `
-  (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
-  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
-  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-  (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
-  (import "runtime_proc" "claim_signal" (func $claim_signal (param i32) (result i32)))
-  (memory (export "memory") 1)
-  (data (i32.const 100) "reading\\0a")
-  (data (i32.const 120) "ran on\\0a")
-  (tag $jump)
-  (func $emit (param $offset i32) (param $length i32)
-    (i32.store (i32.const 56) (local.get $offset))
-    (i32.store (i32.const 60) (local.get $length))
-    (drop (call $fd_write (i32.const 1) (i32.const 56) (i32.const 1) (i32.const 64))))
-  (func $read
-    (call $emit (i32.const 100) (i32.const 8))
-    (i32.store (i32.const 40) (i32.const 200))
-    (i32.store (i32.const 44) (i32.const 1))
-    (drop (call $fd_read (i32.const 0) (i32.const 40) (i32.const 1) (i32.const 48))))
-  (func $ran_on (call $emit (i32.const 120) (i32.const 7)))`
-
-/** A SIGUSR1 handler that runs `body`. */
-const handler = (body: string) => `
-  (func (export "__waffle_signal_dispatch") (result i32)
-    (if (i32.ne (call $claim_signal (i32.const 64)) (i32.const ${Signal.SIGUSR1}))
-      (then (return (i32.const ${DispatchFlags.NONE}))))
-    ${body}
-    (i32.const ${DispatchFlags.RAN}))`
-const handleUsr1 = `(drop (call $signal (i32.const ${Signal.SIGUSR1}) (i32.const ${RuntimeSignalMode.HANDLE})))`
-
-async function spawn(wat: string) {
-  const created = runtime()
-  const bytes = await compileWat("guest.wat", wat)
-  await created.filesystem.writeFile("/bin/guest", bytes, { mode: 0o755 })
-  created.registerProgram("/bin/guest", { adapter: "preview1", source: bytes })
-  let output = ""
-  const handle = created.spawn("/bin/guest", [], {
-    // Nothing ever arrives on stdin: a read waits until something ends the guest.
-    stdin: new ReadableStream<Uint8Array>(),
-    stdout: {
-      onChunk: (chunk) => {
-        output += decoder.decode(chunk)
-      },
-    },
+test("an image that could not trap still leaves at every later import", () => {
+  const overflow = new RangeError("Maximum call stack size exceeded")
+  let room = false
+  const exit = new GuestExit(() => {
+    if (room) throw new WebAssembly.RuntimeError("unreachable")
+    throw overflow
   })
-  const deadline = performance.now() + HANG_CAP_MS
-  let ended: unknown
-  void handle.result.then((result) => (ended = result))
-  while (!output.includes("reading")) {
-    if (ended) throw new Error(`the guest ended before it read: ${JSON.stringify(ended)}`)
-    if (performance.now() >= deadline) throw new Error("timed out waiting for the guest to read")
-    await Bun.sleep(5)
-  }
-  return { handle, output: () => output }
-}
+  const reason = new WasiExit(EXIT_CODE)
+  const leave = exit.boundary(() => {
+    throw reason
+  })
+  let reached = 0
+  const later = exit.boundary(() => ++reached)
+  expect(leave).toThrow(reason)
+  expect(later).toThrow(reason)
+  room = true
+  expect(later).toThrow(WebAssembly.RuntimeError)
+  expect(reached).toBe(0)
+  expect(exit.reason(new WebAssembly.RuntimeError("the guest's own"))).toBe(reason)
+})
 
-// Admission takes exceptions only in the standard encoding.
-const caughtRead = `
-  (func (export "_start")
-    ${handleUsr1}
-    (block (try_table (catch_all 0) (call $read)))
-    (call $ran_on))`
-
-test(
-  "a catch_all does not catch a fatal signal that ends a blocking read",
-  async () => {
-    const guest = await spawn(`(module ${workerPreamble} ${handler("")} ${caughtRead})`)
-    await guest.handle.signal(Signal.SIGTERM)
-    expect((await guest.handle.result).exit).toMatchObject({
-      kind: "signaled",
-      code: Signal.SIGTERM,
-    })
-    expect(guest.output()).not.toContain("ran on")
-  },
-  HANG_CAP_MS * 2,
-)
-
-test(
-  "a catch_all does not catch an exit from a signal handler",
-  async () => {
-    const guest = await spawn(
-      `(module ${workerPreamble}
-        ${handler(`(call $exit (i32.const ${HANDLER_EXIT_CODE}))`)}
-        ${caughtRead})`,
-    )
-    await guest.handle.signal(Signal.SIGUSR1)
-    expect((await guest.handle.result).exit).toMatchObject({
-      kind: "exited",
-      code: HANDLER_EXIT_CODE,
-    })
-    expect(guest.output()).not.toContain("ran on")
-  },
-  HANG_CAP_MS * 2,
-)
-
-test(
-  "a jump out of a signal handler is still caught",
-  async () => {
-    const guest = await spawn(
-      `(module ${workerPreamble}
-        ${handler("(throw $jump)")}
-        (func (export "_start")
-          ${handleUsr1}
-          (block (try_table (catch $jump 0) (call $read)))
-          (call $ran_on)
-          (call $exit (i32.const 0))))`,
-    )
-    await guest.handle.signal(Signal.SIGUSR1)
-    expect((await guest.handle.result).exit).toMatchObject({ kind: "exited", code: 0 })
-    expect(guest.output()).toContain("ran on")
-  },
-  HANG_CAP_MS * 2,
-)
-
-test(
-  "a catch_all does not catch a fatal raise",
-  async () => {
-    const guest = await spawn(
-      `(module ${workerPreamble}
-        (func (export "_start")
-          (call $emit (i32.const 100) (i32.const 8))
-          (block (try_table (catch_all 0)
-            (drop (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.RAISE})))))
-          (call $ran_on)))`,
-    )
-    expect((await guest.handle.result).exit).toMatchObject({
-      kind: "signaled",
-      code: Signal.SIGTERM,
-    })
-    expect(guest.output()).not.toContain("ran on")
-  },
-  HANG_CAP_MS * 2,
-)
+// Through the real runtime and Workers.
+for (const guest of swallowingGuests)
+  test(
+    `a guest that catches everything ends with ${guest.name}`,
+    async () => {
+      const { exit, ranOn, stderr, errors } = await runSwallowingGuest(guest, true)
+      expect(exit).toEqual(guest.exit)
+      expect(ranOn).toBe(false)
+      expect(stderr).toBe("")
+      expect(errors).toEqual([])
+    },
+    TEST_CAP_MS,
+  )

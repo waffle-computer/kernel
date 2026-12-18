@@ -2,6 +2,7 @@ import { workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
+  WASM_FATAL_IMPORT,
   WasmForkImport,
   WasmImportModule,
   WasmJsKind,
@@ -50,6 +51,7 @@ import { controlLoad } from "./control/cells.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
+import { GuestExit } from "./guest-exit.js"
 import { ExecutionUnwind } from "./unwind.js"
 import { importFailureErrno } from "./wasi/import-failure.js"
 import { releaseOriginOfd } from "./open-file.js"
@@ -213,6 +215,7 @@ export class Wasi {
   readonly state: WasiState
   private readonly filesystem: Readonly<FilesystemImports>
   private inImport = false
+  private readonly exit = new GuestExit()
   /** How the guest's kernel waits end; the descriptor table takes it once the guest starts. */
   private readonly guestWait: LockWaitControl | undefined
   private importedMemory?: WebAssembly.Memory
@@ -469,8 +472,9 @@ export class Wasi {
       run()
       return null
     } catch (err) {
-      if (err instanceof WasiExit) return err.code
-      throw err
+      const reason = this.exit.reason(err)
+      if (reason instanceof WasiExit) return reason.code
+      throw reason
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
       this.opts.fs.supervisePathWaits?.(undefined)
@@ -577,7 +581,7 @@ export class Wasi {
         this.bindMemory(value)
         this.importedMemory = value
       }
-      ns[imp.name] = value
+      ns[imp.name] = this.leavesForGood(imp, value, bindings) ? this.exit.boundary(value) : value
     }
     return out
   }
@@ -587,6 +591,20 @@ export class Wasi {
     const names = Object.keys(Wasi.prototype.functions())
     names.sort()
     return names
+  }
+
+  /**
+   * Whether `value` needs the guest's exit boundary. A link group's own bindings are other guest
+   * modules' functions, and a fatal checkpoint reports through its result, which then traps.
+   */
+  private leavesForGood(
+    imp: WebAssembly.ModuleImportDescriptor,
+    value: WebAssembly.ImportValue,
+    bindings: object | undefined,
+  ): value is (...args: never[]) => unknown {
+    if (typeof value !== "function") return false
+    if (bindings && Object.hasOwn(bindings, imp.module)) return false
+    return imp.module !== WasmImportModule.RuntimeProc || imp.name !== WASM_FATAL_IMPORT
   }
 
   private guardSuppliedImport(
