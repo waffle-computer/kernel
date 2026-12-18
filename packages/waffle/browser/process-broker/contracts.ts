@@ -190,9 +190,8 @@ export interface ProcessFilesystem {
     park?: ParkKernelHold,
     creator?: CreatorLane,
   ): FilesystemConnection
-  detachLane?(sibling: FilesystemIdentity): void | Promise<void>
   /** The lane's thread ended: the result returns its bytes, on proof that its Worker exited. */
-  endLane?(sibling: FilesystemIdentity): Promise<() => void>
+  endLane?(lane: FilesystemIdentity): Promise<() => void>
   /** Settle one lane, retaining its direct-plane pins until physical stop. */
   revokeLane?(identity: FilesystemIdentity): Promise<void>
   /**

@@ -479,7 +479,9 @@ function siblingLane(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadI
       return main.replacing && revoked ? settleExecLane(main, revoked) : revoked
     },
     stopped: (proven: boolean) => {
-      if (!record.posted && proven && record.sibling) void filesystem.detachLane?.(record.sibling)
+      if (record.posted || !proven || !record.sibling) return
+      const settled = filesystem.endLane!(record.sibling).then((unmapped) => unmapped())
+      settled.catch(() => {}) // A kernel that can't answer reports that itself.
     },
   }
 }
