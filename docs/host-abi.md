@@ -3423,6 +3423,28 @@ by its process, or uses graphics. A Worker script of an embedder's own that impo
 bootstrap sends the message without further work. A script that never sent it is waited for once,
 and again only after it does send it.
 
+#### The next thread takes the Worker
+
+A Worker whose thread ended this way may stay, with no thread on it, and run the next thread the
+same process image creates. That thread starts without loading a Worker and is otherwise like any
+other: it gets its own instance, lanes, ports and thread id, and the mask, name and cleared cancel
+state a new thread gets. A Worker never runs threads of two processes, and never survives its
+process image: an exit or an `exec` stops its idle Workers with the rest. They have no row in
+`/proc` and do not count toward `RLIMIT_NPROC`.
+
+- An image keeps as many idle Workers as the CPUs the kernel reports. On a page with a memory
+  budget, such as an iPhone's, it keeps one.
+- A Worker stops once the buffers of its threads, which its realm may still hold, would pass
+  16 MiB, or 2 MiB on a page with a budget. All of them stay charged until it exits.
+- An idle Worker keeps its place under the page limit. A thread launch that finds no place or no
+  room in the ledger stops the one that was idle longest, of any process, and waits for it. A
+  Preview 1 program or `exec` refused for memory stops all of them and tries once more.
+- An error that surfaces in an idle Worker ends that Worker and is reported. It never reaches the
+  process's next thread.
+
+A Worker script of an embedder's own therefore gets more than one start message, and what its
+JavaScript keeps in module scope lives on from one thread of a process to the next.
+
 ### Resource limits
 
 `runtime_proc.prlimit(pid: i32, resource: i32, new_ptr: u32, old_ptr: u32) -> i32` is Linux's

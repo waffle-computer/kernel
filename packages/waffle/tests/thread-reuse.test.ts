@@ -4,12 +4,27 @@ import {
   ProcessThreadImages,
   type BuiltThreadImage,
 } from "../browser/process-broker/threads/images.js"
+import { WorkerAdmissions } from "../browser/process-broker/worker-plan.js"
+import { bytes as reservedBytes } from "../memory/platform.js"
+import {
+  SharedMemoryAdmissionError,
+  SharedMemoryRefusalKind,
+} from "../memory/shared-memory-refusal.js"
 import { SharedGuestBackings } from "../memory/shared-guest-backings.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { awaitWord, GO, MAIN_READY, spawnThread, threaded } from "./fixtures/sibling-guests.js"
+import {
+  awaitWord,
+  bytes,
+  GO,
+  MAIN_READY,
+  PATHS,
+  spawnThread,
+  threaded,
+} from "./fixtures/sibling-guests.js"
+import { execSuccessor, successorCode, successorPath } from "./fixtures/thread-exec.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 // The Worker of a thread that ended runs the next thread of the same process image.
@@ -116,6 +131,91 @@ describe("the Worker of an ended thread", () => {
         reuse.mockRestore()
       }
       await finish()
+    },
+    TEST_CAP_MS,
+  )
+})
+
+const replacement = JSON.stringify({
+  executable: successorPath,
+  argv: [successorPath],
+  env: {},
+  cwd: "/",
+})
+const execSuccessorProgram = `(drop (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length})))`
+
+/** A process with one idle Worker, which runs `main` on GO. */
+async function idleBesideSuccessor(main: string) {
+  const guest = spawnThread() + bytes(PATHS, replacement) + awaitWord(GO) + main
+  const command = await launch.start(await threaded(guest, ""), undefined, [
+    { path: successorPath, source: async () => execSuccessor() },
+  ])
+  const service = await launch.program.runtime.processes()
+  const { worker } = launch.images.launches[0]!
+  await eventually(() => service.isIdleWorker(worker), true)
+  return { command, worker }
+}
+
+/** The ledger refuses the next main image once. */
+function refuseOnce() {
+  return spyOn(WorkerAdmissions.prototype, "admit").mockImplementationOnce(() => {
+    const none = reservedBytes(0)
+    throw new SharedMemoryAdmissionError({
+      kind: SharedMemoryRefusalKind.BUDGET,
+      requested: none,
+      available: none,
+      budget: none,
+      awaitingRelease: none,
+    })
+  })
+}
+
+describe("an idle Worker and a new main image", () => {
+  test(
+    "is stopped by its process's exec, which releases the old memory",
+    async () => {
+      const { command, worker } = await idleBesideSuccessor(execSuccessorProgram)
+      launch.images.signal(GO)
+      const { exit } = await launch.program.settled(command)
+      expect(exit).toMatchObject({ kind: "exited", code: successorCode })
+      expect(launch.images.closed.has(worker)).toBe(true)
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
+    "is stopped for an exec the ledger refused, which then succeeds",
+    async () => {
+      const { command } = await idleBesideSuccessor(execSuccessorProgram)
+      const admit = refuseOnce()
+      try {
+        launch.images.signal(GO)
+        const { exit } = await launch.program.settled(command)
+        expect(exit).toMatchObject({ kind: "exited", code: successorCode })
+        expect(admit).toHaveBeenCalledTimes(2)
+      } finally {
+        admit.mockRestore()
+      }
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
+    "is stopped for a program the ledger refused, which then starts",
+    async () => {
+      const { command, worker } = await idleBesideSuccessor("")
+      const admit = refuseOnce()
+      try {
+        const other = launch.program.runtime.spawn(successorPath, [])
+        const { exit } = await other.result
+        expect(exit).toMatchObject({ kind: "exited", code: successorCode })
+        expect(admit).toHaveBeenCalledTimes(2)
+        expect(launch.images.closed.has(worker)).toBe(true)
+      } finally {
+        admit.mockRestore()
+      }
+      launch.images.signal(GO)
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
     },
     TEST_CAP_MS,
   )
