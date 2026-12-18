@@ -1,4 +1,4 @@
-import { closePort, scheduleTimeout } from "../../proc/intrinsics/host.ts"
+import { closePort, scheduleImmediate, scheduleTimeout } from "../../proc/intrinsics/host.ts"
 import type { RuntimeWorkerMessage, ThreadEntry } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
@@ -26,13 +26,17 @@ export async function settleThread(
 }
 
 /**
- * Tell the page the thread ended. A timer sends it, so a rejection that is already pending is
- * reported first: browsers queue that report only after this task, behind any port message.
+ * Tell the page the thread ended, from a new task, so a rejection that is already pending is
+ * reported first. Node and Bun report it before their next task. Browsers queue the report only
+ * after this task, behind any port message, so only a timer is sure to come later.
  */
 export async function reportThreadEnded(
   launch: number,
   post: (message: RuntimeWorkerMessage) => void,
 ): Promise<void> {
-  await new Promise<void>((resolve) => void scheduleTimeout(resolve, 0))
+  await new Promise<void>((resolve) => {
+    if (scheduleImmediate) scheduleImmediate(resolve)
+    else scheduleTimeout(resolve, 0)
+  })
   post({ type: WorkerMessageType.THREAD_ENDED, launch })
 }

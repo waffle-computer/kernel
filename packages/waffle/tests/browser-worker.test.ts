@@ -278,6 +278,7 @@ async function fixture(
 test("a thread that failed to start has not ended while its bootstrap still loads a relay", async () => {
   const owner = await ownerSpawns()
   const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
   const relay = Promise.withResolvers<never>()
   const returned = Promise.withResolvers<void>()
   const done = fixture(
