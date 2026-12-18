@@ -109,6 +109,7 @@ import type { SupportedClock } from "../core/wasi/constants.js"
 const UNREGISTERED_JOB_WAIT_MS = 10
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
+import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {
@@ -118,7 +119,6 @@ import {
 } from "./abi/signal-handlers.js"
 import type { SignalDispatcher } from "./abi/signal-dispatcher.js"
 import {
-  isGuestWasmThrow,
   RestartClass,
   RestartError,
   runInterruptibleImport,
@@ -368,10 +368,10 @@ export interface ProcessABIOptions {
 
 /** Explicit default-action unwind; an unrelated WASM trap must never be treated as a signal. */
 export class ProcessSignalExit extends ExecutionUnwind {
+  override readonly name = "ProcessSignalExit"
   readonly status: number
   constructor(readonly signal: number) {
     super(`default action for signal ${signal}`)
-    this.name = "ProcessSignalExit"
     this.status = 128 + signal
   }
 }
@@ -820,6 +820,7 @@ export class ProcessABI {
   }
   private result(operation: () => number): number {
     this.assertNotLanding()
+    forgetHandlerError()
     try {
       return operation()
     } catch (error) {
@@ -975,7 +976,7 @@ export class ProcessABI {
       this.signalView.spawnDiagnostic = ""
       return result
     } catch (error) {
-      // spawnError rethrows an unwind or guest Wasm throw; it reads hostile throws without trapping.
+      // spawnError rethrows an unwind or what left a handler; it reads hostile throws without trapping.
       const normalized = spawnError(error)
       const diagnostic = describeStartError(error)
       this.options.signalDispatcher?.dispatchAfterEffect()
@@ -1030,7 +1031,7 @@ export class ProcessABI {
       return this.runOwnerSpawnAttempt(owner, request, waitWord, allowSignalCancel)
     } catch (error) {
       // A hostile throw must reach the spawn diagnostic, so the check cannot trap.
-      if (errorInstance(error, ExecutionUnwind) || isGuestWasmThrow(error)) throw error
+      if (leftHandler(error) || errorInstance(error, ExecutionUnwind)) throw error
       this.afterJobControlAction()
       throw error
     }

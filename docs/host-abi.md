@@ -1913,6 +1913,16 @@ transition below is one compare-and-swap of one cell:
 A spawned child starts with nothing pending. Its mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement), and its dispositions follow the rules there.
 
+#### Errors that leave a signal handler
+
+Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
+trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
+JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
+as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
+catches the error can go on: the host has cleared the wait's registration, and later signals run
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
+the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
+
 ### Kernel-internal waits are killable only
 
 Some imports wait on the kernel's own state, not on the operation the guest asked for. The main
