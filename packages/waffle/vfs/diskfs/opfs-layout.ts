@@ -208,7 +208,7 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
     suffixes: Array.from(names)
       .filter((name) => name.startsWith(`${DISKFS_OPFS_ROOT}-`))
       .map((name) => name.slice(DISKFS_OPFS_ROOT.length))
-      .sort(),
+      .toSorted(),
   }
 }
 

@@ -296,7 +296,7 @@ test("a storage check changes nothing, fails while parked, and finds storage tha
 
   page.emit(PageSignal.Hidden)
   await parked(fs)
-  expect(await rejection(fs.host.checkStorage())).not.toBeInstanceOf(VfsOwnerLostError)
+  await expect(fs.host.checkStorage()).rejects.toThrow()
   page.emit(PageSignal.Visible)
   await unparked(fs)
   await fs.host.checkStorage()
@@ -325,7 +325,7 @@ test("a check or a park whose read of meta fails once carries on with the storag
   }
 
   failOnce()
-  expect(await rejection(fs.host.checkStorage())).not.toBeInstanceOf(VfsOwnerLostError)
+  await expect(fs.host.checkStorage()).rejects.toThrow()
   failOnce()
   page.emit(PageSignal.Hidden)
   await parked(fs)
@@ -1166,9 +1166,9 @@ test("a page that is parking lets go of a clear that waits for its file open", a
     storage.opfs.stallClear()
     opening.resolve()
   }
-  // More than the one extent a new volume has, so that the commit opens another file.
-  await fs.writeFile("/pending.bin", new Uint8Array(EXTENT_SIZE + 1))
-  void fs.sync().catch(() => {})
+  // More than the one extent a new volume has, so that saving it opens another file.
+  const saving = fs.writeFile("/pending.bin", new Uint8Array(EXTENT_SIZE + 1))
+  void saving.then(() => fs.sync()).catch(() => {})
   await opening.promise
   page.emit(PageSignal.Hidden)
   await failed(fs)

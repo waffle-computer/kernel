@@ -146,7 +146,7 @@ const HALVES = [
   ["catalog", (root: StorageRoot) => root.openCatalog(true)],
 ] as const
 
-describe.each(HALVES)("the %s' directory", (half, open) => {
+describe.each(HALVES)("the %s directory", (half, open) => {
   const name = half === "volumes" ? DISKFS_OPFS_ROOT : WORKSPACE_CATALOG_DIR
   const other = half === "volumes" ? WORKSPACE_CATALOG_DIR : DISKFS_OPFS_ROOT
 
@@ -159,6 +159,12 @@ describe.each(HALVES)("the %s' directory", (half, open) => {
       await expect(open(root)).rejects.toThrow("not found")
       expect(await directories()).toEqual([])
     }
+  })
+
+  test("opens without a suffix when the other one was never made", async () => {
+    storage.opfs.addDirectory(name)
+    await open(await ensureStorageRoot(CONTEXT))
+    expect(await directories()).toEqual([name])
   })
 
   test("is made beside the other one without a suffix, unless a clear removed that", async () => {
