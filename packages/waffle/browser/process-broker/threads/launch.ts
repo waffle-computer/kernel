@@ -150,7 +150,7 @@ async function buildThreadImage(
     ticket,
     alias,
     source,
-    ends: pool?.ends,
+    provesEnd: pool !== undefined,
     state: ThreadWorkerState.RUNNING,
     launch: 1,
     charges: [],
@@ -358,7 +358,6 @@ function threadMessage(
       void threadReturned(host, main, record, data).catch((error) => host.images.report(error))
       return
     case WorkerMessageType.THREAD_ENDED:
-      record.worker.ends?.sent(record.worker.source)
       if (data.launch === record.worker.launch) record.worker.ended.resolve(true)
       return
     case WorkerMessageType.SHARED_CONTROL_ALLOCATION:

@@ -3452,9 +3452,9 @@ image keeps its place under the page limit, until the Worker's exit is proven.
 
 The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
 with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped
-by its process, or uses graphics. A Worker script of an embedder's own that imports Waffle's
-bootstrap sends the message without further work. A script that never sent it is waited for once,
-and again only after it does send it.
+by its process, or uses graphics. A miss concerns that thread only: the page waits for the next one
+again. A Worker script of an embedder's own that imports Waffle's bootstrap sends the message
+without further work.
 
 ### Resource limits
 

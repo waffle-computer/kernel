@@ -10,7 +10,9 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 // A process may create threads for as long as it lives, so an ended thread must leave nothing
 // behind: its filesystem lane, the pin the kernel keeps on that lane, and its charged bytes.
 
-const THREADS = 80
+const THREADS = 150
+/** How often the wait for `THREADS` threads must see progress. */
+const STEP = 30
 /** Lanes that may still wait for collection, such as the last thread's. */
 const UNCOLLECTED_LANES = 4
 
@@ -69,6 +71,8 @@ test(
     const bytesBefore = bytes()
 
     images.signal(GO)
+    for (let started = STEP; started <= THREADS; started += STEP)
+      await eventually(() => images.tids.size >= started, true)
     await eventually(() => images.word(READY), 1)
     expect(images.tids.size).toBe(THREADS)
     await eventually(() => images.closed.size, THREADS)
@@ -79,5 +83,5 @@ test(
     images.signal(MAIN_READY)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
   },
-  TEST_CAP_MS,
+  2 * TEST_CAP_MS,
 )

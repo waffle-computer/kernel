@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
-import { ThreadEndWaits } from "../browser/process-broker/threads/thread-end.js"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerMessage } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
-import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
 import { settleThread } from "../browser/worker/thread-end.js"
 import {
   enterClaimedReleases,
@@ -12,10 +10,18 @@ import {
   initializeBootstrapClaim,
   pipeReservationOwner,
 } from "../core/control/bootstrap-claim.js"
+import { SharedGuestBackings } from "../memory/shared-guest-backings.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { awaitWord, GO, NEVER, spawnThread, threaded } from "./fixtures/sibling-guests.js"
+import {
+  awaitWord,
+  GO,
+  MAIN_READY,
+  NEVER,
+  spawnThread,
+  threaded,
+} from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 // A thread ends on its Worker's `THREAD_ENDED`, before that Worker exits. Everything that was the
@@ -185,6 +191,30 @@ describe("a thread that returned", () => {
   )
 
   test(
+    "is waited for again after another thread's proof never arrived",
+    async () => {
+      const main = spawnThread() + awaitWord(GO) + spawnThread() + awaitWord(MAIN_READY)
+      const command = await launch.start(await threaded(main, awaitWord(NEVER)))
+      await eventually(() => launch.waitOf(launch.sibling!)?.address, NEVER)
+      const [worker] = launch.images.tids.keys()
+      rewrite(worker!, WorkerMessageType.THREAD_ENDED, () => {})
+      const ended = spyOn(WorkerImage.prototype, "endThread")
+      try {
+        launch.images.signal(NEVER)
+        await eventually(() => launch.images.stopped.has(worker!), true)
+        expect(ended).not.toHaveBeenCalled()
+        launch.images.signal(GO)
+        await eventually(() => ended.mock.calls.length, 1)
+      } finally {
+        ended.mockRestore()
+      }
+      launch.images.signal(MAIN_READY)
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
     "with a cleanup error ends with its Worker at once",
     async () => {
       const { command, worker } = await waitingThread()
@@ -229,39 +259,37 @@ describe("a thread that returned", () => {
   )
 })
 
-describe("waiting for the proof", () => {
-  const own = serviceWorkerSource(RuntimeService.Preview1, undefined)
-  const embedder = "/embedder-worker.js"
-  const miss = (waits: ThreadEndWaits, source: typeof own) =>
-    waits.wait({ source, ended: Promise.withResolvers<boolean>() })
-
-  test("a miss never turns the wait off for Waffle's own Worker", async () => {
-    const waits = new ThreadEndWaits(1)
-    expect(await miss(waits, own)).toBe(false)
-    expect(waits.expects(own)).toBe(true)
-  })
-
-  test("an embedder's Worker that never sent it is not waited for until it does", async () => {
-    const waits = new ThreadEndWaits(1)
-    expect(waits.expects(embedder)).toBe(true)
-    expect(await miss(waits, embedder)).toBe(false)
-    expect(waits.expects(embedder)).toBe(false)
-    waits.sent(embedder)
-    expect(waits.expects(embedder)).toBe(true)
-    // One slow moment later, the source is known to send it.
-    expect(await miss(waits, embedder)).toBe(false)
-    expect(waits.expects(embedder)).toBe(true)
-  })
-
-  test("a stop that comes first is not a miss", async () => {
-    const waits = new ThreadEndWaits(TEST_CAP_MS)
-    const ended = Promise.withResolvers<boolean>()
-    const waiting = waits.wait({ source: embedder, ended })
-    ended.resolve(false)
-    expect(await waiting).toBe(false)
-    expect(waits.expects(embedder)).toBe(true)
-  })
-})
+test(
+  "a refused thread whose cleanup fails leaves no Worker for its process to stop",
+  async () => {
+    const guest = await threaded(awaitWord(GO) + spawnThread() + spawnThread(), "")
+    const command = launch.start(guest)
+    await eventually(() => launch.images.memories.size, 1)
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    const backings = SharedGuestBackings.prototype as unknown as {
+      abortSharedGuestAlias(alias: object): void
+    }
+    const real = backings.abortSharedGuestAlias
+    const abort = spyOn(backings, "abortSharedGuestAlias").mockImplementationOnce(function (
+      this: unknown,
+      alias,
+    ) {
+      real.call(this, alias)
+      throw new Error("the cleanup failed")
+    })
+    launch.images.refusedConstructions = 1
+    try {
+      launch.images.signal(GO)
+      const { exit } = await launch.program.settled(await command)
+      expect(exit).toMatchObject({ kind: "exited", code: 0 })
+      expect(abort).toHaveBeenCalled()
+    } finally {
+      abort.mockRestore()
+      errors.mockRestore()
+    }
+  },
+  TEST_CAP_MS,
+)
 
 test("every background task is joined before the thread's last port closes", async () => {
   const tasks = Array.from({ length: 3 }, () => Promise.withResolvers<void>())

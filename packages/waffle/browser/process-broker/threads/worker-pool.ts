@@ -9,7 +9,6 @@ import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
 import { WorkerExitObserver } from "../worker-image.js"
 import { MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
 import type { ProcessThreadImages } from "./images.js"
-import { ThreadEndWaits } from "./thread-end.js"
 
 type Release = () => Promise<void>
 
@@ -40,7 +39,6 @@ export class ThreadWorkerPool {
   constructor(
     private readonly report: (error: unknown) => void,
     private readonly images: Pick<ProcessThreadImages, "running">,
-    readonly ends = new ThreadEndWaits(),
   ) {}
 
   isIdle(worker: object): boolean {

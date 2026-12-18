@@ -57,11 +57,6 @@ const browserDefaults: Readonly<Record<RuntimeService, () => Worker>> = {
     }),
 }
 
-/** Whether `source` is the browser default of `service`, not an embedder's. */
-export function isDefaultWorkerSource(service: RuntimeService, source: WorkerSource): boolean {
-  return source === browserDefaults[service]
-}
-
 /**
  * The source a page starts `service` from: the embedder's, else the browser default. A host with
  * no DOM `Worker`, such as Node, has no default and passes each source it starts; `nodeWorkers()`

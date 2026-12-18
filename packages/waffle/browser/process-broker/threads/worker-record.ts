@@ -3,7 +3,6 @@ import type { Ticket } from "../../../memory/reservations.js"
 import type { WorkerSource } from "../../worker/source.js"
 import type { ThreadImageRecord } from "../image-records.js"
 import type { WorkerImage } from "../worker-image.js"
-import type { ThreadEndWaits } from "./thread-end.js"
 
 // A thread's end and its Worker's end are two events. `THREAD_ENDED` proves the first: nothing of
 // the thread runs any more, so its ids, lanes and place in the process are free. The Worker's
@@ -33,8 +32,8 @@ export interface ThreadWorkerRecord {
   /** The Worker's alias of the process memory. */
   readonly alias: SharedGuestAlias
   readonly source: WorkerSource
-  /** Decides whether `THREAD_ENDED` is waited for. Absent for a launcher that never sends it. */
-  readonly ends?: ThreadEndWaits
+  /** Waffle's bootstrap runs its threads, so `THREAD_ENDED` is worth waiting for. */
+  readonly provesEnd: boolean
   /** The thread that has the Worker, until that thread ended. */
   thread?: ThreadImageRecord
   state: ThreadWorkerState
