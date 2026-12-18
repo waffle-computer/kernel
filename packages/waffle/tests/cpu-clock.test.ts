@@ -35,6 +35,8 @@ import { procRows } from "./fixtures/proc-rows.js"
 
 const HOUR_MS = 3_600_000
 const LAST_MARK = 0xffff_ffff
+/** A wait that really sleeps, as briefly as one can. */
+const SHORTEST_WAIT_MS = 0.001
 
 const cleanup: (() => unknown)[] = []
 afterEach(() => {
@@ -54,7 +56,9 @@ function timeline(
 ) {
   let at = 0
   let waiting = 0
+  let reads = 0
   const now = () => {
+    reads++
     const read = at
     at += waiting
     waiting = 0
@@ -84,8 +88,9 @@ function timeline(
     },
     wait: (ms: number) => {
       waiting = ms
-      expect(atomicsWait(word, 0, 0, 0)).toBe("timed-out")
+      expect(atomicsWait(word, 0, 0, SHORTEST_WAIT_MS)).toBe("timed-out")
     },
+    reads: () => reads,
   }
 }
 
@@ -143,6 +148,34 @@ test("waiting takes no time, and a reading settles the stretch so far", () => {
   clock.stop()
   expect(own(root)).toBe(45_000)
   expect(mark()).toBe(NOT_RUNNING)
+})
+
+test("a wait that returns at once reads no clock and belongs to the running stretch", () => {
+  const { root } = procRows(1, 1)
+  const { clock, run, reads, mark } = timeline(root)
+  const word = new Int32Array(new SharedArrayBuffer(4))
+  const wide = new BigInt64Array(new SharedArrayBuffer(8))
+  const [started, began] = [reads(), mark()]
+  run(4)
+  expect(atomicsWait(word, 0, 1)).toBe("not-equal")
+  expect(atomicsWait(wide, 0, 1n)).toBe("not-equal")
+  expect(atomicsWait(word, 0, 0, 0)).toBe("timed-out")
+  expect([reads(), mark()]).toEqual([started, began])
+  expect(own(root)).toBe(0)
+  expect(clock.processTime()).toBe(4_000)
+})
+
+test("a wait that sleeps is accounted however its expected value is written", () => {
+  const { root } = procRows(1, 1)
+  const { run, reads } = timeline(root)
+  const word = new Int32Array(new SharedArrayBuffer(4)).fill(-1)
+  const wide = new BigInt64Array(new SharedArrayBuffer(8)).fill(-1n)
+  const before = reads()
+  run(1)
+  expect(atomicsWait(word, 0, 0xffff_ffff, SHORTEST_WAIT_MS)).toBe("timed-out")
+  expect(atomicsWait(wide, 0, 0xffff_ffff_ffff_ffffn, SHORTEST_WAIT_MS)).toBe("timed-out")
+  expect(reads()).toBe(before + 4)
+  expect(own(root)).toBe(1_000)
 })
 
 test("images whose clocks disagree by an hour still add only what they ran", () => {

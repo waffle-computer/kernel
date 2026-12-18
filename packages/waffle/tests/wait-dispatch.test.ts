@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { createWorkerSignalView } from "../browser/worker/fork-controller.js"
 import { createJobStopController } from "../browser/worker/job-stop.js"
 import { createFrontEndWaitImports } from "../browser/worker/supervised-waits.js"
@@ -94,6 +94,7 @@ function main(signalClaim: SignalClaim = SignalClaim.MAIN) {
   return {
     wait,
     waits,
+    stop,
     hooks,
     pending,
     clean,
@@ -126,6 +127,29 @@ test("both widths preserve comparison, validation and zero timeout with coalesce
   expect(m.wait()).toBe(status.ok)
   expect(m.handled).toEqual([winch, winch, winch, winch])
   m.clean()
+})
+
+test("a wait whose value already changed never registers, and still parks for a stop", () => {
+  const m = main()
+  const entered = spyOn(m.stop, "onFutexWaitEnter")
+  expect(m.wait(finite, 1)).toBe(status.mismatch)
+  expect(m.waits.__waffle_wait64(0, 1n, finite, 0)).toBe(status.mismatch)
+  expect(entered).not.toHaveBeenCalled()
+  let stops = 0
+  m.hooks.stopped = () => {
+    stops++
+    controlStore(m.jobStop, 0, 0)
+  }
+  controlStore(m.jobStop, 0, encodeJobStop(Signal.SIGSTOP, stopToken))
+  expect(m.wait(finite, 1)).toBe(status.ok)
+  expect(stops).toBeGreaterThan(0)
+  m.hooks.terminal = () => 1
+  expect(m.wait(finite, 1)).toBe(status.trap)
+  expect(entered).not.toHaveBeenCalled()
+  m.clean()
+  m.hooks.terminal = () => 0
+  expect(m.wait()).toBe(status.timeout)
+  expect(entered).toHaveBeenCalledTimes(1)
 })
 
 test("a zero hint across native return and re-registration cannot strand a delivery", () => {

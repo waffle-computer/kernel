@@ -40,10 +40,23 @@ export function observeWorkerWrites(writer: WorkerWrites | undefined): void {
 }
 
 let parks: ParkObserver | undefined
+const INT64_BITS = 64
 
 /** A guest realm executes one image. Observers see no wait arguments or private cells. */
 export function observeWorkerParks(observer: ParkObserver | undefined): void {
   parks = observer
+}
+
+/** Whether a wait with these arguments would sleep now. Native waits convert `expected` the same way. */
+function wouldSleep(
+  view: Int32Array | BigInt64Array,
+  index: number,
+  expected: number | bigint,
+  timeout: number | undefined,
+): boolean {
+  if (timeout === 0) return false
+  const value = typeof expected === "bigint" ? bigIntAsIntN(INT64_BITS, expected) : expected | 0
+  return atomicsLoad(view as Int32Array, index) === value
 }
 
 export const atomicsWait: typeof Atomics.wait = (
@@ -52,9 +65,10 @@ export const atomicsWait: typeof Atomics.wait = (
   expected: number | bigint,
   timeout?: number,
 ) => {
-  const observer = parks
   const writer = workerWrites
-  if (!observer && !writer) return nativeWait(view, index, expected, timeout)
+  if (!parks && !writer) return nativeWait(view, index, expected, timeout)
+  // A wait that returns at once is part of the image's running stretch: it reads no clock.
+  const observer = parks && wouldSleep(view, index, expected, timeout) ? parks : undefined
   observer?.park()
   const parked = writer?.park()
   try {
