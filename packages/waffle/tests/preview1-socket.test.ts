@@ -256,7 +256,7 @@ test("a socket whose connect failed as it opened is shut both ways with the erro
   }
 })
 
-test("partial send and full-credit AGAIN clear FD_WRITE until Writable, then blocked writes resume", async () => {
+test("partial send and full-credit AGAIN clear FD_WRITE until Writable, then a blocked write finishes", async () => {
   const stream = scriptedSocket(true)
   const guest = await socketGuest({ connect: async () => stream.stream })
   try {
@@ -272,7 +272,7 @@ test("partial send and full-credit AGAIN clear FD_WRITE until Writable, then blo
     const writing = guest.call("fd_write", 3, 0, 1, 32)
     stream.gate.resolve()
     expect(await writing).toBe(0)
-    expect(uint(await guest.read(32, 4))).toBeGreaterThan(0)
+    expect(uint(await guest.read(32, 4))).toBe(payload.byteLength)
   } finally {
     stream.gate.resolve()
     await guest.close()
