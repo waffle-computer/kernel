@@ -29,6 +29,7 @@ import {
 } from "../proc/signals.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { HandlerWait } from "./fixtures/handler-error-run.js"
+import { importedFdRead } from "./fixtures/fd-read-import.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { makeBaseService } from "./fixtures/process-service-stub.js"
 import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
@@ -185,9 +186,7 @@ function makeRig(entry: Entry): Rig {
     cleared: () => rig.registered--,
     resumed: () => false,
   })
-  const fdRead = wasi["wrap"]("fd_read", wasi["functions"]().fd_read) as (
-    ...args: number[]
-  ) => number
+  const fdRead = importedFdRead(wasi)
   const request = new TextEncoder().encode(
     JSON.stringify({ executable: "/bin/x", argv: ["x"], env: {}, cwd: "/", job: 0, fds: [] }),
   )
