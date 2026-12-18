@@ -58,6 +58,15 @@ interface PeekSnapshotState {
   readonly endpointId: number
 }
 
+/**
+ * A send of several frames, between two of them. It keeps its claim, so every frame goes to the
+ * socket the call started on, whatever another thread puts at the descriptor meanwhile.
+ */
+interface HeldSend {
+  readonly callId: number
+  readonly claimed: ClaimedSocket
+}
+
 export interface AttachedLane {
   readonly laneId: number
   readonly ownerToken: number
@@ -82,6 +91,7 @@ export interface AttachedLane {
   activeControl: ActiveOpControl | undefined
   peekState: PeekSnapshotState | undefined
   sendCallDeadline: CallDeadline | undefined
+  heldSend: HeldSend | undefined
   recvCallDeadline: CallDeadline | undefined
   externalPollWake: Int32Array | undefined
   readonly pollWatches: Map<number, () => void>
@@ -116,17 +126,29 @@ export function writeReply(lane: AttachedLane, reply: LaneReply, useLanePark = f
   writeLaneReply(lane.words, useLanePark ? lane.lanePark : lane.park, lane.payload, reply)
 }
 
+/** Take the claim of the send `callId` from its frame before. Any other held claim is over. */
+export function takeHeldSend(lane: AttachedLane, callId?: number): ClaimedSocket | undefined {
+  const held = lane.heldSend
+  if (!held) return undefined
+  lane.heldSend = undefined
+  if (held.callId === callId) return held.claimed
+  held.claimed.release()
+  return undefined
+}
+
 /**
- * Run `op` on the lane's claimed socket and release the claim when `op` settles. A claim that
- * meets its slot mid-publish is retried from timers; a guest cancel meanwhile restarts the call.
+ * Run `op` on the lane's claimed socket and release the claim when `op` settles, unless `op` held
+ * it for the next frame of its send. A claim that meets its slot mid-publish is retried from
+ * timers; a guest cancel meanwhile restarts the call.
  */
 export async function withClaim(
   services: SocketOpServices,
   lane: AttachedLane,
   access: number,
   op: (claimed: ClaimedSocket) => Promise<LaneReply> | LaneReply,
+  held = takeHeldSend(lane),
 ): Promise<LaneReply> {
-  const first = services.claim(lane, access)
+  const first = held ?? services.claim(lane, access)
   const control = lane.activeControl
   const claimed =
     first === CLAIM_CONTENDED
@@ -140,7 +162,7 @@ export async function withClaim(
   try {
     return await op(claimed)
   } finally {
-    claimed.release()
+    if (lane.heldSend?.claimed !== claimed) claimed.release()
   }
 }
 

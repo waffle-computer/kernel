@@ -59,7 +59,7 @@ import {
   SignalClaim,
 } from "../proc/signals.js"
 import { allocateTtyTable, TTY_JOB_CONTROL_RETRY, TtyIoctl } from "../proc/tty/table.js"
-import { decodeTtyEndpointReply } from "../proc/tty/endpoint.js"
+import { decodeTtyEndpointReply, TtyWait } from "../proc/tty/endpoint.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import {
   checkedWaitFlags,
@@ -746,7 +746,7 @@ describe("Owner LogicalStopStore quiescence, multi-member barriers, exec handoff
     const slaveId = decodeTtyEndpointReply(s.img.lane.reply(3)).endpointId
 
     // 1. Unclaimed PENDING TTY request refuses cancelParked (stays visible to owner to claim!).
-    const pendingId = s.img.lane.publish(encodeOwnerTtyRead(slaveId, 16, true))
+    const pendingId = s.img.lane.publish(encodeOwnerTtyRead(slaveId, 16, TtyWait.NONBLOCK))
     expect(s.img.lane.cancelParked(pendingId)).toBe(false)
     // Regular cancel still works on PENDING, or owner claims it cleanly.
     setup.wakeOwner()

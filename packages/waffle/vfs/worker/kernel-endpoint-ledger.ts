@@ -26,7 +26,7 @@ export class KernelEndpointLedger {
       map: (pipeId, installer) => this.mapped(pipeId, installer),
       create: (opener) => this.created(opener),
       unmap: (pipeId) => this.unmapped(pipeId),
-      fault: (error) => server.fault(error),
+      fault: (error, pid) => server.fault(error, pid),
       cell: (cellId, installer) =>
         this.stopped ? Promise.resolve(undefined) : server.cell(cellId, installer),
       cellReleased: (cellId) => server.cellReleased(cellId),

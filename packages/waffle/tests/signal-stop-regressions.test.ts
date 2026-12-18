@@ -58,7 +58,7 @@ import {
   takeSignal,
 } from "../proc/signals.ts"
 import { bindWorkerTtyTransport } from "../proc/tty/client.ts"
-import { decodeTtyEndpointReply } from "../proc/tty/endpoint.ts"
+import { decodeTtyEndpointReply, TtyWait } from "../proc/tty/endpoint.ts"
 import {
   decodeTermios,
   encodeTermios,
@@ -933,7 +933,7 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     controlStore(parentSignals.signalState, Signal.SIGTTOU, SignalDisposition.IGNORE)
     controlStore(childSignals.signalState, Signal.SIGTTOU, SignalDisposition.DEFAULT)
     nextResult = 0
-    ttyClient.write(slave.endpointId, enc.encode("x"), false)
+    ttyClient.write(slave.endpointId, enc.encode("x"), TtyWait.BLOCK)
     const writeRes = await sendFrame(capturedFrame)
     expect(writeRes.res).toBe(-EIO)
     expect(isLogicalProcessStopped(root, env.root.pid)).toBe(false)
@@ -941,7 +941,7 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     // Case B: Parent blocks SIGTTIN, child has SIGTTIN default/unblocked -> -EIO (parent untouched).
     changeSignalMask(parentSignals.signalState, SignalMaskHow.BLOCK, bit(Signal.SIGTTIN))
     controlStore(childSignals.signalState, Signal.SIGTTIN, SignalDisposition.DEFAULT)
-    ttyClient.read(slave.endpointId, 16, false)
+    ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK)
     const readRes = await sendFrame(capturedFrame)
     expect(readRes.res).toBe(-EIO)
     expect(isLogicalProcessStopped(root, env.root.pid)).toBe(false)
@@ -952,21 +952,24 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     controlStore(childSignals.signalState, Signal.SIGTTIN, SignalDisposition.HANDLE)
     controlStore(childSignals.signalState, Signal.SIGTTOU, SignalDisposition.HANDLE)
 
-    ttyClient.read(slave.endpointId, 16, false)
+    ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK)
     const handledReadReply = await sendFrame(capturedFrame)
     expect(handledReadReply.res).toBe(-1025)
     expect(signalPending(parentSignals)).toBe(false)
     nextResult = handledReadReply.res
-    expectProcessErrorErrno(() => ttyClient.read(slave.endpointId, 16, false), EINTR)
+    expectProcessErrorErrno(() => ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK), EINTR)
     expect(takeSignal(childSignals.signalState, childSignals.interrupt)).toBe(Signal.SIGTTIN)
     expect(signalPending(parentSignals)).toBe(false)
 
     nextResult = 0
-    ttyClient.write(slave.endpointId, enc.encode("y"), false)
+    ttyClient.write(slave.endpointId, enc.encode("y"), TtyWait.BLOCK)
     const handledWriteReply = await sendFrame(capturedFrame)
     expect(handledWriteReply.res).toBe(-1026)
     nextResult = handledWriteReply.res
-    expectProcessErrorErrno(() => ttyClient.write(slave.endpointId, enc.encode("y"), false), EINTR)
+    expectProcessErrorErrno(
+      () => ttyClient.write(slave.endpointId, enc.encode("y"), TtyWait.BLOCK),
+      EINTR,
+    )
     expect(takeSignal(childSignals.signalState, childSignals.interrupt)).toBe(Signal.SIGTTOU)
     expect(signalPending(parentSignals)).toBe(false)
 
@@ -988,7 +991,8 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
       }),
     ).toBe(false)
     expect(
-      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("z"), false, true))).res,
+      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("z"), TtyWait.BLOCK, true)))
+        .res,
     ).toBe(1)
   })
 })
