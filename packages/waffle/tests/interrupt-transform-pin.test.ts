@@ -22,15 +22,24 @@ test("the persistent interrupt revision pins the exact admission implementation"
     { revision: INTERRUPT_REWRITER_REVISION, hashes },
     "Bump INTERRUPT_REWRITER_REVISION and update its pinned hashes after any rewriter or limits-decoder edit",
   ).toEqual({
-    revision: 54,
+    revision: 56,
     hashes: {
       "interrupt/rewriter-internal.ts":
-        "37dff19e454bbbef481175ac920d052af58d49bacf3d8607406fb725a365b3a2",
+        "23560e2062689c1dbee2c5137182cce652fdf26bd911e217c9cc9121d6a754bb",
       "memory/limits.ts": "efe9b6b4f1d38b71b3399ef71ab2297d4e91c95ec6db7df514664ba4bc9ceb90",
-      "core/preview1-abi.ts": "9eae5f6a55ba33fd9a9e4572ccf04e0b7a4d4ceed42e56b2515b59b3407c01b6",
+      "core/preview1-abi.ts": "4f451d1c689e159c2a23b740aba0b0fd8d4e0303455d5e3e9a22d2628148c03c",
       "core/interrupt-profile.ts":
         "e5644d0f8b9ee8b8ecba284d5bc451fd8f16cc38f1ff0e6a805bc21ee957a382",
       "memory/wasm-format.ts": "79eee0d18160e161c484e3062b45a0393979a1590baca12b680f0e7fe11f9467",
     },
   })
+})
+
+test("the Rust interrupt pass names the same revision as the TypeScript rewriter", async () => {
+  const path = "crates/wafflify/src/interrupt/mod.rs"
+  const source = await Bun.file(new URL(`../../../${path}`, import.meta.url)).text()
+  expect(
+    Number(/pub const REWRITER_REVISION: u32 = (\d+);/.exec(source)?.[1]),
+    `REWRITER_REVISION in ${path} must equal INTERRUPT_REWRITER_REVISION in packages/waffle/interrupt/rewriter-internal.ts`,
+  ).toBe(INTERRUPT_REWRITER_REVISION)
 })

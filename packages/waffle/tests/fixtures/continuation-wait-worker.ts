@@ -79,6 +79,7 @@ const describe = () => {
   }
 }
 const dispatcher = {
+  hasDispatcher: true,
   dispatchAfterEffect() {
     dispatches++
   },

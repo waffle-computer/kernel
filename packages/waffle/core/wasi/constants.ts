@@ -195,6 +195,11 @@ export interface WasiOptions {
   directoryWake?: Int32Array
   /** Checked before every WASI / runtime_fs import (e.g. post-landing restore-only trap). */
   guardImport?(name: string): void
+  /**
+   * Called before an import returns an error to the guest. It throws when the guest must not see the
+   * error, because the request was refused for an exec that replaces this image.
+   */
+  checkRefusal?(): void
   /** Wake word; without interruptPending, a nonzero value is ready. Poll never consumes it. */
   interrupt?: ControlCells
   /** Nonconsuming readiness when interrupt is advisory (for example handled process signals). */
