@@ -2,13 +2,15 @@ import { InterruptProfile, type InterruptRewriteProfile } from "../../core/inter
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import { loadWafflify, type WafflifyResult } from "../../interrupt/wafflify.js"
+import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import { KIND_SCALE, MemoryGuest, MemoryRequest } from "./memory-limit-protocol.js"
 import { compileWat } from "./preview1-runtime.js"
 
-// The threaded fixture keeps its globals, guard and thread stack at 64 KiB and above, and the fork
-// arena is below 40,000. Both guests use the words between them.
-const ARENA = 1024
-const ARENA_BYTES = 32 * 1024
+// The threaded fixture keeps its globals, guard and thread stack in its second page. Both guests use
+// words of the first page and give the fork arena a page of its own.
+const ARENA_PAGE = 2
+const PAGES = ARENA_PAGE + abi.static_arena.bytes / PAGE_BYTES
+const ARENA = ARENA_PAGE * PAGE_BYTES
 const RESULT = 40_000
 const IOVEC = 40_016
 const COUNT = 40_024
@@ -40,7 +42,7 @@ function fork(threaded: boolean) {
     (local.set $result (call $reserve))
     (if (local.get $result) (then ${refused} (return (local.get $result))))
     ${after}
-    (drop (call $suspend (i32.const ${ARENA}) (i32.const ${ARENA_BYTES})))
+    (drop (call $suspend (i32.const ${ARENA}) (i32.const ${abi.static_arena.bytes})))
     (local.set $result (call $resume))
     ${leave}
     (local.get $result))`
@@ -93,7 +95,7 @@ const serve = `
         (br $next))))`
 
 const privateGuest = `(module ${imports}
-  (memory (export "memory") 1 16)
+  (memory (export "memory") ${PAGES} 16)
   ${spawnData} ${fork(false)} ${serve}
   (func (export "${abi.exports.root}") (call $serve)))`
 
@@ -101,6 +103,7 @@ const privateGuest = `(module ${imports}
 async function threadedGuest() {
   const file = new URL("../../../../crates/wafflify/tests/fixtures/threaded.wat", import.meta.url)
   const changes: readonly (readonly [RegExp, string])[] = [
+    [/\(memory 2 16 shared\)/, `(memory ${PAGES} 16 shared)`],
     [/\(import "wafflify" "suspend".*\n/, `${imports}\n`],
     [/\(func \$fork [\s\S]*?32768\)\)\)/, `${fork(true)} ${serve}`],
     [
