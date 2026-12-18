@@ -147,7 +147,10 @@ const replacement = JSON.stringify({
 const execSuccessorProgram = `(drop (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length})))`
 
 /** A process with one idle Worker, which runs `main` on `go`, and another program beside it. */
-async function idleBesideSuccessor(main: string, other = execSuccessor) {
+async function idleBesideSuccessor(
+  main: string,
+  other: () => Uint8Array<ArrayBuffer> | Promise<Uint8Array<ArrayBuffer>> = execSuccessor,
+) {
   const guest = spawnThread() + bytes(PATHS, replacement) + awaitWord(GO) + main
   const command = await launch.start(await threaded(guest, ""), undefined, [
     { path: successorPath, source: async () => other() },
