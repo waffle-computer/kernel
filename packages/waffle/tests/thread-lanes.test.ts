@@ -76,6 +76,7 @@ test(
     await eventually(() => images.word(READY), 1)
     expect(images.launches).toHaveLength(THREADS)
     expect(images.tids.size).toBeLessThan(THREADS)
+    images.launches.length = 0 // The recorded start requests would keep the lanes alive.
     await eventually(() => lanes.size, lanesBefore)
     // An idle Worker keeps what its threads mapped charged until it exits.
     for (const worker of images.tids.keys()) worker.terminate()
