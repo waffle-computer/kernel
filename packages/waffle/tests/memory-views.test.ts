@@ -1,6 +1,11 @@
 import { afterAll, expect, test } from "bun:test"
+import { NetProtocol, NetType } from "../browser/net/endpoints.ts"
+import { NET_DOMAIN_INET4 } from "../browser/net/socket-lane-layout.ts"
+import { createRuntimeNetImports, type SocketAbiOptions } from "../browser/worker/socket-abi.ts"
+import { EMFILE } from "../core/control/errno.ts"
 import { memoryViews } from "../core/memory-views.ts"
 import { wasmMemoryByteLengthReader } from "../proc/intrinsics.ts"
+import type { GrowRequest } from "./fixtures/memory-grow-worker.ts"
 import { replaceNativeProperty } from "./fixtures/native-property.ts"
 import { missedPrivatePages } from "./fixtures/memory-private-growth.ts"
 import { publishRequest, readPublishedPages } from "./fixtures/memory-publish.ts"
@@ -10,17 +15,19 @@ const PAGE = 65536
 const MARK = 42
 /** Enough growths for the engine to optimize the reader while another thread keeps growing. */
 const REMOTE_GROWTHS = 2000
+/** Enough growths without a pause for many of them to land inside an import. */
+const RACING_GROWTHS = 16_000
 /** Few, because Bun can crash once it optimizes code that uses a resizable private memory. */
 const PRIVATE_GROWTHS = 20
 
 const grower = new Worker(new URL("./fixtures/memory-grow-worker.ts", import.meta.url).href)
 afterAll(() => grower.terminate())
 
-function growElsewhere(memory: WebAssembly.Memory, pages: number): Promise<number> {
+function growElsewhere(memory: WebAssembly.Memory, pages: number, times = 1): Promise<number> {
   const { promise, resolve, reject } = Promise.withResolvers<number>()
   grower.onmessage = (event: MessageEvent<number>) => resolve(event.data)
   grower.onerror = (event) => reject(new Error(event.message))
-  grower.postMessage({ memory, pages })
+  grower.postMessage({ memory, pages, times } satisfies GrowRequest)
   return promise
 }
 
@@ -166,6 +173,29 @@ test("an address in a page another thread adds is readable as soon as it is publ
   } finally {
     publisher.terminate()
   }
+}, 60_000)
+
+test("a socket import returns an errno while another thread grows the memory", async () => {
+  const pages = RACING_GROWTHS + 1
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: pages, shared: true })
+  memoryViews(memory)
+  const client = { socket: () => ({ errno: EMFILE }) }
+  const net = createRuntimeNetImports({
+    client,
+    memory: () => memory,
+    checkActive() {},
+  } as unknown as SocketAbiOptions)
+  const grown = growElsewhere(memory, 1, RACING_GROWTHS)
+  const seen = new Set<unknown>()
+  const deadline = performance.now() + 30_000
+  while (memory.buffer.byteLength < pages * PAGE && performance.now() < deadline)
+    try {
+      seen.add(net.socket!(NET_DOMAIN_INET4, NetType.STREAM, NetProtocol.TCP, 0))
+    } catch (error) {
+      seen.add(String(error))
+    }
+  expect(await grown).toBe(1)
+  expect(Array.from(seen)).toEqual([EMFILE])
 }, 60_000)
 
 test("guest JavaScript that redefines a view's length does not hide growth", () => {

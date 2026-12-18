@@ -39,11 +39,13 @@ Give every typed array and `DataView` over a growable buffer an explicit length 
 
 For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)` in `packages/waffle/core/memory-views.ts` at each use, and do not keep what they return across a guest callback or a wait:
 
-- A shared memory keeps one growable buffer for its whole life. Its `byteLength` is current as soon as any thread has grown the memory, so each call compares that length with the kept view's. An address in a page that another thread just added is always in reach.
-- A private memory also keeps one resizable buffer, except in Bun. Its views follow the buffer's length, so growth needs no new view. They are the only views that do: an explicit length is no safer for a private memory, and would only add a check for growth to each use. An embedder must not switch such a memory back to fixed length, because that detaches the buffer under the views. Chromium and Firefox refuse to make a memory without a maximum resizable, so that one keeps its fixed-length buffer.
+- For a shared memory, `memoryViews` keeps one growable buffer for the memory's whole life. The buffer's `byteLength` is current as soon as any thread has grown the memory, so each call compares that length with the kept view's. An address in a page that another thread just added is always in reach.
+- A private memory also keeps one resizable buffer, except in Bun. Its views follow the buffer's length, so growth needs no new view. No other view over a growable buffer does that: an explicit length is no safer for a private memory, and would only add a check for growth to each use. An embedder must not switch such a memory back to fixed length, because that detaches the buffer under the views. Chromium and Firefox refuse to make a memory without a maximum resizable, so that one keeps its fixed-length buffer.
 - In Bun a private memory keeps its fixed-length buffer. Growth detaches it, which empties the kept view, and the next call takes the new `memory.buffer`.
 
 None of them adds backing: every buffer and view is over the memory's own pages.
+
+`memory.buffer` itself is less steady than the buffer `memoryViews` keeps. In Bun it can become a different buffer, of fixed length, once another thread has grown a shared memory, even though `memoryViews` had made the memory growable. Two reads of it can therefore give two buffers of different lengths, and a view with the length of the new one over the old one throws a `RangeError`. Code that cannot use `memoryViews` reads the buffer once and takes the length from that same buffer, as `wasmMemoryBytes(memory)` does.
 
 Bun is the exception because no view of a resizable private memory is safe there. The price is paid when such a memory grows: JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes 0.1 to 0.2 ms longer in Bun. A program that grows in larger steps pays it less often. The exception can go when the Bun release Waffle pins contains the engine's fix.
 

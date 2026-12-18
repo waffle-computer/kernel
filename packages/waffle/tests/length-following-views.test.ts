@@ -4,7 +4,7 @@ import {
   lengthFollowingViewFindings,
   lengthFollowingViewMessage,
   lengthFollowingViews,
-  staleFixedBuffers,
+  staleAllowedBuffers,
 } from "../tooling/quality-probes/length-following-views.js"
 
 const root = join(import.meta.dir, "..")
@@ -13,7 +13,7 @@ const found = (source: string) => lengthFollowingViews("browser/seed.ts", source
 test("current source has no view that follows a growable buffer's length", () => {
   const findings = lengthFollowingViewFindings(root)
   expect(findings, lengthFollowingViewMessage(findings)).toEqual([])
-  expect(staleFixedBuffers(root)).toEqual([])
+  expect(staleAllowedBuffers(root)).toEqual([])
 })
 
 test("a view over guest memory needs a length, and no memory is converted", () => {
@@ -31,6 +31,31 @@ test("a view over guest memory needs a length, and no memory is converted", () =
     "new Uint8Array(memory.buffer, ptr, length)",
     "new Uint8Array(out.buffer)",
     "new Uint8Array(length)",
+  ])
+    expect(found(source), source).toBe(0)
+})
+
+test("a view is found when the buffer comes from a variable or a helper", () => {
+  for (const source of [
+    "const buffer = wasmMemoryBuffer(memory); new Int32ArrayConstructor(buffer)",
+    "const buffer = () => reflectApply(memoryBuffer, memory, []); new Int32Array(buffer())",
+    "function cells() { return memory.buffer } new Int32Array(cells())",
+    "const buffer = memory.buffer; const current = buffer; new DataView(current, 8)",
+    "let current; current = image.memory!.buffer; new Uint8Array(current)",
+    "new Uint8Array(wasmMemoryBuffer(memory) as SharedArrayBuffer)",
+    "const copy = (source: WebAssembly.Memory) => new Uint8Array(source.buffer)",
+    "const target = record.memory!; new Uint8Array(target.buffer)",
+    "new Uint8Array(this.memory().buffer)",
+    // As in a wait that reads the buffer once and hands it to its steps.
+    "function wait() { const buffer = wasmMemoryBuffer(memory); load(buffer) } " +
+      "function load(buffer: SharedArrayBuffer) { return new Int32Array(buffer) }",
+  ])
+    expect(found(source), source).toBe(1)
+  for (const source of [
+    "const buffer = wasmMemoryBuffer(memory); new Int32ArrayConstructor(buffer, address, 1)",
+    "const buffer = () => memory.buffer; new Int32Array(buffer(), address, 1)",
+    "const buffer = new SharedArrayBuffer(8); new Int32Array(buffer)",
+    "const length = memory.buffer.byteLength; new Uint8Array(length)",
   ])
     expect(found(source), source).toBe(0)
 })

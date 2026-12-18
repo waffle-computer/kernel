@@ -371,6 +371,7 @@ export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer 
 const wasmMemoryBufferGetter = descriptor(WebAssembly.Memory.prototype, "buffer")!.get!
 const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
 const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
+const arrayBufferPrototype: object = ArrayBuffer.prototype
 export const ArrayBufferConstructor = ArrayBuffer
 export const RangeErrorConstructor = RangeError
 const rangeErrorPrototype = RangeError.prototype
@@ -427,15 +428,20 @@ const privateKind: MemoryBufferKind = {
     arrayBufferResizable !== undefined && apply(arrayBufferResizable, buffer, noArguments),
 }
 /**
- * The kind of `buffer` and of every later buffer of the same memory. Ask once for each memory, not
- * after each growth: the question throws and catches an error for a private one.
+ * The kind of `buffer` and of every later buffer of the same memory. The prototype spares a private
+ * buffer the error that `isSharedArrayBuffer` throws and catches for it, up to 1.7 µs a call. Guest
+ * JavaScript can replace the prototype, but a getter of the wrong kind throws.
  */
 function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBufferKind {
+  if (objectGetPrototypeOf(buffer) === arrayBufferPrototype) return privateKind
   return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
 }
 /** All of a guest memory as it is now. Growth does not extend the view. */
 export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
-  return new Uint8ArrayConstructor(wasmMemoryBuffer(memory), 0, wasmMemoryByteLength(memory))
+  // Another thread can grow the memory between two reads of its buffer, and the length of the new
+  // buffer does not fit the old one.
+  const buffer = wasmMemoryBuffer(memory)
+  return new Uint8ArrayConstructor(buffer, 0, memoryBufferKind(buffer).byteLength(buffer))
 }
 /** A repeated {@link wasmMemoryByteLength} that asks only for what can have changed. */
 export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
