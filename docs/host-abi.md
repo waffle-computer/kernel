@@ -721,9 +721,11 @@ but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bit
 When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
 description or the new one, as on Linux, and a call that had to wait stays on the description it
 started with. The call fails with `-EBADF` only after 64 replacements in a row, each just before the
-request reached the kernel. This holds for the calls here, for `fcntl`'s flag changes and for the
-event and epoll calls. Socket calls are the exception: they return `-EBADF` when the socket was
-replaced once before the request reached the kernel.
+request reached the kernel. This holds for the calls here, for `fd_read` and `fd_write` on a pipe,
+for `fcntl`'s flag changes and for the event and epoll calls. A pipe read or write stays on its pipe
+once it has waited for a millisecond; before that it can move to the new description, as if it had
+started after the replacement. Socket calls are the exception: they return `-EBADF` when the socket
+was replaced once before the request reached the kernel.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
@@ -1164,6 +1166,9 @@ won. Its status depends on how far the `exec` got:
   resources at this stage.
 - **Once it launched, exit status 126** and a host diagnostic. Adapter setup or guest
   instantiation failed.
+
+A signal that ends the process at any point of an `exec` keeps its own status, as on Linux. Both
+images' descriptors, locks and lanes are then released with the process.
 
 The old main thread can no longer take catchable signals after commit.
 Signals can still arrive. Once all old Workers have stopped, the owner resets
@@ -1744,13 +1749,13 @@ own-memory members and the secondaries they create with `-28` (`EINVAL`). On a s
 process row, `claim_signal` takes the lowest caught, unblocked signal pending on that thread or
 given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
 returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
-with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and `uid` = the sender's
-uid; one from the process writes what the main image's claim would.
+with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and, in `val_hi`, the
+sender's uid; one from the process writes what the main image's claim would.
 `runtime_proc.interrupted() -> i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
 process on the main image, the lowest caught, unblocked signal sent or given to the thread on a
 secondary, and `0` on an own-memory member and the secondaries it creates. On the main image,
-`claim_signal` validates a 28-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
-`val_lo`, `val_hi`, `overrun`, `uid`, little-endian 32-bit words at offsets 0 to 24) before
+`claim_signal` validates a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
+`val_lo`, `val_hi`, `overrun`, little-endian 32-bit words at offsets 0 to 20) before
 consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
 fork landing is pending), writes the coherent metadata record, and returns the claimed signal
@@ -1759,9 +1764,13 @@ POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `sta
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
 `sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the
-sender's uid in `uid`, the value in `val_lo`, and zero elsewhere. Every field a claim does not name
-is zero. libc's `<wasi/waffle_siginfo.h>` declares the record, and its size is
-`WAFFLE_RAW_SIGINFO_SIZE`.
+sender's uid in `val_hi`, the value in `val_lo`, and zero elsewhere. A value is one word on wasm32,
+and only a timer's record uses `val_hi` for the value's high half, so the word is free for the uid of
+a record that has a sender. Every field a claim does not name is zero. The kernel never writes past
+the 24 bytes ([records in guest memory](#records-in-guest-memory)). libc's
+`<wasi/waffle_siginfo.h>` declares the record; from `waffle-v0.4.28` to `waffle-v0.4.30` it ends in a
+seventh word, `uid`, which the kernel doesn't write. libc clears the record first, so programs built
+with those releases read `si_uid` as 0.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1777,7 +1786,7 @@ and returns `-27` (`EINTR`).
 implements POSIX `sigtimedwait`, `sigwaitinfo`, and `sigwait`. `set_ptr` points to an 8-byte
 little-endian signal bitmask (`SIGKILL` and `SIGSTOP` bits are silently masked off), `signo_ptr`
 points to a 4-byte `i32` output receiving the dequeued signal number (`1..64`), `info_ptr` is an
-optional (`0` for null) 28-byte `waffle_raw_siginfo` record matching `claim_signal`, and
+optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_signal`, and
 `timeout_ptr` is an optional (`0` for null, infinite wait) 16-byte `raw_timespec` (`tv_sec: i64`,
 `tv_nsec: i32`, `pad: i32`). All non-null spans and timeout fields (`tv_sec >= 0`,
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
@@ -1865,7 +1874,8 @@ A supervised memory wait can return a spurious success. The guest rechecks its c
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
 timeout, including a zero timeout. A stop that interrupts wait entry or resume returns a
 spurious success after continue. A later stop inside a handler preserves the wait result.
-Memory waits never return `EINTR` or a signal number.
+The wait itself never returns `EINTR` or a signal number. libc notes a handler that ran during the
+wait, so that `sem_wait` and `sem_timedwait` can fail with `EINTR`.
 
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
@@ -2754,6 +2764,14 @@ only, without asserting a compatibility range; published `waffle-program-release
 `waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.
+
+### Records in guest memory
+
+A record the kernel writes into guest memory never grows under the same import name, and a field
+never changes its meaning there. A program reserves the size its libc declared when it was built,
+often on the stack, and the kernel can't tell which size that was: every byte beyond it overwrites
+something the program still uses. New data goes into a field that is always zero in that record, or
+the program asks for the longer record, with a length argument, an option bit or a new import name.
 
 ## Byte pathnames
 
@@ -3658,8 +3676,9 @@ runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
 ```
 
 - `sem_attach` opens the file `fd` names as a semaphore and writes its id. The semaphore keeps the
-  file, so `fd` can be closed and the file unlinked. It returns `EACCES` unless `fd` is open for
-  reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
+  file, so `fd` can be closed and the file unlinked. Until the last detach no other file gets its
+  inode number, so a program can tell from `st_dev` and `st_ino` that it already has the semaphore
+  open. It returns `EACCES` unless `fd` is open for reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
   (`sizeof(sem_t)`), `ENOTSUP` for a file outside tmpfs, `EPERM` for a file sealed against writes,
   `EBUSY` while a shared mapping holds the file, and `EMFILE` when the process already has 4,096
   semaphores open.
