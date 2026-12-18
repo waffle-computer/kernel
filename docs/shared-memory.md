@@ -44,7 +44,7 @@ For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)`
 
 Neither adds backing: every buffer and view is over the memory's own pages.
 
-A private memory pays for its fixed buffer when it grows. JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth costs about GROWCOST in Bun. A program that grows in larger steps pays it less often.
+A private memory pays for its fixed buffer when it grows. JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes about 0.2 ms longer in Bun. A program that grows in larger steps pays it less often.
 
 In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a JavaScript function in which another thread's growth became visible. It is current again when the next function starts, so it always covers an address passed to an import. Do not read an address out of shared memory and use `memory.buffer` for it in the same function: use `memoryViews`.
 
