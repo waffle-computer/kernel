@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "fixture.h"
 #include <semaphore.h>
 #include <signal.h>
@@ -174,7 +175,7 @@ static void *dirty(void *unused) {
   REQUIRE(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &type) == 0);
   REQUIRE(type == PTHREAD_CANCEL_DEFERRED);
   local = 99;
-  REQUIRE(pthread_setspecific(key, &local) == 0);
+  REQUIRE(pthread_setspecific(key, main_name) == 0);
   REQUIRE(pthread_setname_np(pthread_self(), "used") == 0);
   REQUIRE(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGUSR1) == 0);
   REQUIRE(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
