@@ -177,6 +177,7 @@ for (const [realm, run] of realms) {
 async function rethrownReservation(
   failure: unknown,
   realm: (action: () => void) => void,
+  beforeThrow: () => void = () => {},
 ): Promise<unknown> {
   const bytes = await compileWat(
     "fork-reserve.wat",
@@ -196,6 +197,7 @@ async function rethrownReservation(
   continuation.bind({ exports: {} }, {
     client: {
       continuationReserve: () => {
+        beforeThrow()
         throw failure
       },
     },
@@ -223,8 +225,8 @@ for (const [realm, run] of realms) {
 
 test("a fork reservation rethrows what left a handler, even a failed allocation", async () => {
   const overflow = new RangeError("Maximum call stack size exceeded")
-  recordHandlerError(overflow)
-  expect(await rethrownReservation(overflow, (action) => action())).toBe(overflow)
+  const leaveHandler = () => recordHandlerError(overflow)
+  expect(await rethrownReservation(overflow, (action) => action(), leaveHandler)).toBe(overflow)
 })
 
 for (const [name, error] of [

@@ -4,10 +4,19 @@ import { objectFreeze } from "../../proc/intrinsics/core.ts"
 
 const NOTHING_THROWN: unknown = objectFreeze({})
 /**
- * The last error that left a handler in this Worker. It stays here after it is handled: a later
- * import compares what it caught by identity, so an old error never matches a new one.
+ * The error that is leaving a handler in this Worker now. An import forgets it when it starts and
+ * when a handler returns, because identity alone does not tell an old error from a new one: two
+ * equal strings are the same value, and Firefox reports every failed allocation with one string.
  */
 let lastThrown: unknown = NOTHING_THROWN
+
+/**
+ * Called by every import that classifies what it catches, before it does anything else, and after
+ * a handler returns, which means that the guest handled whatever was thrown inside it.
+ */
+export function forgetHandlerError(): void {
+  lastThrown = NOTHING_THROWN
+}
 
 /** Called where the host calls the guest's dispatcher, for whatever that call throws. */
 export function recordHandlerError(error: unknown): void {

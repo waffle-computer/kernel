@@ -103,7 +103,7 @@ import type { SupportedClock } from "../core/wasi/constants.js"
 const UNREGISTERED_JOB_WAIT_MS = 10
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
-import { leftHandler } from "../core/control/handler-error.js"
+import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {
@@ -822,6 +822,7 @@ export class ProcessABI {
   }
   private result(operation: () => number): number {
     this.assertNotLanding()
+    forgetHandlerError()
     try {
       return operation()
     } catch (error) {

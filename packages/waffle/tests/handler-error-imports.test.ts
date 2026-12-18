@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { NO_WAIT_GENERATION, WaitCell, WAIT_REGISTRATION_WORDS } from "../core/control/park-lane.js"
-import { EINTR, EPIPE } from "../core/control/errno.js"
+import { EINTR, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
@@ -33,12 +33,15 @@ import { makeBaseService } from "./fixtures/process-service-stub.js"
 import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
-// A JavaScript error that an import throws inside a signal handler. No import of the runtime lets
-// one out into guest code, so these tests give a real Wasm handler a host import that does, and run
-// it from the real waits. tests/handler-errors.test.ts covers what guests can do by themselves.
+// A JavaScript error that an import throws inside a signal handler. Guests cannot make the runtime's
+// own imports throw one on demand, so these tests give a real Wasm handler a host import that does,
+// and run it from the real waits. tests/handler-errors.test.ts covers what guests can do by themselves.
 
 const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
 const CAUGHT = -1
+const SPAWNED = 55
+/** What Firefox throws for every failed allocation: equal strings cannot be told apart. */
+const FIREFOX_OUT_OF_MEMORY = "out of memory"
 const Mem = {
   IOV: 64,
   COUNT: 96,
@@ -82,6 +85,14 @@ interface Rig {
   handled: number
   /** Set to make the handler's import throw `error`. */
   failure: { readonly error: unknown } | undefined
+  /** Set to do something else in the handler's import. */
+  inHandler: (() => void) | undefined
+  /** Set to make the pipe answer with these bytes instead of `EINTR`. */
+  received: Uint8Array | undefined
+  /** Set to make the owner refuse a spawn by throwing `error`. */
+  refusal: { readonly error: unknown } | undefined
+  readonly data: DataView
+  readonly enter: Readonly<Record<Entry, () => number>>
 }
 
 function makeTransport(): SignalTransport {
@@ -125,7 +136,11 @@ function makeRig(entry: Entry): Rig {
   wasi.bindMemory(memory)
   const pipe: Stream = {
     kind: "pipe",
-    read: () => -EINTR,
+    read: (chunks) => {
+      if (!rig.received) return -EINTR
+      chunks[0]!.set(rig.received)
+      return rig.received.length
+    },
     write: () => 0,
     readiness: () => ({ readable: false, writable: false, hangup: false }),
     close() {},
@@ -175,7 +190,12 @@ function makeRig(entry: Entry): Rig {
     memory: () => memory,
     descriptors: new DescriptorTable(),
     fs: new TestVfs(),
-    service: makeBaseService({ requestSpawn: () => ({ poll: () => 55, cancel: () => false }) }),
+    service: makeBaseService({
+      requestSpawn: () => {
+        if (rig.refusal) throw rig.refusal.error
+        return { poll: () => SPAWNED, cancel: () => false }
+      },
+    }),
     wake: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     signals: transport,
     signalView: view,
@@ -197,6 +217,7 @@ function makeRig(entry: Entry): Rig {
         rig.handled++
       },
       fail: () => {
+        rig.inHandler?.()
         if (rig.failure) throw rig.failure.error
       },
     },
@@ -209,6 +230,11 @@ function makeRig(entry: Entry): Rig {
     registered: 0,
     handled: 0,
     failure: undefined,
+    inHandler: undefined,
+    received: undefined,
+    refusal: undefined,
+    data,
+    enter,
   }
   dispatcher.bind(rig.guest.dispatch)
   return rig
@@ -241,7 +267,7 @@ const errors = [
   ["a RangeError", new RangeError("host import failed")],
   ["a filesystem error", new FilesystemError(EPIPE)],
   ["a process error", new ProcessError(ProcessErrno.PERM, "refused")],
-  ["Firefox's out-of-memory string", "out of memory"],
+  ["Firefox's out-of-memory string", FIREFOX_OUT_OF_MEMORY],
 ] as const
 
 const entries = (Object.values(HandlerWait) as Entry[]).concat(SPAWN)
@@ -274,3 +300,69 @@ for (const entry of entries) {
     expect(rig.handled).toBe(2)
   })
 }
+
+for (const entry of entries) {
+  test(`a string a program caught from ${entry} does not hide a later failed allocation`, () => {
+    const rig = makeRig(entry)
+    rig.failure = { error: FIREFOX_OUT_OF_MEMORY }
+    pend(rig, entry)
+    expect(rig.guest.guarded()).toBe(CAUGHT)
+
+    rig.refusal = { error: FIREFOX_OUT_OF_MEMORY }
+    expect(rig.enter[SPAWN]()).toBe(-ENOMEM)
+  })
+}
+
+/** In the first handler, reads the pipe, whose own handler throws `error`. */
+function failNestedRead(rig: Rig, error: unknown): { readonly error: unknown } | undefined {
+  rig.inHandler = undefined
+  rig.failure = { error }
+  pend(rig, HandlerWait.IMPORT)
+  const thrown = thrownBy(rig.enter[HandlerWait.IMPORT])
+  rig.failure = undefined
+  return thrown
+}
+
+for (const [name, error] of errors) {
+  test(`${name} from a nested handler leaves both imports unchanged`, () => {
+    const rig = makeRig(SPAWN)
+    rig.inHandler = () => {
+      const thrown = failNestedRead(rig, error)
+      // Another import starts before the handler lets the error go on.
+      expect(rig.enter[SPAWN]()).toBe(SPAWNED)
+      if (thrown) throw thrown.error
+    }
+    pend(rig, SPAWN)
+    expect(thrownBy(rig.guest.run)).toEqual({ error })
+    expect(rig.handled).toBe(2)
+  })
+}
+
+test("a string a handler caught does not hide a failed allocation in the import that ran it", () => {
+  const rig = makeRig(SPAWN)
+  rig.refusal = { error: FIREFOX_OUT_OF_MEMORY }
+  rig.inHandler = () => {
+    expect(failNestedRead(rig, FIREFOX_OUT_OF_MEMORY)).toEqual({ error: FIREFOX_OUT_OF_MEMORY })
+  }
+  pend(rig, SPAWN)
+  expect(rig.guest.run()).toBe(-ENOMEM)
+  expect(rig.handled).toBe(2)
+})
+
+test("bytes already read stay in the guest's memory when the handler after them throws", () => {
+  const rig = makeRig(HandlerWait.IMPORT)
+  const error = new Error("host import failed")
+  rig.received = Uint8Array.of(0x5a)
+  rig.failure = { error }
+  pend(rig, HandlerWait.IMPORT)
+  expect(thrownBy(rig.guest.run)).toEqual({ error })
+  expect(rig.handled).toBe(1)
+  expect(rig.data.getUint8(Mem.IOV + 8)).toBe(0x5a)
+  expect(rig.data.getUint32(Mem.COUNT, true)).toBe(1)
+
+  // The read is not repeated: the next one returns the pipe's next answer.
+  rig.failure = undefined
+  rig.received = Uint8Array.of(0x5b)
+  expect(rig.guest.run()).toBe(SUCCESS)
+  expect(rig.data.getUint8(Mem.IOV + 8)).toBe(0x5b)
+})

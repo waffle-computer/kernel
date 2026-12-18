@@ -1913,7 +1913,8 @@ trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exi
 JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
 as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
 catches the error can go on: the host has cleared the wait's registration, and later signals run
-their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does.
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
+the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
 
 ### Kernel-internal waits are killable only
 

@@ -1,6 +1,6 @@
 import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
-import { leftHandler } from "../../core/control/handler-error.js"
+import { forgetHandlerError, leftHandler } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
@@ -231,6 +231,7 @@ export class CommandContinuation {
   }
 
   private reserve(): number {
+    forgetHandlerError()
     const { client, dispatcher, checkActive } = this.live!
     checkActive()
     const threaded = this.request.threaded === true
