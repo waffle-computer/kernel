@@ -237,13 +237,14 @@ export class VfsKernelDispatcher {
       new FsContextTable(engine, this.pinRegistry ? { pinRegistry: this.pinRegistry } : undefined)
     this.epoll = new EpollRegistry(options.epollHost)
     this.eventOpsHost = {
+      engine: this.engine,
       processTable: this.processTable,
       epoll: this.epoll,
       timerfdClock: options.timerfdClock,
       signalfdBridge: options.signalfdBridge,
       finishOk: (laneState, res, frameLen) => this.finishOk(laneState, res, frameLen ?? 0),
-      enrollWait: (laneState, ofd, tokenId, waiters, slotWatch) =>
-        this.eventWaits.enrollWait(laneState, ofd, tokenId, waiters, slotWatch),
+      enrollWait: (laneState, source, tokenId, waiters, slotWatch) =>
+        this.eventWaits.enrollWait(laneState, source, tokenId, waiters, slotWatch),
       unwatchWait: (laneState, tokenId) => this.eventWaits.unwatchWait(laneState, tokenId),
     }
     this.fdOpsHost = {
