@@ -11,6 +11,7 @@ import {
   WorkerProcessClient,
   createWorkerProcessTransport,
   installWorkerBindings,
+  type WorkerDescriptorCodec,
   type WorkerProcessMessage,
 } from "../proc/worker-client.js"
 import { commandExecTransfer, commandTransferBytes } from "../proc/command-transfer.js"
@@ -146,11 +147,12 @@ function processClient(
   b: KernelLane,
   posted: WorkerProcessMessage[],
   transport = createWorkerProcessTransport({ pid: PID, job: 1, cwd: "/" }),
+  codec = createFilesystemDescriptorCodec(b.fs),
 ): WorkerProcessClient {
   return new WorkerProcessClient({
     transport,
     descriptors: b.wasi.descriptors,
-    codec: createFilesystemDescriptorCodec(b.fs),
+    codec,
     postMessage: (message) => posted.push(message),
     registerRevocation: () => () => {},
     prepareExec: () => ({ data: {} }),
@@ -192,6 +194,56 @@ test("an exact exec from lane B keeps a descriptor only lane A opened, at its nu
     await landImage(b, message.transport.bindings, message.transport.resources, expectSiblingFile)
   })
 })
+
+/** B's codec, running `change` once B has listed its descriptors and starts to describe the file. */
+function codecWithChange(b: KernelLane, change: () => void): WorkerDescriptorCodec {
+  const codec = createFilesystemDescriptorCodec(b.fs)
+  return {
+    ...codec,
+    export(descriptor, ...rest) {
+      if (descriptorKernelFd(descriptor) === SIBLING_FD) change()
+      return codec.export(descriptor, ...rest)
+    },
+  }
+}
+
+const CHANGES = {
+  closed: (a: KernelLane) => expect(a.call("fd_close", SIBLING_FD)).toBe(0),
+  replaced: (a: KernelLane) => {
+    const root = a.wasi.descriptors.snapshotAll().find((entry) => entry.descriptor.preopen)!
+    expect(a.wasi.descriptors.dupTo(root.fd, SIBLING_FD, true)).toBe(SIBLING_FD)
+  },
+}
+
+for (const [name, change] of Object.entries(CHANGES)) {
+  test(`an exact exec from lane B leaves out a file that lane A ${name} meanwhile`, async () => {
+    await withSiblingLanes(async (a, b) => {
+      const posted: WorkerProcessMessage[] = []
+      const codec = codecWithChange(b, () => change(a))
+      processClient(b, posted, undefined, codec).exec(PID, request(), 0)
+      const message = posted[0] as Extract<WorkerProcessMessage, { operation: "exec" }>
+      const fds = message.transport.bindings.map((binding) => binding.fd)
+      expect(fds.length).toBeGreaterThan(0)
+      expect(fds).not.toContain(SIBLING_FD)
+    })
+  })
+
+  test(`a snapshot spawn from lane B leaves out a file that lane A ${name} meanwhile`, async () => {
+    await withSiblingLanes(async (a, b) => {
+      const codec = codecWithChange(b, () => change(a))
+      const plan = processClient(b, [], undefined, codec).ownerRequest(
+        PID,
+        { ...request(), job: -1 },
+        undefined,
+        { spawnSnapshot: true },
+      )
+      expect(plan.request.snapshotDescriptors).toBe(true)
+      const fds = plan.request.bindings.map((binding) => binding.fd)
+      expect(fds.length).toBeGreaterThan(0)
+      expect(fds).not.toContain(SIBLING_FD)
+    })
+  })
+}
 
 test("lane B's inheritable descriptors include one only lane A opened", async () => {
   await withSiblingLanes(async (_a, b) => {

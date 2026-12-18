@@ -338,17 +338,20 @@ export class PipeRingRelay {
   /**
    * One more reference on `source`'s pipe for process `pid`, in `source`'s direction, for the new
    * hold `user`: map the pipe under `source`'s installer, then reserve. `user` then shares the
-   * mapping until it ends. Rejects with the kernel's errno when the page does not serve the pipe
-   * or `pid` cannot reserve on it, ending `user` first.
+   * mapping until it ends. `undefined` when the page does not serve the pipe. Rejects with the
+   * kernel's errno when `pid` cannot reserve on it. Either ends `user` first.
    */
   async reserve(
     source: Omit<InstalledPipeTarget, "user">,
     pid: number,
     user: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">> {
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined> {
     try {
       const pipe = await this.use({ ...source, user })
-      if (!pipe) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+      if (!pipe) {
+        this.ended(user)
+        return undefined
+      }
       const reservation = pipe.reserve(pid, source.direction)
       return {
         pipeId: reservation.pipeId,

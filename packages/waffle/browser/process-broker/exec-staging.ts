@@ -61,6 +61,9 @@ interface StagingSource {
   readonly ttyImage: TtySourceImage | undefined
 }
 
+/** Stands for a described pipe end that closed before the successor had its own hold. */
+const CLOSED_STREAM = Object.freeze({ kind: "closed" })
+
 export class ExecStaging {
   private readonly successors = new WeakMap<WorkerProcessTransport, ReservedSuccessor>()
   private readonly ttyTransfers = new WeakMap<WorkerProcessTransport, Set<number>>()
@@ -214,6 +217,8 @@ export class ExecStaging {
     source: StagingSource,
     token: unknown,
   ): Promise<unknown> {
+    if (token === CLOSED_STREAM)
+      throw new ProcessError(ProcessErrno.BADF, "exec kept a pipe end that was closed")
     if (!isWorkerTtyDescriptorToken(token)) return token
     const transfer = await this.retainTransfer(source, token.endpointId)
     this.recordTransfer(transport, transfer.transferId)
@@ -294,7 +299,22 @@ export class ExecStaging {
       const transfer = await this.retainTransfer(source, token.endpointId)
       return { ...token, transferId: transfer.transferId }
     }
-    return this.pipes.retainSuccessor(token, transport.pid) ?? token
+    return this.successorPipe(token, transport) ?? token
+  }
+
+  /**
+   * The successor's own hold of a described pipe end, or `undefined` for another description. An end
+   * that another thread of the source closed meanwhile has none, and no slot of an exact exec's
+   * snapshot names it.
+   */
+  private successorPipe(token: unknown, transport: WorkerProcessTransport): unknown {
+    try {
+      return this.pipes.retainSuccessor(token, transport.pid)
+    } catch (error) {
+      const closed = error instanceof ProcessError && error.errno === ProcessErrno.BADF
+      if (transport.exactDescriptors && closed) return CLOSED_STREAM
+      throw error
+    }
   }
 
   private retainTransfer(source: StagingSource, endpointId: number): Promise<TtyTransferRecord> {

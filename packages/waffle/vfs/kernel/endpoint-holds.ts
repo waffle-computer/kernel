@@ -1,6 +1,7 @@
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 
 /** What a held endpoint is: a pipe end's ring, or a terminal endpoint the process owner keeps. */
 export const HeldEndpointKind = objectFreeze({
@@ -39,6 +40,8 @@ export type HeldPipeRing = PipeRingBinding & {
   readonly direction: PipeDirection
   /** This hold's id, from the description id space (`allocateDescriptionId`). */
   readonly holdId: bigint
+  /** Nothing serves the pipe any more, so there is no reference to release. */
+  readonly unserved?: boolean
 }
 
 /** An endpoint a descriptor table holds for its lanes. */
@@ -74,13 +77,20 @@ export interface EndpointHoldHooks {
    * direction, as the new hold `holdId`: the ring that reference names. A spawn child or an exec
    * successor whose table cloned the slot holds it, so its lanes reach the end through the relay
    * and its last close releases it. The ring's wake word is the source's, which the table copies.
-   * Rejects with the kernel's errno when the pipe is not served or `pid` cannot reserve on it.
+   * `undefined` when nothing serves the pipe: no realm that could still use it maps its memory.
+   * Rejects with the kernel's errno when `pid` cannot reserve on it.
    */
   inherit(
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">>
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined>
+}
+
+/** Refuse a child whose program named a pipe end that nothing serves any more. */
+export function requireServed(unserved: ReadonlySet<unknown>): void {
+  if (unserved.size > 0)
+    throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
 }
 
 /** The part of a held description these holds read. */
@@ -148,6 +158,12 @@ export class EndpointHolds<D extends HeldDescription> {
   ring(description: D): HeldPipeRing | undefined {
     const held = this.held.get(description)
     return held?.kind === HeldEndpointKind.PIPE_RING ? held : undefined
+  }
+
+  /** The kernel learned that nothing serves `description`'s pipe any more. */
+  unserved(description: D): void {
+    const held = this.ring(description)
+    if (held) this.held.set(description, { ...held, unserved: true })
   }
 
   /**
@@ -222,6 +238,10 @@ export class EndpointHolds<D extends HeldDescription> {
   }
 
   private retire(description: HeldDescription, endpoint: HeldEndpoint): Promise<void> {
+    if (endpoint.kind === HeldEndpointKind.PIPE_RING && endpoint.unserved) {
+      this.hooks.ended(endpoint.holdId)
+      return Promise.resolve()
+    }
     return this.hooks.retire({ ...endpoint, unpinned: description.whenUnpinned() })
   }
 }

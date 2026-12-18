@@ -1102,6 +1102,14 @@ to `request.cwd` or launch metadata, while absolute executables and absolute int
 succeed. Explicit-fd `exec` (`exactDescriptors` omitted or `false`) clears exact-table mode and
 applies its explicit `cwd` and descriptor bindings.
 
+Other threads may close, replace or open descriptors while an `exactDescriptors` request runs. The
+kernel copies the table in one step, as Linux does, and the new program gets what each number held
+at that moment. A number that another thread closed is left out. A number that it replaced brings the
+new file with its own `FD_CLOEXEC` flag, never a mix of the two. Only a descriptor that the request
+names itself, such as the source of a `dup2` file action, fails with `EBADF` when it is closed. A
+spawn takes this copy before the first file action runs. An `exec` that fails changes nothing in the
+caller's own table.
+
 `runtime_proc.spawn` also accepts:
 
 - `fileActions` (requires `exactDescriptors: true`): ordered `posix_spawn` actions (`open` with

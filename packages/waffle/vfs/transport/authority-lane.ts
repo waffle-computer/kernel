@@ -187,6 +187,8 @@ export type AuthorityRequest =
       readonly includeCwd?: boolean
       readonly expectedGrants?: readonly StageExpectedGrant[]
       readonly forkSnapshot?: boolean
+      readonly spawnSnapshot?: boolean
+      readonly fromSnapshot?: boolean
       /** The program the child runs; absent, it keeps its parent's. */
       readonly image?: ImageRecord
     }
@@ -1207,6 +1209,8 @@ async function serveStageContextFrame(
   const heldFds = (frame.flags & StageContextFlagBit.HELD_FDS) !== 0
   const mayPend = (frame.flags & StageContextFlagBit.MAY_PEND) !== 0
   const forkSnapshot = (frame.flags & StageContextFlagBit.FORK_SNAPSHOT) !== 0
+  const spawnSnapshot = (frame.flags & StageContextFlagBit.SPAWN_SNAPSHOT) !== 0
+  const fromSnapshot = (frame.flags & StageContextFlagBit.FROM_SNAPSHOT) !== 0
   if (mayPend && (sameTask || !dropCloexec || forkSnapshot))
     throw new VfsErrnoError(Errno.EINVAL, "Only a new spawn may wait for a FIFO")
   if (
@@ -1214,6 +1218,8 @@ async function serveStageContextFrame(
     (sameTask || dropCloexec || heldFds || (frame.flags & STAGE_PAYLOAD_SECTIONS) !== 0)
   )
     throw new VfsErrnoError(Errno.EINVAL, "Invalid fork snapshot STAGE_CONTEXT flags")
+  if ((spawnSnapshot && !forkSnapshot) || (fromSnapshot && (forkSnapshot || sameTask || heldFds)))
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid spawn snapshot STAGE_CONTEXT flags")
   const { actions, preopens, sourceFds, guestFds, expectedGrants, endpointFds, image } =
     decodeStageContextPayload(frame.payload, frame.flags)
   const task = unpackTaskBinding(frame.arg2)
@@ -1235,6 +1241,8 @@ async function serveStageContextFrame(
     includeCwd,
     ...(expectedGrants !== undefined ? { expectedGrants } : {}),
     ...(forkSnapshot ? { forkSnapshot: true } : {}),
+    ...(spawnSnapshot ? { spawnSnapshot: true } : {}),
+    ...(fromSnapshot ? { fromSnapshot: true } : {}),
     ...(image === undefined ? {} : { image }),
   })
   return stageReply(serve, staged, childContextKey, replyPayload, mayPend ? stages : undefined)

@@ -301,6 +301,7 @@ function installBindings(
       postMessage() {},
       checkActive() {},
       checkIoActive() {},
+      secondaryThread: false,
       onThreadSpawn() {},
     },
     {

@@ -3,6 +3,7 @@ import type { PipeRing } from "../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { VfsEngine } from "../vfs/engine.js"
+import { Errno } from "../vfs/errno.js"
 import {
   HeldEndpointKind,
   type EndpointHoldHooks,
@@ -38,6 +39,8 @@ interface Reservation {
   readonly pid: number
   readonly holdId: bigint
   resolve(): void
+  /** Nothing serves the pipe. */
+  unserved(): void
   reject(error: Error): void
 }
 
@@ -56,7 +59,9 @@ function recordingHooks(events: string[]) {
     },
     ended: (holdId) => ended.push(holdId),
     inherit: (source, pid, holdId) => {
-      const { promise, resolve, reject } = Promise.withResolvers<Omit<PipeRing, "directoryWake">>()
+      const { promise, resolve, reject } = Promise.withResolvers<
+        Omit<PipeRing, "directoryWake"> | undefined
+      >()
       reservations.push({
         source,
         pid,
@@ -65,6 +70,7 @@ function recordingHooks(events: string[]) {
           events.push(`reserved:${source.direction}`)
           resolve({ ...source.ring, slot: source.ring.slot + 1 })
         },
+        unserved: () => resolve(undefined),
         reject,
       })
       return promise
@@ -203,4 +209,88 @@ test("a fork child's exec reserves only the ends it keeps by slot", async () => 
   ).toEqual([["write", CHILD_PID]])
   reservations[0]!.resolve()
   expect(endpointFds(await keeping)).toEqual([write])
+})
+
+// The page learns of a new pipe from the thread that made it. A thread that is stopped right after
+// `pipe()` can take that message with it, and then nobody has the pipe's memory any more.
+
+/** More turns than any staging takes. */
+const REFUSAL_TURNS = 64
+
+/** The result of `staging`, with every reservation answered as a pipe that nothing serves. */
+async function withoutServer<T>(reservations: readonly Reservation[], staging: Promise<T>) {
+  let settled = false
+  const settling = staging.catch(() => undefined).then(() => (settled = true))
+  for (let turn = 0; turn < REFUSAL_TURNS && !settled; turn++) {
+    await settle()
+    for (const reservation of reservations) reservation.unserved()
+  }
+  await settling
+  return staging
+}
+
+/** The pipe ends of the source are still there, and closing them releases nothing. */
+async function expectNothingToRelease(
+  { parent, read, write }: Awaited<ReturnType<typeof parentWithPipe>>,
+  retired: readonly EndpointRetirement[],
+): Promise<void> {
+  expect(parent.fds.listEntries().map((entry) => entry.fd)).toEqual([read, write])
+  parent.fds.close(read)
+  parent.fds.close(write)
+  await settle()
+  expect(retired).toHaveLength(0)
+}
+
+test.each([false, true])(
+  "a copy of the whole table leaves out a pipe that nothing serves (posix_spawn: %p)",
+  async (spawnSnapshot) => {
+    const { hooks, reservations, retired } = recordingHooks([])
+    const source = await parentWithPipe(hooks)
+    const copy = (childContextKey: number) =>
+      source.table.stageContext({
+        parentContextKey: PARENT,
+        childContextKey,
+        task: { taskPid: CHILD_PID },
+        dropCloexec: false,
+        forkSnapshot: true,
+        spawnSnapshot,
+        port: 0,
+      })
+    // The second copy finds the pipe as the first one left it.
+    for (const child of [CHILD, SUCCESSOR]) {
+      const result = await withoutServer(reservations, copy(child))
+      expect(result.vfsEntries).toEqual([])
+      expect(source.table.getProcess(child)!.fds.listEntries()).toEqual([])
+    }
+    await expectNothingToRelease(source, retired)
+  },
+)
+
+test("exec leaves out a pipe that nothing serves", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const { table, read, write } = source
+  for (const successor of [SUCCESSOR, KEEPING_SUCCESSOR]) {
+    const reserving = table.reserveExec(PARENT, successor, { fds: [read, write], streams: [] }, 0)
+    await withoutServer(reservations, reserving)
+    const child = table.getProcess(successor)!
+    child.pendingPort = undefined
+    const result = await withoutServer(reservations, table.populateExec(successor))
+    expect(result?.slots).toEqual([])
+    expect(child.fds.listEntries()).toEqual([])
+    await table.retireContext(successor)
+  }
+  await expectNothingToRelease(source, retired)
+})
+
+test("a child that names a pipe that nothing serves is refused", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const spawned = source.table
+    .spawnProcess(PARENT, CHILD, [source.read], 0, { taskPid: CHILD_PID })
+    .catch((error: unknown) => error)
+  const result = await withoutServer(reservations, spawned)
+  expect(result).toMatchObject({ errno: Errno.ENOTSUP })
+  expect(source.table.getProcess(CHILD)).toBeUndefined()
+  expect(retired).toHaveLength(0)
 })

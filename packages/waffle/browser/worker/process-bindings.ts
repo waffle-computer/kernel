@@ -86,6 +86,7 @@ interface ProcessBindingOptions {
   interrupted?(): boolean
   park?: Int32Array
   parkIfStopped?(): void
+  secondaryThread: boolean
   onThreadSpawn(): void
   processOwner?: WorkerProcessOwner
   /** The image's signal claim, which its owner terminal transport takes. */
@@ -207,6 +208,7 @@ export function processBindingOptions(
     describeSpawn,
     ...(options.park ? { park: options.park } : {}),
     ...(options.parkIfStopped ? { parkIfStopped: options.parkIfStopped } : {}),
+    secondaryThread: options.secondaryThread,
     ...owner,
     ...(options.signalView ? { signalView: options.signalView } : {}),
   }

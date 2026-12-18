@@ -1489,7 +1489,11 @@ export class ProcessFdTable {
    * reservations for `pid` on one pipe never race in the kernel; none once `child` exited. A FIFO
    * end keeps its ring reservation on the description, not here, so the child shares it and takes
    * none. An exec can reserve from `reserved` before the child has slots. Its final snapshot
-   * retires unused reservations and inherits only newly needed references. Rejects with
+   * retires unused reservations and inherits only newly needed references.
+   *
+   * Returns the pipe ends nothing serves. The page learns of a new pipe from the Worker that made
+   * it, so a pipe whose thread was stopped right after `pipe()` can be unknown to it. Nobody has
+   * its memory any more, and `child` holds no reference on it. Rejects with
    * `ENOTSUP` for a context that runs for no task, which has no pid to reserve
    * for; the caller retires `child`, which releases what was inherited.
    */
@@ -1498,11 +1502,12 @@ export class ProcessFdTable {
     pid: number,
     keep?: readonly number[],
     reserved?: readonly ProcessFdEntry[],
-  ): Promise<void> {
+  ): Promise<ReadonlySet<CanonicalOfd>> {
+    const unserved = new Set<CanonicalOfd>()
     const hooks = this.holdHooks
-    if (!hooks) return
+    if (!hooks) return unserved
     const sources = this.inheritedSources(child, keep, reserved)
-    if (sources.length === 0) return
+    if (sources.length === 0) return unserved
     if (!Number.isInteger(pid) || pid <= 0) {
       throw new VfsErrnoError(Errno.ENOTSUP, "A context with no task cannot hold a pipe end")
     }
@@ -1518,15 +1523,20 @@ export class ProcessFdTable {
         const { ofd, source } = sources[next]!
         const holdId = allocateDescriptionId()
         const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
-        child.holdInherited(
-          ofd,
-          {
-            ...source,
-            ring: { ...ring, directoryWake: source.ring.directoryWake },
-            holdId,
-          },
-          reserved !== undefined,
-        )
+        if (ring)
+          child.holdInherited(
+            ofd,
+            {
+              ...source,
+              ring: { ...ring, directoryWake: source.ring.directoryWake },
+              holdId,
+            },
+            reserved !== undefined,
+          )
+        else {
+          unserved.add(ofd)
+          this.holds?.unserved(ofd)
+        }
         // Past this one before its unpin settles, so a rejected unpin never runs twice.
         next++
         await ofd.unpinIo()
@@ -1538,6 +1548,7 @@ export class ProcessFdTable {
         taking?.resolve()
       }
     }
+    return unserved
   }
 
   /**
@@ -1639,7 +1650,18 @@ export class ProcessFdTable {
 
   /** Synchronously detach every `FD_CLOEXEC` entry for `exec()`; release them with `releaseDetachedEntries`. */
   detachCloexec(): ProcessFdEntry[] {
-    const detached = Array.from(this.entries.values()).filter((entry) => entry.cloexec)
+    return this.detach((entry) => entry.cloexec)
+  }
+  /** Detach every descriptor whose number is not in `kept`. */
+  detachExcept(kept: ReadonlySet<number>): ProcessFdEntry[] {
+    return this.detach((entry) => !kept.has(entry.fd))
+  }
+  /** Detach every descriptor of these descriptions. */
+  detachDescriptions(gone: ReadonlySet<CanonicalOfd>): ProcessFdEntry[] {
+    return this.detach((entry) => gone.has(entry.ofd))
+  }
+  private detach(chosen: (entry: ProcessFdEntry) => boolean): ProcessFdEntry[] {
+    const detached = Array.from(this.entries.values()).filter(chosen)
     for (const entry of detached) {
       this.entries.delete(entry.fd)
       entry.ofd.unbindSlotTable(this)

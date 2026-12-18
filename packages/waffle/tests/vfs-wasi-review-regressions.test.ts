@@ -552,6 +552,7 @@ describe("guest spawn and exec take no filesystem lane from the admitted control
         postMessage() {},
         checkActive() {},
         checkIoActive() {},
+        secondaryThread: false,
         onThreadSpawn() {},
       },
       {

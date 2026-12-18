@@ -93,6 +93,11 @@ export interface OwnerRequestBody {
   readonly launchData: boolean
   /** Exact-table descriptor policy (POSIX spawn). */
   readonly exactDescriptors?: boolean
+  /**
+   * With `exactDescriptors`: another thread may change the table meanwhile, so the child starts from
+   * a copy that the kernel takes in one turn. `bindings` only describes what that copy cannot.
+   */
+  readonly snapshotDescriptors?: boolean
   readonly observeStart?: boolean
   /** Optional `POSIX_SPAWN_SETSIGMASK` 64-bit signal mask. */
   readonly signalMask?: bigint
@@ -326,6 +331,7 @@ const FLAG_HOST_TERMINAL_MASTER = 8192
 const FLAG_HOST_PROGRAMS = 16384
 const FLAG_OBSERVE_START = 32768
 const FLAG_HOST_GRAPHICS = 65536
+const FLAG_SNAPSHOT_DESCRIPTORS = 131072
 const FLAGS =
   FLAG_PROCESS_KIND |
   FLAG_JOB_LIFETIME |
@@ -343,7 +349,8 @@ const FLAGS =
   FLAG_HOST_TERMINAL_MASTER |
   FLAG_HOST_PROGRAMS |
   FLAG_HOST_GRAPHICS |
-  FLAG_OBSERVE_START
+  FLAG_OBSERVE_START |
+  FLAG_SNAPSHOT_DESCRIPTORS
 const FLAG_PREOPEN = 1
 const FLAG_CLOEXEC = 2
 const FLAG_SOURCE_SLOT = 4
@@ -835,6 +842,7 @@ interface SpawnOptionalFields {
   readonly stagePreopens: readonly StagePreopenSpec[] | undefined
   readonly pgroup: number | undefined
   readonly exactDescriptors: boolean | undefined
+  readonly snapshotDescriptors: boolean | undefined
   readonly observeStart: boolean | undefined
   readonly signalMask: unknown
   readonly signalDefault: unknown
@@ -891,6 +899,7 @@ function optionalSpawnFlags(
   if (fields.pgroup !== undefined) flags |= FLAG_PGROUP
   if (setsid === true) flags |= FLAG_SETSID
   if (fields.exactDescriptors === true) flags |= FLAG_EXACT_DESCRIPTORS
+  if (fields.snapshotDescriptors === true) flags |= FLAG_SNAPSHOT_DESCRIPTORS
   if (fields.observeStart === true) flags |= FLAG_OBSERVE_START
   if (fields.signalMask !== undefined) flags |= FLAG_SIGNAL_MASK
   if (fields.signalDefault !== undefined) flags |= FLAG_SIGNAL_DEFAULT
@@ -911,6 +920,7 @@ function readSpawnOptionalFields(request: OwnerRequestBody): SpawnOptionalFields
   const pgroup = own(request, "pgroup")
   const setsid = own(request, "setsid")
   const exactDescriptors = own(request, "exactDescriptors")
+  const snapshotDescriptors = own(request, "snapshotDescriptors")
   const observeStart = own(request, "observeStart")
   const signalMask = own(request, "signalMask")
   const signalDefault = own(request, "signalDefault")
@@ -921,6 +931,8 @@ function readSpawnOptionalFields(request: OwnerRequestBody): SpawnOptionalFields
     throw malformed()
   if (setsid !== undefined && typeof setsid !== "boolean") throw malformed()
   if (exactDescriptors !== undefined && typeof exactDescriptors !== "boolean") throw malformed()
+  if (snapshotDescriptors !== undefined && typeof snapshotDescriptors !== "boolean")
+    throw malformed()
   if (observeStart !== undefined && typeof observeStart !== "boolean") throw malformed()
   if (searchPath !== undefined && typeof searchPath !== "string") throw malformed()
   const host = readHostOptionalFields(request)
@@ -933,6 +945,7 @@ function readSpawnOptionalFields(request: OwnerRequestBody): SpawnOptionalFields
     stagePreopens: stagePreopens as readonly StagePreopenSpec[] | undefined,
     pgroup: pgroup as number | undefined,
     exactDescriptors,
+    snapshotDescriptors,
     observeStart,
     signalMask,
     signalDefault,
@@ -1559,6 +1572,7 @@ function readSpawnTail(
       : undefined
   return {
     ...(flags & FLAG_EXACT_DESCRIPTORS ? { exactDescriptors: true } : {}),
+    ...(flags & FLAG_SNAPSHOT_DESCRIPTORS ? { snapshotDescriptors: true } : {}),
     ...(flags & FLAG_OBSERVE_START ? { observeStart: true } : {}),
     ...(signalMask === undefined ? {} : { signalMask }),
     ...(signalDefault === undefined ? {} : { signalDefault }),

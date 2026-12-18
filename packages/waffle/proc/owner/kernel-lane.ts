@@ -124,6 +124,10 @@ export interface LaneStageContextOptions {
   readonly expectedGrants?: readonly StageExpectedGrant[]
   /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
   readonly forkSnapshot?: boolean
+  /** With `forkSnapshot`: the copy is for a spawned program (`StageContextRequest`). */
+  readonly spawnSnapshot?: boolean
+  /** Continue on the copy that `spawnSnapshot` took (`StageContextRequest`). */
+  readonly fromSnapshot?: boolean
   /** The program the child runs; absent, it keeps its parent's. */
   readonly image?: ImageRecord
 }
@@ -721,6 +725,8 @@ function stageContextFlags(options: LaneStageContextOptions): number {
   if (options.image !== undefined) flags |= StageContextFlagBit.WITH_IMAGE
   if (options.endpointFds !== undefined) flags |= StageContextFlagBit.WITH_ENDPOINT_FDS
   if (options.forkSnapshot) flags |= StageContextFlagBit.FORK_SNAPSHOT
+  if (options.spawnSnapshot) flags |= StageContextFlagBit.SPAWN_SNAPSHOT
+  if (options.fromSnapshot) flags |= StageContextFlagBit.FROM_SNAPSHOT
   return flags
 }
 

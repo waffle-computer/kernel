@@ -21,9 +21,7 @@ export function selectForClone(
   },
   limit = MAX_OPEN_FDS_PER_PROCESS,
 ): { entries: ProcessFdEntry[]; targets: readonly number[] } {
-  if (fds.length > limit) {
-    throw new VfsErrnoError(Errno.EMFILE, "Process file descriptor limit reached")
-  }
+  const targets = targetsForClone(fds, options.targets, limit)
   const expectedIncarnations = options.expectedIncarnations
   const entries = fds.map((fd, index) => {
     const entry = source.require(fd)
@@ -36,9 +34,21 @@ export function selectForClone(
     }
     return entry
   })
-  const targets = options.targets ?? Array.from(fds, (_fd, index) => index)
-  requireDistinctTargets(targets, fds.length)
   return { entries, targets }
+}
+
+/** Where a clone puts each of `fds`: at its entry in `targets`, or at `0..n-1` without them. */
+export function targetsForClone(
+  fds: readonly number[],
+  requested: readonly number[] | undefined,
+  limit = MAX_OPEN_FDS_PER_PROCESS,
+): readonly number[] {
+  if (fds.length > limit) {
+    throw new VfsErrnoError(Errno.EMFILE, "Process file descriptor limit reached")
+  }
+  const targets = requested ?? Array.from(fds, (_fd, index) => index)
+  requireDistinctTargets(targets, fds.length)
+  return targets
 }
 
 /** Refuse spawn targets that are not one distinct non-negative fd per cloned entry. */

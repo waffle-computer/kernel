@@ -25,6 +25,7 @@ import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
+import { requireServed } from "./endpoint-holds.js"
 import type { ProcessSemaphores } from "../shared/process-semaphores.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
@@ -444,13 +445,13 @@ export class FsContextTable {
     const previous = child.cwdRef
     child.cwdRef = source.cwdRef ? this.engine.cloneRetainedDirectory(source.cwdRef) : undefined
     child.cwdGeneration++
-    await Promise.all([
-      source.fds.inheritHolds(child.fds, child.taskPid),
+    const [left] = await Promise.all([
+      this.leaveOutUnserved(source, child),
       this.releaseCwdSnapshot(previous),
     ])
     const stagedCwd = await this.reconstructCwd(contextKey)
     child.exec = { source }
-    return { slots, stagedCwd }
+    return { slots: slots.filter((slot) => !left.has(slot.fd)), stagedCwd }
   }
 
   /**
@@ -517,9 +518,11 @@ export class FsContextTable {
     child: FsContext,
     keep?: readonly number[],
     fork = false,
+    snapshot = false,
   ): Promise<void> {
     try {
-      await source.fds.inheritHolds(child.fds, child.taskPid, keep)
+      if (snapshot) await this.leaveOutUnserved(source, child)
+      else requireServed(await source.fds.inheritHolds(child.fds, child.taskPid, keep))
       if (!child.alive) {
         throw new VfsErrnoError(Errno.ESRCH, `Process ${child.contextKey} retired during staging`)
       }
@@ -527,6 +530,20 @@ export class FsContextTable {
       child.fds.retireHolds()
       return rejectStage(err, this.retireContext(child.contextKey), fork)
     }
+  }
+
+  /**
+   * `inheritHolds` for a copy of the whole table. A pipe that nothing serves is left out: no realm
+   * has its memory any more (`ProcessFdTable.inheritHolds`). Returns the numbers left out.
+   */
+  private async leaveOutUnserved(
+    source: FsContext,
+    child: FsContext,
+  ): Promise<ReadonlySet<number>> {
+    const unserved = await source.fds.inheritHolds(child.fds, child.taskPid)
+    const left = child.fds.detachDescriptions(unserved)
+    await child.fds.releaseDetachedEntries(left)
+    return new Set(left.map((entry) => entry.fd))
   }
 
   /**
@@ -585,46 +602,10 @@ export class FsContextTable {
     if (req.forkSnapshot) return this.stageForkSnapshot(req)
     this.admitImage(req.image)
     const parent = this.requireProcess(req.parentContextKey)
-    this.assertUnusedContext(req.childContextKey)
-    this.assertContextAvailable(req.childContextKey)
-    if (req.expectedGrants && req.expectedGrants.length > 0) {
-      for (let i = 0; i < req.expectedGrants.length; i++) {
-        const grant = req.expectedGrants[i]!
-        const entry = parent.fds.require(grant.fd)
-        if (grant.slotIncarnation !== 0 && entry.slotIncarnation !== grant.slotIncarnation) {
-          throw new VfsErrnoError(Errno.EBADF, `Descriptor ${grant.fd} slot incarnation mismatch`)
-        }
-      }
-    }
-    const lineage = req.sameTask
-      ? inheritedLineage(parent)
-      : spawnLineage(req.childContextKey, req.task)
     const fork = isPrivateForkStage(req)
-    const childFds = cloneStageFds(parent.fds, req, lineage.lockOwner, fork)
-    childFds.setStaged(true)
-    let childCwd: RetainedDirRef | undefined
-    let staged: FsContext
-    try {
-      childCwd = parent.cwdRef ? this.engine.cloneRetainedDirectory(parent.cwdRef) : undefined
-      staged = this.createStaged(
-        {
-          contextKey: req.childContextKey,
-          ...lineage,
-          caller: parent.caller,
-          image: req.image ?? parent.image,
-          rootGrant: fork ? parent.rootGrant : undefined,
-          cwdRef: childCwd,
-        },
-        childFds,
-        parent.contextKey,
-      )
-      if (fork) staged.semaphores = parent.semaphores?.clone()
-      staged.pendingPort = req.port
-    } catch (err) {
-      const cleanup = joinReleases([this.releaseCwdSnapshot(childCwd), childFds.retireContext()])
-      return rejectStage(err, cleanup, fork)
-    }
-    await this.inheritHolds(parent, staged, fork ? undefined : stagedEndpointFds(req), fork)
+    const staged = req.fromSnapshot
+      ? await this.resumeSnapshot(req)
+      : await this.cloneStaged(req, parent, fork)
     const runState: StageRunState = {
       parent,
       suspend,
@@ -673,6 +654,67 @@ export class FsContextTable {
     }
   }
 
+  /** The child of `stageContext`, with its first descriptors. */
+  private async cloneStaged(
+    req: StageContextRequest,
+    parent: FsContext,
+    fork: boolean,
+  ): Promise<FsContext> {
+    this.assertUnusedContext(req.childContextKey)
+    this.assertContextAvailable(req.childContextKey)
+    if (req.expectedGrants && req.expectedGrants.length > 0) {
+      for (let i = 0; i < req.expectedGrants.length; i++) {
+        const grant = req.expectedGrants[i]!
+        const entry = parent.fds.require(grant.fd)
+        if (grant.slotIncarnation !== 0 && entry.slotIncarnation !== grant.slotIncarnation) {
+          throw new VfsErrnoError(Errno.EBADF, `Descriptor ${grant.fd} slot incarnation mismatch`)
+        }
+      }
+    }
+    const lineage = req.sameTask
+      ? inheritedLineage(parent)
+      : spawnLineage(req.childContextKey, req.task)
+    const childFds = cloneStageFds(parent.fds, req, lineage.lockOwner, fork)
+    childFds.setStaged(true)
+    let childCwd: RetainedDirRef | undefined
+    let staged: FsContext
+    try {
+      childCwd = parent.cwdRef ? this.engine.cloneRetainedDirectory(parent.cwdRef) : undefined
+      staged = this.createStaged(
+        {
+          contextKey: req.childContextKey,
+          ...lineage,
+          caller: parent.caller,
+          image: req.image ?? parent.image,
+          rootGrant: fork ? parent.rootGrant : undefined,
+          cwdRef: childCwd,
+        },
+        childFds,
+        parent.contextKey,
+      )
+      if (fork) staged.semaphores = parent.semaphores?.clone()
+      staged.pendingPort = req.port
+    } catch (err) {
+      const cleanup = joinReleases([this.releaseCwdSnapshot(childCwd), childFds.retireContext()])
+      return rejectStage(err, cleanup, fork)
+    }
+    await this.inheritHolds(parent, staged, fork ? undefined : stagedEndpointFds(req), fork)
+    return staged
+  }
+
+  /**
+   * The copy of the spawner's table that `spawnSnapshot` took, with only `sourceFds` left in it. The
+   * other ends reach the child by its bindings.
+   */
+  private async resumeSnapshot(req: StageContextRequest): Promise<FsContext> {
+    const staged = this.requireProcess(req.childContextKey)
+    if (!staged.staged || staged.pendingPort !== req.port || req.sourceFds === undefined)
+      throw new VfsErrnoError(Errno.EINVAL, "No spawn snapshot to continue")
+    staged.image = req.image ?? staged.image
+    await staged.fds.releaseDetachedEntries(staged.fds.detachExcept(new Set(req.sourceFds)))
+    return staged
+  }
+
   private stageForkSnapshot(req: StageContextRequest): Promise<StageContextResult> {
     return runStageForkSnapshot(
       {
@@ -691,13 +733,14 @@ export class FsContextTable {
               ...spawnLineage(request.childContextKey, request.task),
               caller: parent.caller,
               image: parent.image,
-              rootGrant: parent.rootGrant,
+              rootGrant: request.spawnSnapshot ? undefined : parent.rootGrant,
               cwdRef: childCwd,
             },
             childFds,
             parent.contextKey,
           ),
-        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true),
+        inheritHolds: (parent, staged) =>
+          this.inheritHolds(parent, staged, undefined, !req.spawnSnapshot, true),
         readTtyFlags: (staged) => this.readStagedTtyFlags(staged),
         reconstructCwd: (staged) => this.reconstructStagedCwd(staged),
         retireContext: (key) => this.retireContext(key),

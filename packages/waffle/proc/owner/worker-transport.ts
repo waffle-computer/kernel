@@ -342,6 +342,8 @@ export interface WorkerProcessClientBaseOptions {
   /** Per-thread park word woken by ProcessOwner replies, signals, and owner loss. */
   park?: Int32Array
   parkIfStopped?(): void
+  /** This image runs a thread that another one of the program started. */
+  secondaryThread?: boolean
   /** Synchronously notify `waffle-fs` epoll watchers after a direct self-kill publishes `signal`. */
   onDirectSignal?(signal: number): void
 }

@@ -517,6 +517,10 @@ export const StageContextFlagBit = objectFreeze({
   MAY_PEND: 1 << 11,
   /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
   FORK_SNAPSHOT: 1 << 12,
+  /** With `FORK_SNAPSHOT`: the copy is for a spawned program, so nothing only a fork keeps. */
+  SPAWN_SNAPSHOT: 1 << 13,
+  /** The child is the copy that `SPAWN_SNAPSHOT` took. It keeps only the selected fds. */
+  FROM_SNAPSHOT: 1 << 14,
 } as const)
 
 export const SpawnFdsFlagBit = objectFreeze({

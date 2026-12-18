@@ -71,6 +71,7 @@ import {
 import {
   finalizeExactStage,
   finalizeForkSnapshot,
+  snapshotSpawnDescriptors,
   kernelRightsToWasiMask,
   planExactStage,
   type ExactStagePlan,
@@ -301,7 +302,7 @@ export interface OwnerSpawnHost {
   readonly barrier?: (step: OwnerSpawnStep) => Promise<void> | void
 }
 
-export type OwnerSpawnStep = "prepared" | "cloned" | "committed"
+export type OwnerSpawnStep = "prepared" | "copied" | "cloned" | "committed"
 
 /** Which request a payload commits: the id its image published on its lane. */
 export interface OwnerRequestSource {
@@ -339,6 +340,7 @@ export interface PreparedSpawn {
   readonly needsAttachment: boolean
   readonly hostTerminalCtty?: { readonly slot: number; readonly generation: number }
   readonly exactDescriptors?: boolean
+  readonly snapshotDescriptors?: boolean
   readonly observeStart?: boolean
   readonly signalMask?: bigint
   readonly signalDefault?: bigint
@@ -354,6 +356,8 @@ export interface PreparedStage {
   /** A FIFO handed off this request before returning the stage result. */
   suspended?: true
   exactPlan?: ExactStagePlan
+  /** What `exactPlan` refers to, when it is not the request's own resources. */
+  exactResources?: readonly ExactStageResource[]
   /** Authoritative finish-time fork snapshot: child bindings come directly from `staged.forkSlots`. */
   forkSnapshot?: true
 }
@@ -422,12 +426,13 @@ export async function runStagePhase(
     return
   }
   if (prepared.exactDescriptors) {
-    const exactPlan = planExactStage(
-      prepared.bindings,
-      prepared.resources,
-      prepared.stageActions,
-      options,
-    )
+    const fromSnapshot =
+      prepared.snapshotDescriptors === true && forkChild === undefined && host.kernel !== undefined
+    const { bindings, resources } = fromSnapshot
+      ? await copyDescriptors(image, prepared, host.kernel!, out)
+      : prepared
+    if (fromSnapshot) await host.barrier?.("copied")
+    const exactPlan = planExactStage(bindings, resources, prepared.stageActions, options)
     out.exactPlan = exactPlan
     if (forkChild !== undefined || exactPlan.needsKernelStage || host.kernel !== undefined) {
       out.staged = await stageKernelContext(
@@ -442,6 +447,7 @@ export async function runStagePhase(
           actions: exactPlan.kernelActions,
           sourceFds: exactPlan.sourceKernelFds,
           guestFds: exactPlan.initialGuestFds,
+          fromSnapshot,
         },
       )
     }
@@ -457,6 +463,35 @@ export async function runStagePhase(
     out.cloned = await cloneKernelFds(image, prepared, host.kernel)
   }
   await host.barrier?.("cloned")
+}
+
+/**
+ * Copy the spawner's table into the child in one kernel turn, and describe the copy. Other threads
+ * change only the original from then on.
+ */
+async function copyDescriptors(
+  image: OwnerImage,
+  prepared: PreparedSpawn,
+  kernel: LaneKernel,
+  out: PreparedStage,
+): Promise<Pick<PreparedSpawn, "bindings" | "resources">> {
+  out.staged = await kernel.stageContext({
+    parentContextKey: image.contextKey,
+    childContextKey: prepared.contextKey,
+    task: spawnTask(prepared),
+    dropCloexec: false,
+    includeCwd: false,
+    forkSnapshot: true,
+    spawnSnapshot: true,
+  })
+  const copy = snapshotSpawnDescriptors(
+    prepared.bindings,
+    prepared.resources,
+    out.staged,
+    image.root.machineId,
+  )
+  out.exactResources = copy.resources
+  return copy
 }
 
 /**
@@ -589,7 +624,13 @@ function stageKernelContext(
   out: PreparedStage,
   options: Pick<
     LaneStageContextOptions,
-    "actions" | "sourceFds" | "guestFds" | "heldFds" | "dropCloexec" | "forkSnapshot"
+    | "actions"
+    | "sourceFds"
+    | "guestFds"
+    | "heldFds"
+    | "dropCloexec"
+    | "forkSnapshot"
+    | "fromSnapshot"
   >,
 ): Promise<StageContextResult> {
   if (!kernel) throw fail(ProcessErrno.BADF, "runtime has no filesystem kernel")
@@ -604,7 +645,9 @@ function stageKernelContext(
     })
   }
   const expectedGrants: StageExpectedGrant[] = []
-  for (let i = 0; i < prepared.kernelFds.length; i++) {
+  // Nobody else can change the copy a snapshot took, whatever happened to the spawner's slots since.
+  const checked = options.fromSnapshot ? 0 : prepared.kernelFds.length
+  for (let i = 0; i < checked; i++) {
     const slotIncarnation = prepared.kernelIncarnations[i] ?? 0
     if (slotIncarnation !== 0) {
       expectedGrants.push({ fd: prepared.kernelFds[i]!, slotIncarnation })
@@ -632,6 +675,7 @@ function stageKernelContext(
     ...(heldFds !== undefined ? { heldFds } : {}),
     ...legacyEndpointFds(prepared, sourceFds),
     ...(guestFds !== undefined ? { guestFds } : {}),
+    ...(options.fromSnapshot ? { fromSnapshot: true } : {}),
     ...(image.root.machineId !== undefined ? { hasMachineId: true } : {}),
     includeCwd,
     ...(expectedGrants.length > 0 ? { expectedGrants } : {}),
@@ -842,7 +886,10 @@ export function prepareSpawnResources(
     resources: [],
   }
   try {
-    retainResources(image, pid, request, retained, options?.deferValidation === true)
+    // A snapshot replaces the request's slots, so one that is gone by now fails nothing.
+    const deferValidation =
+      options?.deferValidation === true || request.snapshotDescriptors === true
+    retainResources(image, pid, request, retained, deferValidation)
     const usesStageContext =
       request.exactDescriptors === true ||
       image.activeChildContext !== undefined ||
@@ -883,6 +930,7 @@ export function prepareSpawnResources(
     ...retained,
     needsAttachment: requestNeedsAttachment(request),
     ...(request.exactDescriptors ? { exactDescriptors: true } : {}),
+    ...(request.snapshotDescriptors ? { snapshotDescriptors: true } : {}),
     ...(request.observeStart ? { observeStart: true } : {}),
     ...(request.signalMask === undefined ? {} : { signalMask: request.signalMask }),
     ...(request.signalDefault === undefined ? {} : { signalDefault: request.signalDefault }),
@@ -1466,9 +1514,10 @@ export function materializeStagedBindings(
   if (exactPlan) {
     const finalized = finalizeExactStage(
       exactPlan,
-      prepared.resources,
+      stage.exactResources ?? prepared.resources,
       staged,
       image.root.machineId,
+      prepared.resources.length,
     )
     return {
       bindings: finalized.bindings,

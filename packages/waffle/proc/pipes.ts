@@ -1229,7 +1229,7 @@ export class PipeEndpoint implements Stream {
     }
   }
   forProcess(pid: number): PipeEndpoint {
-    if (!this.live) throw new Error("pipe endpoint is closed")
+    if (!this.live) throw closedEnd()
     return pid === this.pid
       ? this
       : this.state.retain(
@@ -1239,14 +1239,19 @@ export class PipeEndpoint implements Stream {
           this.descriptionId,
         )
   }
+  /** Throws `EBADF` once the end is closed, which another thread may do meanwhile. */
   retainSuccessor(): PipeEndpoint {
-    if (!this.live) throw new Error("pipe endpoint is closed")
-    return this.state.retain(
-      this.pid,
-      this.mode,
-      typedArrayBuffer(this.flags) as SharedArrayBuffer,
-      this.descriptionId,
-    )
+    if (!this.live) throw closedEnd()
+    try {
+      return this.state.retain(
+        this.pid,
+        this.mode,
+        typedArrayBuffer(this.flags) as SharedArrayBuffer,
+        this.descriptionId,
+      )
+    } catch (error) {
+      throw this.live ? error : closedEnd()
+    }
   }
   inherit(pid: number): PipeEndpoint {
     return this.forProcess(pid)
@@ -1633,6 +1638,10 @@ export class PipeController {
     this.state.signal()
     this.reportClosed()
   }
+}
+
+function closedEnd(): ProcessError {
+  return new ProcessError(PipeErrno.BADF, "pipe endpoint is closed")
 }
 
 export function attachPipeEndpoint(

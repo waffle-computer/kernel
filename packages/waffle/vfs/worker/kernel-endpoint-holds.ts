@@ -73,7 +73,7 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">> {
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined> {
     const relay = await this.server()
     const { ring, installer, direction } = source
     return relay.reserve({ ring, installer, direction }, pid, holdId)
