@@ -10,6 +10,8 @@ const MAX_DEFAULT_PARALLEL = 12
  * stops healthy tests: many files share each core, so a busy host can slow one test several times.
  */
 const TEST_HANG_CAP_MS = 30_000
+/** `bun run test` and CI's `tooling/test-stall/reporter.ts` both pass this. */
+export const TEST_HANG_CAP_FLAG = `--timeout=${TEST_HANG_CAP_MS}`
 
 /**
  * Long flags accepted by pinned Bun 1.4.4 `bun test` that require a value and therefore consume
@@ -175,7 +177,7 @@ export function buildUnitTestArgs(
         "test",
         "./tests",
         `--parallel=${parallel}`,
-        `--timeout=${TEST_HANG_CAP_MS}`,
+        TEST_HANG_CAP_FLAG,
         `--timings=${timingsFile}`,
         "--update-timings",
       ],
