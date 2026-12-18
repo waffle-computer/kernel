@@ -63,7 +63,7 @@ import {
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
 import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
-import { DiskInodeCache } from "./inode-cache.js"
+import { DiskInodeCache, readDiskInode } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
 import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
 import {
@@ -395,7 +395,8 @@ export class DiskfsDriver implements FilesystemDriver {
         await host.rotateFallbackSlot()
         await runBoundedTracingGc(host, { reclaimEmptyExtents })
       },
-      firstUnsavedIno: () => this.committed.nextIno,
+      savedInode: (ino) =>
+        readDiskInode(this.btree, this.barrier?.inodes ?? this.committed.roots.inodes, ino),
       wake: () => void this.runSerializedCommit(() => Promise.resolve()),
     }
   }
@@ -1512,6 +1513,7 @@ export class DiskfsDriver implements FilesystemDriver {
     for (const st of this.activeStages.values()) st.dirtySinceCommit = false
     const barrier: CommitBarrier = {
       epoch: this.working,
+      inodes: this.roots.inodes,
       receipt: {
         kind: "durable",
         volume: this.volumeId,
@@ -1584,7 +1586,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async putInode(node: DiskInode): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(node.ino), node.blocks)
+    await this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(node.ino), node.blocks)
     this.roots.inodes = await this.btree.put(
       this.roots.inodes,
       encodeU64Key(KeyTag.INODE, node.ino),
@@ -1654,7 +1656,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async deleteInodeAndBlocks(ino: InodeId): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
+    await this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
     await deleteDiskInodeAndBlocks(this.btree, this.roots, ino)
     this.inodeCache.delete(ino)
   }
