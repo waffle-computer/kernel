@@ -479,9 +479,10 @@ function cohortProof(
     "wrong native ownership cohort or topology",
   )
   requireProof(liveAtRest(service), "service credit compared while a connection held a command")
+  const credit = count === 1 ? baseline : readyHeap
   requireProof(
-    integer(service.heapBytes) === (count === 1 ? baseline : readyHeap),
-    "service credit not released before replacement",
+    integer(service.heapBytes) === credit,
+    `service credit at the ${names[index]} checkpoint is ${service.heapBytes} bytes, not ${credit}`,
   )
   requireProof(
     service.frameTexturesLive === natives.filter((item) => item.frame === true).length,

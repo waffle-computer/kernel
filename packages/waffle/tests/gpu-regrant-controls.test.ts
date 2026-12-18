@@ -484,7 +484,7 @@ test("retired ownership, credit, rings, imports and physical stops remain strict
   }, /unretired owner/)
   rejects((v) => {
     v.phases[3]!.service.heapBytes++
-  }, /service credit/)
+  }, /service credit at the replacement checkpoint/)
   rejects((v) => {
     v.phases[4]!.service.owners[3]!.grant++
     v.phases[4]!.service.attempts[3]!.grant++

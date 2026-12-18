@@ -452,7 +452,7 @@ test("all retired ownership and heap credits return to the peer baseline", () =>
   for (const i of retirement) {
     rejects((value) => {
       value.phases[i]!.service.heapBytes++
-    }, /return to peer baseline/)
+    }, /service credit at the (retired|released) checkpoint is 66087 bytes, not 66086/)
     rejects((value) => {
       value.phases[i]!.service.owners[1]!.frame = true
     }, /unretired victim ownership/)
@@ -469,6 +469,9 @@ test("all retired ownership and heap credits return to the peer baseline", () =>
       value.phases[i]!.before.connections = 2
     }, cohort)
   }
+  rejects((value) => {
+    value.phases[1]!.before.heapBytes++
+  }, /service credit at the ready checkpoint is 132173 bytes, not 132172/)
   rejects((value) => {
     value.phases[1]!.service.heapBytes = 66086
   }, /positive victim service credit/)

@@ -210,9 +210,10 @@ function ownershipProof(service: Record<string, unknown>, index: number, expecte
     })}`,
   )
   requireProof(liveAtRest(service), "service credit compared while a connection held a command")
+  const credit = count === 2 ? expected.readyHeap : expected.baseline
   requireProof(
-    integer(service.heapBytes) === (count === 2 ? expected.readyHeap : expected.baseline),
-    "service credit did not return to peer baseline",
+    integer(service.heapBytes) === credit,
+    `service credit at the ${names[index]} checkpoint is ${service.heapBytes} bytes, not ${credit}`,
   )
   // Owners also lists the earlier retired control guest, so live only proves the victim is absent.
   const victims = entries(service.owners).filter((item) => item.id === expected.result.victim)
