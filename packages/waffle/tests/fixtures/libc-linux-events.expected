@@ -9,3 +9,7 @@ epoll-nested: poll_nonconsuming=1 outer=1 inner_et_preserved=1
 epoll-pwait: eintr=1 handled=1 mask_restored=1 pwait2_subms=0
 epoll-rdhup: peer_shut_wr=1 local_shut_rd=1
 poll-rdhup: triple=1 out_rdhup=1 unread_fin=1 full_close=1 dgram=0
+hangup pipe: empty=none written=in closed=in+hup two_left=in+hup drained=hup
+hangup pipe-inherited: empty=none written=in closed=in+hup two_left=in+hup drained=hup
+hangup fifo: empty=none written=in closed=in+hup two_left=in+hup drained=hup
+hangup fifo-reopened: empty=none written=in closed=in+hup two_left=in+hup drained=hup

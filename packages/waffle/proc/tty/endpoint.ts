@@ -31,7 +31,14 @@ import {
   typedArraySubarray,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
-import { type TtyTableView, TTY_GROUP_ID, TtyIoctl, TtyOpenFlag, TtyRole } from "./table.js"
+import {
+  type TtyAtOnce,
+  type TtyTableView,
+  TTY_GROUP_ID,
+  TtyIoctl,
+  TtyOpenFlag,
+  TtyRole,
+} from "./table.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
 const TTY_FRAME_VERSION = 1
@@ -470,7 +477,7 @@ export class TtyEndpoint implements Stream {
 
   /** The table's answer can be late, which only costs the wait its hold. */
   readReady(chunks: readonly Uint8Array[]): number {
-    if (!this.closed && !this.readiness().readable) return -EAGAIN
+    if (!this.closed && !this.atOnce().read) return -EAGAIN
     return this.performRead(chunks, TtyWait.READY)
   }
 
@@ -483,14 +490,19 @@ export class TtyEndpoint implements Stream {
   }
 
   writeWhole(chunks: readonly Uint8Array[]): number | undefined {
-    if (totalChunkBytes(chunks) > TTY_WRITE_MAX_BYTES) return undefined
-    if (!this.closed && !this.readiness().writable) return undefined
+    const count = totalChunkBytes(chunks)
+    if (count > TTY_WRITE_MAX_BYTES) return undefined
+    if (!this.closed && count > this.atOnce().writeRoom) return undefined
     const result = this.performWrite(chunks, TtyWait.READY)
     return result === -EAGAIN ? undefined : result
   }
 
   tryWrite(chunks: readonly Uint8Array[]): number {
     return this.performWrite(chunks, TtyWait.NONBLOCK)
+  }
+
+  private atOnce(): TtyAtOnce {
+    return this.transport.table.atOnce(this.slot, this.generation, this.role)
   }
 
   private waitMode(): TtyWait {
