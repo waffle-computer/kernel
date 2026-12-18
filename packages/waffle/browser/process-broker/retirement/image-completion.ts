@@ -51,6 +51,13 @@ export function deferCompletion(
   return true
 }
 
+/** An image an exec replaces could not release what it held. The exec fails with it. */
+export function replacedCleanupFailed(context: ProcessContext, data: ThreadProcessEnd): boolean {
+  if (data.type !== WorkerMessageType.CLEANUP_ERROR || !data.replaced) return false
+  context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
+  return true
+}
+
 /** Only a failure before main entered can be a process startup failure. */
 export function reportImageExit(
   context: ProcessContext,

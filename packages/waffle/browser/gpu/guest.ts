@@ -49,7 +49,7 @@ import { PayloadDirectory, terminalErrno } from "./payload.js"
 import { RecordRing, RingResultKind, type RingReadResult } from "./ring.js"
 import { LogicalAppend } from "./transport.js"
 import { ProcessError } from "../../core/control/errors.js"
-import { EBADF, EBUSY, EINVAL, EMFILE, ENOBUFS, EPIPE } from "../../core/control/errno.js"
+import { EBADF, EBUSY, EINVAL, EMFILE, ENOBUFS, ENODEV, EPIPE } from "../../core/control/errno.js"
 import { GPU_CONNECTION_LIMIT, GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "./protocol.js"
 
 interface GuestGpuConnection {
@@ -77,6 +77,31 @@ interface TransportContext {
   readonly synchronize: (entry: GuestGpuConnection) => void
 }
 
+interface GpuImportContext {
+  readonly registry: GpuConnectionRegistry
+  readonly memory: () => WebAssembly.Memory
+  readonly live: () => void
+  readonly synchronize: (entry: GuestGpuConnection) => void
+}
+
+/** The graphics half of one guest image. */
+export interface GraphicsGuest {
+  readonly imports: WebAssembly.Imports
+  /** Close only this sibling Worker's local port without terminating shared process rings. */
+  detach(): void
+  dispose(signaled?: boolean): void
+}
+
+/** The registry of an image without a GPU: no device to open, so no connection ID is valid. */
+const ABSENT_REGISTRY: GpuConnectionRegistry = {
+  open: () => -ENODEV,
+  get() {
+    throw new ProcessError(EBADF, "No GPU connection exists without a graphics session")
+  },
+  close: () => -EBADF,
+  dispose() {},
+}
+
 const minimum = Math.min
 const now = performance.now.bind(performance)
 const WAIT_SLICE_MS = 10
@@ -97,26 +122,9 @@ function terminateEntry(entry: GuestGpuConnection, candidate: number): number {
   return reason
 }
 
-/** Capture the actual port hooks at bootstrap, before any executor/guest runs. */
-export function createGraphicsGuest(
-  connection: GraphicsConnection,
-  memory: () => WebAssembly.Memory,
-  live: () => void,
-) {
-  const port = connection.port
-  const revocation = new Int32ArrayConstructor(connection.revocation)
-  const sendMethod = port.postMessage
-  const closeMethod = port.close
-  const send = (message: unknown) => reflectApply(sendMethod, port, [message])
-  const synchronize = (entry: GuestGpuConnection): void => {
-    if (!atomicsLoad(revocation, GrantRevocation.flag)) return
-    terminateEntry(entry, GPU_TERMINAL.revoked)
-  }
-  const context: TransportContext = { connection, revocation, memory, live, send, synchronize }
-  const registry = connection.shared
-    ? createSharedRegistry(context, connection.shared)
-    : createLocalRegistry(context)
-
+/** The one `runtime_gpu` table. Its registry decides whether the image has a GPU. */
+function createGpuImports(context: GpuImportContext): WebAssembly.ModuleImports {
+  const { registry, memory, live, synchronize } = context
   const append = (id: number, ptr: number, length: number): number => {
     const bytes = guestSpan(memory, ptr, length)
     const entry = registry.get(id)
@@ -191,23 +199,56 @@ export function createGraphicsGuest(
     }
   }
 
+  return {
+    open: (flags: number, ptr: number) => invoke(() => registry.open(flags, ptr)),
+    append: (id: number, ptr: number, length: number) => invoke(() => append(id, ptr, length)),
+    completions: (id: number, ptr: number, length: number, ns: bigint, written: number) =>
+      invoke(() => completions(id, ptr, length, ns, written)),
+    payload: (id: number, handle: number, ptr: number, length: number) =>
+      invoke(() => payload(id, handle, ptr, length)),
+    close: (id: number) => invoke(() => registry.close(id)),
+  }
+}
+
+/** `runtime_gpu` for an image without a graphics session, where `open` finds no device. */
+export function createAbsentGraphicsGuest(
+  memory: () => WebAssembly.Memory,
+  live: () => void,
+): GraphicsGuest {
+  const imports: WebAssembly.Imports = objectCreate(null)
+  imports.runtime_gpu = createGpuImports({
+    registry: ABSENT_REGISTRY,
+    memory,
+    live,
+    synchronize() {},
+  })
+  return { imports, detach() {}, dispose() {} }
+}
+
+/** Capture the actual port hooks at bootstrap, before any executor/guest runs. */
+export function createGraphicsGuest(
+  connection: GraphicsConnection,
+  memory: () => WebAssembly.Memory,
+  live: () => void,
+): GraphicsGuest {
+  const port = connection.port
+  const revocation = new Int32ArrayConstructor(connection.revocation)
+  const sendMethod = port.postMessage
+  const closeMethod = port.close
+  const send = (message: unknown) => reflectApply(sendMethod, port, [message])
+  const synchronize = (entry: GuestGpuConnection): void => {
+    if (!atomicsLoad(revocation, GrantRevocation.flag)) return
+    terminateEntry(entry, GPU_TERMINAL.revoked)
+  }
+  const context: TransportContext = { connection, revocation, memory, live, send, synchronize }
+  const registry = createRegistry(context)
+
   const imports: WebAssembly.Imports = objectCreate(null)
   if (!connection.primary) imports.runtime_window = createDisplayImports(connection, memory, live)
-  if (connection.gpu) {
-    imports.runtime_gpu = {
-      open: (flags: number, ptr: number) => invoke(() => registry.open(flags, ptr)),
-      append: (id: number, ptr: number, length: number) => invoke(() => append(id, ptr, length)),
-      completions: (id: number, ptr: number, length: number, ns: bigint, written: number) =>
-        invoke(() => completions(id, ptr, length, ns, written)),
-      payload: (id: number, handle: number, ptr: number, length: number) =>
-        invoke(() => payload(id, handle, ptr, length)),
-      close: (id: number) => invoke(() => registry.close(id)),
-    }
-  }
+  imports.runtime_gpu = createGpuImports({ registry, memory, live, synchronize })
 
   return {
     imports,
-    /** Close only this sibling Worker's local port without terminating shared process rings. */
     detach() {
       reflectApply(closeMethod, port, [])
     },
@@ -220,6 +261,13 @@ export function createGraphicsGuest(
       }
     },
   }
+}
+
+function createRegistry(context: TransportContext): GpuConnectionRegistry {
+  const { connection } = context
+  if (!connection.gpu) return ABSENT_REGISTRY
+  if (connection.shared) return createSharedRegistry(context, connection.shared)
+  return createLocalRegistry(context)
 }
 
 function createSharedRegistry(

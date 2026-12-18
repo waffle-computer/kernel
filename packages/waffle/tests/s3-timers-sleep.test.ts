@@ -32,9 +32,7 @@ import {
   type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
 import {
-  createOwnerTimerStore,
   MAX_HOST_TIMEOUT_MS,
-  type OwnerTimerStore,
   type TimerClockHooks,
   type TimerHandle,
 } from "../proc/owner/timers.js"
@@ -49,7 +47,11 @@ import {
   takeSignalWithInfo,
 } from "../proc/signals.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
-import { makeS2a2OwnerEnv, mountS2a2OwnerService } from "./fixtures/s2a2-harness.ts"
+import {
+  installOwnerTimers,
+  makeS2a2OwnerEnv,
+  mountS2a2OwnerService,
+} from "./fixtures/s2a2-harness.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const NS_PER_MS = 1_000_000n
@@ -141,8 +143,8 @@ function createTimerTestEnv() {
   const clock = new FakeTimerClock()
   const env = makeS2a2OwnerEnv()
   const fatalEvents: { readonly pids: readonly number[]; readonly signal: number }[] = []
-  const timers: OwnerTimerStore = createOwnerTimerStore(
-    () => env.image.root,
+  const { timers, pending } = installOwnerTimers(
+    env.image,
     {
       onFatal: (_root, fatalPids, signal) => {
         fatalEvents.push({ pids: fatalPids, signal })
@@ -150,7 +152,6 @@ function createTimerTestEnv() {
     },
     clock.hooks,
   )
-  ;(env.image.root as { timers?: OwnerTimerStore }).timers = timers
   const row = directoryState(env.image.handle)
   addLogicalMember(
     env.image.root,
@@ -161,7 +162,7 @@ function createTimerTestEnv() {
     row,
   )
   cleanups.push(() => timers.dispose())
-  return { clock, env, timers, row, logicalPid: row.processIdentity.pid, fatalEvents }
+  return { clock, env, timers, pending, row, logicalPid: row.processIdentity.pid, fatalEvents }
 }
 
 function expectErrno(fn: () => unknown, errno: number): void {
@@ -250,7 +251,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
   })
 
   test("32-bit timeout chunking (> MAX_HOST_TIMEOUT_MS) and MAX_POSIX_TIMERS = 64 limit", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
 
     const ids: number[] = []
@@ -308,7 +309,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     clock.advanceMs(6 * 86_400 * 1000)
     const taken = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
     expect(taken).toEqual({ signal: Signal.SIGUSR1, source: "queued", sigchldInfoWord: 0n })
-    const claimed = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
+    const claimed = pending.claim(row, Signal.SIGUSR1)
     expect(claimed).toEqual({
       code: SiCode.SI_TIMER,
       timerId: replacement,
@@ -360,7 +361,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     // Case B: blocked SIGTSTP timer -> unblock causes logical job stop.
     {
-      const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+      const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
       // Give the process a live parent in another group so its process group is not orphaned.
       controlStore(row.membership, 0, 200)
       controlStore(row.membership, 1, 100)
@@ -406,14 +407,14 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGTSTP) & SIGNAL_QUEUED_PENDING) === 0,
       ).toBe(true)
-      expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGTSTP)).toBeNull()
+      expect(pending.claim(row, Signal.SIGTSTP)).toBeNull()
     }
   })
 
   test("timer-generated SIGCONT: (a) blocked handler resumes once + delivers 1 SI_TIMER on unblock; (b) SIG_IGN resumes + delivers 0", () => {
     // (a) Blocked SIGCONT handler: expiry resumes immediately, unblock delivers exactly 1 SI_TIMER.
     {
-      const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+      const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
       serveGuestSignalDisposition(env.image, Signal.SIGCONT, SignalDisposition.HANDLE, [])
       serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGCONT - 1), [])
       expect(requestLogicalStop(env.image.root, logicalPid, Signal.SIGSTOP)).toBe(true)
@@ -446,7 +447,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGCONT - 1), [])
       const first = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
       expect(first).toEqual({ signal: Signal.SIGCONT, source: "queued", sigchldInfoWord: 0n })
-      const claimed = timers.claimQueuedSignal(logicalPid, row, Signal.SIGCONT)
+      const claimed = pending.claim(row, Signal.SIGCONT)
       expect(claimed).toEqual({
         code: SiCode.SI_TIMER,
         timerId: id,
@@ -460,7 +461,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     // (b) SIG_IGN SIGCONT: expiry resumes stopped process immediately and delivers ZERO notifications.
     {
-      const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+      const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
       serveGuestSignalDisposition(env.image, Signal.SIGCONT, SignalDisposition.IGNORE, [])
       expect(requestLogicalStop(env.image.root, logicalPid, Signal.SIGSTOP)).toBe(true)
       expect(env.image.root.jobControl.logicalStops.has(logicalPid)).toBe(true)
@@ -486,12 +487,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
           (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)) ===
           0,
       ).toBe(true)
-      expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGCONT)).toBeNull()
+      expect(pending.claim(row, Signal.SIGCONT)).toBeNull()
     }
   })
 
   test("both orderings of standard kill(sig) vs POSIX timer on same signo + two timers + overruns", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
     serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
 
@@ -538,7 +539,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     const c2 = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
     expect(c2.source).toBe("queued")
-    const info1 = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
+    const info1 = pending.claim(row, Signal.SIGUSR1)
     expect(info1).toEqual({
       code: SiCode.SI_TIMER,
       timerId: t1,
@@ -550,7 +551,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     const c3 = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
     expect(c3.source).toBe("queued")
-    const info2 = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
+    const info2 = pending.claim(row, Signal.SIGUSR1)
     expect(info2).toEqual({
       code: SiCode.SI_TIMER,
       timerId: t2,
@@ -584,7 +585,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     const d2 = takeSignalWithInfo(row.signals.signalState, row.signals.interrupt)
     expect(d1.source).toBe("standard")
     expect(d2.source).toBe("queued")
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toEqual({
+    expect(pending.claim(row, Signal.SIGUSR1)).toEqual({
       code: SiCode.SI_TIMER,
       timerId: t2,
       sivalLo: 0x1234,
@@ -594,8 +595,8 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     expect(takeSignalWithInfo(row.signals.signalState, row.signals.interrupt).signal).toBe(0)
   })
 
-  test("ignored-timer rejection preserves overrunLast; rearm orphans with overrun 0; delete clears pending bit", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+  test("an unblocked ignored expiry is dropped and a blocked one kept; timer_settime and timer_delete discard it", () => {
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
     serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
 
@@ -607,7 +608,6 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       42,
       0,
     )
-    // First establish overrunLast = 1.
     timers.timerSettime(logicalPid, id, 0, {
       intervalSec: 0n,
       intervalNsec: 10_000_000,
@@ -616,43 +616,50 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     })
     clock.advanceMs(25)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toMatchObject({
+    expect(pending.claim(row, Signal.SIGUSR1)).toMatchObject({
       code: SiCode.SI_TIMER,
       overrun: 1,
     })
     expect(timers.timerGetoverrun(logicalPid, id)).toBe(1)
 
-    // Now ignore SIGUSR1 (even while blocked): firing must NOT enqueue or alter overrunLast.
-    serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
+    const queued = () =>
+      (controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_QUEUED_PENDING) !== 0
+
+    // Ignored and unblocked: the expiry is dropped, and the last overrun count stays.
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.IGNORE, [])
     clock.advanceMs(30)
-    expect(
-      (controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_QUEUED_PENDING) === 0,
-    ).toBe(true)
+    expect(queued()).toBe(false)
     expect(timers.timerGetoverrun(logicalPid, id)).toBe(1)
 
-    // Re-handle SIGUSR1, let timer expire twice while blocked, then disarm via timer_settime -> orphan!
+    // Ignored but blocked: pending, like any other blocked signal.
+    serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
+    clock.advanceMs(10)
+    expect(queued()).toBe(true)
+    expect(pending.claim(row, Signal.SIGUSR1, true)).toMatchObject({ timerId: id, overrun: 0 })
+
+    // Rearming and disarming both discard what is pending and reset the overrun count.
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
-    clock.advanceMs(25)
-    timers.timerSettime(logicalPid, id, 0, {
-      intervalSec: 0n,
-      intervalNsec: 0,
-      valueSec: 0n,
-      valueNsec: 0,
-    })
-    serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    const orphan = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
-    expect(orphan).toEqual({
-      code: SiCode.SI_TIMER,
-      timerId: id,
-      sivalLo: 42,
-      sivalHi: 0,
-      overrun: 0,
-    })
-    expect(timers.timerGetoverrun(logicalPid, id)).toBe(0)
+    for (const valueNsec of [500_000_000, 0]) {
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 10_000_000,
+      })
+      clock.advanceMs(10)
+      expect(queued()).toBe(true)
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec,
+      })
+      expect(queued()).toBe(false)
+      expect(pending.claim(row, Signal.SIGUSR1, true)).toBeNull()
+      expect(timers.timerGetoverrun(logicalPid, id)).toBe(0)
+    }
 
     // Let timer become pending while blocked, then timer_delete -> queued signal & bit removed.
-    serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
     timers.timerSettime(logicalPid, id, 0, {
       intervalSec: 0n,
       intervalNsec: 0,
@@ -672,7 +679,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
   })
 
   test("an alarm crossing the exec fence survives while an old timer dequeue is refused", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     for (const signo of [Signal.SIGUSR1, Signal.SIGALRM])
       serveGuestSignalDisposition(env.image, signo, SignalDisposition.HANDLE, [])
     const id = timers.timerCreate(
@@ -702,7 +709,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     expect(
       controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_QUEUED_PENDING,
     ).toBeTruthy()
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toBeNull()
+    expect(pending.claim(row, Signal.SIGUSR1)).toBeNull()
     expect(takeSignalWithInfo(row.signals.signalState, row.signals.interrupt).signal).toBe(0)
     expect(readOutcome(row.signals.outcome)).toBeNull()
     const result = serveExecCommit(
@@ -874,7 +881,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
   })
 
   test("overrun saturation clamps at DELAYTIMER_MAX", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
     serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
     const id = timers.timerCreate(
@@ -895,7 +902,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     clock.monotonicNs += 5n * NS_PER_SEC
     clock.advanceMs(1)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    const claimed = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
+    const claimed = pending.claim(row, Signal.SIGUSR1)
     expect(claimed).toMatchObject({ code: SiCode.SI_TIMER, overrun: DELAYTIMER_MAX })
     expect(timers.timerGetoverrun(logicalPid, id)).toBe(DELAYTIMER_MAX)
   })
@@ -1229,7 +1236,7 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
   })
 
   test("R1 P1 #2: TIMER_ABSTIME on CLOCK_MONOTONIC is an instant on the boot clock every Worker shares, without owner queue latency", () => {
-    const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+    const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
     const tid = timers.timerCreate(
       logicalPid,
@@ -1249,7 +1256,7 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
     })
     expect(clock.scheduledDelaysMs.at(-1)).toBe(0)
     clock.advanceMs(0)
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toEqual({
+    expect(pending.claim(row, Signal.SIGUSR1)).toEqual({
       code: SiCode.SI_TIMER,
       timerId: tid,
       sivalLo: 909,
@@ -1269,7 +1276,7 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
 
   test("R1 P1 #3: blocked/handled/ignored timer SIGTSTP discards queued SIGCONT, and ordinary SIGCONT discards pending timer stop before publish", () => {
     for (const mode of ["blocked", "handled", "ignored"] as const) {
-      const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+      const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
       serveGuestSignalDisposition(env.image, Signal.SIGCONT, SignalDisposition.HANDLE, [])
       serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGCONT - 1), [])
       // Queue both standard and timer SIGCONT while blocked.
@@ -1323,12 +1330,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
           (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)) ===
           0,
       ).toBe(true)
-      expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGCONT)).toBeNull()
+      expect(pending.claim(row, Signal.SIGCONT)).toBeNull()
     }
 
     // Reverse path: ordinary SIGCONT discards a blocked timer-generated SIGTSTP.
     {
-      const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
+      const { clock, env, timers, pending, row, logicalPid } = createTimerTestEnv()
       serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGTSTP - 1), [])
       const tStop = timers.timerCreate(
         logicalPid,
@@ -1352,7 +1359,7 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGTSTP) & SIGNAL_QUEUED_PENDING) === 0,
       ).toBe(true)
-      expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGTSTP)).toBeNull()
+      expect(pending.claim(row, Signal.SIGTSTP)).toBeNull()
     }
   })
 

@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "fixture.h"
 #include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #ifdef __wasi__
 // The pinned libc has no pthread_kill. Main's local ID is 1, and the worker, the first thread
@@ -24,6 +26,7 @@ enum { signal_count = sizeof signals / sizeof *signals };
 static char *program;
 static pthread_t main_id;
 static atomic_int sent;
+static atomic_int raises;
 
 static sigset_t set_of(int first, int second) {
   sigset_t set;
@@ -41,13 +44,15 @@ static void block_all(void) {
 
 static void handled(int signal) { say("handled %d\n", signal == SIGUSR1 ? 1 : 2); }
 
-static void replace(void) {
-  char *args[] = {program, "after", NULL};
+static void replace_with(char *mode) {
+  char *args[] = {program, mode, NULL};
   char *env[] = {NULL};
   execve(program, args, env);
   say("exec failed %d\n", errno);
   _exit(1);
 }
+
+static void replace(void) { replace_with("after"); }
 
 static const char *action(int signal) {
   struct sigaction current;
@@ -96,8 +101,44 @@ static void *with_handler_due(void *arg) {
   return arg;
 }
 
+static void *after_raises(void *rounds) {
+  while (atomic_load(&raises) < *(int *)rounds) {}
+  replace_with("clean");
+  return rounds;
+}
+
+// Main raises without pause and exits if a raise fails, until its thread replaces the program.
+// The exec stops main, so main must never see it as a failed raise or end the process instead.
+// The signal is ignored, so one left over cannot end the new program.
+static void exit_on_refused_raise(int rounds) {
+  REQUIRE(signal(SIGUSR1, SIG_IGN) != SIG_ERR);
+  start(after_raises, &rounds);
+  for (;;) {
+    if (raise(SIGUSR1)) _exit(3);
+    atomic_fetch_add(&raises, 1);
+  }
+}
+
+// One program may miss the moment, so run enough of them, with the exec after 1 to 6 raises.
+enum { raced_programs = 24, most_rounds = 6 };
+
+static void race_with_exec(char *mode) {
+  char *env[] = {NULL};
+  for (int i = 0; i < raced_programs; ++i) {
+    char rounds[12];
+    snprintf(rounds, sizeof rounds, "%d", 1 + i % most_rounds);
+    char *args[] = {program, mode, rounds, NULL};
+    pid_t pid;
+    int status;
+    REQUIRE(posix_spawn(&pid, program, NULL, NULL, args, env) == 0);
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    if (status) say("program %d: signal %d exit %d\n", i, WTERMSIG(status), WEXITSTATUS(status));
+  }
+  say("raced %d\n", raced_programs);
+}
+
 int main(int argc, char **argv) {
-  REQUIRE(argc == 2);
+  REQUIRE(argc >= 2);
   program = argv[0];
   main_id = pthread_self();
   const char *mode = argv[1];
@@ -105,7 +146,15 @@ int main(int argc, char **argv) {
     after();
     return 0;
   }
-  if (!strcmp(mode, "mask")) {
+  if (!strcmp(mode, "clean")) return 0;
+  if (!strcmp(mode, "refused")) {
+    race_with_exec("exit-on-refusal");
+    return 0;
+  }
+  if (!strcmp(mode, "exit-on-refusal")) {
+    REQUIRE(argc == 3);
+    exit_on_refused_raise(atoi(argv[2]));
+  } else if (!strcmp(mode, "mask")) {
     // The new program's mask is neither this one nor empty.
     set_mask(set_of(SIGHUP, SIGUSR1));
     start(with_own_mask, NULL);

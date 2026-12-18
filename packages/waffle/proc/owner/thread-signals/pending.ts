@@ -14,11 +14,12 @@ import {
   stopsByDefault,
 } from "../../signals.js"
 import { ProcessErrno, ProcessError } from "../../types.js"
-import type { ClaimedQueuedValue, ClaimedSignalInfo } from "../timer-codec.js"
+import type { ClaimedSignalInfo } from "../timer-codec.js"
+import type { PendingSignals } from "./store.ts"
 
 /**
  * A shared secondary thread's mask and hint, kept by the process owner. Its pending signals live
- * in the owner's queued-siginfo store with the siginfo each was sent with (`ThreadSignalStore`);
+ * in the owner's store with the siginfo each was sent with (`PendingSignals`);
  * the park-lane hint only tells the thread to claim one. Every change to the set, the mask, a
  * disposition or the process's shared signals rewrites the hint in the same owner turn
  * (`publishThreadHint`, `routeSharedSignals`).
@@ -41,13 +42,6 @@ export function createThreadSignals(
   hint: Int32Array,
 ): ThreadSignals | undefined {
   return mask === undefined ? undefined : { mask, hint, routed: 0n }
-}
-
-/** The owner's queued-siginfo store, the one holder of every secondary's pending signals. */
-export interface ThreadSignalStore {
-  threadPending(key: number): bigint
-  discardThreadSignals(key: number, signals: bigint): void
-  takeThreadSignal(key: number, signo: number): ClaimedQueuedValue | undefined
 }
 
 /** A secondary as a signal turn sees it: its owner key and its mask and hint. */
@@ -200,7 +194,7 @@ export interface ThreadDelivery {
  * itself because the thread need not run for them. Rewrites the hint.
  */
 export function deliverThreadSignals(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   cells: ControlCells,
   protectedInit: boolean,
@@ -219,7 +213,7 @@ export function deliverThreadSignals(
     if (fate === ThreadSignalFate.TERMINATE) fatal ||= signal
     if (fate === ThreadSignalFate.STOP) stop ||= signal
   }
-  if (delivered !== 0n) store.discardThreadSignals(thread.key, delivered)
+  if (delivered !== 0n) store.discardThread(thread.key, delivered)
   publishThreadHint(thread.signals, pending & ~delivered, cells)
   return { fatal, stop }
 }
@@ -229,7 +223,7 @@ export function deliverThreadSignals(
  * means caught: the thread has a handler to run for it.
  */
 export function deliverableThreadSignal(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   signal: number,
 ): boolean {
@@ -243,18 +237,18 @@ export function deliverableThreadSignal(
  * the unblocked signals no handler catches, so a disposition change never makes one deliverable.
  */
 export function sweepThreadDisposition(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   cells: ControlCells,
   signal: number,
   protectedInit: boolean,
 ): ThreadDelivery {
-  if (discardsEvenBlocked(cells, signal)) store.discardThreadSignals(thread.key, signalBit(signal))
+  if (discardsEvenBlocked(cells, signal)) store.discardThread(thread.key, signalBit(signal))
   return deliverThreadSignals(store, thread, cells, protectedInit)
 }
 
 /** `SIG_IGN`, or `SIG_DFL` with an ignore default: Linux's `sig_handler_ignored`. */
-function discardsEvenBlocked(cells: ControlCells, signal: number): boolean {
+export function discardsEvenBlocked(cells: ControlCells, signal: number): boolean {
   const disposition = signalDisposition(cells, signal)
   if (disposition === SignalDisposition.IGNORE) return true
   return (
@@ -269,14 +263,14 @@ function discardsEvenBlocked(cells: ControlCells, signal: number): boolean {
  * continue discards), and rewrite the hint. The caller discards them from the process too.
  */
 export function discardThreadSignals(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   cells: ControlCells,
   signals: readonly number[],
 ): void {
   let set = 0n
   for (const signal of signals) set |= signalBit(signal)
-  store.discardThreadSignals(thread.key, set)
+  store.discardThread(thread.key, set)
   thread.signals.routed &= ~set
   publishThreadHint(thread.signals, store.threadPending(thread.key), cells)
 }
@@ -289,7 +283,7 @@ export function discardThreadSignals(
  * before the shared one. Rewrites the hint.
  */
 export function claimThreadSignal(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   cells: ControlCells,
   signal: number,
@@ -300,7 +294,7 @@ export function claimThreadSignal(
   const pending = store.threadPending(thread.key)
   const deliverable = caughtSignals((pending | record.routed) & ~record.mask, cells)
   let sent: ClaimedSignalInfo | undefined
-  if ((deliverable & pending & bit) !== 0n) sent = store.takeThreadSignal(thread.key, signal)
+  if ((deliverable & pending & bit) !== 0n) sent = store.takeThread(thread.key, signal)
   else if ((deliverable & bit) !== 0n) sent = takeShared(signal)
   if (sent !== undefined) record.routed &= ~bit
   publishThreadHint(record, store.threadPending(thread.key), cells)
@@ -312,7 +306,7 @@ export function claimThreadSignal(
  * its mask, Linux's `do_sigpending`. `shared` leaves out the main image's own `thread_kill`s.
  */
 export function threadPendingSignals(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   thread: SignalTarget,
   shared: bigint,
 ): bigint {
@@ -328,7 +322,7 @@ export function threadPendingSignals(
  * signal they were not routed before, for the caller to wake.
  */
 export function routeSharedSignals<T extends SignalTarget>(
-  store: ThreadSignalStore,
+  store: PendingSignals,
   threads: readonly T[],
   cells: ControlCells,
   shared: bigint,

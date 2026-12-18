@@ -28,7 +28,7 @@ import {
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
-import type { OwnerTimerStore } from "./timers.js"
+import type { PendingSignals } from "./thread-signals/store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -138,12 +138,12 @@ export function liveImage(image: ImageLife): boolean {
   return !image.retired && !image.exited
 }
 
-/** The owner record of an image announcing `thread_exit`, with its process's thread and timer stores. */
+/** The owner record of an image announcing `thread_exit`, with its process's thread and signal stores. */
 export interface ExitingImage extends ThreadCaller {
   exited: boolean
   readonly root: {
     readonly threads?: OwnerThreads
-    readonly timers?: Pick<OwnerTimerStore, "dropThreadSignals">
+    readonly pendingSignals?: Pick<PendingSignals, "dropThread">
   }
 }
 
@@ -157,7 +157,7 @@ export function announceThreadExit(image: ExitingImage, current: boolean): numbe
   if (!threads) return -ENOSYS
   if (!current || !threads.threadExit(image)) return -ProcessErrno.SRCH
   image.exited = true
-  image.root.timers?.dropThreadSignals(image.key)
+  image.root.pendingSignals?.dropThread(image.key)
   return 0
 }
 

@@ -563,6 +563,9 @@ function inspectAttachTarget(driver: TmpfsDriver, inode: InodeId) {
   if ((inspected.fileSeals & (FileSeal.WRITE | FileSeal.FUTURE_WRITE)) !== 0) {
     throw new VfsErrnoError(Errno.EPERM, "File is sealed against writable MAP_SHARED mappings")
   }
+  if (inspected.semaphore) {
+    throw new VfsErrnoError(Errno.EBUSY, "A named semaphore already holds the file")
+  }
   return inspected
 }
 

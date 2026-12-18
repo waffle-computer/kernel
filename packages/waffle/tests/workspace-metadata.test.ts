@@ -11,6 +11,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 let storage: FakeBrowserStorage
 
@@ -18,9 +19,7 @@ beforeEach(() => {
   storage = installFakeBrowserStorage()
 })
 
-afterEach(() => {
-  storage.restore()
-})
+afterEach(() => storage.retire(), SUBPROCESS_TEST_MS)
 
 function rejection(work: Promise<unknown>): Promise<unknown> {
   return work.then(

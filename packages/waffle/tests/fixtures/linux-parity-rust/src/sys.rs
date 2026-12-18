@@ -26,6 +26,7 @@ pub fn error_name(error: libc::c_int) -> &'static str {
         libc::ENOENT => "ENOENT",
         libc::ENOTTY => "ENOTTY",
         libc::EINVAL => "EINVAL",
+        libc::EMFILE => "EMFILE",
         libc::EIO => "EIO",
         libc::EFAULT => "EFAULT",
         libc::ESRCH => "ESRCH",

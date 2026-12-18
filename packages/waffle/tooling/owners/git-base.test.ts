@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -9,6 +9,12 @@ import { ownersPath, ownersRepositoryPath, parseOwners } from "./map.ts"
 
 /** A hang cap for running the whole owners check, which parses every production file. */
 const CHECK_TIMEOUT_MS = 120_000
+/**
+ * A hang cap for the other tests, which run up to about 30 Git commands one after another. Each
+ * takes milliseconds, but on a loaded machine a start can wait seconds for a core, so Bun's 5 s
+ * default would time Git rather than check the result.
+ */
+setDefaultTimeout(60_000)
 
 const directories: string[] = []
 afterEach(() => {

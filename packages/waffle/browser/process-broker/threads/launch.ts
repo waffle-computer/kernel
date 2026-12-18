@@ -83,8 +83,8 @@ export interface ThreadLaunchHost {
   processMessage(main: RuntimeChild, record: ThreadImageRecord, data: WorkerProcessMessage): void
   /** A thread image reported its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
   processEnded(main: RuntimeChild, data: ThreadProcessEnd): void
-  /** A thread image's Worker failed outside guest code: its process fails. */
-  processFailed(main: RuntimeChild, error: unknown): void
+  /** The Worker of thread `record` failed while it could run guest code. */
+  processFailed(main: RuntimeChild, record: ThreadImageRecord, error: unknown): void
 }
 
 /** The messages by which a thread image reports that its process ended. */
@@ -334,7 +334,7 @@ function publishThreadImage(
         void stopThreadImage(host, main, record).catch((stopError) => host.images.report(stopError))
         return
       }
-      host.processFailed(main, error)
+      host.processFailed(main, record, error)
     },
     publicationFailed: () => abortThreadImage(host, main, record),
   }
