@@ -233,4 +233,35 @@ describe("a reader that frees a few bytes at a time wakes the writer once enough
     expect(second).not.toBe(first)
     expect(scan()).toBe(second)
   })
+
+  test("a watch added while another writer is full gets an edge when that writer closes", () => {
+    const { writers } = open(2)
+    const [full, other] = writers as [PipeEndpoint, PipeEndpoint]
+    const state = new PipeState(other.handle())
+    expect(full.tryWrite([new Uint8Array(CAPACITY)])).toBe(CAPACITY)
+    const before = state.epollState(RIGHT_FD_WRITE)
+    expect(before.mask).toBe(0)
+    full.close()
+    const after = state.epollState(RIGHT_FD_WRITE)
+    expect(after.mask & PollEvent.POLLOUT).not.toBe(0)
+    expect(after.outSeq).not.toBe(before.outSeq)
+  })
+
+  test("pages that only a reader's delivery gives back make an edge between two scans", () => {
+    const { pipe, reader, writer } = open(1, CAPACITY, true)
+    const state = new PipeState(writer.handle())
+    const scan = () => state.epollState(RIGHT_FD_WRITE).outSeq
+    // One delivery holds every shared page a writer may take, and the writer's ring is empty.
+    expect(reader.tryRead([new Uint8Array(CAPACITY)])).toBe(-PipeErrno.AGAIN)
+    expect(writer.tryWrite([new Uint8Array(CAPACITY)])).toBe(CAPACITY)
+    pipe.pumpRelay()
+    expect(pipeSharedPagesInUse(writer.handle()).bytes).toBe(16)
+    const before = scan()
+    // Its two reserved pages take these.
+    expect(writer.tryWrite([new Uint8Array(2 * PIPE_BUF)])).toBe(2 * PIPE_BUF)
+    expect(writer.tryWrite([new Uint8Array(PIPE_BUF)])).toBe(-PipeErrno.AGAIN)
+    expect(take(reader, CAPACITY)).toBe(CAPACITY)
+    expect(writer.readiness().writable).toBe(true)
+    expect(scan()).not.toBe(before)
+  })
 })
