@@ -11,10 +11,10 @@ const UNKNOWN_SYSCALL: libc::c_long = 100_000;
 /// The uid `siginfo_t` names for a signal this process queued. Waffle's pinned libc does not read
 /// it from the kernel's record yet and reports 0.
 fn sender_uid() -> libc::uid_t {
-    if cfg!(target_os = "wasi") {
-        return 0;
+    if cfg!(target_os = "linux") {
+        return unsafe { libc::getuid() };
     }
-    unsafe { libc::getuid() }
+    0
 }
 
 fn value(int: c_int) -> libc::sigval {
