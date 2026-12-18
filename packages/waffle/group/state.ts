@@ -1005,7 +1005,7 @@ export class MemoryGroupOwner {
       const buffer = this.memory.buffer
       const waitable = width === WAIT32_BYTES || width === WAIT64_BYTES
       if (waitable && addr % width === 0 && addr + width <= buffer.byteLength)
-        Atomics.notify(new Int32Array(buffer), addr / Int32Array.BYTES_PER_ELEMENT, Infinity)
+        Atomics.notify(new Int32Array(buffer, addr, 1), 0, Infinity)
       return
     }
   }
