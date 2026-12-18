@@ -20,11 +20,23 @@ interface Handled {
 }
 const handles = (signal: number, flags: number = DispatchFlags.NONE): Handled => ({ signal, flags })
 
+/** The two calls of this process ABI that wait for a program's download. */
+enum Call {
+  EXEC = "exec",
+  EXEC_ACCESS = "exec_access",
+}
+const CALL_WAT: Record<Call, string> = {
+  [Call.EXEC]: `(call $exec (i32.const 1024) (i32.const ${REQUEST.length}))`,
+  [Call.EXEC_ACCESS]: `(call $exec_access
+    (i32.const 300) (i32.const ${TARGET.length}) (i32.const 0) (i32.const 0))`,
+}
+
 /**
- * Handles `handled`, then execs a program that is not downloaded yet. Its handler reports on stdout.
- * Exits with HANDLED_EXIT if the exec returned EINTR.
+ * Handles `handled`, then makes a call that waits for a program's download. Its handler reports on
+ * stdout. Exits with HANDLED_EXIT if the call returned EINTR, with ARRIVED_EXIT if it found the
+ * program.
  */
-function execGuest(handled: readonly Handled[]) {
+function waitingGuest(call: Call, handled: readonly Handled[]) {
   const install = handled.map(
     ({ signal }) =>
       `(drop (call $signal (i32.const ${signal}) (i32.const ${RuntimeSignalMode.HANDLE})))`,
@@ -41,10 +53,13 @@ function execGuest(handled: readonly Handled[]) {
       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
       (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
       (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+      (import "runtime_proc" "exec_access"
+        (func $exec_access (param i32 i32 i32 i32) (result i32)))
       (import "runtime_proc" "claim_signal" (func $claim (param i32) (result i32)))
       (memory (export "memory") 1)
       (data (i32.const 1024) "${REQUEST_WAT}")
       (data (i32.const 200) "${REPORT}")
+      (data (i32.const 300) "${TARGET}")
       (func (export "__waffle_signal_dispatch") (result i32)
         (local $claimed i32)
         (local.set $claimed (call $claim (i32.const 64)))
@@ -55,9 +70,12 @@ function execGuest(handled: readonly Handled[]) {
         ${flags.join("")}
         (i32.const ${DispatchFlags.RAN}))
       (func (export "_start")
+        (local $result i32)
         ${install.join("\n        ")}
-        (if (i32.eq (call $exec (i32.const 1024) (i32.const ${REQUEST.length})) (i32.const -${EINTR}))
+        (local.set $result ${CALL_WAT[call]})
+        (if (i32.eq (local.get $result) (i32.const -${EINTR}))
           (then (call $proc_exit (i32.const ${HANDLED_EXIT}))))
+        (if (i32.eqz (local.get $result)) (then (call $proc_exit (i32.const ${ARRIVED_EXIT}))))
         (call $proc_exit (i32.const 4))))`,
   )
 }
@@ -70,12 +88,12 @@ const arrivedProgram = compileWat(
     (func (export "_start") (call $proc_exit (i32.const ${ARRIVED_EXIT}))))`,
 )
 
-/** A guest whose exec waits for a download that ends only when the test says so. */
-async function waitingExec(handled: readonly Handled[]) {
+/** A guest whose call waits for a download that ends only when the test says so. */
+async function waitingExec(handled: readonly Handled[], call = Call.EXEC) {
   const runtime = createPreview1Runtime()
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
-  const source = await execGuest(handled)
+  const source = await waitingGuest(call, handled)
   const arrived = await arrivedProgram
   await runtime.filesystem.mkdirp("/bin")
   await runtime.filesystem.mkdirp("/lazy")
@@ -182,4 +200,18 @@ test("a download another process waits for outlives the exec that let go of it",
   expect(waiting.downloads.map(({ aborted }) => aborted)).toEqual([false])
   waiting.finish()
   expect((await other).exit).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
+}, 30_000)
+
+test("exec_access goes on after SIGCHLD and ends with SIGINT", async () => {
+  const handled = [handles(Signal.SIGCHLD), handles(Signal.SIGINT)]
+  const kept = await waitingExec(handled, Call.EXEC_ACCESS)
+  await kept.deliver(Signal.SIGCHLD)
+  await Bun.sleep(KEPT_MS)
+  kept.finish()
+  expect(await kept.exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
+  expect(kept.downloads.length).toBe(1)
+
+  const ended = await waitingExec(handled, Call.EXEC_ACCESS)
+  await ended.deliver(Signal.SIGINT)
+  expect(await ended.exit()).toMatchObject({ kind: "exited", code: HANDLED_EXIT })
 }, 30_000)
