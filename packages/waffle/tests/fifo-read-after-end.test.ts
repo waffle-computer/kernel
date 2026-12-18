@@ -3,7 +3,11 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { Errno } from "../vfs/errno.js"
-import { EndpointIoOp } from "../vfs/transport/lane-layout.js"
+import {
+  EndpointIoOp,
+  EndpointReadiness,
+  ENDPOINT_POLL_NBYTES_SHIFT,
+} from "../vfs/transport/lane-layout.js"
 import { PipeRingRelay, pipeReservation } from "../vfs/worker/pipe-ring-relay.js"
 
 // A FIFO's reader stays open past the end of the file. Linux returns 0 only with no writer and no
@@ -40,11 +44,23 @@ async function fifoAtItsEnd() {
     const { res } = await kernel.serve(target, EndpointIoOp.READ, new Uint8Array(0), 8, reply)
     return res > 0n ? new TextDecoder().decode(reply.subarray(0, Number(res))) : Number(res)
   }
+  const poll = async () => {
+    const reply = await kernel.serve(
+      target,
+      EndpointIoOp.POLL,
+      new Uint8Array(0),
+      0,
+      new Uint8Array(0),
+    )
+    const bits = Number(reply.res & ((1n << ENDPOINT_POLL_NBYTES_SHIFT) - 1n))
+    return { bits, nbytes: Number(reply.res >> ENDPOINT_POLL_NBYTES_SHIFT) }
+  }
+  const end = shared.view(pipeReservation(target))
   first.close()
   pipe.pumpRelay()
   expect(pipe.mode).toBe("relay")
   expect(await read()).toBe(0)
-  return { pipe, kernel, target, openWriter, read }
+  return { pipe, kernel, target, end, openWriter, read, poll }
 }
 
 test("a writer that returned and closed again is read before the end shows", async () => {
@@ -101,4 +117,33 @@ test("a read that waits gets the returned writer's bytes", async () => {
   pipe.pumpRelay()
   expect(await waiting).toBe(4)
   expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("late")
+})
+
+test("poll reports no hangup while the returned writer is open", async () => {
+  const { pipe, openWriter, read, poll } = await fifoAtItsEnd()
+  const { READABLE, HANGUP } = EndpointReadiness
+  const atEnd = { bits: READABLE | HANGUP, nbytes: 0 }
+  expect(await poll()).toEqual(atEnd)
+  const writer = await openWriter()
+  // The relay has not run since, so the delivery still stands at the earlier end.
+  expect(await poll()).toEqual({ bits: 0, nbytes: 0 })
+  writer.tryWrite([new TextEncoder().encode("ab")])
+  expect(await poll()).toEqual({ bits: READABLE, nbytes: 2 })
+  writer.close()
+  expect(await poll()).toEqual({ bits: READABLE, nbytes: 2 })
+  expect(await read()).toBe(AGAIN)
+  pipe.pumpRelay()
+  expect(await read()).toBe("ab")
+  expect(await poll()).toEqual(atEnd)
+})
+
+test("a wait for bytes goes on while the returned writer has written nothing", async () => {
+  const { end, openWriter } = await fifoAtItsEnd()
+  const writer = await openWriter()
+  let readable = false
+  const waiting = end.waitReadable().then(() => (readable = true))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(readable).toBe(false)
+  writer.tryWrite([new TextEncoder().encode("a")])
+  await waiting
 })
