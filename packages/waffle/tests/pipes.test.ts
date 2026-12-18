@@ -176,7 +176,7 @@ describe("process pipe endpoints", () => {
   })
 
   test("last reader close immediately gives EPIPE and a hangup, with room still writable", () => {
-    const { controller, reader, writer } = pipe()
+    const { controller, reader, writer } = pipe(8192)
     const duplicate = controller.duplicate(reader)
     reader.close()
     expect(writer.tryWrite([encode.encode("ok")])).toBe(2)
@@ -363,13 +363,14 @@ describe("supervisor-owned multi-reader relay", () => {
 })
 
 test("readiness and transfer load whole 64-bit payload and record page entries", () => {
-  const { reader, writer } = pipe()
+  const { reader, writer } = pipe(8192)
   const handle = writer.handle()
   const { pages, recordPages } = pipes.pipeLayoutOf(handle)
   const payload = ringOffset(handle) + RING_HEADER
   const records = payload + pages * BigInt64Array.BYTES_PER_ELEMENT
   const end = records + recordPages * BigInt64Array.BYTES_PER_ELEMENT
   const reads = new Set<number>()
+  expect(writer.tryWrite([encode.encode("x")])).toBe(1)
   const load = Atomics.load
   Atomics.load = ((view: BigInt64Array, index: number) => {
     const offset = view.byteOffset + index * view.BYTES_PER_ELEMENT
@@ -381,8 +382,8 @@ test("readiness and transfer load whole 64-bit payload and record page entries",
   }) as typeof Atomics.load
   try {
     expect(writer.readiness().writable).toBe(true)
-    expect(reads).toEqual(new Set([payload, records]))
-    expect(writer.tryWrite([encode.encode("x")])).toBe(1)
+    // A write of 4096 bytes would end in the second page.
+    expect(reads).toEqual(new Set([payload + BigInt64Array.BYTES_PER_ELEMENT, records]))
     reads.clear()
     expect(output(reader)).toBe("x")
     expect(reads).toEqual(new Set([payload, records]))
@@ -1065,7 +1066,7 @@ describe("ordered record adversarial boundaries", () => {
   })
 
   test("bounded record metadata applies backpressure even while payload capacity remains", () => {
-    const { reader, writer } = pipe(2048)
+    const { reader, writer } = pipe(8192)
     let committed = 0
     for (let index = 0; index < 1024; index++) committed += writer.tryWrite([encode.encode("x")])
     expect(committed).toBe(1024)

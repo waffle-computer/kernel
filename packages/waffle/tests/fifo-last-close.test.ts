@@ -24,7 +24,7 @@ afterEach(() => {
 })
 
 /** The pipe code of one Worker or the page. */
-type PipeModule = Pick<PipeRealm, "pipes">
+type PipeModule = { readonly pipes: Pick<PipeRealm["pipes"], "PipeController"> }
 
 /** A FIFO in relay mode, with every byte numbered in the order it was accepted. */
 class Fifo {

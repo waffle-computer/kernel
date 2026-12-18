@@ -1,5 +1,5 @@
 // Type-only imports are erased. The command clock precedes every runtime import.
-import type { Browser, BrowserContext } from "playwright"
+import type { Browser, BrowserContext, Page } from "playwright"
 import type { LaunchedBrowserProcesses } from "../testing/browser-processes.js"
 type NavigationObservation = import("./process-navigation-observer.js").NavigationObservation
 
@@ -164,9 +164,35 @@ const interrupt = () => onSignal("SIGINT"),
   terminate = () => onSignal("SIGTERM")
 process.once("SIGINT", interrupt)
 process.once("SIGTERM", terminate)
-const deadline = setTimeout(() => onSignal("deadline exceeded"), 600_000)
+// Both limits only stop a hang. The slowest case seen in CI took 26 s, in Firefox on a slow runner.
+const CASE_LIMIT_MS = 120_000
+const RUN_LIMIT_MS = 600_000
+const deadline = setTimeout(() => {
+  const unfinished = Array.from(browsers, ({ name }) => name).join(", ") || "no engine"
+  onSignal(`its deadline of ${RUN_LIMIT_MS / 1000} s while running ${unfinished}`)
+}, RUN_LIMIT_MS)
 
-async function inPage<T>(browser: Browser, label?: string): Promise<T> {
+/** Fail with the case's name when `work` hangs. Closing the page then stops whatever still runs. */
+async function withinCaseLimit<T>(label: string, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<never>((_, reject) => {
+    const error = new Error(`${label}: still running after ${CASE_LIMIT_MS / 1000} s`)
+    timer = setTimeout(() => reject(error), CASE_LIMIT_MS)
+  })
+  try {
+    return await Promise.race([work, hung])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+type ProcessTests = typeof import("./process-recycling-browser.js")
+
+async function inPage<T>(
+  browser: Browser,
+  run: (page: Page, observation: NavigationObservation) => Promise<T>,
+  label?: string,
+): Promise<T> {
   active()
   const observation = NavigationObservation.begin(browser.browserType().name(), label)
   // Promise ownership is recorded synchronously, before awaiting context creation.
@@ -175,11 +201,12 @@ async function inPage<T>(browser: Browser, label?: string): Promise<T> {
     stopped: false,
   }
   contexts.add(owner)
+  const limited = label ?? "listing the cases"
   try {
-    const context = await owner.creation
+    const context = await withinCaseLimit(limited, owner.creation)
     active()
     observation.observeContext(context)
-    const page = await context.newPage()
+    const page = await withinCaseLimit(limited, context.newPage())
     active()
     observation.observePage(page, `http://127.0.0.1:${server!.port}/`)
     page.on("console", (message) => {
@@ -196,11 +223,7 @@ async function inPage<T>(browser: Browser, label?: string): Promise<T> {
     }
     active()
     observation.record("evaluate-entry")
-    return (await page.evaluate(async (label?: string) => {
-      const modulePath = "/tests.js"
-      const tests = (await import(modulePath)) as typeof import("./process-recycling-browser.js")
-      return label === undefined ? tests.processBrowserCases() : tests.runProcessBrowserCase(label)
-    }, label)) as T
+    return await run(page, observation)
   } catch (error) {
     observation.failed(error)
     throw error
@@ -210,29 +233,78 @@ async function inPage<T>(browser: Browser, label?: string): Promise<T> {
   }
 }
 
-async function runBrowserCases(
+function listPages(page: Page): Promise<string[][]> {
+  return page.evaluate(async () => {
+    const modulePath = "/tests.js"
+    return ((await import(modulePath)) as ProcessTests).processBrowserPages()
+  })
+}
+
+function runCase(page: Page, label: string): Promise<string> {
+  const run = page.evaluate(async (label) => {
+    const modulePath = "/tests.js"
+    return ((await import(modulePath)) as ProcessTests).runProcessBrowserCase(label)
+  }, label)
+  return withinCaseLimit(label, run)
+}
+
+/**
+ * Run cases that share a page, and return how many passed. After a case that fails or hangs, the
+ * next one gets a new page, so it cannot change the result of the cases after it.
+ */
+async function runSharedPage(
   browser: Browser,
   name: Engine,
   labels: readonly string[],
   failures: string[],
-): Promise<void> {
-  let passed = 0
-  for (const label of labels) {
+): Promise<number> {
+  let next = 0
+  let failed = 0
+  const runRemaining = async (page: Page, observation: NavigationObservation) => {
+    for (; next < labels.length; next++) {
+      active()
+      observation.startCase(labels[next]!)
+      await runCase(page, labels[next]!)
+      console.log(`  PASS ${name}: ${labels[next]}`)
+    }
+  }
+  while (next < labels.length) {
     active()
     try {
-      await inPage<string>(browser, label)
-      passed++
-      console.log(`  PASS ${name}: ${label}`)
+      await inPage(browser, runRemaining, labels[next])
     } catch (error) {
       const detail =
         error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error)
-      failures.push(`${name}: ${label}\n${detail}`)
+      failures.push(`${name}: ${labels[next]}\n${detail}`)
       console.error(`  FAIL ${failures.at(-1)}`)
+      failed++
+      next++
     }
   }
+  return labels.length - failed
+}
+
+async function runBrowserCases(
+  browser: Browser,
+  name: Engine,
+  pages: readonly (readonly string[])[],
+  failures: string[],
+): Promise<void> {
+  let passed = 0
+  for (const labels of pages) passed += await runSharedPage(browser, name, labels, failures)
   console.log(
-    `${name} ${browser.version()}: ${passed}/${labels.length} process browser cases passed`,
+    `${name} ${browser.version()}: ${passed}/${pages.flat().length} process browser cases passed`,
   )
+}
+
+/** The pages to run, with only the cases that PROCESS_TEST_FILTER selects. */
+async function selectedPages(browser: Browser): Promise<string[][]> {
+  const filter = process.env.PROCESS_TEST_FILTER ?? ""
+  const pages = (await inPage(browser, listPages))
+    .map((labels) => labels.filter((label) => label.includes(filter)))
+    .filter((labels) => labels.length)
+  if (!pages.length) throw new Error(`No process cases match ${JSON.stringify(filter)}`)
+  return pages
 }
 
 async function runEngine(name: Engine, failures: string[]): Promise<void> {
@@ -259,14 +331,7 @@ async function runEngine(name: Engine, failures: string[]): Promise<void> {
     const browser = await owner.creation
     active()
     observeNavigationBrowser(browser)
-    const listed = await inPage<string[]>(browser)
-    const labels = listed.filter(
-      (label) =>
-        !process.env.PROCESS_TEST_FILTER || label.includes(process.env.PROCESS_TEST_FILTER),
-    )
-    if (!labels.length)
-      throw new Error(`No process cases match ${JSON.stringify(process.env.PROCESS_TEST_FILTER)}`)
-    await runBrowserCases(browser, name, labels, failures)
+    await runBrowserCases(browser, name, await selectedPages(browser), failures)
   } catch (error) {
     failNavigationEngine(error)
     failures.push(`${name} setup: ${String(error)}`)

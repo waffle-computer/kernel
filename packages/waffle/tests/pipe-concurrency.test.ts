@@ -113,13 +113,19 @@ test("a stopped non-writer cannot release an untracked producer or its waiters",
 for (const pollFirst of [true, false]) {
   test(`a failed 4 KiB write wakes the ${pollFirst ? "poller" : "10-byte writer"} that first marked contention`, async () => {
     const { writer, ring } = fixture()
-    // Leave one byte after the retry, so the poller still sees space if it wakes second.
+    // Room for the 10-byte retry, but not for the failed write.
     expect(writer.tryWrite([new Uint8Array(4085)])).toBe(4085)
     const realm = new PipeRealm()
     const remote = realm.pipes.attachPipeEndpoint(tracked(writer))
     const small = attachPipeEndpoint(tracked(writer))
     const bytes = new Uint8Array(10)
-    let poll: Promise<void> | undefined
+    /** A poll, then the wait until something changes the pipe. */
+    const pollAndWait = () => {
+      const observed = Atomics.load(writer.notification, 0)
+      expect(writer.readiness().writable).toBe(false)
+      return Promise.resolve(Atomics.waitAsync(writer.notification, 0, observed).value)
+    }
+    let poll: Promise<string> | undefined
     let retry: Promise<number> | undefined
     const cas = realm.atomics.compareExchange
     // Pause immediately after taking WRITING, before the producer discovers the short space.
@@ -137,7 +143,7 @@ for (const pollFirst of [true, false]) {
       )
         return previous
       if (pollFirst) {
-        poll = writer.waitWritable()
+        poll = pollAndWait()
         expect(Atomics.load(ring.epoch, 0) & BigInt(EPOCH_CONTENDED)).not.toBe(0n)
       }
       const observed = Atomics.load(writer.notification, 0)
@@ -146,15 +152,14 @@ for (const pollFirst of [true, false]) {
       const wait = Atomics.waitAsync(writer.notification, 0, observed)
       expect(wait.async).toBe(true)
       retry = Promise.resolve(wait.value).then(() => small.tryWrite([bytes]))
-      if (!pollFirst) poll = writer.waitWritable()
-      expect(writer.readiness().writable).toBe(false)
+      if (!pollFirst) poll = pollAndWait()
       return previous
     }) as typeof cas
     expect(remote.tryWrite([new Uint8Array(4096)])).toBe(-PipeErrno.AGAIN)
     expect(poll).toBeDefined()
     expect(retry).toBeDefined()
     expect(await retry).toBe(10)
-    await poll
+    expect(await poll).toBe("ok")
     expect(Atomics.load(ring.epoch, 0)).toBe(0n)
   })
 }

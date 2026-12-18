@@ -1,6 +1,7 @@
 // `runtime_proc.ppoll`: `poll_oneoff` under a temporary signal mask, for libc's `ppoll` and
 // `pselect`. See docs/host-abi.md#masked-poll.
 import { EFAULT, EINTR, SUCCESS } from "../../core/control/errno.js"
+import { forgetHandlerError } from "../../core/control/handler-error.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import type { WasiState } from "../../core/wasi/constants.js"
 import {
@@ -50,6 +51,7 @@ export function runMaskedPoll(
   neventsPtr: number,
   sigmaskPtr: number,
 ): number {
+  forgetHandlerError()
   const prepared = preparePollOneoff(state, inPtr, outPtr, nsubs, neventsPtr)
   if (typeof prepared === "number") return -prepared
   const tempMask = readPollMask(state, sigmaskPtr)

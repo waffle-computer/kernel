@@ -3,8 +3,8 @@ import { runExecIntegration, type ExecIntegrationMode } from "./fixtures/exec-in
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { browserStartupPool } from "./startup-pool-browser.js"
-import { wasiWorkerCases } from "./fixtures/process-recycling-wasi-cases.js"
-import type { WasiWorkerReply } from "./fixtures/process-recycling-wasi-worker.js"
+import { sharedPageLabels, wasiWorkerCases } from "./fixtures/process-recycling-wasi-cases.js"
+import { runInWasiWorker } from "./fixtures/process-recycling-wasi-page.js"
 import {
   browserQuietStartFailure,
   type QuietFailureStage,
@@ -890,27 +890,12 @@ const execCases: BrowserCase[] = (
     console.log("waffle-exec " + JSON.stringify(report))
   },
 }))
-// Synchronous test-filesystem calls Atomics.wait, which browsers allow only off the page thread.
-async function runInWasiWorker(label: string): Promise<void> {
-  const worker = new Worker("/process-recycling-wasi-worker.js", { type: "module" })
-  try {
-    const reply = new Promise<WasiWorkerReply>((resolve, reject) => {
-      worker.onmessage = ({ data }: MessageEvent<WasiWorkerReply>) => resolve(data)
-      worker.onerror = (event) => reject(new Error(event.message || `${label}: WASI Worker failed`))
-    })
-    worker.postMessage({ label })
-    const result = await reply
-    if (!result.ok) throw new Error(`${label}: ${result.error}`)
-  } finally {
-    worker.terminate()
-  }
-}
 const cases: BrowserCase[] = quietFailureCases.concat(
   execCases,
   wasiWorkerCases.map(({ label }) => ({
     label,
     standalone: true,
-    run: () => runInWasiWorker(label),
+    run: () => runInWasiWorker(label, sharedPageLabels.includes(label)),
   })),
   [
     {
@@ -1775,6 +1760,12 @@ async function rejectsProcess(action: () => Promise<unknown>, label: string): Pr
 
 export function processBrowserCases(): string[] {
   return cases.map((test) => test.label)
+}
+/** Every case, grouped by page: the shared page first, then one page for each other case. */
+export function processBrowserPages(): string[][] {
+  const shared = new Set(sharedPageLabels)
+  const alone = processBrowserCases().filter((label) => !shared.has(label))
+  return [Array.from(shared)].concat(alone.map((label) => [label]))
 }
 /** @browserEntry Called outside the import graph by generated pages or compiler probes. */
 export async function runProcessBrowserCase(label: string): Promise<string> {

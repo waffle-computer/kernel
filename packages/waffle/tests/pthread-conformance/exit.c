@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "fixture.h"
 #include <limits.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <semaphore.h>
@@ -332,6 +333,94 @@ static void default_acts(char *program) {
   say("child ended by signal %d\n", WTERMSIG(status));
 }
 
+// A handler that ends its thread or the process instead of returning to the wait it interrupted.
+enum { handler_status = 41 };
+static const char *const wait_names[] = {"ppoll", "read", "sem_wait"};
+enum { WAITS = sizeof wait_names / sizeof *wait_names };
+static int idle_pipe[2];
+static sem_t idle;
+
+static sigset_t users(void) {
+  sigset_t set;
+  REQUIRE(!sigemptyset(&set) && !sigaddset(&set, SIGUSR1) && !sigaddset(&set, SIGUSR2));
+  return set;
+}
+
+// Only ppoll's own mask lets SIGUSR1 in; the other waits run with it unblocked.
+static void wait_for_handler(int wait) {
+  char c;
+  sigset_t set = users(), none;
+  struct pollfd entry = {.fd = idle_pipe[0], .events = POLLIN};
+  REQUIRE(!pthread_sigmask(SIG_BLOCK, &set, NULL) && !sigemptyset(&none));
+  if (wait) {
+    REQUIRE(!sigdelset(&set, SIGUSR2));
+    REQUIRE(!pthread_sigmask(SIG_UNBLOCK, &set, NULL));
+  }
+  REQUIRE(!sem_post(&ready));
+  if (wait == 0) ppoll(&entry, 1, NULL, &none);
+  if (wait == 1) REQUIRE(read(idle_pipe[0], &c, 1) < 0);
+  if (wait == 2) sem_wait(&idle);
+  say("%s returned\n", wait_names[wait]);
+  _exit(2);
+}
+
+static void ends_thread(int sig) {
+  (void)sig;
+  pthread_exit(&token);
+}
+
+static void ends_process(int sig) {
+  (void)sig;
+  exit(handler_status);
+}
+
+static void handle_usr1(void (*handler)(int)) {
+  struct sigaction action = {.sa_handler = handler};
+  REQUIRE(!sigemptyset(&action.sa_mask) && !sigaction(SIGUSR1, &action, NULL));
+  REQUIRE(!pipe(idle_pipe) && !sem_init(&ready, 0, 0) && !sem_init(&idle, 0, 0));
+}
+
+// The handler ran under ppoll's mask, which its thread keeps: nothing restored the caller's.
+static void says_mask(void *name) {
+  sigset_t set;
+  REQUIRE(!pthread_sigmask(SIG_BLOCK, NULL, &set));
+  say("%s: SIGUSR2 %s\n", (char *)name, sigismember(&set, SIGUSR2) ? "blocked" : "unblocked");
+}
+
+static void *left_by_handler(void *arg) {
+  int wait = (int)(intptr_t)arg;
+  pthread_cleanup_push(says_mask, (void *)wait_names[wait]);
+  wait_for_handler(wait);
+  pthread_cleanup_pop(0);
+  return NULL;
+}
+
+static void signal_ends_threads(void) {
+  handle_usr1(ends_thread);
+  for (int wait = 0; wait < WAITS; ++wait) {
+    pthread_t thread = start(left_by_handler, (void *)(intptr_t)wait);
+    REQUIRE(!sem_wait(&ready) && !pthread_kill(thread, SIGUSR1));
+    REQUIRE(join(thread) == &token);
+  }
+  say("%d threads left by their handlers\n", WAITS);
+}
+
+static void *signals_main(void *arg) {
+  REQUIRE(!sem_wait(&ready) && !pthread_kill(main_id, SIGUSR1));
+  return arg;
+}
+
+static void signal_ends_process(const char *name) {
+  int wait = 0;
+  while (strcmp(wait_names[wait], name)) REQUIRE(++wait < WAITS);
+  handle_usr1(ends_process);
+  REQUIRE(!atexit(finish));
+  REQUIRE(fputs("flushed", stdout) >= 0);
+  main_id = pthread_self();
+  start(signals_main, NULL);
+  wait_for_handler(wait);
+}
+
 #ifdef __wasi__
 static void recursive(void *arg) {
   say("recursive\n");
@@ -367,6 +456,8 @@ int main(int argc, char **argv) {
   if (!strcmp(mode, "worker")) worker_exit();
   if (!strcmp(mode, "race")) race(argv[0]);
   if (!strcmp(mode, "default")) default_acts(argv[0]);
+  else if (!strcmp(mode, "signaled")) signal_ends_threads();
+  else if (!strncmp(mode, "exit-", 5)) signal_ends_process(mode + 5);
   else if (!strcmp(mode, "values")) returns();
   else if (!strcmp(mode, "handlers")) handlers();
   else if (!strcmp(mode, "pre") || !strcmp(mode, "before") || !strcmp(mode, "after")) detach(mode);
