@@ -2999,6 +2999,7 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "libc-posix-wiring",
     "libc-proc",
     "libc-pipe-fstat",
+    "libc-fifo-reopen",
     "libc-descriptor-io",
     "libc-pipe-writable",
     "libc-socket-poll",

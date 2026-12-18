@@ -127,6 +127,12 @@ test("a run that passes keeps its exit code and retires the children its tests l
   expect(readdirSync(reported.temp)).toEqual([])
 }, 60_000)
 
+test("a test slower than Bun's default limit passes", async () => {
+  const reported = start("stall-slow.fixture.ts", "300")
+  expect(await reported.run.exited).toBe(0)
+  expect(await reported.output()).toContain("1 pass")
+}, 60_000)
+
 test.skipIf(!linux)(
   "each test owns the commands it starts as it would under a plain bun test",
   async () => {

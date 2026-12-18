@@ -244,11 +244,29 @@ for (const stage of [
       await f.broker.retireCommandRoot(f.root)
       expect(f.calls).toEqual([])
       expect(Array.from(f.supervisor.table.values())).toEqual([])
+      // The refused child is the stop's own doing, not a failure to report.
+      expect(f.diagnostics).toEqual([])
     } finally {
       await f.close()
     }
   })
 }
+
+test("a child refused while its command goes on is reported", async () => {
+  const refusal = new Error("spawned attach refused")
+  const f = await fixture({ spawned: { attach: () => Promise.reject(refusal) } })
+  try {
+    const child = await f.commit()
+    await f.owner.deliver()
+    await until(() => f.diagnostics.length > 0)
+    expect(f.diagnostics).toEqual([refusal])
+    const { outcome } = workerProcessState(child.transport).signals
+    expect(readOutcome(outcome)).toMatchObject({ kind: "start-failed" })
+    expect(f.calls).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
 
 for (const location of ["direct rejection", "queued rejection"] as const) {
   test(`command cleanup retains the failed transfer from ${location}`, async () => {

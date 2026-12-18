@@ -134,6 +134,11 @@ export class CommandScopes {
     return scope !== undefined && this.commandAdmissionClosed(scope)
   }
 
+  /** Whether `transport`'s command was asked to stop. A failed cleanup also closes admission. */
+  stopped(transport: WorkerProcessTransport): boolean {
+    return this.commandScope(transport)?.stopped ?? false
+  }
+
   *cleanupFences(): Iterable<{ pending: Promise<unknown>; failure(): Error | undefined }> {
     for (const scope of this.#roots.values()) {
       yield {
