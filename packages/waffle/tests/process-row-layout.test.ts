@@ -12,9 +12,10 @@ import {
   PROCESS_ARBITER,
   PROCESS_CONTEXT,
   PROCESS_CTTY,
-  PROCESS_USER_TICKS,
-  PROCESS_CHILD_TICKS,
-  SLOT_USER_TICKS,
+  PROCESS_CPU,
+  PROCESS_CHILD_CPU,
+  PROCESS_EXEC_THREAD_CPU,
+  SLOT_CPU,
   PROCESS_MEMORY_PAGES,
   PROCESS_RUN_STATE,
   PROCESS_WORDS,
@@ -26,15 +27,16 @@ import { createDirectory } from "../proc/directory/state.js"
 /** The default directory capacity a runtime root gets. */
 const ROOT_CAPACITY = 1024
 
-test("the process row includes run state, image context, linear memory, terminal, CPU ticks and secondary task ids", () => {
+test("the process row includes run state, image context, linear memory, terminal, CPU time and secondary task ids", () => {
   expect(PROCESS_RUN_STATE).toBe(PROCESS_ARBITER + 1)
   expect(PROCESS_CONTEXT).toBe(PROCESS_ARBITER + 2)
   expect(PROCESS_MEMORY_PAGES).toBe(PROCESS_CONTEXT + 1)
   expect(PROCESS_CTTY).toBe(PROCESS_MEMORY_PAGES + 1)
-  expect(PROCESS_USER_TICKS).toBe(PROCESS_CTTY + 1)
-  expect(PROCESS_CHILD_TICKS).toBe(PROCESS_USER_TICKS + 1)
-  expect(SLOT_USER_TICKS).toBe(PROCESS_CHILD_TICKS + 1)
-  expect(PROCESS_THREAD_IDS).toBe(SLOT_USER_TICKS + 1)
+  expect(PROCESS_CPU).toBe(PROCESS_CTTY + 1)
+  expect(PROCESS_CHILD_CPU).toBe(PROCESS_CPU + 1)
+  expect(PROCESS_EXEC_THREAD_CPU).toBe(PROCESS_CHILD_CPU + 1)
+  expect(SLOT_CPU).toBe(PROCESS_EXEC_THREAD_CPU + 1)
+  expect(PROCESS_THREAD_IDS).toBe(SLOT_CPU + 1)
   expect(PROCESS_WORDS).toBe(PROCESS_THREAD_IDS + MAX_PROCESS_THREADS)
   expect(PROCESS_WORDS - PROCESS_THREAD_IDS).toBe(MAX_PROCESS_THREADS)
 })
@@ -42,7 +44,7 @@ test("the process row includes run state, image context, linear memory, terminal
 test("a root's directory is declared and charged at the width the row layout gives it", () => {
   const declared = HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8
   // One eight-byte task id per secondary thread in each row: 32 ids cost 256 KiB per default root.
-  expect(declared).toBe(9_551_912)
+  expect(declared).toBe(9_560_104)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

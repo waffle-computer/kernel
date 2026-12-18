@@ -52,3 +52,23 @@ test("waitTaskTurn lets a timer run even when every wait has already settled", a
     await waitTaskTurn({ async: false, value: "not-equal" })
   expect(fired).toBe(true)
 })
+
+test("a loop that yields after each slow pass lets other tasks through", async () => {
+  const PASSES = 100
+  let timers = 0
+  let messages = 0
+  const channel = new MessageChannel()
+  channel.port1.onmessage = () => messages++
+  const timer = setInterval(() => timers++, 0)
+  for (let pass = 0; pass < PASSES; pass++) {
+    channel.port2.postMessage(null)
+    const until = performance.now() + 1
+    while (performance.now() < until);
+    await yieldTask()
+  }
+  const seen = { timers, messages }
+  clearInterval(timer)
+  channel.port1.close()
+  expect(seen.timers).toBeGreaterThan(PASSES / 4)
+  expect(seen.messages).toBeGreaterThan(PASSES / 4)
+})

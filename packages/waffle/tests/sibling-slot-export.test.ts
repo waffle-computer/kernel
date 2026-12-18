@@ -186,7 +186,7 @@ test("an exact spawn from lane B carries a descriptor only lane A opened, at its
 test("an exact exec from lane B keeps a descriptor only lane A opened, at its number", async () => {
   await withSiblingLanes(async (_a, b) => {
     const posted: WorkerProcessMessage[] = []
-    processClient(b, posted).exec(PID, request())
+    processClient(b, posted).exec(PID, request(), 0)
     const message = posted[0] as Extract<WorkerProcessMessage, { operation: "exec" }>
     expect(message.transport.bindings.map((binding) => binding.fd)).toContain(SIBLING_FD)
     await landImage(b, message.transport.bindings, message.transport.resources, expectSiblingFile)
@@ -229,7 +229,7 @@ test("an exact exec from lane B refuses lane A's callback stdio and leaves the i
     const handoff = commandExecTransfer(transport)!
     const before = Atomics.load(handoff.cells, 0)
     const posted: WorkerProcessMessage[] = []
-    expectNotSupported(() => processClient(b, posted, transport).exec(PID, request()))
+    expectNotSupported(() => processClient(b, posted, transport).exec(PID, request(), 0))
     expect(posted).toEqual([])
     expect(Atomics.load(handoff.cells, 0)).toBe(before)
     expect(b.wasi.descriptors.get(0)).toBeDefined()

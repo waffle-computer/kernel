@@ -449,6 +449,7 @@ export const KernelRequestType = objectFreeze({
   END_PARKED_WAITS: "endParkedWaits",
   PARK_STORAGE: "parkStorage",
   REATTACH_STORAGE: "reattachStorage",
+  CHECK_STORAGE: "checkStorage",
   SERVE_KERNEL_ENDPOINTS: "serveKernelEndpoints",
   ANSWER_PAGE_REQUEST: "answerPageRequest",
   DETACH_PRODUCER_MEMORY: "detachProducerMemory",
@@ -1136,6 +1137,11 @@ export type KernelWorkerRequest =
    * notification with its reason. Cancels a park that has not detached yet.
    */
   | { readonly id: number; readonly type: typeof KernelRequestType.REATTACH_STORAGE }
+  /**
+   * Read whether every OPFS volume's storage is still its own. A volume that cannot tell, as while
+   * parked, says nothing. One whose storage is gone fails this request and notifies `owner-lost`.
+   */
+  | { readonly id: number; readonly type: typeof KernelRequestType.CHECK_STORAGE }
   | { readonly id: number; readonly type: typeof KernelRequestType.DISPOSE }
 
 /** The kernel requests whose `type` is one of `T`. */

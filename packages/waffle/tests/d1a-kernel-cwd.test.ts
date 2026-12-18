@@ -708,13 +708,17 @@ describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
       prepareExec: () => ({ data: {} }),
     })
 
-    const completion = childClient.exec(childPid, {
-      executable: "/bin/next",
-      argv: ["/bin/next"],
-      env: {},
-      cwd: "/next",
-      fds: [],
-    })
+    const completion = childClient.exec(
+      childPid,
+      {
+        executable: "/bin/next",
+        argv: ["/bin/next"],
+        env: {},
+        cwd: "/next",
+        fds: [],
+      },
+      0,
+    )
     for (const notice of childNotices) sourceWorker.emit(notice)
     for (let i = 0; i < 100 && !guestWorkers[1]?.request; i++) {
       await new Promise((resolve) => setTimeout(resolve, 5))
