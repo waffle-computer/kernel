@@ -155,7 +155,8 @@ An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` 
 one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
 covers detached volumes too. Called while the last close is still saving one, it waits for that
 commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
-next one does, once, whatever the close itself reported.
+next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
+that already failed with the same cause does not count, so you can hear of one failure twice.
 
 ## When storage is full
 
