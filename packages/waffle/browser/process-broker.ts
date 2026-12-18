@@ -55,7 +55,7 @@ import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
-import { yieldTask } from "./yield-task.js"
+import { yieldTask } from "../proc/supervisor/task-turn.js"
 import { type ProcessStartState } from "./process-start.js"
 import { snapshotHostIdentity, type RuntimeHostIdentity } from "./process-context.js"
 import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state.js"
@@ -1157,7 +1157,6 @@ export class BrowserProcessBroker {
           sourceImage: this.images.ownerImageKey(senderPid) ?? this.owners.imageKey(senderPid),
           registry: this.options.registry,
           executableName: (pid, name) => this.images.executableName(pid, name),
-          graphicsEligible: this.options.table.get(senderPid)?.commandGraphics?.active,
           commandPrograms: (rootPid) =>
             this.options.table.get(senderPid)?.commandPrograms ??
             this.commands.programsFor(rootPid),

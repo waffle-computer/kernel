@@ -24,7 +24,7 @@ import {
   pipePause,
   typedArrayLength,
 } from "./intrinsics.ts"
-import type { Readiness, Stream } from "../core/descriptors.js"
+import type { HoldWhile, Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
@@ -80,6 +80,7 @@ import {
   pipeSpace,
   stampPipeLayout,
 } from "./pipe/ring.js"
+import { blockOnPipe } from "./pipe/blocking.js"
 import { availableBytes, ringFind, ringForEach, ringReduce, ringSome } from "./pipe/ring-list.js"
 
 export { PipeErrno } from "./pipe/control.js"
@@ -240,6 +241,8 @@ export class PipeState {
   readonly reservationOwner: number
   private lastReader = 0
   private lastWriter?: Ring
+  /** The last `writableEdges`, and whether the next writable scan is one whatever happened. */
+  private readonly writeEdge = { count: 0, due: false, attempts: 0, consumed: 0 }
   readonly checkActive?: () => void
   readonly interrupted?: () => boolean
   readonly sharedDirectoryWake: boolean
@@ -447,7 +450,7 @@ export class PipeState {
   }
   /**
    * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
-   * `outSeq = sum of writer committedReadCursors`, `errHupSeq = pipe-wide closed/hangup/gen bits`).
+   * `outSeq = times the write end became writable`, `errHupSeq = pipe-wide closed/hangup/gen bits`).
    */
   epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
     const hideHangup = fifo?.hideHangup === true
@@ -457,6 +460,7 @@ export class PipeState {
     let inSeq = 0
     let outSeq = 0
     const disposed = this.disposed
+    const attempts = low(atomicsLoad(this.sequence, 0))
     const gen = atomicsLoad(this.control, PipeControl.GENERATION) & PIPE_CLOSED_GEN_MASK
     let bits = 0
     if (disposed) bits |= PipeClosedBit.DISPOSED
@@ -481,7 +485,7 @@ export class PipeState {
     }
 
     if (canWrite) {
-      const { anyFull, readCursorSum } = this.writerEpollStats()
+      const { anyFull, consumed } = this.writerEpollStats()
       const readers = this.hasReaders()
       const rawHangup = disposed || (!readers && this.readerHangup())
       const hangup = hideHangup ? false : rawHangup
@@ -492,7 +496,8 @@ export class PipeState {
         nbytes: 0,
       })
       mask |= canRead ? writeMask & PollEvent.POLLOUT : writeMask
-      outSeq = readCursorSum
+      // Not `hangup`: whether a watch hides it must not look like a change of the pipe.
+      outSeq = this.writableEdges((readers || rawHangup) && !anyFull, attempts, consumed)
     }
 
     return { mask, inSeq, outSeq, errHupSeq }
@@ -510,18 +515,45 @@ export class PipeState {
     return this.eof()
   }
 
-  private writerEpollStats(): { readonly anyFull: boolean; readonly readCursorSum: number } {
+  /** Whether a live writer's ring is full, and the sum of every ring's consumed cursor. A slot that
+   * was ever owned keeps an owner, so one without has no bytes to count. */
+  private writerEpollStats(): { readonly anyFull: boolean; readonly consumed: number } {
     let anyFull = false
-    let readCursorSum = 0
+    let consumed = 0
+    for (let i = 0; i < this.readers.length; i++) {
+      const ring = this.readers[i]!
+      if (ring.owner !== RING_UNOWNED) consumed = (consumed + low(ring.load(1))) | 0
+    }
     for (let i = 0; i < this.writers.length; i++) {
       const ring = this.writers[i]!
-      readCursorSum = (readCursorSum + low(ring.load(1))) | 0
       const pid = ring.owner
+      if (pid === RING_UNOWNED) continue
+      consumed = (consumed + low(ring.load(1))) | 0
       const liveWriter =
         pid > 0 && ring.references > 0 && !ring.closed && !this.registry?.isRevoked(pid)
       if (liveWriter && !ring.writable) anyFull = true
     }
-    return { anyFull, readCursorSum }
+    return { anyFull, consumed }
+  }
+
+  /**
+   * How many times a scan found the write end writable again. Linux wakes writers only when a read
+   * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled
+   * and drained between two scans was never seen full: bytes written to and read from it since the
+   * last edge stand for that. `attempts` and `consumed` were read before `writable`.
+   */
+  private writableEdges(writable: boolean, attempts: number, consumed: number): number {
+    const edge = this.writeEdge
+    if (!writable) {
+      edge.due = true
+      return edge.count
+    }
+    if (!edge.due && (attempts === edge.attempts || consumed === edge.consumed)) return edge.count
+    edge.due = false
+    edge.attempts = attempts
+    edge.consumed = consumed
+    edge.count = (edge.count + 1) | 0
+    return edge.count
   }
 
   private readerPending(ring: Ring): boolean {
@@ -1346,22 +1378,11 @@ export class PipeEndpoint implements Stream {
     if (this.state.relay) this.state.signal()
   }
 
-  read(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryRead(chunks))
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number {
+    return blockOnPipe(this.notification, this.state, () => this.tryRead(chunks), held)
   }
-  write(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryWrite(chunks))
-  }
-  private block(operation: () => number): number {
-    for (;;) {
-      const observed = atomicsLoad(this.notification, 0)
-      this.state.checkActive?.()
-      const result = operation()
-      if (result !== -PipeErrno.AGAIN) return result
-      if (this.state.interrupted?.()) return -PipeErrno.INTR
-      if (this.state.sharedDirectoryWake) atomicsWait(this.notification, 0, observed)
-      else atomicsWait(this.notification, 0, observed, 10)
-    }
+  write(chunks: readonly Uint8Array[], held?: HoldWhile): number {
+    return blockOnPipe(this.notification, this.state, () => this.tryWrite(chunks), held)
   }
   readiness(): Readiness {
     if (!this.live) return this.closedReadiness()
@@ -1431,7 +1452,8 @@ export class PipeEndpoint implements Stream {
 /** Supervisor control plane. Source and delivery rings are in a bounded shared directory, so
  * synchronous fd_read sees newly inherited writers without needing MessagePort dispatch.
  * Rings page their storage from one pool per pipe, so the defaults reserve about 266 KB per
- * pipe whatever the slot count; see pipeReservationBytes(). Atomic writes are <=4096 bytes (or capacity in tiny configured rings). Reuse advances a
+ * pipe whatever the slot count; see pipeReservationBytes(). Atomic writes are at most
+ * PIPE_BUF bytes (or capacity in tiny configured rings). Reuse advances a
  * finite incarnation only after all synchronous mutations of the old incarnation leave.
  */
 export class PipeController {

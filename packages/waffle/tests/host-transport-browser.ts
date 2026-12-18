@@ -177,7 +177,7 @@ export async function hostTransportUsesNativeChannels(): Promise<void> {
     check(filesystemTransport, "runtime did not start its filesystem transport")
     await filesystemLanes(runtime, filesystemTransport)
     await runtimeView(runtime)
-    const { yieldTask } = await import("../browser/yield-task.js")
+    const { yieldTask } = await import("../proc/supervisor/task-turn.js")
     await yieldTask()
     await notificationRoundTrip()
     await listenRoundTrip(runtime)

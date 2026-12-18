@@ -39,6 +39,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-proc",
       "libc-pipe-fstat",
       "libc-descriptor-io",
+      "libc-pipe-writable",
       "libc-socket-poll",
       "libc-socket-unconnected",
       "libc-socket-refused-connect",
@@ -51,6 +52,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-clock-parity",
       "libc-resource-limits",
       "libc-ppoll",
+      "libc-sched-parity",
     ],
   },
   {

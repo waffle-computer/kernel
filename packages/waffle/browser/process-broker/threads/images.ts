@@ -8,6 +8,7 @@ import {
   SharedMemoryRefusalKind,
 } from "../../../memory/shared-memory-refusal.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
+import { outOfMemory } from "../../../proc/start-failure.ts"
 import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
 
 /** A thread image the page built but has not yet bound to its owner reservation. */
@@ -93,7 +94,7 @@ interface Launch {
 
 /** The ledger or the platform had no room for the image's memory; a stop can make room. */
 function noRoom(error: unknown): boolean {
-  if (error instanceof RangeError) return true
+  if (outOfMemory(error)) return true
   if (!(error instanceof SharedMemoryAdmissionError)) return false
   return error.refusal.kind !== SharedMemoryRefusalKind.CONFIGURATION
 }

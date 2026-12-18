@@ -6,16 +6,19 @@ import {
   ENOSYS,
   ENOTCAPABLE,
   EPERM,
+  ESTALE,
 } from "../../core/control/errno.js"
+import { descriptorHandle } from "../../core/descriptor-binding.js"
 import {
   descriptorKernelFd,
   descriptorSlotIncarnation,
+  MAX_REPLACEMENTS_FOLLOWED,
   type Descriptor,
 } from "../../core/descriptors.js"
-import type { EpollWaitPollResult, EventFdFileSystem } from "../../core/filesystem.js"
+import type { EpollWaitPollResult, EventFdFileSystem, FileHandle } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
-import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
+import { isOpenedDescriptor, openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
 import {
   EPOLL_EVENT_BYTES,
@@ -48,6 +51,7 @@ import {
 import { SignalClaim, claimedSignalPending } from "../signals.js"
 import {
   createEpollStream,
+  holdEventDescription,
   installCreatedEventStream,
   isEpollStream,
   selectEventWaitWord,
@@ -67,6 +71,7 @@ export interface EpollAbiHost extends EventAbiHost {
 }
 
 interface ResolvedEpollFd {
+  readonly handle: FileHandle
   readonly kernelFd: number
   readonly incarnation: number
 }
@@ -126,22 +131,45 @@ export function runEpollCtl(
 
   // Step 2: borrow epfd and targetFd (EBADF).
   if (epfd < 0 || targetFd < 0) return -EBADF
-  const epEntry = openedDescriptor(host.descriptors, epfd >>> 0)
-  if (!epEntry) return -EBADF
-  // A path-only target is EBADF, as Linux's `fdget` hides an `O_PATH` file.
-  const targetEntry = openedDescriptor(host.descriptors, targetFd >>> 0)
-  if (!targetEntry) return -EBADF
+  const { descriptors } = host
+  const request = { op: op | 0, eventsMask, data }
+  for (let replaced = 0; replaced < MAX_REPLACEMENTS_FOLLOWED; replaced++) {
+    const epEntry = openedDescriptor(descriptors, epfd >>> 0)
+    if (!epEntry) return -EBADF
+    // A path-only target is EBADF, as Linux's `fdget` hides an `O_PATH` file.
+    const targetEntry = openedDescriptor(descriptors, targetFd >>> 0)
+    if (!targetEntry) return -EBADF
+    const result = epollCtlSelected(events, epEntry, targetEntry, request)
+    if (result !== -ESTALE) return result
+    // Another thread replaced one of the two, so nothing changed. Look that one up again.
+    descriptors.forgetReplaced(epfd >>> 0, epEntry)
+    descriptors.forgetReplaced(targetFd >>> 0, targetEntry)
+  }
+  return -EBADF
+}
 
+interface EpollCtlRequest {
+  readonly op: number
+  readonly eventsMask: number
+  readonly data: bigint
+}
+
+function epollCtlSelected(
+  events: EventFdFileSystem,
+  epEntry: Descriptor,
+  targetEntry: Descriptor,
+  { op, eventsMask, data }: EpollCtlRequest,
+): number {
   const epKernelFd = descriptorKernelFd(epEntry)
   const targetKernelFd = descriptorKernelFd(targetEntry)
   if (epKernelFd === undefined || targetKernelFd === undefined) {
-    return resolveNonKernelCtlError(targetEntry, op | 0, targetKernelFd)
+    return resolveNonKernelCtlError(targetEntry, op, targetKernelFd)
   }
 
   const errno = events.epollCtl(
     epKernelFd,
     descriptorSlotIncarnation(epEntry) ?? 0,
-    op | 0,
+    op,
     targetKernelFd,
     descriptorSlotIncarnation(targetEntry) ?? 0,
     eventsMask,
@@ -157,9 +185,7 @@ function validateEpollPwaitInputs(
   maxevents: number,
   sigmaskPtr: number,
   outCountPtr: number,
-):
-  | { readonly error: number }
-  | { readonly ep: ResolvedEpollFd; readonly tempMask: bigint | undefined } {
+): { readonly error: number } | { readonly tempMask: bigint | undefined } {
   if (!numberIsInteger(maxevents) || maxevents <= 0 || maxevents > EPOLL_MAX_VALID_EVENTS) {
     return { error: -EINVAL }
   }
@@ -172,15 +198,22 @@ function validateEpollPwaitInputs(
     tempMask = dataViewGetBigUint64(host.view(sigmaskPtr, SIGSET_BYTES), 0, true)
   }
   if (epfd < 0) return { error: -EBADF }
-  const entry = openedDescriptor(host.descriptors, epfd >>> 0)
+  const entry = host.descriptors.get(epfd >>> 0)
   if (!entry) return { error: -EBADF }
-  if ((entry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n) return { error: -ENOTCAPABLE }
+  const ep = resolveEpoll(entry)
+  return typeof ep === "number" ? { error: ep } : { tempMask }
+}
+
+/** The kernel descriptor of the epoll instance `entry` names, or a negative errno. */
+function resolveEpoll(entry: Descriptor): ResolvedEpollFd | number {
+  if (!isOpenedDescriptor(entry)) return -EBADF
+  if ((entry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n) return -ENOTCAPABLE
   const kernelFd = descriptorKernelFd(entry)
-  if (!isEpollStream(entry.resource) || kernelFd === undefined) return { error: -EINVAL }
-  return {
-    ep: { kernelFd, incarnation: descriptorSlotIncarnation(entry) ?? 0 },
-    tempMask,
+  const handle = descriptorHandle(entry)
+  if (!isEpollStream(entry.resource) || kernelFd === undefined || handle === undefined) {
+    return -EINVAL
   }
+  return { handle, kernelFd, incarnation: descriptorSlotIncarnation(entry) ?? 0 }
 }
 
 function writeEpollReply(
@@ -204,7 +237,7 @@ function waitEpollBlocking(
   deadlineNs: bigint | undefined,
   callerFlags: number,
   readNow: (clockId: SupportedClock) => bigint,
-  masked: boolean,
+  readyBeforeSignal: boolean,
 ): WaitLoopOutcome<EpollWaitPollResult> {
   const watchToken = events.nextWaitToken()
   let enrolled = false
@@ -218,7 +251,7 @@ function waitEpollBlocking(
     checkFatal: host.checkFatal ?? host.checkActive,
     parkIfStopped: host.parkIfStopped,
     isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
-    readyBeforeSignal: masked,
+    readyBeforeSignal,
     deadlineNs,
     nowMonoNs: () => readNow(CLOCK_MONOTONIC),
     probe: () => {
@@ -247,18 +280,24 @@ function waitEpollBlocking(
 }
 
 interface EpollWaitCall {
-  readonly ep: ResolvedEpollFd
+  readonly epfd: number
   readonly eventsPtr: number
   readonly maxevents: number
   readonly timeoutNs: bigint
+  /** When a positive `timeoutNs` runs out, however often `epfd` is replaced. */
+  readonly deadlineNs: bigint | undefined
   readonly outCountPtr: number
-  /** Under a temporary mask, events that are already ready win over a pending signal. */
   readonly masked: boolean
 }
 
 /** Wait and write the reply. Returns `0` or a negative errno; a host error throws. */
-function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWaitCall): number {
-  const { ep, eventsPtr, maxevents, timeoutNs, outCountPtr } = call
+function waitEpoll(
+  host: EpollAbiHost,
+  events: EventFdFileSystem,
+  ep: ResolvedEpollFd,
+  call: EpollWaitCall,
+): number {
+  const { eventsPtr, maxevents, timeoutNs, deadlineNs, outCountPtr } = call
   const callerFlags = host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
   if (timeoutNs === 0n) {
     const polled = events.epollWaitPoll(ep.kernelFd, ep.incarnation, maxevents, 0, callerFlags)
@@ -266,24 +305,29 @@ function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWai
     return writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
   }
 
-  const readNow = host.nowNs ?? nowNs
-  const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
-  // Handlers run while the temporary mask is still active, on any image that takes signals.
+  // Handlers run while the temporary mask is still active, on any image that takes signals, and
+  // after the hold ended, so their calls look descriptors up afresh.
   // `NOHAND`: the wait resumes only when no handler ran.
+  let interrupted = false
+  const waitHeld = () =>
+    waitEpollBlocking(
+      host,
+      events,
+      ep,
+      maxevents,
+      deadlineNs,
+      callerFlags,
+      host.nowNs ?? nowNs,
+      call.masked || host.signalBackend.dispatcher?.hasDispatcher === true,
+    )
   const outcome = runInterruptibleImport(
     host.signalBackend.dispatcher,
     () => {
-      const waited = waitEpollBlocking(
-        host,
-        events,
-        ep,
-        maxevents,
-        deadlineNs,
-        callerFlags,
-        readNow,
-        call.masked,
-      )
-      if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
+      const waited = holdEventDescription(events, ep.handle, RIGHT_POLL_FD_READWRITE, waitHeld)
+      if (waited.status === WaitLoopStatus.INTERRUPTED) {
+        interrupted = true
+        throw new RestartError(RestartClass.NOHAND)
+      }
       return waited
     },
     () => undefined,
@@ -295,6 +339,9 @@ function waitEpoll(host: EpollAbiHost, events: EventFdFileSystem, call: EpollWai
     return 0
   }
   const ready = outcome.value
+  // The wait had started on an epoll that is no longer at `epfd`, because another thread replaced or
+  // closed it. Linux ends the interrupted call with EINTR and never looks at the descriptor again.
+  if (interrupted && (ready.errno === ESTALE || ready.errno === EBADF)) return -EINTR
   if (ready.errno !== 0) return -ready.errno
   return writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
 }
@@ -309,7 +356,10 @@ function waitEpollErrno(
   call: EpollWaitCall,
 ): number {
   try {
-    return waitEpoll(host, events, call)
+    return host.descriptors.withReplacements(call.epfd, (entry) => {
+      const ep = resolveEpoll(entry)
+      return typeof ep === "number" ? ep : waitEpoll(host, events, ep, call)
+    })
   } catch (error) {
     const errno = hostErrorErrno(error)
     if (errno === undefined) throw error
@@ -340,17 +390,22 @@ export function runEpollPwait(
   )
   if ("error" in validated) return validated.error
 
-  const { ep, tempMask } = validated
-  const mask = enterTemporaryMask(host.signalBackend, tempMask)
+  const readNow = host.nowNs ?? nowNs
+  const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
+  const mask = enterTemporaryMask(host.signalBackend, validated.tempMask)
   if (mask.error !== undefined) return mask.error
   const result = waitEpollErrno(host, events, {
-    ep,
+    epfd: epfd >>> 0,
     eventsPtr,
     maxevents,
     timeoutNs,
+    deadlineNs,
     outCountPtr,
     masked: mask.previous !== undefined,
   })
   if (result === -EINTR && host.hasPendingLanding()) return FORK_LANDING_PENDING
+  // Delivery waits until the reply is written. Without a mask to restore it happens here, so a
+  // descriptor that is always ready cannot keep a thread's signal waiting.
+  if (mask.previous === undefined) host.signalBackend.dispatcher?.dispatchAfterEffect()
   return leaveTemporaryMask(host.signalBackend, mask.previous, result)
 }

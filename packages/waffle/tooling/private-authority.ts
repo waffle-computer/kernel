@@ -37,6 +37,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
   "browser/display/service-worker.ts":
     "Dedicated display service entry, never a guest implementation.",
+  "browser/display/worker-entry.ts":
+    "Public entry of the dedicated display service, never a guest implementation.",
   "browser/display/service.ts":
     "Dedicated display service coordinator, never a guest implementation.",
   "browser/display/surfaces.ts":
@@ -114,6 +116,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
   "proc/owner/thread-signals/requests.ts":
     "Process-owner Worker one-turn thread requests and signals; guests never import it.",
+  "proc/owner/thread-signals/store.ts":
+    "Process-owner Worker only: its store of pending signals' siginfo, which guests never import.",
   "proc/owner/thread-signals/shared.ts":
     "Process-owner Worker routing of process-directed signals to threads; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
@@ -143,6 +147,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Page-owned VFS executable binding store, not imported by the guest bootstrap.",
   "core/preview1-abi.ts":
     "Page-owned static Preview 1 ABI inventory, not imported by the guest bootstrap.",
+  "proc/supervisor/task-turn.ts": "Page-owned waits, not imported by the guest bootstrap.",
   "proc/supervisor/worker-broker-helpers.ts":
     "Page-owned worker-broker helpers, not imported by the guest bootstrap.",
   "proc/worker-broker.ts": "Page-owned message broker, not imported by the guest bootstrap.",
@@ -207,6 +212,7 @@ export const enforcedModules = [
   "proc/intrinsics.ts",
   "proc/intrinsics/core.ts",
   "proc/intrinsics/host.ts",
+  "proc/intrinsics/after-task.ts",
   "core/control/errors.ts",
   "proc/tty/table.ts",
   "proc/tty/endpoint.ts",
@@ -217,6 +223,7 @@ export const enforcedModules = [
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
   "browser/worker/copy-fence.ts",
+  "browser/worker/host-hooks.ts",
   "browser/worker/process-bindings.ts",
   "browser/worker/preview1.ts",
   "browser/worker/memory.ts",
@@ -231,6 +238,7 @@ export const enforcedModules = [
   "browser/guarded-stream.ts",
   "browser/runtime-terminals.ts",
   "browser/terminal-output.ts",
+  "core/control/guest-exit.ts",
   "core/descriptors.ts",
   "group/member.ts",
   "group/protocol.ts",
@@ -247,6 +255,7 @@ export const enforcedModules = [
   "proc/abi/signal-handlers.ts",
   "proc/abi/temporary-mask.ts",
   "proc/abi/timers.ts",
+  "proc/abi/transfer.ts",
   "proc/abi/tty.ts",
   "proc/abi/waitid.ts",
   "proc/owner/spawn-action-parse.ts",
@@ -269,6 +278,7 @@ export const enforcedModules = [
   "proc/outcome.ts",
   "proc/observation.ts",
   "proc/pipes.ts",
+  "proc/pipe/blocking.ts",
   "proc/pipe/control.ts",
   "proc/pipe/cursor-word.ts",
   "proc/pipe/delivery.ts",

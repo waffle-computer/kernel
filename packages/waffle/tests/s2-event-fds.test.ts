@@ -34,7 +34,6 @@ import { type ControlCells, controlLoad, controlStore } from "../proc/control.js
 import { directoryState, reserveDirectorySpawn } from "../proc/directory.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { PipeController } from "../proc/pipes.js"
-import { createOwnerTimerStore, type OwnerTimerStore } from "../proc/owner/timers.js"
 import { SiCode, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
 import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner/stop.js"
@@ -107,7 +106,7 @@ import { LaneSupervisor } from "../vfs/transport/supervisor.js"
 import type { CallerContext } from "../vfs/types.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { SocketTransfers } from "../vfs/worker/socket-transfers.js"
-import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { installOwnerTimers, makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { createOwnerCommits } from "./owner-harness.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -560,12 +559,11 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
   test("ProcessOwner claimSignalfd dequeues ordinary, SIGCHLD, POSIX timer signals, respects SIG_DFL/SIG_IGN, and rejects secondary pthreads", () => {
     const env = makeS2a2OwnerEnv()
     const clock = new FakeTimerfdClock()
-    const timers: OwnerTimerStore = createOwnerTimerStore(
-      () => env.image.root,
+    const { timers } = installOwnerTimers(
+      env.image,
       {},
-      clock.hooks as unknown as Parameters<typeof createOwnerTimerStore>[2],
+      clock.hooks as unknown as Parameters<typeof installOwnerTimers>[2],
     )
-    ;(env.image.root as { timers?: OwnerTimerStore }).timers = timers
     cleanups.push(() => timers.dispose())
     const store = new SignalfdMaskStore()
     const ofdId = 77n
@@ -588,7 +586,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
     publishSignal(parentRow.signals.signalState, Signal.SIGUSR1)
     publishSignal(parentRow.signals.signalState, Signal.SIGUSR2)
 
-    // 3. Ignored POSIX timer (SIGUSR2 has SIG_IGN even though blocked) -> discarded at generation!
+    // 3. Ignored but blocked POSIX timer on SIGUSR2: pending beside the standard signal, as on Linux.
     const ignoredTimerId = timers.timerCreate(
       pid,
       TimerClock.MONOTONIC,
@@ -631,8 +629,8 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
 
     // 6. Main thread drains multi-128B batch in one call!
     const claimed = serveClaimSignalfd(env.image, store, ofdId, 8)
-    expect(claimed.result).toBe(3)
-    expect(claimed.replyPayload.byteLength).toBe(3 * SignalfdSiginfoLayout.BYTES)
+    expect(claimed.result).toBe(4)
+    expect(claimed.replyPayload.byteLength).toBe(4 * SignalfdSiginfoLayout.BYTES)
     const dv = new DataView(claimed.replyPayload.buffer, claimed.replyPayload.byteOffset)
     const seenSignos: number[] = []
     let sawTimerRecord = false
@@ -652,6 +650,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
     }
     expect(seenSignos.toSorted((a, b) => a - b)).toEqual([
       Signal.SIGUSR1,
+      Signal.SIGUSR2,
       Signal.SIGUSR2,
       Signal.SIGALRM,
     ])

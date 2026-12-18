@@ -4,6 +4,7 @@ import { RollbackError } from "../../rollback-error.js"
 import { RestoreStep } from "../../../proc/owner/message-types.js"
 const NO_FAILURE = 0
 import { ParkLaneWord } from "../../../core/control/park-lane.js"
+import { outOfMemory } from "../../../proc/start-failure.js"
 import { claimOutcome } from "../../../proc/outcome.js"
 import type { Reservation } from "../../../proc/owner/continuation/attempt.js"
 import type {
@@ -181,7 +182,7 @@ class PendingRestore {
     let errno: number = ProcessErrno.AGAIN
     try {
       if (error instanceof RollbackError) this.rollbackFailure = error
-      if (error instanceof SharedMemoryAdmissionError || error instanceof RangeError)
+      if (error instanceof SharedMemoryAdmissionError || outOfMemory(error))
         errno = ProcessErrno.NOMEM
     } catch {
       // An unreadable thrown value still requires a rollback.

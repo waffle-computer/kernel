@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "fixture.h"
 #include <fcntl.h>
 
@@ -107,6 +108,33 @@ static void pipe_nonblock(void) {
   REQUIRE(close(channel[0]) == 0 && close(channel[1]) == 0);
   REQUIRE(pthread_barrier_destroy(&barrier) == 0);
   say("empty read EAGAIN, peer swapped flags and sent %c\n", byte);
+}
+
+static void fill_pipe(void) {
+  char block[4096] = {0};
+  ssize_t n;
+  while ((n = write(channel[1], block, sizeof block)) > 0) {}
+  REQUIRE(n == -1 && errno == EAGAIN);
+}
+
+static void pipe_flags(void) {
+  static const int requested[] = {0, O_CLOEXEC, O_NONBLOCK, O_CLOEXEC | O_NONBLOCK};
+  for (size_t i = 0; i < sizeof requested / sizeof *requested; i++) {
+    REQUIRE(pipe2(channel, requested[i]) == 0);
+    for (int end = 0; end < 2; end++)
+      say("cloexec %d nonblock %d\n", !!(fcntl(channel[end], F_GETFD) & FD_CLOEXEC),
+          !!(flags(channel[end]) & O_NONBLOCK));
+    if (requested[i] & O_NONBLOCK) {
+      char byte;
+      REQUIRE(read(channel[0], &byte, 1) == -1 && errno == EAGAIN);
+      fill_pipe();
+      say("empty read and full write EAGAIN\n");
+    }
+    REQUIRE(close(channel[0]) == 0 && close(channel[1]) == 0);
+  }
+  channel[0] = channel[1] = -1;
+  REQUIRE(pipe2(channel, O_APPEND) == -1 && errno == EINVAL);
+  say("unknown flag EINVAL, descriptors untouched %d\n", channel[0] == -1 && channel[1] == -1);
 }
 
 static void *replace(void *unused) {
@@ -223,6 +251,7 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "pipe")) pipeline();
   else if (!strcmp(argv[1], "leave")) leave();
   else if (!strcmp(argv[1], "nonblock")) pipe_nonblock();
+  else if (!strcmp(argv[1], "pipe2")) pipe_flags();
   else if (!strcmp(argv[1], "replace")) replace_during_reads();
   else if (!strcmp(argv[1], "offsets")) concurrent_files(0);
   else if (!strcmp(argv[1], "append")) concurrent_files(1);

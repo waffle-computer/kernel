@@ -14,6 +14,7 @@ import {
   guestMmapSharedAttach,
   guestMmapSharedDetach,
 } from "../vfs/transport/guest-client-shared.js"
+import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -164,6 +165,25 @@ describe("MAP_SHARED single-active-mapping copy-on-grow and retirement", () => {
     const next = await guestMmapSharedAttach(producer.guest, fd, 0, MMAP_SHARED_PAGE_BYTES)
     await guestMmapSharedDetach(producer.guest, next)
     await producer.guest.closeFd(fd)
+  })
+
+  test("a file is a shared mapping or a named semaphore, never both", async () => {
+    const { addProducer } = await createShmFixture()
+    const { guest } = addProducer()
+    const fd = await guestMemfdCreate(guest, "sem-or-map")
+    await guest.ftruncate(fd, BigInt(MMAP_SHARED_PAGE_BYTES))
+    const attach = () => guest.invokeAsync(VfsOpcode.SEM_ATTACH, 0, BigInt(fd), 0n, 0n)
+
+    const mapping = await guestMmapSharedAttach(guest, fd, 0, MMAP_SHARED_PAGE_BYTES)
+    expect((await attach()).errno).toBe(Errno.EBUSY)
+    await guestMmapSharedDetach(guest, mapping)
+
+    const semaphore = await attach()
+    expect(semaphore.errno).toBe(0)
+    await expectVfsErrno(guestMmapSharedAttach(guest, fd, 0, MMAP_SHARED_PAGE_BYTES), Errno.EBUSY)
+    await guest.invokeAsync(VfsOpcode.SEM_DETACH, 0, semaphore.res, 0n, 0n)
+    const next = await guestMmapSharedAttach(guest, fd, 0, MMAP_SHARED_PAGE_BYTES)
+    await guestMmapSharedDetach(guest, next)
   })
 
   test("direct linear-memory stores are visible to VFS reads even after sender closes fd", async () => {

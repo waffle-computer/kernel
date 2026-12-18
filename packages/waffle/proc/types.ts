@@ -328,8 +328,12 @@ export interface ProcessLifecycle {
   /** Commit executable entry after setup; false means a terminal winner prevented entry. */
   started(): boolean
   exit(code: number): void
-  /** Execution failures after startup retain ordinary exit status 126. */
-  fail(error: unknown): void
+  /**
+   * Execution failures after startup retain ordinary exit status 126. `tid` names the failed
+   * Worker's thread when that thread was permitted to start: an exec another thread already
+   * committed goes on without it.
+   */
+  fail(error: unknown, tid?: number): void
   startFailed(error: unknown): void
   defaultSignal(signal?: number): void
   registerRevocation(hook: () => void): () => void

@@ -176,10 +176,12 @@ Wasm memory, and every thread of a threaded command, each as its own row. Each
 row has a PID, image generation, thread ID (1 for the main thread), and
 runtime-local capture ID. A thread's row departs when its Worker stops, after
 the thread returns or when its process ends.
-A recording holds up to 16 owned rows and the last 16 departed rows. The runtime
-charges a single fixed 1,024-byte shared buffer. `skippedImages` counts eligible
-images that arrive while the table is full. A row can omit a summary if its
-Worker is updating it during a read.
+A recording keeps a row for every live image and the last 16 departed rows. Rows
+live in fixed 1,024-byte shared buffers of 16 rows each, charged to the page's
+shared-memory ledger. When every row is in use, the next image adds a buffer, so a
+process running a thread per CPU keeps a row for each image. `skippedImages`
+counts eligible images that found every row in use when the ledger refused another
+buffer. A row can omit a summary if its Worker is updating it during a read.
 
 Each row has one summary, `pipeReadWait`, for an indefinite post-entry poll with
 one read subscription on a pipe. Its active phase, `waiting`, starts at the

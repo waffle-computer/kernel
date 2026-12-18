@@ -8,7 +8,7 @@ import {
   type WorkspaceOpenOptions,
 } from "../vfs/public/workspaces.js"
 import { createBrowserWorkspacesApi, type WorkspaceSession } from "../workspaces.js"
-import { FakeLocks, installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { memoryWorkspaces } from "./fixtures/workspace-memory.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -246,14 +246,14 @@ test("an open aborted while queued for the workspace lock withdraws its lock req
     await queued
     controller.abort()
     expectEintr(await waiting)
-    expect(storage.locks.waiting(lock)).toBe(0)
+    expect(storage.locks.queued(lock)).toEqual([])
 
     const disksOpened = storage.openedSyncHandles.length
     await holder.close()
     expect(storage.locks.held(lock)).toBe(false)
     expect(storage.openedSyncHandles.length).toBe(disksOpened)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -359,7 +359,7 @@ async function browserSweep(
     }
     return Array.from(seen).toSorted()
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 }
 
@@ -431,7 +431,7 @@ test("open() reads each option once and rejects, never throws, when reading one 
     const created = await api.create({ name: "browser-options" })
     await expectOptionContract(api, created.id)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -453,7 +453,7 @@ test("the browser API gives way to an abort before a missing workspace settles",
     }
     expect(Array.from(seen).toSorted()).toEqual(["pending", "rejected"])
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -490,22 +490,6 @@ test("an abort queued as the lease resolves rejects without waiting for the rele
   expect(releases).toBe(1)
 })
 
-test("FakeLocks.whenFree waits for shared holders too", async () => {
-  const locks = new FakeLocks()
-  const gate = Promise.withResolvers<void>()
-  const holding = locks.request(
-    "shared-lock",
-    { mode: "shared", ifAvailable: true },
-    () => gate.promise,
-  )
-  const free = locks.whenFree("shared-lock")
-  expect(Bun.peek.status(free)).toBe("pending")
-  gate.resolve()
-  await holding
-  await free
-  expect(Bun.peek.status(locks.whenFree("shared-lock"))).toBe("fulfilled")
-})
-
 /** An already-aborted signal and a later option whose getter throws once it sees the abort. */
 function abortedWithThrowingGetter(): WorkspaceOpenOptions {
   const controller = new AbortController()
@@ -533,7 +517,7 @@ test("an abort that already fired wins over an option getter that throws", async
     expectEintr(await rejection(api.open(created.id, abortedWithThrowingGetter())))
     expect(storage.locks.held(`waffle-diskfs-lock-${created.id}`)).toBe(false)
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 
@@ -631,7 +615,7 @@ test("the browser API rejects a signal that is not an AbortSignal with only a Ty
     })
     expect(unhandled).toEqual([])
   } finally {
-    storage.restore()
+    await storage.retire()
   }
 })
 

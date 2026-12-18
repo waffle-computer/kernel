@@ -111,6 +111,29 @@ and its page and guest code from each checkout, alternates their order run by ru
 made the same preview1 calls and moved the same bytes, and reports each workload's median of paired ratios, their range and
 their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--session`, `--browser`, `--port` and `--json`.
 
+## Filesystem watches
+
+`bun run bench:watch` creates folders one at a time on an in-memory volume while watches are open,
+and records the time spent in the creates alone. It asserts no times. `--runs` sets the number of
+rounds; each round runs every case once.
+
+A change visits the watches on its own folder and file, and every recursive watch on the volume.
+So the cost of a create does not grow with watches on other folders, and grows with the number of
+recursive ones. Bun 1.4.4 on x86-64 Linux, 9 rounds on a shared machine:
+
+| Case                                 | Median   | Range          |
+| ------------------------------------ | -------- | -------------- |
+| 750 folders, no watch                | 7.0 ms   | 3.4–20.5 ms    |
+| 750 folders, each watched            | 7.4 ms   | 4.9–13.6 ms    |
+| 1,500 folders, no watch              | 12.1 ms  | 9.1–18.0 ms    |
+| 1,500 folders, each watched          | 17.4 ms  | 14.8–28.6 ms   |
+| 3,000 folders, no watch              | 27.6 ms  | 22.7–36.4 ms   |
+| 3,000 folders, each watched          | 32.8 ms  | 21.3–44.3 ms   |
+| 1,500 folders, one watch             | 14.1 ms  | 11.3–27.5 ms   |
+| 1,500 folders, one recursive watch   | 13.8 ms  | 10.0–22.6 ms   |
+| 1,500 folders, 300 recursive watches | 415.8 ms | 361.4–519.9 ms |
+| 1,500 folders, each recursive        | 1,123 ms | 866–1,414 ms   |
+
 ## Large modules
 
 `bun run bench:large-module` grows real modules to the sizes of large desktop programs and

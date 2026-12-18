@@ -10,6 +10,7 @@ export const nativeComparedFixtures = [
   "libc-proc",
   "libc-pipe-fstat",
   "libc-descriptor-io",
+  "libc-pipe-writable",
   "libc-socket-poll",
   "libc-socket-unconnected",
   "libc-socket-refused-connect",
@@ -22,7 +23,12 @@ export const nativeComparedFixtures = [
   "libc-clock-parity",
   "libc-resource-limits",
   "libc-ppoll",
+  "libc-sched-parity",
 ] as const
+
+// Only the native run is compared here. On Waffle popen-libc.test.ts and its browser runner compare
+// the same expected output, because popen needs the program installed as /bin/sh as well.
+export const nativeOnlyFixtures: readonly string[] = ["libc-popen"]
 
 // Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
 export const sjljFixture = "libc-sjlj"
@@ -37,6 +43,7 @@ export const sigtimedwaitFixture = "sigtimedwait-guest"
 export const rustSysrootBundle = "rust-sysroot-fixtures"
 
 export const nativeOracles = (nativeComparedFixtures as readonly string[]).concat(
+  nativeOnlyFixtures,
   forkProcFixtures,
   threadFixtures.native,
   [
@@ -107,6 +114,7 @@ export function cachedFixtureFiles(): string[] {
       "s3-sleep-stock.wasm",
       "sigprocmask-only.wasm",
     ],
+    nativeOnlyFixtures.map((name) => `${name}-native`),
     (nativeComparedFixtures as readonly string[])
       .concat([
         sjljFixture,

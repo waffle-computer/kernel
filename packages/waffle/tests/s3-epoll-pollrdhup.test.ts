@@ -1386,7 +1386,7 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       dispatchedMaskDuringHandler = signalMask(harness.signals.signalState)
       // Consume the pending USR1 as a real guest handler does.
       takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
-      return 1
+      return DispatchFlags.RAN
     })
     harness = makeEpollAbiHarness({ dispatcher })
     const dv = new DataView(harness.memory.buffer)
@@ -1451,7 +1451,7 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
     dispatcher.bind(() => {
       handlerRuns++
       takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
-      return 1
+      return DispatchFlags.RAN
     })
     const READY_COUNT = 1
     harness = makeEpollAbiHarness({
@@ -1472,6 +1472,50 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
     expect(handlerRuns).toBe(0)
     expect(signalMask(signalState)).toBe(USR1)
     changeSignalMask(signalState, SignalMaskHow.SETMASK, 0n, interrupt)
+    expect(takeSignalWithInfo(signalState, interrupt).signal).toBe(Signal.SIGUSR1)
+  })
+
+  for (const [wait, timeoutNs] of [
+    ["blocking", -1n],
+    ["zero-timeout", 0n],
+  ] as const) {
+    test(`an unmasked ${wait} epoll_pwait returns ready events, then runs the pending signal's handler`, () => {
+      const countsInHandler: number[] = []
+      let harness!: ReturnType<typeof makeEpollAbiHarness>
+      const dispatcher = new SignalDispatcher({
+        signalView: () => harness.abi.signalView,
+        checkFatal: () => {},
+      })
+      dispatcher.bind(() => {
+        countsInHandler.push(new DataView(harness.memory.buffer).getInt32(128, true))
+        takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
+        return DispatchFlags.RAN
+      })
+      harness = makeEpollAbiHarness({
+        dispatcher,
+        onWaitPoll: () => ({ errno: 0, count: 1, payload: new Uint8Array(16) }),
+      })
+      const { signalState, interrupt } = harness.signals
+      setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+      const epfd = harness.abi.imports.epoll_create1!(0)
+      requestSignal(harness.signals, Signal.SIGUSR1, true)
+      const timeout = timeoutNs as unknown as number
+      expect(harness.abi.imports.epoll_pwait!(epfd, 256, 4, timeout, 0, 128)).toBe(0)
+      // The handler ran once, after the reply was written.
+      expect(countsInHandler).toEqual([1])
+    })
+  }
+
+  test("an unmasked epoll_pwait of a guest without a dispatcher takes the signal before ready events", () => {
+    const harness = makeEpollAbiHarness({
+      onWaitPoll: () => ({ errno: 0, count: 1, payload: new Uint8Array(16) }),
+    })
+    const { signalState, interrupt } = harness.signals
+    setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+    const epfd = harness.abi.imports.epoll_create1!(0)
+    requestSignal(harness.signals, Signal.SIGUSR1, true)
+    const forever = -1n as unknown as number
+    expect(harness.abi.imports.epoll_pwait!(epfd, 256, 4, forever, 0, 128)).toBe(-EINTR)
     expect(takeSignalWithInfo(signalState, interrupt).signal).toBe(Signal.SIGUSR1)
   })
 
@@ -1535,7 +1579,7 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
     landDispatcher.bind(() => {
       takeSignalWithInfo(landHarness.signals.signalState, landHarness.signals.interrupt)
       landHarness.abi.markLandingPending()
-      return 1
+      return DispatchFlags.RAN
     })
     landHarness = makeEpollAbiHarness({ dispatcher: landDispatcher })
     const landEpfd = landHarness.abi.imports.epoll_create1!(0)
@@ -2508,6 +2552,7 @@ describe("Slice S3: Round 1 review regressions", () => {
 
     const results: bigint[] = []
     const host: EventOpsHost = {
+      engine: undefined as never,
       processTable: {
         requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
       } as never,
@@ -2718,6 +2763,7 @@ describe("Slice S3: Round 1 review regressions", () => {
     const maskGate = Promise.withResolvers<void>()
     const results: bigint[] = []
     const host: EventOpsHost = {
+      engine: undefined as never,
       processTable: {
         requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
       } as never,

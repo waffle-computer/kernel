@@ -114,7 +114,7 @@ export interface SharedGuestImages {
   readonly backing: SharedGuestBacking
   /** The main image's alias. */
   readonly alias: SharedGuestAlias
-  /** The memory the aliases map, once the main image's alias transferred it. */
+  /** The memory the aliases map, from the main image's transfer until the backing retires. */
   memory?: WebAssembly.Memory
   /** Detaches `waffle-fs`'s mapper reference and copies out active `MAP_SHARED` bytes. */
   vfsDetach?: () => Promise<void>

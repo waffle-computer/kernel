@@ -23,7 +23,7 @@ and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -43,6 +43,15 @@ The display admits one primary connection at a time for that image. The page rec
 connection ends: on guest close, exit or exec, on revocation and on display shutdown.
 Spawn passes eligibility to children. Exec retires the old connection and rechecks
 eligibility. Session revocation closes all of its images' ports, including pending opens.
+
+A program that imports `runtime_gpu` also starts without a graphics session, as a
+Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
+resolve in every thread image and in the images it spawns, forks or execs. `open` returns
+`-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
+`payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
+unopened connection of a session. A direct grant without `gpu` behaves the same. The display
+worker does not start. An image that starts after its session was revoked has no GPU either. One
+that was running at the revocation had a GPU, so its next `open` returns `-EPIPE`.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
@@ -349,17 +358,20 @@ The process owner serves the send in one turn, in Linux's order:
   and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
   `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
-  are sent this way, so they too stay the main thread's. A signal already pending keeps its first
-  sender. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+  are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
+  the first sender. While the main thread blocks the signal, one sent to the process beside it is a
+  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
+  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
+  the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
-  store that holds `sigqueue` values, and drops them when the thread announces its exit or its
-  image retires. A signal the target
-  does not block and whose disposition ignores it is discarded at send. Any other signal becomes
-  pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
-  and no other thread ever takes it.
+  store that holds the process's and the main thread's, and drops them when the thread announces
+  its exit or its image retires. A signal the target does not block and whose disposition ignores
+  it is discarded at send. Any other signal becomes pending on the target. Repeated sends while it
+  is pending coalesce and keep the first sender, and no other thread ever takes it.
 - When the target does not block the signal, a handler runs on the target thread at its next
   delivery point, a terminating default ends the whole process, and a stopping default stops it
   (`SIGTSTP`, `SIGTTIN` and `SIGTTOU` are discarded in an orphaned process group). The main
@@ -706,6 +718,15 @@ failure in either goes to the table's teardown owner and does not fail the call.
 binding has the flag only when bit 0 is set. It shares the source's description and rights,
 but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bits return
 `-EINVAL`.
+
+When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
+description or the new one, as on Linux, and a call that had to wait stays on the description it
+started with. The call fails with `-EBADF` only after 64 replacements in a row, each just before the
+request reached the kernel. This holds for the calls here, for `fd_read` and `fd_write` on a pipe,
+for `fcntl`'s flag changes and for the event and epoll calls. A pipe read or write stays on its pipe
+once it has waited for a millisecond; before that it can move to the new description, as if it had
+started after the replacement. Socket calls are the exception: they return `-EBADF` when the socket
+was replaced once before the request reached the kernel.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
@@ -1102,8 +1123,7 @@ the page budget until the old Workers stop. Near the limit, `exec` can return
 `-ENOMEM` even if the new program would fit on its own. The old program can
 keep running and try again.
 
-The process owner commits to one caller and closes thread admission. A
-`thread-spawn` that loses admission returns `-EAGAIN`. The runtime stops the
+The process owner commits to one caller and closes thread admission. The runtime stops the
 other threads and waits for their in-flight filesystem operations to commit or
 cancel. Exact exec takes its descriptor table and working directory from the
 kernel at that point. For example, a sibling's committed `dup2` during lookup
@@ -1111,6 +1131,16 @@ appears in the new image, as does a terminal, `/dev/null` or synthetic `/etc`
 file a sibling opened without `O_CLOEXEC`. The caller stays inside `exec` until its Worker stops.
 The new program starts with one main thread, even when another thread called
 `exec`.
+
+Once the owner commits, another thread cannot end the process by exiting. If it
+calls `proc_exit`, returns from `main` or traps, or if its Worker fails, only that
+thread ends, and the new program still starts. Linux does the same. A signal that
+terminates the process still wins over the `exec`.
+
+From then on the owner refuses the requests of the other threads. A call that would
+return an error ends its thread instead. That includes a `thread-spawn` that loses
+admission or was still waiting for room, which would otherwise return `-EAGAIN`.
+[Leaving a guest](#leaving-a-guest) describes how the thread ends.
 
 A process created with `processKind: "thread"` has its own memory. Such a
 member, or a leader with another such member, gets `-ENOTSUP` before commit.
@@ -1127,11 +1157,18 @@ returns `-ENOSYS`. A missing common wake or revocation registration returns
 return negative WASI errno with the caller's threads and locks intact. Each
 attempt clears the previous diagnostic. Read `spawn_error(0, ...)` for details.
 
-After commit a failure to stop an old Worker, settle an operation or acquire
-the successor ends the process with `SIGKILL` unless another terminal result
-already won. A custom launcher can still refuse resources at this stage.
-Once the Worker launches, errors in adapter setup or guest instantiation
-produce exit status 126 and a host diagnostic.
+A failure after the commit ends the process, unless another terminal result already
+won. Its status depends on how far the `exec` got:
+
+- **Before the new Worker launches, `SIGKILL`.** The caller's Worker failed, an old
+  Worker did not stop or could not release its resources, an operation did not settle,
+  or the new program could not be acquired. A custom launcher can still refuse
+  resources at this stage.
+- **Once it launched, exit status 126** and a host diagnostic. Adapter setup or guest
+  instantiation failed.
+
+A signal that ends the process at any point of an `exec` keeps its own status, as on Linux. Both
+images' descriptors, locks and lanes are then released with the process.
 
 The old main thread can no longer take catchable signals after commit.
 Signals can still arrive. Once all old Workers have stopped, the owner resets
@@ -1578,8 +1615,10 @@ as Linux `rt_sigqueueinfo` names no process groups. The process owner records th
 logical PID and uid itself; only the value comes from the caller. Where the target keeps the
 signal pending (blocked, or handled), the owner queues the sender and value beside it and
 delivers them as `SI_QUEUE` (`-1`) through `claim_signal`, `sigtimedwait` and `signalfd`. A
-signal that is already pending keeps its first delivery, so a second `sigqueue` of it changes
-nothing: Waffle keeps one pending delivery per signal, real-time signals (`34..64`) included.
+signal already pending on the process keeps its first delivery, so a second `sigqueue` of it
+changes nothing: Waffle keeps one pending delivery per signal there, real-time signals (`34..64`)
+included. One pending on a single thread (`thread_kill`) and a timer's expiry are separate
+deliveries.
 Every other outcome (a default action, an ignored signal, a job-control signal) is `kill`'s. The
 owner drops a queued value when the signal is discarded (ignored, or consumed by a stop or
 continue) and when the process exits; across `exec` the signal stays pending as an ordinary one,
@@ -1710,13 +1749,13 @@ own-memory members and the secondaries they create with `-28` (`EINVAL`). On a s
 process row, `claim_signal` takes the lowest caught, unblocked signal pending on that thread or
 given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
 returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
-with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and `uid` = the sender's
-uid; one from the process writes what the main image's claim would.
+with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and, in `val_hi`, the
+sender's uid; one from the process writes what the main image's claim would.
 `runtime_proc.interrupted() -> i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
 process on the main image, the lowest caught, unblocked signal sent or given to the thread on a
 secondary, and `0` on an own-memory member and the secondaries it creates. On the main image,
-`claim_signal` validates a 28-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
-`val_lo`, `val_hi`, `overrun`, `uid`, little-endian 32-bit words at offsets 0 to 24) before
+`claim_signal` validates a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
+`val_lo`, `val_hi`, `overrun`, little-endian 32-bit words at offsets 0 to 20) before
 consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
 fork landing is pending), writes the coherent metadata record, and returns the claimed signal
@@ -1725,9 +1764,13 @@ POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `sta
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
 `sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the
-sender's uid in `uid`, the value in `val_lo`, and zero elsewhere. Every field a claim does not name
-is zero. libc's `<wasi/waffle_siginfo.h>` declares the record, and its size is
-`WAFFLE_RAW_SIGINFO_SIZE`.
+sender's uid in `val_hi`, the value in `val_lo`, and zero elsewhere. A value is one word on wasm32,
+and only a timer's record uses `val_hi` for the value's high half, so the word is free for the uid of
+a record that has a sender. Every field a claim does not name is zero. The kernel never writes past
+the 24 bytes ([records in guest memory](#records-in-guest-memory)). libc's
+`<wasi/waffle_siginfo.h>` declares the record; from `waffle-v0.4.28` to `waffle-v0.4.30` it ends in a
+seventh word, `uid`, which the kernel doesn't write. libc clears the record first, so programs built
+with those releases read `si_uid` as 0.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1743,7 +1786,7 @@ and returns `-27` (`EINTR`).
 implements POSIX `sigtimedwait`, `sigwaitinfo`, and `sigwait`. `set_ptr` points to an 8-byte
 little-endian signal bitmask (`SIGKILL` and `SIGSTOP` bits are silently masked off), `signo_ptr`
 points to a 4-byte `i32` output receiving the dequeued signal number (`1..64`), `info_ptr` is an
-optional (`0` for null) 28-byte `waffle_raw_siginfo` record matching `claim_signal`, and
+optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_signal`, and
 `timeout_ptr` is an optional (`0` for null, infinite wait) 16-byte `raw_timespec` (`tv_sec: i64`,
 `tv_nsec: i32`, `pad: i32`). All non-null spans and timeout fields (`tv_sec >= 0`,
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
@@ -1806,7 +1849,7 @@ after instantiation before `_start()` runs. The host invokes it iteratively acro
 delivery points:
 
 1. Interrupted blocking imports (`Wasi` `fd_read`/`fd_write`/`fd_pread`/`fd_pwrite`/`poll_oneoff`,
-   `runtime_fs.fd_flock`/`fd_lock`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
+   `runtime_fs.fd_flock`/`fd_lock`/`sem_wait`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
    owner-backed `runtime_proc.exec_access`, `runtime_proc.spawn` unclaimed cancellation, and
    `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
    results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
@@ -1831,7 +1874,8 @@ A supervised memory wait can return a spurious success. The guest rechecks its c
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
 timeout, including a zero timeout. A stop that interrupts wait entry or resume returns a
 spurious success after continue. A later stop inside a handler preserves the wait result.
-Memory waits never return `EINTR` or a signal number.
+The wait itself never returns `EINTR` or a signal number. libc notes a handler that ran during the
+wait, so that `sem_wait` and `sem_timedwait` can fail with `EINTR`.
 
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
@@ -1843,6 +1887,14 @@ timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `
 signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
+
+For a guest with a dispatcher, `poll_oneoff`, `ppoll` and `epoll_pwait` look for ready descriptors
+before a pending signal, as Linux does. A ready descriptor is returned with its events. Post-effect
+delivery (point 1) then runs the handler before the call returns, if the signal mask the call
+returns with lets the signal through, so a descriptor that is always ready holds no such signal
+back. With nothing ready, the signal ends the wait with `EINTR`, even when the timeout has also
+expired. A zero-timeout `epoll_pwait` never returns `EINTR`. `runtime_proc.poll` still looks for a
+signal first, also when it waits for descriptors.
 
 Each signal's cell holds its disposition, a pending bit and a blocked bit, so every
 transition below is one compare-and-swap of one cell:
@@ -1870,6 +1922,16 @@ transition below is one compare-and-swap of one cell:
 
 A spawned child starts with nothing pending. Its mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement), and its dispositions follow the rules there.
+
+#### Errors that leave a signal handler
+
+Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
+trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
+JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
+as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
+catches the error can go on: the host has cleared the wait's registration, and later signals run
+their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
+the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
 
 ### Kernel-internal waits are killable only
 
@@ -1933,10 +1995,11 @@ stop cancel every active timer handle.
   `SIGEV_SIGNAL` timer reads 1 ns until ProcessOwner processes the expiration, and a periodic
   `SIGEV_NONE` timer reads the time to its next period. Each timer queues at most one
   pending `SI_TIMER` notification; additional expirations before claim accumulate in the overrun
-  counter (clamped to `DELAYTIMER_MAX`), while ignored or default-ignore dispositions reject
-  notification without altering `overrunLast`. Timer-generated `SIGCONT` always resumes a stopped
-  process immediately at expiration even when `SIGCONT` is blocked, ignored, or default. Rearming
-  or disarming marks an already-queued notification orphaned (delivered with `overrun == 0`);
+  counter (clamped to `DELAYTIMER_MAX`). Expiry follows ordinary signal rules: a blocked signal
+  stays pending even when ignored, and an unblocked ignored one is discarded without altering the
+  overrun count. Timer-generated `SIGCONT` always resumes a stopped process immediately at
+  expiration even when `SIGCONT` is blocked, ignored, or default. Rearming or disarming discards a
+  notification already pending and resets the overrun count, as on Linux;
   `runtime_proc.timer_delete(timer_id: i32) -> i32` cancels the timer and removes any queued
   notification. `runtime_proc.timer_getoverrun(timer_id: i32) -> i32` returns the overrun count
   committed by the most recent delivered `SI_TIMER` for that timer. All four return `-EINVAL` in
@@ -1993,7 +2056,9 @@ stop cancel every active timer handle.
   and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
   it lets through, including a host failure during the wait, which returns its errno. A
   `siglongjmp` out of a handler skips the restore. Under a `sigmask_ptr`, events that are already
-  ready win over a pending signal, which stays pending, as on Linux.
+  ready win over a pending signal, which stays pending, as on Linux. Without one they win too
+  for a guest with a [signal dispatcher](#host-driven-signal-dispatch-and-syscall-restart), and
+  the handler of a signal the caller's mask lets through runs once the reply is written.
   All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
@@ -2015,6 +2080,38 @@ on ownerless processes or Phase 1 fork children), and ignored defaults return ze
 revocation or terminal unwind.
 An already-selected `SIGKILL` remains authoritative across all these paths.
 
+### Leaving a guest
+
+Some calls end the guest instead of returning: `proc_exit`, a committed `exec`, a fatal signal, and
+any call after the process has ended. The guest sees a WebAssembly trap. A trap passes every Wasm
+`catch` and `catch_all`, including C++ `catch (...)`, while a JavaScript exception would not.
+
+- Leaving is final for the image. If JavaScript between two guest frames catches the trap and calls
+  the guest again, the next host call traps again.
+- The runtime turns the trap back into its reason where it called the guest, so exit statuses,
+  signals and error reports never show the trap. An `unreachable` or another trap of the program
+  itself stays the program's own crash.
+- JavaScript that sits between the runtime and the guest, such as an executor's own imports, sees a
+  `WebAssembly.RuntimeError`. If it lets the error through or rethrows it, the runtime reports the
+  right exit.
+- A function that an executor adds or replaces in its `imports` hook is outside this boundary. An
+  `ExecutionUnwind` that it throws itself, for example from `context.checkActive()`, stays a
+  JavaScript error that a guest's `catch_all` can catch. If it wraps one of the runtime's imports, it
+  sees the trap and needs `exitReason` to tell what it stands for.
+- An executor that calls a guest export itself and reports errors itself must first ask what the
+  error stands for, or it reports a normal exit as a crash. The runtime cannot do this for it,
+  because it is not part of that call. `exitReason(error)` from
+  `@waffle-os/runtime/adapter/worker` returns an `ExecutionUnwind`, such as `WasiExit` or
+  `RuntimeWorkerSignal`, for an exit and any other error unchanged. Rethrow the original error, so
+  that guest frames further out cannot catch it.
+- Only an `ExecutionUnwind` becomes a trap. Any other error that an import throws reaches the guest
+  as it is, and a `catch_all` can catch it.
+- A `Wasi` that you construct yourself wraps every function you supply as an import. A supplied
+  function with a `v128` parameter therefore fails with a `TypeError` when the guest calls it.
+- The trap comes from a small helper module that the runtime compiles in the Worker. Under a content
+  security policy that forbids WebAssembly compilation, `new Wasi()` throws, even if the program
+  itself was compiled elsewhere.
+
 ### Stop polling
 
 `Worker.terminate()` does not stop guest code that is running: Chromium lets it run about 2 s
@@ -2032,9 +2129,11 @@ therefore asks guests to stop through the process outcome, which they poll:
   dequeue may clear it. Nonzero means only "something was published, look again": waits
   use it to wake, and an executor's JavaScript may read it, or `WorkerExecutor.interruptPending()`,
   to decide when to poll sooner. Only `signal(0, 4)` decides whether to stop.
-- What the guest must do: let that throw unwind. Do not catch it or run more guest code. The
-  worker thread then returns to its event loop and ends, which is what frees a memory group
-  member's pages for reuse ([Memory groups](memory-groups.md#exit-proof)).
+- What the guest must do: nothing in Wasm, where the throw is a trap that no `catch_all` catches
+  ([Leaving a guest](#leaving-a-guest)). JavaScript between the poll and the runtime must let it
+  unwind and run no more guest code. The worker thread then returns to its event loop and ends,
+  which is what frees a memory group member's pages for reuse
+  ([Memory groups](memory-groups.md#exit-proof)).
 - What the host guarantees: before the broker terminates a single-threaded process's worker
   (kill, runtime disposal, a failed or abandoned launch, or any other physical stop), it selects `SIGKILL` as
   the outcome if none is selected yet, so `signal(0, 4)` throws before `terminate()`. It does so
@@ -2700,6 +2799,14 @@ only, without asserting a compatibility range; published `waffle-program-release
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.
 
+### Records in guest memory
+
+A record the kernel writes into guest memory never grows under the same import name, and a field
+never changes its meaning there. A program reserves the size its libc declared when it was built,
+often on the stack, and the kernel can't tell which size that was: every byte beyond it overwrites
+something the program still uses. New data goes into a field that is always zero in that record, or
+the program asks for the longer record, with a length argument, an option bit or a new import name.
+
 ## Byte pathnames
 
 WASI Preview 1 pathname operations (`path_open`, `path_filestat_get`, `path_filestat_set_times`,
@@ -2832,6 +2939,8 @@ runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
 runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_id_ptr: u32) -> errno
 runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
+
+The five `sem_*` imports are in [Named semaphores](#named-semaphores).
 
 `nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
 `navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
@@ -3203,7 +3312,8 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`), `F_SEAL_FUTURE_WRITE` (`16`) or `F_SEAL_EXEC` (`32`).
   It returns `EINVAL` for non-sealable files or unknown bits, `EPERM` when the descriptor is not
   writable or `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` (explicitly or
-  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active.
+  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active or a
+  process has the file open as a [named semaphore](#named-semaphores).
   `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
   increase file size, `F_SEAL_WRITE` blocks writes, truncates and new writable `MAP_SHARED`
   mappings, `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new writable `MAP_SHARED` mappings
@@ -3227,7 +3337,8 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   Re-attaching from the same producer with `length >= old_length` performs atomic copy-on-grow
   (draining active pins, reserving old and new ranges concurrently, copying the live prefix and
   any tmpfs tail, marking the old id superseded, and leaving the old mapping untouched on failure).
-  Concurrent independent aliases from another producer fail with `ENOTSUP`.
+  Concurrent independent aliases from another producer fail with `ENOTSUP`. A file that a process
+  has open as a [named semaphore](#named-semaphores) fails with `EBUSY`.
 - `runtime_fs.mmap_shared_detach(mapping_id) -> errno` retires a superseded handle without writing
   back, or fences new reads, drains pins, copies live bytes (`min(file_size, mapped_length)`) back
   into ordinary tmpfs and detaches the active extent. On the producer's last active unmap, or on
@@ -3284,8 +3395,8 @@ that second. A spawn that finds no room for its image, under the page limit or i
 waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
 since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
 is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
-when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, returns
-`-EAGAIN`.
+when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
+refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
 
 A pool that joins all its threads and starts as many again briefly holds both sets of images,
 so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
@@ -3596,6 +3707,50 @@ return `EINVAL` (`28`); offsets above `Number.MAX_SAFE_INTEGER` return `EOVERFLO
   whose sole remaining live holder was that session (and releases POSIX locks only once the last
   live thread/session of that logical process exits). Locks follow the inode across `rename` and
   `unlink`.
+
+## Named semaphores
+
+A named semaphore is a tmpfs file whose first little-endian u32 is the count, as in musl and
+glibc. Linux maps that file into each process and waits on it with a futex. Two Waffle processes
+share no memory, so the filesystem kernel holds the count instead, as XNU and FreeBSD do, and each
+operation on it is one step that no other process can divide. The imports return a positive WASI
+errno, `0` on success, and `EFAULT` for an output pointer outside guest memory.
+
+```text
+runtime_fs.sem_attach(fd: u32, out_id_ptr: u32) -> errno
+runtime_fs.sem_detach(id: u32) -> errno
+runtime_fs.sem_wait(id: u32, mode: u32, deadline_ns: i64) -> errno
+runtime_fs.sem_post(id: u32) -> errno
+runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
+```
+
+- `sem_attach` opens the file `fd` names as a semaphore and writes its id. The semaphore keeps the
+  file, so `fd` can be closed and the file unlinked. Until the last detach no other file gets its
+  inode number, so a program can tell from `st_dev` and `st_ino` that it already has the semaphore
+  open. It returns `EACCES` unless `fd` is open for reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
+  (`sizeof(sem_t)`), `ENOTSUP` for a file outside tmpfs, `EPERM` for a file sealed against writes,
+  `EBUSY` while a shared mapping holds the file, and `EMFILE` when the process already has 4,096
+  semaphores open.
+- An id belongs to the process and all its threads. It is not a descriptor and is never used again
+  in the process, so an id that is closed, invented or another process's returns `EINVAL`. `fork`
+  copies the open semaphores with their ids. `exec` and `posix_spawn` start without any. They close
+  when the process ends.
+- `sem_detach` closes the id. A thread still waiting on it wakes with `EINVAL`.
+- `sem_wait` takes one unit. Mode `0` returns `EAGAIN` when there is none, `1` waits for one, and
+  `2` waits until `deadline_ns` on `CLOCK_REALTIME`, then returns `ETIMEDOUT`. The deadline is
+  converted to the monotonic clock when the wait starts, so setting the clock later does not move
+  it. A unit that is ready is taken even when the deadline has passed or a signal is pending.
+- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` only a handler
+  without `SA_RESTART` does. A handler may post the semaphore its own thread waits on.
+- `sem_post` adds one unit and wakes every waiter. One takes the unit and the others wait again, in
+  no particular order. At `SEM_VALUE_MAX` (`0x7fffffff`) it returns `EOVERFLOW`. It works on a full
+  filesystem: when a running program or another reader pins the file's old contents, the copy the
+  post needs is charged beyond the tmpfs budget until that reader lets go.
+- `sem_getvalue` writes the count as a little-endian u32.
+
+Whoever may write the file may set its count, as on Linux, and such a write wakes nobody. Waiting,
+posting and reading return `EINVAL` while the file is shorter than 16 bytes or holds a count above
+`SEM_VALUE_MAX`.
 
 ## Kernel POSIX sockets (`runtime_net`)
 

@@ -854,9 +854,6 @@ static void case_system_info(void) {
 // Waffle's documented limits. Linux accepts these calls, so they print nothing and are not
 // compared with native output; a mismatch fails the run through check().
 static void check_waffle_limits(void) {
-  int pipe_fds[2];
-  errno = 0;
-  check(pipe2(pipe_fds, O_NONBLOCK) == -1 && errno == EINVAL, "pipe2(O_NONBLOCK) is EINVAL");
   int status;
   errno = 0;
   check(waitpid(getpid(), &status, WUNTRACED) == -1 && errno == ECHILD,

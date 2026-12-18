@@ -1,8 +1,8 @@
 // POSIX file modes, umask, identity and temporary files through the shared libc.
 // `posix-modes CASE DIR` works in the existing directory DIR and prints one line
 // per check. The chmod, umask, mkstemp, identity, access, cwd, fifo, fifo-open, fifo-peers,
-// poll-hangups, pty-hangup, readdir-types, create-slash and open-slash cases print the same
-// lines natively on Linux under umask 022; stat-blocks, principal and spawn-umask are Waffle-only.
+// poll-hangups, pty-hangup, readdir-types, named-semaphore, create-slash and open-slash cases
+// print the same lines natively on Linux under umask 022; stat-blocks, principal and spawn-umask are Waffle-only.
 // mkstemp-once makes one temporary file, for hosts that script random_get.
 // Built with POSIX_MODES_PLAIN, the program links no Waffle profile and runs the
 // `plain` case on stock Preview 1 hosts.
@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__wasi__) && !defined(POSIX_MODES_PLAIN)
 #define _WASI_EMULATED_MMAN
@@ -90,6 +92,8 @@ static const char *error_name(int error) {
     return "EPIPE";
   case ENOTTY:
     return "ENOTTY";
+  case ETIMEDOUT:
+    return "ETIMEDOUT";
   default:
     return strerror(error);
   }
@@ -1296,6 +1300,36 @@ static void readdir_types_case(const char *dir) {
 }
 #endif
 
+#ifndef POSIX_MODES_PLAIN
+static void semaphore_line(const char *label, int status, sem_t *sem) {
+  int count = -1;
+  if (sem_getvalue(sem, &count) != 0) fail("sem_getvalue");
+  printf("%s %d count=%d\n", label, status, count);
+}
+
+// One process's view of a named semaphore, through all five of the kernel's calls.
+static void named_semaphore_case(void) {
+  char name[32];
+  snprintf(name, sizeof name, "/posix-modes-%d", (int)getpid());
+  refused_line("sem-open-missing", sem_open(name, 0) == SEM_FAILED ? -1 : 0);
+  sem_t *sem = sem_open(name, O_CREAT | O_EXCL, 0600, 2);
+  if (sem == SEM_FAILED) fail("sem_open");
+  refused_line("sem-open-excl", sem_open(name, O_CREAT | O_EXCL, 0600, 2) == SEM_FAILED ? -1 : 0);
+  printf("sem-same-address %d\n", sem_open(name, 0) == sem);
+  semaphore_line("sem-wait", sem_wait(sem), sem);
+  semaphore_line("sem-trywait", sem_trywait(sem), sem);
+  refused_line("sem-trywait-empty", sem_trywait(sem));
+  struct timespec past = {0};
+  refused_line("sem-timedwait-past", sem_timedwait(sem, &past));
+  printf("sem-unlink %d\n", sem_unlink(name));
+  refused_line("sem-open-unlinked", sem_open(name, 0) == SEM_FAILED ? -1 : 0);
+  semaphore_line("sem-post", sem_post(sem), sem);
+  // Opened twice, so closed twice.
+  if (sem_close(sem) != 0) fail("sem_close");
+  printf("sem-close %d\n", sem_close(sem));
+}
+#endif
+
 // The glibc and musl dev_t layout, decoded here because wasi-libc installs no <sys/sysmacros.h>.
 static unsigned device_major(dev_t d) {
   return (unsigned)(((d >> 32) & 0xfffff000u) | ((d >> 8) & 0xfffu));
@@ -1348,6 +1382,7 @@ int main(int argc, char **argv) {
   else if (strcmp(mode, "poll-hangups") == 0) poll_hangups_case();
   else if (strcmp(mode, "pty-hangup") == 0) pty_hangup_case();
   else if (strcmp(mode, "readdir-types") == 0) readdir_types_case(dir);
+  else if (strcmp(mode, "named-semaphore") == 0) named_semaphore_case();
 #endif
   else if (strcmp(mode, "report-umask") == 0 && argc == 4) report_umask(dir, argv[3]);
 #if defined(__wasi__) && !defined(POSIX_MODES_PLAIN)

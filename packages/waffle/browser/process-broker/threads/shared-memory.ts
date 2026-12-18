@@ -8,6 +8,7 @@ import { RECHECK_MS } from "../../../core/lifetime.js"
 import type { BrokerPumpClock } from "../../process-broker.js"
 import type { SharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
+import { ChargeState } from "../../../memory/shared-guest.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import { readOutcome } from "../../../proc/outcome.js"
 import type { ProcessContext } from "../../../proc/types.js"
@@ -217,6 +218,8 @@ async function fenceSharedGuest(
     shared.backing.fail(error)
     throw error
   } finally {
-    shared.backing.retire()
+    const { kind } = shared.backing.retire()
+    // The process record outlives the memory. Only the ledger may still find it, weakly.
+    if (kind === ChargeState.AwaitingCollection) shared.memory = undefined
   }
 }

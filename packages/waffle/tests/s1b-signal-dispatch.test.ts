@@ -58,6 +58,7 @@ import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { createRuntime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { importedFdRead } from "./fixtures/fd-read-import.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
@@ -691,7 +692,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
         (memory (export "memory") 1)
         (data (i32.const 100) "ready\\0a")
         ;; offset 0: volatile flag set by __waffle_signal_dispatch
-        ;; offset 64..92: the 28-byte raw siginfo record
+        ;; offset 64..88: the 24-byte raw siginfo record
         (func (export "__waffle_signal_dispatch") (result i32)
           (local $sig i32)
           (local.set $sig (call $claim_signal (i32.const 64)))
@@ -863,7 +864,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
   })
 
-  test("Wasi.wrap rethrows WebAssembly.Exception (longjmp) and WebAssembly.RuntimeError from signal handlers", () => {
+  test("an import rethrows WebAssembly.Exception (longjmp) and WebAssembly.RuntimeError from signal handlers", () => {
     const transport = makeTransport()
     const view = makeSignalView(transport)
     setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -898,12 +899,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     const dv = new DataView(memory.buffer)
     dv.setUint32(64, 128, true)
     dv.setUint32(68, 4, true)
-    const wrappedRead = wasi["wrap"]("fd_read", wasi["functions"]().fd_read) as (
-      fd: number,
-      iovs: number,
-      count: number,
-      nreadPtr: number,
-    ) => number
+    const wrappedRead = importedFdRead(wasi)
 
     // 1. WebAssembly.Exception (longjmp/siglongjmp) propagates intact rather than EIO.
     const tag = new WebAssembly.Tag({ parameters: ["i32"] })

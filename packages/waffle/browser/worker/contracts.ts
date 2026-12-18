@@ -183,6 +183,8 @@ export type RuntimeWorkerMessage =
   /** Owned-resource release failed: diagnostic only, never a quiescence acknowledgement. */
   | (WorkerCompletion & {
       type: typeof WorkerMessageType.CLEANUP_ERROR
+      /** An exec replaces this image. Its failed release fails that exec. */
+      replaced?: true
       signal?: number
       message: string
       cleanupErrors: string[]

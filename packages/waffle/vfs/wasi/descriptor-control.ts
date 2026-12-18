@@ -19,7 +19,7 @@ import { SlotKind } from "../../core/slot-kind.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { FD_FLAG_CLOEXEC } from "../fcntl-fd-flags.js"
 import type { GenerationStep, SlotDescription } from "../kernel/ofd.js"
-import type { SharedSlotSnapshot, SlotKindValue } from "../kernel/slot-table.js"
+import type { SlotKindValue } from "../kernel/slot-table.js"
 import { arrayAppend } from "../../proc/intrinsics/core.js"
 import type { GrantRequirement } from "../transport/grant-requirements.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
@@ -35,15 +35,17 @@ import {
   installPipeSlots,
   narrowSlotGrant,
   parkSlot,
+  readOpenSlot,
   reserveSlot,
   unpackGenerationStep,
+  type OpenSlot,
 } from "../transport/slot-description.js"
 import { posixToWasiErrno } from "./errno-map.js"
 
 /** Node kind of an endpoint slot's handle; its stream serves I/O and stat, never this adapter. */
 const ENDPOINT_NODE_KIND = NodeKinds.FILE
 
-function toSlotCacheSnapshot(snapshot: SharedSlotSnapshot): SlotCacheSnapshot {
+function toSlotCacheSnapshot(snapshot: OpenSlot): SlotCacheSnapshot {
   return {
     generation: snapshot.generation,
     descId: snapshot.descId,
@@ -51,7 +53,6 @@ function toSlotCacheSnapshot(snapshot: SharedSlotSnapshot): SlotCacheSnapshot {
     slotKind: snapshot.kind,
     endpointId: snapshot.endpointId,
     cloexec: snapshot.cloexec,
-    nonBlock: snapshot.nonBlock,
     datagram: snapshot.datagram,
     access: snapshot.access,
   }
@@ -212,8 +213,8 @@ function liveSnapshot(
   fd: number,
   expectedIncarnation?: number,
 ): SlotCacheSnapshot | undefined {
-  const status = client.readSlotStatus(fd)
-  if (status === undefined || status === SLOT_CLOSED) return undefined
+  const status = readOpenSlot(client, fd)
+  if (status === undefined) return undefined
   if (
     expectedIncarnation !== undefined &&
     expectedIncarnation !== 0 &&
@@ -382,15 +383,14 @@ export function createVfsDescriptorControl(
         ] as const
       }),
     slotOccupied: (fd, wait) => {
-      let status = client.readSlotStatus(fd)
+      const status = client.readSlotStatus(fd)
+      if (status !== undefined) return status !== SLOT_CLOSED
       // Before the owner acknowledges the lane's attach its slot table reads nothing: wait for the
       // acknowledgement, as any request would, and read again. The acknowledgement can land between
       // the read and the wait, so an empty read always settles rather than first asking whether
       // the attach is still pending.
-      if (status === undefined && client.settleAttachSync(wait)) {
-        status = client.readSlotStatus(fd)
-      }
-      return status !== undefined && status !== SLOT_CLOSED
+      if (!client.settleAttachSync(wait)) return false
+      return readOpenSlot(client, fd) !== undefined
     },
     listSlots: (wait) => {
       // As in `slotOccupied`: the slot table reads nothing until the attach is acknowledged, and
@@ -438,7 +438,8 @@ export function createVfsDescriptorControl(
     },
     adoptKernelFd: (kernelFd, nodeKind) => {
       const handle = host.adoptDuplicatedFd(kernelFd, nodeKind)
-      return bindingFor(handle, kernelFd)
+      const slot = readOpenSlot(client, kernelFd)
+      return { handle, kernelFd, snapshot: slot && toSlotCacheSnapshot(slot) }
     },
     discardHandle: (handle) => host.discardOpenHandle(handle),
     enterForkChild: () => host.enterForkChild(),
