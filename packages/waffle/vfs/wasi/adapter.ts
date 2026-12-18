@@ -1,5 +1,5 @@
 import { SlotKind } from "../../core/slot-kind.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import {
   accessAtViaClient,

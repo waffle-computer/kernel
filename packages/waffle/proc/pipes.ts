@@ -21,8 +21,8 @@ import {
   typedArrayBuffer,
   pipePause,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
-import { rethrowStackExhaustion } from "../core/control/stack-exhaustion.ts"
 import type { HoldWhile, Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"

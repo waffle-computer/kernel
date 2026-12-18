@@ -1,5 +1,4 @@
 import { EBADF, EINTR, EINVAL, EIO, EMSGSIZE, EPIPE, ESTALE } from "../../core/control/errno.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { socketPollState } from "../../core/wasi/poll-state.js"
 import { FT_SOCKET, FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 import type { Readiness, Stream } from "../../core/descriptors.js"
@@ -25,6 +24,7 @@ import {
   typedArraySet,
   typedArraySubarray,
   Uint8ArrayConstructor,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import {
   RestartClass,

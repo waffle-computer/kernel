@@ -36,8 +36,9 @@ import {
   setAdd,
   setDelete,
   setHas,
+  isStackExhaustion,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
-import { isStackExhaustion, rethrowStackExhaustion } from "../core/control/stack-exhaustion.js"
 import { spawnError } from "./start-failure.js"
 import type { ExecAccessTicket, OwnerSpawnTicket } from "./abi.js"
 import {

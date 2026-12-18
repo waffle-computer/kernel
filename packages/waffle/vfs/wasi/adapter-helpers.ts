@@ -1,5 +1,4 @@
 import type { HandleRecord } from "./handle-records.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import {
   FilesystemError,
   type FileHandle,
@@ -23,7 +22,12 @@ import {
   LOCK_SH,
   LOCK_UN,
 } from "../../core/wasi/lock-commands.js"
-import { atomicsLoad, atomicsStore, isInstance } from "../../proc/intrinsics/core.js"
+import {
+  atomicsLoad,
+  atomicsStore,
+  isInstance,
+  rethrowStackExhaustion,
+} from "../../proc/intrinsics/core.js"
 import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { EBADF, EIO } from "../../core/control/errno.js"

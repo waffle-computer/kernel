@@ -8,7 +8,6 @@ import {
   ENOTSOCK,
   SUCCESS,
 } from "../../core/control/errno.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { SlotKind } from "../../core/slot-kind.js"
 import {
   OpenDescription,
@@ -37,6 +36,7 @@ import {
   typedArraySet,
   typedArraySubarray,
   wasmMemoryBuffer,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 
 const RangeErrorConstructor = RangeError

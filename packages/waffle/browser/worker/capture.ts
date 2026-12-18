@@ -1,4 +1,3 @@
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -10,6 +9,7 @@ import {
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation.js"

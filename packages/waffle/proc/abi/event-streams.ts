@@ -9,7 +9,6 @@ import {
   ENOSYS,
   ENOTCAPABLE,
 } from "../../core/control/errno.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { markSlotRelayedEndpoint } from "../../core/descriptor-adopt.js"
 import {
   OpenDescription,
@@ -64,6 +63,7 @@ import {
   typedArrayBuffer,
   typedArrayByteLength,
   typedArrayCopy,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { claimSignalfdLocal } from "../owner/signals.js"
 import {

@@ -109,7 +109,6 @@ import {
 } from "../vfs/runtime-bridge.js"
 import { type Wasi, WasiExit, type Stream } from "../core/index.js"
 import { exitReason, GuestFault, guestOutcome } from "../core/control/guest-exit.js"
-import { rethrowStackExhaustion } from "../core/control/stack-exhaustion.js"
 import type { TerminalOutputWriter } from "./terminal-output.js"
 import {
   closeDiscardedStdio,
@@ -167,6 +166,7 @@ import {
   isInstance,
   reflectApply,
   SetConstructor,
+  rethrowStackExhaustion,
 } from "../proc/intrinsics.ts"
 import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operations/protocol.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"

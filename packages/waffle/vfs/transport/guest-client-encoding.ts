@@ -4,8 +4,8 @@ import {
   workerWrites,
   Int32ArrayConstructor,
   objectFreeze,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics/core.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import { SLOT_BYTES, sharedArrayBufferByteLength } from "../kernel/slot-table.js"
 import { LockStyle } from "../locks.js"

@@ -5,8 +5,8 @@ import {
   mapSet,
   typedArrayBuffer,
   typedArrayByteOffset,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics/core.js"
-import { rethrowStackExhaustion } from "../control/stack-exhaustion.js"
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"

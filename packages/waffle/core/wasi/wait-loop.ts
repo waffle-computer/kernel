@@ -1,5 +1,5 @@
 import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
-import { rethrowStackExhaustion } from "../control/stack-exhaustion.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { NodeKinds } from "../node-kinds.js"
 import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
 import { nextChunkDelayMs } from "./timer-math.js"

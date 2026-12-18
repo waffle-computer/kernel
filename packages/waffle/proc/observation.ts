@@ -23,7 +23,6 @@ import {
 } from "./outcome.js"
 import { ExecutionUnwind } from "../core/unwind.js"
 import type { BootstrapClaimed } from "../core/control/bootstrap-claim.ts"
-import { rethrowStackExhaustion } from "../core/control/stack-exhaustion.ts"
 import { ProcessError, ProcessErrno, type ProcessExit, ObservationSourceKind } from "./types.js"
 import {
   BigInt64ArrayConstructor,
@@ -45,6 +44,7 @@ import {
   typedArraySet,
   atomicsStore,
   objectFreeze,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 
 /** @public The process observation exposed by the adapter contract. */

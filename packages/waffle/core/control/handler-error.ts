@@ -1,7 +1,6 @@
 // What a guest's signal handler threw, so the imports that run handlers can let it through. See
 // docs/host-abi.md#errors-that-leave-a-signal-handler.
-import { objectFreeze } from "../../proc/intrinsics/core.ts"
-import { isStackExhaustion } from "./stack-exhaustion.js"
+import { objectFreeze, isStackExhaustion } from "../../proc/intrinsics/core.ts"
 
 const NOTHING_THROWN: unknown = objectFreeze({})
 /**

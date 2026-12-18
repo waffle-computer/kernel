@@ -1,5 +1,5 @@
 import { descriptorPath, sameInode, VIRTUAL_DIRECTORIES } from "../../core/fd-reopen.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import {
   FilesystemError,
   retainCooperativePath,

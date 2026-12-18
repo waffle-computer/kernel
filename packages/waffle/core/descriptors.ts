@@ -14,6 +14,7 @@ import {
   mapDelete,
   mapSize,
   mapForEach,
+  rethrowStackExhaustion,
 } from "../proc/intrinsics/core.ts"
 import {
   DeviceEndpoint,
@@ -43,7 +44,6 @@ import {
   type WasiOpenRequest,
 } from "./filesystem.js"
 import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
-import { rethrowStackExhaustion } from "./control/stack-exhaustion.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import { SLOT_CLOSED } from "./slot-closed.js"

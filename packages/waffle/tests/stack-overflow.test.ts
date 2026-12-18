@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { EIO } from "../core/control/errno.js"
-import { isStackExhaustion } from "../core/control/stack-exhaustion.js"
+import { isStackExhaustion } from "../proc/intrinsics/core.js"
 import { exitReason, GuestExit, GuestFault } from "../core/control/guest-exit.js"
 import { Wasi, WasiExit } from "../core/index.js"
 import { importFailureErrno } from "../core/wasi/import-failure.js"

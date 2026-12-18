@@ -4,10 +4,9 @@ import {
   WeakMapConstructor,
   weakMapGet,
   weakMapSet,
+  isStackExhaustion,
 } from "../../proc/intrinsics/core.js"
-import { Signal } from "../../proc/types.js"
 import { ExecutionUnwind } from "../unwind.js"
-import { isStackExhaustion } from "./stack-exhaustion.js"
 
 // How a guest leaves its program for good. An import that ends the guest throws an
 // `ExecutionUnwind`. A Wasm `catch_all` catches any JavaScript error but never a trap, not even one
@@ -40,6 +39,9 @@ export function exitReason(error: unknown): unknown {
   return weakMapGet(reasons, error) ?? error
 }
 
+/** Linux's number. The core does not load the process layer's `Signal`. */
+const SIGSEGV = 11
+
 /** The guest did something for which Linux ends a program by `signal`. */
 export class GuestFault extends ExecutionUnwind {
   constructor(readonly signal: number) {
@@ -54,7 +56,7 @@ export class GuestFault extends ExecutionUnwind {
  */
 export function guestOutcome(error: unknown): unknown {
   const reason = exitReason(error)
-  return isStackExhaustion(reason) ? new GuestFault(Signal.SIGSEGV) : reason
+  return isStackExhaustion(reason) ? new GuestFault(SIGSEGV) : reason
 }
 
 /** One guest image's way out. Once it leaves, every import it calls leaves again. */

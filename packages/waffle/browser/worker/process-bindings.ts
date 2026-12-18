@@ -1,5 +1,4 @@
 import { Wasi, type Stream } from "../../core/index.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
 import type { CpuClock } from "../../core/control/cpu-clock.js"
@@ -14,6 +13,7 @@ import {
   objectEntries,
   reflectApply,
   unlistenAbort,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
 import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"

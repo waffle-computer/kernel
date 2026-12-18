@@ -1,5 +1,5 @@
 import type { DirectPipeCache } from "./direct-pipe-cache.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"

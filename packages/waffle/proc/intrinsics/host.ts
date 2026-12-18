@@ -11,8 +11,8 @@ import {
   typedArrayBuffer,
   typedArrayByteOffset,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "./core.ts"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 export { MessageChannelConstructor } from "./channels.ts"
 export const objectGetOwnPropertyDescriptor = descriptor
 

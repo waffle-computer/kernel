@@ -1,4 +1,4 @@
-import { isStackExhaustion } from "../../core/control/stack-exhaustion.js"
+import { isStackExhaustion } from "../../proc/intrinsics/core.js"
 
 // Runs a call with a chosen part of the stack left, so it can end at every depth inside that call.
 

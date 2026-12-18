@@ -23,6 +23,8 @@ import {
   typedArraySet,
   reflectApply,
   SetConstructor,
+  isStackExhaustion,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import {
   executeProcessPollAttempt,
@@ -114,7 +116,6 @@ const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
 import { forgetHandlerError, leavesImport } from "../core/control/handler-error.js"
-import { isStackExhaustion, rethrowStackExhaustion } from "../core/control/stack-exhaustion.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {

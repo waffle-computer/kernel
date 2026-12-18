@@ -1,6 +1,5 @@
 import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
-import { isStackExhaustion, rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import type { ProcessABI } from "../../proc/abi.js"
@@ -17,6 +16,8 @@ import {
   wasmMemoryByteLength,
   wasmModuleImports,
   isInstance,
+  isStackExhaustion,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import {
   copyForkChildSignals,

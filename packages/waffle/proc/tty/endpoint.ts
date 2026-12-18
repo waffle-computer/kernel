@@ -1,5 +1,4 @@
 import type { Readiness, Stream } from "../../core/descriptors.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import {
   DeviceNumber,
   ptsDeviceNumber,
@@ -31,6 +30,7 @@ import {
   typedArraySet,
   typedArraySubarray,
   Uint8ArrayConstructor,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { type TtyTableView, TTY_GROUP_ID, TtyIoctl, TtyOpenFlag, TtyRole } from "./table.js"
 import { NodeKinds } from "../../core/node-kinds.js"

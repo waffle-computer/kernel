@@ -1,5 +1,4 @@
 import { EBADF } from "../../core/control/errno.js"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import type {
   DescriptorControl,
   EpollWaitPollResult,
@@ -13,7 +12,7 @@ import type {
 } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { DescriptorSlotChanged } from "../../core/relay/endpoint.js"
-import { atomicsStore } from "../../proc/intrinsics/core.js"
+import { atomicsStore, rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { Errno, isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"

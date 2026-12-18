@@ -18,8 +18,8 @@ import {
   sharedArrayBufferByteLength,
   typedArrayCopy,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
-import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import type { PipeEndpointHandle, PipeOptions } from "../pipes.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs } from "./control.js"
