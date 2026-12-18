@@ -29,19 +29,25 @@ export const RuntimeSigmaskFlags = freeze({
   NO_DISPATCH: 0x100,
 } as const)
 
-/** Byte offsets of libc's `struct waffle_raw_siginfo` (`<wasi/waffle_siginfo.h>`). */
+/**
+ * Byte offsets of the signal record a claim writes. `VAL_HI` and `UID` are one word: only a timer's
+ * record has a value's high word, and a timer has no sender.
+ */
 export const RawSiginfoOffset = freeze({
   CODE: 0,
   PID: 4,
   STATUS: 8,
   VAL_LO: 12,
   VAL_HI: 16,
+  UID: 16,
   OVERRUN: 20,
-  UID: 24,
 } as const)
 
-/** Size of libc's `struct waffle_raw_siginfo`, which every claim writes whole. */
-export const RAW_SIGINFO_BYTES = 28
+/**
+ * Size of the record, which every claim writes whole. It never grows: published programs reserve
+ * exactly this much on their stack, so a longer record overwrites what they keep behind it.
+ */
+export const RAW_SIGINFO_BYTES = 24
 export const SIGSET_BYTES = 8
 
 /**
