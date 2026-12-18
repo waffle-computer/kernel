@@ -86,7 +86,7 @@ runtime exports and `new Worker(new URL(...))` / `new SharedWorker(new URL(...))
 
 ```sh
 bun run --cwd packages/waffle report:unused:production
-bun run --cwd packages/waffle report:reach [path-filter...] [--json]
+bun run --cwd packages/waffle report:reach [path-filter...] [--no-tests] [--json]
 ```
 
 - `report:unused:production` runs Knip in read-only production mode via
@@ -103,7 +103,8 @@ bun run --cwd packages/waffle report:reach [path-filter...] [--json]
   functions, classes, variables, types and class methods) referenced only from
   `tests/` or unreferenced anywhere. Pass one or more path filters such as `group/`
   or `vfs/kernel/` to filter the reported subset without changing liveness, or
-  `--json` for machine-readable output.
+  `--json` for machine-readable output. `--no-tests` skips `tests/`, which takes
+  much less memory: what only tests use is then reported as unreferenced.
 
 Both commands are advisory discovery reports. Neither runs in `bun run quality`,
 neither blocks CI, and neither authorizes deleting code without verifying runtime

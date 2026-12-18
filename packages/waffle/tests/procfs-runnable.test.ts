@@ -6,8 +6,9 @@ import {
   PARK_LANE_BYTES,
   ParkLaneWord,
   PermitState,
-  parkLaneUserTicks,
+  parkLaneStartMark,
 } from "../core/control/park-lane.js"
+import { NOT_RUNNING } from "../core/control/clock-ticks.js"
 import { controlStore } from "../core/control/cells.js"
 import { directoryState } from "../proc/directory/state.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
@@ -22,6 +23,7 @@ import { ProcfsDriver } from "../vfs/procfs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { VfsGuestClient, VfsKernelDispatcher, LaneSupervisor } from "../vfs/transport/index.js"
 import { ROOT_CALLER } from "../vfs/types.js"
+import { usedTicks } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
 import { readAllBytes } from "./support/driver-conformance.js"
 
@@ -42,6 +44,7 @@ async function machine(afterSample?: (parked: boolean) => void) {
   const source = new ProcfsSource(table, undefined, undefined, clock, {
     counts: () => dispatcher.activity.counts(),
     secondary: (contextKey, tid) => dispatcher.activity.secondary(contextKey, tid),
+    runningTicks: (now) => dispatcher.activity.runningTicks(now),
     writer: (contextKey, signal) => dispatcher.activity.writer(contextKey, signal),
     taskParked(contextKey, secondary, reader) {
       const parked = dispatcher.activity.taskParked(contextKey, secondary, reader)
@@ -171,7 +174,9 @@ test("a held network reply, busy loop and blocked ring contribute zero, one and 
     new RingReader(ring).wake()
     return worker.terminate()
   })
-  worker.postMessage({ time: m.time, laneId, lane, ring })
+  const { directory, slot, pid } = m.rows.root
+  worker.postMessage({ time: m.time, laneId, lane, ring, process: { directory, slot, pid } })
+  const userTicks = async () => Number((await m.text("1/stat")).split(") ")[1]!.split(" ")[11])
   const reply = new Int32Array(await response.promise)
   await activity(lane, -laneId)
   Atomics.store(m.time, 0, 5000)
@@ -185,6 +190,10 @@ test("a held network reply, busy loop and blocked ring contribute zero, one and 
   expect(await m.text("loadavg")).toBe("0.08 0.02 0.01 1/1 1\n")
   expect(await m.text("stat")).toContain("\nprocs_running 1\n")
   await m.check("1", "R (running)", 0)
+  // The loop has not waited yet, so `/proc` shows a stretch that the row doesn't hold.
+  expect(await userTicks()).toBe(500)
+  expect(usedTicks(m.rows.root).own).toBe(0)
+  expect(await m.text("stat")).toStartWith("cpu  500 0 0 ")
   release()
   await activity(lane, -laneId)
   Atomics.store(m.time, 0, 15000)
@@ -192,7 +201,9 @@ test("a held network reply, busy loop and blocked ring contribute zero, one and 
   await m.check("1/task/1", "S (sleeping)", 1)
   new RingReader(ring).wake()
   await activity(lane, IMAGE_INACTIVE)
-  expect(Atomics.load(parkLaneUserTicks(lane), 0)).toBe(500)
+  expect(Atomics.load(parkLaneStartMark(lane), 0)).toBe(NOT_RUNNING)
+  expect(await userTicks()).toBe(500)
+  expect(usedTicks(m.rows.root).own).toBe(500)
 }, 30000)
 
 test("two runnable siblings count twice while aliases, short words and retired lanes do not", async () => {

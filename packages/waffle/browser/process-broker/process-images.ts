@@ -1374,7 +1374,8 @@ export class ProcessImages {
     pid: number,
     generation: number,
     resolved: ResolvedExecutable,
-    caller?: ExecCaller,
+    caller: ExecCaller | undefined,
+    threadCpuMicros: number,
   ): ReplacementAdmission {
     const child = this.children.get(pid)
     if (
@@ -1390,7 +1391,7 @@ export class ProcessImages {
       rollback: () => membership?.rollback(),
       sealed: () => !epochAdmits(state.signals.arbiter, state.imageAdmission, generation),
       seal: async () => {
-        await this.host.sealExec(pid, generation, caller.key)
+        await this.host.sealExec(pid, generation, caller.key, threadCpuMicros)
         if (readOutcome(child.context.outcome)) return
         child.replacing = true
         const shared = child.sharedGuest

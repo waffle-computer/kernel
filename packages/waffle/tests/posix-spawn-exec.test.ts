@@ -826,14 +826,18 @@ describe("S1c exact-table exec descriptor admission", () => {
       registerRevocation: () => () => {},
       prepareExec: () => ({}),
     })
-    client.exec(10, {
-      executable: "/bin/next",
-      argv: ["next"],
-      env: {},
-      cwd: "/work",
-      fds: [],
-      exactDescriptors: true,
-    })
+    client.exec(
+      10,
+      {
+        executable: "/bin/next",
+        argv: ["next"],
+        env: {},
+        cwd: "/work",
+        fds: [],
+        exactDescriptors: true,
+      },
+      0,
+    )
     const execMsg = posted[0] as Extract<WorkerProcessMessage, { operation: "exec" }>
     expect(execMsg.transport.exactDescriptors).toBe(true)
     expect(execMsg.request.exactDescriptors).toBe(true)
@@ -877,26 +881,34 @@ describe("S1c exact-table exec descriptor admission", () => {
     })
 
     // 1. Explicit-fd exec after exact spawn clears exactDescriptors and respects explicit cwd.
-    client.exec(10, {
-      executable: "/bin/next",
-      argv: ["next"],
-      env: {},
-      cwd: "/explicit-target",
-      fds: [{ child: 0, parent: 0 }],
-    })
+    client.exec(
+      10,
+      {
+        executable: "/bin/next",
+        argv: ["next"],
+        env: {},
+        cwd: "/explicit-target",
+        fds: [{ child: 0, parent: 0 }],
+      },
+      0,
+    )
     const explicitMsg = posted[0] as Extract<WorkerProcessMessage, { operation: "exec" }>
     expect(explicitMsg.transport.exactDescriptors).toBe(false)
     expect(explicitMsg.transport.cwd).toBe("/explicit-target")
 
     // 2. Exact exec keeps exactDescriptors: true.
-    client.exec(10, {
-      executable: "/bin/next",
-      argv: ["next"],
-      env: {},
-      cwd: "/ignored-for-exact",
-      fds: [],
-      exactDescriptors: true,
-    })
+    client.exec(
+      10,
+      {
+        executable: "/bin/next",
+        argv: ["next"],
+        env: {},
+        cwd: "/ignored-for-exact",
+        fds: [],
+        exactDescriptors: true,
+      },
+      0,
+    )
     const exactMsg = posted[1] as Extract<WorkerProcessMessage, { operation: "exec" }>
     expect(exactMsg.transport.exactDescriptors).toBe(true)
 

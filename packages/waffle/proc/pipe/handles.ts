@@ -6,7 +6,10 @@ import type { PipeBufferSource } from "./reuse.js"
 /* What makes a pipe, and the cloneable data that names a pipe, one of its ends or a reservation. */
 
 export interface PipeOptions extends BootstrapClaimed {
-  /** Each process owns one bounded ring. Capacity must be a power of two. */
+  /**
+   * Bytes of one ring. A process has one in each direction, and takes another only if its last
+   * release closed that one and it cannot be reopened yet. Must be a power of two.
+   */
   capacity?: number
   maxWriters?: number
   maxReaders?: number

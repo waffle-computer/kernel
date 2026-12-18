@@ -120,8 +120,10 @@ test("a start queued behind an earlier one does not run while the page is hidden
   a.slowAbort = slowAbort.promise
   await until(() => origin.locks.queued(STORAGE).includes(a.kernel), "a waits on storage", CAP_MS)
 
-  // A page that announces once and is gone: `a` aborts its start, follows, then joins again.
+  // A page that leads, announces once and is gone: `a` aborts its start, follows, then joins
+  // again.
   const phantom = { name: "phantom", suspended: false, closed: false }
+  const leading = hold(origin, phantom.name, LIVENESS)
   origin.channels
     .open(phantom, presenceChannelName(WORKSPACE), () => {})
     .post({
@@ -130,6 +132,8 @@ test("a start queued behind an earlier one does not run while the page is hidden
       leaderId: phantom.name,
       phase: LeaderPhase.Ready,
     })
+  await until(() => a.role === PresenceRole.Follower, "a follows the phantom", CAP_MS)
+  leading.release()
   await until(
     () => a.states.filter(({ role }) => role === PresenceRole.Starting).length === 2,
     "a starts again behind its aborted start",
@@ -260,6 +264,20 @@ test("leave() after a fault ended presence waits for the same teardown", async (
   expect(origin.locks.holder(LIVENESS)).toBeUndefined()
 })
 
+test("leave() from the first onChange that says a page follows leaves no lock request", async () => {
+  const origin = world()
+  const a = origin.open("a")
+  await leads(a)
+  const b = origin.open("b")
+  const left = Promise.withResolvers<void>()
+  b.presence.onChange = ({ role }) => {
+    if (role === PresenceRole.Follower) left.resolve(b.presence.leave())
+  }
+  await left.promise
+  expect(b.role).toBe(PresenceRole.Ended)
+  expect(origin.locks.entries("b")).toBe(0)
+})
+
 test("leave() withdraws a liveness request still queued", async () => {
   const origin = world()
   const ghost = hold(origin, "ghost", LIVENESS)
@@ -315,6 +333,28 @@ test("leave() waits for the runtime of a start it aborted before that start held
   disposing.resolve()
   await leaving
   expect(a.role).toBe(PresenceRole.Ended)
+})
+
+test("a page that is ending is not followed: a follower keeps its state, a new page waits", async () => {
+  const origin = world()
+  const disposing = Promise.withResolvers<void>()
+  const a = origin.open("a")
+  await leads(a)
+  const b = origin.open("b", { visible: false })
+  await follows(b, a)
+  a.slowDispose = disposing.promise
+  const leaving = a.presence.leave()
+  const followed = b.states.length
+  const said = a.said(PresenceMessageKind.Here)
+  const c = origin.open("c")
+  await until(() => a.said(PresenceMessageKind.Here) > said, "a says it is ending", CAP_MS)
+  await until(() => starts(c) === 1, "c starts", CAP_MS)
+  expect(b.states.slice(followed)).toEqual([])
+  expect(c.states.map((state) => state.role)).not.toContain(PresenceRole.Follower)
+  disposing.resolve()
+  await leaving
+  await leads(c)
+  expect(starts(c)).toBe(1)
 })
 
 test("a follower hears nothing new when another page probes", async () => {

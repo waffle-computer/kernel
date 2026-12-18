@@ -285,8 +285,8 @@ export type OwnerRequestCopy =
 
 /** The owner half. A claim and a cancellation race on the exact `(id, PENDING)` word. */
 export class OwnerLaneView {
-  /** Read the image's latest CPU report on a scan, including a wake without a request. */
-  sampleUsage?: () => void
+  /** Charge the stretch the image was in when it stopped (`imageCharge`). */
+  chargeUsage?: () => void
   private readonly state: BigInt64Array
   private readonly words: Int32Array
   private readonly bodyPrefixView: Uint8Array

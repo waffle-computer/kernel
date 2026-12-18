@@ -75,7 +75,7 @@ function createGuest({ connection, park, cells, thread }: SemaphoreWorkerInit) {
     return {
       kind: SignalDispatchKind.dispatched,
       handlersRun: pending ? 1 : 0,
-      allRestart: handler.restart,
+      restart: handler.restart,
     }
   }
 

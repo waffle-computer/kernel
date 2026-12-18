@@ -12,6 +12,7 @@ import { beginLaneAttach } from "../../vfs/runtime-bridge.js"
 import { KernelRequestType } from "../../vfs/worker/protocol.js"
 import { ThreadImageWorkers } from "../threads-runtime-images.js"
 import type { PackageProgram } from "../../programs/index.js"
+import type { RuntimeOptions } from "../../runtime.js"
 import { ThreadedProgram } from "./threaded-program.js"
 import { eventually } from "./relay-lanes.js"
 
@@ -38,6 +39,7 @@ export class LaunchObserver {
     source: Uint8Array<ArrayBuffer>,
     gate?: Gate,
     programs: readonly PackageProgram[] = [],
+    workers: RuntimeOptions["workers"] = {},
   ) {
     this.images.intercept = (message, send) => {
       const at = this.#observe(message)
@@ -52,7 +54,7 @@ export class LaunchObserver {
     this.#restore = this.images.install()
     const command = await this.program.start(
       source,
-      { filesystem: { storage: "memory" } },
+      { filesystem: { storage: "memory" }, workers },
       programs,
     )
     await eventually(() => this.sibling !== undefined, true)

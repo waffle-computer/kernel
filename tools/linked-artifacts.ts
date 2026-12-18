@@ -38,6 +38,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-posix-wiring",
       "libc-proc",
       "libc-pipe-fstat",
+      "libc-fifo-reopen",
       "libc-descriptor-io",
       "libc-pipe-writable",
       "libc-socket-poll",
@@ -111,6 +112,11 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     commands: ["continuation-fork", "continuation-fork-fixed"],
   },
   { id: "waffle-libc-pty-parity", packageName: "waffle", commands: ["libc-pty-parity"] },
+  {
+    id: "waffle-continuation-semaphores",
+    packageName: "waffle",
+    commands: ["continuation-semaphores"],
+  },
   {
     id: "waffle-libc-fork-start-command",
     packageName: "waffle",
@@ -186,6 +192,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     id: "waffle-thread-kill-signals",
     packageName: "waffle",
     commands: ["thread-kill-signals"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
+    id: "waffle-pipe-reads",
+    packageName: "waffle",
+    commands: ["pipe-reads"],
     target: "wasm32-wasip1-threads",
   },
   {

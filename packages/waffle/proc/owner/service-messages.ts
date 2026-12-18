@@ -101,6 +101,8 @@ export type ServiceControlMessage =
       readonly pid: number
       readonly generation: number
       readonly key: number
+      /** The caller's CPU time, which the new program's main thread inherits. */
+      readonly threadCpuMicros: number
     }
   | {
       readonly type: typeof OwnerControlType.EXEC_COMMIT
@@ -326,6 +328,11 @@ export type ServiceControlMessage =
       readonly id: number
     }
 
+/** What the page sends to seal an exec: its source image and the caller's CPU time. */
+export type ExecSealRequest = Omit<
+  Extract<ServiceControlMessage, { type: typeof OwnerControlType.EXEC_SEAL }>,
+  "type" | "id" | "root"
+>
 /** The same main registration is installed after an ordinary launch or a successful restore. */
 export type MainRegistration = Omit<
   Extract<ServiceControlMessage, { type: typeof OwnerControlType.IMAGE }>,

@@ -251,6 +251,21 @@ export interface SeedServiceSnapshot {
   readonly presentCanvasesLive: number
   readonly fairness: FairnessSnapshot
 }
+function resourceState(
+  value: SeedServiceSnapshot,
+  counts: readonly (readonly [string, number, number])[],
+  baseline: SeedBaseline,
+  progress: readonly SeedProgress[],
+): string {
+  return counts
+    .map(([name, observed, expected]) => `${name}=${observed} (expected ${expected})`)
+    .concat(
+      `slices=${value.slices} (baseline ${baseline.slices})`,
+      `heapBytes=${value.heapBytes}`,
+      `progress=${JSON.stringify(progress)}`,
+    )
+    .join(", ")
+}
 export function validateSeededCheckpoint(
   value: SeedServiceSnapshot,
   progress: readonly SeedProgress[],
@@ -309,16 +324,19 @@ export function validateSeededCheckpoint(
     if (owner.visits > value.slices - baseline.slices) fail("missing service visits")
     presents += count
   }
+  const counts: readonly (readonly [string, number, number])[] = [
+    ["connections", value.connections, live],
+    ["devicesLive", value.devicesLive, live],
+    ["frameTexturesLive", value.frameTexturesLive, frames],
+    ["presentCanvasesLive", value.presentCanvasesLive, live],
+    ["presents", value.presents, baseline.presents + presents],
+    ["frameTexturesCreated", value.frameTexturesCreated, baseline.frameTexturesCreated + acquired],
+  ]
   if (
-    value.connections !== live ||
-    value.devicesLive !== live ||
-    value.frameTexturesLive !== frames ||
-    value.presentCanvasesLive !== live ||
-    value.presents !== baseline.presents + presents ||
-    value.frameTexturesCreated !== baseline.frameTexturesCreated + acquired ||
+    counts.some(([, observed, expected]) => observed !== expected) ||
     value.slices < baseline.slices ||
     (!live && value.heapBytes !== 0)
   )
-    fail("seeded resource state")
+    fail(`seeded resource state: ${resourceState(value, counts, baseline, progress)}`)
   return totals
 }

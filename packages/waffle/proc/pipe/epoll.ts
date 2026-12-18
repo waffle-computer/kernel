@@ -31,7 +31,11 @@ export function closedSequence(generation: number, bits: number, hideHangup: boo
  * How many times a scan found the write end writable again. Linux wakes writers only when a read
  * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled
  * and drained between two scans was never seen full: bytes written to and read from it since the
- * last edge stand for that.
+ * last edge stand for that. The ticket count will do for the bytes written: a write takes its
+ * ticket inside its section, and the pipe is not writable until that ends.
+ *
+ * Another writer's page can also make room when it goes back to the pool, without a read. If no
+ * scan saw the pipe full before that, the edge waits for the next read.
  */
 export class WritableEdges {
   private count = 0

@@ -239,7 +239,7 @@ function nextImage(fd: number, legacy: boolean) {
 /** The bindings and descriptor tokens an exact exec of the process's descriptors posts. */
 function describeExec(target: KernelLane): DescribedImage {
   const posted: WorkerProcessMessage[] = []
-  processClient(target, posted).exec(PID, nextImage(0, false))
+  processClient(target, posted).exec(PID, nextImage(0, false), 0)
   const { bindings, resources } = (posted[0] as { transport: WorkerProcessTransport }).transport
   return { bindings, resources }
 }
@@ -330,7 +330,7 @@ function attempt(target: KernelLane, exec: boolean, request: RelayLaneRequest): 
   try {
     const client = processClient(target, posted)
     if (exec) {
-      client.exec(PID, image)
+      client.exec(PID, image, 0)
       resources = (posted[0] as { transport: { resources: readonly unknown[] } }).transport
         .resources
     } else {

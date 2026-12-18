@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.30](https://github.com/waffle-computer/wasi-libc/tree/d616e2a81128a88cd215b8f7069b407744f9e50f)
+[Waffle libc 0.4.31](https://github.com/waffle-computer/wasi-libc/tree/d3273b3a76b98a8981f7e6a0d2f520c13cd57092)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -60,16 +60,18 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/d616e2a81128a88cd215b8f7069b407744f9e50f#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/d3273b3a76b98a8981f7e6a0d2f520c13cd57092#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
 schedules its threads. The `sched_*` scheduler calls, `pthread_getschedparam`,
 `pthread_setschedparam` and `pthread_setschedprio` report that, accept a request for it, and refuse
 any other policy or priority with the error an unprivileged Linux thread gets. Linux would grant
-`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. `pthread_create`
-checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers declare these calls, so
-a program that defines its own static versions must remove them.
+`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. The `sched_*`
+calls that take a process ID accept 0 and, with `waffle-process.o`, the caller's own process or
+thread ID. Another process's ID fails with `EPERM`, even to read its policy, which Linux allows.
+`pthread_create` checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers
+declare these calls, so a program that defines its own static versions must remove them.
 
 - For [continuation fork](host-abi.md#continuation-fork), define
   `_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o` and prepare
@@ -214,6 +216,11 @@ reads and writes of `WASI_LIBC_FIXTURE_CACHE`.
 A `main(int argc, char *argv[])` defined in a static archive is linked, as on Linux. A long double
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
+
+Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
+as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole
+line or a full buffer. With `_IOFBF`, a failed `assert` loses its message, because `abort` writes out no
+buffers.
 
 Pass `{ profile: true }` to the build helpers and `{ profile: "shared" }` to the linked verifier.
 C and Rust final links select `waffle-process.o` once. Rust disables self-contained libc.

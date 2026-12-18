@@ -63,11 +63,6 @@ export interface InstalledPipeTarget extends PipeTargetEnd {
  */
 interface AdoptedPipeTarget extends PipeTargetEnd {
   readonly adopted: true
-  /**
-   * Whether the FIFO has a writer open. Linux's `pipe_read` returns 0 only with no writers, so a
-   * read that meets an earlier writer's end of file while one is open waits instead.
-   */
-  readonly writerOpen: () => boolean
 }
 
 /** A held pipe end a relayed transfer goes to. */
@@ -329,8 +324,8 @@ export class PipeRingRelay {
     const pipe = await (target.adopted ? this.adopted(target.user) : this.use(target))
     if (!this.mappedBy(target.user, pipe))
       throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
-    const writerOpen = target.adopted ? target.writerOpen : undefined
-    return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, writerOpen)
+    const fifo = target.adopted === true
+    return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, fifo)
   }
 
   /**
@@ -410,7 +405,7 @@ export class PipeRingRelay {
     if (signal.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Pipe transfer canceled")
     if (!pipe) throw new VfsErrnoError(Errno.EBADF, "Pipe mapping ended")
     const end = pipe.view(pipeReservation(target))
-    const writerOpen = target.adopted ? target.writerOpen : undefined
+    const fifo = target.adopted === true
     const wake = () => notify(end.notification)
     signal.addEventListener("abort", wake, { once: true })
     try {
@@ -419,7 +414,7 @@ export class PipeRingRelay {
         const observed = Atomics.load(end.notification, 0)
         const result =
           target.direction === PipeDirection.READ
-            ? Number(read(end, bytes, writerOpen).res)
+            ? Number(read(end, bytes, fifo).res)
             : end.tryWrite([bytes])
         if (result >= 0) return result
         if (result !== -PipeErrno.AGAIN)
@@ -527,20 +522,13 @@ export class PipeRingRelay {
 }
 
 /**
- * A read into `into`. A FIFO's relay stops a held reader's delivery at each writer's last close and
- * restarts it on a later pump, so the reader can meet that stop after the next writer opened: while
- * a writer is open it is no end of file, and the read would block until the relay delivers again.
+ * A read into `into`. Linux's `pipe_read` returns 0 only with no writers and no bytes left, so a FIFO
+ * read that meets an earlier writer's end of file after another one opened waits for the relay.
  */
-function read(
-  end: PipeEndpoint,
-  into: Uint8Array,
-  writerOpen: (() => boolean) | undefined,
-): RelayReply {
+function read(end: PipeEndpoint, into: Uint8Array, fifo: boolean): RelayReply {
   const result = end.tryRead([into])
-  if (result !== 0 || into.byteLength === 0 || !writerOpen?.()) {
+  if (result !== 0 || !fifo || into.byteLength === 0 || !end.resumesAfterEnd(into.byteLength))
     return { res: BigInt(result), replyBytes: Math.max(result, 0) }
-  }
-  end.requestDelivery()
   return { res: BigInt(-PipeErrno.AGAIN), replyBytes: 0 }
 }
 
@@ -550,9 +538,9 @@ function transfer(
   request: Uint8Array,
   count: number,
   reply: Uint8Array,
-  writerOpen: (() => boolean) | undefined,
+  fifo: boolean,
 ): RelayReply {
-  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), writerOpen)
+  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), fifo)
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)
   const state = end.readiness()
