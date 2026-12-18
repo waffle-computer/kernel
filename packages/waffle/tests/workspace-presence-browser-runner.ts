@@ -7,7 +7,7 @@ import {
   engines,
 } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
-import { PresenceRole } from "../vfs/ownership/presence.js"
+import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
 import type {
   MirrorSnapshot,
   PresencePageApi,
@@ -50,6 +50,14 @@ function join(page: Page, id: string): Promise<void> {
   return page.evaluate(
     (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.join(target),
     id,
+  )
+}
+
+/** Join the workspace of a named persistent root, which needs no catalog row to outlive a clear. */
+function joinNamed(page: Page, name: string): Promise<void> {
+  return page.evaluate(
+    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinNamed(target),
+    name,
   )
 }
 
@@ -314,7 +322,8 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
 
 /**
  * With a window for `here` that never ends, a lone page starts on the browser's word that nobody
- * holds the workspace, and a page opened while it leads starts nothing and follows it.
+ * holds the workspace, and a page opened while it leads starts nothing and follows it. A page that
+ * opens the workspace later starts at once, without listening for a page its locks do not show.
  */
 async function verifyLonePage(context: BrowserContext, origin: string): Promise<void> {
   const lone = await openReadyPage(context, origin)
@@ -328,6 +337,16 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
     const followed = await waitForSettled(second, PresenceRole.Follower)
     assertFollows(followed, led, "second page")
     assert(followed.starts === 0, `Second page started ${followed.starts} runtimes`)
+    await second.close()
+    await lone.close()
+    const returning = await openReadyPage(context, origin)
+    await returning.evaluate(
+      (target) =>
+        (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinReturning(target),
+      id,
+    )
+    await waitForSettled(returning, PresenceRole.Leader)
+    await returning.close()
   } finally {
     await lone.close()
     await second.close()
@@ -365,6 +384,321 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
   }
 }
 
+/** Wait until one of `pages` leads and the others follow it, and answer the leader. */
+async function electedLeader(pages: readonly Page[]): Promise<Page> {
+  const [first] = pages
+  assert(first, "No page to lead")
+  const states = await waitFor(
+    first,
+    () => Promise.all(pages.map(snapshot)),
+    (seen) => seen.some(({ state }) => state.role === PresenceRole.Leader),
+    "one of the pages leads",
+  )
+  const leader = pages[states.findIndex(({ state }) => state.role === PresenceRole.Leader)]!
+  const led = await waitForSettled(leader, PresenceRole.Leader)
+  for (const page of pages)
+    if (page !== leader)
+      assertFollows(await waitForSettled(page, PresenceRole.Follower), led, "the other new page")
+  return leader
+}
+
+async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {
+  const ended = await waitForSettled(page, PresenceRole.Ended)
+  assert(
+    ended.error?.includes("Reload the page") && ended.starts === starts,
+    `${what} did not end for a reload: ${JSON.stringify(ended)}`,
+  )
+}
+
+/** Wait until `page` has seen `wait`, which shows it heard a page its locks do not show. */
+async function assertWaited(page: Page, wait: PresenceWait, what: string): Promise<void> {
+  const seen = await snapshot(page)
+  assert(seen.waits.includes(wait), `${what} never waited for ${wait}: ${JSON.stringify(seen)}`)
+}
+
+/**
+ * The site's data is cleared while a leader and its follower are open. Two pages opened after it
+ * cannot see the old leader's locks, but hear it: the old pages end and ask for a reload, the new
+ * ones wait until the old leader has closed its files, then one leads, and its files outlive the
+ * old pages, whose open handles Chromium would otherwise delete them with.
+ */
+async function verifyClearedSiteData(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared"
+  const old = [await openReadyPage(context, origin), await openReadyPage(context, origin)] as const
+  const [leader, follower] = old
+  await joinNamed(leader, name)
+  await waitForSettled(leader, PresenceRole.Leader)
+  await write(leader, "/old.txt", "old")
+  await joinNamed(follower, name)
+  await waitForSettled(follower, PresenceRole.Follower)
+  const cdp = await context.newCDPSession(leader)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+
+  const fresh = await Promise.all([openReadyPage(context, origin), openReadyPage(context, origin)])
+  const seen = await fresh[0].evaluate(async () => (await navigator.locks.query()).held!.length)
+  assert(seen === 0, `The page opened after the clear sees ${seen} of the old pages' locks`)
+  await Promise.all(fresh.map((page) => joinNamed(page, name)))
+  const elected = await electedLeader(fresh)
+  await assertWaited(elected, PresenceWait.OldPage, "The new leader")
+  await write(elected, "/new.txt", "new")
+  await assertOutdated(leader, 1, "The old leader")
+  await assertOutdated(follower, 0, "The old follower")
+  for (const page of old) await page.close()
+  await write(elected, "/after.txt", "after")
+  assert((await read(elected, "/new.txt")) === "new", "The new leader lost its first file")
+
+  for (const page of fresh) await page.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
+  assert(kept.join() === "new,after", `The new storage was not kept: ${kept.join()}`)
+  await reopened.close()
+}
+
+/** Hide or show a page that parks whenever it is hidden. */
+function show(page: Page, visible: boolean): Promise<void> {
+  return page.evaluate((shown) => {
+    const pageApi = (globalThis as unknown as PageHandle).__waffleWorkspacePresence
+    pageApi.parkWhenHidden()
+    pageApi.show(shown)
+  }, visible)
+}
+
+/**
+ * The site's data is cleared while a leader is parked. It let go of its files, so a new page leads
+ * at once. Shown again, the old page ends for a reload and the new one keeps its files.
+ */
+async function verifyClearedWhileParked(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-parked"
+  const old = await openReadyPage(context, origin)
+  await show(old, true)
+  await joinNamed(old, name)
+  await waitForSettled(old, PresenceRole.Leader)
+  await show(old, false)
+  await waitForSettled(old, PresenceRole.Parked)
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  await waitForSettled(next, PresenceRole.Leader)
+  await write(next, "/new.txt", "new")
+  await show(old, true)
+  await assertOutdated(old, 1, "The parked leader")
+  await old.close()
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  assert((await read(reopened, "/new.txt")) === "new", "The parked page cost the new one its file")
+  await reopened.close()
+}
+
+/** Answers `GET /` from any origin only once `open` is called. */
+function stallServer() {
+  const asked = Promise.withResolvers<void>()
+  const opened = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 120,
+    async fetch() {
+      asked.resolve()
+      await opened.promise
+      return new Response("", { headers: { "access-control-allow-origin": "*" } })
+    },
+  })
+  return {
+    url: `http://127.0.0.1:${server.port}/`,
+    /** A page asked, so its main thread is stalled. */
+    asked: asked.promise,
+    open: () => opened.resolve(),
+    stop: () => server.stop(true),
+  }
+}
+
+/** What the page that led meanwhile did before the stalled page heard anything. */
+const Meanwhile = Object.freeze({ Closed: "closed", Parked: "parked" } as const)
+type Meanwhile = (typeof Meanwhile)[keyof typeof Meanwhile]
+
+/**
+ * A parked page's main thread stalls while another page leads and then closes or parks. Shown, it
+ * hears all the other page said at once. Nothing was cleared, so it goes on, with that page's file.
+ */
+async function verifyStalledWhileParked(
+  context: BrowserContext,
+  origin: string,
+  meanwhile: Meanwhile,
+): Promise<void> {
+  const name = `presence-stalled-${meanwhile}`
+  const parked = await openReadyPage(context, origin)
+  const other = await openReadyPage(context, origin)
+  const stall = stallServer()
+  try {
+    await show(parked, true)
+    await joinNamed(parked, name)
+    await waitForSettled(parked, PresenceRole.Leader)
+    await show(parked, false)
+    await waitForSettled(parked, PresenceRole.Parked)
+    const stalled = parked.evaluate(
+      (url) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.stallThenShow(url),
+      stall.url,
+    )
+    await Promise.race([stall.asked, stalled])
+    await show(other, true)
+    await joinNamed(other, name)
+    await waitForSettled(other, PresenceRole.Leader)
+    await write(other, "/meanwhile.txt", "kept")
+    if (meanwhile === Meanwhile.Closed) await other.close()
+    else {
+      await show(other, false)
+      await waitForSettled(other, PresenceRole.Parked)
+    }
+    stall.open()
+    await stalled
+    // The other page wrote, so this page's runtime is superseded and it starts another.
+    const back = await waitFor(
+      parked,
+      () => snapshot(parked),
+      ({ state, starts }) =>
+        state.role === PresenceRole.Ended || (state.role === PresenceRole.Leader && starts === 2),
+      "the stalled page leads again",
+    )
+    assert(!back.error, `A page that stalled while parked ended: ${back.error}`)
+    await waitForSettled(parked, PresenceRole.Leader)
+    assert((await read(parked, "/meanwhile.txt")) === "kept", "The stalled page misses a file")
+  } finally {
+    stall.open()
+    await parked.close()
+    await other.close()
+    await stall.stop()
+  }
+}
+
+/** Long enough for a new page to join, hear and wait, in tasks under the quiet window. */
+const BUSY_MS = 4_000
+const BUSY_TASK_MS = 300
+
+/**
+ * The site's data is cleared while a leader is busy with long tasks, so it answers late. The new
+ * page still hears it within the quiet window before it creates the workspace, and its files
+ * outlive the old page.
+ */
+async function verifyClearedBusyLeader(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-busy"
+  const old = await openReadyPage(context, origin)
+  await joinNamed(old, name)
+  await waitForSettled(old, PresenceRole.Leader)
+  await write(old, "/old.txt", "old")
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+  await old.evaluate(
+    ([total, task]) =>
+      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(total, task),
+    [BUSY_MS, BUSY_TASK_MS] as const,
+  )
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  await waitForSettled(next, PresenceRole.Leader)
+  await assertWaited(next, PresenceWait.OldPage, "The new page")
+  await write(next, "/new.txt", "new")
+  await assertOutdated(old, 1, "The busy old leader")
+  await old.close()
+  await write(next, "/after.txt", "after")
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
+  assert(
+    kept.join() === "new,after",
+    `The busy old page cost the new one its files: ${kept.join()}`,
+  )
+  await reopened.close()
+}
+
+/** One task longer than a new page waits for an old one to go silent. */
+const STALL_MS = 6_500
+/** Long enough for an old page to stay busy through the stall and the answers after it. */
+const OLD_BUSY_MS = 30_000
+
+/**
+ * A new page that waits for an old one stalls for longer than its whole wait. The old page never
+ * closed its files, so the new page has to hear it again before it may start.
+ */
+async function verifyClearedStalledWait(context: BrowserContext, origin: string): Promise<void> {
+  const name = "presence-cleared-stalled"
+  const old = await openReadyPage(context, origin)
+  await old.evaluate(
+    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinUnaware(target),
+    name,
+  )
+  await waitForSettled(old, PresenceRole.Leader)
+  await write(old, "/old.txt", "old")
+  const cdp = await context.newCDPSession(old)
+  await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
+  const busy = (page: Page, totalMs: number, taskMs: number) =>
+    page.evaluate(
+      ([total, task]) =>
+        (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(total, task),
+      [totalMs, taskMs] as const,
+    )
+  await busy(old, OLD_BUSY_MS, BUSY_TASK_MS)
+
+  const next = await openReadyPage(context, origin)
+  await joinNamed(next, name)
+  const waiting = await waitFor(
+    next,
+    () => snapshot(next),
+    ({ waits }) => waits.includes(PresenceWait.OldPage),
+    "the new page waits for the old one",
+  )
+  await busy(next, STALL_MS, STALL_MS)
+  // Two answers later, the page has asked again after its stall, or it has started.
+  const after = await waitFor(
+    next,
+    () => snapshot(next),
+    ({ starts, answers }) => starts > 0 || answers >= waiting.answers + 2,
+    "the new page hears the old one again",
+  )
+  assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
+  await old.close()
+  await waitForSettled(next, PresenceRole.Leader)
+  await write(next, "/new.txt", "new")
+  await next.close()
+  const reopened = await openReadyPage(context, origin)
+  await joinNamed(reopened, name)
+  await waitForSettled(reopened, PresenceRole.Leader)
+  assert((await read(reopened, "/new.txt")) === "new", "The stalled page lost its file")
+  await reopened.close()
+}
+
+/** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */
+async function verifyClearedProfiles(
+  lifecycle: BrowserRunnerLifecycle,
+  context: BrowserContext,
+  origin: string,
+): Promise<void> {
+  await verifyClearedSiteData(context, origin)
+  await verifyClearedWhileParked(context, origin)
+  const profile = await lifecycle.directory(lifecycle.scratch, "chromium-cleared-profile-")
+  const onDisk = await lifecycle.persistent("chromium", profile)
+  try {
+    await verifyClearedSiteData(onDisk, origin)
+    await verifyClearedWhileParked(onDisk, origin)
+    await verifyClearedBusyLeader(onDisk, origin)
+    await verifyClearedStalledWait(onDisk, origin)
+  } finally {
+    await lifecycle.closeContext(onDisk)
+    await lifecycle.removeDirectory(profile)
+  }
+  console.log(
+    "PASS chromium: after the site's data is cleared the old pages end, parked, busy or not, and a new page leads once the old files are closed, in memory and on disk",
+  )
+}
+
 async function runBrowser(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
@@ -375,8 +709,11 @@ async function runBrowser(
     await verifyLonePage(context, origin)
     await verifyColdRace(context, origin)
     await verifyMirroring(context, origin)
+    for (const meanwhile of Object.values(Meanwhile))
+      await verifyStalledWhileParked(context, origin, meanwhile)
+    if (engine === "chromium") await verifyClearedProfiles(lifecycle, context, origin)
     console.log(
-      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
+      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover, a page that stalled while parked leads again`,
     )
   })
 }

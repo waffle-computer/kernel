@@ -142,6 +142,7 @@ import {
   type SocketScopeRequest,
 } from "./socket-scopes.js"
 import {
+  checkDisks,
   closeDisks,
   closeUnmountedDisk,
   releaseRejectedWith,
@@ -970,6 +971,9 @@ export class VfsKernelWorkerHost {
         return ok(req.id, await (await this.storageParkLoaded()).park())
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
+        return ok(req.id)
+      case KernelRequestType.CHECK_STORAGE:
+        await checkDisks(this.mountedDisks)
         return ok(req.id)
     }
     // Every known request has returned by now; a page speaking another protocol is refused.

@@ -5,6 +5,13 @@ import { join } from "node:path"
 const defaultPackageRoot = join(import.meta.dir, "..")
 const MIN_DEFAULT_PARALLEL = 2
 const MAX_DEFAULT_PARALLEL = 12
+/**
+ * How long one test of the full suite may run before it counts as hung. Bun's default of 5 s also
+ * stops healthy tests: many files share each core, so a busy host can slow one test several times.
+ */
+const TEST_HANG_CAP_MS = 30_000
+/** `bun run test` and CI's `tooling/test-stall/reporter.ts` both pass this. */
+export const TEST_HANG_CAP_FLAG = `--timeout=${TEST_HANG_CAP_MS}`
 
 /**
  * Long flags accepted by pinned Bun 1.4.4 `bun test` that require a value and therefore consume
@@ -151,7 +158,8 @@ export function hasPositionalArg(args: readonly string[]): boolean {
 
 /**
  * Builds the `bun test` invocation for `bun run test`.
- * - Zero arguments: full `./tests` suite with host-aware `--parallel` and `.build/unit-test-timings.json`.
+ * - Zero arguments: full `./tests` suite with host-aware `--parallel`, a hang cap for each test and
+ *   `.build/unit-test-timings.json`.
  * - Options-only arguments: scoped to `./tests` without injecting `--parallel` or `--timings`.
  * - Positional arguments: forwarded verbatim so focused runs stay untouched.
  */
@@ -169,6 +177,7 @@ export function buildUnitTestArgs(
         "test",
         "./tests",
         `--parallel=${parallel}`,
+        TEST_HANG_CAP_FLAG,
         `--timings=${timingsFile}`,
         "--update-timings",
       ],

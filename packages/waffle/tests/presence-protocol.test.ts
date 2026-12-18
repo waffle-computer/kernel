@@ -49,3 +49,13 @@ test("a view's ready decodes only within this revision and with a viewer id", ()
   ])
     expect(decodePresenceMessage(data, PRESENCE_REVISION)).toBeUndefined()
 })
+
+test("a lost decodes only within this revision and with a leader", () => {
+  const lost = { kind: PresenceMessageKind.Lost, rev: PRESENCE_REVISION, leaderId: "a" }
+  expect(decodePresenceMessage(lost, PRESENCE_REVISION)).toEqual(lost)
+  for (const data of [
+    { ...lost, rev: PRESENCE_REVISION + 1 },
+    { ...lost, leaderId: "" },
+  ])
+    expect(decodePresenceMessage(data, PRESENCE_REVISION)).toBeUndefined()
+})

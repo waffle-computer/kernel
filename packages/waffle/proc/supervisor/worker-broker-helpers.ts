@@ -22,6 +22,8 @@ import { JobLifetimeState } from "../table.js"
 
 export interface SpawnRefusal {
   readonly error: unknown
+  /** The child or its command was already ending, so the refusal is no failure to report. */
+  readonly ended: boolean
   /** The refused child's cleanup, started inside the turn that published the refusal. */
   readonly cleanup: Promise<void>
 }

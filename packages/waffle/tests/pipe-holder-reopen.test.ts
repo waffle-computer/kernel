@@ -15,6 +15,7 @@ type PipeController = ProductionPipeController
 type Endpoint = ReturnType<PipeController["retain"]>
 
 const GUEST = 7
+const CHILD = 8
 const PAUSE = hooks.pipePause
 const controllers: PipeController[] = []
 afterEach(() => {
@@ -307,14 +308,21 @@ test("a cancelled reopen gives up while the slot refuses it", async () => {
 
 // The kernel also holds each pipe end a socket message carries, on a pipe that the process still
 // reserves on. A message that is gone must leave the end sendable again.
+function hold({ pipe, shared }: Fifo, pid: number, end: PipeDirection): Endpoint {
+  return pipe.bind(shared.reserve(pid, end), cell(), cell())
+}
+function ringEpoch(pipe: PipeController, end: Endpoint): BigInt64Array {
+  return new BigInt64Array(
+    pipe.sharedHandle().buffer,
+    pipeRingOffset(end.handle()) + RING_EPOCH_AT,
+    1,
+  )
+}
 for (const mode of [PipeDirection.WRITE, PipeDirection.READ]) {
   test(`a process reserves the ${mode} end again after its last release`, async () => {
-    const pipe = new PipeController({ relay: "manual", capacity: 64 })
-    controllers.push(pipe)
-    const shared = new SharedPipe(pipe.sharedHandle())
-    const fifo = { pipe, shared }
-    const bind = (pid: number, end: PipeDirection) =>
-      pipe.bind(shared.reserve(pid, end), cell(), cell())
+    const fifo = fifoPipe({ reopenable: false })
+    const { shared } = fifo
+    const bind = (pid: number, end: PipeDirection) => hold(fifo, pid, end)
     const reader = bind(GUEST, PipeDirection.READ)
     const writer = bind(GUEST, PipeDirection.WRITE)
     const slots = new Set<number>()
@@ -334,12 +342,127 @@ for (const mode of [PipeDirection.WRITE, PipeDirection.READ]) {
   })
 }
 
-test("a revoked process never reserves again", () => {
-  const pipe = new PipeController({ relay: "manual", capacity: 64 })
-  controllers.push(pipe)
-  const shared = new SharedPipe(pipe.sharedHandle())
-  shared.reserve(GUEST, PipeDirection.READ)
-  shared.reserve(HOLDER, PipeDirection.WRITE)
-  pipe.revoke(HOLDER)
+for (const registered of [true, false]) {
+  test(`a late reclaim leaves a slot its owner reopened alone, registry ${registered}`, () => {
+    const registry = registered ? new PipePublicationRegistry({ maxCells: 64 }) : undefined
+    for (const pid of [GUEST, CHILD, HOLDER]) registry?.registerProcess(pid)
+    const fifo = fifoPipe({ reopenable: false, maxReaders: 2, ...(registry && { registry }) })
+    hold(fifo, GUEST, PipeDirection.READ)
+    const writer = hold(fifo, GUEST, PipeDirection.WRITE)
+    const first = hold(fifo, HOLDER, PipeDirection.READ)
+    first.close()
+    const late = isolatedPipes()
+    const shared = new late.pipes.SharedPipe(fifo.pipe.sharedHandle())
+    const compare = late.atomics.compareExchange
+    let reopened: Endpoint | undefined
+    // The other realm has found the slot closed and is about to reserve it for a new child.
+    late.atomics.compareExchange = ((...args: Parameters<typeof compare>) => {
+      const [, , expected, next] = args as unknown[]
+      const reserves = expected === 0n && BigInt.asIntN(32, next as bigint) === BigInt(CHILD)
+      if (!reopened && reserves) {
+        reopened = hold(fifo, HOLDER, PipeDirection.READ)
+        write(writer, "a")
+        expect(reopened.tryRead([new Uint8Array(8)])).toBe(-pipes.PipeErrno.AGAIN)
+        fifo.pipe.pumpRelay()
+      }
+      const previous = compare(...args)
+      if (reopened) fifo.pipe.pumpRelay()
+      return previous
+    }) as typeof compare
+    expect(() => shared.reserve(CHILD, PipeDirection.READ)).toThrow("process limit reached")
+    expect(reopened!.handle().slot).toBe(first.handle().slot)
+    expect(receive(fifo, reopened!, "a")).toBe("a")
+    writer.close()
+    expect(settledRead(fifo, reopened!)).toBe(0)
+  })
+}
+
+test("the only reader still gets its bytes when its own slot is busy", () => {
+  const fifo = fifoPipe({ reopenable: false })
+  const writer = hold(fifo, CHILD, PipeDirection.WRITE)
+  const first = hold(fifo, GUEST, PipeDirection.READ)
+  first.close()
+  // A thread that has not left the closed ring yet keeps it from being reopened.
+  const epoch = ringEpoch(fifo.pipe, first)
+  Atomics.add(epoch, 0, 1n)
+  const second = hold(fifo, GUEST, PipeDirection.READ)
+  Atomics.sub(epoch, 0, 1n)
+  expect(second.handle().slot).not.toBe(first.handle().slot)
+  write(writer, "a")
+  expect(receive(fifo, second, "a")).toBe("a")
+  writer.close()
+  expect(settledRead(fifo, second)).toBe(0)
+})
+
+test("a revocation during the reopen wins", () => {
+  const registry = new PipePublicationRegistry({ maxCells: 64 })
+  for (const pid of [GUEST, HOLDER]) registry.registerProcess(pid)
+  const fifo = fifoPipe({ reopenable: false, registry })
+  hold(fifo, GUEST, PipeDirection.READ)
+  hold(fifo, HOLDER, PipeDirection.WRITE).close()
+  let revoked = false
+  hooks.pipePause = (point) => {
+    if (point !== "reclaim.advanced" || revoked) return
+    revoked = true
+    registry.revoke(HOLDER)
+  }
+  const reserve = () => fifo.shared.reserve(HOLDER, PipeDirection.WRITE)
+  expect(reserve).toThrow("pipe process is revoked")
+  expect(revoked).toBe(true)
+  expect(reserve).toThrow("pipe process is revoked")
+})
+
+test("a revocation between the check and the claim of a live slot wins", () => {
+  const fifo = fifoPipe({ reopenable: false })
+  hold(fifo, GUEST, PipeDirection.READ)
+  hold(fifo, HOLDER, PipeDirection.WRITE)
+  const late = isolatedPipes()
+  const shared = new late.pipes.SharedPipe(fifo.pipe.sharedHandle())
+  const compare = late.atomics.compareExchange
+  let revoked = false
+  late.atomics.compareExchange = ((...args: Parameters<typeof compare>) => {
+    if (!revoked) {
+      revoked = true
+      fifo.pipe.revoke(HOLDER)
+    }
+    return compare(...args)
+  }) as typeof compare
   expect(() => shared.reserve(HOLDER, PipeDirection.WRITE)).toThrow("pipe process is revoked")
+  expect(revoked).toBe(true)
+})
+
+// Each last close of a FIFO's writer ends what the relay owes its held reader, and the next writer
+// can open again at once. The relay must not stage a pipe's worth more each time: the writer meets
+// backpressure, and the reader still gets every byte in order.
+test("writers that come back one after another meet backpressure, not a growing relay", async () => {
+  const capacity = 65_536
+  const fifo = fifoPipe({ capacity })
+  const { reader, writer: held } = await relayReader(fifo)
+  const accepted: number[] = []
+  const got: number[] = []
+  const one = new Uint8Array(1)
+  let refused = false
+  let writer = held
+  for (let round = 0; round < 8; round++) {
+    const data = Uint8Array.from({ length: capacity }, (_, at) => (round * 31 + at) & 0xff)
+    const written = writer.tryWrite([data])
+    if (written < capacity) refused = true
+    accepted.push(...data.subarray(0, Math.max(0, written)))
+    writer.close()
+    for (let turn = 0; turn < 4 && reader.tryRead([one]) !== 1; turn++) fifo.pipe.pumpRelay()
+    got.push(one[0]!)
+    expect(accepted.length - got.length).toBeLessThanOrEqual(3 * capacity)
+    writer = await open(fifo, PipeDirection.WRITE)
+  }
+  writer.close()
+  expect(refused).toBe(true)
+  const buffer = new Uint8Array(capacity)
+  for (let turn = 0; turn < 64; turn++) {
+    const count = reader.tryRead([buffer])
+    if (count === 0) break
+    if (count > 0) got.push(...buffer.subarray(0, count))
+    else fifo.pipe.pumpRelay()
+  }
+  expect(got.length).toBe(accepted.length)
+  expect(got).toEqual(accepted)
 })

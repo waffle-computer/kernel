@@ -52,7 +52,7 @@ export const SIGSET_BYTES = 8
 
 /**
  * Canonical Linux-matching syscall restart classes (never cross the Wasm boundary).
- * - `SYS`: restart iff every handler executed during interruption carried `SA_RESTART`.
+ * - `SYS`: restart iff the first handler executed during interruption carried `SA_RESTART`.
  * - `NOINTR`: always restart after handler execution.
  * - `NOHAND`: never restart if any user handler executed (`poll`, `sigsuspend`, `connect`, timed sockets).
  * - `RESTARTBLOCK`: never restart via `SA_RESTART` if any user handler executed (`clock_nanosleep`).
@@ -71,6 +71,8 @@ export const DispatchFlags = freeze({
   NONE: 0,
   RAN: 1,
   SA_RESTART: 2,
+  /** A cancel can act at the interrupted call: it returns `EINTR` whatever the first handler chose. */
+  NO_RESTART: 4,
 } as const)
 
 /** Maximum nested host signal dispatch frames before deferring further recursion. */
@@ -91,7 +93,11 @@ export type SignalDispatchResult =
   | {
       readonly kind: DispatchKind["dispatched"]
       readonly handlersRun: number
-      readonly allRestart: boolean
+      /**
+       * Whether the first handler that ran carried `SA_RESTART`. On Linux only the first signal
+       * taken meets the interrupted call, so it alone decides whether that call restarts.
+       */
+      readonly restart: boolean
     }
 
 /**
@@ -128,7 +134,7 @@ export function shouldRestartInterrupt(
   return (
     outcome.handlersRun === 0 ||
     cls === RestartClass.NOINTR ||
-    (cls === RestartClass.SYS && outcome.allRestart)
+    (cls === RestartClass.SYS && outcome.restart)
   )
 }
 

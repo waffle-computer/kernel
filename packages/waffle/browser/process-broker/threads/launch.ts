@@ -371,7 +371,8 @@ function threadMessage(
       record.started.resolve(true)
       return
     case WorkerMessageType.THREAD_RETURNED:
-      if (data.error) host.images.report(new Error(`thread ${record.tid}: ${data.error}`))
+      if (data.error && !threadEnding(main, record))
+        host.images.report(new Error(`thread ${record.tid}: ${data.error}`))
       if (data.cleanupErrors?.length)
         host.images.report(new Error(`thread ${record.tid}: ${data.cleanupErrors.join("; ")}`))
       void stopThreadImage(host, main, record).catch((error) => host.images.report(error))
@@ -405,6 +406,14 @@ function threadMessage(
     case OutputStream.STDERR:
       return
   }
+}
+
+/**
+ * Whether the process of `record` ends or the page stops this thread. What the thread still needed
+ * to start may then be revoked under it at any step, so its error is no failure to report.
+ */
+function threadEnding(main: RuntimeChild, record: ThreadImageRecord): boolean {
+  return record.stopping !== undefined || readOutcome(main.context.outcome) !== null
 }
 
 /** A thread image whose start was never posted: release what it attached and its admission. */
