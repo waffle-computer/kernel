@@ -25,10 +25,16 @@ const PATTERN = 0xa5
 const QUIET_MS = 150
 
 let launch: LaunchObserver
+/** Terminations a test holds back. A failed test must not leave one for the disposal to wait on. */
+let heldTerminations: (() => void)[] = []
 beforeEach(() => {
   launch = new LaunchObserver()
 })
-afterEach(() => launch.dispose())
+afterEach(() => {
+  for (const release of heldTerminations) release()
+  heldTerminations = []
+  return launch.dispose()
+})
 useGlobalWorkerRestore(afterEach)
 
 /** Main waits for GO, then exits. Its one thread returns on NEVER. */
@@ -47,6 +53,7 @@ function holdTermination(worker: Worker) {
   const terminate = worker.terminate.bind(worker)
   let asked = false
   const released = Promise.withResolvers<void>()
+  heldTerminations.push(released.resolve)
   worker.terminate = (() => {
     asked = true
     return released.promise.then(terminate)
