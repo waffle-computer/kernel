@@ -1,22 +1,6 @@
-const freeze = Object.freeze
-const wasmGlobal = typeof WebAssembly === "object" ? WebAssembly : undefined
-const WasmExceptionCtor = wasmGlobal?.Exception
-const WasmRuntimeErrorCtor = wasmGlobal?.RuntimeError
+import { isInstance } from "../../proc/intrinsics/core.ts"
 
-/**
- * True when `error` is a WebAssembly exception (`longjmp`/`siglongjmp`) or trap thrown while
- * executing guest code (such as a signal handler). Host import wrappers must rethrow these
- * intact rather than converting them to host errnos like `EIO`.
- */
-export function isGuestWasmThrow(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false
-  try {
-    if (WasmExceptionCtor !== undefined && error instanceof WasmExceptionCtor) return true
-    return WasmRuntimeErrorCtor !== undefined && error instanceof WasmRuntimeErrorCtor
-  } catch {
-    return false
-  }
-}
+const freeze = Object.freeze
 
 /** `runtime_proc.signal(signal, mode)` modes. */
 export const RuntimeSignalMode = freeze({
@@ -175,7 +159,7 @@ export function runInterruptibleImport<T>(
       if (postEffect && dispatcher) dispatcher.dispatchAfterEffect()
       return result
     } catch (error) {
-      if (!(error instanceof RestartError)) throw error
+      if (!isInstance(error, RestartError)) throw error
       if (shouldRetryInterruptedImport(dispatcher, error.restartClass)) continue
       return onInterrupted()
     }
