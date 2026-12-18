@@ -22,7 +22,7 @@ import {
   processCpuTime,
 } from "../proc/directory/cpu-time.js"
 import { type DirectoryHandle, returnDirectoryProcess } from "../proc/directory.js"
-import { atomicsWait } from "../proc/intrinsics/core.js"
+import { atomicsWait, observeWorkerWrites } from "../proc/intrinsics/core.js"
 import { controlLoad, controlStore } from "../core/control/cells.js"
 import { imageCharge } from "../proc/owner/procfs.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
@@ -37,6 +37,8 @@ const HOUR_MS = 3_600_000
 const LAST_MARK = 0xffff_ffff
 /** A wait that really sleeps, as briefly as one can. */
 const SHORTEST_WAIT_MS = 0.001
+/** Ends a wait that should have returned at once. */
+const HANG_CAP_MS = 1_000
 
 const cleanup: (() => unknown)[] = []
 afterEach(() => {
@@ -162,6 +164,34 @@ test("a wait that returns at once reads no clock and belongs to the running stre
   expect(atomicsWait(word, 0, 0, 0)).toBe("timed-out")
   expect([reads(), mark()]).toEqual([started, began])
   expect(own(root)).toBe(0)
+  expect(clock.processTime()).toBe(4_000)
+})
+
+test("a wait that found another value returns even if the value changes back", () => {
+  const { root } = procRows(1, 1)
+  const { clock, run, reads, mark } = timeline(root)
+  const word = new Int32Array(new SharedArrayBuffer(4)).fill(1)
+  const order: string[] = []
+  // The writer parks after the comparison and before anything could sleep.
+  observeWorkerWrites({
+    park: () => {
+      Atomics.store(word, 0, 0)
+      order.push("park")
+      return true
+    },
+    resume: () => void order.push("resume"),
+    acknowledgeDrain() {},
+    leavePark() {},
+    tryResume: () => true,
+    checkpoint() {},
+    refuse() {},
+  })
+  cleanup.push(() => observeWorkerWrites(undefined))
+  const [started, began] = [reads(), mark()]
+  run(4)
+  expect(atomicsWait(word, 0, 0, HANG_CAP_MS)).toBe("not-equal")
+  expect(order).toEqual(["park", "resume"])
+  expect([reads(), mark()]).toEqual([started, began])
   expect(clock.processTime()).toBe(4_000)
 })
 

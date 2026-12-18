@@ -47,16 +47,14 @@ export function observeWorkerParks(observer: ParkObserver | undefined): void {
   parks = observer
 }
 
-/** Whether a wait with these arguments would sleep now. Native waits convert `expected` the same way. */
-function wouldSleep(
+/** Whether the word holds another value. Native waits convert `expected` the same way. */
+function valueDiffers(
   view: Int32Array | BigInt64Array,
   index: number,
   expected: number | bigint,
-  timeout: number | undefined,
 ): boolean {
-  if (timeout === 0) return false
   const value = typeof expected === "bigint" ? bigIntAsIntN(INT64_BITS, expected) : expected | 0
-  return atomicsLoad(view as Int32Array, index) === value
+  return atomicsLoad(view as Int32Array, index) !== value
 }
 
 export const atomicsWait: typeof Atomics.wait = (
@@ -67,12 +65,16 @@ export const atomicsWait: typeof Atomics.wait = (
 ) => {
   const writer = workerWrites
   if (!parks && !writer) return nativeWait(view, index, expected, timeout)
+  const polls = timeout === 0
+  // Decided by this one read. The native wait would compare again, and a value that changed back by
+  // then would put the image to sleep without an observer.
+  const differs = !polls && valueDiffers(view, index, expected)
   // A wait that returns at once is part of the image's running stretch: it reads no clock.
-  const observer = parks && wouldSleep(view, index, expected, timeout) ? parks : undefined
+  const observer = polls || differs ? undefined : parks
   observer?.park()
   const parked = writer?.park()
   try {
-    return nativeWait(view, index, expected, timeout)
+    return differs ? "not-equal" : nativeWait(view, index, expected, timeout)
   } finally {
     observer?.resume()
     if (parked) writer?.resume()
