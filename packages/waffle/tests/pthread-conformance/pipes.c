@@ -8,7 +8,7 @@
 #include <sys/wait.h>
 
 // A budgeted program's quota holds 251 default pipes.
-enum { total = 600, crowd = 200, batch = 8, rounds = 40, settled = 20 };
+enum { total = 600, many = 1000, crowd = 200, batch = 8, rounds = 40, settled = 20 };
 static char *self;
 
 static void open_pipe(int ends[2]) { REQUIRE(pipe(ends) == 0); }
@@ -30,8 +30,8 @@ static void carry(int ends[2], char sent) {
   REQUIRE(read(ends[0], &byte, 1) == 1 && byte == sent);
 }
 
-static void loop(void) {
-  for (int i = 0; i < total; i++) {
+static void loop(int count) {
+  for (int i = 0; i < count; i++) {
     int ends[2];
     open_pipe(ends);
     carry(ends, (char)i);
@@ -177,7 +177,9 @@ int main(int argc, char **argv) {
       REQUIRE(!reads || read(end, data, sizeof data) > 0);
     }
   }
-  if (!strcmp(mode, "loop")) loop();
+  if (!strcmp(mode, "loop")) loop(total);
+  // The test keeps the page busy, so it returns closed pipes late and the program has to wait.
+  else if (!strcmp(mode, "busy-page")) loop(many);
   else if (!strcmp(mode, "at-once")) at_once();
   else if (!strcmp(mode, "leftover")) leftover();
   else if (!strcmp(mode, "watched")) watched();

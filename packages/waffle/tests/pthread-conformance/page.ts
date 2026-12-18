@@ -9,6 +9,18 @@ type Sources = Map<string, Uint8Array<ArrayBuffer>>
 const executable = (program: string) => "/bin/" + program
 /** A hang cap for one mode; the thread-slot modes start hundreds of thread images. */
 const MODE_DEADLINE_MS = 120_000
+/** In this mode the page computes in blocks of `BUSY_BLOCK_MS`, with one task turn in between. */
+export const busyPage = "busy-page"
+const BUSY_BLOCK_MS = 50
+
+/** Keep the page busy until the returned function is called. */
+function occupyPage(): () => void {
+  const timer = setInterval(() => {
+    const end = performance.now() + BUSY_BLOCK_MS
+    while (performance.now() < end);
+  }, 0)
+  return () => clearInterval(timer)
+}
 
 async function load(program: string) {
   const response = await fetch("/" + program + ".wasm")
@@ -31,7 +43,8 @@ export async function execute(inputs: Input[], local?: Sources) {
     for (const { program, modes } of inputs) {
       for (const mode of modes) {
         const command = runtime.spawn(executable(program), [mode], { deadlineMs: MODE_DEADLINE_MS })
-        const result = await command.result
+        const release = mode === busyPage ? occupyPage() : undefined
+        const result = await command.result.finally(release)
         reports.push({
           program,
           mode,

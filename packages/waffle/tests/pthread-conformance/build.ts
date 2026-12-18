@@ -13,6 +13,7 @@ import {
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
+import { busyPage } from "./page.js"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
@@ -96,6 +97,7 @@ const cases = {
     children: 0,
     killed: 0,
     blocked: 0,
+    [busyPage]: 0,
   },
   process: { spawn: 0, exit: 31, _exit: 32 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
