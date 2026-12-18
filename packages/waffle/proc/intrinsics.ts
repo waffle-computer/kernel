@@ -128,6 +128,7 @@ export {
   cryptoGetRandomValues,
   cryptoRandomUUID,
   scheduleTimeout,
+  scheduleImmediate,
   cancelTimeout,
   scheduleInterval,
   cancelInterval,

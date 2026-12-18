@@ -1,6 +1,6 @@
 import { MessageChannelConstructor } from "./channels.ts"
-import { MapConstructor, mapDelete, mapGet, mapSet, reflectApply as apply } from "./core.ts"
-import { postPortMessage, setPortMessageHandler } from "./host.ts"
+import { MapConstructor, mapDelete, mapGet, mapSet } from "./core.ts"
+import { postPortMessage, scheduleImmediate, setPortMessageHandler } from "./host.ts"
 
 // Runs a callback in its own task. Guest code cannot replace any step of it.
 //
@@ -11,10 +11,6 @@ import { postPortMessage, setPortMessageHandler } from "./host.ts"
 //
 // A WebKit Worker runs its timers only once no message is waiting, whoever sent it. Other messages
 // get through such a loop there, but its timers wait until the loop pauses.
-
-type ScheduleImmediate = (callback: () => void) => unknown
-const hostRealm = globalThis as { setImmediate?: ScheduleImmediate }
-const scheduleImmediate = hostRealm.setImmediate
 
 let sender: MessagePort | undefined
 /** The callbacks that wait for their message, numbered from `next` up to `end`. */
@@ -38,7 +34,7 @@ function openChannel(): MessagePort {
 /** Calls `callback` in a later task, so that other tasks of this thread run in between. */
 export function afterTask(callback: () => void): void {
   if (scheduleImmediate) {
-    apply(scheduleImmediate, hostRealm, [callback])
+    scheduleImmediate(callback)
     return
   }
   sender ??= openChannel()

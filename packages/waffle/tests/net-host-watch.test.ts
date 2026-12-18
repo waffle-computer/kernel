@@ -274,6 +274,84 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
   expect(observed).toEqual([])
 })
 
+/** Every kind of news, and how to publish it to `host`. */
+const newsSources = [
+  {
+    name: "a helper record",
+    async publish(_: NetHost, ring: SharedArrayBuffer) {
+      const writer = new RingWriter(ring)
+      await writer.write(1, Kind.Data, new Uint8Array([1]))
+      writer.dispose()
+    },
+  },
+  {
+    name: "a local connection",
+    async publish(host: NetHost) {
+      host.listen("127.0.0.1", 49300)
+      expect(host.connect("127.0.0.1", 49300)).toBeGreaterThan(0)
+    },
+  },
+]
+/** Leaves time for a callback that must not come. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+for (const { name, publish } of newsSources) {
+  test(`onNews reports ${name} from before it was registered, once`, async () => {
+    const ring = createRing()
+    const host = new NetHost(ring, () => {})
+    try {
+      await publish(host, ring)
+      const called = Promise.withResolvers<void>()
+      let news = 0
+      host.onNews(() => {
+        news++
+        called.resolve()
+      })
+      await called.promise
+      await settled()
+      expect(news).toBe(1)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  test(`onNews stays quiet about ${name} that a poll already reported`, async () => {
+    const ring = createRing()
+    const host = new NetHost(ring, () => {})
+    try {
+      await publish(host, ring)
+      expect(host.poll(0)).toBe(1)
+      let news = 0
+      host.onNews(() => news++)
+      await settled()
+      expect(news).toBe(0)
+    } finally {
+      host.dispose()
+    }
+  })
+}
+
+test("a second onNews replaces the callback and adds no second wake", async () => {
+  const ring = createRing()
+  const host = new NetHost(ring, () => {})
+  const called = Promise.withResolvers<void>()
+  let first = 0
+  let second = 0
+  try {
+    host.onNews(() => first++)
+    host.onNews(() => {
+      second++
+      called.resolve()
+    })
+    change(generationWord(ring), 0)
+    await called.promise
+    await settled()
+    expect([first, second]).toEqual([0, 1])
+  } finally {
+    host.dispose()
+  }
+})
+
 /** The ring's generation word, which every record changes. */
 const generationWord = (ring: SharedArrayBuffer) => new Int32Array(ring, 0, 1)
 

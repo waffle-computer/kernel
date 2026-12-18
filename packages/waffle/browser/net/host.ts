@@ -189,6 +189,8 @@ export class NetHost {
   private readonly notificationSinks = new SetConstructor<Int32Array>()
   private fileWrite: { path: string; bytes: Uint8Array; offset: number } | null = null
   private notifications: AttachedNotifications | undefined
+  /** Whether the onNews loop over the ring runs, which it does until the host is disposed. */
+  private watchingRing = false
   /** The filesystem word the onNews loop waits on, while that wait is pending. */
   private filesystemWait: Int32Array | undefined
 
@@ -226,12 +228,18 @@ export class NetHost {
     }
   }
 
-  /** Register the nonblocking consumer's wake callback. Blocking consumers use poll instead. */
+  /**
+   * Register the nonblocking consumer's wake callback, or replace it. Blocking consumers use poll
+   * instead. News that no poll has reported yet also wakes a new consumer.
+   */
   onNews(cb: () => void): void {
     if (this.disposed) return
     this.newsCallback = cb
-    this.watchRing()
+    if (this.localNews) this.wakeConsumer()
     this.watchFilesystem()
+    if (this.watchingRing) return
+    this.watchingRing = true
+    this.watchRing(this.seenGeneration)
   }
 
   /** Wait on the guest's armed set, which covers this host and the filesystem watch counter.
@@ -254,10 +262,13 @@ export class NetHost {
       atomicsAdd(wake, 0, 1)
       atomicsNotify(wake, 0)
     })
-    if (this.newsCallback)
-      queueMicrotask(() => {
-        if (!this.disposed) this.newsCallback?.()
-      })
+    if (this.newsCallback) this.wakeConsumer()
+  }
+
+  private wakeConsumer(): void {
+    queueMicrotask(() => {
+      if (!this.disposed) this.newsCallback?.()
+    })
   }
 
   /**
@@ -265,7 +276,7 @@ export class NetHost {
    * The generation is sampled before the drain and the callback, so a record the helper publishes
    * while they run ends the next wait at once.
    */
-  private watchRing(handled = this.ring.generation()): void {
+  private watchRing(handled: number): void {
     if (this.disposed) return
     const again = () => {
       if (this.disposed) return
