@@ -52,6 +52,8 @@ export interface PageOpfsIo {
   readonly retireFailed: Promise<void>
   trim(cap: number, timeout: number): Promise<boolean>
   readonly stopping: boolean
+  /** A requested stop still waits for its proof of exit, which can still come. */
+  readonly exiting: boolean
   readonly storageUnavailable: boolean
 }
 
@@ -84,6 +86,8 @@ class PageOpfsWorker implements PageOpfsIo {
     worker: Worker,
     private readonly explicitLocks?: LockManager,
     private readonly onExit?: () => void,
+    /** A stop was requested, or its exit can no longer be proven. */
+    private readonly onStopping?: () => void,
   ) {
     this.target = worker
     this.worker = worker
@@ -97,6 +101,10 @@ class PageOpfsWorker implements PageOpfsIo {
 
   get stopping(): boolean {
     return this.stopRequested || this.exitOutcome !== ExitOutcome.PENDING
+  }
+
+  get exiting(): boolean {
+    return this.exitWait !== undefined && this.exitOutcome === ExitOutcome.PENDING
   }
 
   get storageUnavailable(): boolean {
@@ -143,6 +151,7 @@ class PageOpfsWorker implements PageOpfsIo {
     // and its full grant out of the trim candidates until exit is proven.
     this.finishTrim?.(false)
     this.stopRequested = true
+    this.onStopping?.()
     const stopped = retiring.terminate()
     this.worker = undefined
     retiring.removeEventListener("error", this.onWorkerError)
@@ -331,6 +340,7 @@ class PageOpfsWorker implements PageOpfsIo {
       this.exitOutcome = ExitOutcome.UNPROVABLE
       this.releaseWatch()
       this.exitWait?.reject(new Error("OPFS I/O Worker exit is unproven"))
+      this.onStopping?.()
     }
     if (this.stopRequested) this.refuseRetired()
   }
@@ -412,6 +422,33 @@ interface RetiringCatalogWorker {
   timer?: ReturnType<typeof setTimeout>
 }
 
+/** Too few handles now, but some are on their way back. Only `borrow()` sees it. */
+class HandlesReturning extends Error {
+  constructor(
+    /** The host's `changes` when the request found too few. */
+    readonly changes: number,
+  ) {
+    super("OPFS handles are on their way back")
+  }
+}
+
+function handlesExhausted(): VfsErrnoError {
+  return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
+}
+
+/** The `changes` a request that can wait saw. Any other failure is the request's own. */
+function changesSeen(error: unknown): number {
+  if (error instanceof HandlesReturning) return error.changes
+  throw error
+}
+
+/** Whether `volume` can still be given handles for `owner`. */
+function assertGrantable(owner: OpfsOwner, { io, cap }: Volume): void {
+  if (io.storageUnavailable) throw new StorageUnavailableError("OPFS storage is unavailable")
+  if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+  if (cap || io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
+}
+
 /** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
 export class OpfsIoHost {
   private queue = Promise.resolve()
@@ -421,11 +458,17 @@ export class OpfsIoHost {
   private readonly volumes = new Set<Volume>()
   private catalog = 0
   private retiringCatalog: RetiringCatalogWorker | undefined
+  /** Counts everything that can end a wait for handles, so that a waiter misses none. */
+  private changes = 0
+  private readonly waiters = new Set<() => void>()
 
   constructor(
     private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
     private readonly trimTimeout = OPFS_QUEUE_WAIT_MS,
-    /** How long each sync handle the page opens waits for another handle on its file to let go. */
+    /**
+     * How long each sync handle the page opens waits for another handle on its file to let go, and
+     * a request for handles waits for those on their way back.
+     */
     readonly handoffMs = DEFAULT_HANDOFF_TIMEOUT_MS,
   ) {
     checkLimit(limit)
@@ -456,6 +499,69 @@ export class OpfsIoHost {
       () => {},
     )
     return result
+  }
+
+  /**
+   * Handles came back, or can no longer come back, or an owner or volume that may be waiting for
+   * them stopped: every waiting request looks again.
+   */
+  readonly changed = (): void => {
+    this.changes++
+    for (const wake of this.waiters) wake()
+  }
+
+  /**
+   * Run `take` in the queue. While it finds too few handles but some are on their way back, wait
+   * for a change and run it again, for at most the handoff budget. The wait leaves the queue free:
+   * a catalog write returns its permit there.
+   */
+  private async borrow<T>(take: () => Promise<T>): Promise<T> {
+    const deadline = performance.now() + this.handoffMs
+    while (true) {
+      const attempt = await this.serialize(take).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ seen: changesSeen(error) }),
+      )
+      if ("value" in attempt) return attempt.value
+      if (!(await this.changeAfter(attempt.seen, deadline))) throw handlesExhausted()
+    }
+  }
+
+  /** Wait for a change after the `seen` ones. False when `deadline` passes first. */
+  private async changeAfter(seen: number, deadline: number): Promise<boolean> {
+    const left = deadline - performance.now()
+    if (left <= 0) return false
+    if (this.changes !== seen) return true
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    const wake = () => resolve(true)
+    const timer = setTimeout(resolve, left, false)
+    this.waiters.add(wake)
+    try {
+      return await promise
+    } finally {
+      clearTimeout(timer)
+      this.waiters.delete(wake)
+    }
+  }
+
+  private borrowCatalogHandle(owner?: OpfsOwner): Promise<void> {
+    this.locked = true
+    return this.borrow(async () => {
+      if (owner?.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+      await this.retryRetiringCatalogLocked()
+      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+      await this.makeRoom(CATALOG_HANDLE)
+      this.catalog = CATALOG_HANDLE
+    })
+  }
+
+  /** The catalog Worker is gone: its permit is free, unless its retirement still holds it. */
+  private returnCatalogHandle(): Promise<void> {
+    return this.serialize(() => {
+      if (this.retiringCatalog) return
+      this.catalog = 0
+      this.changed()
+    })
   }
 
   /**
@@ -508,24 +614,17 @@ export class OpfsIoHost {
     }
     this.retiringCatalog = undefined
     this.catalog = 0
+    this.changed()
     pending.resolve()
   }
 
   /** Origin catalog writes are exclusive. Release only once the writer has closed its handle. */
   async withCatalogHandle<T>(write: () => Promise<T>): Promise<T> {
-    this.locked = true
-    await this.serialize(async () => {
-      await this.retryRetiringCatalogLocked()
-      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-      await this.makeRoom(CATALOG_HANDLE)
-      this.catalog = CATALOG_HANDLE
-    })
+    await this.borrowCatalogHandle()
     try {
       return await write()
     } finally {
-      await this.serialize(() => {
-        if (!this.retiringCatalog) this.catalog = 0
-      })
+      await this.returnCatalogHandle()
     }
   }
 
@@ -536,14 +635,9 @@ export class OpfsIoHost {
   async withCatalogWorker<T>(
     run: (client: OpfsCatalogWorkerClient) => Promise<T>,
     source: OpfsSource = {},
+    owner?: OpfsOwner,
   ): Promise<T> {
-    this.locked = true
-    await this.serialize(async () => {
-      await this.retryRetiringCatalogLocked()
-      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-      await this.makeRoom(CATALOG_HANDLE)
-      this.catalog = CATALOG_HANDLE
-    })
+    await this.borrowCatalogHandle(owner)
     let workerExited = false
     let worker: PageOpfsWorker
     try {
@@ -552,9 +646,7 @@ export class OpfsIoHost {
         this.completeCatalogRetirement(worker)
       })
     } catch (error) {
-      await this.serialize(() => {
-        if (!this.retiringCatalog) this.catalog = 0
-      })
+      await this.returnCatalogHandle()
       throw error
     }
     let result: T | undefined
@@ -580,19 +672,16 @@ export class OpfsIoHost {
           retryDelayMs: CATALOG_RETIRE_RETRY_INITIAL_MS,
         }
         this.retiringCatalog = pending
+        this.changed()
         // Leave `this.catalog = CATALOG_HANDLE` charged and schedule automatic retirement retries
         // so queued catalog transactions unblock once transient `terminate()` errors clear.
         this.scheduleCatalogRetirementRetry(pending)
         throw new UnretiredCatalogWorkerError(hasRunError ? runError : stopError, retired.promise)
       }
-      await this.serialize(() => {
-        if (!this.retiringCatalog) this.catalog = 0
-      })
+      await this.returnCatalogHandle()
       throw hasRunError ? runError : stopError
     }
-    await this.serialize(() => {
-      if (!this.retiringCatalog) this.catalog = 0
-    })
+    await this.returnCatalogHandle()
     if (hasRunError) throw runError
     return result as T
   }
@@ -602,8 +691,9 @@ export class OpfsIoHost {
     const exited = () => {
       this.volumes.delete(volume)
       owner.exited(leaseId)
+      this.changed()
     }
-    const io = new PageOpfsWorker(launch(source), source.locks, exited)
+    const io = new PageOpfsWorker(launch(source), source.locks, exited, this.changed)
     const volume: Volume = { owner, io, cap: 0, pinned: false, accepted: false }
     owner.track(leaseId, volume)
     return { ...io.mount, ownerRuntimeId: owner.id, leaseId }
@@ -611,22 +701,14 @@ export class OpfsIoHost {
 
   grant(owner: OpfsOwner, volume: Volume, limit?: number, requested?: number): Promise<number> {
     this.locked = true
-    return this.serialize(async () => {
-      if (volume.io.storageUnavailable) {
-        throw new StorageUnavailableError("OPFS storage is unavailable")
-      }
-      if (volume.cap || volume.io.stopping)
-        throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
+    return this.borrow(async () => {
+      assertGrantable(owner, volume)
       const needed = requested ?? MIN_RUNTIME_OPFS_HANDLES
       const elastic = requested === undefined
       if (limit !== undefined && elastic) await this.makeRoom(needed, elastic, limit, owner)
-      if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted()
+      if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted(owner)
       await this.makeRoom(needed, elastic)
-      if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
-      if (volume.io.storageUnavailable) {
-        throw new StorageUnavailableError("OPFS storage is unavailable")
-      }
-      if (volume.io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker retired")
+      assertGrantable(owner, volume)
       const free = this.limit - this.reservedHandles
       if (free < needed) throw this.exhausted()
       const remaining = limit === undefined ? free : limit - owner.reservedHandles
@@ -636,8 +718,22 @@ export class OpfsIoHost {
     })
   }
 
-  private exhausted(): VfsErrnoError {
-    return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
+  /** Why a request found too few handles, of `owner`'s own when its limit is what refused. */
+  private exhausted(owner?: OpfsOwner): Error {
+    const returning =
+      this.volumesOf(owner).some(({ io }) => io.exiting) || (!owner && this.catalogReturning)
+    return returning ? new HandlesReturning(this.changes) : handlesExhausted()
+  }
+
+  /** A catalog write has the permit and will return it: no failed stop of its Worker keeps it. */
+  private get catalogReturning(): boolean {
+    return this.catalog > 0 && !this.retiringCatalog
+  }
+
+  /** The volumes that hold handles: every one, or only `owner`'s. */
+  private volumesOf(owner?: OpfsOwner): Volume[] {
+    const volumes = Array.from(this.volumes)
+    return owner ? volumes.filter((volume) => volume.owner === owner) : volumes
   }
 
   private async makeRoom(
@@ -648,7 +744,7 @@ export class OpfsIoHost {
   ): Promise<void> {
     const available = () => limit - (owner ?? this).reservedHandles
     if (available() >= needed) return
-    const volumes = Array.from(this.volumes).filter((v) => !owner || v.owner === owner)
+    const volumes = this.volumesOf(owner)
     const candidates = volumes.filter(
       (v) => !v.pinned && !v.io.stopping && v.cap > MIN_RUNTIME_OPFS_HANDLES,
     )
@@ -656,7 +752,7 @@ export class OpfsIoHost {
       (sum, volume) => sum + volume.cap - MIN_RUNTIME_OPFS_HANDLES,
       0,
     )
-    if (available() + reclaimable < needed) throw this.exhausted()
+    if (available() + reclaimable < needed) throw this.exhausted(owner)
     candidates.sort((a, b) => b.cap - a.cap)
     const fair = Math.max(MIN_RUNTIME_OPFS_HANDLES, Math.floor(limit / (volumes.length + 1)))
     for (const volume of candidates) {
@@ -664,10 +760,12 @@ export class OpfsIoHost {
       if (missing <= 0) return
       const target = elastic ? Math.min(fair, volume.cap - missing) : volume.cap - missing
       const cap = Math.max(MIN_RUNTIME_OPFS_HANDLES, target)
-      if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) volume.cap = cap
-      else volume.pinned = true
+      if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) {
+        volume.cap = cap
+        this.changed()
+      } else volume.pinned = true
     }
-    if (available() < needed) throw this.exhausted()
+    if (available() < needed) throw this.exhausted(owner)
   }
 }
 
@@ -711,7 +809,7 @@ export class OpfsOwner {
   /** Run a transient catalog worker operation on this owner's `OpfsIoHost` and worker source. */
   withCatalogWorker<T>(run: (client: OpfsCatalogWorkerClient) => Promise<T>): Promise<T> {
     if (this.ended) return Promise.reject(new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped"))
-    return this.host.withCatalogWorker(run, this.source)
+    return this.host.withCatalogWorker(run, this.source, this)
   }
 
   /** Retry stopping any previously unretired catalog OPFS worker on this owner's host. */
@@ -817,6 +915,7 @@ export class OpfsOwner {
 
   stop(notify = true): void | Promise<void> {
     this.ended = true
+    this.host.changed()
     const exits: Promise<void>[] = []
     const failures: unknown[] = []
     for (const { io, accepted } of this.leases.values()) {
