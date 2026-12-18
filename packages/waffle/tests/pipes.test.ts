@@ -100,9 +100,8 @@ describe("process pipe endpoints", () => {
     expect(writer.tryWrite([encode.encode("XYZ")])).toBe(3)
     const first = new Uint8Array(2),
       second = new Uint8Array(6)
-    expect(reader.tryRead([first, second])).toBe(5)
-    expect(decode.decode(first) + decode.decode(second.subarray(0, 3))).toBe("defgh")
-    expect(output(reader)).toBe("XYZ")
+    expect(reader.tryRead([first, second])).toBe(8)
+    expect(decode.decode(first) + decode.decode(second)).toBe("defghXYZ")
     expect(output(reader)).toBe(-PipeErrno.AGAIN)
   })
 
@@ -908,7 +907,7 @@ describe("causal write ordering and small-write atomicity", () => {
       first = later.forProcess(3)
     first.tryWrite([encode.encode("first")])
     later.tryWrite([encode.encode("second")])
-    expect(output(reader)).toBe("first")
+    expect(output(reader, 5)).toBe("first")
     expect(output(reader)).toBe("second")
   })
 
@@ -919,7 +918,7 @@ describe("causal write ordering and small-write atomicity", () => {
     writer.tryWrite([encode.encode("b")])
     child.tryWrite([encode.encode("c")])
     writer.tryWrite([encode.encode("d")])
-    expect([output(reader), output(reader), output(reader), output(reader)].join("")).toBe("abcd")
+    expect(output(reader)).toBe("abcd")
   })
 
   test("short reader buffers cannot interleave atomic write records", () => {
@@ -1002,11 +1001,10 @@ describe("ordered record adversarial boundaries", () => {
     }
     expect(inserted).toBe(true)
     expect(first!).toBe(-PipeErrno.AGAIN)
-    expect(output(reader)).toBe("first")
-    expect(output(reader)).toBe("second")
+    expect(output(reader)).toBe("firstsecond")
   })
 
-  test("another observer can release a record pin abandoned after the final consumption CAS", () => {
+  test("another observer moves on from a record that a stopped reader consumed", () => {
     const { reader, writer } = pipe()
     const later = writer.forProcess(3)
     writer.tryWrite([encode.encode("AAAA")])
@@ -1025,22 +1023,21 @@ describe("ordered record adversarial boundaries", () => {
         array instanceof BigInt64Array &&
         array.buffer === handle.buffer &&
         array.byteOffset === 32 &&
-        expected !== 0n &&
-        replacement === 0n
+        expected !== 0n
       ) {
         abandoned = true
-        throw new Error("reader paused before releasing pin")
+        throw new Error("reader paused before pinning the next record")
       }
       return original(array, index, expected, replacement)
     }) as typeof Atomics.compareExchange
-    const bytes = new Uint8Array(4)
+    const bytes = new Uint8Array(8)
     try {
       expect(() => reader.tryRead([bytes])).toThrow("paused")
     } finally {
       Atomics.compareExchange = original
     }
     expect(abandoned).toBe(true)
-    expect(decode.decode(bytes)).toBe("AAAA")
+    expect(decode.decode(bytes.subarray(0, 4))).toBe("AAAA")
     expect(output(reader)).toBe("BBBB")
   })
 
@@ -1051,7 +1048,7 @@ describe("ordered record adversarial boundaries", () => {
     first.tryWrite([encode.encode("a")])
     writer.tryWrite([encode.encode("b")])
     first.tryWrite([encode.encode("c")])
-    expect([output(reader), output(reader), output(reader)].join("")).toBe("abc")
+    expect(output(reader)).toBe("abc")
   })
 
   test("record counters wrap without dropping their final metadata slot", () => {
@@ -1085,8 +1082,7 @@ describe("ordered record adversarial boundaries", () => {
     expect(writer.tryWrite([new Uint8Array(4097).fill(65)])).toBe(4097)
     expect(writer.tryWrite([new Uint8Array(4096).fill(66)])).toBe(-PipeErrno.AGAIN)
     expect(writer.tryWrite([new Uint8Array(4097).fill(67)])).toBe(4095)
-    expect(output(reader, 8192)).toBe("A".repeat(4097))
-    expect(output(reader, 8192)).toBe("C".repeat(4095))
+    expect(output(reader, 8192)).toBe("A".repeat(4097) + "C".repeat(4095))
     expect(writer.tryWrite([new Uint8Array(4096).fill(66)])).toBe(4096)
     expect(output(reader, 8192)).toBe("B".repeat(4096))
   })
@@ -1127,10 +1123,7 @@ describe("relay recovery exactness and scheduling", () => {
     writer.close()
     expect(output(active)).toBe(-PipeErrno.AGAIN)
     controller.pumpRelay()
-    expect(output(active)).toBe("cdef")
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
-    expect(output(active)).toBe("XYZ")
+    expect(output(active)).toBe("cdefXYZ")
     controller.pumpRelay()
     expect(output(active)).toBe("")
   })

@@ -81,7 +81,7 @@ export async function holdPipeWrite({
   ring.write(
     [new Uint8Array(size)],
     pause,
-    state.sequence,
+    state.sources.sequence,
     handle.incarnation,
     state.reservationOwner,
   )

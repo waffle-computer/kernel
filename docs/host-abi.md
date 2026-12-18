@@ -1023,8 +1023,8 @@ the process directory wake word using sample-before-check ordering with no timer
 deliverable handled signal atomically cancels a pending cell, detaches it so no unsettled cell is
 reused, and passes the interruption to the `RestartClass.SYS` signal-restart loop: when the guest
 exports `__waffle_signal_dispatch`, the host attempts to dispatch pending handled signals and
-retries the query only when dispatch completes with either no handler having run or every handler
-that ran requesting `SA_RESTART`, returning `-EINTR` (`-27`) otherwise (including when dispatch is
+retries the query only when dispatch completes with either no handler having run or the first
+handler that ran requesting `SA_RESTART`, returning `-EINTR` (`-27`) otherwise (including when dispatch is
 deferred or capped); when the guest has no dispatcher, `-EINTR` (`-27`) is returned directly with
 the signal left pending. Fatal signals unwind immediately. The broker bounds total in-flight VFS
 `exec-access` queries per process (including cancelled queries still settling in the VFS) to 8,
@@ -1877,11 +1877,14 @@ spurious success after continue. A later stop inside a handler preserves the wai
 The wait itself never returns `EINTR` or a signal number. libc notes a handler that ran during the
 wait, so that `sem_wait` and `sem_timedwait` can fail with `EINTR`.
 
-`__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
-(`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
+`__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran, bit `2`
+(`SA_RESTART`) when that handler carried `SA_RESTART`, and bit `4` (`NO_RESTART`) with `RAN` when a
+`pthread_cancel` request can act at the interrupted call: libc claimed `SIGCANCEL` there, or a
+handler returned with one pending. `NO_RESTART` makes the call return `EINTR` even when the first
+handler set `SA_RESTART`, so the cancel acts. Restartable imports (`SYS`, including
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
-`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
-executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
+`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when the first handler that ran
+set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
 signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
@@ -3003,8 +3006,8 @@ mount, then `EACCES` without write and search permission on the parent. `path_op
 FIFO as POSIX does, after the `EEXIST` of `O_CREAT | O_EXCL` and the `ENOTDIR` of `O_DIRECTORY`:
 read-only and write-only opens wait for the other side, `O_WRONLY | O_NONBLOCK` with no reader
 fails with `ENXIO`, and `O_RDWR` never waits (see [the filesystem kernel](vfs.md)). A handled
-signal ends a waiting open with `EINTR`, or restarts it when every handler is `SA_RESTART`, and a
-job stop stops the process while its open waits. Exec, spawn and fork carry the end by its kernel
+signal ends a waiting open with `EINTR`, or restarts it when the first handler that runs is
+`SA_RESTART`, and a job stop stops the process while its open waits. Exec, spawn and fork carry the end by its kernel
 slot, as one open file description. The descriptor is a pipe end: `fd_filestat_get` reports the
 FIFO's inode, and seeking fails with `ESPIPE`. Its `O_NONBLOCK` belongs to the open file
 description, as on Linux: `fd_fdstat_set_flags` on one descriptor changes it for every duplicate.
@@ -3740,8 +3743,9 @@ runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
   `2` waits until `deadline_ns` on `CLOCK_REALTIME`, then returns `ETIMEDOUT`. The deadline is
   converted to the monotonic clock when the wait starts, so setting the clock later does not move
   it. A unit that is ready is taken even when the deadline has passed or a signal is pending.
-- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` only a handler
-  without `SA_RESTART` does. A handler may post the semaphore its own thread waits on.
+- A handler that runs during mode `2` ends the wait with `EINTR`. In mode `1` the first handler
+  that runs decides: the wait goes on only if that handler has `SA_RESTART`. A `pthread_cancel`
+  ends the wait in both modes. A handler may post the semaphore its own thread waits on.
 - `sem_post` adds one unit and wakes every waiter. One takes the unit and the others wait again, in
   no particular order. At `SEM_VALUE_MAX` (`0x7fffffff`) it returns `EOVERFLOW`. It works on a full
   filesystem: when a running program or another reader pins the file's old contents, the copy the

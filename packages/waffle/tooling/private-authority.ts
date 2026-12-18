@@ -286,6 +286,7 @@ export const enforcedModules = [
   "proc/pipe/ring.ts",
   "proc/pipe/ring-list.ts",
   "proc/pipe/shared-pipe.ts",
+  "proc/pipe/source.ts",
   "vfs/wasi/direct-pipe-cache.ts",
   "vfs/wasi/relayed-endpoints.ts",
   "proc/signals.ts",
