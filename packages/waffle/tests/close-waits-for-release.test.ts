@@ -3,6 +3,7 @@ import { EAGAIN, EPIPE } from "../core/control/errno.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
+  LANE_CONTROL_WORDS,
   LANE_PAYLOAD_BYTES,
   LaneState,
   VfsOpcode,
@@ -99,7 +100,7 @@ test(
         c.publishOnly(VfsOpcode.CLOSE_MANY, () =>
           closeSlots(c.lane.fs.client, slots, LANE_PAYLOAD_BYTES),
         )
-        const state = new Int32Array(c.connection.sab)
+        const state = new Int32Array(c.connection.sab, 0, LANE_CONTROL_WORDS)
         for (const { controller } of pipes) {
           await eventually(() => lanes.releasedEnds.includes(controller.sharedHandle().id), true)
         }
