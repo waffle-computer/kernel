@@ -32,10 +32,11 @@ import {
   dataViewGetUint32,
   dataViewSetUint32,
   isInstance,
+  typedArrayBuffer,
   typedArrayLength,
   typedArraySet,
   typedArraySubarray,
-  wasmMemoryBuffer,
+  wasmMemoryBytes,
 } from "../../proc/intrinsics.ts"
 
 const RangeErrorConstructor = RangeError
@@ -170,9 +171,9 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     readonly view: DataView
     readonly len: number
   } => {
-    const buffer = wasmMemoryBuffer(options.memory())
-    const bytes = new Uint8ArrayConstructor(buffer)
-    return { bytes, view: new DataViewConstructor(buffer), len: typedArrayLength(bytes) }
+    const bytes = wasmMemoryBytes(options.memory())
+    const len = typedArrayLength(bytes)
+    return { bytes, view: new DataViewConstructor(typedArrayBuffer(bytes), 0, len), len }
   }
 
   const resolveFd = (

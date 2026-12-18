@@ -313,11 +313,11 @@ function sameWait(first: WaitRegistration, current: WaitRegistration | null): bo
 
 function waiterNotifier(memory: ArrayBufferLike, address: number, width: WaitWidth): () => void {
   if (width === WAIT64_BYTES) {
-    const view = new BigInt64Array(memory)
-    return () => void Atomics.notify(view, address / WAIT64_BYTES, Number.POSITIVE_INFINITY)
+    const view = new BigInt64Array(memory, address, 1)
+    return () => void Atomics.notify(view, 0, Number.POSITIVE_INFINITY)
   }
-  const view = new Int32Array(memory)
-  return () => void Atomics.notify(view, address / WAIT32_BYTES, Number.POSITIVE_INFINITY)
+  const view = new Int32Array(memory, address, 1)
+  return () => void Atomics.notify(view, 0, Number.POSITIVE_INFINITY)
 }
 
 function yieldTurn(): Promise<void> {

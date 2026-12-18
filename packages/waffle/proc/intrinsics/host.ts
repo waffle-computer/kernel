@@ -63,6 +63,7 @@ export function closePort(receiver: MessagePort): void {
 
 export const mathClz32 = Math.clz32
 export const mathCeil = Math.ceil
+export const mathFloor = Math.floor
 export const mathAbs = Math.abs
 export { min as mathMin, max as mathMax }
 export const atomicsOr = Atomics.or
@@ -380,6 +381,7 @@ export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer 
 
 const wasmMemoryBufferGetter = descriptor(WebAssembly.Memory.prototype, "buffer")!.get!
 const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
+const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
 const arrayBufferByteLength = (buffer: ArrayBuffer): number =>
   apply(arrayBufferByteLengthGetter, buffer, noArguments)
 export const ArrayBufferConstructor = ArrayBuffer
@@ -409,47 +411,39 @@ export function arrayBufferLength(value: unknown): number | undefined {
     return undefined
   }
 }
-type WasmBufferReader =
-  | { kind: "array"; buffer: ArrayBuffer; read: (buffer: ArrayBuffer) => number }
-  | {
-      kind: "shared"
-      buffer: SharedArrayBuffer
-      read: (buffer: SharedArrayBuffer) => number
-      growable: boolean
-    }
-function bufferReader(buffer: ArrayBuffer | SharedArrayBuffer): WasmBufferReader {
-  if (isSharedArrayBuffer(buffer))
-    return {
-      kind: "shared",
-      buffer,
-      read: sharedArrayBufferByteLength,
-      growable: sharedGrowable ? apply(sharedGrowable, buffer, noArguments) : false,
-    }
-  return { kind: "array", buffer, read: arrayBufferByteLength }
-}
-function readBuffer(reader: WasmBufferReader): number {
-  if (reader.kind === "shared") return reader.read(reader.buffer)
-  return reader.read(reader.buffer)
-}
 /** The memory's current buffer through the captured native getter. */
 export function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBuffer | SharedArrayBuffer {
   return apply(wasmMemoryBufferGetter, memory, noArguments)
 }
 /** Read the current buffer through captured natives, including after memory.grow. */
 export function wasmMemoryByteLength(memory: WebAssembly.Memory): number {
-  const buffer = apply(wasmMemoryBufferGetter, memory, noArguments)
+  const buffer = wasmMemoryBuffer(memory)
   return isSharedArrayBuffer(buffer)
     ? sharedArrayBufferByteLength(buffer)
     : arrayBufferByteLength(buffer)
 }
-/** A kept growable shared buffer has a live length, including growth by another agent. */
+/** All of a guest memory as it is now. Growth does not extend the view. */
+export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
+  return new Uint8ArrayConstructor(wasmMemoryBuffer(memory), 0, wasmMemoryByteLength(memory))
+}
+/** Whether growth can change this buffer's length: the embedder made its memory resizable. */
+function lengthChanges(buffer: ArrayBuffer | SharedArrayBuffer): boolean {
+  const getter = isSharedArrayBuffer(buffer) ? sharedGrowable : arrayBufferResizable
+  return getter ? apply(getter, buffer, noArguments) : false
+}
+/** A repeated {@link wasmMemoryByteLength}. Growth replaces a fixed-length buffer, so the length of
+ * the buffer it saw last needs no second read. */
 export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
-  let reader: WasmBufferReader | undefined
+  let known: ArrayBuffer | SharedArrayBuffer | undefined
+  let length = 0
   return () => {
-    if (reader?.kind === "shared" && reader.growable) return readBuffer(reader)
-    const buffer = apply(wasmMemoryBufferGetter, memory, noArguments)
-    if (!reader || reader.buffer !== buffer) reader = bufferReader(buffer)
-    return readBuffer(reader)
+    const buffer = wasmMemoryBuffer(memory)
+    if (buffer === known) return length
+    length = isSharedArrayBuffer(buffer)
+      ? sharedArrayBufferByteLength(buffer)
+      : arrayBufferByteLength(buffer)
+    known = lengthChanges(buffer) ? undefined : buffer
+    return length
   }
 }
 

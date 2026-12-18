@@ -5,7 +5,6 @@ import type { Resource, Stream } from "../core/descriptors.js"
 import type { WasiOptions } from "../core/wasi.js"
 import assert from "node:assert/strict"
 import { TestVfs } from "./vfs-test-fs.js"
-import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
 import { createSyntheticFile } from "../core/devices.js"
 import { SyntheticFile } from "../core/synthetic-files.js"
 import { EACCES, EBADF, EFBIG, EINVAL, EISDIR, ENOTCAPABLE, ESPIPE } from "../core/control/errno.js"
@@ -21,7 +20,7 @@ afterEach(() => {
   for (const fs of filesystems.splice(0)) fs.close()
 })
 const ALL = (1n << 29n) - 1n
-function host(fs: FileSystem = new MemFS(), options: Partial<WasiOptions> = {}, fallback = false) {
+function host(fs: FileSystem = new MemFS(), options: Partial<WasiOptions> = {}) {
   const wasi = new Wasi({
     args: [],
     env: {},
@@ -33,7 +32,6 @@ function host(fs: FileSystem = new MemFS(), options: Partial<WasiOptions> = {}, 
     ...options,
   })
   const memory = new WebAssembly.Memory({ initial: 1 })
-  if (fallback) withoutResizableBuffer(memory)
   wasi.start({ exports: { memory, _start() {} } })
   const view = new DataView(memory.buffer)
   const bytes = new Uint8Array(memory.buffer)
@@ -270,10 +268,10 @@ test("opaque handles distinguish separate nodes with the same serialized inode",
 })
 
 for (const operation of ["read", "write"] as const) {
-  test(`positioned ${operation} reacquires fallback memory after filesystem reentry`, () => {
+  test(`positioned ${operation} reacquires memory after filesystem reentry`, () => {
     const fs = new MemFS()
     fs.writeFile("/file", "abc")
-    const h = host(fs, {}, true)
+    const h = host(fs)
     const fd = h.open("file")
     h.bytes.set(new TextEncoder().encode("xyz"), 512)
     h.view.setUint32(0, 512, true)

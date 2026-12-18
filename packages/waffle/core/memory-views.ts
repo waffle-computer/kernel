@@ -1,74 +1,89 @@
+/**
+ * Views over one guest memory. Take them again for each use instead of keeping them: each call
+ * returns a view that covers every page the memory has, including pages another thread just added.
+ */
 export interface MemoryViews {
   bytes(): Uint8Array
   view(): DataView
   range(ptr: number, length: number): Uint8Array
 }
 
-type ResizableMemory = WebAssembly.Memory & {
-  toResizableBuffer?(): ArrayBuffer | SharedArrayBuffer
+const hosts = new WeakMap<WebAssembly.Memory, MemoryViews>()
+
+/** What shows that a memory no longer has the buffer and size the kept views were made for. */
+const GrowthSign = {
+  /** Growth detaches a private memory's buffer, which empties the kept view. */
+  EMPTY_VIEW: 0,
+  /** Growth gives a shared memory a new buffer object. The old one stays valid, but short. */
+  NEW_BUFFER: 1,
+  /** The embedder made the memory resizable, so growth changes the length of the same buffer. */
+  NEW_LENGTH: 2,
+} as const
+type GrowthSign = (typeof GrowthSign)[keyof typeof GrowthSign]
+
+/** Whether a buffer's own length can change. TypeScript's ES2023 library has neither property. */
+interface BufferGrowth {
+  readonly growable?: boolean
+  readonly resizable?: boolean
 }
 
-const hosts = new WeakMap<WebAssembly.Memory, MemoryViews>()
-const fixedHosts = new WeakMap<WebAssembly.Memory, MemoryViews>()
+function growthSign(buffer: (ArrayBuffer | SharedArrayBuffer) & BufferGrowth): GrowthSign {
+  if (buffer.growable || buffer.resizable) return GrowthSign.NEW_LENGTH
+  const shared = typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
+  return shared ? GrowthSign.NEW_BUFFER : GrowthSign.EMPTY_VIEW
+}
 
-export function memoryViews(
-  memory: ResizableMemory,
-  conversion: "allowed" | "forbidden" = "allowed",
-): MemoryViews {
-  const cache = conversion === "forbidden" ? fixedHosts : hosts
-  const existing = cache.get(memory)
+/**
+ * The views of `memory`, one set per memory.
+ *
+ * Every view has an explicit length, and the memory keeps its fixed-length buffer. A view that
+ * follows a growable buffer's length would need no check here, but JavaScriptCore counts
+ * references to such a buffer without a lock while its optimizing compiler reads the view's
+ * length, and can free a buffer that is still in use. See docs/shared-memory.md.
+ */
+export function memoryViews(memory: WebAssembly.Memory): MemoryViews {
+  const existing = hosts.get(memory)
   if (existing) return existing
-  let views: MemoryViews | undefined
-  if (conversion === "allowed" && typeof memory.toResizableBuffer === "function") {
-    try {
-      // This also returns a growable SharedArrayBuffer for shared wasm memories.
-      const buffer = memory.toResizableBuffer()
-      const bytes = new Uint8Array(buffer)
-      const view = new DataView(buffer)
-      // Switching an unshared memory back to fixed length detaches its kept buffer.
-      const shared = typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
-      views = {
-        bytes: () => bytes,
-        view: () => view,
-        // Coercion can grow a memory after a switch to fixed buffers; preserve getter ordering.
-        range: (ptr, length) =>
-          new Uint8Array(
-            shared && typeof ptr === "number" && typeof length === "number"
-              ? buffer
-              : memory.buffer,
-            ptr,
-            length,
-          ),
-      }
-    } catch {
-      // Some hosts expose the conversion but reject it for this memory.
-    }
+  let buffer: ArrayBuffer | SharedArrayBuffer
+  let bytes: Uint8Array
+  let view: DataView
+  let sign: GrowthSign
+
+  function bind(current: ArrayBuffer | SharedArrayBuffer): void {
+    const length = current.byteLength
+    buffer = current
+    bytes = new Uint8Array(current, 0, length)
+    view = new DataView(current, 0, length)
+    sign = growthSign(current)
   }
-  if (!views) {
-    let buffer = memory.buffer
-    let bytes = new Uint8Array(buffer)
-    let view = new DataView(buffer)
-    const refresh = () => {
-      const current = memory.buffer
-      // Compare identity, not length: grow(0) can detach an unshared fixed buffer.
-      if (current === buffer) return
-      buffer = current
-      bytes = new Uint8Array(buffer)
-      view = new DataView(buffer)
-    }
-    views = {
-      bytes: () => {
-        refresh()
-        return bytes
-      },
-      view: () => {
-        refresh()
-        return view
-      },
-      range: (ptr, length) => new Uint8Array(memory.buffer, ptr, length),
-    }
+
+  function refresh(): void {
+    if (sign === GrowthSign.EMPTY_VIEW && bytes.length !== 0) return
+    const current = memory.buffer
+    if (
+      current === buffer &&
+      (sign !== GrowthSign.NEW_LENGTH || current.byteLength === bytes.length)
+    )
+      return
+    bind(current)
   }
-  // Bounded views still need their own range and must reject invalid guest pointers.
-  cache.set(memory, views)
+
+  bind(memory.buffer)
+  const views: MemoryViews = {
+    bytes: () => {
+      refresh()
+      return bytes
+    },
+    view: () => {
+      refresh()
+      return view
+    },
+    // The engine rejects a range outside the memory.
+    range: (ptr, length) => {
+      refresh()
+      return new Uint8Array(buffer, ptr, length)
+    },
+  }
+  hosts.set(memory, views)
   return views
 }
