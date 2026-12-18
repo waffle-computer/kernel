@@ -40,6 +40,7 @@ import {
   SharedMemoryLedger,
 } from "../memory/reservations.js"
 import { Signal } from "../proc/types.js"
+import { collectGarbage } from "./collect-garbage.js"
 import {
   createInProcessDisplayWorker,
   mockDomEnvironment,
@@ -347,12 +348,19 @@ describe("Multi-threaded GPU attachment & admission", () => {
 
     // 3. Bounded-ledger refusal when platform budget leaves room for runtime startup but not a 64 MiB guest + GPU backing.
     await runtime.dispose()
+    // Finished programs' memories are collectable. One collected later would make room again.
+    const collected = await collectGarbage(
+      () => runtime.sharedMemory.snapshot().sharedGuests.length === 0,
+    )
+    expect(collected).toBe(true)
     const priorReserved = runtime.sharedMemory.snapshot().reservedBytes
     const tight = await setupThreadedGpuRuntime({
       budgetBytes: priorReserved + 32 * 1024 * 1024,
     })
     await tight.install("/bin/gpu-64", opted64)
-    const beforeGuests = tight.runtime.sharedMemory.snapshot().sharedGuests.length
+    const beforeGuests = new Set(
+      tight.runtime.sharedMemory.snapshot().sharedGuests.map(({ id }) => id),
+    )
     const beforeArenas = tight.runtime.sharedMemory
       .snapshot()
       .holders.filter((holder) => holder.declaredBytes === gpuPayloadLayout.byteLength).length
@@ -361,7 +369,7 @@ describe("Multi-threaded GPU attachment & admission", () => {
     expect(refused.exit).toMatchObject({ kind: "start-failed", error: "ENOMEM" })
     expect(tight.worker.service()).toBeUndefined()
     const afterTight = tight.runtime.sharedMemory.snapshot()
-    expect(afterTight.sharedGuests.length).toBe(beforeGuests)
+    expect(afterTight.sharedGuests.filter(({ id }) => !beforeGuests.has(id))).toEqual([])
     expect(
       afterTight.holders.filter((holder) => holder.declaredBytes === gpuPayloadLayout.byteLength)
         .length,
