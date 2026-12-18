@@ -112,6 +112,11 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   },
   { id: "waffle-libc-pty-parity", packageName: "waffle", commands: ["libc-pty-parity"] },
   {
+    id: "waffle-continuation-semaphores",
+    packageName: "waffle",
+    commands: ["continuation-semaphores"],
+  },
+  {
     id: "waffle-libc-fork-start-command",
     packageName: "waffle",
     commands: [
