@@ -15,11 +15,11 @@ import {
 import { objectFreeze } from "../../proc/intrinsics/core.ts"
 
 export class ProcessError extends Error {
+  override readonly name: string = "ProcessError"
   readonly errno: number
   constructor(errno: number, message: string, options?: ErrorOptions) {
     super(message, options)
     this.errno = errno
-    this.name = "ProcessError"
   }
 }
 /**
@@ -27,11 +27,11 @@ export class ProcessError extends Error {
  * first. A guest sees the notice's failure, which is what it saw before the hook was isolated.
  */
 export class ExitCompletionError extends AggregateError {
+  override readonly name = "ExitCompletionError"
   readonly notice: unknown
   constructor(revocation: unknown, notice: unknown) {
     super([revocation, notice], "process revocation and exit notice both failed")
     this.notice = notice
-    this.name = "ExitCompletionError"
   }
 }
 export const ProcessErrno = objectFreeze({
