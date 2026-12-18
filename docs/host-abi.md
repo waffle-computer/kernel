@@ -755,13 +755,13 @@ request reached the kernel. This holds for the calls here, for `fd_read` and `fd
 or a terminal, for `fcntl`'s flag changes and for the event and epoll calls. Socket calls are the exception: they
 return `-EBADF` when the socket was replaced once before the request reached the kernel.
 
-A pipe read or write that finds its pipe ready asks the kernel nothing. In a program that can start
-threads, one that has to wait asks the kernel to hold its descriptor: after about a millisecond, or,
-for a write that goes in parts, before the first part. It stays on its pipe from the kernel's answer
-on. Until then nothing has moved, and the call acts as if it had started after the change: it moves
-to the new description, or returns `-EBADF` when another thread closed the descriptor, even if a
-duplicate keeps the pipe open. Linux stays on the old pipe in both cases. A blocking read or write of
-a terminal asks for its hold first.
+A read or write that finds its pipe or terminal ready asks the kernel nothing. In a program that can
+start threads, one that has to wait asks the kernel to hold its descriptor: after about a
+millisecond on a pipe, at once on a terminal, and before the first part of a write that goes in
+parts. It stays on its pipe or terminal from the kernel's answer on. Until then nothing has moved,
+and the call acts as if it had started after the change: it moves to the new description, or returns
+`-EBADF` when another thread closed the descriptor, even if a duplicate keeps it open. Linux stays
+on the old pipe or terminal in both cases.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
