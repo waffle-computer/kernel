@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1Executor, resolvePreview1Executor } from "./worker/preview1.js"
+import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -21,7 +21,7 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import { importsGpu } from "./display/gpu-imports.js"
+import { prepareGraphics } from "./worker/graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
 import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {
@@ -134,27 +134,6 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
-/**
- * The graphics imports an image links. A program that links WebGPU starts without a graphics
- * session too, as a Linux program linked to GPU libraries starts on a machine without a GPU.
- */
-async function prepareGraphics(
-  req: Pick<RuntimeWorkerRequest, "graphics" | "module">,
-  memory: () => WebAssembly.Memory | undefined,
-  live: () => void,
-): Promise<GraphicsGuest | undefined> {
-  const connection = req.graphics
-  if (!connection && !importsGpu(req.module)) return undefined
-  const { createAbsentGraphicsGuest, createGraphicsGuest } = await import("./gpu/guest.js")
-  live()
-  const bound = () => {
-    const value = memory()
-    if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
-    return value
-  }
-  if (!connection) return createAbsentGraphicsGuest(bound, live)
-  return createGraphicsGuest(connection, bound, live)
-}
 import {
   atomicsStore,
   closePort,
@@ -255,19 +234,6 @@ export function preloadThread(
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
   return bootstrap(request, await preview1BootstrapExecutor(request))
-}
-
-async function preview1BootstrapExecutor(request: RuntimeWorkerRequest): Promise<WorkerExecutor> {
-  try {
-    return await resolvePreview1Executor(request)
-  } catch (error) {
-    return {
-      ...preview1Executor,
-      setup() {
-        throw error
-      },
-    }
-  }
 }
 
 /** Internal entry point for the broker envelope. Executor requests never contain the binding. */
