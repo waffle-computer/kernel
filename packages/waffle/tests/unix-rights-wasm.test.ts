@@ -128,14 +128,18 @@ const resend = (slot: number, writer: string, reader: string) => `
 test.each([
   ["write", resend(12, received, "(i32.load (i32.const 8))")],
   ["read", resend(8, "(i32.load (i32.const 12))", received)],
-])("a guest sends its pipe's %s end again after each received copy closed", async (_end, body) => {
-  const runtime = createRuntime()
-  try {
-    await run(runtime, pair, body)
-  } finally {
-    await runtime.dispose()
-  }
-}, 60000)
+])(
+  "a guest sends its pipe's %s end again after each received copy closed",
+  async (_end, body) => {
+    const runtime = createRuntime()
+    try {
+      await run(runtime, pair, body)
+    } finally {
+      await runtime.dispose()
+    }
+  },
+  60000,
+)
 
 test("a local service forwards a pipe end through its private port and releases its writer", async () => {
   const runtime = createRuntime()
