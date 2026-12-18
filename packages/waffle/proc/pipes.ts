@@ -1276,7 +1276,11 @@ export class PipeEndpoint implements Stream {
             directoryWake: state.sharedDirectoryWake,
             ...(descriptionId !== undefined ? { descriptionId } : {}),
           },
-          pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined, kernelWrites: false },
+          pipeFlags: {
+            buffer: fdflags as SharedArrayBuffer,
+            posted: undefined,
+            kernelWrites: false,
+          },
           hold: () => this.holdRing(),
         }
     this.lifetime = new Int32ArrayConstructor(lifetime)

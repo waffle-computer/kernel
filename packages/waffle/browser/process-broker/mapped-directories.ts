@@ -205,7 +205,9 @@ export function kernelEndpointServer(
     create(opener) {
       const rootPid = rootOf(opener)
       if (rootPid === undefined) return undefined
-      return ledger.createFifo(rootPid, (registry) => kernelPipes.createKernelPipe(rootPid, registry))
+      return ledger.createFifo(rootPid, (registry) =>
+        kernelPipes.createKernelPipe(rootPid, registry),
+      )
     },
     async map(pipeId, installer) {
       const handle = await pipes.sharedHandle(pipeId, installer)

@@ -327,7 +327,8 @@ export class PipeRingRelay {
     reply: Uint8Array,
   ): Promise<RelayReply> {
     const pipe = await (target.adopted ? this.adopted(target.user) : this.use(target))
-    if (!this.mappedBy(target.user, pipe)) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+    if (!this.mappedBy(target.user, pipe))
+      throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
     const writerOpen = target.adopted ? target.writerOpen : undefined
     return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, writerOpen)
   }
@@ -353,7 +354,8 @@ export class PipeRingRelay {
   ): Promise<Omit<PipeRing, "directoryWake">> {
     try {
       const pipe = await this.use({ ...source, user })
-      if (!this.mappedBy(user, pipe)) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+      if (!this.mappedBy(user, pipe))
+        throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
       const reservation = pipe.reserve(pid, source.direction)
       return {
         pipeId: reservation.pipeId,
