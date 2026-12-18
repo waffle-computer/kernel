@@ -38,6 +38,7 @@ import {
   type ProcessExit,
 } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { waitTaskTurn } from "./task-turn.js"
 
 export interface ProcessRetirementOptions {
   /** Defined for a page-owned command root: the programs its tree may run. Such a root also
@@ -962,7 +963,7 @@ export class ProcessRetirement {
     if (idleDirectoryAdmission(directory) !== undefined) return false
     if (this.fatalWatches.has(directory)) return true
     this.fatalWatches.set(directory, wake)
-    void Promise.resolve(atomicsWaitAsync(wake, 0, seen).value)
+    void waitTaskTurn(atomicsWaitAsync(wake, 0, seen))
       .then(() => {
         if (this.fatalWatches.get(directory) !== wake) return
         this.fatalWatches.delete(directory)

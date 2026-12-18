@@ -545,7 +545,6 @@ export class DiskfsAllocator {
     }
   }
 
-  /** Record newly provisioned extent metadata in the in-memory extent table. */
   /** Blocks allocated since the last commit that no root names anymore may be allocated again. */
   freeUncommitted(pbns: readonly bigint[]): void {
     if (pbns.length === 0) return
@@ -555,6 +554,7 @@ export class DiskfsAllocator {
     this.dirtyTrees = true
   }
 
+  /** Record newly provisioned extent metadata in the in-memory extent table. */
   registerExtent(extentId: number, localityGroup: ExtentLocalityGroup): void {
     if (this.extents.has(extentId)) return
     this.recordExtentBeforeMutation(extentId)

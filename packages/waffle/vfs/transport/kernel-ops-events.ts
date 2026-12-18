@@ -129,7 +129,7 @@ function requireEventEntry(
 ): ProcessFdEntry {
   const entry = proc.fds.require(fd, right, state.descriptors)
   if (expectedIncarnation !== undefined && entry.slotIncarnation !== expectedIncarnation) {
-    throw new VfsErrnoError(Errno.EBADF, `Descriptor ${fd} slot incarnation mismatch`)
+    throw new VfsErrnoError(Errno.ESTALE, `Descriptor ${fd} slot incarnation mismatch`)
   }
   return entry
 }

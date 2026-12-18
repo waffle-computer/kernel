@@ -38,7 +38,7 @@ import {
   type Subscription,
 } from "./abi/poll.js"
 export type { PollSubscription, PollWakeRegistration }
-import { EINTR, EPIPE } from "../core/control/errno.js"
+import { EINTR } from "../core/control/errno.js"
 import { MAIN_IMAGE, ParkLaneWord } from "../core/control/park-lane.js"
 import { PID_MAX } from "./identity.js"
 import { ExecutionUnwind } from "../core/unwind.js"
@@ -51,7 +51,12 @@ import {
   type Readiness,
   type Stream,
 } from "../core/descriptors.js"
-import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
+import {
+  openedDescriptor,
+  withDescriptor,
+  type OpenedDescriptor,
+} from "../core/wasi/descriptor-call.js"
+import { transferDirect, transferSelected, type TransferHost } from "./abi/transfer.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -103,6 +108,7 @@ import type { SupportedClock } from "../core/wasi/constants.js"
 const UNREGISTERED_JOB_WAIT_MS = 10
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
+import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {
@@ -112,7 +118,6 @@ import {
 } from "./abi/signal-handlers.js"
 import type { SignalDispatcher } from "./abi/signal-dispatcher.js"
 import {
-  isGuestWasmThrow,
   RestartClass,
   RestartError,
   runInterruptibleImport,
@@ -140,7 +145,6 @@ import {
   type WaitIdResult,
 } from "./types.js"
 import { runWaitIdImport } from "./abi/waitid.js"
-import { NodeKinds } from "../core/node-kinds.js"
 
 /** One outstanding owner spawn. */
 export interface OwnerSpawnTicket {
@@ -270,13 +274,6 @@ interface NonblockingFileSystem extends FileSystem {
   ioPending?(handle: number, writing: boolean): boolean
   readiness?(request: number): { ready: boolean } | undefined
 }
-interface NonblockingStream extends Stream {
-  readonly notification?: Int32Array
-  tryRead?(chunks: readonly Uint8Array[]): number
-  tryWrite?(chunks: readonly Uint8Array[]): number
-  registerWake?(wake: Int32Array): (() => void) | void
-}
-type FileResource = Extract<Descriptor["resource"], { kind: "file" }>
 /** Publishes one spawn on the caller's process owner and returns its ticket. */
 export type OwnerSpawnRequester = (parentPid: number, request: SpawnRequest) => OwnerSpawnTicket
 /** The service's own process owner, or none when the service has no `requestSpawn`. */
@@ -369,10 +366,10 @@ export interface ProcessABIOptions {
 
 /** Explicit default-action unwind; an unrelated WASM trap must never be treated as a signal. */
 export class ProcessSignalExit extends ExecutionUnwind {
+  override readonly name = "ProcessSignalExit"
   readonly status: number
   constructor(readonly signal: number) {
     super(`default action for signal ${signal}`)
-    this.name = "ProcessSignalExit"
     this.status = 128 + signal
   }
 }
@@ -386,7 +383,6 @@ const READ = 1n << 1n,
 const DESCRIPTOR_CLOEXEC = 1,
   DUP_EXACT = 2
 const FAULT = 21,
-  ISDIR = 31,
   NOSYS = 52,
   NOTCAPABLE = 76
 // A leading BOM is a filename character, not a byte-order marker to strip.
@@ -822,6 +818,7 @@ export class ProcessABI {
   }
   private result(operation: () => number): number {
     this.assertNotLanding()
+    forgetHandlerError()
     try {
       return operation()
     } catch (error) {
@@ -977,7 +974,7 @@ export class ProcessABI {
       this.signalView.spawnDiagnostic = ""
       return result
     } catch (error) {
-      // spawnError rethrows an unwind or guest Wasm throw; it reads hostile throws without trapping.
+      // spawnError rethrows an unwind or what left a handler; it reads hostile throws without trapping.
       const normalized = spawnError(error)
       const diagnostic = describeStartError(error)
       this.options.signalDispatcher?.dispatchAfterEffect()
@@ -1032,7 +1029,7 @@ export class ProcessABI {
       return this.runOwnerSpawnAttempt(owner, request, waitWord, allowSignalCancel)
     } catch (error) {
       // A hostile throw must reach the spawn diagnostic, so the check cannot trap.
-      if (errorInstance(error, ExecutionUnwind) || isGuestWasmThrow(error)) throw error
+      if (leftHandler(error) || errorInstance(error, ExecutionUnwind)) throw error
       this.afterJobControlAction()
       throw error
     }
@@ -1291,51 +1288,21 @@ export class ProcessABI {
     )
   }
   private io(write: boolean, fd: number, ptr: number, length: number): number {
-    const entry = this.descriptor(fd, write ? WRITE : READ),
-      resource = entry.resource
-    if (resource.kind === NodeKinds.DIRECTORY) return -ISDIR
-    const bytes = this.span(ptr, length)
-    // An empty socket write still sends, and kernel event FDs require exact minimum byte sizes (EINVAL).
-    const kernelDevice = resource.kind === NodeKinds.DEVICE && resource.kernelHandle !== undefined
-    if (
-      typedArrayLength(bytes) === 0 &&
-      !kernelDevice &&
-      (!write || resource.kind !== NodeKinds.SOCKET)
-    ) {
+    const right = write ? WRITE : READ
+    const host = this.transferHost()
+    const { resource } = this.descriptor(fd, right)
+    // Nearly every transfer ends here, without a grant scope or a second lookup.
+    const direct = transferDirect(host, write, resource, this.span(ptr, length))
+    if (direct !== undefined) return direct
+    let transferred = 0
+    const error = withDescriptor(this.options.descriptors, fd >>> 0, right, (entry) => {
+      transferred = transferSelected(host, write, entry, this.span(ptr, length))
       return 0
-    }
-    if (resource.kind === NodeKinds.FILE) return this.fileIO(write, resource, bytes)
-    const stream: NonblockingStream = resource
-    if (write && stream.tryWrite) {
-      const result = stream.tryWrite([bytes])
-      if (
-        result === -EPIPE &&
-        !stream.suppressSigpipe &&
-        (stream.kind === NodeKinds.PIPE || stream.kind === NodeKinds.SOCKET)
-      ) {
-        this.options.raiseSigpipe?.()
-      }
-      return result
-    }
-    if (!write && stream.tryRead) return stream.tryRead([bytes])
-    // readiness describes availability, not whether read/write may enter a blocking callback.
-    // A terminal backed only by preview1 stdin must opt into the immediate I/O contract.
-    return stream.kind === NodeKinds.TERMINAL ? -ProcessErrno.AGAIN : -NOSYS
+    })
+    return error === 0 ? transferred : -error
   }
-  private fileIO(write: boolean, resource: FileResource, bytes: Uint8Array): number {
-    const fs: NonblockingFileSystem = this.options.fs
-    if (!write) {
-      return fs.tryRead ? fs.tryRead(resource.handle, [bytes]) : fs.read(resource.handle, [bytes])
-    }
-    const liveFlags = fs.getFileFlags?.(resource.handle)
-    const isAppend = liveFlags !== undefined ? (liveFlags & 1) !== 0 : resource.append
-    if (isAppend) {
-      const result = fs.tryAppend
-        ? fs.tryAppend(resource.handle, [bytes])
-        : fs.append(resource.handle, [bytes])
-      return typeof result === "number" ? result : result.written
-    }
-    return fs.tryWrite ? fs.tryWrite(resource.handle, [bytes]) : fs.write(resource.handle, [bytes])
+  private transferHost(): TransferHost {
+    return { fs: this.options.fs, raiseSigpipe: this.options.raiseSigpipe }
   }
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
