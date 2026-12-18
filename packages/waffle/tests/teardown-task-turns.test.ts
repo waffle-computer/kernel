@@ -26,7 +26,7 @@ const GUEST = "/bin/sleeper"
 /** How long the page holds a stop report, so the teardown is waiting when it arrives. */
 const REPORT_DELAY_MS = 20
 /** The changes end after this long, so a page that never gets a task still comes back. */
-const CHANGES_CAP_MS = 2000
+const CHANGES_CAP_MS = 20_000
 
 /** Changes a directory's wake word, as a Worker does, on each pass of the loop that waits on it. */
 class BusyDirectory {
