@@ -1146,11 +1146,6 @@ export function peekConfirmedDirectoryProcess(handle: DirectoryHandle): ProcessE
   return result
 }
 
-/**
- * Only consuming waits join a child's CPU time. Take the counters before another helper can
- * recycle the slot. Only the successful collector may credit the original parent. Auto-reap,
- * orphan cleanup and non-consuming peeks never pass here.
- */
 /** A collected child: its exit, and the CPU time credited to its parent, in microseconds. */
 export interface WaitedProcess {
   readonly exit: ProcessExit
@@ -1165,6 +1160,10 @@ export function collectWaitedProcess(handle: DirectoryHandle): ProcessExit {
  * Collect a confirmed child and credit its CPU time, with that of the children it waited for, to
  * its parent. The time is read from the row just before it is freed, so a `wait4` result and the
  * parent's `RUSAGE_CHILDREN` always agree.
+ *
+ * Only consuming waits join a child's CPU time. Take the counters before another helper can
+ * recycle the slot. Only the successful collector may credit the original parent. Auto-reap,
+ * orphan cleanup and non-consuming peeks never pass here.
  */
 export function collectWaitedChild(handle: DirectoryHandle): WaitedProcess {
   // The normal collecting CAS below validates this capture. It must remain possible to

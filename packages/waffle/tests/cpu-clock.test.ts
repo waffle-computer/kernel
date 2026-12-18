@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { startWorkerCpuClock, type WorkerCpuClock } from "../browser/worker/cpu-clock.js"
+import { createJobStopController } from "../browser/worker/job-stop.js"
 import {
   MICROS_PER_TICK,
   NOT_RUNNING,
@@ -22,11 +23,12 @@ import {
 } from "../proc/directory/cpu-time.js"
 import { type DirectoryHandle, returnDirectoryProcess } from "../proc/directory.js"
 import { atomicsWait } from "../proc/intrinsics/core.js"
-import { controlLoad } from "../core/control/cells.js"
+import { controlLoad, controlStore } from "../core/control/cells.js"
 import { imageCharge } from "../proc/owner/procfs.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
 import { selectOutcome } from "../proc/outcome.js"
-import { ProcessError, ProcessExitKind } from "../proc/types.js"
+import { encodeJobStop, JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
+import { ProcessError, ProcessExitKind, Signal } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { accountOf } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
@@ -326,4 +328,51 @@ test("an exec that loses to the process's exit leaves no time behind", () => {
   expect(selectOutcome(workerProcessState(transport).signals.outcome, exit)).toMatchObject(exit)
   expect(() => threads.sealExec(handle, 2, epoch, 0n, 12_000)).toThrow(ProcessError)
   expect(inheritedThreadCpuTime(account)).toBe(0)
+})
+
+const STOP_TOKEN = 5
+
+/** A stop controller that notes what its acknowledgement word holds when it settles and when it checks. */
+function stoppable() {
+  const jobStop = new Int32Array(new SharedArrayBuffer(4))
+  const ack = new Int32Array(new SharedArrayBuffer(4))
+  const settled: number[] = []
+  const checked: number[] = []
+  const stop = createJobStopController(
+    undefined,
+    () => true,
+    () => {
+      checked.push(controlLoad(ack, 0))
+      // Continue at once, so a parked image returns.
+      controlStore(jobStop, 0, 0)
+    },
+    undefined,
+    () => void settled.push(controlLoad(ack, 0)),
+  )
+  stop.bind(jobStop, ack, undefined)
+  const arm = () => controlStore(jobStop, 0, encodeJobStop(Signal.SIGSTOP, STOP_TOKEN))
+  return { stop, ack, settled, checked, arm }
+}
+
+test("a parking image charges its stretch before it acknowledges the stop", () => {
+  const { stop, settled, checked, arm } = stoppable()
+  arm()
+  stop.parkWhileStopped()
+  expect(settled).toEqual([0])
+  expect(checked[0]).toBe(STOP_TOKEN)
+})
+
+test("an image draining input charges its stretch before it acknowledges the stop", () => {
+  const { stop, ack, settled, arm } = stoppable()
+  arm()
+  stop.acknowledgeDrain()
+  expect(settled).toEqual([0])
+  expect(controlLoad(ack, 0)).toBe(STOP_TOKEN)
+})
+
+test("an image entering a futex wait charges its stretch before it counts as stopped", () => {
+  const { stop, ack, settled } = stoppable()
+  expect(stop.onFutexWaitEnter()).toBe(true)
+  expect(settled).toEqual([0])
+  expect(controlLoad(ack, 0)).toBe(JOB_STOP_ACK_FUTEX)
 })

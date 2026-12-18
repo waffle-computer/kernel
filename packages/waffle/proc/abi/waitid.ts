@@ -16,6 +16,7 @@ import {
   isCollectedProcess,
   peekConfirmedDirectoryProcess,
   type DirectoryHandle,
+  type WaitedProcess,
 } from "../directory.js"
 import { dataViewSetBigInt64, dataViewSetInt32, objectFreeze } from "../intrinsics.ts"
 import { claimWaitEvent, type OutcomeWord, peekWaitEvent } from "../outcome.js"
@@ -225,7 +226,8 @@ export interface SupervisorWaitIdHost {
   readonly records: readonly ProcessRecord[]
   readonly parentRecord: ProcessRecord
   checkChildAccess(pid: number): boolean
-  reap(pid: number): ProcessExit
+  /** Collect the child, with the CPU time its parent was credited. */
+  reap(pid: number): WaitedProcess
 }
 
 function recordPgid(record: ProcessRecord): number | undefined {
@@ -245,12 +247,13 @@ function tryConsumeSupervisorChild(
   options: number,
 ): WaitIdResult | null {
   const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
-  const usage = () => ((options & WaitIdOptions.WUSAGE) === 0 ? undefined : recordCpuMicros(record))
+  const wantsUsage = (options & WaitIdOptions.WUSAGE) !== 0
+  const usage = () => (wantsUsage ? recordCpuMicros(record) : undefined)
   if ((options & WaitIdOptions.WEXITED) !== 0 && record.result) {
-    // The exit is final once seen; read its time before the reap frees the row.
-    const cpuMicros = usage()
-    const exit = nowait ? record.result : host.reap(record.pid)
-    return withUsage(waitIdResultFromExit(record.processIdentity.pid, exit), cpuMicros)
+    const { pid } = record.processIdentity
+    if (nowait) return withUsage(waitIdResultFromExit(pid, record.result), usage())
+    const { exit, cpuMicros } = host.reap(record.pid)
+    return withUsage(waitIdResultFromExit(pid, exit), wantsUsage ? cpuMicros : undefined)
   }
   const event = takeStateEvent(record.outcome, options)
   return event && withUsage(waitIdResultFromStateEvent(record.processIdentity.pid, event), usage())

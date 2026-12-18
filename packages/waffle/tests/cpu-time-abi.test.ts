@@ -7,10 +7,13 @@ import { directoryState, reserveDirectorySpawn } from "../proc/directory.js"
 import { SigchldCode } from "../proc/directory/admission.js"
 import { claimOutcome, markStarted, publishWaitStopEvent } from "../proc/outcome.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
+import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessErrno, Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
 import { WorkerProcessClient } from "../proc/worker-client.js"
+import { MICROS_PER_TICK } from "../core/control/clock-ticks.js"
 import { chargeTicks, creditChildTicks, usedTicks } from "./fixtures/cpu-time.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { ownedSupervisor } from "./support/owned-supervisor.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const OUT = 64
@@ -145,6 +148,32 @@ test("each collected child brings its own usage", () => {
   const options = WaitIdOptions.WEXITED | WaitIdOptions.WUSAGE
   expect(wait(options, second.pid)).toMatchObject({ pid: second.pid, used: 5n * NS_PER_TICK })
   expect(wait(options, first.pid)).toMatchObject({ pid: first.pid, used: 3n * NS_PER_TICK })
+})
+
+test("a supervisor's wait reports exactly the time it credits, however late it is charged", async () => {
+  const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
+  const registry = new ExecutableRegistry()
+  registry.register("child", { module, adapter: "preview1" })
+  const owned = ownedSupervisor({ registry, launch: () => ({ terminate() {} }) })
+  cleanups.push(owned.dispose)
+  const { supervisor, root, transport } = owned
+  // This check runs before the broker's, so it charges after the wait saw the exit and before the
+  // child is collected.
+  supervisor.registerChildAccess((pid, consume) => {
+    if (consume) chargeTicks(transport(pid), 40)
+    return 0
+  })
+  const spec = { executable: "child", argv: [], env: {}, cwd: "/", job: 0, fds: [] }
+  const pid = await owned.spawn(spec)
+  chargeTicks(transport(pid), 30)
+  supervisor.exit(pid, 0)
+  await supervisor.waitForExit(root, pid)
+  const options = WaitIdOptions.WEXITED | WaitIdOptions.WUSAGE
+  expect(supervisor.waitid(root, WaitIdType.P_PID, pid, options)).toMatchObject({
+    pid,
+    cpuMicros: 70 * MICROS_PER_TICK,
+  })
+  expect(usedTicks(transport(root)).children).toBe(70)
 })
 
 test("a WUSAGE result that does not fit fails without collecting the child", () => {

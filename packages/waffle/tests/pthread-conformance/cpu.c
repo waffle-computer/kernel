@@ -6,11 +6,12 @@
 #include <sys/wait.h>
 #include <time.h>
 
-// CPU time, compared with Linux. Each check has a wide margin, so it holds on a busy machine: a
-// program that waits uses far less than it waited, and one that computes uses at least what its own
-// clock said it would.
+// CPU time, compared with Linux. The checks hold on a busy machine: a program that computes uses at
+// least what its own clock said it would, and one that waits uses less than the time it waited or the
+// time another one computed. On Linux a program that spins for a while of real time can get the CPU
+// for only a little of it, so there the checks only need the time to be charged at all.
 
-enum { ms = 1000000, pause_ms = 400, work_ms = 200, idle_ms = 100 };
+enum { ms = 1000000, pause_ms = 400, work_ms = 200, idle_ms = work_ms };
 
 typedef struct {
   int pid, code, status;
@@ -24,6 +25,8 @@ enum { process_clock = 2, thread_clock = 3 };
 enum { by_pid = 1 };
 enum { no_hang = 1, stopped = 2, exited = 4, continued = 8, no_wait = 0x01000000 };
 enum { usage = 0x02000000 };
+/** The least CPU time of a thread, and of a child, that spun for `pause_ms` of real time. */
+enum { spun_thread_ms = pause_ms / 4, spun_child_ms = pause_ms / 8 };
 __attribute__((import_module("runtime_proc"), import_name("children_cpu_time"))) int
 children_cpu_time(uint64_t *out);
 __attribute__((import_module("runtime_proc"), import_name("waitid"))) int
@@ -53,6 +56,7 @@ enum { process_clock = CLOCK_PROCESS_CPUTIME_ID, thread_clock = CLOCK_THREAD_CPU
 enum { by_pid = P_PID };
 enum { no_hang = WNOHANG, stopped = WSTOPPED, exited = WEXITED, continued = WCONTINUED };
 enum { no_wait = WNOWAIT };
+enum { spun_thread_ms = 1, spun_child_ms = 1 };
 
 static uint64_t usage_ns(struct rusage *usage) {
   return (usage->ru_utime.tv_sec + usage->ru_stime.tv_sec) * 1000000000ull +
@@ -199,7 +203,7 @@ static void busy(void) {
   below("the thread that joined them is idle", thread_time() - thread, idle_ms);
   process = process_time();
   join(start(spin_thread, NULL));
-  at_least("a joined thread's time is complete", process_time() - process, pause_ms / 4);
+  at_least("a joined thread's time is complete", process_time() - process, spun_thread_ms);
 }
 
 static void *never_drops(void *arg) {
@@ -256,7 +260,7 @@ static void paused(void) {
   rest(pause_ms);
   REQUIRE(kill(pid, SIGSTOP) == 0);
   uint64_t before = wait_for(pid, stopped).used;
-  at_least("a child stopped while computing has its time", before, pause_ms / 8);
+  at_least("a child stopped while computing has its time", before, spun_child_ms);
   rest(3 * pause_ms);
   REQUIRE(kill(pid, SIGKILL) == 0);
   below("and uses none while it is stopped", wait_for(pid, exited).used - before, pause_ms);
@@ -268,8 +272,8 @@ static void killed(void) {
   REQUIRE(kill(pid, SIGKILL) == 0);
   Waited child = wait_for(pid, exited);
   REQUIRE(child.status == SIGKILL);
-  at_least("a killed busy loop is charged", child.used, pause_ms / 8);
-  at_least("to the parent", children_time(), pause_ms / 8);
+  at_least("a killed busy loop is charged", child.used, spun_child_ms);
+  at_least("to the parent", children_time(), spun_child_ms);
 }
 
 static pid_t second;

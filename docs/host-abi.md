@@ -245,8 +245,9 @@ in every process. Without a runtime, a realm counts from its own time origin.
 CPU time is the time an image spends running rather than waiting. Each image measures the
 stretches between its waits on its own clock and adds their lengths to its process. A process
 keeps its total through `exec`, and a thread's time stays in it after the thread exits. A fork
-child starts at zero. After `exec`, clock 3 goes on from the thread that called it. Clocks 2
-and 3 never go backwards.
+child starts at zero. After `exec`, clock 3 goes on from the thread that called it, without the
+work the runtime does for that thread between reading its clock and accepting the exec. Clock 2
+counts that work. Clocks 2 and 3 never go backwards.
 
 `runtime_proc.children_cpu_time(out: i32) -> i32` writes the nanoseconds (u64) used by the
 children this process waited for, and by those they waited for. It returns zero or a positive
