@@ -197,35 +197,49 @@ function readOne(fifo: Fifo, reader: PipeEndpoint): void {
   expect(fifo.read(reader, 1)).toBe(1)
 }
 
-test("random writers, readers and sizes always finish, and are short only above the limit", async () => {
-  let seed = 11
-  const random = (below: number) => {
-    seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
-    return (seed >>> 16) % below
+/** Numbers below a limit, the same ones each run. */
+function randomNumbers(seed: number): (below: number) => number {
+  let state = seed
+  return (below) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0
+    return (state >>> 16) % below
   }
+}
+
+/** Writers and a reader come, go and leave bytes. Returns the reader, and the most it ever held. */
+async function randomTurns(
+  { fifo, writer, reader }: Awaited<ReturnType<typeof Fifo.relayed>>,
+  random: (below: number) => number,
+): Promise<{ reader: PipeEndpoint; most: number }> {
+  let most = 0
+  const maybeRead = () => {
+    if (random(2)) fifo.read(reader, 1 + random(2 * fifo.capacity))
+    if (random(2)) fifo.pipe.pumpRelay()
+  }
+  for (let turn = 0; turn < 24; turn++) {
+    fifo.fill(writer, 1 + random(fifo.capacity))
+    most = Math.max(most, fifo.left)
+    if (random(3) === 0) {
+      writer.close()
+      maybeRead()
+      writer = await fifo.open(WRITE)
+    }
+    maybeRead()
+    if (random(6) > 0) continue
+    reader.close()
+    fifo.pipe.pumpRelay()
+    reader = await fifo.open(READ)
+  }
+  writer.close()
+  return { reader, most }
+}
+
+test("random writers, readers and sizes always finish, and are short only above the limit", async () => {
+  const random = randomNumbers(11)
   for (let round = 0; round < 300; round++) {
     const opened = await Fifo.relayed(PAGE << random(3))
     const { fifo } = opened
-    let { writer, reader } = opened
-    let most = 0
-    for (let turn = 0; turn < 24; turn++) {
-      fifo.fill(writer, 1 + random(fifo.capacity))
-      most = Math.max(most, fifo.left)
-      if (random(3) === 0) {
-        writer.close()
-        if (random(2)) fifo.read(reader, 1 + random(2 * fifo.capacity))
-        if (random(2)) fifo.pipe.pumpRelay()
-        writer = await fifo.open(WRITE)
-      }
-      if (random(2)) fifo.read(reader, 1 + random(2 * fifo.capacity))
-      if (random(2)) fifo.pipe.pumpRelay()
-      if (random(6) === 0) {
-        reader.close()
-        fifo.pipe.pumpRelay()
-        reader = await fifo.open(READ)
-      }
-    }
-    writer.close()
+    const { reader, most } = await randomTurns(opened, random)
     expect(most).toBeLessThanOrEqual(3 * fifo.capacity)
     const held = fifo.left
     const short = fifo.drain(reader, 1 + random(2 * fifo.capacity))
