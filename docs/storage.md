@@ -191,6 +191,10 @@ room it takes the whole MiB that fit, and asks for the rest after later commits.
 saved than the free space and the reserve hold together, the delete frees nothing yet: delete the
 unsaved files written last, or free space elsewhere on the site.
 
+Renaming a saved file, `chmod` and setting times rewrite the volume's own records, and the new copies
+add to what the next commit has to fit. After such changes to many files it can stay too large even
+with every unsaved file deleted, until space is freed elsewhere on the site.
+
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.
 

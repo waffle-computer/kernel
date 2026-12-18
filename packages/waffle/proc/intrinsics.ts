@@ -128,6 +128,7 @@ export {
   dataViewSetBigInt64,
   cryptoGetRandomValues,
   cryptoRandomUUID,
+  performanceNow,
   scheduleTimeout,
   cancelTimeout,
   scheduleInterval,
