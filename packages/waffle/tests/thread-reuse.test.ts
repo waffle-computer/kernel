@@ -18,6 +18,7 @@ import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
   awaitWord,
   bytes,
+  DONE,
   GO,
   MAIN_READY,
   PATHS,
@@ -145,11 +146,11 @@ const replacement = JSON.stringify({
 })
 const execSuccessorProgram = `(drop (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length})))`
 
-/** A process with one idle Worker, which runs `main` on `go`. */
-async function idleBesideSuccessor(main: string) {
+/** A process with one idle Worker, which runs `main` on `go`, and another program beside it. */
+async function idleBesideSuccessor(main: string, other = execSuccessor) {
   const guest = spawnThread() + bytes(PATHS, replacement) + awaitWord(GO) + main
   const command = await launch.start(await threaded(guest, ""), undefined, [
-    { path: successorPath, source: async () => execSuccessor() },
+    { path: successorPath, source: async () => other() },
   ])
   const service = await launch.program.runtime.processes()
   const { worker } = launch.images.launches[0]!
@@ -165,8 +166,8 @@ async function idleBesideSuccessor(main: string) {
 
 type Admit = (runtime: symbol, plan: ProcessPlan) => Ticket
 
-/** The ledger refuses the next image once; `images` counts the images that asked. */
-function refuseOnce() {
+/** The ledger refuses the `nth` image once; `images` counts the images that asked. */
+function refuseOnce(nth = 1) {
   const ledger = SharedMemoryLedger.prototype as unknown as { admit: Admit }
   const real = ledger.admit
   const none = reservedBytes(0)
@@ -179,13 +180,13 @@ function refuseOnce() {
   }
   let images = 0
   const admit = spyOn(ledger, "admit").mockImplementation(function (this: unknown, runtime, plan) {
-    if (plan.connection && ++images === 1) throw new SharedMemoryAdmissionError(refusal)
+    if (plan.connection && ++images === nth) throw new SharedMemoryAdmissionError(refusal)
     return real.call(this, runtime, plan)
   })
   return { images: () => images, restore: () => admit.mockRestore() }
 }
 
-describe("an idle Worker and a new main image", () => {
+describe("an idle Worker and a launch that finds no memory", () => {
   test(
     "is stopped by its process's exec, which releases the old memory",
     async () => {
@@ -225,6 +226,27 @@ describe("an idle Worker and a new main image", () => {
         const { exit } = await other.result
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
         expect(refused.images()).toBe(2)
+        expect(launch.images.closed.has(worker)).toBe(true)
+      } finally {
+        refused.restore()
+      }
+      go()
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
+    "is stopped for another process's thread the ledger refused, which then runs",
+    async () => {
+      const joining = () => threaded(spawnThread() + awaitWord(DONE), "")
+      const { command, go, worker } = await idleBesideSuccessor("", joining)
+      const refused = refuseOnce(2) // The other program's main image asks first, then its thread.
+      try {
+        const { exit } = await launch.program.runtime.spawn(successorPath, []).result
+        expect(exit).toMatchObject({ kind: "exited", code: 0 })
+        expect(refused.images()).toBe(3)
+        expect(launch.images.launches).toHaveLength(2)
         expect(launch.images.closed.has(worker)).toBe(true)
       } finally {
         refused.restore()
