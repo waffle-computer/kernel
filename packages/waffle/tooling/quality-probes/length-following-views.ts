@@ -6,9 +6,13 @@ import ast from "typescript-api"
  * Finds typed arrays and DataViews that follow the length of a growable buffer.
  *
  * JavaScriptCore counts references to such a buffer without a lock while its optimizing compiler
- * reads the view's length, and can free a buffer that is still in use: a crash in Bun and Safari.
- * So every view over guest memory or over a growable buffer of our own names its length, except
- * the views of private memory that core/memory-views.ts makes in engines that have not crashed.
+ * reads the view's length, and can free a buffer that is still in use: a crash in Bun. WebKit has
+ * the same code; Safari was not tested. So every view over guest memory or over a growable buffer of
+ * our own names its length, except the views of private memory that core/memory-views.ts makes in
+ * engines that have not crashed.
+ *
+ * This is a heuristic. It goes by names, declared types and simple assignments within one file, and
+ * misses less direct ways to pass a buffer on, such as a conditional expression.
  */
 
 /** Buffers that a view may follow, with the reason. */
@@ -31,7 +35,10 @@ const CONVERSION = "toResizableBuffer"
 /** Converts every shared memory, and private ones outside Bun. */
 const converter = "core/memory-views.ts"
 /** A guest memory: `memory`, `image.memory`, `this.memory()`. */
-const guestMemory = /^(?:[\w.]*\.)?\w*[mM]emory!?(?:\(\))?!?$/
+const guestMemory = /^(?:[\w.#]*[.#])?\w*[mM]emory!?(?:\(\))?!?$/
+const MEMORY_TYPE = "WebAssembly.Memory"
+/** The property of a memory that is its buffer. */
+const BUFFER = "buffer"
 /** Its buffer through a function: `wasmMemoryBuffer(x)`, or the captured getter with `apply`. */
 const readBuffer = /^(?:wasmMemoryBuffer\(|\w*[aA]pply\(\s*\w*[mM]emoryBuffer)/
 /** What a file uses to make, grow or measure a growable buffer of its own. */
@@ -64,27 +71,46 @@ function bare(node: ast.Expression): ast.Expression {
   return node
 }
 
+/** One name for a class member where it is declared, `#mem`, and where it is used, `this.#mem`. */
+function plainName(node: ast.Node): string {
+  return node.getText().replace(/^(?:this\.)?#?/, "")
+}
+
 function isGuestMemory(node: ast.Expression, { memories }: Names): boolean {
-  const text = bare(node).getText()
-  return memories.has(text) || guestMemory.test(text)
+  const value = bare(node)
+  return memories.has(plainName(value)) || guestMemory.test(value.getText())
 }
 
 function isGuestBuffer(node: ast.Expression, names: Names): boolean {
   const value = bare(node)
-  if (names.buffers.has(value.getText()) || readBuffer.test(value.getText())) return true
+  if (names.buffers.has(plainName(value)) || readBuffer.test(value.getText())) return true
   if (ast.isPropertyAccessExpression(value))
-    return value.name.text === "buffer" && isGuestMemory(value.expression, names)
-  // A helper of this file, as in `new Int32Array(buffer())`.
-  return ast.isCallExpression(value) && names.buffers.has(value.expression.getText())
+    return value.name.text === BUFFER && isGuestMemory(value.expression, names)
+  // A helper or method of this file, as in `new Int32Array(buffer())`.
+  return ast.isCallExpression(value) && names.buffers.has(plainName(value.expression))
+}
+
+function isField(node: ast.Node): node is ast.VariableDeclaration | ast.PropertyDeclaration {
+  return ast.isVariableDeclaration(node) || ast.isPropertyDeclaration(node)
+}
+
+function isFunction(
+  node: ast.Node,
+): node is ast.FunctionDeclaration | ast.MethodDeclaration | ast.GetAccessorDeclaration {
+  return ast.isFunctionDeclaration(node) || ast.isMethodDeclaration(node) || ast.isGetAccessor(node)
+}
+
+function hasMemoryType(node: ast.Node): boolean {
+  return (isField(node) || ast.isParameter(node)) && node.type?.getText() === MEMORY_TYPE
 }
 
 /** The values a declaration gives its name: what it starts as, or what its function returns. */
 function values(node: ast.Node): ast.Expression[] {
-  if (ast.isVariableDeclaration(node) && node.initializer) {
+  if (isField(node) && node.initializer) {
     const value = bare(node.initializer)
     return ast.isArrowFunction(value) || ast.isFunctionExpression(value) ? returned(value) : [value]
   }
-  if (ast.isFunctionDeclaration(node)) return returned(node)
+  if (isFunction(node)) return returned(node)
   const assigns =
     ast.isBinaryExpression(node) && node.operatorToken.kind === ast.SyntaxKind.EqualsToken
   return assigns ? [node.right] : []
@@ -99,9 +125,21 @@ function returned({ body }: ast.FunctionLikeDeclaration): ast.Expression[] {
 }
 
 function declaredName(node: ast.Node): string | undefined {
-  if (ast.isBinaryExpression(node)) return node.left.getText()
-  const named = ast.isVariableDeclaration(node) || ast.isFunctionDeclaration(node)
-  return named || ast.isParameter(node) ? node.name?.getText() : undefined
+  if (ast.isBinaryExpression(node)) return plainName(node.left)
+  const named = isField(node) || isFunction(node) || ast.isParameter(node)
+  return named && node.name ? plainName(node.name) : undefined
+}
+
+/** `const { buffer } = memory`, also under another name or from a parameter. */
+function takesBuffer(node: ast.BindingElement, names: Names): boolean {
+  if ((node.propertyName ?? node.name).getText() !== BUFFER) return false
+  const owner = node.parent.parent
+  if (hasMemoryType(owner)) return true
+  return (
+    ast.isVariableDeclaration(owner) &&
+    owner.initializer !== undefined &&
+    isGuestMemory(owner.initializer, names)
+  )
 }
 
 /**
@@ -111,10 +149,11 @@ function declaredName(node: ast.Node): string | undefined {
 function guestNames(nodes: readonly ast.Node[]): Names {
   const names: Names = { memories: new Set(), buffers: new Set() }
   function learn(node: ast.Node): void {
+    if (ast.isBindingElement(node) && takesBuffer(node, names))
+      names.buffers.add(plainName(node.name))
     const name = declaredName(node)
     if (name === undefined) return
-    const typed = ast.isVariableDeclaration(node) || ast.isParameter(node)
-    if (typed && node.type?.getText() === "WebAssembly.Memory") names.memories.add(name)
+    if (hasMemoryType(node)) names.memories.add(name)
     for (const value of values(node)) {
       if (isGuestMemory(value, names)) names.memories.add(name)
       if (isGuestBuffer(value, names)) names.buffers.add(name)

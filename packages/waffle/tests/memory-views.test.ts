@@ -122,9 +122,11 @@ for (const shared of [false, true])
       expect(readLength()).toBe(PAGE)
       expectWholeMemory(memory, 1)
       const kept = memoryViews(memory).bytes()
+      const keptView = memoryViews(memory).view()
       expect(kept.buffer).toBe(buffer)
       memory.grow(1)
       expect(kept.byteLength).toBe(PAGE)
+      expect(keptView.byteLength).toBe(PAGE)
       expect(readLength()).toBe(2 * PAGE)
       expectWholeMemory(memory, 2)
     }
@@ -143,6 +145,7 @@ test("the views and the length reader cover pages another thread added", async (
   const views = memoryViews(memory)
   const readLength = wasmMemoryByteLengthReader(memory)
   const kept = views.bytes()
+  const keptView = views.view()
   expect(readLength()).toBe(PAGE)
   expect(await growElsewhere(memory, 0)).toBe(1)
   expect(readLength()).toBe(PAGE)
@@ -155,6 +158,7 @@ test("the views and the length reader cover pages another thread added", async (
     expectWholeMemory(memory, address / PAGE + pages)
   }
   expect(kept.byteLength).toBe(PAGE)
+  expect(keptView.byteLength).toBe(PAGE)
 })
 
 // The address goes through the memory itself, so no message or event loop turn separates the
