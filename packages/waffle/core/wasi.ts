@@ -649,42 +649,63 @@ export class Wasi {
     }
   }
 
+  /**
+   * A WASI import as the guest calls it. A successful call enters one `try`: engines charge for a
+   * second one, and it doubled the cost of a call in Firefox. Rarer steps use `exit.boundary`.
+   */
   private wrap(name: string, fn: (...args: never[]) => number | void) {
     const trace = this.opts.trace
-    const call = (args: never[]) => {
-      forgetHandlerError()
-      const outer = this.inImport
-      this.inImport = true
-      try {
-        const result = fn(...args)
-        if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
-        return result
-      } catch (err) {
-        return importFailureErrno(this.opts, name, err)
-      } finally {
-        this.inImport = outer
-        workerWrites?.checkpoint()
-      }
-    }
     const { exit } = this
-    return (...args: never[]) => {
-      exit.enter()
+    const call = (args: never[]) => {
+      const outer = this.inImport
+      let running = false
       try {
         if (this.opts.guardImport) this.opts.guardImport(name)
-        if (name === "proc_exit" && this.descriptors.inForkChild) {
+        if (name === "proc_exit" && this.descriptors.inForkChild)
           throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
-        }
-        // A signal handler can enter another import before its caller returns. In particular
-        // an import with no descriptor must never inherit the interrupted operation's grants.
-        const control = this.inImport ? this.opts.fs.descriptorControl : undefined
-        const result = control ? control.withGrantRights([], () => call(args)) : call(args)
-        // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
-        // for `watch_ready`'s answer 1, which is not an error.
-        if (result) this.opts.checkRefusal?.()
+        forgetHandlerError()
+        this.inImport = true
+        running = true
+        const result = fn(...args)
+        if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
+        running = false
+        this.inImport = outer
+        // It can end the guest too, so it belongs in the `try`.
+        workerWrites?.checkpoint()
         return result
       } catch (error) {
-        throw exit.leave(error)
+        this.inImport = outer
+        return this.importFailure(name, error, running)
       }
+    }
+    // A signal handler can enter another import before its caller returns. In particular
+    // an import with no descriptor must never inherit the interrupted operation's grants.
+    const nested = exit.boundary((args: never[]) => {
+      const control = this.opts.fs.descriptorControl
+      return control ? control.withGrantRights([], () => call(args)) : call(args)
+    })
+    const checkRefusal = exit.boundary(() => this.opts.checkRefusal?.())
+    return (...args: never[]) => {
+      exit.enter()
+      const result = this.inImport ? nested(args) : call(args)
+      // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
+      // for `watch_ready`'s answer 1, which is not an error.
+      if (result) checkRefusal()
+      return result
+    }
+  }
+
+  /** The errno for what import `name` threw, or a throw: only a `running` import has an errno. */
+  private importFailure(name: string, error: unknown, running: boolean): number {
+    try {
+      if (!running) throw error
+      try {
+        return importFailureErrno(this.opts, name, error)
+      } finally {
+        workerWrites?.checkpoint()
+      }
+    } catch (thrown) {
+      throw this.exit.leave(thrown)
     }
   }
 

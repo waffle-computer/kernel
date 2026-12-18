@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { GuestExit } from "../core/control/guest-exit.js"
 import { Wasi, WasiExit } from "../core/index.js"
+import type { WasiOptions } from "../core/wasi/constants.js"
+import { observeWorkerWrites } from "../proc/intrinsics/core.js"
 import {
   catchAllOutcomes,
   runSwallowingGuest,
@@ -31,7 +33,7 @@ const ENCODINGS = {
     `(block $caught (try_table (catch_all $caught) ${call}) (br 1)) ${caught}`,
 } as const
 
-function host(namespaces?: Record<string, WebAssembly.ModuleImports>): Wasi {
+function host(options: Partial<WasiOptions> = {}): Wasi {
   const fs = new TestVfs()
   cleanup.push(() => fs.close())
   return new Wasi({
@@ -42,7 +44,7 @@ function host(namespaces?: Record<string, WebAssembly.ModuleImports>): Wasi {
     stdout() {},
     stderr() {},
     sleep() {},
-    ...(namespaces ? { namespaces } : {}),
+    ...options,
   })
 }
 
@@ -83,14 +85,16 @@ for (const [next, later] of [
     let instance: WebAssembly.Instance | undefined
     let swallowed: unknown
     const wasi = host({
-      embedder: {
-        call() {
-          try {
-            ;(instance!.exports.leave as () => void)()
-          } catch (error) {
-            swallowed = error
-          }
-          return 0
+      namespaces: {
+        embedder: {
+          call() {
+            try {
+              ;(instance!.exports.leave as () => void)()
+            } catch (error) {
+              swallowed = error
+            }
+            return 0
+          },
         },
       },
     })
@@ -110,17 +114,60 @@ for (const [next, later] of [
     expect(guest.ranOn()).toBe(0)
   })
 
+/** Each step around an import that can end the guest, beside the import itself. */
+const steps: Readonly<Record<string, (end: () => never) => Partial<WasiOptions>>> = {
+  "the guard before it": (guardImport) => ({ guardImport }),
+  "the check of its error": (checkRefusal) => ({ checkRefusal }),
+  "the memory copy checkpoint after it": (checkpoint) => {
+    observeWorkerWrites({
+      checkpoint,
+      park: () => false,
+      acknowledgeDrain() {},
+      leavePark() {},
+      resume() {},
+      tryResume: () => true,
+      refuse() {},
+    })
+    cleanup.push(() => observeWorkerWrites(undefined))
+    return {}
+  },
+}
+/** An import that succeeds and one that fails. */
+const calls = { "a successful": "(call $yield)", "a failing": "(call $close (i32.const 99))" }
+
+for (const [step, options] of Object.entries(steps))
+  for (const [result, call] of Object.entries(calls)) {
+    // Only an error is checked for a refusal.
+    if (step === "the check of its error" && result === "a successful") continue
+    test(`a catch_all around ${result} import does not catch an exit from ${step}`, async () => {
+      const end = () => {
+        throw new WasiExit(EXIT_CODE)
+      }
+      const guest = await launch(
+        host(options(end)),
+        `(module ${preamble}
+          (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+          ${memory}
+          (func (export "_start") ${ENCODINGS.try_table(`(drop ${call})`, ranOn)}))`,
+      )
+      expect(guest.run()).toBe(EXIT_CODE)
+      expect(guest.ranOn()).toBe(0)
+    })
+  }
+
 test("a guest's own trap, its own exceptions and an embedder's errors stay what they were", async () => {
   const embedderError = new Error("embedder")
   let instance: WebAssembly.Instance | undefined
   const wasi = host({
-    embedder: {
-      fail() {
-        throw embedderError
-      },
-      reenter() {
-        ;(instance!.exports.throw as () => void)()
-        return 0
+    namespaces: {
+      embedder: {
+        fail() {
+          throw embedderError
+        },
+        reenter() {
+          ;(instance!.exports.throw as () => void)()
+          return 0
+        },
       },
     },
   })

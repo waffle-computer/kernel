@@ -51,7 +51,7 @@ export class GuestExit {
    * `fn` as the guest imports it. An import that already has a wrapper calls `enter` and `leave`
    * there instead, which saves every call a second one.
    */
-  boundary<A extends never[], R>(fn: (...args: A) => R): (...args: A) => R {
+  boundary<A extends readonly unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
     return (...args) => {
       this.enter()
       try {
