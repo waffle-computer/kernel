@@ -7,7 +7,7 @@ export interface DiskfsGcScheduleHost {
   readonly maxBlocks: bigint
   usedBlocks(): bigint
   listExtents(): readonly ExtentStateRecord[]
-  /** Writes or stage appends a failed commit would roll back (rollback closes dirty stages). */
+  /** Writes or stage appends no commit holds yet: a collection that failed would drop them. */
   hasUncommittedWork(): boolean
   /** Open and not faulted, after syncing the disk's fault latch. */
   isHealthy(): boolean

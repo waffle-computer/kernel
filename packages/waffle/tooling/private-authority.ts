@@ -237,6 +237,7 @@ export const enforcedModules = [
   "browser/guarded-stream.ts",
   "browser/runtime-terminals.ts",
   "browser/terminal-output.ts",
+  "core/control/guest-exit.ts",
   "core/descriptors.ts",
   "group/member.ts",
   "group/protocol.ts",

@@ -6,8 +6,8 @@ import { faultCases } from "./continuation-fork-faults.js"
 import { ownerIsolationCases } from "./continuation-fork-owner-isolation.js"
 import { portableCases } from "./continuation-fork-portable.js"
 import { protocolCases } from "./continuation-fork-protocol.js"
-import { ptyCase } from "./continuation-pty.js"
 import { stopCases } from "./continuation-fork-stop.js"
+import { transcriptCases } from "./continuation-transcripts.js"
 
 export const continuationCases = portableCases.concat(
   threadedCases,
@@ -18,7 +18,7 @@ export const continuationCases = portableCases.concat(
   faultCases,
   accountingCases,
   ownerIsolationCases,
-  ptyCase,
+  transcriptCases,
 )
 if (new Set(continuationCases.map((entry) => entry.name)).size !== continuationCases.length)
   throw new Error("Duplicate continuation fork case name")

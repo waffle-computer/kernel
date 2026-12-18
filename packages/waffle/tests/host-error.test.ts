@@ -20,6 +20,7 @@ import { spawnError, startFailure } from "../proc/start-failure.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { isFailedAllocation } from "../proc/intrinsics.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
+import { callGuest } from "./fixtures/publication-wasm.js"
 
 // Guest code shares the realm with the host imports, so it can change what `instanceof` answers
 // and what any error inherits from.
@@ -208,7 +209,7 @@ async function reservationOutcome(
   let outcome: unknown
   realm(() => {
     try {
-      outcome = reserve()
+      outcome = callGuest(reserve)
     } catch (error) {
       outcome = error
     }
