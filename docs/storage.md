@@ -185,23 +185,31 @@ last therefore helps at once.
 Deleting a saved file frees its space only after a commit without it, about a second after the last
 commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
 therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
-commit after such a delete that finds no room may use as much of the reserve as the delete frees,
-and up to 256 KiB more for the volume's own records. Another 256 KiB stay back for freeing the space. The volume then frees what the delete left and
-takes the reserve back at once. New data can take some of the 256 KiB, so many small deletes on a
-full site shrink the reserve, but only to about half. Deleting a file that shares its extent files
-with others can shrink it further: the space then goes to the volume's next writes, not to the site.
+commit that finds no room may use it in two cases:
+
+- The volume then holds no more than before: what was deleted or cut short since the last commit is
+  at least as much as what was written.
+- After freeing everything that was deleted, also in earlier sessions, the volume and the site have
+  room for a whole reserve again.
+
+The volume then frees what the deletes left and takes the reserve back at once. So on a full site,
+delete at least as much saved data as waits to be saved, and a little more for the volume's own
+records, and the next sync succeeds. This holds as long as what waits, with those records, fits in
+the reserve and the free space together. If more waits than that, some of it has to be deleted as
+well, or space freed elsewhere on the site. The records are under half a megabyte for a small volume
+and up to 6 MiB for a full one of 2 GiB whose free space is in pieces.
+
+The price is that new writes reach the limit up to 16 MiB earlier. Once the site has no more room,
+a commit that adds data has to leave 16 MiB in the reserve and in free blocks inside the extent
+files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
+a delete, unless those records grow.
 
 The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
-counts it twice, so there it takes 32 MiB. A volume takes it about a second after its first commit
-and keeps it between sessions. On a site with less room it takes what fits, and asks for
-the rest after later commits, from a second to 30 seconds apart. If more waits to be saved than the
-free space and what may be used of the reserve hold together, the delete frees nothing yet: delete
-the unsaved files written last, delete more saved files, or free space elsewhere on the site.
-
-Renaming a saved file, `chmod` and setting times rewrite the volume's own records, and the new copies
-add to what the next commit has to fit. After such changes to many files it can stay too large even
-with every unsaved file deleted, until a saved file is deleted or space is freed elsewhere on the
-site.
+counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new
+room, or about a second after another one, and keeps it between sessions. On a site with less room
+it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. A
+delete that empties no whole extent file makes room inside the volume but gives none back to the
+site, so after many small ones the reserve can stay smaller.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.

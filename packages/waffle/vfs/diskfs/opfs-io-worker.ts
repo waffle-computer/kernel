@@ -138,7 +138,8 @@ export type OpfsIoRequest =
       readonly id: number
       readonly incarnation: number
       readonly kind: typeof OpfsIoKind.HOLD_RESERVE
-      readonly bytes: number
+      /** Left out, the reserve stays as it is. */
+      readonly bytes: number | undefined
     }
   | {
       readonly id: number
@@ -177,6 +178,8 @@ export type OpfsIoResponse =
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
       /** `OPEN` and `DETACH`: the open-intent token `meta` holds, absent when it ends before one. */
       readonly openToken?: ArrayBuffer
+      /** `HOLD_RESERVE`: the length of the reserve. */
+      readonly reserved?: number
     }
   | (OpfsIoFailure & {
       readonly id: number
@@ -560,8 +563,10 @@ export class OpfsIoWorkerEngine {
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.HOLD_RESERVE:
-        await this.holdReserve(req.bytes)
-        return { response: { id: req.id, ok: true }, transfer: [] }
+        return {
+          response: { id: req.id, ok: true, reserved: await this.holdReserve(req.bytes) },
+          transfer: [],
+        }
       case OpfsIoKind.CHECK:
         await this.loseIfMoved()
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -771,22 +776,25 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Make the reserve file `bytes` long. Every engine counts the length against the quota, whether
+   * Make the reserve file `bytes` long, and answer its length. Every engine counts the length against the quota, whether
    * or not it was written. Chromium gives the room back only once the handle is closed too.
    */
-  private async holdReserve(bytes: number): Promise<void> {
+  private async holdReserve(bytes: number | undefined): Promise<number> {
     this.assertWritableVolume()
     if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
-    const closed = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
+    const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
       try {
-        if (handle.getSize() !== bytes) handle.truncate(bytes)
+        const before = handle.getSize()
+        if (bytes === undefined || before === bytes) return before
+        handle.truncate(bytes)
         if (handle.getSize() !== bytes) throw shortWrite(handle.getSize(), bytes)
+        return bytes
       } finally {
         this.tryClose(handle)
       }
-      return !this.uncertainClose
     })
-    if (!closed) throw new Error("OPFS reserve close failed")
+    if (this.uncertainClose) throw new Error("OPFS reserve close failed")
+    return held
   }
 
   private evictOldest(): void {

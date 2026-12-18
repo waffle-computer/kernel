@@ -1,13 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
-import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
-import { RESERVE_BYTES, SpaceReserve } from "../vfs/diskfs/commit/space-reserve.js"
+import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import { SyncCaller } from "../vfs/engine-helpers.js"
 import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
-import { BLOCKS_PER_EXTENT } from "../vfs/diskfs/format.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
+import { FULL, SiteDisk, accepted, noRoom, randomFrom } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 /**
@@ -18,10 +17,8 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const FULL = "storage is full"
 const enc = new TextEncoder()
 const dec = new TextDecoder()
-const noRoom = () => new VfsErrnoError(Errno.ENOSPC, FULL)
 
 /** Takes part of each batch and refuses the rest while full, as storage over its quota does. */
 class FullDisk extends FaultingMemoryDisk {
@@ -49,7 +46,7 @@ interface Volume {
   close(): Promise<void>
 }
 
-async function open(disk: FaultingMemoryDisk, maxBlocks?: bigint): Promise<Volume> {
+async function open(disk: ExtentDisk, maxBlocks?: bigint): Promise<Volume> {
   const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver })
@@ -72,28 +69,6 @@ async function contents(root: VfsRootedFilesystem): Promise<Files> {
       files.set(name, (await root.readFile(name)).bytes.slice())
     }
   return files
-}
-
-/** A repeatable generator (mulberry32), so a failing seed fails again. */
-function randomFrom(seed: number): (below: number) => number {
-  let state = seed
-  return (below) => {
-    state = (state + 0x6d2b79f5) | 0
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
-  }
-}
-
-/** Whether `step` succeeded. Only a lack of room may refuse it. */
-async function accepted(step: Promise<unknown>): Promise<boolean> {
-  try {
-    await step
-    return true
-  } catch (error) {
-    if (error instanceof VfsErrnoError && error.errno === Errno.ENOSPC) return false
-    throw error
-  }
 }
 
 const NAMES = ["a", "b", "c", "d", "e", "f"]
@@ -228,7 +203,10 @@ test.each(SEEDS)(
   },
 )
 
-async function expectReopened(disk: FaultingMemoryDisk, files: Files): Promise<void> {
+async function expectReopened(
+  disk: { cloneAfterCrash(): ExtentDisk },
+  files: Files,
+): Promise<void> {
   const again = await open(disk.cloneAfterCrash())
   expect(await contents(again.root)).toEqual(files)
   await again.close()
@@ -295,41 +273,6 @@ test("a write after something was deleted tries the commit at once", async () =>
   await close()
 })
 
-/** Storage with room for `blocks` blocks, counted as the length each file reaches. */
-class CappedDisk extends FaultingMemoryDisk {
-  blocks = Number.POSITIVE_INFINITY
-  reserved = 0
-  private readonly lengths = new Map<number, number>()
-
-  get used(): number {
-    return Array.from(this.lengths.values()).reduce(
-      (total, length) => total + length,
-      this.reserved,
-    )
-  }
-
-  override async truncateExtent(extent: number, blocks: number): Promise<void> {
-    await super.truncateExtent(extent, blocks)
-    this.lengths.set(extent, Math.min(blocks, this.lengths.get(extent) ?? 0))
-  }
-
-  override async reclaimExtent(extent: number): Promise<void> {
-    await super.reclaimExtent(extent)
-    this.lengths.delete(extent)
-  }
-
-  override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
-    const before = new Map(this.lengths)
-    for (const { address } of items) {
-      const length = this.lengths.get(address.extent) ?? 0
-      this.lengths.set(address.extent, Math.max(length, address.block + 1))
-    }
-    if (this.used <= this.blocks) return super.writeBatch(items)
-    for (const extent of this.lengths.keys()) this.lengths.set(extent, before.get(extent) ?? 0)
-    throw noRoom()
-  }
-}
-
 async function write(root: VfsRootedFilesystem, name: string, blocks: number): Promise<void> {
   const file = await root.open(name, { access: "readwrite", create: true })
   await file.write(new Uint8Array(blocks * BLOCK_SIZE).fill(7), { offset: 0n })
@@ -337,7 +280,7 @@ async function write(root: VfsRootedFilesystem, name: string, blocks: number): P
 }
 
 test("deleting what did not fit lets the rest be saved on a disk that stays as full", async () => {
-  const disk = new CappedDisk()
+  const disk = new SiteDisk(false)
   const { root, close } = await open(disk)
   await write(root, "saved", 4)
   await root.sync()
@@ -373,7 +316,7 @@ test.each([
   { held: "a revision", hold: holdRevision },
   { held: "an executable lease", hold: holdLease },
 ])("each delete of an unsaved file helps, though $held was open for it", async ({ hold }) => {
-  const disk = new CappedDisk()
+  const disk = new SiteDisk(false)
   const volume = await open(disk)
   const { root, close } = volume
   await write(root, "saved", 1)
@@ -396,294 +339,6 @@ test.each([
   expect(left).toBeGreaterThan(0)
   await expectReopened(disk, await contents(root))
   await close()
-})
-
-/** Holds room back as OPFS does: a file of nothing that counts at its full length. */
-class ReservingDisk extends CappedDisk {
-  readonly held: number[] = []
-  /** Called when a root is about to be published, which waits for the answer. */
-  beforePublish: (() => Promise<void>) | undefined
-
-  override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
-    await this.beforePublish?.()
-    return super.publishRoot(...args)
-  }
-
-  async holdReserve(bytes: number): Promise<void> {
-    const blocks = bytes / BLOCK_SIZE
-    if (blocks > this.reserved && this.used - this.reserved + blocks > this.blocks) throw noRoom()
-    this.reserved = blocks
-    this.held.push(blocks)
-  }
-}
-
-const FULL_RESERVE = RESERVE_BYTES / BLOCK_SIZE
-const KEPT_FOR_COLLECTION = 64
-/** Lent to a commit, then to the collection after it, and taken back. */
-const LENT_FOR_ONE_COMMIT = [KEPT_FOR_COLLECTION, 0, FULL_RESERVE]
-/** Whole extents, which go back to the site once the file is gone. */
-const SAVED = 3 * BLOCKS_PER_EXTENT
-const WAITING = 100
-
-/** The volume takes what is missing within about a second of a commit. */
-async function expectFullReserve(disk: ReservingDisk): Promise<void> {
-  const deadline = performance.now() + SUBPROCESS_TEST_MS / 2
-  while (disk.reserved < FULL_RESERVE && performance.now() < deadline) await Bun.sleep(10)
-  expect(disk.reserved).toBe(FULL_RESERVE)
-}
-
-/**
- * A volume that holds its reserve, a large saved file and a `small` one, on storage with `room`
- * blocks left.
- */
-async function openReserving(room: number, small?: string) {
-  const disk = new ReservingDisk()
-  const volume = await open(disk)
-  await write(volume.root, "saved", SAVED)
-  if (small) await write(volume.root, small, 1)
-  await volume.root.sync()
-  await expectFullReserve(disk)
-  disk.held.length = 0
-  disk.blocks = disk.used + room
-  return { ...volume, disk }
-}
-
-async function savedNames(disk: CappedDisk): Promise<string[]> {
-  const again = await open(disk.cloneAfterCrash())
-  const found = await names(again.root)
-  await again.close()
-  return found
-}
-
-test("deleting a saved file frees its space while other writes wait for room", async () => {
-  const { root, disk, close } = await openReserving(20)
-  await write(root, "waiting", WAITING)
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.held).toEqual([])
-
-  await root.unlink("saved")
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.held).toEqual(LENT_FOR_ONE_COMMIT)
-  await write(root, "more", SAVED - BLOCKS_PER_EXTENT)
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["more", "waiting"])
-  await close()
-})
-
-test("a saved file deleted before the first commit that finds no room frees its space", async () => {
-  const { root, disk, close } = await openReserving(20)
-  await write(root, "waiting", WAITING)
-  await root.unlink("saved")
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.held).toEqual(LENT_FOR_ONE_COMMIT)
-  await close()
-})
-
-test("a write that does not fit never takes the room held for a delete", async () => {
-  const { root, disk, close } = await openReserving(20)
-  await write(root, "waiting", WAITING)
-  await write(root, "also", WAITING)
-  expect(await accepted(root.sync())).toBe(false)
-  // This file was never saved, so deleting it gives the site nothing back.
-  await root.unlink("also")
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.held).toEqual([])
-  disk.blocks = Number.POSITIVE_INFINITY
-  await close()
-})
-
-test("a delete that frees less than what waits keeps everything, and the reserve", async () => {
-  const { root, disk, close } = await openReserving(20)
-  await write(root, "waiting", FULL_RESERVE + SAVED)
-  expect(await accepted(root.sync())).toBe(false)
-  await root.unlink("saved")
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.held).toEqual([KEPT_FOR_COLLECTION, FULL_RESERVE])
-  expect(await savedNames(disk)).toEqual(["saved"])
-  expect(await names(root)).toEqual(["waiting"])
-
-  // What is missing becomes free elsewhere on the site.
-  disk.blocks += SAVED + 2 * WAITING
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["waiting"])
-  await close()
-})
-
-/** As much as fits only in the reserve. */
-const MOST_WAITING = FULL_RESERVE - 2 * WAITING
-
-/** Deleting the large file still frees what waits for room. */
-async function expectReserveWorks({
-  root,
-  disk,
-}: {
-  root: VfsRootedFilesystem
-  disk: ReservingDisk
-}) {
-  await root.unlink("saved")
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(await names(root))
-  await expectFullReserve(disk)
-}
-
-test("deleting a small saved file does not spend the reserve on what waits", async () => {
-  const volume = await openReserving(20, "small")
-  const { root, disk, close } = volume
-  await write(root, "waiting", MOST_WAITING)
-  expect(await accepted(root.sync())).toBe(false)
-  await root.unlink("small")
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await expectReserveWorks(volume)
-  await close()
-})
-
-test("deleting a file that was saved only in part lends only for that part", async () => {
-  const volume = await openReserving(20, "part")
-  const { root, disk, close } = volume
-  await write(root, "part", 10 * WAITING)
-  await root.unlink("part")
-  await write(root, "waiting", WAITING / 2)
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await expectReserveWorks(volume)
-  await close()
-})
-
-test("a delete that frees one block still has room for the tree pages it changes", async () => {
-  const volume = await openReserving(0, "small")
-  const { root, disk, close } = volume
-  await root.unlink("small")
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["saved"])
-  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - WAITING)
-  await expectReserveWorks(volume)
-  await close()
-})
-
-test("a delete frees its space though what waited took all the room it was lent", async () => {
-  const { root, disk, close } = await openReserving(20)
-  let blocks = FULL_RESERVE + 20
-  await write(root, "waiting", blocks)
-  const waiting = await root.open("waiting", { access: "readwrite" })
-  await root.unlink("saved")
-  while (blocks > FULL_RESERVE / 2 && !(await accepted(root.sync())))
-    await waiting.truncate(BigInt(--blocks * BLOCK_SIZE))
-  expect(blocks).toBeGreaterThan(FULL_RESERVE - 2 * WAITING)
-  expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await waiting.close()
-  await close()
-})
-
-test.each([300, 20])(
-  "saves by rename beside %i new blocks leave most of the reserve",
-  async (blocks) => {
-    const volume = await openReserving(2_000, "config")
-    const { root, disk, close } = volume
-    const saveBoth = async (step: number) => {
-      await write(root, `new${step}`, blocks)
-      await write(root, "config.new", 1)
-      await root.rename("config.new", "config")
-      await root.sync()
-    }
-    let step = 0
-    while (step < 1_000 && (await accepted(saveBoth(step)))) step++
-    expect(step).toBeLessThan(1_000)
-    expect(disk.reserved).toBeGreaterThan(FULL_RESERVE / 2 - 2 * WAITING)
-    await expectReserveWorks(volume)
-    await close()
-  },
-)
-
-test("a delete that landed before the writes that need its space still frees it", async () => {
-  const { root, disk, close } = await openReserving(WAITING)
-  await root.unlink("saved")
-  await root.sync()
-  await write(root, "waiting", 10 * WAITING)
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await close()
-})
-
-test("a file deleted while its first commit lands frees its space", async () => {
-  const { root, disk, close } = await openReserving(Number.POSITIVE_INFINITY)
-  await write(root, "fresh", SAVED)
-  const publishing = Promise.withResolvers<void>()
-  const landing = Promise.withResolvers<void>()
-  disk.beforePublish = () => {
-    disk.beforePublish = undefined
-    publishing.resolve()
-    return landing.promise
-  }
-  const saving = root.sync()
-  await publishing.promise
-  await root.unlink("fresh")
-  landing.resolve()
-  await saving
-  disk.blocks = disk.used + WAITING
-  await write(root, "waiting", 10 * WAITING)
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["saved", "waiting"])
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await close()
-})
-
-/**
- * The volume opened again after its owner is gone, which left a deleted file open. The site has
- * `room` blocks left.
- */
-async function reopenAfterCrash(file: string, reserved: number, room = 0) {
-  const { driver, root, disk } = await openReserving(Number.POSITIVE_INFINITY, "small")
-  await root.open(file, { access: "read" })
-  await root.unlink(file)
-  await root.sync()
-  driver.relinquish()
-  disk.reserved = reserved
-  disk.blocks = disk.used + room
-  return { ...(await open(disk)), disk }
-}
-
-test.each([
-  { site: "full", room: 0 },
-  // Enough for recovery alone, which then has no need for the reserve.
-  { site: "almost full", room: WAITING },
-])("a crash that left a deleted file open costs no space on a site that is $site", async (site) => {
-  const { root, disk, close } = await reopenAfterCrash("saved", FULL_RESERVE, site.room)
-  expect(await names(root)).toEqual(["small"])
-  await write(root, "waiting", MOST_WAITING)
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["small", "waiting"])
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  await close()
-})
-
-test("a full volume with little of its reserve left mounts after such a crash", async () => {
-  const { root, close } = await reopenAfterCrash("small", KEPT_FOR_COLLECTION / 2)
-  expect(await names(root)).toEqual(["saved"])
-  await close()
-})
-
-test("a volume with less room than the reserve holds the part that fits", async () => {
-  const disk = new ReservingDisk()
-  const reserve = new SpaceReserve(disk)
-  disk.blocks = (FULL_RESERVE / 16) * 5 + 1
-  await reserve.take()
-  expect(disk.reserved).toBe((FULL_RESERVE / 16) * 5)
-  disk.blocks = FULL_RESERVE
-  await reserve.take()
-  expect(disk.reserved).toBe(FULL_RESERVE)
-  expect(reserve.wanting).toBe(false)
-  disk.blocks = 1
-  expect(await reserve.lend(RESERVE_BYTES)).toBe(true)
-  await reserve.release()
-  await reserve.take()
-  expect(disk.reserved).toBe(0)
-  expect(await reserve.lend(RESERVE_BYTES)).toBe(false)
-  expect(reserve.wanting).toBe(true)
 })
 
 /** A volume whose last commit found no room, with a saved file's revision pinned. */

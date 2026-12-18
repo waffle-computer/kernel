@@ -17,6 +17,8 @@ export interface EpochBlocksHost {
   readonly maxBlocks: bigint
   /** How many blocks may be in use now; recovery and commits reach further than operations. */
   blockLimit(): bigint
+  /** Whether the site may have no room for longer extents. */
+  siteIsFull(): boolean
   nextIncarnation(): bigint
   /** Whether no read and no revision can reach this page of the working epoch. */
   isPrivatePage(pbn: bigint): boolean
@@ -51,6 +53,11 @@ export class EpochBlocks {
   /** Blocks no landed commit holds. */
   get uncommitted(): readonly ReadonlySet<bigint>[] {
     return [this.frozen, this.allocated]
+  }
+
+  /** Whether the next commit would be the first to hold this block. */
+  isNew(pbn: bigint): boolean {
+    return this.allocated.has(pbn)
   }
 
   /** These blocks were undone or dropped before any commit. */
@@ -102,7 +109,7 @@ export class EpochBlocks {
 
   private reserve(group: ExtentLocalityGroup): bigint | Promise<bigint> {
     return this.host.allocator.allocatePbn(
-      { group, excludeExtents: this.excludedExtents },
+      { group, excludeExtents: this.excludedExtents, reuseFirst: this.host.siteIsFull() },
       this.host.blockLimit(),
       this.host.maxBlocks,
       (extentId, extentGroup) => this.ensureExtent(extentId, extentGroup),
@@ -183,8 +190,9 @@ export class EpochBlocks {
   }
 
   /** Write `pbns`, or everything in memory, in disk order. */
-  write(pbns?: readonly bigint[]): Promise<void> {
+  async write(pbns?: readonly bigint[]): Promise<void> {
     const items = sortedPendingWriteItems(this.host.pending, compareWriteItems, pbns)
-    return writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+    await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+    this.host.allocator.noteWritten(items.map(({ address }) => address))
   }
 }

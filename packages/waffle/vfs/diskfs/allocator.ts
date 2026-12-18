@@ -18,6 +18,7 @@ import {
   NULL_PHYSICAL_REF,
   packPbn,
   unpackPbn,
+  type BlockAddress,
   type PhysicalRef,
 } from "./format.js"
 import { KeyTag, decodeU64Key, encodeU64Key } from "./keys.js"
@@ -46,6 +47,8 @@ export interface GcUniverseSnapshot {
 export interface AllocateBlockOptions {
   readonly group: ExtentLocalityGroup
   readonly excludeExtents?: ReadonlySet<number>
+  /** The site is full: take any free block, first those the disk holds, rather than make an extent longer. */
+  readonly reuseFirst?: boolean
 }
 
 export interface AllocatorRestoreOptions {
@@ -76,6 +79,7 @@ export interface CommitSerializationOptions {
   readonly existingExtentsRoot: PhysicalRef
   readonly existingFreeRoot: PhysicalRef
   readonly excludeExtents: ReadonlySet<number> | undefined
+  readonly reuseFirst: boolean
   readonly maxBlocks: bigint
   readonly pendingGcFree: readonly FreeIntervalRecord[] | undefined
   readonly ensureExtentProvisioned: (
@@ -105,6 +109,8 @@ export class DiskfsAllocator {
   private reservedBlocks: bigint[] = []
   private readonly extents = new Map<number, ExtentStateRecord>()
   private readonly extentCursors = new Map<number, number>()
+  /** Where the disk's part of each extent ends. Blocks past it were allocated but never written. */
+  private readonly writtenEnds = new Map<number, number>()
   private readonly savepoints: AllocatorSavepoint[] = []
   private allocatedBlocks = 0n
   private highWaterMark = 0n
@@ -190,6 +196,7 @@ export class DiskfsAllocator {
     this.reservedBlocks = []
     this.extents.clear()
     this.extentCursors.clear()
+    this.writtenEnds.clear()
     this.savepoints.length = 0
     this.allocatedBlocks = 0n
     this.highWaterMark = highWaterMark
@@ -232,7 +239,30 @@ export class DiskfsAllocator {
         this.reservedBlocks.push(startPbn + i)
       }
     }
+    this.findWrittenEnds()
     this.dirtyTrees = false
+  }
+
+  /** The saved trees do not tell whether the spare blocks at the end of an extent were ever written. */
+  private findWrittenEnds(): void {
+    const spare = new Set(this.reservedBlocks)
+    for (const [extent, cursor] of this.extentCursors) {
+      let end = cursor
+      while (end > 0 && spare.has(packPbn({ extent, block: end - 1 }))) end--
+      this.writtenEnds.set(extent, end)
+    }
+  }
+
+  /** The disk holds its extents at least up to these blocks. */
+  noteWritten(addresses: Iterable<BlockAddress>): void {
+    for (const { extent, block } of addresses) {
+      if (block >= (this.writtenEnds.get(extent) ?? 0)) this.writtenEnds.set(extent, block + 1)
+    }
+  }
+
+  private isWritten(pbn: bigint): boolean {
+    const { extent, block } = unpackPbn(pbn)
+    return block < (this.writtenEnds.get(extent) ?? 0)
   }
 
   captureSnapshot(): AllocatorSnapshot {
@@ -427,6 +457,16 @@ export class DiskfsAllocator {
       throw new VfsErrnoError(Errno.ENOSPC, "Diskfs storage growth limit reached")
     }
 
+    if (opts.reuseFirst) {
+      const free =
+        this.popFreeBlock(opts.group, opts.excludeExtents, false, true) ??
+        this.popFreeBlock(opts.group, opts.excludeExtents, false)
+      if (free !== undefined) {
+        this.dirtyTrees = true
+        return free
+      }
+    }
+
     // 1. Prefer a free interval in an active extent matching the requested locality group.
     const sameGroup = this.popFreeBlock(opts.group, opts.excludeExtents, true)
     if (sameGroup !== undefined) {
@@ -472,6 +512,7 @@ export class DiskfsAllocator {
   async prepareAndSerializeCommit(
     opts: CommitSerializationOptions,
   ): Promise<CommitSerializationResult> {
+    if (opts.reuseFirst) this.dropUnwrittenSpares()
     const hasGcFree = Boolean(opts.pendingGcFree && opts.pendingGcFree.length > 0)
     let rewriteAll =
       this.dirtyTrees || opts.existingExtentsRoot.pbn === NULL_PHYSICAL_REF.pbn || hasGcFree
@@ -481,16 +522,20 @@ export class DiskfsAllocator {
     //    replenishing, top up by a batch margin (+12) so subsequent metadata-only commits reuse R
     //    directly (2 blocks/commit: RootRecord + reservedIntervals) without re-dirtying extents/free!
     let plan = this.computeCommitPlan(rewriteAll, opts.excludeExtents, opts.pendingGcFree)
-    const minReserveAfter = hasGcFree ? 4 : 0
+    //    On a full site a margin must not make the files longer: it takes only what is free.
+    const minReserveAfter = hasGcFree && !opts.reuseFirst ? 4 : 0
     const batchMargin = this.freeBlockCount > 0n ? 12 : minReserveAfter
     for (let pass = 0; pass < 4; pass++) {
       if (plan.exact && plan.usableReserved >= plan.totalNeed + minReserveAfter) break
       const neededBase = Math.max(plan.totalNeed, plan.exact ? 0 : plan.usableReserved + 1)
-      const target = neededBase + Math.max(plan.exact ? 0 : 1, batchMargin)
+      const margin = opts.reuseFirst
+        ? Math.min(batchMargin, plan.usableReserved + Number(this.freeBlockCount) - neededBase)
+        : batchMargin
+      const target = neededBase + Math.max(plan.exact ? 0 : 1, margin)
       const added = await this.replenishMetadataReserve(
         target,
         opts.maxBlocks,
-        opts.excludeExtents,
+        { group: EXTENT_GROUP_METADATA, ...opts },
         opts.ensureExtentProvisioned,
       )
       if (added > 0) rewriteAll = true
@@ -545,11 +590,69 @@ export class DiskfsAllocator {
     }
   }
 
-  /** Blocks allocated since the last commit that no root names anymore may be allocated again. */
+  /**
+   * Which of the blocks in `waiting`, that no commit has landed yet, need less of the site if they
+   * are allocated again with `reuseFirst`: ones past the end of what the disk holds, for which
+   * there is a free block that it does hold, or at least one nearer the start.
+   */
+  blocksToMove(waiting: Iterable<bigint>): ReadonlySet<bigint> {
+    const moves = new Set<bigint>()
+    if (this.totalFreeBlocks === 0n) return moves
+    const beyond = Array.from(waiting).filter((pbn) => !this.isWritten(pbn))
+    beyond.sort((a, b) => (a < b ? 1 : -1))
+    const places = this.placesToReuse()
+    for (const pbn of beyond) {
+      const place = places.next().value
+      if (place === undefined || (place > pbn && !this.isWritten(place))) break
+      moves.add(pbn)
+    }
+    return moves
+  }
+
+  /** The free blocks in the order that `reuseFirst` takes them. */
+  private *placesToReuse(): Generator<bigint, undefined> {
+    for (const written of [true, false])
+      for (const { startPbn, blockCount } of this.freeIntervals)
+        for (let pbn = startPbn; pbn < startPbn + blockCount; pbn++)
+          if (this.isWritten(pbn) === written) yield pbn
+    return undefined
+  }
+
+  /** On a full site: end the extents before the spare blocks that would make their files longer. */
+  private dropUnwrittenSpares(): void {
+    const spare = new Set(this.reservedBlocks)
+    for (const [extent, cursor] of Array.from(this.extentCursors)) {
+      let end = cursor
+      while (end > (this.writtenEnds.get(extent) ?? 0)) {
+        if (!spare.delete(packPbn({ extent, block: end - 1 }))) break
+        end--
+      }
+      const record = this.extents.get(extent)
+      if (end === cursor || !record) continue
+      this.recordExtentBeforeMutation(extent)
+      this.extentCursors.set(extent, end)
+      this.extents.set(extent, { ...record, allocatedBlocks: end })
+      this.allocatedBlocks -= BigInt(cursor - end)
+      this.dirtyTrees = true
+    }
+    this.reservedBlocks = this.reservedBlocks.filter((pbn) => spare.has(pbn))
+    this.recomputeHighWaterMark()
+  }
+
+  /**
+   * Blocks allocated since the last commit that no root names anymore may be allocated again. The
+   * extents end at their last block in use once more, unless the disk holds more of them: what is
+   * free is then room the volume has.
+   */
   freeUncommitted(pbns: readonly bigint[]): void {
     if (pbns.length === 0) return
     for (const iv of coalescePbnsToIntervals(pbns)) {
       this.insertFreeInterval(this.freeIntervals, iv.startPbn, iv.blockCount)
+    }
+    for (const { startPbn, blockCount } of this.freeIntervals.slice()) {
+      const { extent, block } = unpackPbn(startPbn)
+      if (block + Number(blockCount) !== this.extentCursors.get(extent)) continue
+      this.shrinkExtentTail(extent, Math.max(block, this.writtenEnds.get(extent) ?? 0))
     }
     this.dirtyTrees = true
   }
@@ -595,6 +698,7 @@ export class DiskfsAllocator {
     const tailEnd = packPbn({ extent: extentId, block: oldCount - 1 }) + 1n
     this.subtractFreeRange(tailStart, tailEnd)
     this.extentCursors.set(extentId, newBlockCount)
+    this.writtenEnds.set(extentId, Math.min(newBlockCount, this.writtenEnds.get(extentId) ?? 0))
     this.extents.set(extentId, { ...rec, allocatedBlocks: newBlockCount })
     const removedBig = BigInt(removed)
     this.allocatedBlocks =
@@ -633,6 +737,7 @@ export class DiskfsAllocator {
     const cursor = BigInt(this.extentCursors.get(extentId) ?? rec.allocatedBlocks)
     this.extents.delete(extentId)
     this.extentCursors.delete(extentId)
+    this.writtenEnds.delete(extentId)
     this.allocatedBlocks = this.allocatedBlocks > cursor ? this.allocatedBlocks - cursor : 0n
     this.recomputeHighWaterMark()
     this.dirtyTrees = true
@@ -762,20 +867,15 @@ export class DiskfsAllocator {
   private async replenishMetadataReserve(
     targetUsableCount: number,
     maxBlocks: bigint,
-    excludeExtents: ReadonlySet<number> | undefined,
+    block: AllocateBlockOptions,
     ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
   ): Promise<number> {
     if (this.serializingMetadata) return 0
     let added = 0
-    while (this.countUsableReserved(excludeExtents) < targetUsableCount) {
+    while (this.countUsableReserved(block.excludeExtents) < targetUsableCount) {
       if (this.liveAllocatedBlocks >= maxBlocks) break
       try {
-        const pbn = await this.allocatePbn(
-          { group: EXTENT_GROUP_METADATA, excludeExtents },
-          maxBlocks,
-          maxBlocks,
-          ensureExtentProvisioned,
-        )
+        const pbn = await this.allocatePbn(block, maxBlocks, maxBlocks, ensureExtentProvisioned)
         this.reservedBlocks.push(pbn)
         this.dirtyTrees = true
         added++
@@ -801,6 +901,7 @@ export class DiskfsAllocator {
     preferredGroup: ExtentLocalityGroup,
     excludeExtents: ReadonlySet<number> | undefined,
     requireSameGroup: boolean,
+    requireWritten = false,
   ): bigint | undefined {
     for (let i = 0; i < this.freeIntervals.length; i++) {
       const iv = this.freeIntervals[i]!
@@ -810,6 +911,7 @@ export class DiskfsAllocator {
       if (extRec?.state === EXTENT_STATE_RECLAIMING) continue
       const extGroup = extRec?.localityGroup ?? EXTENT_GROUP_METADATA
       if (requireSameGroup && extGroup !== preferredGroup) continue
+      if (requireWritten && !this.isWritten(iv.startPbn)) continue
       const pbn = iv.startPbn
       if (iv.blockCount === 1n) {
         this.freeIntervals.splice(i, 1)

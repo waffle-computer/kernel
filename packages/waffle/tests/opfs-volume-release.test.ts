@@ -584,22 +584,23 @@ test("a successor reclaims an extent whose handle a stopped owner's Worker still
 
 test("the reserve file takes the length asked for, keeps it over quota, and stays closed", async () => {
   const request = engineRequests()
-  const hold = (bytes: number) => request({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
+  const hold = (bytes?: number) => request({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
   const open: string[] = []
   storage.hooks.onSyncHandleOpened = (path) => open.push(path)
   expect(await request(openVolume("reserve"))).toMatchObject({ ok: true })
   const volume = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!.peekDirectory("reserve")!
   const length = () => volume.peekFile(DISKFS_OPFS_RESERVE)?.byteLength
-  expect(await hold(2 * BLOCK_SIZE)).toMatchObject({ ok: true })
+  expect(await hold(2 * BLOCK_SIZE)).toMatchObject({ ok: true, reserved: 2 * BLOCK_SIZE })
   expect(length()).toBe(2 * BLOCK_SIZE)
 
   storage.hooks.truncate = (_, size) => {
     if (size > 2 * BLOCK_SIZE) throw new DOMException("Over quota", "QuotaExceededError")
   }
   expect(await hold(4 * BLOCK_SIZE)).toMatchObject({ ok: false, code: OpfsIoErrorCode.ENOSPC })
+  expect(await hold()).toMatchObject({ ok: true, reserved: 2 * BLOCK_SIZE })
   expect(length()).toBe(2 * BLOCK_SIZE)
-  expect(await hold(0)).toMatchObject({ ok: true })
+  expect(await hold(0)).toMatchObject({ ok: true, reserved: 0 })
   expect(length()).toBe(0)
   // Each request opened its own handle, so none of them was left holding the file.
-  expect(open.filter((path) => path.endsWith(DISKFS_OPFS_RESERVE))).toHaveLength(3)
+  expect(open.filter((path) => path.endsWith(DISKFS_OPFS_RESERVE))).toHaveLength(4)
 })

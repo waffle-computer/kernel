@@ -361,9 +361,11 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
-  async holdReserve(bytes: number): Promise<void> {
+  async holdReserve(bytes?: number): Promise<number> {
     this.assertWritable()
-    await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
+    const { reserved } = await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
+    if (reserved === undefined) throw new Error("OPFS reserve length missing")
+    return reserved
   }
 
   /**
