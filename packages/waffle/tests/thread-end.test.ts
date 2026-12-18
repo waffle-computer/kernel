@@ -265,7 +265,10 @@ test("every background task is joined before the thread's last port closes", asy
   port1.onmessage = ({ data }) => received.push(data)
   let settled = false
   const settling = settleThread(
-    { threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 }, processOwner: { attachments: port2 } },
+    {
+      threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 },
+      processOwner: { attachments: port2 },
+    },
     [undefined, ...tasks.map(({ promise }) => promise)],
   )
   void settling.then(() => (settled = true))

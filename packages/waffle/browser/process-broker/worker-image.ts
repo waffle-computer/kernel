@@ -474,13 +474,15 @@ export class WorkerImage {
    */
   async endThread(attachments?: StopDrain): Promise<void> {
     if (this.#threadEnded) return
-    closeStopAdmission(this.#claim!)
+    const claim = this.#claim!
+    const pipes = this.#pipes!
+    closeStopAdmission(claim)
     const draining = attachments?.drain()
     if (draining) await draining
     this.#threadEnded = true
     attachments?.terminated()
-    this.releaseSections()
-    this.#pipes!.acknowledgeWorkerStopped(this.#reservationOwner)
+    this.releaseSections(claim, pipes)
+    pipes.acknowledgeWorkerStopped(this.#reservationOwner)
   }
 
   async terminate(
@@ -528,7 +530,7 @@ export class WorkerImage {
     worker.onmessage = null
     worker.onerror = null
     this.#worker = undefined
-    if (running) this.releaseSections()
+    if (running) this.releaseSections(claim, pipes)
     if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
     else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
     if (running && this.#posted && this.#reservationOwner > 0)
@@ -536,10 +538,12 @@ export class WorkerImage {
     this.clearLiveState()
   }
 
-  /** Give back what the thread held when it stopped inside one of its two sections. */
-  private releaseSections(): void {
-    const claim = this.#claim!
-    if (clearPipeReservation(claim)) this.#pipes!.recoverReservations(this.#reservationOwner)
+  /**
+   * Give back what the thread held when it stopped inside one of its two sections. A stop that
+   * overlaps another one brings its own `claim` and `pipes`, which the image may have cleared.
+   */
+  private releaseSections(claim: Int32Array<SharedArrayBuffer>, pipes: ImagePipes): void {
+    if (clearPipeReservation(claim)) pipes.recoverReservations(this.#reservationOwner)
     // A lost release is reported on its own; the Worker's exit proof still frees its memory.
     if (releasesClaimed(claim)) this.#releasesLost?.()
   }
