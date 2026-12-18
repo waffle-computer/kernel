@@ -531,7 +531,7 @@ export class BrowserProcessBroker {
           this.pipes,
           (contextKey) => this.images.rootPidForContextKey(contextKey),
           (endpointId, installer) => this.owners.host.releaseTtyHold(installer, endpointId),
-          (error) => this.report(error),
+          (error, pid) => this.reportEndpointFault(error, pid),
         ),
       )
       .catch((error: unknown) => this.report(error))
@@ -1273,6 +1273,19 @@ export class BrowserProcessBroker {
     join: MemoryGroupLaunch = "new",
   ): RootMemoryGroupMember {
     return this.membership.admitRoot(pid, program, join)
+  }
+  /**
+   * Revoking a process ends its pipe references, and a pipe closes with its last one. So the kernel
+   * can find the pipe gone when it releases a reference for `pid`, and nothing leaked.
+   */
+  private reportEndpointFault(error: unknown, pid: number | undefined): void {
+    if (pid !== undefined && this.pipeReferencesEnded(pid)) return
+    this.report(error)
+  }
+  private pipeReferencesEnded(pid: number): boolean {
+    for (const [rootPid] of this.rootDirectories.entries())
+      if (this.rootDirectories.registryFor(rootPid)?.isRevoked(pid) === false) return false
+    return true
   }
   private collectFromRoots(pid: number, directory?: string): void {
     for (const [rootPid, transport] of this.rootDirectories.entries()) {
