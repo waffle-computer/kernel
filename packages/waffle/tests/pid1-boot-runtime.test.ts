@@ -3,7 +3,7 @@ import wabt from "wabt"
 import { BootOutcomeKind, createRuntime, PowerAction, type Runtime } from "../index.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { RebootCommand } from "../core/control/boot-types.js"
-import { EINVAL, ENOSYS, EPIPE } from "../core/control/errno.ts"
+import { ECHILD, EINVAL, ENOSYS, EPIPE } from "../core/control/errno.ts"
 import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../browser/net/socket-lane-layout.js"
 import type { LocalSocketEvent } from "../browser/net/local-listener.js"
@@ -588,10 +588,14 @@ runtimeTest(
   },
 )
 
-runtimeTest(
-  "orphan spawned by a processKind: thread member is reparented to PID 1 and reaped via waitid",
-  async (runtime) => {
-    const childWat = `(module
+for (const [order, exitDelay] of [
+  ["that exits with its leader", ""],
+  ["that outlives its leader", sleepMsWat(300)],
+] as const)
+  runtimeTest(
+    `orphan spawned by a processKind: thread member ${order} is reparented to PID 1 and reaped via waitid`,
+    async (runtime) => {
+      const childWat = `(module
       (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
       (import "runtime_proc" "parent_process_id" (func $getppid (result i32)))
@@ -610,15 +614,17 @@ runtimeTest(
         (call $exit (i32.const 88))
       )
     )`
-    const spawnChildJson = JSON.stringify({
-      executable: "/bin/thread-orphan-child",
-      argv: ["/bin/thread-orphan-child"],
-      env: {},
-      cwd: "/",
-      job: -1,
-      fds: [],
-    })
-    const threadWat = `(module
+      const spawnChildJson = JSON.stringify({
+        executable: "/bin/thread-orphan-child",
+        argv: ["/bin/thread-orphan-child"],
+        env: {},
+        cwd: "/",
+        job: -1,
+        fds: [],
+      })
+      const threadWat = `(module
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
       (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
@@ -632,19 +638,22 @@ runtimeTest(
         (i32.store (i32.const 520) (i32.const 512))
         (i32.store (i32.const 524) (i32.const 2))
         (drop (call $fd_write (i32.const 4) (i32.const 520) (i32.const 1) (i32.const 528)))
+        ;; The leader exits once the pipe closes, so a member that sleeps now outlives it.
+        (drop (call $fd_close (i32.const 4)))
+        ${exitDelay}
         (call $exit (i32.const 0))
       )
     )`
-    const spawnThreadJson = JSON.stringify({
-      executable: "/bin/mid-thread",
-      processKind: "thread",
-      argv: ["/bin/mid-thread"],
-      env: {},
-      cwd: "/",
-      job: 0,
-      fds: [{ parent: 5, child: 4 }],
-    })
-    const midParentWat = `(module
+      const spawnThreadJson = JSON.stringify({
+        executable: "/bin/mid-thread",
+        processKind: "thread",
+        argv: ["/bin/mid-thread"],
+        env: {},
+        cwd: "/",
+        job: 0,
+        fds: [{ parent: 5, child: 4 }],
+      })
+      const midParentWat = `(module
       (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
       (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
@@ -678,15 +687,16 @@ runtimeTest(
         (call $exit (i32.const 0))
       )
     )`
-    const spawnMidJson = JSON.stringify({
-      executable: "/bin/mid-parent-threaded",
-      argv: ["/bin/mid-parent-threaded"],
-      env: {},
-      cwd: "/",
-      job: -1,
-      fds: [],
-    })
-    const initWat = `(module
+      const spawnMidJson = JSON.stringify({
+        executable: "/bin/mid-parent-threaded",
+        argv: ["/bin/mid-parent-threaded"],
+        env: {},
+        cwd: "/",
+        job: -1,
+        fds: [],
+      })
+      const initWat = `(module
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
       (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
       (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
       (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
@@ -695,13 +705,19 @@ runtimeTest(
       (data (i32.const 64) "${watEscape(spawnMidJson)}")
       (func (export "_start")
         (local $mid i32)
+        (local $reaped i32)
         (local.set $mid (call $spawn (i32.const 64) (i32.const ${spawnMidJson.length})))
         (if (i32.le_s (local.get $mid) (i32.const 0)) (then (call $exit (i32.const 51))))
         (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $mid) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 512)) (i32.const 0))
           (then (call $exit (i32.const 52))))
-        ;; Reap child C spawned by mid's thread via waitid(P_ALL)
-        (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_ALL}) (i32.const 0) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 512)) (i32.const 0))
-          (then (call $exit (i32.const 53))))
+        ;; Reap child C. It becomes a child of PID 1 when the last member of its parent is gone,
+        ;; which can be after the leader's exit was reported: until then there is no child.
+        (loop $reap
+          (local.set $reaped (call $waitid (i32.const ${WaitIdType.P_ALL}) (i32.const 0) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 512)))
+          (if (i32.eq (local.get $reaped) (i32.const ${-ECHILD})) (then
+            ${sleepMsWat(10)}
+            (br $reap))))
+        (if (i32.ne (local.get $reaped) (i32.const 0)) (then (call $exit (i32.const 53))))
         (if (i32.ne (i32.load (i32.const 516)) (i32.const ${SigchldCode.CLD_EXITED}))
           (then (call $exit (i32.const 54))))
         (if (i32.ne (i32.load (i32.const 520)) (i32.const 88))
@@ -711,18 +727,18 @@ runtimeTest(
       )
     )`
 
-    await registerWat(runtime, "/bin/thread-orphan-child", childWat)
-    await registerWat(runtime, "/bin/mid-thread", threadWat)
-    await registerWat(runtime, "/bin/mid-parent-threaded", midParentWat)
-    await registerWat(runtime, "/sbin/init-thread-orphan", initWat)
+      await registerWat(runtime, "/bin/thread-orphan-child", childWat)
+      await registerWat(runtime, "/bin/mid-thread", threadWat)
+      await registerWat(runtime, "/bin/mid-parent-threaded", midParentWat)
+      await registerWat(runtime, "/sbin/init-thread-orphan", initWat)
 
-    const booted = await runtime.boot("/sbin/init-thread-orphan")
-    expect(await booted.result).toEqual({
-      kind: BootOutcomeKind.POWER_ACTION,
-      action: PowerAction.PowerOff,
-    })
-  },
-)
+      const booted = await runtime.boot("/sbin/init-thread-orphan")
+      expect(await booted.result).toEqual({
+        kind: BootOutcomeKind.POWER_ACTION,
+        action: PowerAction.PowerOff,
+      })
+    },
+  )
 
 runtimeTest(
   "PID 1 can exec a replacement binary, resetting signal handlers while preserving PID 1 immunity and clean exit",
