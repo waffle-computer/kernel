@@ -1,24 +1,13 @@
 import { descriptorHandle, isCharacterDevice } from "../descriptor-binding.js"
 import type { Descriptor, Resource } from "../descriptors.js"
 import { descriptorFlagError, FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../fd-flags.js"
-import { ENOTSUP, ESTALE } from "../control/errno.js"
-import { DescriptorSlotChanged } from "../relay/endpoint.js"
-import { FilesystemError, type FileHandle, type FileSystem } from "../filesystem.js"
+import { ENOTSUP } from "../control/errno.js"
+import type { FileHandle, FileSystem } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"
 import { EBADF, FT_CHAR, FT_DIR, FT_FILE, FT_SOCKET, FT_UNKNOWN, SUCCESS } from "./constants.js"
 import { inodeFiletype } from "./filestat.js"
 import { Fdstat } from "./layout.js"
-
-/** F_GETFL checks the binding before reading flags. A replaced pipe reports EBADF. */
-function statusFlags(fs: FileSystem, handle: FileHandle): number | undefined {
-  try {
-    return fs.getFileFlags?.(handle)
-  } catch (error) {
-    if (error instanceof FilesystemError && (error.errno === ESTALE || error.errno === EBADF))
-      throw new DescriptorSlotChanged()
-    throw error
-  }
-}
+import { setStatusFlags, statusFlags } from "./status-flags.js"
 
 function filetypeOf(resource: Resource): number {
   if (resource.kind === NodeKinds.FILE) return isCharacterDevice(resource) ? FT_CHAR : FT_FILE
@@ -112,7 +101,7 @@ function setStreamFlags(
     return ENOTSUP
   }
   if (handle !== undefined) {
-    const err = fs.setFileFlags?.(handle, flags)
+    const err = setStatusFlags(fs, handle, flags)
     if (err) return err
   }
   if (resource.fdflags !== undefined) resource.fdflags = flags
@@ -125,7 +114,7 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
   if (invalidFlags) return invalidFlags
   const resource = entry.resource
   if (resource.kind === NodeKinds.FILE) {
-    const err = fs.setFileFlags?.(resource.handle, flags)
+    const err = setStatusFlags(fs, resource.handle, flags)
     if (err) return err
     resource.fdflags = flags
     resource.append = (flags & FDFLAG_APPEND) !== 0
@@ -141,8 +130,7 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
     }
     // A direct terminal owns its shared fdflags cell. A relayed view updates it via F_SETFL.
     if (resource.kernelHandle !== undefined) {
-      const err = fs.setFileFlags?.(resource.kernelHandle, flags)
-      return err ?? SUCCESS
+      return setStatusFlags(fs, resource.kernelHandle, flags)
     }
     if (resource.fdflags !== undefined) resource.fdflags = flags
     return SUCCESS
@@ -153,7 +141,7 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
   }
   // A direct pipe has no kernel handle. A relay updates the holder's word via F_SETFL.
   if (resource.kernelHandle !== undefined) {
-    const err = fs.setFileFlags?.(resource.kernelHandle, flags)
+    const err = setStatusFlags(fs, resource.kernelHandle, flags)
     if (err) return err
     // By now another thread may have closed the pipe, and its word may serve a newer one.
     if (resource.kernelEndpoint?.pipeFlags?.kernelWrites) return SUCCESS
