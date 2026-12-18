@@ -357,7 +357,6 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       readonly name: string
       readonly inject: (disk: FaultingMemoryDisk) => void
     }[] = [
-      { name: "shortWriteNext", inject: (d) => (d.faults.shortWriteNext = true) },
       { name: "failDataFlush", inject: (d) => (d.faults.failDataFlush = true) },
       { name: "failMetaWrite", inject: (d) => (d.faults.failMetaWrite = true) },
       { name: "tearMetaSlotNext", inject: (d) => (d.faults.tearMetaSlotNext = true) },
@@ -378,10 +377,8 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       // In-memory state rolled back to committed-v1 after failed commit
       expect(dec.decode((await cap.readFile("state.txt")).bytes)).toBe("committed-v1")
       // Spec §7.1: barrier failure faults publication until reopen/recovery
-      if (fc.name !== "shortWriteNext") {
-        await expectErrno(cap.sync(), Errno.EIO)
-        await expectErrno(cap.open("after-fault.txt", { access: "write", create: true }), Errno.EIO)
-      }
+      await expectErrno(cap.sync(), Errno.EIO)
+      await expectErrno(cap.open("after-fault.txt", { access: "write", create: true }), Errno.EIO)
       await cap.close()
       await drv.release()
 
@@ -585,7 +582,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         await drv.release()
       }
 
-      // 2. Pinned RevisionReader survives pre-barrier shortWriteNext rollback + subsequent multi-block writes
+      // 2. Pinned RevisionReader survives a failed pre-barrier commit, its retry + subsequent multi-block writes
       {
         const disk = new FaultingMemoryDisk()
         const drv = await DiskfsDriver.open(disk, { formatIfEmpty: true })
@@ -600,9 +597,10 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         const rev = await root.openRevision("pinned.bin")
         await f.close()
 
-        // Fail sync pre-barrier (shortWriteNext keeps driver writable and calls rollbackToCommitted)
+        // Fail sync pre-barrier: the driver keeps the writes, and the next sync saves them
         disk.faults.shortWriteNext = true
         await expect(root.sync()).rejects.toThrow()
+        await root.sync()
 
         // Now write new multi-block files on the still-writable driver (must NOT clobber pinned revision!)
         const other = await root.open("overwrite.bin", { access: "write", create: true })
@@ -1101,21 +1099,22 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         }
       }
 
-      // 7. Rolled-back stage invalidation, chunk-independent digest, metadata binding, replay version isolation, expectedUuid
+      // 7. Stage survives a failed commit, chunk-independent digest, metadata binding, replay version isolation, expectedUuid
       {
         const disk = new FaultingMemoryDisk()
         const drv = await DiskfsDriver.open(disk, { formatIfEmpty: true })
 
-        // Stage synced after block 1, then block 2 + tail appended, then commit fails pre-barrier -> stage invalidated!
+        // Stage synced after block 1, then block 2 + tail appended, then commit fails pre-barrier -> stage can be committed again!
         const st = await drv.openFileStage({ mode: 0o644 })
         await drv.appendFileStage(st, new Uint8Array(BLOCK_SIZE).fill(0x11))
         await drv.sync(0n)
         await drv.appendFileStage(st, new Uint8Array(BLOCK_SIZE).fill(0x22))
         await drv.appendFileStage(st, enc.encode("tail"))
         disk.faults.shortWriteNext = true
-        await expect(drv.commitFileStage(st, 1n, enc.encode("rollback.bin"))).rejects.toThrow()
+        await expect(drv.commitFileStage(st, 1n, enc.encode("retried.bin"))).rejects.toThrow()
+        expect(st.closed).toBe(false)
+        await drv.commitFileStage(st, 1n, enc.encode("retried.bin"))
         expect(st.closed).toBe(true)
-        await expectErrno(drv.commitFileStage(st, 1n, enc.encode("rollback.bin")), Errno.EBADF)
 
         // Chunk-independent digest: "ab" in 1 call vs "a" + "b" matches idempotently; different mode rejects!
         const fp = enc.encode("chunk-fp")
@@ -1130,6 +1129,9 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         const vfs = new VfsEngine()
         await vfs.mount({ at: "/", driver: drv })
         const root = await vfs.openRoot("/")
+        const retried = new Uint8Array(2 * BLOCK_SIZE + 4).fill(0x11, 0, BLOCK_SIZE)
+        retried.fill(0x22, BLOCK_SIZE, 2 * BLOCK_SIZE).set(enc.encode("tail"), 2 * BLOCK_SIZE)
+        expect((await root.readFile("retried.bin")).bytes).toEqual(retried)
         const mf = await root.open("chunk.txt", { access: "write", truncate: true })
         await mf.write(enc.encode("mutated-later"))
         await mf.close()

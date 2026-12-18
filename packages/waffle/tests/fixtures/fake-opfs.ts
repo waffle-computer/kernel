@@ -57,6 +57,8 @@ export interface FakeOpfsHooks {
   read?(name: string): void
   /** Runs before a sync handle writes to `name`; a throw fails the write. */
   write?(name: string): void
+  /** Whether a write to `name` stores nothing and answers 0, as Firefox's does over its quota. */
+  writesNothing?(name: string): boolean
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
@@ -134,6 +136,7 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
     },
     write(bytes: Uint8Array, options?: { readonly at?: number }): number {
       hooks.write?.(name)
+      if (hooks.writesNothing?.(name)) return 0
       const at = options?.at ?? 0
       const end = Math.max(file.bytes.byteLength, at + bytes.byteLength)
       const next = new Uint8Array(end)

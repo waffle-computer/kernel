@@ -1,0 +1,19 @@
+ping-pong: left 0 0
+closed by the child: left 0 0
+child without descriptors: left 0 0
+new name has 4, old semaphore 1
+unlinked before the fork: left 0 0
+mine has 0, the child's 5
+opened after the fork: left 0 0
+a killed waiter leaves 1
+killed waiter: left 0 0
+a killed holder leaves 0
+killed holder: left 0 0
+a stopped waiter leaves 1, continued 0
+stopped waiter: left 0 0
+interrupted waiter: left 0 0
+gave 1000, taken 1000, left 0
+contended: left 0 0
+grandchild: left 0 0
+exec: left 0 0
+outlives its creator: left 0 0

@@ -1,10 +1,26 @@
 import type { CowBTree } from "./btree.js"
+import type { PendingBlockStore } from "./revision-pins.js"
 
 /** The pending-block writes one operation made, kept so a failed operation can undo them. */
 export interface OpUndoLog {
   readonly newPbns: bigint[]
   readonly newPbnSet: Set<bigint>
   readonly prevBlocks: Map<bigint, Uint8Array>
+}
+
+export function openOpUndo(): OpUndoLog {
+  return { newPbns: [], newPbnSet: new Set(), prevBlocks: new Map() }
+}
+
+/** Before the operation writes block `pbn`: remember what `prev` held, or that it was new. */
+export function noteBlockWrite(undo: OpUndoLog, pbn: bigint, prev: Uint8Array | undefined): void {
+  if (undo.newPbnSet.has(pbn)) return
+  if (prev === undefined) {
+    undo.newPbnSet.add(pbn)
+    undo.newPbns.push(pbn)
+    return
+  }
+  if (!undo.prevBlocks.has(pbn)) undo.prevBlocks.set(pbn, prev)
 }
 
 /** Fold a nested operation's undo log into its parent's, once the nested operation succeeded. */
@@ -39,17 +55,18 @@ function mergeNestedUndoLog(
 
 /** Undo one failed operation's pending-block writes and drop stale B+tree page cache entries. */
 export function revertPendingBlockUndo(
-  pendingBlocks: Map<bigint, Uint8Array>,
+  pendingBlocks: PendingBlockStore,
   btree: CowBTree,
-  undoNew: readonly bigint[],
-  undoReplaced: ReadonlyMap<bigint, Uint8Array>,
+  undo: OpUndoLog,
 ): void {
-  for (const pbn of undoNew) {
-    pendingBlocks.delete(pbn)
+  if (undo.newPbns.length === 0 && undo.prevBlocks.size === 0) return
+  const pending = pendingBlocks.mutable()
+  for (const pbn of undo.newPbns) {
+    pending.delete(pbn)
     btree.evictCachedPage(pbn)
   }
-  for (const [pbn, prevBytes] of undoReplaced) {
-    pendingBlocks.set(pbn, prevBytes)
+  for (const [pbn, prevBytes] of undo.prevBlocks) {
+    pending.set(pbn, prevBytes)
     btree.evictCachedPage(pbn)
   }
 }

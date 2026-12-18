@@ -8,7 +8,15 @@ import {
   type FreeIntervalRecord,
 } from "./codec.js"
 import type { ExtentDisk } from "./disk.js"
-import { BLOCKS_PER_EXTENT, NULL_PBN, decodeSuperblockSlot, packPbn, unpackPbn } from "./format.js"
+import {
+  BLOCKS_PER_EXTENT,
+  NULL_PBN,
+  decodeSuperblockSlot,
+  packPbn,
+  unpackPbn,
+  type PhysicalRef,
+} from "./format.js"
+import type { DiskRevisions, PendingBlockStore } from "./revision-pins.js"
 import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
 
 const WORD_SHIFT = 5
@@ -201,6 +209,46 @@ async function traceSingleRootSet(
     )
     counters.metadataPages += visited
   }
+}
+
+/**
+ * The blocks of `pending` that `roots` reach. An operation rewrites every page above the one it
+ * changes, so only a pending page names a pending block, and the walk skips the rest.
+ */
+async function reachablePendingBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: ReadonlyMap<bigint, Uint8Array>,
+): Promise<ReadonlySet<bigint>> {
+  const reachable = new Set<bigint>()
+  const enter = (ref: PhysicalRef) => pending.has(ref.pbn)
+  for (const key of ALL_TREE_KEYS)
+    await btree.visitAllNodes(
+      roots[key],
+      (ref, entries) => {
+        reachable.add(ref.pbn)
+        if (key !== "fileBlocks" || !entries) return
+        for (const entry of entries) reachable.add(decodeFileBlock(entry.value).ref.pbn)
+      },
+      { enter },
+    )
+  return reachable
+}
+
+/**
+ * Forget the blocks of `pending` that `roots` do not reach, and list those that may be allocated
+ * again. A revision pinned while a block waited may still name it, and is traced by block number, so
+ * such a block waits for a later call.
+ */
+export async function evictUnreachableBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: PendingBlockStore,
+  revisions: DiskRevisions,
+): Promise<readonly bigint[]> {
+  const reachable = await reachablePendingBlocks(btree, roots, pending)
+  const dropped = Array.from(pending.keys()).filter((pbn) => !reachable.has(pbn))
+  return pending.drop(dropped, revisions.pinnedPendingPbns(), (pbn) => btree.evictCachedPage(pbn))
 }
 
 async function tracePinnedRevisions(
