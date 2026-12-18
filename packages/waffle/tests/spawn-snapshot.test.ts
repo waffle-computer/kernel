@@ -2,7 +2,11 @@ import { expect, test } from "bun:test"
 import { EBADF } from "../core/control/errno.js"
 import { FDFLAG_APPEND } from "../core/fd-flags.js"
 import { RIGHTS_ALL } from "../core/rights.js"
-import { joinSpawnResources, type WireResource } from "../proc/owner/attachment.js"
+import {
+  type CommittedResource,
+  joinSpawnResources,
+  type WireResource,
+} from "../proc/owner/attachment.js"
 import type { OwnerWireBinding } from "../proc/owner/request-codec.js"
 import type { OwnerSpawnStep } from "../proc/owner/spawn.js"
 import { StageActionKind } from "../vfs/kernel/stage-action-kind.js"
@@ -91,7 +95,8 @@ async function spawn(
   for (const { transport } of harness.payloads.slice(launched)) {
     const bindings = transport.bindings.map((binding) => ({ ...binding }))
     const attachment = { entries: resources.map(() => ({ kind: "vfs" as const })) }
-    const tokens = joinSpawnResources(transport.resources, attachment, refuseBind, bindings)
+    const committed = transport.resources as readonly CommittedResource[]
+    const tokens = joinSpawnResources(committed, attachment, refuseBind, bindings)
     expect(bindings.every((binding) => tokens[binding.reference] !== undefined)).toBe(true)
   }
   return result
