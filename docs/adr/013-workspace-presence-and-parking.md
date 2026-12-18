@@ -31,12 +31,14 @@ parks on engines that freeze hidden pages, detected by feature (`-webkit-touch-c
 `(any-hover: none)`), never by user agent. Every policy tries to park on entry to the back/forward
 cache. Waffle never parks on the Page Lifecycle `freeze` event, which fires too late to do I/O.
 
-A park is the commit path a retiring volume takes, without retiring it. Each volume gets one turn
-on its commit chain: wait for the barrier, commit if dirty, and close the disk gate, so later
-requests wait at the gate and no collection starts. Within a 1.5-second budget every volume of the
-runtime reaches that point or every gate reopens with nothing lost. Then each I/O Worker detaches:
-it flushes the extents it touched and closes its handles, `meta` last. Only then are the workspace
-locks released. The runtime's status stays `"ready"` with `parked` set.
+A park is the commit path a retiring volume takes, without retiring it. Each volume gets one turn on
+its commit chain: wait for the barrier, commit if dirty, and close the disk gate, so later requests
+wait at the gate and no collection starts. Within a 1.5-second budget every volume of the runtime
+reaches that point or every gate reopens with nothing lost. Then each I/O Worker detaches: it checks
+that the volume's storage is still its own, flushes the extents it touched and closes its handles,
+`meta` last. The check comes first because in a Chromium profile on disk, closing a handle after the
+site's data was cleared never returns. Only then are the workspace locks released. The runtime's
+status stays `"ready"` with `parked` set.
 
 A volume can be busy for longer than the budget, for example while it collects garbage after an
 install. The budget bounds how long requests may wait at a closed gate, not the park: the kernel
@@ -52,10 +54,12 @@ the workspace can be opened elsewhere or removed once the unmount is done. A fau
 while it closes costs the others nothing. Only a volume that is still mounted, or one that lost its
 storage while mounted, can cost the runtime its workspaces.
 
-A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means no lock is
-held. That close never ends by itself if the browser refuses to stop the I/O Worker, so a page that
-returns, or a disposal, ends the wait. The unmounted volume then keeps its lock until the page has
-stopped its Worker.
+A park past `DETACH` waits for the close of a volume unmounted meanwhile, so `parked` means that the
+park's volumes hold no lock. A volume whose close began before the park is not among them, and can
+keep its lock for a moment after the page reports `parked`. Its handles are never open without that
+lock. The close of a volume unmounted during the park never ends by itself if the browser refuses to
+stop the I/O Worker, so a page that returns, or a disposal, ends the wait. The unmounted volume then
+keeps its lock until the page has stopped its Worker.
 
 The kernel owns the retry because it knows when the commit chain and the mounts are free, and
 because its timers keep their rate: Chromium runs a hidden page's 100 ms timer once a second, and a
@@ -72,17 +76,17 @@ sequence before touching the filesystem. Opening a volume only reads the token, 
 changed nothing leaves it alone, and a read-only volume never writes it. A parked writable volume
 stamps its token at detach.
 
-When the page becomes visible, the kernel takes each lock back without waiting, reopens each
-volume without creating it, and compares tokens. It resumes in place only when every volume still
-holds the token it left. Otherwise the runtime has lost its workspaces: waiting requests fail
-`OWNER_LOST`, each volume closes and releases its lock only once its I/O Worker is done with
-the files, all before the page hears, and
-`filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed workspace or a foreign
-token), `storage-lost` (the volume is gone) or `fault`. The page then boots a new runtime from
-storage. Disposing a parked runtime fails the waiting requests with `ECANCELED` and keeps what
-the park committed; work applied in memory since then is dropped, as a crash would drop it.
-Disposal that begins during a reattach owns the outcome: the volumes stay parked, and a late
-answer neither resumes them nor reports a loss.
+When the page becomes visible, the kernel takes each lock back without waiting, reopens each volume
+without creating it, and compares tokens. It resumes in place only when every volume still holds the
+token it left. Otherwise the runtime has lost its workspaces: waiting requests fail `OWNER_LOST`,
+each volume closes and releases its lock only once its I/O Worker is done with the files, all before
+the page hears, and `filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed
+workspace or a foreign token), `storage-lost` (the volume is gone) or `fault`. After `superseded`
+the page boots a new runtime from storage; after `storage-lost` it needs a reload first (see [After
+the site's data is cleared](#after-the-sites-data-is-cleared)). Disposing a parked runtime fails the
+waiting requests with `ECANCELED` and keeps what the park committed; work applied in memory since
+then is dropped, as a crash would drop it. Disposal that begins during a reattach owns the outcome:
+the volumes stay parked, and a late answer neither resumes them nor reports a loss.
 
 Removed on 2026-12-17: this record also ordered a park against a takeover, where one page asked
 another through `requestTakeover` to give up its workspace. A runtime answering a request did not
@@ -102,30 +106,32 @@ The controller loads only for a persistent root, and the park code only on the f
 
 `joinWorkspace(id, { start })` from `@waffle-os/runtime/workspaces` makes a page one member of the
 workspace's presence. The leader is the page whose runtime holds the workspace lock. There is no
-separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>` with two
-messages, `probe` and `here`, and each message carries the protocol revision.
+separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>`, mostly with
+`probe` and `here`, and each message carries the protocol revision.
 
 - A joining page posts `probe` and asks `navigator.locks.query()` who holds the workspace lock and
-  the leader liveness lock. If nobody does, nobody runs the workspace and a visible page starts at
-  once. If either is held, or the query fails, the page listens for 250 ms for `here` and starts if
-  it hears none. Starting means calling `start`, which creates its runtime with `onBusy: "wait"` and
-  the `signal` presence passes. A hidden page waits until it is shown, so a background tab never
-  takes the workspace.
+  the leader liveness lock. If either is held, or the query fails, the page listens for 250 ms for
+  `here`. Once nobody holds them, or the window ends in silence, a visible page starts at once if a
+  page is known to have led the workspace since the site's data was last cleared. If not, it starts
+  only after 1 second from its probe without a `here` (see [After the site's data is
+  cleared](#after-the-sites-data-is-cleared)). Starting means calling `start`, which creates its
+  runtime with `onBusy: "wait"` and the `signal` presence passes. A hidden page waits until it is
+  shown, so a background tab never takes the workspace.
 - The query only decides when to start. It takes no lock, so it cannot disturb an owner or a page
   waiting in line, and its answer may be stale: a page that starts on a wrong answer waits on the
   workspace lock like any other and yields to the first `here`. An answer that arrives after a
   `here`, the end of the window, another join or `leave()` does nothing. A shared hold of the
   liveness lock does not count, since that is a follower learning that its leader is gone.
-- A page that has started and then hears `here` stops asking and waits the window on every later
-  join. Chromium gives a page opened after the site's data was cleared a lock manager of its own,
-  where the old leader's locks never show; without this, each join would cost an aborted start.
 - A page leads from the moment its runtime holds the workspace lock (`LockAcquired`). It then
   takes the leader liveness lock `waffle-leader-<id>` exclusively and announces `here`: at once,
   again when the runtime is ready, and in answer to every `probe`. Only a page whose runtime holds
   storage announces.
 - A starting page that hears `here` before its runtime holds storage aborts the start and follows.
   Two visible pages that join a cold workspace together race once for the lock, the loser pays one
-  aborted start, and nothing is queued that could hand leadership back and forth.
+  aborted start, and nothing is queued that could hand leadership back and forth. Before it follows,
+  the page asks whether the liveness lock is held right now, with a shared `ifAvailable` request: a
+  leader that says `here` holds it, so a free lock means the speaker's locks are not this page's, and
+  that page is not followed.
 - A follower requests the liveness lock in shared mode. The grant means the leader page closed,
   crashed or was suspended. The follower releases it at once and joins again, and the first
   visible page that finds no leader starts and boots from disk. The old leader's processes are
@@ -138,14 +144,16 @@ messages, `probe` and `here`, and each message carries the protocol revision.
   announces again, so pages that started meanwhile yield. Its lease does not end. A desktop
   browser freezes a hidden page with its locks intact, and the page may miss probes while frozen,
   so a leader says `here` again whenever it is shown.
-- The leader holds the liveness lock and says `here` only while its runtime holds storage. A
+- The leader holds the liveness lock and says `here` only while its runtime holds storage. A page
+  whose runtime ended says `here` with phase `ending` until its Workers are proven stopped, which
+  no page follows. A
   liveness request the browser refuses with `AbortError` is retried after a delay that doubles
   from 50 ms, six times in a row at most; then presence ends with `EIO`.
 - Presence hears storage changes from the page lifecycle controller after the filesystem has made
   them. A parked leader releases its liveness lock after its storage, so a visible follower can
   take over, and a leader that resumes in place takes the lock back. A runtime that loses its
-  workspaces as `superseded` or `storage-lost` is disposed and the page joins again: it follows
-  whoever replaced it, or boots from disk. A `fault`, a failed start and `leave()` end presence.
+  workspaces as `superseded` is disposed and the page joins again: it follows whoever replaced it,
+  or boots from disk. `storage-lost`, a `fault`, a failed start and `leave()` end presence.
   A start the lifecycle controller abandons because the page hid joins again instead, and a start
   is not run while the page is hidden. `leave()` settles once every runtime this page started is
   disposed and every lock request it made is released or withdrawn.
@@ -154,16 +162,101 @@ messages, `probe` and `here`, and each message carries the protocol revision.
 
 Presence loads only in apps that import `joinWorkspace`.
 
+### After the site's data is cleared
+
+Chromium splits the site in two when its data is cleared while a page is open. Pages opened later,
+and Workers started later by any page, get a new lock manager and an empty OPFS. Pages from before
+keep the old locks, and their open sync access handles keep reaching the deleted files. Both sides
+still hear each other on a `BroadcastChannel`. Neither side's locks keep the other from leading, and
+two owners are not harmless. In a profile on disk, Chromium deletes every file of the site's new
+OPFS, even files that are open, and reports nothing, when an old page's last open handle closes, or
+when an old page with open handles reads one of its files by name. So a page from before the clear
+has to close its files before a new page writes anything.
+
+- A page that leads a workspace remembers it in `localStorage`, under `waffle-presence-led:<id>`,
+  once its runtime is ready. Clearing the site's data removes that mark, so while it is there, no
+  page from before a clear can hold the workspace's files.
+- Without the mark, a page listens for 1 second from its probe before it starts. A live page answers
+  a message once its current task ends: one task late in Chromium and WebKit and two in Firefox,
+  measured with tasks of 0.2 and 1 second. One second hears every page whose tasks stay under half
+  a second, and costs only the first start of a workspace, or the first after a clear. Two pages
+  opening a new workspace together both wait, both start, and the workspace lock picks one. With the
+  mark, a page starts at once. A page that cannot use `localStorage` waits on every start.
+- A leader checks its storage whenever it hears `probe` and whenever it is shown, by reading
+  `meta` by name as every checkpoint does. In a page from before the clear `meta` is gone: the
+  runtime ends on the usual `storage-lost` path, and the page says `lost`. That read is one of the
+  calls that make Chromium delete the new files, and it costs nothing here because the new page has
+  written nothing yet. A check that fails for another reason proves nothing, and the runtime goes on.
+- A page says `here` as `ending` from the moment its runtime ends until every Worker that could
+  hold the workspace's files is proven stopped, even if the app's start has not answered with that
+  runtime yet. Losing storage terminates the I/O Worker instead of
+  closing its handles, and disposal waits for proof that the Worker exited. This holds however the
+  runtime ended: lost storage, `leave()`, or a failed start. A start still under way when the
+  storage is lost is aborted. A disposal that fails has no proof, so the page answers until it
+  closes.
+- A joining or starting page that hears `here` from a page whose liveness lock it cannot see, and
+  finds no mark, aborts its start and waits with `wait: "old-page"`. It asks again 1
+  second after each answer and starts once that page has been silent for 5 seconds, the time after
+  which a silent page counts as suspended. Silence counts only after a question: the last 4 seconds
+  begin when it is sent, so a page whose own main thread stalled still asks and listens before it
+  starts. Nor does it start with an answer unread. When its time is up, here and after the first
+  second, it sends itself a last `probe` on the same channel, and starts once that has arrived. The wait shows until the start begins, so the app can ask the user
+  to close the site's other tabs for as long as it matters. With
+  the mark, such a `here` is ignored: waiting would not save files already written since the clear.
+- A page that ever followed a leader that says `lost` is from before the clear as well, whether the
+  message or the grant of that leader's liveness lock comes first. Its presence ends without a
+  start. A page that never followed that leader is not affected.
+- A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
+  return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
+  a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
+  answers. If the leader's lock does not show once its answer is there, the page asks again with a
+  new id, and if that is answered too and the lock still does not show, the parked page's presence
+  ends. One answer is not enough: the leader may have closed, parked or been
+  suspended right after it. Nor is any `here` without the id: messages wait while a page is stalled,
+  so a page shown again can hear everything a leader said that is long gone. Such a `here` makes the
+  page start over. Every leader sends one when it takes its lock, and it may not have heard the
+  question before. So both answers come from one leader that held its lock throughout.
+- `storage-lost` ends presence for the whole document, with an `OWNER_LOST` error that asks for a
+  reload, and a later `joinWorkspace` in it ends the same way. A runtime started there would get
+  Workers whose lifetime locks the page cannot see, and the page's liveness lock would tell the new
+  pages nothing. The rule is the same in every browser: the loss cannot say which locks the page has.
+
+No message authorizes a start, so a joining page matches no answer to its request: a replayed or
+late `here` can only make it wait longer. Ending a parked page cannot be taken back, so only there
+an answer has to name the question.
+
+This leaves cases open. An old leader that is frozen, or busy with tasks longer than about half
+a second, is not heard in time. The new page leads then, and when the old page comes back or closes,
+Chromium deletes what the new one has saved. The new leader reports `storage-lost` at its next save.
+No message can tell a frozen page from a closed one, and waiting forever would leave the workspace
+closed after an ordinary crash. A page whose runtime becomes ready just after a clear, before it
+notices, also leaves a mark behind it. A page whose stop is never proven keeps new pages waiting until it
+closes.
+
+Followers can mix an old and a new leader up while the old one is frozen or just back, because the liveness lock
+shows that a leader holds it and not which one: an old follower may view the new leader, and a new
+follower may hear the old leader last. They hold no files, and end with a request to reload.
+
+A leader that answers and then closes before any page has left the mark looks like a page from
+before a clear. Another page that joins the workspace just then waits 5 seconds for it with
+`wait: "old-page"`, and asks the user to close tabs that do not exist. This takes a workspace's first
+start, or a browser without usable `localStorage`, and ends by itself.
+
+Presence also covers only pages of the same workspace. Chromium deletes the files of the whole site,
+so an old page that leads another workspace, or holds OPFS handles of its own, costs the new pages
+their files in the same way, and they learn of it at their next save.
+
 ### Followers' views
 
 A follower borrows a view of the leader's runtime instead of starting its own. Pages share no
 memory, so the view carries the leader's shared terminals and a small published state, never a
 filesystem port.
 
-- A follower attaches while the leader's runtime is ready and its own page is visible. It opens
-  the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id, takes the viewer liveness
-  lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts `ready` on the presence
-  channel, naming the leader. The leader sends nothing on the view channel before that `ready`.
+- A follower attaches while the leader's runtime is ready, the leader's liveness lock shows and its
+  own page is visible. It opens the channel `waffle-view:<rev>:<id>:<viewerId>` for a fresh view id,
+  takes the viewer liveness lock `waffle-viewer-<id>-<viewerId>` exclusively, and only then posts
+  `ready` on the presence channel, naming the leader. The leader sends nothing on the view channel
+  before that `ready`.
 - The leader serves views per lease with `lease.serve(grants)`. A view that says `ready` earlier
   waits for it. The leader requests each viewer's liveness lock; a grant means the follower's page
   closed, and that view is revoked. A follower whose page lives but whose lock the browser
@@ -193,6 +286,23 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **Take a lock to learn whether it is free**, with `ifAvailable`. A page testing the workspace lock
   could make another page's start find it held, and a shared test of the liveness lock could delay
   the leader that is taking it.
+- **Keep the old leader running after a clear, with its liveness lock held again in the new lock
+  manager by a Worker started for that.** Its storage is gone, so nothing its programs write can be
+  saved, and its runtime ends at the next checkpoint anyway.
+- **Keep following an old leader after a clear and ask it now and then.** A frozen page and a closed
+  one look the same, and giving up on a frozen one costs the new page its files.
+- **Start a new page only after the old leader says `released` for that request.** Each answer would
+  need the requesting page and the leadership, so that a replayed one could not start a page, and
+  every end of a leadership would need its own message. Answering until the stop is proven gives
+  the same guarantee with silence: a page that cannot prove it never goes quiet.
+- **End a new page with an error that asks to close the site's other tabs.** The user would have to
+  reload after closing them. The `old-page` wait gives the same reason and goes on by itself.
+- **Listen the quiet second on every start.** Only the first start after a clear can meet a page
+  from before it.
+- **Look the workspace up in OPFS** to learn whether it is new. After a clear, the new page's lookup
+  makes Chromium create the site's new OPFS, which the old page's storage check then deletes. In a
+  profile on disk the new page's start then failed with `STORAGE_RESTART_REQUIRED` in 7 of 34 test
+  runs, and in none of 46 without the lookup.
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
 - **Retry from the page.** It would need the kernel to explain why a park failed, and a hidden
@@ -242,6 +352,9 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
   next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
+- After the site's data is cleared, every page open then needs a reload to use a workspace again,
+  and a page opened later waits until they have closed the workspace's files, then 5 seconds more.
+- The first start of a workspace in a browser waits 1 second, as does the first after a clear.
 - With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the
   workspace from disk when the first closes. The first tab's running processes do not move.
 - A desktop leader that the browser freezes keeps the workspace until it thaws or closes, and

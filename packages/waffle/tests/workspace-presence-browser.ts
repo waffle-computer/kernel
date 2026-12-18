@@ -1,7 +1,9 @@
+import type { SharedFilesystemOptions } from "../browser/shared-fs-state.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   joinWorkspace,
   PresenceRole,
+  type PresenceWait,
   shareTerminal,
   workspaces,
   type LeaderLease,
@@ -13,7 +15,9 @@ import {
   type WorkspacePresence,
 } from "../workspaces.js"
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
+import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
+import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 
@@ -26,6 +30,12 @@ export interface PresenceSnapshot {
   readonly changes: number
   /** Whether the current leader lease has ended. */
   readonly leaseEnded: boolean
+  /** The message of the error presence ended with. */
+  readonly error: string | undefined
+  /** The `here` messages this page was sent since it joined. */
+  readonly answers: number
+  /** Every wait this page reported since it joined, in order. */
+  readonly waits: readonly PresenceWait[]
 }
 
 /** What a page's view of its leader's terminal has shown. */
@@ -41,8 +51,28 @@ export interface PresencePageApi {
   create(name: string): Promise<string>
   /** Join the workspace; the page starts a persistent filesystem on it when it leads. */
   join(id: string): void
+  /** Join the workspace of a named persistent root, which a start creates if it is missing. */
+  joinNamed(name: string): void
+  /** The same, for a page that never notices a clear, as one of an earlier version does not. */
+  joinUnaware(name: string): void
+  /** Park this page's runtime whenever the page is hidden, whatever the engine does by itself. */
+  parkWhenHidden(): void
+  /** Hide or show the page as a tab switch does, which a headless browser never reports. */
+  show(visible: boolean): void
+  /**
+   * Keep this page's main thread busy for `totalMs` in tasks of `taskMs`, as a page running heavy
+   * scripts is, so it answers messages late.
+   */
+  busy(totalMs: number, taskMs: number): void
+  /**
+   * Stall this page's main thread in one task until `url` answers, then show the page in that same
+   * task, so it is visible before it hears anything said meanwhile.
+   */
+  stallThenShow(url: string): void
   /** Join with a window for `here` longer than any test, so only the lock query can end it. */
   joinPatiently(id: string): void
+  /** The same, and without end for a page its locks do not show: only a past leader ends that. */
+  joinReturning(id: string): void
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
   waitUntilFree(id: string, timeoutMs: number): Promise<void>
   /**
@@ -71,9 +101,14 @@ export interface PresencePageApi {
 /** A window for `here` no test outlives. */
 const ENDLESS_MS = 600_000
 let joined = ""
+/** Whether `joined` names a persistent root instead of a catalog workspace. */
+let named = false
+let park: StorageParkPolicy | undefined
 let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
+const waits: PresenceWait[] = []
+let answers = 0
 let runtimeReady = false
 /** A small scrollback, so a stall costs the leader little output to cause. */
 const SCROLLBACK_BYTES = 4096
@@ -139,11 +174,14 @@ function readMirror(remote: RemoteTerminal | undefined): void {
 }
 
 async function start({ signal, onStartupStage }: PresenceStartup): Promise<SharedFilesystem> {
+  const root: Pick<SharedFilesystemOptions, "mounts" | "storage" | "name"> = named
+    ? { storage: "opfs", name: joined }
+    : { mounts: [{ at: "/", type: "diskfs", workspace: joined }] }
   const filesystem = new SharedFilesystem(
     {
-      mounts: [{ at: "/", type: "diskfs", workspace: joined }],
+      ...root,
       worker: "/fs-worker.js",
-      workspaceOwnership: { onBusy: "wait", signal },
+      workspaceOwnership: { onBusy: "wait", signal, park },
     },
     onStartupStage,
   )
@@ -181,8 +219,12 @@ function leading(): SharedFilesystem {
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
-  presence.onChange = () => {
+  new BroadcastChannel(presenceChannelName(id)).onmessage = ({ data }) => {
+    if (data.kind === PresenceMessageKind.Here) answers++
+  }
+  presence.onChange = (state) => {
     changes++
+    if (state.wait) waits.push(state.wait)
     serveFollowers()
     watchView()
   }
@@ -197,8 +239,54 @@ const pageApi: PresencePageApi = {
     take(id, joinWorkspace(id, { start }))
   },
 
+  joinNamed(name) {
+    named = true
+    take(name, joinWorkspace(name, { start }))
+  },
+
+  joinUnaware(name) {
+    named = true
+    const host = pagePresenceHost()
+    const lifecycle = Object.create(host.lifecycle, { checkStorage: { value: () => {} } })
+    take(name, new PagePresence(name, { start }, { ...host, lifecycle }))
+  },
+
+  parkWhenHidden() {
+    park = StorageParkPolicy.Hidden
+  },
+
+  show(visible) {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (visible ? "visible" : "hidden"),
+    })
+    document.dispatchEvent(new Event("visibilitychange"))
+  },
+
+  busy(totalMs, taskMs) {
+    const until = performance.now() + totalMs
+    const task = () => {
+      const end = performance.now() + taskMs
+      while (performance.now() < end);
+      if (performance.now() < until) setTimeout(task)
+    }
+    setTimeout(task)
+  },
+
+  stallThenShow(url) {
+    const request = new XMLHttpRequest()
+    request.open("GET", url, false)
+    request.send()
+    pageApi.show(true)
+  },
+
   joinPatiently(id) {
     const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS }
+    take(id, new PagePresence(id, { start }, host))
+  },
+
+  joinReturning(id) {
+    const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS, quietWindowMs: ENDLESS_MS }
     take(id, new PagePresence(id, { start }, host))
   },
 
@@ -229,6 +317,9 @@ const pageApi: PresencePageApi = {
       starts: started.length,
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
+      error: own.state.error?.message,
+      answers,
+      waits: waits.slice(),
     }
   },
 

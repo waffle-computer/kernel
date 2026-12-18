@@ -143,6 +143,11 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CHECK
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.DETACH
       /** Write this incarnation's open-intent token first, unless it already did. */
       readonly stamp: boolean
@@ -489,6 +494,14 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
+   * Fail with `STORAGE_LOST` only when `meta` is known to be gone or another file. A read that
+   * fails for any other reason proves nothing, and the caller carries on.
+   */
+  private async loseIfMoved(): Promise<void> {
+    if (await this.storageMoved().catch(() => false)) throw this.loseStorage()
+  }
+
+  /**
    * Fail with `STORAGE_LOST` unless the open volume's `meta` is still the file it holds open.
    * Runs before every checkpoint and before any request resolves a name in the volume directory,
    * so nothing is written, created or removed under a directory that replaced it.
@@ -549,8 +562,11 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.HOLD_RESERVE:
         await this.holdReserve(req.bytes)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.CHECK:
+        await this.loseIfMoved()
+        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
+        return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -942,12 +958,16 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Let go of the volume without ending it: stamp the token when asked, flush every touched
-   * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
-   * token `meta` holds.
+   * Let go of the volume without ending it: check that its storage is still its own, stamp the
+   * token when asked, flush every touched extent, then close every handle, meta last. The check
+   * comes first because in a Chromium profile on disk, closing a handle on cleared storage blocks
+   * this Worker for good; storage that is gone loses the volume, whose Worker is then terminated.
+   * A check that cannot read `meta` proves nothing, and the detach goes on as it did before the
+   * check. The port stays for a later `OPEN`. Answers the token `meta` holds.
    */
-  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
+  private async detachVolume(stamp: boolean): Promise<ArrayBuffer | undefined> {
     if (!this.metaHandle) throw new Error("Meta handle not open")
+    await this.loseIfMoved()
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()
