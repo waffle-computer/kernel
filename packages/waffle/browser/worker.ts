@@ -21,7 +21,7 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import { prepareGraphics } from "./worker/graphics.js"
+import { prepareGraphics } from "./display/prepare-graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
 import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {

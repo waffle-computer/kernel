@@ -1,7 +1,7 @@
 import { ExecutableFormatError } from "../../proc/start-failure.js"
-import { importsGpu } from "../display/gpu-imports.js"
+import { importsGpu } from "./gpu-imports.js"
 import type { GraphicsGuest } from "../gpu/guest.js"
-import type { RuntimeWorkerRequest } from "./contracts.js"
+import type { RuntimeWorkerRequest } from "../worker/contracts.js"
 
 /**
  * The graphics imports an image links. A program that links WebGPU starts without a graphics

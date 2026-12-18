@@ -1,8 +1,7 @@
-import type { FileHandle, FileStat, KernelEndpoint } from "./filesystem.js"
-import type { StreamReceive } from "./sock-flags.js"
-import type { SyntheticFileName } from "./synthetic-files.ts"
-
-// What the descriptor table asks of a pipe, terminal, device or socket.
+// What a pipe end, terminal, device or socket offers the calls that read, write and poll it.
+import type { FileHandle, FileStat, KernelEndpoint } from "../filesystem.js"
+import type { StreamReceive } from "../sock-flags.js"
+import type { SyntheticFileName } from "../synthetic-files.ts"
 
 export interface Readiness {
   readable: boolean
@@ -23,6 +22,7 @@ export interface Readiness {
   poll?: number
 }
 
+/** A synthetic regular file as one open description reads it. */
 export interface VirtualFileState {
   readonly ino: number
   /** The table entry (core/synthetic-files.ts) and the text this description serves. */

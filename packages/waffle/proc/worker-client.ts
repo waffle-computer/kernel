@@ -36,7 +36,6 @@ import {
   setAdd,
   setDelete,
   setHas,
-  isStackExhaustion,
   rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import { spawnError } from "./start-failure.js"
