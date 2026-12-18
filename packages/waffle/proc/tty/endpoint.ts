@@ -1,4 +1,5 @@
 import type { Readiness, Stream } from "../../core/descriptors.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import {
   DeviceNumber,
   ptsDeviceNumber,
@@ -729,7 +730,8 @@ export function createOwnerTtyTransport(
     close(endpointId) {
       try {
         run(encodeOwnerTtyClose(endpointId), false)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         /* Close during exit/fault is best-effort; image retirement releases all holds. */
       }
     },

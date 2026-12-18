@@ -12,6 +12,7 @@ import {
   typedArrayByteOffset,
   typedArrayLength,
 } from "./core.ts"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 export { MessageChannelConstructor } from "./channels.ts"
 export const objectGetOwnPropertyDescriptor = descriptor
 
@@ -53,7 +54,8 @@ export function postCoalescedPortKick(
     return
   try {
     postPortMessage(port, 0)
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     /* Port closed during teardown; owner retirement or lane loss rescans live lanes. */
   }
 }
@@ -358,7 +360,8 @@ export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer 
   try {
     apply(sharedLength, value, noArguments)
     return true
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return false
   }
 }
@@ -381,7 +384,8 @@ export function isFailedAllocation(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false
   try {
     return objectGetPrototypeOf(error) === rangeErrorPrototype
-  } catch {
+  } catch (refusal) {
+    rethrowStackExhaustion(refusal)
     // A revoked proxy refuses even this read. It is no failed allocation.
     return false
   }
@@ -390,7 +394,8 @@ export function isFailedAllocation(error: unknown): boolean {
 export function arrayBufferLength(value: unknown): number | undefined {
   try {
     return apply(arrayBufferByteLengthGetter, value, noArguments)
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return undefined
   }
 }

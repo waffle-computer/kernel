@@ -9,6 +9,7 @@ import {
   ENOSYS,
   ENOTCAPABLE,
 } from "../../core/control/errno.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { markSlotRelayedEndpoint } from "../../core/descriptor-adopt.js"
 import {
   OpenDescription,
@@ -635,6 +636,7 @@ export function installCreatedEventStream(
       cloexec,
     })
   } catch (error) {
+    rethrowStackExhaustion(error)
     host.fs.release(handle)
     return isInstance(error, RangeErrorConstructor) ? -EMFILE : -EBADF
   }

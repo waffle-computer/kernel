@@ -1,5 +1,6 @@
 import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
+import { isStackExhaustion, rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import type { ProcessABI } from "../../proc/abi.js"
@@ -174,7 +175,7 @@ export class WorkerForkController {
     try {
       childPid = context.runtimeProcess.forkReserve()
     } catch (error) {
-      if (isInstance(error, ExecutionUnwind)) throw error
+      if (isStackExhaustion(error) || isInstance(error, ExecutionUnwind)) throw error
       this.options.checkActive()
       return isInstance(error, ProcessError) ? -error.errno : -WASI_EAGAIN
     }
@@ -339,7 +340,7 @@ export class WorkerForkController {
       if (charged) this.options.setSnapshotBytes(0)
       this.active = undefined
       this.rollbackReservation(runtimeProcess, childPid)
-      if (isInstance(error, ExecutionUnwind)) throw error
+      if (isStackExhaustion(error) || isInstance(error, ExecutionUnwind)) throw error
       this.options.checkActive()
       return isInstance(error, ProcessError) ? -error.errno : -WASI_ENOMEM
     }
@@ -348,7 +349,8 @@ export class WorkerForkController {
   private rollbackReservation(runtimeProcess: WorkerProcessClient, childPid: number): void {
     try {
       runtimeProcess.forkCancel(childPid)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // Physical death or owner fault handles remaining cleanup; caller rechecks checkActive.
     }
   }

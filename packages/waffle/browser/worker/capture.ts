@@ -1,3 +1,4 @@
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -78,6 +79,7 @@ export function capture(
       ])
     }
   } catch (error) {
+    rethrowStackExhaustion(error)
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()

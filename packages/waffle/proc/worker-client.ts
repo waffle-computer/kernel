@@ -37,6 +37,7 @@ import {
   setDelete,
   setHas,
 } from "./intrinsics.ts"
+import { isStackExhaustion, rethrowStackExhaustion } from "../core/control/stack-exhaustion.js"
 import { spawnError } from "./start-failure.js"
 import type { ExecAccessTicket, OwnerSpawnTicket } from "./abi.js"
 import {
@@ -540,6 +541,7 @@ export class WorkerProcessClient {
         throw error
       }
     } catch (error) {
+      rethrowStackExhaustion(error)
       throw spawnError(error)
     }
   }
@@ -696,7 +698,8 @@ export class WorkerProcessClient {
     let target: ReturnType<WorkerProcessClient["find"]>
     try {
       target = this.find(pid, true)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       throw new ProcessError(ProcessErrno.CHILD, "not a retained child process")
     }
     if (

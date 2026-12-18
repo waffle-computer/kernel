@@ -43,6 +43,7 @@ import {
   type WasiOpenRequest,
 } from "./filesystem.js"
 import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
+import { rethrowStackExhaustion } from "./control/stack-exhaustion.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import { SLOT_CLOSED } from "./slot-closed.js"
@@ -173,6 +174,12 @@ export function deviceEndpoint(device: DeviceEndpointValue, unit = 0): KernelEnd
 
 /** Host streams are callbacks in the realm that made them; the kernel marks their slots relay. */
 const HOST_STREAM_ENDPOINT = deviceEndpoint(DeviceEndpoint.HOST_STREAM)
+
+/** Keep `error` for the aggregate a cleanup throws at its end. An overflow ends the cleanup. */
+function collectFailure(errors: unknown[], error: unknown): void {
+  rethrowStackExhaustion(error)
+  arrayAppend(errors, error)
+}
 export type Resource =
   | {
       kind: "file"
@@ -444,7 +451,7 @@ export class DescriptorTable {
   }
   /** Deliver a failed transferred-resource release to this table's teardown owner once. */
   recordCleanupFailure(error: unknown): void {
-    arrayAppend(this.cleanupFailures, error)
+    collectFailure(this.cleanupFailures, error)
   }
   /** Hold `entry`'s open description and kernel handle alive across transactional replacement. */
   holdBinding(entry: Descriptor): () => void {
@@ -469,13 +476,13 @@ export class DescriptorTable {
         try {
           control!.releaseHandle(heldHandle)
         } catch (error) {
-          arrayAppend(errors, error)
+          collectFailure(errors, error)
         }
       }
       try {
         description.drop()
       } catch (error) {
-        arrayAppend(errors, error)
+        collectFailure(errors, error)
       }
       if (errors.length === 1) throw errors[0]
       if (errors.length > 1) throw createAggregateError(errors, "descriptor hold release failed")
@@ -749,7 +756,8 @@ export class DescriptorTable {
     }
     try {
       binding.description.retain()
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       this.#retireHandle(binding)
       return undefined
     }
@@ -1336,6 +1344,7 @@ export class DescriptorTable {
     try {
       binding.description.drop()
     } catch (error) {
+      rethrowStackExhaustion(error)
       dropThrew = true
       dropError = error
     }
@@ -1667,10 +1676,12 @@ export class DescriptorTable {
     this.#commit(fd, binding)
   }
   #rollbackRetain(binding: Binding, cause: unknown): never {
+    rethrowStackExhaustion(cause)
     this.#releaseBindingHandle(binding, false)
     try {
       binding.description.drop()
     } catch (dropError) {
+      rethrowStackExhaustion(dropError)
       throw createAggregateError([cause, dropError], "descriptor release failed")
     }
     throw cause
@@ -1706,17 +1717,17 @@ export class DescriptorTable {
     try {
       if (this.#forkStack.length === 0) this.#onClose?.(entry)
     } catch (error) {
-      arrayAppend(errors, error)
+      collectFailure(errors, error)
     }
     try {
       this.#releaseBindingHandle(entry, hasSibling)
     } catch (error) {
-      arrayAppend(errors, error)
+      collectFailure(errors, error)
     }
     try {
       description.drop()
     } catch (error) {
-      arrayAppend(errors, error)
+      collectFailure(errors, error)
     }
     if (errors.length === 1) throw errors[0]
     if (errors.length > 1) throw createAggregateError(errors, "descriptor close failed")
@@ -1805,7 +1816,7 @@ export class DescriptorTable {
     try {
       this.close(fd)
     } catch (error) {
-      arrayAppend(errors, error)
+      collectFailure(errors, error)
     }
     if (drainCleanup) this.#drainCleanupFailures(errors)
   }

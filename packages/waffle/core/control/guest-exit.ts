@@ -5,7 +5,9 @@ import {
   weakMapGet,
   weakMapSet,
 } from "../../proc/intrinsics/core.js"
+import { Signal } from "../../proc/types.js"
 import { ExecutionUnwind } from "../unwind.js"
+import { isStackExhaustion } from "./stack-exhaustion.js"
 
 // How a guest leaves its program for good. An import that ends the guest throws an
 // `ExecutionUnwind`. A Wasm `catch_all` catches any JavaScript error but never a trap, not even one
@@ -36,6 +38,23 @@ function realmTrap(): () => void {
 export function exitReason(error: unknown): unknown {
   if (typeof error !== "object" || error === null) return error
   return weakMapGet(reasons, error) ?? error
+}
+
+/** The guest did something for which Linux ends a program by `signal`. */
+export class GuestFault extends ExecutionUnwind {
+  constructor(readonly signal: number) {
+    super(`guest fault, signal ${signal}`)
+  }
+}
+
+/**
+ * How a guest that `error` ended has ended. The engine's stack error becomes the `SIGSEGV` a
+ * program gets on Linux when its stack runs out. `exitReason` leaves that error as it is: where the
+ * runtime calls it inside an import, the boundary of that import still ends the guest.
+ */
+export function guestOutcome(error: unknown): unknown {
+  const reason = exitReason(error)
+  return isStackExhaustion(reason) ? new GuestFault(Signal.SIGSEGV) : reason
 }
 
 /** One guest image's way out. Once it leaves, every import it calls leaves again. */
@@ -69,27 +88,33 @@ export class GuestExit {
 
   /** Why the guest ended, for what escaped it: its own exit first, whatever it caught before. */
   reason(error: unknown): unknown {
-    return this.#reason ?? exitReason(error)
+    return this.#reason ?? guestOutcome(error)
   }
 
   /** What an import throws into the guest for `error`. */
   leave(error: unknown): unknown {
     if (this.#reason !== undefined) return this.#raise(this.#reason)
-    const reason = exitReason(error)
+    const reason = guestOutcome(error)
     if (!isInstance(reason, ExecutionUnwind)) return error
     this.#reason = reason
     return this.#raise(reason)
   }
 
-  /** A trap that stands for `reason`, or `reason` itself when the stack has no room for one. */
+  /**
+   * A trap that stands for `reason`. When the stack has no room for one, the engine's own error
+   * leaves from here instead. Nothing may catch that error on its way: Firefox lets a `catch_all`
+   * have a stack error that JavaScript caught and threw again.
+   */
   #raise(reason: ExecutionUnwind): unknown {
     try {
       this.#trap()
     } catch (error) {
-      if (!isInstance(error, RuntimeErrorConstructor)) return reason
-      weakMapSet(reasons, error, reason)
-      return error
+      if (isInstance(error, RuntimeErrorConstructor)) {
+        weakMapSet(reasons, error, reason)
+        return error
+      }
     }
+    this.#trap()
     return reason
   }
 }

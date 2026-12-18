@@ -19,6 +19,7 @@ import {
   typedArrayCopy,
   typedArrayLength,
 } from "../intrinsics.ts"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import type { PipeEndpointHandle, PipeOptions } from "../pipes.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs } from "./control.js"
@@ -955,6 +956,7 @@ export class Ring {
     try {
       ref = this.registry.allocate(pid)
     } catch (error) {
+      rethrowStackExhaustion(error)
       if (kind === RingBindKind.CONSUMED && this.registry.isRevoked(pid)) {
         this.freezeReader()
         return

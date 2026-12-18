@@ -1,4 +1,5 @@
 import type { DirectPipeCache } from "./direct-pipe-cache.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
@@ -142,7 +143,8 @@ export function endpointRelayClient(
       try {
         const flags = client.fcntlFdSync(slot.fd, FcntlFdCmd.F_GETFL, 0n, slot.incarnation)
         return (Number(flags) & STATUS_FLAG_NONBLOCK) !== 0
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // The transfer names the slot too, and fails as the slot does.
         return false
       }

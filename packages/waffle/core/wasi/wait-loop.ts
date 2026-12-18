@@ -1,4 +1,5 @@
 import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
+import { rethrowStackExhaustion } from "../control/stack-exhaustion.js"
 import { NodeKinds } from "../node-kinds.js"
 import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
 import { nextChunkDelayMs } from "./timer-math.js"
@@ -62,7 +63,8 @@ function isSharedBackingBuffer(buffer: ArrayBufferLike): boolean {
   try {
     reflectApply(arrayBufferByteLengthGetter, buffer, [])
     return false
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return true
   }
 }

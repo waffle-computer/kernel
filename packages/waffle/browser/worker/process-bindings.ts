@@ -1,4 +1,5 @@
 import { Wasi, type Stream } from "../../core/index.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.ts"
 import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
 import { ENOSYS, SUCCESS } from "../../core/control/errno.ts"
@@ -508,7 +509,8 @@ export function processPollWait(
   if (recording) {
     try {
       observedPoll = recording.observePipePoll({ ...options, writer: recording.writer })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       observedPoll = undefined
     }
   }

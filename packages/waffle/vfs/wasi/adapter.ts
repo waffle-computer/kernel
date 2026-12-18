@@ -1,4 +1,5 @@
 import { SlotKind } from "../../core/slot-kind.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import {
   accessAtViaClient,
@@ -1030,6 +1031,7 @@ export class VfsWasiFileSystem implements FileSystem {
       const supported = this.permissions(handle)?.modeSupported ?? 0o777
       return (mode & ~supported) !== 0 ? 58 : 0
     } catch (error) {
+      rethrowStackExhaustion(error)
       return error instanceof FilesystemError ? error.errno : 29
     }
   }

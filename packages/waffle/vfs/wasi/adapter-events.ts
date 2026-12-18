@@ -1,4 +1,5 @@
 import { EBADF } from "../../core/control/errno.js"
+import { rethrowStackExhaustion } from "../../core/control/stack-exhaustion.js"
 import type {
   DescriptorControl,
   EpollWaitPollResult,
@@ -348,7 +349,8 @@ export function createVfsEventAdapter(
     eventFdUnwatch: (watchToken): void => {
       try {
         guestEventFdUnwatchSync(client, watchToken)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // Best-effort cleanup if the lane detached or owner was lost.
       }
     },
@@ -410,7 +412,8 @@ export function createVfsEventAdapter(
     epollNotifySignal: (signo): void => {
       try {
         guestEpollNotifySignalSync(client, signo)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // Best-effort notification if lane detached or owner lost.
       }
     },

@@ -1926,11 +1926,49 @@ A spawned child starts with nothing pending. Its mask follows the order under
 
 Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
 trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
-JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
-as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
-catches the error can go on: the host has cleared the wait's registration, and later signals run
-their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
-the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
+JavaScript error. A trap then ends the program with exit status 1 and a diagnostic, as one outside a
+handler does, where Linux would end it by `SIGSEGV` or another signal. An overflow ends it [by
+`SIGSEGV`](#stack-overflow). A guest that catches the error can go on: the host has cleared the
+wait's registration, and later signals run their handlers. A wait under a temporary mask leaves that
+mask in place, as a `siglongjmp` does. What the import had already done stays done: bytes a read took
+from a pipe are in the guest's memory.
+
+### Stack overflow
+
+A guest's calls use the engine's stack for its Worker. The engine fixes that size when it starts the
+Worker, and the `Worker` constructor has no option for it. A Bun Worker has about 4 MB, and neither
+`resourceLimits.stackSizeMb` nor JavaScriptCore's `maxPerThreadStackUsage` raises it. How many calls
+fit depends on the guest's frames and on how far the engine has optimised them, so the same guest
+can fit in one run and not in another. The [measurements](benchmarks/README.md#guest-stack) show how
+much that varies.
+
+A guest that uses the stack up ends by `SIGSEGV`, status 139, with every thread of its process, as a
+program does on Linux that has no alternate signal stack. Its own `SIGSEGV` handler does not run,
+because there is no stack left to run it on. Nothing is written to the guest's stderr. This covers
+the engine's stack only. A guest that overflows the shadow stack it keeps in linear memory is not
+stopped.
+
+On Linux a system call runs on a kernel stack of its own. An import runs on what the guest left of
+the engine's stack, so the stack can end halfway through one. That error never becomes an errno. The
+import records it and throws a trap, as for any other [exit](#leaving-a-guest), and when the stack has
+no room for a trap, the engine's own error leaves instead. The call may have taken effect, in part or
+in full, as with a program that `SIGKILL` ends inside a system call. The Worker releases nothing
+itself and waits for nothing, because its own state may be half changed. It reports how the program
+ended, and the page stops it and recovers what it shared as for a killed program. Output the guest
+was told it wrote is still delivered.
+
+A guest should not catch the overflow and run on. Firefox lets a `catch_all` have the engine's error
+once any JavaScript `catch` or `finally` has handled it, so every import of the runtime throws a trap
+or a fresh error. If a guest catches one all the same, for example because an embedder's wrapper
+around an import handled it, the runtime has the overflow on record. The guest then ends at its next
+import or checkpoint, or when it returns.
+
+The runtime cannot end a guest for an overflow it never saw. That would take a guest that overflows
+in its own code, catches the error, and goes on. Chromium, Firefox, WebKit and Bun did not let a
+guest catch such an error in any test.
+
+A JavaScript import of the embedder that recurses without end looks the same to the engine, and ends
+the guest the same way. An overflow before the program's entry is a failure to start, not a signal.
 
 ### Kernel-internal waits are killable only
 

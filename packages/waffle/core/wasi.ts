@@ -463,6 +463,11 @@ export class Wasi {
     return this.enter(() => entry(tid, startArg), undefined)
   }
 
+  /** What an import that wraps this image's own must throw into the guest for `error`. */
+  leave(error: unknown): unknown {
+    return this.exit.leave(error)
+  }
+
   /** Enter guest code with `run`; returns the `proc_exit` code, or null when `run` returned. */
   private enter(run: () => unknown, beforeStart: (() => void) | undefined): number | null {
     // Hosts commit entry after all fallible setup, with no user hook before the call.

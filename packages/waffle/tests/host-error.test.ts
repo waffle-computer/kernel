@@ -225,9 +225,9 @@ for (const [realm, run] of realms) {
 }
 
 test("a fork reservation rethrows what left a handler, even a failed allocation", async () => {
-  const overflow = new RangeError("Maximum call stack size exceeded")
-  const leaveHandler = () => recordHandlerError(overflow)
-  expect(await reservationOutcome(overflow, (action) => action(), leaveHandler)).toBe(overflow)
+  const failure = failedAllocation()
+  const leaveHandler = () => recordHandlerError(failure)
+  expect(await reservationOutcome(failure, (action) => action(), leaveHandler)).toBe(failure)
 })
 
 test("a string that left an earlier handler does not hide a fork's failed allocation", async () => {

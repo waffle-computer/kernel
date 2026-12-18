@@ -212,8 +212,9 @@ test("an image that could not trap still leaves at every later import", () => {
   })
   let reached = 0
   const later = exit.boundary(() => ++reached)
-  expect(leave).toThrow(reason)
-  expect(later).toThrow(reason)
+  // No handler catches the engine's own error while no JavaScript has caught it.
+  expect(leave).toThrow(overflow)
+  expect(later).toThrow(overflow)
   room = true
   expect(later).toThrow(WebAssembly.RuntimeError)
   expect(reached).toBe(0)

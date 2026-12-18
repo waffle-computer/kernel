@@ -28,10 +28,10 @@ const PATH = "/bin/swallows"
 const EXIT_CODE = 7
 const HANDLER_EXIT_CODE = 9
 /** A guest stores 1 here when it runs on after the call that should have ended it. */
-const RAN_ON = 64
+export const RAN_ON = 64
 /** A guest stores 1 here right before it blocks. */
-const READY = 72
-const PARKED = 80
+export const READY = 72
+export const PARKED = 80
 const IOVEC = 96
 const NREAD = 104
 const BUFFER = 112
@@ -39,8 +39,8 @@ const BUFFER = 112
 const SIGINFO = 512
 const STDIN = 0
 
-const Import = { SPAWN: 0, EXIT: 1, READ: 2, SIGNAL: 3, CLAIM_SIGNAL: 4 } as const
-const imports = [
+export const Import = { SPAWN: 0, EXIT: 1, READ: 2, SIGNAL: 3, CLAIM_SIGNAL: 4 } as const
+export const imports = [
   spawnImport,
   { name: "proc_exit", params: [0x7f], result: false },
   { name: "fd_read", params: [0x7f, 0x7f, 0x7f, 0x7f] },
@@ -49,10 +49,10 @@ const imports = [
 ]
 
 const exit = (code: number) => i32(code).concat(call(Import.EXIT))
-const runOn = store(RAN_ON, i32(1))
-const setSignal = (signum: number, mode: number) =>
+export const runOn = store(RAN_ON, i32(1))
+export const setSignal = (signum: number, mode: number) =>
   i32(signum).concat(i32(mode), call(Import.SIGNAL), DROP)
-const block = store(IOVEC, i32(BUFFER)).concat(
+export const block = store(IOVEC, i32(BUFFER)).concat(
   store(IOVEC + 4, i32(1)),
   signal(READY),
   i32(STDIN),
@@ -65,7 +65,7 @@ const block = store(IOVEC, i32(BUFFER)).concat(
 /** Runs no import of its own: only the checkpoints in the loop can end it. */
 const spin = signal(READY).concat([0x03, 0x40, 0x0c, 0, END])
 /** Takes the pending signal and leaves its number on the stack. */
-const claim = i32(SIGINFO).concat(call(Import.CLAIM_SIGNAL))
+export const claim = i32(SIGINFO).concat(call(Import.CLAIM_SIGNAL))
 /** SIGUSR1's handler lets signals in as libc does, then swallows what SIGUSR2's handler throws. */
 const nestedDispatch = when(
   claim.concat(i32(Signal.SIGUSR2), [I32_EQ]),

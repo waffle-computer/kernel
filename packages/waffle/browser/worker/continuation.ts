@@ -1,6 +1,6 @@
 import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
-import { forgetHandlerError, leftHandler } from "../../core/control/handler-error.js"
+import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { GuestExit } from "../../core/control/guest-exit.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
@@ -264,7 +264,7 @@ export class CommandContinuation {
       id = client.continuationReserve(request, dispatcher, threaded)
     } catch (error) {
       checkActive()
-      if (leftHandler(error)) throw error
+      if (leavesImport(error)) throw error
       if (isInstance(error, ProcessError) || isFailedAllocation(error)) {
         dispatcher.dispatchAfterEffect()
         return isInstance(error, ProcessError) ? -error.errno : -ENOMEM

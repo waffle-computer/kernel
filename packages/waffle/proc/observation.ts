@@ -23,6 +23,7 @@ import {
 } from "./outcome.js"
 import { ExecutionUnwind } from "../core/unwind.js"
 import type { BootstrapClaimed } from "../core/control/bootstrap-claim.ts"
+import { rethrowStackExhaustion } from "../core/control/stack-exhaustion.ts"
 import { ProcessError, ProcessErrno, type ProcessExit, ObservationSourceKind } from "./types.js"
 import {
   BigInt64ArrayConstructor,
@@ -306,7 +307,8 @@ export function acquireObservedProcess<T>(observer: ProcessObserver, acquire: ()
     let observed: ProcessObservation
     try {
       observed = observer.read()
-    } catch {
+    } catch (failure) {
+      rethrowStackExhaustion(failure)
       throw error
     }
     if (observed.kind === "terminated") throw new ProcessExecutionTerminated(observer)
