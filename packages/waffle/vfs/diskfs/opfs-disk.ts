@@ -361,6 +361,11 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
+  async holdReserve(bytes: number): Promise<void> {
+    this.assertWritable()
+    await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
+  }
+
   /**
    * Read whether the volume's storage is still its own, and report a loss as any request that
    * finds the storage gone does. A disk that is closing, parked or about to be checks nothing.

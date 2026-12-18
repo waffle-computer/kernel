@@ -16,6 +16,7 @@ export const OpfsIoKind = Object.freeze({
   PUBLISH_ROOT: "publish-root",
   TRUNCATE_EXTENT: "truncate-extent",
   RECLAIM_EXTENT: "reclaim-extent",
+  HOLD_RESERVE: "hold-reserve",
   /** Only read `meta` and answer whether the open volume's storage is still its own. */
   CHECK: "check",
   /** Let go of every handle but keep the port: a later `OPEN` attaches the volume again. */
@@ -44,6 +45,9 @@ export function workspaceCatalogSlotName(slot: 0 | 1): string {
 
 /** File a diskfs OPFS volume creates first and holds as its ownership lease. */
 export const DISKFS_OPFS_META = "meta"
+
+/** File a diskfs OPFS volume holds quota with; see `SpaceReserve`. It never holds data. */
+export const DISKFS_OPFS_RESERVE = "reserve"
 
 /** A diskfs OPFS extent file name: `e` and the extent ID in canonical decimal. */
 const DISKFS_OPFS_EXTENT = /^e(0|[1-9]\d{0,9})$/

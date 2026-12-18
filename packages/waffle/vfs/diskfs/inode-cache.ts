@@ -6,6 +6,16 @@ import { KeyTag, encodeU64Key } from "./keys.js"
 
 const DEFAULT_INODE_CACHE_LIMIT = 4096
 
+/** An inode as the tree at `inodesRoot` has it. */
+export async function readDiskInode(
+  btree: CowBTree,
+  inodesRoot: PhysicalRef,
+  ino: InodeId,
+): Promise<DiskInode | undefined> {
+  const raw = await btree.getRaw(inodesRoot, encodeU64Key(KeyTag.INODE, ino))
+  return raw && decodeInode(raw)
+}
+
 /**
  * Bounded LRU of decoded inodes. Entries are private copies.
  *
@@ -114,9 +124,8 @@ export class DiskInodeCache {
     const cached = this.entries.get(ino)
     if (cached) return cached
     const generation = this.generation
-    const raw = await btree.getRaw(inodesRoot, encodeU64Key(KeyTag.INODE, ino))
-    if (!raw) return undefined
-    const decoded = decodeInode(raw)
+    const decoded = await readDiskInode(btree, inodesRoot, ino)
+    if (!decoded) return undefined
     if (install && generation === this.generation) this.install(decoded)
     return decoded
   }
@@ -135,9 +144,8 @@ export class DiskInodeCache {
     if (op.has(ino)) return op.get(ino)
     const cached = this.opOverflowed ? undefined : this.entries.get(ino)
     if (cached) return cached
-    const raw = await btree.getRaw(inodesRoot, encodeU64Key(KeyTag.INODE, ino))
-    if (!raw) return undefined
-    const decoded = decodeInode(raw)
+    const decoded = await readDiskInode(btree, inodesRoot, ino)
+    if (!decoded) return undefined
     // A write that landed while this read waited is newer.
     if (op.has(ino)) return op.get(ino)
     if (!this.opOverflowed && op.size < this.limit) op.set(ino, decoded)

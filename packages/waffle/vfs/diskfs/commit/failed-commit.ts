@@ -1,3 +1,4 @@
+import { Errno, VfsErrnoError } from "../../errno.js"
 import { MutationKind, type InodeId, type PreparedMutation } from "../../types.js"
 
 /**
@@ -38,6 +39,10 @@ const RETRY_FOR_WRITE_MS = 1_000
 
 /** Waiting blocks below which looking for ones nothing names is not worth a walk. */
 const DROP_MIN_BLOCKS = 64
+
+export function isNoSpace(error: unknown): boolean {
+  return error instanceof VfsErrnoError && error.errno === Errno.ENOSPC
+}
 
 /** The last commit failed without faulting the volume, and its writes wait in memory. */
 export class FailedCommit {

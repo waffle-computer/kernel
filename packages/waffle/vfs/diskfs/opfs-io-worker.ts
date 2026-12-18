@@ -24,6 +24,7 @@ import {
 } from "./format.js"
 import {
   DISKFS_OPFS_META,
+  DISKFS_OPFS_RESERVE,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
   WORKSPACE_CATALOG_DIR,
@@ -136,6 +137,12 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.HOLD_RESERVE
+      readonly bytes: number
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.CHECK
     }
   | {
@@ -199,6 +206,7 @@ const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.PUBLISH_ROOT,
   OpfsIoKind.TRUNCATE_EXTENT,
   OpfsIoKind.RECLAIM_EXTENT,
+  OpfsIoKind.HOLD_RESERVE,
 ])
 
 /** Requests a volume still answers once its storage is lost: neither touches the volume. */
@@ -551,6 +559,9 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.RECLAIM_EXTENT:
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.HOLD_RESERVE:
+        await this.holdReserve(req.bytes)
+        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.CHECK:
         await this.loseIfMoved()
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -717,12 +728,24 @@ export class OpfsIoWorkerEngine {
       existing.lastUsed = ++this.useClock
       return existing
     }
+    return this.withVolumeFile(opfsExtentFileName(extent), create, (handle) => {
+      const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
+      this.extentHandles.set(extent, slot)
+      return slot
+    })
+  }
+
+  /** Open a file of the volume within the handle cap, which counts the handle until `use` returns. */
+  private async withVolumeFile<T>(
+    fileName: string,
+    create: boolean,
+    use: (handle: OpfsSyncAccessHandle) => T,
+  ): Promise<T> {
     if (!this.dirHandle) throw new Error("OPFS volume is not open")
     if (this.cap <= META_ONLY_OPFS_HANDLES) {
       throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
     }
     await this.verifyStorage()
-    const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
       this.evictOldest()
@@ -741,12 +764,29 @@ export class OpfsIoWorkerEngine {
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
         () => this.verifyStorage(),
       )
-      const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
-      this.extentHandles.set(extent, slot)
-      return slot
+      return use(handle)
     } finally {
       this.pendingOpens--
     }
+  }
+
+  /**
+   * Make the reserve file `bytes` long. Every engine counts the length against the quota, whether
+   * or not it was written. Chromium gives the room back only once the handle is closed too.
+   */
+  private async holdReserve(bytes: number): Promise<void> {
+    this.assertWritableVolume()
+    if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
+    const closed = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
+      try {
+        if (handle.getSize() !== bytes) handle.truncate(bytes)
+        if (handle.getSize() !== bytes) throw shortWrite(handle.getSize(), bytes)
+      } finally {
+        this.tryClose(handle)
+      }
+      return !this.uncertainClose
+    })
+    if (!closed) throw new Error("OPFS reserve close failed")
   }
 
   private evictOldest(): void {

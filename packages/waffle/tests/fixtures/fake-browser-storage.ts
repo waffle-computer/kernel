@@ -96,6 +96,7 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
     read: (name) => hooks.read?.(name),
     write: (name) => hooks.write?.(name),
     writesNothing: (name) => hooks.writesNothing?.(name) ?? false,
+    truncate: (name, size) => hooks.truncate?.(name, size),
     flush: (name) => hooks.flush?.(name),
     close: (name) => hooks.close?.(name),
     onGetDirectory: (path, create) => hooks.onGetDirectory?.(path, create),

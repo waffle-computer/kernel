@@ -3,7 +3,6 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { TmpfsDriver } from "../tmpfs.js"
 import {
   MutationKind,
-  BLOCK_SIZE,
   type AppliedMutation,
   type CallerContext,
   type CommitReceipt,
@@ -24,15 +23,12 @@ import {
 import { DiskfsAllocator, type AllocatorSnapshot } from "./allocator.js"
 import { CowBTree, type BTreeStorage } from "./btree.js"
 import {
-  EXTENT_GROUP_DATA,
-  EXTENT_GROUP_METADATA,
   decodeDirEntry,
   digestToHex,
   diskVersionTokens,
   type DiskVersionTokens,
   encodeInode,
   type DiskInode,
-  type ExtentLocalityGroup,
   type ExtentStateRecord,
   type FreeIntervalRecord,
   type ReceiptRecord,
@@ -53,8 +49,7 @@ import {
   type CommittedSnapshot,
   type DiskfsCommitRoot,
   type DiskfsSyncHost,
-} from "./commit-root.js"
-import { crc32 } from "./crc32.js"
+} from "./commit/commit-root.js"
 import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import {
@@ -68,7 +63,7 @@ import {
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
 import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
-import { DiskInodeCache } from "./inode-cache.js"
+import { DiskInodeCache, readDiskInode } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
 import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
 import {
@@ -77,7 +72,6 @@ import {
   applyDiskfsReplaceSymlinkWithReceipt,
   applyDiskfsUnpublishSealedTree,
   bootstrapDiskfsVolume,
-  compareWriteItems,
   publicCommitMeta,
   replaysDurableReceipt,
   reclaimDetachedSubtreeIfDir,
@@ -101,9 +95,7 @@ import {
   readDiskParentLinks,
   readDiskRawBlock,
   readDiskRawBlockDirect,
-  sortedPendingWriteItems,
   warmDiskMetadataTrees,
-  writeDiskItems,
   type CachedDataBlock,
   type DiskDirEntryHost,
   type DiskReadHelperHost,
@@ -128,17 +120,13 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./commit/failed-commit.js"
+import { FailedCommit, fitsFullVolume, isNoSpace, mayFreeSpace } from "./commit/failed-commit.js"
+import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
+import { SpaceReserve } from "./commit/space-reserve.js"
 import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenInodes } from "./open-inodes.js"
-import {
-  mergeNestedUndo,
-  noteBlockWrite,
-  openOpUndo,
-  revertPendingBlockUndo,
-  type OpUndoLog,
-} from "./op-undo.js"
+import { mergeNestedUndo, openOpUndo, revertPendingBlockUndo } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
 
 export type { FileStageHandle } from "./stages.js"
@@ -192,8 +180,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly inodeCache = new DiskInodeCache()
   private readonly dataCacheLimit: number
   private readonly pendingBlocks = new PendingBlockStore()
-  /** Every block the in-flight epoch allocated, including ones a stage spill already wrote. */
-  private frozenAllocatedPbns = new Set<bigint>()
+  private readonly blocks: EpochBlocks
   /** At most one root barrier is in flight; roots publish strictly in sequence. */
   private barrier: CommitBarrier | undefined
   /** A barrier failed after mutations ran on top of its prefix; the next chain turn rolls back. */
@@ -201,18 +188,12 @@ export class DiskfsDriver implements FilesystemDriver {
   private working = openEpoch()
   /** Set when release starts: new operations are refused so the final flush covers every ack. */
   private closing = false
-  /** Every PBN allocated in the current uncommitted epoch (protects flushed-to-disk RevisionReader pins on rollback). */
-  private epochAllocatedPbns = new Set<bigint>()
-  /** Extents physically created on disk (never removed on rollback). */
-  private readonly provisionedExtents = new Set<number>()
   private readonly openInodes = new OpenInodes()
   private readonly revisions = new DiskRevisions(({ inode, pinnedPending }) => {
     this.pendingBlocks.releaseSnapshot(pinnedPending)
     this.scheduleOrphanReclaim(inode)
   })
   private readonly activeStages = new Map<bigint, FileStageHandle>()
-  private opUndo: OpUndoLog | undefined
-  private excludedAllocationExtents: ReadonlySet<number> | undefined
   private reclamationDisabledLatched = false
   private readonly gcSchedule: DiskfsGcSchedule | undefined
   /** Reads holding working roots across awaits; a collection waits for those in flight. */
@@ -276,14 +257,15 @@ export class DiskfsDriver implements FilesystemDriver {
     this.ownerEpoch = rootRecord.ownerEpoch
     this.roots = cloneRoots(rootRecord.roots)
 
+    this.blocks = new EpochBlocks(this.epochBlocksHost())
     const storage: BTreeStorage = {
       readNode: (ref) => this.readRawBlock(ref.pbn),
       readNodeDirect: (ref) => this.readRawBlockDirectFromDisk(ref.pbn),
       allocateAndWriteNode: (bytes, incarnation, precomputedCrc) =>
-        this.allocateBlock(bytes, incarnation, precomputedCrc),
-      canUpdateNodeInPlace: (pbn) => this.canUpdatePendingNodeInPlace(pbn),
+        this.blocks.addNode(bytes, incarnation, precomputedCrc),
+      canUpdateNodeInPlace: (pbn) => this.blocks.canRewriteNode(pbn),
       updateNodeInPlace: (pbn, bytes, incarnation, crc) =>
-        this.updatePendingNodeInPlace(pbn, bytes, incarnation, crc),
+        this.blocks.rewriteNode(pbn, bytes, incarnation, crc),
       nextIncarnation: () => this.allocIncarnation(),
     }
     this.btree = new CowBTree(storage, {
@@ -301,7 +283,11 @@ export class DiskfsDriver implements FilesystemDriver {
     }
     this.committed = this.captureSnapshot()
     if (!readOnly && options.autoGc !== false) {
-      this.gcSchedule = new DiskfsGcSchedule(this.gcScheduleHost(), options.autoGc)
+      this.gcSchedule = new DiskfsGcSchedule(
+        this.gcScheduleHost(),
+        new SpaceReserve(disk),
+        options.autoGc,
+      )
     }
   }
 
@@ -403,6 +389,8 @@ export class DiskfsDriver implements FilesystemDriver {
         await host.rotateFallbackSlot()
         await runBoundedTracingGc(host, { reclaimEmptyExtents })
       },
+      savedInode: (ino) =>
+        readDiskInode(this.btree, this.barrier?.inodes ?? this.committed.roots.inodes, ino),
       wake: () => void this.runSerializedCommit(() => Promise.resolve()),
     }
   }
@@ -550,7 +538,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** After a mutation found no block to allocate and rolled back: whether some are free now. */
   private async findRoom(error: unknown): Promise<boolean> {
     if (!this.commitFailure) return (await this.gcSchedule?.collectBeforeRetry(error)) ?? false
-    if (!(error instanceof VfsErrnoError) || error.errno !== Errno.ENOSPC) return false
+    if (!isNoSpace(error)) return false
     return (await this.dropUnreachableBlocks(this.commitFailure)) > 0
   }
 
@@ -588,7 +576,7 @@ export class DiskfsDriver implements FilesystemDriver {
       requireDirectory: (ino) => this.requireDirectory(ino),
       putInode: (node) => this.putInode(node),
       ...this.dirEntryOps(),
-      allocateDataBlock: (bytes, owned) => this.allocateDataBlock(bytes, owned),
+      allocateDataBlock: (bytes, owned) => this.blocks.addData(bytes, owned),
       readDataBlock: (ref) => this.readDataBlock(ref),
       getDirectoryParent: (ino) => this.parentLinkOf(ino),
       assertFullEntryVersion: (parentIno, existingRaw, expected) =>
@@ -778,8 +766,8 @@ export class DiskfsDriver implements FilesystemDriver {
       beginReclaiming: (ino) => !this.isHeld(ino) && this.view.claim(ino),
       endReclaiming: (ino) => this.view.releaseClaim(ino),
       deleteInodeAndBlocks: (ino) => this.deleteInodeAndBlocks(ino),
-      allocateDataBlock: (bytes) => this.allocateDataBlock(bytes),
-      flushPendingBlocksToDiskOnly: () => this.flushPendingBlocksToDiskOnly(),
+      allocateDataBlock: (bytes) => this.blocks.addData(bytes),
+      flushPendingBlocksToDiskOnly: () => this.blocks.spill(),
       assertFullEntryVersion: (parentIno, existingRaw, expected) =>
         this.assertFullEntryVersion(parentIno, existingRaw, expected),
       formatEntryVersion: this.versions.entryVersion,
@@ -1132,9 +1120,7 @@ export class DiskfsDriver implements FilesystemDriver {
       rootRecord.allocatedBlocks,
       rootRecord.highWaterMark,
     )
-    for (const ext of this.allocator.listExtents()) {
-      this.provisionedExtents.add(ext.extentId)
-    }
+    for (const ext of this.allocator.listExtents()) this.blocks.noteExtent(ext.extentId)
     this.committed = this.captureSnapshot()
   }
 
@@ -1162,9 +1148,7 @@ export class DiskfsDriver implements FilesystemDriver {
         this.dirty = true
         await this.commitCollection()
       },
-      onExtentReclaimed: (extentId) => {
-        this.provisionedExtents.delete(extentId)
-      },
+      onExtentReclaimed: (extentId) => this.blocks.noteReclaimedExtent(extentId),
       syncDiskFault: () => this.syncDiskFault(),
     }
   }
@@ -1175,9 +1159,27 @@ export class DiskfsDriver implements FilesystemDriver {
       roots: this.roots,
       withOpRollback: (fn) => this.withOpRollback(fn),
       setExcludedAllocationExtents: (extents) => {
-        this.excludedAllocationExtents = extents
+        this.blocks.excludedExtents = extents
       },
-      allocateDataBlock: (bytes) => this.allocateDataBlock(bytes),
+      allocateDataBlock: (bytes) => this.blocks.addData(bytes),
+    }
+  }
+
+  private epochBlocksHost(): EpochBlocksHost {
+    return {
+      disk: this.disk,
+      allocator: this.allocator,
+      pending: this.pendingBlocks,
+      maxBlocks: this.maxBlocks,
+      blockLimit: () => this.effectiveBlockLimit(),
+      nextIncarnation: () => this.allocIncarnation(),
+      isPrivatePage: (pbn) =>
+        !this.inCommit && !this.revisions.blockBacked && this.view.canRewrite(pbn),
+      noteOpPage: (pbn) => this.view.noteOpPage(pbn),
+      noteRewrite: (pbn) => this.view.rewriting(pbn),
+      dropCached: (pbn) => void this.dataCache.delete(pbn),
+      cacheWritten: (pbn, bytes) => this.cacheDataBlock(pbn, bytes),
+      syncDiskFault: () => this.syncDiskFault(),
     }
   }
 
@@ -1193,10 +1195,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Restore allocator state without returning blocks still referenced by revision leases. */
   private restoreAllocator(snapshot: AllocatorSnapshot): void {
-    const pinned = this.revisions.restoreOptions([
-      this.frozenAllocatedPbns,
-      this.epochAllocatedPbns,
-    ])
+    const pinned = this.revisions.restoreOptions(this.blocks.uncommitted)
     const preserveHighWater = this.publicationFaulted || pinned.preserveHighWater
     this.allocator.restoreSnapshot(snapshot, { ...pinned, preserveHighWater })
   }
@@ -1227,7 +1226,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.mutationSeq = snap.mutationSeq
     this.ownerEpoch = snap.ownerEpoch
     this.restoreAllocator(snap.allocator)
-    if (!this.revisions.blockBacked) this.epochAllocatedPbns.clear()
+    if (!this.revisions.blockBacked) this.blocks.forgetAll()
     this.roots = cloneRoots(snap.roots)
     this.openOrphanCount = snap.openOrphanCount
     this.persistedStageCount = snap.persistedStageCount
@@ -1278,8 +1277,7 @@ export class DiskfsDriver implements FilesystemDriver {
     )
     this.working.retire()
     this.working = openEpoch()
-    for (const pbn of this.frozenAllocatedPbns) this.epochAllocatedPbns.add(pbn)
-    this.frozenAllocatedPbns = new Set()
+    this.blocks.unfreeze()
   }
 
   /**
@@ -1333,9 +1331,9 @@ export class DiskfsDriver implements FilesystemDriver {
     const savedFailure = this.commitFailure
     const savedOrphanCount = this.openOrphanCount
     const savedStageCount = this.persistedStageCount
-    const prevUndo = this.opUndo
+    const prevUndo = this.blocks.undo
     const undo = openOpUndo()
-    this.opUndo = undo
+    this.blocks.undo = undo
     const outermost = !prevUndo
     if (outermost) this.view.beginOp()
     let published = false
@@ -1353,7 +1351,7 @@ export class DiskfsDriver implements FilesystemDriver {
       this.nextIncarnation = savedNextInc
       this.mutationSeq = savedMutSeq
       // Nothing else saw this operation's blocks: every revision was pinned before it began.
-      for (const pbn of undo.newPbns) this.epochAllocatedPbns.delete(pbn)
+      this.blocks.forget(undo.newPbns)
       this.allocator.rollbackSavepoint()
       this.dirty = savedDirty
       this.commitFailure = savedFailure
@@ -1364,132 +1362,19 @@ export class DiskfsDriver implements FilesystemDriver {
       if (!outermost) this.inodeCache.forgetOpWrites()
       throw err
     } finally {
-      this.opUndo = prevUndo
+      this.blocks.undo = prevUndo
       if (outermost) this.view.endOp(published)
     }
   }
 
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
     const res = this.commitChain.then(fn, fn)
-    const settle = () => this.gcSchedule?.collectIfDue()
+    const settle = () => this.gcSchedule?.runDue()
     // Runs ahead of the caller's own handler, so it reads nothing a fault took back, unless a root
     // is still being published: what it holds stays readable until that barrier settles.
     const settleFailure = () => this.settleFault().then(settle)
     this.commitChain = res.then(settle, settleFailure)
     return res
-  }
-
-  private ensureExtentProvisioned(
-    extentId: number,
-    group: ExtentLocalityGroup,
-  ): void | Promise<void> {
-    if (this.provisionedExtents.has(extentId)) {
-      this.allocator.registerExtent(extentId, group)
-      return undefined
-    }
-    return this.provisionNewExtent(extentId, group)
-  }
-
-  private async provisionNewExtent(extentId: number, group: ExtentLocalityGroup): Promise<void> {
-    await this.disk.provisionExtent(extentId)
-    this.provisionedExtents.add(extentId)
-    this.allocator.registerExtent(extentId, group)
-  }
-
-  private reservePbn(group: ExtentLocalityGroup): bigint | Promise<bigint> {
-    return this.allocator.allocatePbn(
-      { group, excludeExtents: this.excludedAllocationExtents },
-      this.effectiveBlockLimit(),
-      this.maxBlocks,
-      (extId, extGroup) => this.ensureExtentProvisioned(extId, extGroup),
-    )
-  }
-
-  /** Only an op rewrites a page in place: one allocated this epoch that no read can reach. */
-  private canUpdatePendingNodeInPlace(pbn: bigint): boolean {
-    return (
-      !this.inCommit &&
-      this.opUndo !== undefined &&
-      !this.revisions.blockBacked &&
-      this.view.canRewrite(pbn) &&
-      this.pendingBlocks.has(pbn) &&
-      !this.pendingBlocks.isFrozen(pbn)
-    )
-  }
-
-  private setPendingBlock(pbn: bigint, bytes: Uint8Array): void {
-    this.dataCache.delete(pbn)
-    const pending = this.pendingBlocks.mutable()
-    if (this.opUndo) noteBlockWrite(this.opUndo, pbn, pending.get(pbn))
-    pending.set(pbn, bytes)
-  }
-
-  private updatePendingNodeInPlace(
-    pbn: bigint,
-    bytes: Uint8Array,
-    incarnation: bigint,
-    crc: number,
-  ): PhysicalRef {
-    this.view.rewriting(pbn)
-    this.setPendingBlock(pbn, bytes)
-    return { pbn, incarnation, crc }
-  }
-
-  private allocateBlock(
-    bytes: Uint8Array,
-    incarnation: bigint,
-    precomputedCrc?: number,
-  ): PhysicalRef | Promise<PhysicalRef> {
-    if (bytes.byteLength !== BLOCK_SIZE) {
-      throw new VfsErrnoError(Errno.EINVAL, "Allocated block must be 4 KiB")
-    }
-    const reserved = this.reservePbn(EXTENT_GROUP_METADATA)
-    if (reserved instanceof Promise) {
-      return reserved.then((pbn) =>
-        this.finishAllocateBlock(pbn, bytes, incarnation, precomputedCrc),
-      )
-    }
-    return this.finishAllocateBlock(reserved, bytes, incarnation, precomputedCrc)
-  }
-
-  private finishAllocateBlock(
-    pbn: bigint,
-    bytes: Uint8Array,
-    incarnation: bigint,
-    precomputedCrc: number | undefined,
-  ): PhysicalRef {
-    this.epochAllocatedPbns.add(pbn)
-    this.view.noteOpPage(pbn)
-    const stored = precomputedCrc !== undefined ? bytes : new Uint8Array(bytes)
-    this.setPendingBlock(pbn, stored)
-    const checksum = precomputedCrc ?? crc32(stored, 0, BLOCK_SIZE - 4)
-    return { pbn, incarnation, crc: checksum }
-  }
-
-  private async allocateDataBlock(bytes: Uint8Array, owned = false): Promise<PhysicalRef> {
-    if (bytes.byteLength !== BLOCK_SIZE) {
-      throw new VfsErrnoError(Errno.EINVAL, "Data block must be 4 KiB")
-    }
-    const pbn = await this.reservePbn(EXTENT_GROUP_DATA)
-    this.epochAllocatedPbns.add(pbn)
-    const stored = owned ? bytes : new Uint8Array(bytes)
-    this.setPendingBlock(pbn, stored)
-    const dataCrc = crc32(stored, 0, BLOCK_SIZE)
-    return { pbn, incarnation: this.allocIncarnation(), crc: dataCrc }
-  }
-
-  /** Stage spill: writes this epoch's blocks early. Frozen blocks belong to the in-flight barrier. */
-  private async flushPendingBlocksToDiskOnly(): Promise<void> {
-    const pbns = this.pendingBlocks.unfrozenPbns()
-    if (pbns.length === 0) return
-    await this.writePending(pbns)
-    this.pendingBlocks.evict(pbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
-  }
-
-  /** Write `pbns`, or everything in memory, in disk order. */
-  private writePending(pbns?: readonly bigint[]): Promise<void> {
-    const items = sortedPendingWriteItems(this.pendingBlocks, compareWriteItems, pbns)
-    return writeDiskItems(this.disk, items, () => this.syncDiskFault())
   }
 
   /** Check whether an extent ID is recorded in the committed extents B+tree. */
@@ -1523,7 +1408,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private async startCommit(options?: CommitOptions): Promise<CommitBarrier> {
     try {
       if (this.commitFailure) await this.dropUnreachableBlocks(this.commitFailure)
-      return await this.freezeCommit(options)
+      const commit = () => this.freezeCommit(options)
+      return await (this.gcSchedule?.commitWithReserve(commit) ?? commit())
     } catch (error) {
       this.rollbackIfFaulted()
       throw error
@@ -1553,7 +1439,7 @@ export class DiskfsDriver implements FilesystemDriver {
     await this.reads.drain()
     const { btree, roots, pendingBlocks, revisions } = this
     const freed = await evictUnreachableBlocks(btree, roots, pendingBlocks, revisions)
-    for (const pbn of freed) this.epochAllocatedPbns.delete(pbn)
+    this.blocks.forget(freed)
     this.allocator.freeUncommitted(freed)
     failure.noteDropped(this.pendingBlocks.size)
     return freed.length
@@ -1574,6 +1460,7 @@ export class DiskfsDriver implements FilesystemDriver {
     try {
       const root = await this.withOpRollback(() => this.writeEpoch(options))
       this.commitFailure = undefined
+      this.gcSchedule?.noteFrozenCommit()
       return this.freezeEpoch(root, options)
     } catch (error) {
       const waits = this.dirty && !this.publicationFaulted
@@ -1590,16 +1477,15 @@ export class DiskfsDriver implements FilesystemDriver {
       btree: this.btree,
       existingExtentsRoot: this.roots.extents,
       existingFreeRoot: this.roots.freeIntervals,
-      excludeExtents: this.excludedAllocationExtents,
+      excludeExtents: this.blocks.excludedExtents,
       maxBlocks: this.maxBlocks,
       pendingGcFree: options?.pendingGcFree,
-      ensureExtentProvisioned: (extId, extGroup) => this.ensureExtentProvisioned(extId, extGroup),
+      ensureExtentProvisioned: (extId, extGroup) => this.blocks.ensureExtent(extId, extGroup),
     })
     this.roots.extents = serialized.extents
     this.roots.freeIntervals = serialized.freeIntervals
     this.roots.reservedIntervals = serialized.reservedIntervals
     const rootPbn = serialized.rootPbn
-    this.epochAllocatedPbns.add(rootPbn)
     const root = encodeDiskfsCommitRoot({
       uuid: this.uuid,
       rootPbn,
@@ -1614,16 +1500,14 @@ export class DiskfsDriver implements FilesystemDriver {
       highWaterMark: this.allocator.currentHighWaterMark,
       roots: this.roots,
     })
-    this.setPendingBlock(rootPbn, root.rootPage)
-    await this.writePending()
+    this.blocks.place(rootPbn, root.rootPage)
+    await this.blocks.write()
     return root
   }
 
   private freezeEpoch(root: DiskfsCommitRoot, options: CommitOptions | undefined): CommitBarrier {
-    this.pendingBlocks.freeze()
     // Blocks a stage spill already wrote this epoch stop being rollback-owned only when it lands.
-    this.frozenAllocatedPbns = this.epochAllocatedPbns
-    this.epochAllocatedPbns = new Set()
+    this.blocks.freeze()
     // A GC commit holds the chain through its barrier and snapshots once its frees apply.
     const snapshot: CommittedSnapshot | undefined = options?.pendingGcFree?.length
       ? undefined
@@ -1636,6 +1520,7 @@ export class DiskfsDriver implements FilesystemDriver {
     for (const st of this.activeStages.values()) st.dirtySinceCommit = false
     const barrier: CommitBarrier = {
       epoch: this.working,
+      inodes: this.roots.inodes,
       receipt: {
         kind: "durable",
         volume: this.volumeId,
@@ -1666,8 +1551,7 @@ export class DiskfsDriver implements FilesystemDriver {
       barrier.epoch.reject(err)
       return
     }
-    this.pendingBlocks.evictFrozen((pbn, bytes) => this.cacheDataBlock(pbn, bytes))
-    this.frozenAllocatedPbns = new Set()
+    this.blocks.landed()
     this.activeSlot = root.targetSlot
     this.commitSequence = root.nextSequence
     if (snapshot) {
@@ -1709,7 +1593,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async putInode(node: DiskInode): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(node.ino), node.blocks)
+    await this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(node.ino), node.blocks)
     this.roots.inodes = await this.btree.put(
       this.roots.inodes,
       encodeU64Key(KeyTag.INODE, node.ino),
@@ -1779,7 +1663,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async deleteInodeAndBlocks(ino: InodeId): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
+    await this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
     await deleteDiskInodeAndBlocks(this.btree, this.roots, ino)
     this.inodeCache.delete(ino)
   }

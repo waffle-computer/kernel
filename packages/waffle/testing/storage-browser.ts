@@ -4,7 +4,11 @@ import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_RESERVE,
+  DISKFS_OPFS_ROOT,
+} from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -208,13 +212,13 @@ function expectUnsupported(message: string): (error: unknown) => void {
   }
 }
 
-/** Bytes a closed OPFS diskfs volume occupies across its files. */
+/** Bytes a closed OPFS diskfs volume occupies across its files, without the room it holds back. */
 async function physicalBytes(workspace: string): Promise<number> {
   const dir = await opfsVolumeDirectory(workspace)
   if (!dir) throw new Error(`No OPFS volume for ${workspace}`)
   let total = 0
   for await (const handle of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    if (handle[1].kind === "file") {
+    if (handle[1].kind === "file" && handle[0] !== DISKFS_OPFS_RESERVE) {
       total += (await (handle[1] as FileSystemFileHandle).getFile()).size
     }
   }
