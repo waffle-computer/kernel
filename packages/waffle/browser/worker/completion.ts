@@ -2,6 +2,7 @@ import { drainDiagnostic } from "../diagnostic.js"
 import { fatalInterrupt } from "../../interrupt/check.js"
 import type { ProcessObserver } from "../../proc/observation.js"
 import { type Wasi, WasiExit } from "../../core/index.js"
+import { isInstance } from "../../proc/intrinsics/core.js"
 import { type OutcomeWord, readOutcome, waitStatus } from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
@@ -26,7 +27,7 @@ export function workerFinishResult(
   generation = FIRST_IMAGE_GENERATION,
 ) {
   const firstImageEntered = started && generation === FIRST_IMAGE_GENERATION
-  const continuationFailure = "error" in result && result.error instanceof ContinuationFailure
+  const continuationFailure = "error" in result && isInstance(result.error, ContinuationFailure)
   const errorCode =
     firstImageEntered && !continuationFailure ? EXIT_STATUS_FAILURE : EXIT_STATUS_CANNOT_EXECUTE
   const ownCode = "code" in result ? result.code : errorCode

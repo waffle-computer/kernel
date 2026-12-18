@@ -128,7 +128,6 @@ function readRawSiginfo(memory: WebAssembly.Memory, ptr: number) {
     siValLo: view.getUint32(12, true),
     siValHi: view.getUint32(16, true),
     siOverrun: view.getInt32(20, true),
-    siUid: view.getUint32(24, true),
   }
 }
 
@@ -861,7 +860,6 @@ describe("S2a: SIGCHLD, zero-window auto-reap, startup receipts, and canonical w
       siValLo: 0,
       siValHi: 0,
       siOverrun: 0,
-      siUid: 0,
     })
 
     // Blocking waitid interrupted by SA_RESTART handler that calls memory.grow() -> restarts,

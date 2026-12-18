@@ -66,10 +66,10 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["posix-modes"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sync umask",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sem_attach sem_detach sem_getvalue sem_post sem_wait sync umask",
       runtime_net: "bind socket",
       runtime_proc:
-        "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of signal signal_mask spawn tty_ioctl tty_openpt wait_job",
+        "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of process_id signal signal_mask spawn tty_ioctl tty_openpt wait_job",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_rename path_symlink path_unlink_file poll_oneoff proc_exit random_get",
     },
@@ -547,6 +547,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup pipe2 signal",
       wasi_snapshot_preview1:
         "fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_create_directory path_open poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-pipe-writable"],
+    {
+      runtime_fs: "fd_add_seals fd_get_seals",
+      runtime_proc:
+        "clock_nanosleep epoll_create1 epoll_ctl epoll_pwait fd_cloexec fd_dup pipe2 signal",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_write poll_oneoff proc_exit",
     },
   ],
   [

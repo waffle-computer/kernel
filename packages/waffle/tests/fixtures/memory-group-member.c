@@ -120,6 +120,13 @@ static int churn(int id, int rounds, uintptr_t *low, uintptr_t *high) {
   return 0;
 }
 
+// Milliseconds as a futex timeout: negative waits forever, and INT32_MAX is the longest timeout.
+static int64_t wait_ns(int32_t ms) {
+  if (ms < 0) return -1;
+  if (ms == INT32_MAX) return INT64_MAX;
+  return (int64_t)ms * 1000000;
+}
+
 // [0] request seq (page), [1] done seq (member), [2] op, [3..7] args, [8..15] results.
 static volatile int32_t command[16] __attribute__((aligned(16)));
 
@@ -158,8 +165,8 @@ static void run(void) {
     case 8: r[0] = shm_route((uint32_t)a[0], (uint32_t)a[1]); break;
     case 9: r[0] = shm_accept((uint32_t)a[0], out); r[1] = (int32_t)out[0]; r[2] = (int32_t)out[1]; r[3] = (int32_t)out[2]; break;
     case 10: r[0] = shm_unpin((uint32_t)a[0]); break;
-    case 11:  // WAIT32(addr, expected, timeout ms; negative waits forever)
-      r[0] = futex_wait32((uint32_t)a[0], a[1], a[2] < 0 ? -1 : (int64_t)a[2] * 1000000);
+    case 11:  // WAIT32(addr, expected, timeout as wait_ns takes it)
+      r[0] = futex_wait32((uint32_t)a[0], a[1], wait_ns(a[2]));
       break;
     case 12: __atomic_store_n((int32_t *)(uintptr_t)a[0], a[1], __ATOMIC_SEQ_CST); break;
     case 13: r[0] = __atomic_load_n((int32_t *)(uintptr_t)a[0], __ATOMIC_SEQ_CST); break;

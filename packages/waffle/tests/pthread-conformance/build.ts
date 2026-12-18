@@ -40,6 +40,7 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
   // cancellation acts only at points.
@@ -73,6 +74,10 @@ const cases = {
     kill: 0,
     resume: 0,
     default: 0,
+    signaled: 0,
+    "exit-ppoll": 41,
+    "exit-read": 41,
+    "exit-sem_wait": 41,
     caught: 0,
     pending: 0,
     canceled: 0,
@@ -83,7 +88,7 @@ const cases = {
   [signalWait]: { wait: 0 },
   [maskedWait]: { ppoll: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
-  io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
+  io: { pipe: 0, nonblock: 0, pipe2: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
   restart: {
@@ -93,6 +98,18 @@ const cases = {
     "write-usr2": 0,
     "ppoll-usr1": 0,
     "ppoll-usr2": 0,
+  },
+  "interrupted-waits": {
+    interrupt: 0,
+    restart: 0,
+    ignored: 0,
+    post: 0,
+    nested: 0,
+    pending: 0,
+    inner: 0,
+    busy: 0,
+    objects: 0,
+    race: 0,
   },
   kill: {
     self: 0,

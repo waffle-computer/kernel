@@ -169,8 +169,14 @@ export class SiblingGuests {
     return this.program.start(source, { filesystem: { storage: "memory" } }, programs)
   }
 
-  run = async (main: string, thread: string, programs: readonly PackageProgram[] = []) =>
-    (await this.program.settled(await this.start(await threaded(main, thread), programs))).exit
+  run = async (
+    main: string,
+    thread: string,
+    programs: readonly PackageProgram[] = [],
+    imports = "",
+  ) =>
+    (await this.program.settled(await this.start(await threaded(main, thread, imports), programs)))
+      .exit
 
   word = (address: number) => this.workers.word(address)
 

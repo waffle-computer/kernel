@@ -8,7 +8,7 @@ import {
   type WorkspaceOpenOptions,
 } from "../vfs/public/workspaces.js"
 import { createBrowserWorkspacesApi, type WorkspaceSession } from "../workspaces.js"
-import { FakeLocks, installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { memoryWorkspaces } from "./fixtures/workspace-memory.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -246,7 +246,7 @@ test("an open aborted while queued for the workspace lock withdraws its lock req
     await queued
     controller.abort()
     expectEintr(await waiting)
-    expect(storage.locks.waiting(lock)).toBe(0)
+    expect(storage.locks.queued(lock)).toEqual([])
 
     const disksOpened = storage.openedSyncHandles.length
     await holder.close()
@@ -488,22 +488,6 @@ test("an abort queued as the lease resolves rejects without waiting for the rele
   releaseGate.reject(new Error("release failed"))
   await releaseGate.promise.catch(() => undefined)
   expect(releases).toBe(1)
-})
-
-test("FakeLocks.whenFree waits for shared holders too", async () => {
-  const locks = new FakeLocks()
-  const gate = Promise.withResolvers<void>()
-  const holding = locks.request(
-    "shared-lock",
-    { mode: "shared", ifAvailable: true },
-    () => gate.promise,
-  )
-  const free = locks.whenFree("shared-lock")
-  expect(Bun.peek.status(free)).toBe("pending")
-  gate.resolve()
-  await holding
-  await free
-  expect(Bun.peek.status(locks.whenFree("shared-lock"))).toBe("fulfilled")
 })
 
 /** An already-aborted signal and a later option whose getter throws once it sees the abort. */

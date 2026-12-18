@@ -68,7 +68,7 @@ test("fdstat uses the open descriptor without a kernel request", () => {
   expect(requests).toEqual([])
 })
 
-test("an inherited device installed before attach gets its type on first validation", () => {
+test("an inherited device installed before attach is described when installed", () => {
   let pending = false
   const requests: number[] = []
   class AttachingClient extends VfsGuestClient {
@@ -92,11 +92,13 @@ test("an inherited device installed before attach gets its type on first validat
     rightsBase: RIGHTS_ALL,
     rightsInheriting: RIGHTS_ALL,
   })
+  // The table asks the kernel about a slot it cannot read yet, so validation needs no request.
+  expect(requests).toContain(VfsOpcode.DESCRIBE_SLOT)
   pending = false
   requests.length = 0
   expect(filetype(image, fd)).toBe(FT_CHAR)
   expect(filetype(image, fd)).toBe(FT_CHAR)
-  expect(requests).toEqual([VfsOpcode.DESCRIBE_SLOT])
+  expect(requests).toEqual([])
 })
 
 test("fdstat follows a reopened device through rights changes and slot replacement", () => {

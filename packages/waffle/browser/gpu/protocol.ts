@@ -4,7 +4,7 @@ export const GPU_LIMITS = Object.freeze({
   serviceBytes: 64 * 1024 * 1024,
   copyBytes: 64 * 1024,
   pending: 64,
-  handles: 4096,
+  handles: 16_384,
   decodeValues: 65536,
 })
 

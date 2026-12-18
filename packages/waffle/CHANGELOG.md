@@ -1,5 +1,38 @@
 # @waffle-os/runtime
 
+## 0.0.203
+
+### Patch Changes
+
+- d9fd974: Creating or opening OPFS workspaces at the same time no longer fails with `EMFILE` ("Aggregate OPFS handle limit exceeded") while other handles are on their way back. The request waits up to 20 seconds for handles to come free, and stops waiting when its runtime stops or its open is aborted.
+- b3bcb44: The page no longer keeps a reference to a finished threaded program's shared memory. Before, the browser could not collect the last finished program's memory, so it stayed charged to the page's budget.
+- 19db240: Signals no longer overwrite 4 bytes of a program's stack. In 0.0.201 and 0.0.202 the kernel wrote a 28-byte signal record, but programs built with wasi-libc `waffle-v0.4.27` or older reserve 24 bytes for it, so a signal given to a handler changed whatever the interrupted code kept behind the record. In `dash` this could make a pipeline lose its output and still exit 0. The record is 24 bytes again. A queued signal's sender uid now travels inside it, so `si_uid` is 0 until libc reads it from there.
+- e73c1e9: Stopping a booted system or a command no longer freezes the page while another Worker keeps changing the process directory. The page waited for the stop in a loop that went on at once whenever the directory had changed, so timers and Worker messages, including the stop report it waited for, ran only after the changes ended. Those loops now give the page a task turn on every pass.
+
+## 0.0.202
+
+### Patch Changes
+
+- 3231cbb: Keep a threaded `exec` going when another thread exits. Once `exec` was accepted, a thread of the old program that called `proc_exit`, returned from `main` or trapped could still end the process with its own status, and the new program never ran. Now only that thread ends, as on Linux. A signal that terminates the process still wins.
+- 1785da2: A program that calls `exec` no longer leaves its process directory, pipe registry and first filesystem lane on the page after it exits. The page kept them, about 10 MiB of shared memory per program, until the runtime was disposed. With a custom process host or Worker they also stayed charged to the page's memory budget, so later programs could be refused.
+- cc6e6d1: A descriptor call no longer fails when another thread replaces the descriptor, for example with `dup2`, at the same moment. `dup`, `dup2`, `F_DUPFD`, `F_SETFD`, `F_SETFL`, `fd_renumber`, rights changes, `fd_reopen`, `runtime_proc.read` and `write`, and the eventfd, timerfd, signalfd and epoll calls could return `EBADF` or `ESTALE` then. They now act on the descriptor's new file.
+- 99d7ff2: An executable file that imports `runtime_gpu` now starts without a graphics session, as a registered program does, and `runtime_gpu.open` returns `-ENODEV`. Before, its launch failed with `ENOEXEC`. An image that starts after its session was revoked gets the same result.
+
+  The interrupt rewriter revision is now 55, so prepared programs must be prepared again.
+
+- 257b460: A WebGPU connection can now hold 16,384 live objects instead of 4,096. Large programs such as Blender reached the old limit in ordinary use and could create nothing more. The guest WebGPU SDK has a limit of its own, so a program gets the larger one only after it is rebuilt with an SDK that raises it.
+- fce7b4e: A render pipeline whose fragment state leaves a color target unused, by giving it the `Undefined` format, now reaches the browser with `null` at that location, as WebGPU's JavaScript API expects. Before, the hole became a target with no format, so `createRenderPipeline` threw and every draw with that pipeline failed with "No pipeline set". A hole that also sets a blend state is still refused, as Dawn refuses it.
+- 4263e06: An error that leaves a signal handler now always leaves the system call that ran the handler. A stack overflow in a handler used to come back from the call as `ENOMEM` or `EIO`, and the program carried on. Now it ends the program with a diagnostic, as an overflow outside a handler does. Guest JavaScript can no longer change how the runtime classifies an exit, a `siglongjmp` or a failed fork by hooking `instanceof`. In Firefox, `spawn`, `exec`, `fork` and thread starts now report `ENOMEM` when an allocation fails.
+- 760865f: A wait with the longest timeout no longer reports a timeout at once in Chromium. A bug in V8 ends `Atomics.wait` immediately when its timeout is exactly 2^63 nanoseconds, and the kernel passed it that value for `memory.atomic.wait32`, `memory.atomic.wait64` and the memory group futex waits. libc uses the longest timeout for any deadline more than 292 years away, so `sem_timedwait` and the other timed pthread waits could fail with `ETIMEDOUT`.
+- e4172d6: Add named semaphores to the filesystem kernel: `runtime_fs.sem_attach`, `sem_detach`, `sem_wait`, `sem_post` and `sem_getvalue`. Processes that open the same tmpfs file share its count, waits follow Linux's rules for deadlines, signals and `SA_RESTART`, and `fork` keeps the open semaphores. libc's `sem_open` does not use them yet.
+
+  The interrupt rewriter revision is now 56, so prepared programs must be prepared again.
+
+- 09e27bc: Operation diagnostics keep a row for every live image. When all rows are in use, the table adds another 16-row shared buffer, charged to the page's memory ledger. Before, the table had a fixed 16 rows. A process with a thread per CPU (16 threads plus its main thread) could find it full and count an image in `skippedImages`. Now `skippedImages` counts an image only when the ledger refuses another buffer.
+- ad2c6ca: `poll`, `select` and `epoll_wait` now return a descriptor that is already ready when a signal is pending too, as Linux does. Before, `poll`, `select` and an `epoll_wait` that may wait ran the handler and failed with `EINTR`. A zero-timeout `epoll_wait` already returned what was ready, but its handler ran only later. The handler now runs before every one of these calls returns. Programs without a signal dispatcher keep the old order.
+- e3fd166: A filesystem watch that overflows again after its reader took the last overflow notice now reports the new overflow. Before, when no ordinary change arrived in between, the second notice was dropped, so the reader could treat a stale view as complete. Overflows that arrive while a notice is still unread share that one notice, as before.
+- f05c8d7: A pipe is now reported writable only while a write of `PIPE_BUF` (4096) bytes goes in whole, as on Linux. Before, `poll` and `epoll` reported it writable with any byte free, while a nonblocking write of 4096 bytes or fewer still failed with `EAGAIN`. Programs that polled again spun, and `runtime.run` with byte `stdin` could hang for good, with its timers and `deadlineMs` stopped. An `EPOLLET` watch of a write end now reports once when a full pipe gets room, not after every read.
+
 ## 0.0.201
 
 ### Patch Changes

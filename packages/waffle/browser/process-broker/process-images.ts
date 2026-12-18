@@ -574,6 +574,7 @@ export class ProcessImages {
       await this.options.filesystem.retirePredecessor!(
         child.filesystem,
         filesystemIdentity(successor).contextKey,
+        signal,
       )
     } finally {
       signal.removeEventListener("abort", cancel)
@@ -967,7 +968,7 @@ export class ProcessImages {
     child.failed = true
     child.attachments?.detach(MAIN_THREAD, DetachWitness.UNPOSTED)
     child.attachments?.retire()
-    if (child.sharedGuest && !child.sharedGuest.memory)
+    if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)
       abandonSharedGuest(this.owners.sharedGuests, child.sharedGuest)
     child.threadPark?.abortUnposted()
     this.disposeNotifications(child)

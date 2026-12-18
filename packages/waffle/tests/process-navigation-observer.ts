@@ -57,6 +57,10 @@ function diagnosticLog(label: string, value: unknown): void {
   observe(() => console.log(label, typeof value === "string" ? value : JSON.stringify(value)))
 }
 
+function caseName(label: string | undefined): string {
+  return (label ?? "<case-discovery>").slice(0, 512)
+}
+
 function navigationId(value: string | null | undefined): string | null {
   return value && /^page-[0-9]+-target$/.test(value) ? value : null
 }
@@ -585,12 +589,17 @@ export class NavigationObservation {
     ordinal++
     this.identity = {
       engine,
-      caseLabel: (label ?? "<case-discovery>").slice(0, 512),
+      caseLabel: caseName(label),
       pageOrdinal: ordinal,
       targetDocument: `page-${ordinal}-target`,
     }
     if (summary) summary.pages++
     this.record("context-create-begin")
+  }
+
+  /** Name the case that a shared page runs now. It adds no event, which would push out older ones. */
+  startCase(label: string): void {
+    this.identity.caseLabel = caseName(label)
   }
 
   requestHeaders(): Record<string, string> {
