@@ -26,6 +26,7 @@ const runners = [
   "storage",
   "workspace-delete",
   "workspace-presence",
+  "cleared-site-data",
   "browser-navigation",
   "network",
   "network-listener",

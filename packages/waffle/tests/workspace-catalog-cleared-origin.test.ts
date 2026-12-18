@@ -19,6 +19,7 @@ import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import {
   breakOrigin,
+  CLEARS,
   clearOnFirstContention,
   fakeDirectory,
   holdFile,
@@ -44,35 +45,41 @@ async function holdCatalog(storage: FakeBrowserStorage): Promise<void> {
   for (const slot of [0, 1] as const) await holdFile(cleanup, dir, workspaceCatalogSlotName(slot))
 }
 
-test("Clear site data during a catalog slot's handoff wait is storage-lost without opening into the old storage", async () => {
-  const storage = withBrowserStorage()
-  await holdCatalog(storage)
-  clearOnFirstContention(storage)
-  const request = {
-    id: 1,
-    incarnation: 0,
-    kind: OpfsIoKind.CATALOG_WRITE,
-    slot: 0,
-    bytes: new ArrayBuffer(8),
-    handoffMs: HANDOFF_MS,
-  } as const satisfies OpfsIoRequest
+test.each(CLEARS)(
+  "%s: Clear site data during a catalog slot's handoff wait is storage-lost without opening into the old storage",
+  async (_, clear) => {
+    const storage = withBrowserStorage()
+    await holdCatalog(storage)
+    clearOnFirstContention(storage, clear)
+    const request = {
+      id: 1,
+      incarnation: 0,
+      kind: OpfsIoKind.CATALOG_WRITE,
+      slot: 0,
+      bytes: new ArrayBuffer(8),
+      handoffMs: HANDOFF_MS,
+    } as const satisfies OpfsIoRequest
 
-  const { response } = await new OpfsIoWorkerEngine().handle(request)
-  expect(response).toMatchObject({ ok: false, code: OpfsIoErrorCode.STORAGE_LOST })
-  expect(storage.opfs.originBroken).toBe(false)
-})
+    const { response } = await new OpfsIoWorkerEngine().handle(request)
+    expect(response).toMatchObject({ ok: false, code: OpfsIoErrorCode.STORAGE_LOST })
+    expect(storage.opfs.originBroken).toBe(false)
+  },
+)
 
-test("workspaces.create() whose catalog write meets Clear site data mid-wait rejects OWNER_LOST and leaves the origin working", async () => {
-  const storage = withBrowserStorage()
-  await workspaces().create({ name: "before-the-clear" })
-  await holdCatalog(storage)
-  clearOnFirstContention(storage)
+test.each(CLEARS)(
+  "%s: workspaces.create() whose catalog write meets Clear site data mid-wait rejects OWNER_LOST and leaves the origin working",
+  async (_, clear) => {
+    const storage = withBrowserStorage()
+    await workspaces().create({ name: "before-the-clear" })
+    await holdCatalog(storage)
+    clearOnFirstContention(storage, clear)
 
-  const error = await rejection(workspaces().create({ name: "during-the-clear" }))
-  expect(error).toBeInstanceOf(VfsOwnerLostError)
-  expect((error as Error).message).toContain("is gone")
-  expect(storage.opfs.originBroken).toBe(false)
-})
+    const error = await rejection(workspaces().create({ name: "during-the-clear" }))
+    expect(error).toBeInstanceOf(VfsOwnerLostError)
+    expect((error as Error).message).toContain("is gone")
+    expect(storage.opfs.originBroken).toBe(false)
+  },
+)
 
 test("workspaces.create() in an origin a stale handle broke rejects STORAGE_RESTART_REQUIRED", async () => {
   const storage = withBrowserStorage()

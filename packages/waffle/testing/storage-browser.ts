@@ -1114,7 +1114,7 @@ const CLEARED_WRITE_BYTES = 256 * 1024
 /**
  * Clear every storage type under a live runtime, then keep writing as a busy page does: each new
  * extent it would open is checked first, so the runtime hears `storage-lost` and never creates
- * through its old handles, which in Chromium breaks the site's OPFS until the browser restarts.
+ * through its old handles, which in Chromium breaks the site's OPFS until it is cleared again.
  * The site's next directory create then succeeds. Reopening in this page is not the check:
  * Chromium splits Web Locks between contexts from before and after the clear, so a runtime this
  * page starts cannot see its own Workers' lifetime locks. A reloaded page has no such split.
@@ -1139,19 +1139,24 @@ async function clearAllUnderLiveRuntime(open: OpenWorkspace): Promise<void> {
   check(loss.reason === OwnerLossReason.StorageLost, `The clear reported ${loss.reason}`)
   await filesystem.dispose().catch(() => {})
 
+  const created = await createDisksRoot()
+  check(created === "created", `The site's OPFS broke after the clear: ${created}`)
+}
+
+/** Whether the site can still create a directory: "created", or the browser's error. */
+async function createDisksRoot(): Promise<string> {
   const root = await navigator.storage.getDirectory()
-  const created = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true }).then(
+  return root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true }).then(
     () => "created",
     (error: unknown) => String(error),
   )
-  check(created === "created", `The site's OPFS broke after the clear: ${created}`)
 }
 
 /**
  * Chromium's recipe for a broken origin: one create through a handle from before clearing every
  * storage type, as a closing page's Worker can make. Every directory create in the origin then
- * fails `InvalidStateError` until the browser restarts, and opening a workspace says so with
- * `STORAGE_RESTART_REQUIRED` instead of a retryable failure.
+ * fails `InvalidStateError` until the site is cleared again, and opening a workspace says so with
+ * `STORAGE_RESTART_REQUIRED` instead of a retryable failure. A second clear repairs the site.
  */
 async function staleCreateAfterClearAll(
   open: OpenWorkspace,
@@ -1176,6 +1181,10 @@ async function staleCreateAfterClearAll(
       error.detail?.name === "InvalidStateError",
     `Expected STORAGE_RESTART_REQUIRED with the browser's InvalidStateError, got ${String(error)}`,
   )
+
+  if (!(await clearSiteData(ClearStorageTypes.All))) throw new Error("The second clear did not run")
+  const created = await createDisksRoot()
+  check(created === "created", `The site's OPFS stayed broken after a second clear: ${created}`)
 }
 
 const CHURN_FILES = 32

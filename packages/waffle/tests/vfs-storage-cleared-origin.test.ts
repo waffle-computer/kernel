@@ -11,7 +11,6 @@ import {
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
   opfsExtentFileName,
-  WORKSPACE_CATALOG_DIR,
 } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
@@ -256,7 +255,7 @@ test("a catalog write in an origin a stale handle broke is STORAGE_RESTART_REQUI
   ).toMatchObject({
     ok: false,
     code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED,
-    detail: { name: "InvalidStateError", file: WORKSPACE_CATALOG_DIR },
+    detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
   })
 })
 

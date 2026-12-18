@@ -210,7 +210,7 @@ export class FakeOpfsDirectory {
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
    * no path reaches again. A create, a sync handle open or a remove through a handle made before
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
-   * `InvalidStateError` until the browser restarts. Lookups and reads through such a handle only
+   * `InvalidStateError` until the site is cleared again. Lookups and reads through such a handle only
    * fail. The root stands for a fresh `getDirectory()`, which reaches the new bucket.
    */
   clearBucket(): void {
