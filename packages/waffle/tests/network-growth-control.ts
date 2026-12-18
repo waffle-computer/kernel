@@ -9,17 +9,22 @@ import { instantiate, type BufferExports } from "../browser/net/network.buffer.j
  * traced allocator or any assertion.
  */
 function collectAfterGrowth(exports: BufferExports): Record<string, unknown> {
-  const write = exports.net_write
-  if (typeof write !== "function") throw new Error("Missing network export net_write")
   let buffer = exports.memory.buffer
-  const collectingWrite = (id: number, length: number): unknown => {
-    const count: unknown = write(id, length)
-    if (exports.memory.buffer === buffer) return count
-    buffer = exports.memory.buffer
-    Bun.gc(true)
-    return count
+  const collecting = (name: "net_write" | "net_udp_send") => {
+    const call = exports[name]
+    if (typeof call !== "function") throw new Error(`Missing network export ${name}`)
+    return (...args: number[]): unknown => {
+      const result: unknown = call(...args)
+      if (exports.memory.buffer === buffer) return result
+      buffer = exports.memory.buffer
+      Bun.gc(true)
+      return result
+    }
   }
-  return Object.assign(Object.create(null), exports, { net_write: collectingWrite })
+  return Object.assign(Object.create(null), exports, {
+    net_write: collecting("net_write"),
+    net_udp_send: collecting("net_udp_send"),
+  })
 }
 
 const form = process.argv[2]
