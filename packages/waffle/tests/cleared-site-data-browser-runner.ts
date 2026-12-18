@@ -31,6 +31,7 @@ import {
   waitForSettled,
   write,
 } from "./fixtures/presence-browser-pages.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { verifyElections } from "./fixtures/storage-root-election.js"
 
 /** What a Chromium clear deletes, as `Storage.clearDataForOrigin` takes it. */
@@ -46,7 +47,7 @@ const CHROMIUM_CLEARS = Object.freeze({
 const BROKEN_SITE =
   "(InvalidStateError: An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.)"
 
-/** Hang cap for one clear, and for closing one page. */
+/** Hang cap for one clear. */
 const CLEAR_CAP_MS = 90_000
 
 type EngineName = keyof typeof engines
@@ -102,10 +103,6 @@ interface Site {
 /** How often a clear broke the site and a second one was needed, in this run. */
 let brokenSites = 0
 
-function closePage(page: Page): Promise<void> {
-  return within(page.close(), CLEAR_CAP_MS, "closing a page")
-}
-
 async function lead(page: Page): Promise<Page> {
   await joinNamed(page, WORKSPACE)
   await waitForSettled(page, PresenceRole.Leader)
@@ -126,11 +123,11 @@ async function assertUsable(site: Site, page: Page, what: string): Promise<void>
   const left = await read(page, "/before.txt").catch(() => undefined)
   assert(left === undefined, `${what}: the cleared file is still there`)
   await write(page, "/after.txt", what)
-  await closePage(page)
+  await closeWithinLimit(page)
   const later = await openLeader(site)
   const kept = await read(later, "/after.txt")
   assert(kept === what, `${what}: a later page read ${JSON.stringify(kept)}`)
-  await closePage(later)
+  await closeWithinLimit(later)
 }
 
 /** The user comes back to `page` from the browser's settings or another window. */
@@ -190,14 +187,14 @@ async function openedBesideOldTab(site: Site): Promise<void> {
   const page = await openLeader(site)
   await assertOutdated(old, 1, "The old tab")
   await assertUsable(site, page, "beside an old tab")
-  await closePage(old)
+  await closeWithinLimit(old)
 }
 
 async function closedThenReopened(site: Site): Promise<void> {
   const page = await openLeader(site)
   await write(page, "/before.txt", "before")
   await site.clear(page)
-  await closePage(page)
+  await closeWithinLimit(page)
   await assertUsable(site, await openLeader(site), "closed, reopened")
 }
 
@@ -218,7 +215,7 @@ async function leaderAndFollower(site: Site): Promise<void> {
   const pages = [await reload(site, leader), await reload(site, follower)]
   await Promise.all(pages.map((page) => joinNamed(page, WORKSPACE)))
   const elected = await electedLeader(pages)
-  await closePage(pages.find((page) => page !== elected)!)
+  await closeWithinLimit(pages.find((page) => page !== elected)!)
   await assertUsable(site, elected, "two tabs")
 }
 
@@ -248,7 +245,7 @@ async function makeUnsuffixedRoot({ context, origin }: Site): Promise<void> {
   await page.evaluate(async (name) => {
     await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true })
   }, DISKFS_OPFS_ROOT)
-  await closePage(page)
+  await closeWithinLimit(page)
 }
 
 async function verifyClear(
