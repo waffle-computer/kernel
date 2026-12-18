@@ -9,6 +9,7 @@ import {
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation.js"
@@ -20,7 +21,7 @@ export function readArena(memory: WebAssembly.Memory, arena: number, generation?
   const { header, chunk, record, static_arena: region } = abi
   if (arena < 0 || arena % region.align || arena + region.bytes > length)
     throw new ContinuationFailure(ForkError.Capture)
-  const view = new DataViewConstructor(wasmMemoryBuffer(memory))
+  const view = new DataViewConstructor(wasmMemoryBuffer(memory), 0, length)
   const field = (base: number, offset: number) => dataViewGetUint32(view, base + offset, true)
   const first = arena + header.bytes
   const capacity = region.bytes - header.bytes
@@ -69,10 +70,7 @@ export function capture(
     } else {
       const memory = new ArrayBufferConstructor(wasmMemoryByteLength(image.memory))
       allocated = true
-      typedArraySet(
-        new Uint8ArrayConstructor(memory),
-        new Uint8ArrayConstructor(wasmMemoryBuffer(image.memory)),
-      )
+      typedArraySet(new Uint8ArrayConstructor(memory), wasmMemoryBytes(image.memory))
       post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id, rooted } }, [
         memory,
       ])

@@ -189,8 +189,8 @@ export function createSupervisedWaitImports(
     expected: number | bigint,
   ): number | bigint {
     return typeof expected === "bigint"
-      ? atomicsLoad(new BigInt64ArrayConstructor(buffer), address / WAIT64_BYTES)
-      : atomicsLoad(new Int32ArrayConstructor(buffer), address / WAIT32_BYTES)
+      ? atomicsLoad(new BigInt64ArrayConstructor(buffer, address, 1), 0)
+      : atomicsLoad(new Int32ArrayConstructor(buffer, address, 1), 0)
   }
 
   function nativeWait(
@@ -202,18 +202,8 @@ export function createSupervisedWaitImports(
     const milliseconds = hostWaitMs(timeout)
     const result =
       typeof expected === "bigint"
-        ? atomicsWait(
-            new BigInt64ArrayConstructor(buffer),
-            address / WAIT64_BYTES,
-            expected,
-            milliseconds,
-          )
-        : atomicsWait(
-            new Int32ArrayConstructor(buffer),
-            address / WAIT32_BYTES,
-            expected,
-            milliseconds,
-          )
+        ? atomicsWait(new BigInt64ArrayConstructor(buffer, address, 1), 0, expected, milliseconds)
+        : atomicsWait(new Int32ArrayConstructor(buffer, address, 1), 0, expected, milliseconds)
     if (result === "ok") return WaitResult.OK
     return result === "not-equal" ? WaitResult.NOT_EQUAL : WaitResult.TIMED_OUT
   }

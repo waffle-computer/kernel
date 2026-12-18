@@ -1532,7 +1532,7 @@ export class Wasi {
         const at = siData >>> 0
         const words = [0, 1, 2, 3, 4].map((i) => view.getInt32(at + HOST_CALL_WORD_BYTES * i, true))
         const result = this.hostCall(words[0]!, words.slice(1))
-        // Reacquire after reentry for hosts without length-tracking wasm views.
+        // The call can have grown the memory, which the view from before it does not cover.
         this.view().setInt32(retPtr >>> 0, result, true)
         return SUCCESS
       },
