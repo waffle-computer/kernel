@@ -4,6 +4,7 @@
  * `waffle-opfs-io` Worker interceptor. Records native BroadcastChannel subscriptions and closes
  * any left at teardown.
  */
+import { FakeLocks } from "./fake-locks.js"
 import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
 import { replaceNativeProperty } from "./native-property.ts"
 import { TestOpfsWorker } from "./opfs-worker.js"
@@ -14,138 +15,6 @@ const OPFS_IO_WORKER_NAME = "waffle-opfs-io"
 export const ROOT_LOOKUP = "OPFS root lookup"
 
 const ignore = (): void => {}
-
-export class FakeLocks {
-  readonly requested: string[] = []
-  /** Names of queued exclusive requests their signal abandoned before they were granted. */
-  readonly abandoned: string[] = []
-  private readonly queueWatchers = new Map<string, (() => void)[]>()
-  /** How many times `query()` ran. */
-  queries = 0
-  private readonly queues = new Map<string, (() => void)[]>()
-  /** Shared holders per lock name, while their callbacks run. */
-  private readonly shared = new Map<string, number>()
-  private readonly onFree = new Map<string, (() => void)[]>()
-
-  request(
-    name: string,
-    options: {
-      readonly mode?: "exclusive" | "shared"
-      readonly ifAvailable?: boolean
-      readonly signal?: AbortSignal
-    },
-    callback: (lock: { readonly name: string } | null) => unknown,
-  ): Promise<unknown> {
-    this.requested.push(name)
-    const waiters = this.queues.get(name)
-    if (options.mode === "shared" && options.ifAvailable) {
-      if (waiters) return Promise.resolve().then(() => callback(null))
-      return this.holdShared(name, callback)
-    }
-    if ((waiters || this.shared.has(name)) && options.ifAvailable) {
-      return Promise.resolve().then(() => callback(null))
-    }
-    if (options.signal?.aborted) return Promise.reject(options.signal.reason)
-    return new Promise((resolve, reject) => {
-      const grant = (): void => {
-        options.signal?.removeEventListener("abort", abandon)
-        void Promise.resolve()
-          .then(() => callback({ name }))
-          .finally(() => this.release(name))
-          .then(resolve, reject)
-      }
-      const abandon = (): void => {
-        const queue = this.queues.get(name) ?? []
-        const index = queue.indexOf(grant)
-        if (index >= 0) {
-          queue.splice(index, 1)
-          this.abandoned.push(name)
-        }
-        reject(options.signal?.reason)
-      }
-      if (waiters) {
-        options.signal?.addEventListener("abort", abandon, { once: true })
-        waiters.push(grant)
-        for (const notify of this.queueWatchers.get(name) ?? []) notify()
-        this.queueWatchers.delete(name)
-        return
-      }
-      this.queues.set(name, [])
-      grant()
-    })
-  }
-
-  held(name: string): boolean {
-    return this.queues.has(name)
-  }
-
-  /** Requests waiting behind the holder of `name`. */
-  waiting(name: string): number {
-    return this.queues.get(name)?.length ?? 0
-  }
-
-  /** Resolves once nobody holds `name`, exclusively or shared: at once when it is free. */
-  whenFree(name: string): Promise<void> {
-    if (!this.queues.has(name) && !this.shared.has(name)) return Promise.resolve()
-    const { promise, resolve } = Promise.withResolvers<void>()
-    this.onFree.set(name, (this.onFree.get(name) ?? []).concat(resolve))
-    return promise
-  }
-
-  /** Resolves once an exclusive request for `name` waits in its queue behind the holder. */
-  whenQueued(name: string): Promise<void> {
-    if (this.queues.get(name)?.length) return Promise.resolve()
-    const queued = Promise.withResolvers<void>()
-    this.queueWatchers.set(name, (this.queueWatchers.get(name) ?? []).concat(queued.resolve))
-    return queued.promise
-  }
-
-  /** Names of the locks held now, exclusively or shared. */
-  heldNames(): readonly string[] {
-    return Array.from(this.queues.keys()).concat(Array.from(this.shared.keys()))
-  }
-
-  /** Like `LockManager.query`: each held lock with its mode. */
-  async query(): Promise<{
-    readonly held: readonly { readonly name: string; readonly mode: LockMode }[]
-  }> {
-    this.queries += 1
-    const held = (mode: LockMode) => (name: string) => ({ name, mode })
-    return {
-      held: Array.from(this.queues.keys(), held("exclusive")).concat(
-        Array.from(this.shared.keys(), held("shared")),
-      ),
-    }
-  }
-
-  private holdShared(
-    name: string,
-    callback: (lock: { readonly name: string }) => unknown,
-  ): Promise<unknown> {
-    this.shared.set(name, (this.shared.get(name) ?? 0) + 1)
-    return Promise.resolve()
-      .then(() => callback({ name }))
-      .finally(() => {
-        const left = (this.shared.get(name) ?? 1) - 1
-        if (left > 0) this.shared.set(name, left)
-        else this.shared.delete(name)
-        this.notifyIfFree(name)
-      })
-  }
-
-  private release(name: string): void {
-    const next = this.queues.get(name)?.shift()
-    if (next) return next()
-    this.queues.delete(name)
-    this.notifyIfFree(name)
-  }
-
-  private notifyIfFree(name: string): void {
-    if (this.queues.has(name) || this.shared.has(name)) return
-    for (const notify of this.onFree.get(name) ?? []) notify()
-    this.onFree.delete(name)
-  }
-}
 
 function observeChannels() {
   const channels = new Map<string, Set<BroadcastChannel>>()

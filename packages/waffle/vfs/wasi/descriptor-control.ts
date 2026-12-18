@@ -213,8 +213,8 @@ function liveSnapshot(
   fd: number,
   expectedIncarnation?: number,
 ): SlotCacheSnapshot | undefined {
-  const status = client.readSlotStatus(fd)
-  if (status === undefined || status === SLOT_CLOSED) return undefined
+  const status = readOpenSlot(client, fd)
+  if (status === undefined) return undefined
   if (
     expectedIncarnation !== undefined &&
     expectedIncarnation !== 0 &&

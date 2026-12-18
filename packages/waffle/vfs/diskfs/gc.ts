@@ -237,7 +237,8 @@ async function reachablePendingBlocks(
 
 /**
  * Forget the blocks of `pending` that `roots` do not reach, and list those that may be allocated
- * again. A revision pinned while a block waited may still name it, and is traced by block number.
+ * again. A revision pinned while a block waited may still name it, and is traced by block number, so
+ * such a block waits for a later call.
  */
 export async function evictUnreachableBlocks(
   btree: CowBTree,
@@ -247,9 +248,7 @@ export async function evictUnreachableBlocks(
 ): Promise<readonly bigint[]> {
   const reachable = await reachablePendingBlocks(btree, roots, pending)
   const dropped = Array.from(pending.keys()).filter((pbn) => !reachable.has(pbn))
-  pending.evict(dropped, (pbn) => btree.evictCachedPage(pbn))
-  const pinned = revisions.pinnedPendingPbns()
-  return dropped.filter((pbn) => !pinned.has(pbn))
+  return pending.drop(dropped, revisions.pinnedPendingPbns(), (pbn) => btree.evictCachedPage(pbn))
 }
 
 async function tracePinnedRevisions(

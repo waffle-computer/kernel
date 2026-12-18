@@ -65,6 +65,8 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
    * lands, and are never rewritten or spilled meanwhile.
    */
   private readonly frozen = new Set<bigint>()
+  /** Dropped blocks a revision named at the time. They stay allocated, and nothing else lists them. */
+  private withheld = new Set<bigint>()
 
   get size(): number {
     return this.map.size
@@ -115,9 +117,13 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
     return this.frozen.has(pbn)
   }
 
-  /** The epoch that holds every block here now waits for its barrier. */
+  /**
+   * The epoch that holds every block here now waits for its barrier. The blocks withheld until now
+   * count as its garbage, which GC collects.
+   */
   freeze(): void {
     for (const pbn of this.map.keys()) this.frozen.add(pbn)
+    this.withheld.clear()
   }
 
   unfrozenPbns(): bigint[] {
@@ -155,6 +161,7 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
 
   clear(): void {
     this.frozen.clear()
+    this.withheld.clear()
     if (this.pins > 0) {
       this.map = new Map()
       this.pins = 0
@@ -176,6 +183,22 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
       if (bytes) onEvict(pbn, bytes)
       this.map.delete(pbn)
     }
+  }
+
+  /**
+   * Forget `dropped`, which no root names. Lists the blocks that may be allocated again: those that
+   * no revision in `pinned` names either, with the ones an earlier drop withheld for a revision
+   * that closed since.
+   */
+  drop(
+    dropped: readonly bigint[],
+    pinned: ReadonlySet<bigint>,
+    onEvict: (pbn: bigint) => void,
+  ): readonly bigint[] {
+    this.evict(dropped, onEvict)
+    const candidates = Array.from(this.withheld).concat(dropped)
+    this.withheld = new Set(candidates.filter((pbn) => pinned.has(pbn)))
+    return candidates.filter((pbn) => !pinned.has(pbn))
   }
 
   private evictShared(

@@ -120,7 +120,7 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, isNoSpace, mayFreeSpace } from "./commit/failed-commit.js"
+import { FailedCommit, fitsFullVolume, isNoSpace, mayFreeSpace } from "./commit/failed-commit.js"
 import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { SpaceReserve } from "./commit/space-reserve.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -526,7 +526,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private async admitMutation(tx: PreparedMutation, failure: FailedCommit): Promise<void> {
     const sizeOf = async (ino: InodeId) =>
       (await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino))?.size
-    if (!(await mayFreeSpace(tx, sizeOf))) return this.admitGrowth(failure)
+    if (!(await fitsFullVolume(tx, sizeOf))) return this.admitGrowth(failure)
     // Each also rewrites tree pages, or a file's last block, and leaves the old ones waiting.
     if (failure.dropDue(this.pendingBlocks.size)) await this.dropUnreachableBlocks(failure)
   }
@@ -550,7 +550,10 @@ export class DiskfsDriver implements FilesystemDriver {
   private applyMutation(tx: PreparedMutation): Promise<AppliedMutation> {
     const apply = () => {
       this.assertWritable()
-      return this.withOpRollback(() => applyDiskfsMutation(this.mutationHost(), tx))
+      return this.withOpRollback(
+        () => applyDiskfsMutation(this.mutationHost(), tx),
+        mayFreeSpace(tx),
+      )
     }
     const prior = tx.kind === MutationKind.WRITE ? tx.afterWrite : undefined
     if (prior && prior !== this.working.outcome && prior !== this.barrier?.epoch.outcome) {
@@ -1310,7 +1313,7 @@ export class DiskfsDriver implements FilesystemDriver {
     }
   }
 
-  private async withOpRollback<T>(fn: () => Promise<T>): Promise<T> {
+  private async withOpRollback<T>(fn: () => Promise<T>, mayFree = true): Promise<T> {
     const savedRoots = cloneRoots(this.roots)
     const savedNextIno = this.nextIno
     const savedNextInc = this.nextIncarnation
@@ -1331,7 +1334,7 @@ export class DiskfsDriver implements FilesystemDriver {
       this.allocator.commitSavepoint()
       mergeNestedUndo(prevUndo, undo)
       published = outermost
-      if (outermost) this.commitFailure?.noteChange()
+      if (outermost && mayFree) this.commitFailure?.noteChange()
       return result
     } catch (err) {
       this.syncDiskFault()

@@ -154,7 +154,8 @@ test(
         await until(() => images.stopped.has(spare))
         images.signal(FINISH)
         expect((await command.result).exit?.code).toBe(0)
-        expect(images.closed.has(spare)).toBe(true)
+        // The process does not wait for the exit of a Worker it never gave a guest.
+        await until(() => images.closed.has(spare), "the refused spare's exit")
         expect(images.images.has(spare)).toBe(false)
         expect(images.preloads.size).toBe(1)
       },

@@ -233,6 +233,18 @@ for (const [name, open] of [
       expect(await reread("a.txt")).toBe(NEW)
     })
 
+    test(
+      "is tried again after an attempt without any call failed too",
+      async () => {
+        const storage = await failedCommit(open)
+        await refusedAgain(storage, 1)
+        expect(await told(storage.free())).toBe(OK)
+        expect(await told(storage.filesystem.dispose())).toBe(OK)
+        expect(await storage.reread("a.txt")).toBe(NEW)
+      },
+      3 * LIMIT_MS,
+    )
+
     test("refuses more data with the cause, and takes a delete", async () => {
       const { root, free } = await failedCommit(open)
       const file = await root.open("a.txt", { access: "readwrite" })

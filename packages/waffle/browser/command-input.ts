@@ -1,6 +1,6 @@
 import { PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 import { ProcessError } from "../proc/types.js"
-import { yieldTask } from "./yield-task.js"
+import { yieldTask } from "../proc/supervisor/task-turn.js"
 
 const BATCH = 32
 
@@ -64,7 +64,8 @@ export class CommandInput {
 
   private async write(bytes: Uint8Array): Promise<void> {
     let offset = 0,
-      writes = 0
+      writes = 0,
+      waited = false
     while (!this.closed && offset < bytes.length) {
       const accepted = this.writer.tryWrite([bytes.subarray(offset)])
       if (accepted === -PipeErrno.PIPE) {
@@ -72,9 +73,13 @@ export class CommandInput {
         return
       }
       if (accepted === -PipeErrno.AGAIN) {
+        // Refused again right after the wait: only a task, not a promise job, lets timers run.
+        if (waited) await yieldTask()
         await this.writer.waitWritable()
+        waited = true
         continue
       }
+      waited = false
       if (accepted <= 0) throw new ProcessError(-accepted, "Command stdin write failed")
       offset += accepted
       if (++writes % BATCH === 0) await yieldTask()
