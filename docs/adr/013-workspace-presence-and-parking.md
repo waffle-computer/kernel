@@ -203,8 +203,9 @@ has to close its files before a new page writes anything.
   second, it sends itself a last `probe` on the same channel, and starts once that has arrived. The wait shows until the start begins, so the app can ask the user
   to close the site's other tabs for as long as it matters. With
   the mark, such a `here` is ignored: waiting would not save files already written since the clear.
-- A leader answers a `probe` at once and then checks its storage. If that is still its own, it says
-  `intact`. A page that ever heard a leader say `intact` and now hears it say `lost` is from before the
+- A leader answers a `probe` at once and then checks its storage. It says `intact` only once it has
+  read every volume and each is still its own. A check that could not read, as while the leader parks,
+  says nothing. A page that ever heard a leader say `intact` and now hears it say `lost` is from before the
   clear as well, whether the message or the grant of that leader's liveness lock comes first. Its
   presence ends without a start. Where old and new pages share their locks, as in Firefox and WebKit, a
   page opened after the clear can follow the old leader for a moment. It never heard `intact`, so it

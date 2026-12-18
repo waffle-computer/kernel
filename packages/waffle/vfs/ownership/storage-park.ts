@@ -220,6 +220,8 @@ export class StoragePark {
     const delay = unsaved ? PARK_UNSAVED_RETRY_MS : PARK_RETRY_MS
     await pause(delay, cancelled)
     if (cancelled.aborted) return
+    // Firefox cannot finish clearing the site while a volume waits for a file. Its check ends that.
+    for (const { disk } of this.parkable()) void disk.check().catch(() => {})
     await whenSettled(
       this.parkable().map((volume) => volume.driver.sync(0n)),
       cancelled,

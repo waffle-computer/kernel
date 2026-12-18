@@ -481,8 +481,8 @@ export class OpfsIoWorkerEngine {
 
   /**
    * Fail with `STORAGE_LOST` unless the open volume's `meta` is still the file it holds open.
-   * Runs before every checkpoint and before any request resolves a name in the volume directory,
-   * so nothing is written, created or removed under a directory that replaced it.
+   * Runs for a storage check, before every checkpoint and before any request resolves a name in the
+   * volume directory, so nothing is written, created or removed under a directory that replaced it.
    */
   private async verifyStorage(): Promise<void> {
     if (await this.storageMoved()) throw this.loseStorage()
@@ -538,7 +538,7 @@ export class OpfsIoWorkerEngine {
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.CHECK:
-        await this.loseIfMoved()
+        await this.verifyStorage()
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
         return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])

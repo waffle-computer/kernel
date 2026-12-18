@@ -35,21 +35,32 @@ import { verifyElections } from "./fixtures/storage-root-election.js"
 
 /** What a Chromium clear deletes, as `Storage.clearDataForOrigin` takes it. */
 const CHROMIUM_CLEARS = Object.freeze({
-  "files only": "file_systems",
+  FILES: "file_systems",
   /** What the developer tools' "Clear site data" button sends. */
-  "developer tools":
+  DEVELOPER_TOOLS:
     "cookies,file_systems,indexeddb,local_storage,shader_cache,websql,service_workers,cache_storage,interest_groups,shared_storage,storage_buckets",
-  "every type": "all",
+  EVERY_TYPE: "all",
 })
+
+/** What every OPFS create answers in a Chromium site that a clear broke. */
+const BROKEN_SITE =
+  "(InvalidStateError: An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.)"
 
 /** Hang cap for one clear, and for closing one page. */
 const CLEAR_CAP_MS = 90_000
 
 type EngineName = keyof typeof engines
-type Clear = (context: BrowserContext, page: Page, origin: string) => Promise<void>
+type ClearCall = (context: BrowserContext, page: Page, origin: string) => Promise<void>
+
+interface Clear {
+  readonly name: string
+  readonly run: ClearCall
+  /** It can meet a call of the open page halfway and break the site's OPFS until another clear. */
+  readonly canBreak: boolean
+}
 
 /** A clear that a response header asks for, which every engine carries out. */
-const clearByHeader: Clear = async (_context, page) => {
+const clearByHeader: ClearCall = async (_context, page) => {
   const status = await page.evaluate(
     async (path) => (await fetch(path)).status,
     CLEAR_SITE_DATA_PATH,
@@ -58,12 +69,25 @@ const clearByHeader: Clear = async (_context, page) => {
 }
 
 const clearByDevTools =
-  (storageTypes: string): Clear =>
+  (storageTypes: string): ClearCall =>
   async (context, page, origin) => {
     const cdp = await context.newCDPSession(page)
     await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes })
     await cdp.detach()
   }
+
+const HEADER_RUN: Clear = { name: "response header", run: clearByHeader, canBreak: false }
+
+const CHROMIUM_RUNS: readonly Clear[] = [
+  { ...HEADER_RUN, canBreak: true },
+  { name: "files only", run: clearByDevTools(CHROMIUM_CLEARS.FILES), canBreak: false },
+  {
+    name: "developer tools",
+    run: clearByDevTools(CHROMIUM_CLEARS.DEVELOPER_TOOLS),
+    canBreak: false,
+  },
+  { name: "every type", run: clearByDevTools(CHROMIUM_CLEARS.EVERY_TYPE), canBreak: true },
+]
 
 /** Every case opens the same workspace, so a path left locked by one fails the next. */
 const WORKSPACE = "cleared-site"
@@ -71,8 +95,12 @@ const WORKSPACE = "cleared-site"
 interface Site {
   readonly context: BrowserContext
   readonly origin: string
+  readonly canBreak: boolean
   clear(page: Page): Promise<void>
 }
+
+/** How often a clear broke the site and a second one was needed, in this run. */
+let brokenSites = 0
 
 function closePage(page: Page): Promise<void> {
   return within(page.close(), CLEAR_CAP_MS, "closing a page")
@@ -135,8 +163,9 @@ async function busyThenReloaded(site: Site): Promise<void> {
 }
 
 /**
- * `page`, reloaded, leads. When the clear met one of the old page's calls halfway, Chromium fails
- * every OPFS create of the site afterwards, which a second clear ends.
+ * `page`, reloaded, leads. When a Chromium clear of every storage type met one of the old page's
+ * calls halfway, the site's OPFS creates all fail afterwards, which a second clear ends. That is
+ * the only failure a second clear may hide.
  */
 async function leadOrClearAgain(site: Site, page: Page): Promise<Page> {
   await joinNamed(await reload(site, page), WORKSPACE)
@@ -147,8 +176,8 @@ async function leadOrClearAgain(site: Site, page: Page): Promise<Page> {
     "the reloaded page leads or fails",
   )
   if (state.role === PresenceRole.Leader) return page
-  assert(error?.includes("data is cleared again"), `The reloaded page did not lead: ${error}`)
-  console.log("The clear broke the site's OPFS; clearing it again")
+  assert(site.canBreak && error?.includes(BROKEN_SITE), `The reloaded page did not lead: ${error}`)
+  brokenSites += 1
   await site.clear(page)
   return lead(await reload(site, page))
 }
@@ -226,14 +255,14 @@ async function verifyClear(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
   engine: EngineName,
-  name: string,
-  clear: Clear,
+  { name, run: clear, canBreak }: Clear,
 ): Promise<void> {
   const profile = await lifecycle.directory(lifecycle.scratch, `${engine}-cleared-site-`)
   const context = await lifecycle.persistent(engine, profile)
   const site: Site = {
     context,
     origin,
+    canBreak,
     clear: (page) => within(clear(context, page, origin), CLEAR_CAP_MS, "clearing the site"),
   }
   try {
@@ -262,10 +291,10 @@ async function runEngine(
     const elections = await verifyElections(page, ELECTION_WORKER)
     console.log(`PASS ${engine} ${browser.version()}: ${elections} storage root elections agree`)
   })
-  await verifyClear(lifecycle, origin, engine, "response header", clearByHeader)
-  if (engine !== "chromium") return
-  for (const [name, types] of Object.entries(CHROMIUM_CLEARS))
-    await verifyClear(lifecycle, origin, engine, name, clearByDevTools(types))
+  const clears = engine === "chromium" ? CHROMIUM_RUNS : [HEADER_RUN]
+  for (const clear of clears) await verifyClear(lifecycle, origin, engine, clear)
+  if (engine === "chromium")
+    console.log(`${engine}: ${brokenSites} of ${clears.length} busy pages needed a second clear`)
 }
 
 const ELECTION_WORKER = "/election-worker.js"

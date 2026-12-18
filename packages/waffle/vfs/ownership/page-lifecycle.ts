@@ -78,8 +78,8 @@ export interface StorageParkParticipant {
   /** Commit everything acknowledged so far. */
   checkpoint(): Promise<unknown>
   /**
-   * Read whether its storage is still its own, changing nothing. Storage that is gone ends the
-   * filesystem, as any use that finds it gone does.
+   * Read that its storage is still its own, changing nothing, and reject unless it could. Storage
+   * that is gone ends the filesystem, as any use that finds it gone does.
    */
   check(): Promise<void>
   /**
@@ -136,7 +136,7 @@ export class PageLifecycle {
 
   /**
    * Have every registered filesystem that is open read whether its storage is still its own, and
-   * answer whether some are open and none found it gone. Observers hear of one that lost it.
+   * answer whether some are open and every one read its own. Observers hear of one that lost it.
    */
   async checkStorage(): Promise<boolean> {
     const open = Array.from(this.participants.keys()).filter((each) => !each.starting())

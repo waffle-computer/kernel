@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
   DISKFS_OPFS_ROOT,
   ensureStorageRoot,
   findStorageRoot,
   STORAGE_ROOT_MARK,
+  type StorageRoot,
   WORKSPACE_CATALOG_DIR,
 } from "../vfs/diskfs/opfs-layout.js"
 import { createBrowserWorkspacesApi } from "../vfs/public/browser-workspaces.js"
@@ -129,11 +130,49 @@ test("an election that never succeeds ends with the browser's error", async () =
   expect(await directories()).toEqual([])
 })
 
-test("the volumes' directory of a cleared root is not made again", async () => {
-  const root = await ensureStorageRoot(CONTEXT)
-  storage.opfs.evict(root.disks)
-  await expect(root.openDisks(true)).rejects.toThrow("not found")
-  expect(await directories()).toEqual([])
+test("an election gives way to storage an older page makes while it runs", async () => {
+  storage.hooks.onGetDirectory = (path) => {
+    if (!path.startsWith(`${DISKFS_OPFS_ROOT}-`)) return
+    storage.hooks.onGetDirectory = undefined
+    storage.opfs.addDirectory(DISKFS_OPFS_ROOT)
+  }
+  expect((await ensureStorageRoot(CONTEXT)).disks).toBe(DISKFS_OPFS_ROOT)
+  expect(await directories()).toEqual([DISKFS_OPFS_ROOT])
+})
+
+/** The two directories of a root, and how each is opened. */
+const HALVES = [
+  ["volumes", (root: StorageRoot) => root.openDisks(true)],
+  ["catalog", (root: StorageRoot) => root.openCatalog(true)],
+] as const
+
+describe.each(HALVES)("the %s' directory", (half, open) => {
+  const name = half === "volumes" ? DISKFS_OPFS_ROOT : WORKSPACE_CATALOG_DIR
+  const other = half === "volumes" ? WORKSPACE_CATALOG_DIR : DISKFS_OPFS_ROOT
+
+  test("is not made again once a clear removed it, with or without a suffix", async () => {
+    for (const plain of [[], [name], [name, other]]) {
+      storage.opfs.clearBucket()
+      for (const dir of plain) storage.opfs.addDirectory(dir)
+      const root = await ensureStorageRoot(CONTEXT)
+      storage.opfs.clearBucket()
+      await expect(open(root)).rejects.toThrow("not found")
+      expect(await directories()).toEqual([])
+    }
+  })
+
+  test("is made beside the other one without a suffix, unless a clear removed that", async () => {
+    storage.opfs.addDirectory(other)
+    await open(await ensureStorageRoot(CONTEXT))
+    expect(await directories()).toEqual([name, other].toSorted())
+
+    storage.opfs.clearBucket()
+    storage.opfs.addDirectory(other)
+    const root = await ensureStorageRoot(CONTEXT)
+    storage.opfs.clearBucket()
+    await expect(open(root)).rejects.toThrow("not found")
+    expect(await directories()).toEqual([])
+  })
 })
 
 test("pages that elect at the same time, with no lock, end with one root", async () => {

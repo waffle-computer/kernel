@@ -46,8 +46,10 @@ is nothing to wait for: a clear deletes the directories, so the next page finds 
 ones. One suffix covers both directories, so pages agree on one thing only.
 
 Storage from before the suffix has the plain names. It counts as a root with an empty suffix, so
-those workspaces open where they are. A root with a suffix wins over it, because only a page that
-still runs an earlier version can make the plain one beside it.
+those workspaces open where they are. A root with a suffix always wins over it. Both exist only when
+a page that still runs an earlier version makes the plain one after the election. What that page
+saves there is hidden once the site runs a version with suffixes again. Letting the plain root win
+instead would hide the work saved under the suffix, so one of the two has to lose.
 
 Two pages can need a root at the same moment, and after a clear of every storage type Chromium gives
 old and new pages separate Web Locks, so no lock can decide. Listing again and taking the first name
@@ -62,9 +64,21 @@ removed candidate back. Pages that get in each other's way try again after a ran
 20 ms. A candidate whose page closed before marking it holds nothing, and the next election removes
 it.
 
-Only an election creates a directory that has a suffix. An open that a clear overtakes finds it gone
-and fails. In WebKit a volume open in that moment can bring the directory back without its mark. No
-page uses it.
+An election also gives way to an earlier version. If the plain directories appear by the time a page
+lists the other candidates, it drops its own and uses them, so work saved there stays visible. Only
+the moment between that listing and the mark is left, which no check can close: an earlier version
+takes no part in the election.
+
+Opening a root never creates a directory that existed when the page found the root. If a clear
+removed it meanwhile, the open fails. Creating it again would save files where no later page looks,
+or, without a suffix, use the paths that may be locked. Only the half of the pair that was missing is
+created, and it is removed again if the other half has gone by then. In WebKit, creating a volume's
+directory also creates a missing parent, so a volume open that a clear overtakes could still bring
+the parent back without its mark. Only the page that opened it would then use it. This did not happen
+in 250 rounds of clearing WebKit and Firefox during an open.
+
+An election removes only empty directories. One with files but no mark is never used, and it stays
+until the next clear.
 
 ## Consequences
 
