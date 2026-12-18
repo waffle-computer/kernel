@@ -64,6 +64,7 @@ import {
   ReplacementPhase,
   ResolutionPhase,
   releaseKeptDownload,
+  settleKeptDownload,
   createProcessImage,
   retainReplacementCleanup,
 } from "./table.js"
@@ -857,9 +858,12 @@ export class ProcessSupervisor {
       keepDownload: () => {
         if (replacement.resolution !== ResolutionPhase.RUNNING) return undefined
         replacement.resolution = ResolutionPhase.KEPT
-        return () => {
-          replacement.resolution = ResolutionPhase.SETTLED
-          stopResolving()
+        return {
+          executable: replacement.request.executable,
+          release: () => {
+            replacement.resolution = ResolutionPhase.SETTLED
+            stopResolving()
+          },
         }
       },
       install: (successor) => {
@@ -970,8 +974,8 @@ export class ProcessSupervisor {
       const resolved = await resolution.finally(() => {
         const kept = replacement.resolution === ResolutionPhase.KEPT
         replacement.resolution = ResolutionPhase.SETTLED
-        // With its program or a refusal known, nothing is left to keep for a later exec.
-        if (kept || this.replacementActive(record, replacement)) releaseKeptDownload(record)
+        if (kept || this.replacementActive(record, replacement))
+          settleKeptDownload(record, replacement.request.executable)
       })
       adoptLease(resolved.lease)
       active()

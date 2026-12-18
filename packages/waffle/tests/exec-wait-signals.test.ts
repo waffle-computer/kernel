@@ -115,6 +115,8 @@ async function waitingExec(
   const downloads: AbortSignal[] = []
   const requested = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
+  const arrival = Promise.withResolvers<void>()
+  const wrapUp = Promise.withResolvers<void>()
   runtime.filesystem.registerLazyPaths({ paths: [TARGET] }, async (path, signal) => {
     downloads.push(signal)
     requested.resolve()
@@ -123,6 +125,8 @@ async function waitingExec(
     )
     await Promise.race([finish.promise, gone])
     await runtime.filesystem.writeFile(path, arrived, { mode: 0o755 })
+    arrival.resolve()
+    await wrapUp.promise
   })
   let output = ""
   const child = runtime.spawn("/bin/execer", [], {
@@ -136,7 +140,16 @@ async function waitingExec(
     await until(() => output.length > before, "the handler to run")
   }
   const exit = async () => (await child.result).exit
-  return { runtime, child, downloads, finish: () => finish.resolve(), deliver, exit }
+  /** The file arrives. The download itself ends with `wrapUp`. */
+  const arrive = () => {
+    finish.resolve()
+    return arrival.promise
+  }
+  const end = () => {
+    finish.resolve()
+    wrapUp.resolve()
+  }
+  return { runtime, child, downloads, arrive, finish: end, deliver, exit }
 }
 
 const cleanup: (() => Promise<void>)[] = []
@@ -201,6 +214,16 @@ test("SIGINT still ends an exec that went on after another signal", async () => 
   await waiting.deliver(Signal.SIGINT)
   expect(await waiting.exit()).toMatchObject({ kind: "exited", code: HANDLED_EXIT })
   await until(() => waiting.downloads[0]!.aborted, "the download to stop")
+}, 30_000)
+
+test("an exec that finds the file lets the download finish", async () => {
+  const waiting = await waitingExec([handles(Signal.SIGCHLD)])
+  await waiting.deliver(Signal.SIGCHLD)
+  await waiting.arrive()
+  await waiting.deliver(Signal.SIGCHLD)
+  expect(await waiting.exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
+  expect(waiting.downloads.map(({ aborted }) => aborted)).toEqual([false])
+  waiting.finish()
 }, 30_000)
 
 test("a download another process waits for outlives the exec that let go of it", async () => {

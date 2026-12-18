@@ -51,18 +51,34 @@ export interface ProcessImage {
   readonly revocations: Set<() => void>
 }
 
+/** The download a withdrawn exec left running for the exec that follows it. */
+export interface KeptDownload {
+  readonly executable: string
+  release(): void
+}
+
+/** Let go of the download a withdrawn exec of `record` left running, if it did. */
+export function releaseKeptDownload(record: ProcessRecord): void {
+  const kept = record.keptDownload
+  record.keptDownload = undefined
+  kept?.release()
+}
+
+/**
+ * An exec of `executable` knows its program, or that it is refused. Its file can arrive before the
+ * page is done with the download, for example while it installs more files. That download then ends
+ * by itself. One for another program is no longer wanted.
+ */
+export function settleKeptDownload(record: ProcessRecord, executable: string): void {
+  if (record.keptDownload?.executable === executable) record.keptDownload = undefined
+  else releaseKeptDownload(record)
+}
+
 /**
  * Join one exec cleanup into the record's retirement. A failure is sticky: a later exec, whether
  * it succeeds or is refused, cannot replace an earlier cleanup that failed, so retirement
  * reports it the same way whatever the source did after it.
  */
-/** Let go of the download a withdrawn exec of `record` left running, if it did. */
-export function releaseKeptDownload(record: ProcessRecord): void {
-  const release = record.keptDownload
-  record.keptDownload = undefined
-  release?.()
-}
-
 export function retainReplacementCleanup(record: ProcessRecord, cleanup: Promise<void>): void {
   const earlier = record.replacementCleanup
   const joined = earlier ? Promise.allSettled([earlier, cleanup]).then(throwFirstFailure) : cleanup
@@ -110,8 +126,7 @@ export interface ProcessRecord {
   commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
-  /** Lets go of the download a withdrawn exec left running for the exec that follows it. */
-  keptDownload?: () => void
+  keptDownload?: KeptDownload
   replacementCleanup?: Promise<void>
   /** The image one exec is staging to replace, until that exec begins or rolls back. */
   staging?: ProcessImage
@@ -194,7 +209,7 @@ export interface ProcessReplacement {
   claim(): boolean
   resolution: (typeof ResolutionPhase)[keyof typeof ResolutionPhase]
   /** Let the resolution outlive this replacement. Returns its release, unless it has settled. */
-  keepDownload(): (() => void) | undefined
+  keepDownload(): KeptDownload | undefined
   install(successor: ProcessImage): boolean
   discard(): Promise<void>
   cancel(error?: unknown): Promise<void>
