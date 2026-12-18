@@ -22,8 +22,9 @@ export const TEST_HANG_CAP_FLAG = `--timeout=${TEST_HANG_CAP_MS}`
 const TEST_GC_ENV = { BUN_JSC_numberOfGCMarkers: "1" } as const
 
 /**
- * The environment of a test run, which the Bun processes its tests start inherit. `bun run test`
- * and CI's `tooling/test-stall/reporter.ts` both use this. A value that `env` already has wins.
+ * The environment of a test run, which the Bun processes its tests start inherit. `bun run test`,
+ * CI's `tooling/test-stall/reporter.ts` and the libc suite use this. A value that `env` already
+ * has wins.
  */
 export function testProcessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...TEST_GC_ENV, ...env }
