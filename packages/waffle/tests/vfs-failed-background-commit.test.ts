@@ -23,6 +23,8 @@ import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
 const LIMIT_MS = 5_000
+/** How long after a change the kernel commits it in the background. */
+const BACKGROUND_COMMIT_MS = 40
 const FULL = "storage is full"
 const ENOSPC = { errno: Errno.ENOSPC, message: FULL }
 /** What a disposal hears of `workspace`, whose writes it could not save. */
@@ -295,6 +297,86 @@ test("a write the browser cuts short for its quota is ENOSPC", async () => {
   expect(await read(root, "a.txt")).toBe(NEW)
   await root.close()
   expect(await told(filesystem.dispose())).toBe(OK)
+})
+
+test("a detached volume's writes are saved in the background", async () => {
+  const { filesystem, mount, root, free, reread } = await opfsStorage().then(withRoot)
+  const file = await root.open("a.txt", { access: "readwrite", create: true })
+  await root.sync()
+  expect(await told(filesystem.mounts.unmount(mount, { detach: true }))).toBe(OK)
+  // The detach is a change too, and starts a background commit while the disk is still mounted.
+  await Bun.sleep(5 * BACKGROUND_COMMIT_MS)
+  const landed = free()
+  await file.write(enc.encode(NEW))
+  // Only the background commit can land this while the file stays open.
+  expect(await told(landed)).toBe(OK)
+  await file.close()
+  await root.close()
+  expect(await told(filesystem.dispose())).toBe(OK)
+  expect(await reread("a.txt")).toBe(NEW)
+})
+
+describe("the last close of a detached volume and a sync of every filesystem at once", () => {
+  async function lastClose() {
+    const storage = await opfsStorage().then(withRoot)
+    const { filesystem, mount, root } = storage
+    const file = await root.open("a.txt", { access: "readwrite", create: true })
+    await root.sync()
+    await root.close()
+    expect(await told(filesystem.mounts.unmount(mount, { detach: true }))).toBe(OK)
+    return { ...storage, file }
+  }
+
+  test("fail with the cause when the last commit finds no room", async () => {
+    const { filesystem, workspace, file, fill } = await lastClose()
+    void fill()
+    await file.write(enc.encode(NEW))
+    const closing = told(file.close())
+    expect(await told(filesystem.sync())).toEqual(ENOSPC)
+    expect(await closing).toEqual(ENOSPC)
+    // Nothing waits anymore, so a later sync has nothing to report. Disposal still does.
+    expect(await told(filesystem.sync())).toBe(OK)
+    expect(await told(filesystem.dispose())).toEqual(unsaved(workspace))
+  })
+
+  test("succeed only once the last commit has landed", async () => {
+    const { filesystem, file, free, reread } = await lastClose()
+    let saved = false
+    void free().then(() => (saved = true))
+    await file.write(enc.encode(NEW))
+    const closing = told(file.close())
+    expect(await told(filesystem.sync())).toBe(OK)
+    expect(saved).toBe(true)
+    expect(await closing).toBe(OK)
+    expect(await told(filesystem.dispose())).toBe(OK)
+    expect(await reread("a.txt")).toBe(NEW)
+  })
+})
+
+test.each([
+  { when: "marks a volume as changed", savedBefore: false },
+  { when: "publishes a root", savedBefore: true },
+])("a commit the browser cuts short as it $when is ENOSPC", async ({ savedBefore }) => {
+  const { filesystem, browser, root } = await opfsStorage().then(withRoot)
+  const save = (operation: string) =>
+    root.replaceSymlink("link", operation, { operation, durability: "durable" })
+  // The first change since the volume was opened also writes a token of the new owner.
+  if (savedBefore) await save("before")
+  browser.hooks.writesNothing = (name) => name === DISKFS_OPFS_META
+  expect(await told(save("full"))).toMatchObject({ errno: Errno.ENOSPC })
+  browser.hooks.writesNothing = undefined
+  await root.close()
+  await told(filesystem.dispose())
+})
+
+test("a workspace list entry the browser cuts short for its quota is ENOSPC", async () => {
+  const browser = withBrowserStorage()
+  browser.hooks.writesNothing = () => true
+  expect(await told(createBrowserWorkspacesApi().create({ name: "full" }))).toMatchObject({
+    errno: Errno.ENOSPC,
+  })
+  browser.hooks.writesNothing = undefined
+  expect(await told(createBrowserWorkspacesApi().create({ name: "full" }))).toBe(OK)
 })
 
 test("a disposal names every workspace it could not save", async () => {

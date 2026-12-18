@@ -643,6 +643,12 @@ export interface FilesystemDriver {
   statfs?(inode: InodeId): Promise<FilesystemUsage>
 
   release(): Promise<void>
+
+  /**
+   * For a driver whose release makes a last commit: resolves once that commit has landed or failed,
+   * with why writes the driver took may be lost, also when an earlier fault left nothing to try.
+   */
+  whenLastCommitted?(): Promise<readonly unknown[]>
 }
 
 /**
