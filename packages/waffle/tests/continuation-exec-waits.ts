@@ -54,7 +54,7 @@ export const execWaitCases: readonly ContinuationCase[] = waits.map((wait) => ({
   name: "threaded " + wait.name,
   async run(host) {
     const guest = threadedHost(host)
-    const result = await withContinuation(guest, async (runtime) => {
+    await withContinuation(guest, async (runtime) => {
       const { filesystem } = runtime
       let input!: ReadableStreamDefaultController<Uint8Array>
       const stdin = new ReadableStream<Uint8Array>({ start: (opened) => void (input = opened) })
@@ -79,12 +79,11 @@ export const execWaitCases: readonly ContinuationCase[] = waits.map((wait) => ({
       })
       command = runtime.spawn(CONTINUATION_PATH, [wait.name], { stdin })
       const ended = await bounded(command.result, CONTINUATION_DEADLINE_MS, wait.name)
+      assertContinuationSuccess(wait.name, ended)
       check(
-        requests.length === wait.requests && requests[0]!.aborted === Boolean(wait.ends),
-        `${wait.name} asked for its program ${requests.length} times`,
+        requests.length === wait.requests && requests[0]?.aborted === Boolean(wait.ends),
+        `${wait.name} asked ${requests.length} times, first let go: ${requests[0]?.aborted}`,
       )
-      return ended
     })
-    assertContinuationSuccess(wait.name, result)
   },
 }))

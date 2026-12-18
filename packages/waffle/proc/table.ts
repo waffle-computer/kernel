@@ -52,7 +52,7 @@ export interface ProcessImage {
 }
 
 /** The download a withdrawn exec left running for the exec that follows it. */
-export interface KeptDownload {
+interface KeptDownload {
   readonly executable: string
   release(): void
 }

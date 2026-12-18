@@ -220,7 +220,8 @@ test("an exec that finds the file lets the download finish", async () => {
   const waiting = await waitingExec([handles(Signal.SIGCHLD)])
   await waiting.deliver(Signal.SIGCHLD)
   await waiting.arrive()
-  await waiting.deliver(Signal.SIGCHLD)
+  // The exec may have found the file by itself. Then the new program ignores the signal.
+  await waiting.child.signal(Signal.SIGCHLD)
   expect(await waiting.exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
   expect(waiting.downloads.map(({ aborted }) => aborted)).toEqual([false])
   waiting.finish()
