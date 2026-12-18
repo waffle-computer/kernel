@@ -1,5 +1,6 @@
 import { isInstance } from "../../proc/intrinsics/core.js"
 import { EBADF, ENOTCAPABLE } from "../control/errno.js"
+import { leftHandler } from "../control/handler-error.js"
 import {
   MAX_REPLACEMENTS_FOLLOWED,
   type Descriptor,
@@ -55,7 +56,8 @@ export function withDescriptor<T>(
     try {
       return table.withGrantRights([{ entry: selected, right, anyOf }], () => run(selected))
     } catch (error) {
-      if (!isInstance(error, DescriptorSlotChanged)) throw error
+      // What left a signal handler is never this call's own refusal, whatever its class.
+      if (leftHandler(error) || !isInstance(error, DescriptorSlotChanged)) throw error
       entry = table.reselect(fd, selected)
     }
   }

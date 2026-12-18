@@ -1,10 +1,18 @@
 import { expect, test } from "bun:test"
 import { EBADF, EINTR, ESTALE, SUCCESS } from "../core/control/errno.js"
-import { SignalDispatchKind, type SignalDispatcherHandle } from "../core/control/signal-restart.js"
+import { recordHandlerError } from "../core/control/handler-error.js"
+import {
+  RestartClass,
+  RestartError,
+  runInterruptibleImport,
+  SignalDispatchKind,
+  type SignalDispatcherHandle,
+} from "../core/control/signal-restart.js"
 import { descriptorHandle } from "../core/descriptor-binding.js"
 import { MAX_REPLACEMENTS_FOLLOWED } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
+import { DescriptorSlotChanged } from "../core/relay/endpoint.js"
 import { RIGHTS_ALL, RIGHT_FD_READ } from "../core/rights.js"
 import { withDescriptor } from "../core/wasi/descriptor-call.js"
 import {
@@ -580,6 +588,67 @@ test("an interrupted epoll_pwait does not move to the epoll another thread put t
     expect(held).toEqual([false])
   })
 })
+
+/** A dispatcher whose handler throws `error`, as the real one records and rethrows it. */
+function throwingDispatcher(error: unknown): SignalDispatcherHandle {
+  return {
+    hasDispatcher: true,
+    dispatchPendingSignals: () => {
+      recordHandlerError(error)
+      throw error
+    },
+    dispatchAfterEffect() {},
+  }
+}
+
+for (const [name, error] of [
+  ["a trap", new WebAssembly.RuntimeError("unreachable")],
+  ["a replaced descriptor's own error", new DescriptorSlotChanged()],
+] as const) {
+  test(`${name} that leaves a handler leaves the interrupted call and repeats nothing`, () => {
+    withSiblingKernelLanes(guest, (a, b) => {
+      const epoll = runEpollCreate1(eventHost(a), 0)
+      // Before B looks the epoll up, so that B's table knows how to open event descriptors.
+      const hostB = eventHost(b, () => requestSignal(signals, Signal.SIGUSR1))
+      const dispatcher = throwingDispatcher(error)
+      let attempts = 0
+      const interrupted = () => {
+        attempts++
+        return runInterruptibleImport<number>(
+          dispatcher,
+          () => {
+            throw new RestartError(RestartClass.NOHAND)
+          },
+          () => -EINTR,
+        )
+      }
+      const { descriptors } = b.wasi
+      const entry = descriptors.get(epoll)!
+      expect(thrownBy(() => withDescriptor(descriptors, epoll, 0n, interrupted))).toBe(error)
+      expect(thrownBy(() => descriptors.withReplacements(epoll, interrupted))).toBe(error)
+      expect(attempts).toBe(2)
+      expect(descriptors.peek(epoll)).toBe(entry)
+
+      const { signals } = hostB().signalView
+      const { signalState, interrupt } = signals
+      setSignalDisposition(signalState, Signal.SIGUSR1, SignalDisposition.HANDLE, interrupt)
+      const backend = { ...hostB().signalBackend, dispatcher: dispatcher as SignalDispatcher }
+      const host = { ...hostB(), signalBackend: backend }
+      const wait = () => runEpollPwait(() => host, epoll, EVENTS_OUT, 1, -1n, 0, COUNT_OUT)
+      expect(thrownBy(wait)).toBe(error)
+      expect(descriptors.peek(epoll)).toBe(entry)
+    })
+  })
+}
+
+function thrownBy(action: () => unknown): unknown {
+  try {
+    action()
+  } catch (error) {
+    return error
+  }
+  throw new Error("nothing was thrown")
+}
 
 test("a blocked eventfd read keeps its eventfd after another thread puts one there", () => {
   withSiblingKernelLanes(guest, (a, b) => {

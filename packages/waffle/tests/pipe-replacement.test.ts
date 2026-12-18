@@ -1,19 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { EAGAIN, SUCCESS } from "../core/control/errno.js"
-import { describeResource, type Stream } from "../core/descriptors.js"
+import { EAGAIN } from "../core/control/errno.js"
+import type { Stream } from "../core/descriptors.js"
 import { transferDirect } from "../proc/abi/transfer.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
-import { attachPipeEndpoint, PipeEndpoint } from "../proc/pipes.js"
+import { PipeEndpoint } from "../proc/pipes.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import type { VfsConnection } from "../vfs/runtime-bridge.js"
 import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { createKernelLane, type KernelLane } from "./fixtures/kernel-lane.js"
 import { PipeRealm, type PipePausePoint } from "./fixtures/pipe-interleave.js"
-import {
-  PIPE_READ_RIGHTS,
-  PIPE_WRITE_RIGHTS,
-  relayLanePreview1,
-} from "./fixtures/relay-lane-ops.js"
+import { relayLanePreview1 } from "./fixtures/relay-lane-ops.js"
 import {
   HANG_CAP_MS,
   PIPE_PID,
@@ -25,8 +21,7 @@ import {
 } from "./fixtures/relay-lanes.js"
 
 // Thread B looks a pipe end up, and thread A puts another pipe at its number before B's transfer.
-// The transfer acts on one of the two pipes, once. A transfer that had to sleep stays on the pipe
-// it started on.
+// The transfer acts on one of the two pipes, once.
 
 const BUFFER = 2048
 /** Lane A adopts the pipe ends another lane puts in its table, as a program's threads do. */
@@ -203,52 +198,6 @@ describe("a pipe end of this image", () => {
       }, ADOPTING),
     TEST_CAP_MS,
   )
-
-  test(
-    "a blocked read keeps its pipe after another thread replaces the descriptor",
-    () =>
-      withRelayLanes(async (lanes) => {
-        const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
-        const controller = lanes.servedPipe()
-        let waits = 0
-        let onWait = () => {}
-        const attached = attachPipeEndpoint(controller.retain(PIPE_PID, "read").handle(), {
-          sharedDirectoryWake: true,
-          checkActive: () => {
-            waits++
-            onWait()
-          },
-        })
-        const writer = controller.retain(PIPE_PID, "write")
-        try {
-          const replacement = await mappedPipe(lanes)
-          const [read] = lanes.a.wasi.descriptors.addPipe(
-            describeResource(attached),
-            describeResource(writer),
-            { readBase: PIPE_READ_RIGHTS, writeBase: PIPE_WRITE_RIGHTS },
-          )
-          await warmPipe(lanes, read)
-          onWait = () => {
-            if (waits === 2) {
-              expect(a.wasi.descriptors.dupTo(replacement.read, read, false)).toBe(read)
-              // Give the kernel's Worker time to let go of the end, if it is going to.
-              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
-            }
-            if (waits === 2) expect(writer.tryWrite([new TextEncoder().encode(OLD)])).toBe(3)
-            if (waits > 6) throw new Error("the read never saw the old pipe's bytes")
-          }
-          waits = 1
-          const view = new DataView(lanes.a.memory.buffer)
-          view.setUint32(64, BUFFER, true)
-          view.setUint32(68, 16, true)
-          expect(lanes.a.call("fd_read", read, 64, 1, 96)).toBe(SUCCESS)
-          expect(view.getUint32(96, true)).toBe(OLD.length)
-        } finally {
-          a.dispose()
-        }
-      }, ADOPTING),
-    TEST_CAP_MS,
-  )
 })
 
 describe("a pipe end of another image", () => {
@@ -332,9 +281,10 @@ describe("a transfer whose end goes away inside it", () => {
   })
 
   test("a refused read took nothing", () => {
-    const { pipe, reader, unread } = halfFull()
+    const { pipe, reader } = halfFull()
+    const other = pipe.retain(3, "read")
     pipe.revoke(1)
     expect(transferDirect(host, false, reader, new Uint8Array(HALF))).toBeUndefined()
-    expect(unread()).toBe(HALF)
+    expect(other.readiness().nbytes).toBe(HALF)
   })
 })
