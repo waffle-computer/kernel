@@ -7,7 +7,8 @@ import {
   type DirectoryHandle,
 } from "../directory.js"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
-import { NO_THREAD } from "../directory/admission.js"
+import { directoryRow, NO_THREAD } from "../directory/admission.js"
+import { cpuAccount, handOverThreadCpuTime } from "../directory/cpu-time.js"
 import {
   ArbiterState,
   readArbiter,
@@ -362,9 +363,16 @@ export class OwnerThreads {
    * image of this exact incarnation can cross the boundary. The caller supplies no tid.
    * From this turn the process cells hold the caller's mask and pending signals, so a signal
    * sent before the commit meets the mask the new image starts with. `pending` is the set
-   * pending on a secondary caller itself.
+   * pending on a secondary caller itself. Only the exec that wins leaves its caller's
+   * `threadCpuMicros` to the new program, so a sibling that loses the race cannot overwrite it.
    */
-  sealExec(handle: DirectoryHandle, key: number, epoch: number, pending = 0n): void {
+  sealExec(
+    handle: DirectoryHandle,
+    key: number,
+    epoch: number,
+    pending = 0n,
+    threadCpuMicros: number,
+  ): void {
     const set = this.#processes.get(handle.pid)
     const caller = set?.images.get(key)
     const row = liveRow(handle)
@@ -390,6 +398,10 @@ export class OwnerThreads {
     // Only an exit followed by the row's collection can make this fail, so nothing is undone.
     if (controlCas(row.imageAdmission, 0, epoch, -epoch) !== epoch)
       throw new ProcessError(ProcessErrno.SRCH, "process has exited")
+    handOverThreadCpuTime(
+      cpuAccount(directoryRow(handle.directory, handle.slot), handle.pid),
+      threadCpuMicros,
+    )
     this.#copies.get(set)?.cancel()
     const { signals } = caller
     fenceSignalClaims(row.signals.signalState, signals && { mask: signals.mask, pending })

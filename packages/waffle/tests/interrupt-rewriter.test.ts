@@ -481,6 +481,7 @@ test("admits exact runtime_proc imports and rejects forged or malformed imports"
     ["waitid", type([0x7f, 0x7f, 0x7f, 0x7f], [0x7f])],
     ["release_start_status", type([0x7f], [0x7f])],
     ["wait_job", type([0x7f, 0x7f, 0x7f], [0x7f])],
+    ["children_cpu_time", type([0x7f], [0x7f])],
     ["kill", type([0x7f, 0x7f], [0x7f])],
     ["kill_job", type([0x7f, 0x7f], [0x7f])],
     ["probe_process", type([0x7f], [0x7f])],
