@@ -219,6 +219,7 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
   const originalThen = Promise.prototype.then
   const originalQueue = globalThis.queueMicrotask
   const originalTimeout = globalThis.setTimeout
+  const originalPost = MessagePort.prototype.postMessage
   const observed: string[] = []
   let news = 0
   // A pending check that commits forces the not-equal branch on every turn until it stops.
@@ -242,6 +243,10 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
       observed.push("setTimeout")
       return originalTimeout(...args)
     }) as typeof setTimeout
+    MessagePort.prototype.postMessage = function (this: MessagePort, message: unknown) {
+      observed.push("postMessage")
+      originalPost.call(this, message)
+    }
     host.attachNotifications(waitSet(cells).set, () => watches)
     host.onNews(() => news++)
     const settle = () => new Promise((resolve) => originalTimeout(resolve, 20))
@@ -255,9 +260,100 @@ test("onNews wait loops never hand their callbacks to guest-replaceable schedule
     replaceThen(originalThen)
     globalThis.queueMicrotask = originalQueue
     globalThis.setTimeout = originalTimeout
+    MessagePort.prototype.postMessage = originalPost
     host.dispose()
   }
   expect(commits).toBeLessThan(0)
   expect(news).toBe(1)
   expect(observed).toEqual([])
 })
+
+/** The ring's generation word, which every record changes. */
+const generationWord = (ring: SharedArrayBuffer) => new Int32Array(ring, 0, 1)
+
+function change(cells: Int32Array, index: number): void {
+  Atomics.add(cells, index, 1)
+  Atomics.notify(cells, index)
+}
+
+/** Both onNews loops: the word each one waits on, and a host whose loop watches it. */
+const newsLoops = [
+  {
+    name: "ring",
+    index: 0,
+    open() {
+      const ring = createRing()
+      return { host: new NetHost(ring, () => {}), cells: generationWord(ring) }
+    },
+  },
+  {
+    name: "filesystem",
+    index: 3,
+    open() {
+      const cells = counter()
+      const host = new NetHost(createRing(), () => {})
+      host.attachNotifications(waitSet(cells).set, () => readiness(cells, true))
+      return { host, cells }
+    },
+  },
+]
+
+for (const { name, index, open } of newsLoops) {
+  test(`onNews reports a ${name} change that arrives during its own callback`, async () => {
+    const { host, cells } = open()
+    const second = Promise.withResolvers<void>()
+    let news = 0
+    try {
+      host.onNews(() => {
+        news++
+        host.poll(0)
+        if (news === 1) change(cells, index)
+        if (news === 2) second.resolve()
+      })
+      change(cells, index)
+      await second.promise
+    } finally {
+      host.dispose()
+    }
+  })
+
+  test(`onNews gives its thread a task while every callback sees another ${name} change`, async () => {
+    const { host, cells } = open()
+    let passes = 0
+    let fired = false
+    const finished = Promise.withResolvers<void>()
+    try {
+      const timer = setTimeout(() => {
+        fired = true
+        finished.resolve()
+      }, 0)
+      host.onNews(() => {
+        // The changes end here, so a loop that never yields still comes back.
+        if (fired || ++passes >= 100_000) return finished.resolve()
+        change(cells, index)
+      })
+      change(cells, index)
+      await finished.promise
+      clearTimeout(timer)
+      expect(fired).toBe(true)
+    } finally {
+      host.dispose()
+    }
+  })
+
+  test(`disposing the host inside its ${name} callback leaves no waiter behind`, async () => {
+    const { host, cells } = open()
+    const called = Promise.withResolvers<void>()
+    let disposed = false
+    host.onNews(() => {
+      disposed = true
+      host.dispose()
+      called.resolve()
+    })
+    // A pending file watch calls back at once. Another change would end the waiter it must not leave.
+    if (!disposed) change(cells, index)
+    await called.promise
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(Atomics.notify(cells, index)).toBe(0)
+  })
+}

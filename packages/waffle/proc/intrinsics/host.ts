@@ -588,10 +588,3 @@ export function raceNativePromises<T>(a: Promise<T>, b: Promise<T>): Promise<T> 
     afterNativePromise(b, onResolve, onReject)
   })
 }
-
-const settledPromise = Promise.resolve()
-/** Run a private callback in a later microtask without a guest-replaceable scheduler. */
-export function afterMicrotask(callback: () => void): void {
-  // A throwing callback surfaces as an unhandled rejection, as queueMicrotask would report it.
-  void apply(promiseThenMethod, settledPromise, [callback])
-}

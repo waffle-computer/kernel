@@ -115,7 +115,6 @@ export {
   afterNativePromise,
   createDeferredVoid,
   raceNativePromises,
-  afterMicrotask,
   sharedArrayBufferMaxByteLength,
   sharedArrayBufferGrow,
   dataViewGetUint32,

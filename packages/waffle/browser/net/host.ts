@@ -1,6 +1,5 @@
 import { allocateSharedControl } from "../../memory/control.js"
 import {
-  afterMicrotask,
   afterNativePromise,
   atomicsAdd,
   atomicsLoad,
@@ -21,6 +20,8 @@ import {
   setDelete,
   setForEach,
 } from "../../proc/intrinsics.js"
+import { afterTask } from "../../proc/intrinsics/after-task.js"
+import type { WaitAsyncResult } from "../../proc/intrinsics/host.js"
 // Synchronous handle state for a guest networking bridge. Requests leave through the injected
 // sender; responses arrive through the shared ring. No guest-memory or engine bindings live here.
 
@@ -141,6 +142,15 @@ const decoder = new TextDecoder()
 const now = performance.now.bind(performance)
 // Private wait loops schedule through captured natives; their waits never reject.
 const ignore = () => {}
+
+/**
+ * Runs a wait loop's next turn. When the word changed before the wait, the turn gets its own task:
+ * on microtasks, a loop whose callback is slower than the changes would let no other task run.
+ */
+function continueAfter(wait: WaitAsyncResult, turn: () => void): void {
+  if (wait.async) afterNativePromise(wait.value, turn, ignore)
+  else afterTask(turn)
+}
 
 interface AttachedNotifications {
   readonly set: NotificationWaitSet
@@ -265,7 +275,7 @@ export class NetHost {
       this.watchRing(seen)
     }
     const waiting = this.ring.waitAsync(handled)
-    if (waiting) afterNativePromise(waiting, again, ignore)
+    if (waiting) continueAfter(waiting, again)
     else scheduleTimeout(again, 4)
   }
 
@@ -282,9 +292,7 @@ export class NetHost {
       if (this.notifications?.watches()?.pending()) this.newsCallback?.()
       // Disposing already settled this loop's waits; one armed after that would never end.
       if (this.disposed) return
-      const waiting = atomicsWaitAsync(word, WATCH_CELL_SEQ, seen)
-      if (waiting.async) afterNativePromise(waiting.value, turn, ignore)
-      else afterMicrotask(turn)
+      continueAfter(atomicsWaitAsync(word, WATCH_CELL_SEQ, seen), turn)
     }
     turn()
   }

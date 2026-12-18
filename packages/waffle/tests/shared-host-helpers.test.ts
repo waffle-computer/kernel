@@ -145,9 +145,9 @@ test("RingReader and RingWriter honor captured waitAsync and explicit null fallb
   try {
     const seen = reader.generation()
     const waiting = reader.waitAsync(seen)
-    expect(waiting).not.toBeNull()
+    expect(waiting?.async).toBe(true)
     await writer.write(1, 2, new Uint8Array([4, 5, 6]))
-    expect(await waiting).toBe("ok")
+    expect(await waiting?.value).toBe("ok")
     const records = reader.drain()
     expect(records).toHaveLength(1)
     expect(records[0]?.handle).toBe(1)
