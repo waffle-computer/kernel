@@ -18,6 +18,7 @@ import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { RUNTIME_FD_BASE } from "../core/fd-numbering.js"
 import { decodePathBytes } from "../core/path-bytes.js"
 import { normalize } from "../core/path.js"
+import { SLOT_CLOSED } from "../core/slot-closed.js"
 import {
   RIGHTS_ALL,
   RIGHTS_SET_MODE,
@@ -4237,8 +4238,8 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
       openSync() {
         return 3
       },
-      readSlot() {
-        return undefined
+      readSlotStatus() {
+        return SLOT_CLOSED
       },
       invokeSync(op: number) {
         if (op === VfsOpcode.OPENAT) return rootReply()

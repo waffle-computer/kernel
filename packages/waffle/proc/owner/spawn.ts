@@ -87,6 +87,7 @@ import {
   reserveSpawnStartReceipt,
   type SpawnStartReceiptStore,
 } from "./sigchld.js"
+import type { PendingSignals } from "./thread-signals/store.ts"
 import type { OwnerTimerStore } from "./timers.js"
 import type { ChangedLimits, OwnerLimits } from "./limits/store.js"
 import type { OwnerThreads } from "./threads.js"
@@ -129,6 +130,8 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
+  /** Every pending signal of the root whose siginfo the owner holds. */
+  readonly pendingSignals?: PendingSignals
   /** Every process's resource limits but `RLIMIT_NOFILE` (`limits/store.ts`). */
   readonly limits: OwnerLimits
   /** Thread membership, start permits and the main image of each process (`threads.ts`). */

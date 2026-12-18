@@ -9,7 +9,7 @@ import type { CommandScopes } from "./command-scopes.js"
 import type { ProcessContext } from "../../proc/types.js"
 import { ImagePhase, type ProcessTable } from "../../proc/table.js"
 import { readOutcome } from "../../proc/outcome.js"
-import { importsGpu } from "../../programs/preview1.js"
+import { importsGpu } from "../display/gpu-imports.js"
 import { bindGraphicsLaunch } from "../display/launch-retention.js"
 import {
   attachGrantThreadPort,

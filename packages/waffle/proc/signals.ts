@@ -54,14 +54,17 @@ export const SIGNAL_PENDING = 4
 export const SIGNAL_BLOCKED = 8
 /** Set by `confirmDirectoryProcess` before `confirmed = 1` so no publication CAS can match after exit confirmation or collection. */
 export const SIGNAL_SEALED = 16
-/** The process owner queues this pending signal's siginfo: a POSIX timer notification or a
- * `sigqueue` value (distinct from `SIGNAL_PENDING`, whose siginfo the cell itself implies). */
+/** The process owner holds this pending signal's siginfo, for the process or its main thread alone
+ * (distinct from `SIGNAL_PENDING`, whose siginfo the cell itself implies). Only the owner's store
+ * writes it (`PendingSignals`): a change that delivers or discards the signal reports it, and the
+ * bit goes once the owner has dropped the records. */
 export const SIGNAL_QUEUED_PENDING = 32
 /** Exec bars handler claims without closing the cell to new publications. */
 const SIGNAL_CLAIM_FENCED = 64
 /** ProcessOwner bars consuming a pre-published exit `SIGCHLD` before `confirmed = 1`. */
 const SIGNAL_CONFIRM_FENCED = 128
-const SIGNAL_DISPOSITION_PRESERVED = SIGNAL_BLOCKED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
+const SIGNAL_DISPOSITION_PRESERVED =
+  SIGNAL_BLOCKED | SIGNAL_QUEUED_PENDING | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
 export const SIGNAL_ANY_PENDING = SIGNAL_PENDING | SIGNAL_QUEUED_PENDING
 const DISPOSITION_MASK = 3
 /** Sentinel in `jobStopAck` while a memory-group member is parked inside native `Atomics.wait`. */
@@ -235,8 +238,9 @@ interface CellDelivery extends CellChange {
 }
 /**
  * `updateCell` for a change that can deliver the signal. When the updated cell meets
- * `claimsDefaultAction` or `claimsStopAction`, the same CAS consumes the delivery, so a delivery
- * authorizes at most one default action, and the caller gets it in `fatal` or `stop`. A change
+ * `claimsDefaultAction` or `claimsStopAction`, the same CAS consumes a standard delivery, so a
+ * delivery authorizes at most one default action, and the caller gets it in `fatal` or `stop`. The
+ * owner, the only one to deliver a queued one, then drops its records in the same turn. A change
  * that does not alter the cell delivers nothing: what an exec seal leaves pending and unblocked
  * stays there for the exec reset.
  */
@@ -252,7 +256,7 @@ function deliverCell(
     if (updated === previous) return { previous, next: previous, fatal: false, stop: false }
     const fatal = !protectedInit && claimsDefaultAction(signal, updated)
     const stop = !protectedInit && !fatal && claimsStopAction(signal, updated)
-    const next = fatal || stop ? updated & ~SIGNAL_ANY_PENDING : updated
+    const next = fatal || stop ? updated & ~SIGNAL_PENDING : updated
     // A claim can put back the very value it read. It still needs the CAS, which orders it
     // against every other writer of the cell.
     if (controlCasCommitted(state, signal, previous, next)) return { previous, next, fatal, stop }
@@ -275,14 +279,6 @@ export function clearQueuedPendingBit(
 ): void {
   updateCell(state, signal, (cell) => cell & ~SIGNAL_QUEUED_PENDING)
   if (interrupt) releaseHint(state, signal, interrupt)
-}
-/** Clear `SIGNAL_QUEUED_PENDING` across all signal cells (exec drops the owner's queued siginfo). */
-export function clearAllQueuedPendingBits(state: ControlCells, interrupt?: ControlCells): void {
-  for (let signal = 1; signal <= 64; signal++) {
-    if (!signalCell(signal)) continue
-    if ((controlLoad(state, signal) & SIGNAL_QUEUED_PENDING) === 0) continue
-    clearQueuedPendingBit(state, signal, interrupt)
-  }
 }
 /** Remove only this signal's wake hint, never a racing signal or KILL, then re-arm the hint for
  * any delivery still waiting. A publisher racing the clear retains its pending bit or wake. */
@@ -331,7 +327,7 @@ export function applySignalDisposition(
     throw new ProcessError(ProcessErrno.INVAL, "invalid signal disposition")
   }
   const kept = keepsPending(signal, disposition)
-    ? SIGNAL_ANY_PENDING | SIGNAL_DISPOSITION_PRESERVED
+    ? SIGNAL_PENDING | SIGNAL_DISPOSITION_PRESERVED
     : SIGNAL_DISPOSITION_PRESERVED
   const { fatal, stop } = deliverCell(state, signal, (previous) => disposition | (previous & kept))
   if (interrupt && disposition !== SignalDisposition.HANDLE) releaseHint(state, signal, interrupt)
@@ -414,8 +410,8 @@ export interface SignalMaskChange {
   readonly fatal: number
   /** Present when an unblocked default stop signal was consumed (and no fatal signal won). */
   readonly stop?: number
-  /** Signals whose `SIGNAL_QUEUED_PENDING` bit was cleared during this mask change. */
-  readonly clearedQueuedSignals?: readonly number[]
+  /** Queued signals this change unblocked without a handler: the owner drops their records. */
+  readonly consumedQueuedSignals?: readonly number[]
 }
 /**
  * Change the mask as sigprocmask's `how` asks and return the previous one. The CAS that
@@ -434,7 +430,7 @@ export function changeSignalMask(
   let previousMask = 0n,
     fatal = 0,
     stop = 0
-  let clearedQueuedSignals: number[] | undefined
+  let consumedQueuedSignals: number[] | undefined
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal)) continue
     const bit = signalBit(signal)
@@ -452,21 +448,23 @@ export function changeSignalMask(
       return blocked ? cell | SIGNAL_BLOCKED : unblockedCell(signal, cell)
     })
     if (previous & SIGNAL_BLOCKED) previousMask |= bit
-    if ((previous & SIGNAL_QUEUED_PENDING) !== 0 && (next & SIGNAL_QUEUED_PENDING) === 0) {
-      // Lazy: every sigprocmask runs this, and almost none clear a queued bit, so skip the array.
-      clearedQueuedSignals ??= []
-      clearedQueuedSignals.push(signal)
-    }
     if (claimsFatal) fatal ||= signal
     if (claimsStop) stop ||= signal
-    const unblocks = (previous & SIGNAL_BLOCKED) !== 0 && (next & SIGNAL_BLOCKED) === 0
-    if (unblocks && isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
+    if ((previous & SIGNAL_BLOCKED) === 0 || (next & SIGNAL_BLOCKED) !== 0) continue
+    if ((next & DISPOSITION_MASK) === SignalDisposition.HANDLE) {
+      if (isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
+      continue
+    }
+    if ((next & SIGNAL_QUEUED_PENDING) === 0) continue
+    // Lazy: every sigprocmask runs this, and almost none consume a queued signal.
+    consumedQueuedSignals ??= []
+    consumedQueuedSignals.push(signal)
   }
   return {
     previous: previousMask,
     fatal,
     ...(stop ? { stop } : {}),
-    ...(clearedQueuedSignals ? { clearedQueuedSignals } : {}),
+    ...(consumedQueuedSignals ? { consumedQueuedSignals } : {}),
   }
 }
 /** The signal's new blocked state, or undefined when this change leaves it alone. */
@@ -477,7 +475,7 @@ function blockedAfter(how: number, named: boolean): boolean | undefined {
 }
 function unblockedCell(signal: number, cell: number): number {
   const next = cell & ~SIGNAL_BLOCKED
-  return keepsPending(signal, next & DISPOSITION_MASK) ? next : next & ~SIGNAL_ANY_PENDING
+  return keepsPending(signal, next & DISPOSITION_MASK) ? next : next & ~SIGNAL_PENDING
 }
 /** Optional POSIX spawn signal attributes applied before child publication. */
 export interface SpawnSignalInit {
@@ -821,10 +819,15 @@ export function publishSignal(
   if (previous & SIGNAL_BLOCKED) return SignalAction.BLOCKED
   return disposition === SignalDisposition.HANDLE ? SignalAction.HANDLED : SignalAction.IGNORE
 }
+/** Whether a cell keeps a signal pending for the owner to hold its siginfo: blocked or handled. */
+function keepsQueued(cell: number): boolean {
+  return (cell & SIGNAL_BLOCKED) !== 0 || (cell & DISPOSITION_MASK) === SignalDisposition.HANDLE
+}
 /**
- * Publish one POSIX timer notification (`SIGNAL_QUEUED_PENDING`) through `deliverCell`.
- * Ignored and default-ignore dispositions take the rejection transition even when blocked
- * (`keepsPending` is false), matching POSIX/Linux `posix-timers.c`.
+ * Publish one POSIX timer expiry through `deliverCell`. `BLOCKED` or `HANDLED` sets
+ * `SIGNAL_QUEUED_PENDING`, and the owner's store adds the timer's record. An unblocked default
+ * takes its action in the same CAS without ever being queued, and an unblocked ignored signal is
+ * discarded.
  */
 export function publishTimerPendingBit(
   state: ControlCells,
@@ -838,14 +841,14 @@ export function publishTimerPendingBit(
     const disposition = cell & DISPOSITION_MASK
     if (disposition > SignalDisposition.HANDLE)
       throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
-    if (!keepsPending(signal, disposition)) return cell
-    return cell | SIGNAL_QUEUED_PENDING
+    if (keepsQueued(cell)) return cell | SIGNAL_QUEUED_PENDING
+    return keepsPending(signal, disposition) ? cell | SIGNAL_PENDING : cell
   })
   if (previous & SIGNAL_SEALED) return SignalAction.SEALED
   if (fatal) return SignalAction.DEFAULT
   if (stop) return SignalAction.STOP
-  if (!keepsPending(signal, previous & DISPOSITION_MASK)) return SignalAction.IGNORE
   if (previous & SIGNAL_BLOCKED) return SignalAction.BLOCKED
+  if (!keepsPending(signal, previous & DISPOSITION_MASK)) return SignalAction.IGNORE
   if (isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
   return SignalAction.HANDLED
 }
@@ -855,41 +858,52 @@ export const QueuedValueAction = objectFreeze({
   HANDLED: "handled",
   /** Queued while blocked: the owner keeps the value until a claim, wait or discard. */
   BLOCKED: "blocked",
-  /** Already pending: the pending set keeps its first delivery and drops this one. */
+  /** Already pending in that set, which keeps its first delivery and drops this one. */
   PENDING: "pending",
   /** Not kept pending (sealed, ignored or a default action): deliver it as `kill` does. */
   REFUSED: "refused",
 } as const)
 export type QueuedValueAction = (typeof QueuedValueAction)[keyof typeof QueuedValueAction]
 /**
- * Publish one `sigqueue` delivery as `SIGNAL_QUEUED_PENDING`, only where the cell keeps it pending
- * without a terminal claim: blocked, or handled. The caller excludes uncatchable and job-control
- * signals and protected init's default-ignored ones.
+ * Publish a signal sent with siginfo as `SIGNAL_QUEUED_PENDING`, only where the cell keeps it
+ * pending without a terminal claim: blocked, or handled. The owner's store has checked that the set
+ * it joins does not hold the signal yet, and adds the record on `BLOCKED` or `HANDLED`. The caller
+ * excludes uncatchable and job-control signals and protected init's default-ignored ones.
  */
 export function publishQueuedValue(
   state: ControlCells,
   signal: number,
+  forMain: boolean,
   interrupt?: ControlCells,
 ): QueuedValueAction {
   checkedSignalNumber(signal)
-  const { previous, next } = updateCell(state, signal, (cell) =>
-    queuesValue(cell) ? cell | SIGNAL_QUEUED_PENDING : cell,
+  const { previous } = updateCell(state, signal, (cell) =>
+    keepsQueued(cell) && !mergesWithStandard(cell, forMain) ? cell | SIGNAL_QUEUED_PENDING : cell,
   )
   if (previous & SIGNAL_SEALED) return QueuedValueAction.REFUSED
-  if (previous & SIGNAL_ANY_PENDING) return QueuedValueAction.PENDING
-  if (next === previous) return QueuedValueAction.REFUSED
+  if (mergesWithStandard(previous, forMain)) return QueuedValueAction.PENDING
+  if (!keepsQueued(previous)) return QueuedValueAction.REFUSED
   if (previous & SIGNAL_BLOCKED) return QueuedValueAction.BLOCKED
   if (interrupt) controlCas(interrupt, 0, 0, signal)
   return QueuedValueAction.HANDLED
 }
-function queuesValue(cell: number): boolean {
-  if (cell & SIGNAL_ANY_PENDING) return false
-  return (cell & SIGNAL_BLOCKED) !== 0 || (cell & DISPOSITION_MASK) === SignalDisposition.HANDLE
+/**
+ * Whether a sent signal merges into the cell's standard delivery. That one is the process's, so a
+ * signal for the main thread alone stands beside it. Main's own `raise` sets the same bit, but only
+ * while it leaves the signal unblocked, so there the two cannot be told apart and merge.
+ */
+function mergesWithStandard(cell: number, forMain: boolean): boolean {
+  return (cell & SIGNAL_PENDING) !== 0 && !(forMain && (cell & SIGNAL_BLOCKED) !== 0)
 }
-/** Keep a queued signal pending as an ordinary one once the owner drops its queued siginfo. */
+/**
+ * Keep a queued signal pending as a standard one, for an exec that drops its siginfo. One that the
+ * exec seal's mask unblocked and the process ignores is discarded.
+ */
 export function demoteQueuedPending(state: ControlCells, signal: number): void {
   updateCell(state, signal, (cell) =>
-    cell & SIGNAL_QUEUED_PENDING ? (cell & ~SIGNAL_QUEUED_PENDING) | SIGNAL_PENDING : cell,
+    cell & SIGNAL_BLOCKED || keepsPending(signal, cell & DISPOSITION_MASK)
+      ? cell | SIGNAL_PENDING
+      : cell,
   )
 }
 /** Clear before dispatch: removing a once handler must not reinterpret its delivered pending bit.
@@ -1289,6 +1303,8 @@ export function processKillPending(transport: SignalTransport): boolean {
 /** Nonconsuming readiness: interrupt is only a wake hint and may outlive a delivery. */
 export function signalPending(transport: SignalTransport): boolean {
   if (processKillPending(transport)) return true
+  // Waits ask on every call and almost always find nothing, which one unchecked pass can tell.
+  if (!mayHoldPendingSignal(transport.signalState)) return false
   for (let signal = 1; signal <= 64; signal++)
     if (deliverable(transport.signalState, signal)) return true
   return false

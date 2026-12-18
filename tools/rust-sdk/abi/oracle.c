@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <malloc.h>
 #include <dirent.h>
 #include <errno.h>
 #include <time.h>
@@ -32,6 +33,7 @@
 #include <sys/sysinfo.h>
 #include <sys/mount.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #include <linux/magic.h>
 #include <sys/utsname.h>
 #include <poll.h>

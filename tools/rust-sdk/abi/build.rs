@@ -144,7 +144,7 @@ impl Oracle {
     fn expand(&mut self, mac: syn::Macro) {
         match mac.path.get_ident().unwrap().to_string().as_str() {
             "s" | "s_paren" | "s_no_extra_traits" => self.collect(syn::parse2(mac.tokens).unwrap()),
-            // Opaque DIR has no sizeof. Function-like macros are exercised by the guest.
+            // Opaque DIR and FILE have no sizeof. Function-like macros are exercised by the guest.
             "extern_ty" | "f" => {}
             name => panic!("unhandled binding macro {name}"),
         }
@@ -182,7 +182,10 @@ fn main() {
         "waffle/identity.rs",
         "waffle/net.rs",
         "waffle/process.rs",
+        "waffle/resource.rs",
+        "waffle/sched.rs",
         "waffle/spawn.rs",
+        "waffle/stdio.rs",
         "waffle/terminal.rs",
     ] {
         let path = root.join(file);

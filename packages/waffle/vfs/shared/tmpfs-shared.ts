@@ -11,6 +11,7 @@ import {
 } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { readSparsePages, type CowPage, type TmpfsBudget } from "../tmpfs-budget.js"
+import type { InodeSemaphore } from "./tmpfs-semaphore.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const EXEC_MODE_BITS = 0o111
@@ -36,6 +37,8 @@ export interface TmpfsSharedNode {
   readonly sealable: boolean
   fileSeals: number
   activeMapping: TmpfsActiveMapping | undefined
+  /** Set while a process is attached to the file as a named semaphore. */
+  semaphore?: InodeSemaphore | undefined
   readonly pages: Map<number, CowPage>
 }
 
@@ -56,10 +59,10 @@ export function applyNodeSeals(node: TmpfsSharedNode, seals: number): void {
   if ((effectiveSeals & FileSeal.EXEC) !== 0 && (node.mode & EXEC_MODE_BITS) !== 0) {
     effectiveSeals |= SEAL_EXEC_WX_SEALS
   }
-  if ((effectiveSeals & FileSeal.WRITE) !== 0 && node.activeMapping !== undefined) {
+  if ((effectiveSeals & FileSeal.WRITE) !== 0 && (node.activeMapping || node.semaphore)) {
     throw new VfsErrnoError(
       Errno.EBUSY,
-      "Cannot apply F_SEAL_WRITE while a writable shared mapping is active",
+      "Cannot apply F_SEAL_WRITE while a shared mapping or semaphore is active",
     )
   }
   node.fileSeals |= effectiveSeals
@@ -266,7 +269,7 @@ export function writeSparsePages(
   }
 }
 
-function makeWritableCowPage(
+export function makeWritableCowPage(
   pages: Map<number, CowPage>,
   pageIdx: number,
   existing: CowPage | undefined,
