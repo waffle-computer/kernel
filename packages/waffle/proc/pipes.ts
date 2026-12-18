@@ -527,6 +527,9 @@ export class PipeState {
    * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled
    * and drained between two scans was never seen full: bytes written to and read from it since the
    * last edge stand for that. `attempts` and `consumed` were read before `writable`.
+   *
+   * Another writer's page can also make room when it goes back to the pool, without a read. If no
+   * scan saw the pipe full before that, the edge waits for the next read.
    */
   private writableEdges(writable: boolean, attempts: number, consumed: number): number {
     const edge = this.writeEdge

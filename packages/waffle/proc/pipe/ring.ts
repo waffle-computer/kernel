@@ -517,7 +517,7 @@ class PageMap {
    * at `position` now. An exhausted pool first takes back pages earlier laps left behind, as a
    * write would. */
   canMap(position: number, consumed: number): boolean {
-    if (this.keeps(this.wrap(position), consumed) || this.hasRoom()) return true
+    if (this.hasRoom() || this.keeps(this.wrap(position), consumed)) return true
     return this.pool.scavenge() && this.hasRoom()
   }
   private hasRoom(): boolean {
