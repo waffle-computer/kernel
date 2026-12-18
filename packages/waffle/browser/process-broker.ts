@@ -386,6 +386,7 @@ export class BrowserProcessBroker {
       onAdmitted: (transport) => this.acquireProcess(transport),
       quiesce: (_pid, transport) => this.quiesceUnstarted(transport),
       beforeAdmit: (transport) => this.commands.checkAdmission(transport),
+      commandStopped: (transport) => this.commands.stopped(transport),
       transferCleanup: (transport, cleanup) => this.commands.trackTransfer(transport, cleanup),
       retireRejected: (transport) => this.retireRejectedCommand(transport),
       canExec: (transport, caller) => this.images.canExec(transport, caller),
