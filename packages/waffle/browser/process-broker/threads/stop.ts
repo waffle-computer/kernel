@@ -9,7 +9,7 @@ import type { ThreadLaunchHost } from "./launch.js"
 import { revokeMainAttachments } from "./main-revocation.js"
 import { keepWorker } from "./reuse.js"
 import { threadEndProven } from "./thread-end.js"
-import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
+import { ThreadWorkerState, type ThreadWorkerRecord, type WorkerCharge } from "./worker-record.js"
 
 // How a secondary thread ends, and how its Worker does. A thread that returned ends on the
 // Worker's own proof (`THREAD_ENDED`), and may leave the Worker to the process's next thread. Every
@@ -85,6 +85,11 @@ export function abortThreadImage(
   }
 }
 
+/** Settle what the Worker's threads left mapped. The emptied list keeps none of their buffers. */
+function settleCharges(charges: WorkerCharge[], proven: boolean): void {
+  for (const settle of charges.splice(0)) settle(proven)
+}
+
 async function stopAbortedAlias(
   { alias, charges, image }: ThreadWorkerRecord,
   terminated: Promise<void> | undefined,
@@ -101,7 +106,7 @@ async function stopAbortedAlias(
       cleanup: () => {},
     })
   } finally {
-    for (const settle of charges) settle(proven)
+    settleCharges(charges, proven)
   }
 }
 
@@ -237,7 +242,7 @@ async function stopEndedWorker(
       cleanup: () => {},
     })
   } finally {
-    for (const settle of charges) settle(proven)
+    settleCharges(charges, proven)
   }
 }
 
@@ -272,7 +277,7 @@ async function stopRunningWorker(
       cleanup: () => {},
     })
   } finally {
-    for (const settle of worker.charges) settle(proven)
+    settleCharges(worker.charges, proven)
     main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
     threadLeft(main, record)
     host.terminalOutputs.service(main.identity.rootPid)
