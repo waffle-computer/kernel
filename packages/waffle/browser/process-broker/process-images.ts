@@ -574,6 +574,7 @@ export class ProcessImages {
       await this.options.filesystem.retirePredecessor!(
         child.filesystem,
         filesystemIdentity(successor).contextKey,
+        signal,
       )
     } finally {
       signal.removeEventListener("abort", cancel)
