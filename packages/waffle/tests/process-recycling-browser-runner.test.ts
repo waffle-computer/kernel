@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
+import { sharedPageLabels } from "./fixtures/process-recycling-wasi-cases.js"
 import {
   installClientWorker,
   ProcessWorker,
   processBrowserCases,
+  processBrowserPages,
   type ProcessWorkerBootstrapHost,
 } from "./process-recycling-browser.js"
 
@@ -12,6 +14,13 @@ test("process browser suite retains process, bootstrap and pipe intrinsic author
   expect(labels.some((label) => label.includes("recycled rows"))).toBe(true)
   expect(labels.some((label) => label.includes("bootstrap checkActive"))).toBe(true)
   expect(labels.some((label) => label.includes("pipe registry"))).toBe(true)
+})
+test("every process browser case runs on exactly one page, and only fd_reopen cases share one", () => {
+  const pages = processBrowserPages()
+  expect(pages.flat().toSorted()).toEqual(processBrowserCases().toSorted())
+  const shared = pages.filter((labels) => labels.length > 1)
+  expect(shared).toEqual([Array.from(sharedPageLabels)])
+  expect(sharedPageLabels.every((label) => label.startsWith("fd_reopen: "))).toBe(true)
 })
 import {
   closeBrowserResources,
