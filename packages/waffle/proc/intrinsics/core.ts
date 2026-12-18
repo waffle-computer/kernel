@@ -73,6 +73,7 @@ export const NumberConstructor = Number
 export const numberIsInteger = Number.isInteger
 export const numberIsSafeInteger = Number.isSafeInteger
 export const Int32ArrayConstructor = Int32Array
+export const Uint8ArrayConstructor = Uint8Array
 export const objectFreeze = Object.freeze
 export const objectGetPrototypeOf = Object.getPrototypeOf
 export const reflectApply = Reflect.apply
@@ -129,6 +130,23 @@ export function mapForEach<K, V>(
   callback: (value: V, key: K) => void,
 ): void {
   apply(mapForEachMethod, map, [callback])
+}
+export const WeakMapConstructor = WeakMap
+const weakMapGetMethod = WeakMap.prototype.get,
+  weakMapSetMethod = WeakMap.prototype.set,
+  weakMapHasMethod = WeakMap.prototype.has,
+  weakMapDeleteMethod = WeakMap.prototype.delete
+export function weakMapGet<K extends object, V>(map: WeakMap<K, V>, key: K): V | undefined {
+  return apply(weakMapGetMethod, map, [key])
+}
+export function weakMapSet<K extends object, V>(map: WeakMap<K, V>, key: K, value: V): void {
+  apply(weakMapSetMethod, map, [key, value])
+}
+export function weakMapHas<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
+  return apply(weakMapHasMethod, map, [key])
+}
+export function weakMapDelete<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
+  return apply(weakMapDeleteMethod, map, [key])
 }
 export const objectDefineProperty = Object.defineProperty
 export const ErrorConstructor = Error

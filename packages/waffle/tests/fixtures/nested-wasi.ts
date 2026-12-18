@@ -1,7 +1,7 @@
 import { Wasi, WasiExit } from "../../core/wasi.js"
 import { TestVfs as MemFS } from "../vfs-test-fs.js"
 import { PipeController } from "../../proc/pipes.js"
-import { leb, text, section } from "./publication-wasm.js"
+import { callGuest, leb, text, section } from "./publication-wasm.js"
 
 const native = globalThis.WebAssembly
 const encoder = new TextEncoder()
@@ -72,16 +72,15 @@ function equal(actual: unknown, expected: unknown, label: string): void {
   if (actual !== expected)
     throw new Error(`${label}: expected ${String(expected)}, got ${String(actual)}`)
 }
-function exit(instance: WebAssembly.Instance, code: number): number {
-  const fn = instance.exports.proc_exit
-  if (typeof fn !== "function") throw new Error("missing proc_exit export")
+/** The code `call` ends its guest with. */
+function exitCode(call: () => unknown): number {
   try {
-    fn(code)
+    callGuest(call)
   } catch (error) {
     if (error instanceof WasiExit) return error.code
     throw error
   }
-  throw new Error("proc_exit returned without exiting")
+  throw new Error("the guest returned without exiting")
 }
 function context(fs: MemFS, shared: boolean, diagnostics: string[]) {
   const memory = new native.Memory({ initial: 4, maximum: 8, shared })
@@ -235,9 +234,15 @@ export function nestedWasi(shared: boolean): void {
     equal(nested.call("fd_close", nestedFile), 8, "closed descriptor error")
     equal(nested.call("grow", 4), -1, "maximum growth rejection")
     equal(nested.memory.buffer.byteLength, 5 * page, "failed growth preserves memory")
-    equal(exit(nested.instance, 23), 23, "nested proc_exit")
+    equal(
+      exitCode(() => nested!.call("proc_exit", 23)),
+      23,
+      "nested proc_exit",
+    )
     equal(nested.wasi.descriptors.get(3), undefined, "nested preopen released")
-    equal(nested.call("fd_write", 1, at, 1, at + 8), 8, "exited nested stdout is closed")
+    equal(nested.wasi.descriptors.get(1), undefined, "exited nested stdout is closed")
+    const write = () => nested!.call("fd_write", 1, at, 1, at + 8)
+    equal(exitCode(write), 23, "an exited guest leaves again at its next call")
     equal(outer.wasi.descriptors.get(0), outerStdin, "outer stdin binding survives")
     equal(outer.wasi.descriptors.get(1), outerStdout, "outer stdout binding survives")
     equal(outerStdin.description.references, 1, "outer stdin retains ownership")
