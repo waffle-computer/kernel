@@ -118,6 +118,10 @@ Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at
 creation and rejects `O_NONBLOCK`. A Unix stream can also carry regular files
 and pipe ends via `SCM_RIGHTS`.
 
+A pipe is writable, for `poll` and `epoll`, while a write of `PIPE_BUF` (4096) bytes goes in whole.
+With less room a nonblocking write of that size fails with `EAGAIN`, and only a shorter one may still
+go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room.
+
 ## Guest PTYs and host terminals
 
 [Attach a command to a terminal](guides/terminals.md) shows how to handle

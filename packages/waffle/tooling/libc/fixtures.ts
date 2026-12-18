@@ -11,6 +11,7 @@ export const nativeComparedFixtures = [
   "libc-pipe-fstat",
   "libc-fifo-reopen",
   "libc-descriptor-io",
+  "libc-pipe-writable",
   "libc-socket-poll",
   "libc-socket-unconnected",
   "libc-socket-refused-connect",

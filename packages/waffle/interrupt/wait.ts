@@ -23,8 +23,8 @@ import {
   WaitCell,
   type WaitRegistration,
 } from "../core/control/park-lane.ts"
+import { hostWaitMs } from "../core/control/wait-timeout.ts"
 
-const number = Number
 /** `memory.atomic.wait` results the rewritten wait wrappers return, and the trap sentinel. */
 const WaitResult = {
   OK: 0,
@@ -178,7 +178,7 @@ export function createSupervisedWaitImports(
     expected: number | bigint,
     timeout: bigint,
   ): number {
-    const milliseconds = timeout < 0n ? Infinity : number(timeout) / 1_000_000
+    const milliseconds = hostWaitMs(timeout)
     const result =
       typeof expected === "bigint"
         ? atomicsWait(

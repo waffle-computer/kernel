@@ -26,6 +26,7 @@ import {
   unlistenAbort,
 } from "../proc/intrinsics.js"
 import { WAIT32_BYTES, WAIT64_BYTES, type WaitWidth } from "../core/control/park-lane.js"
+import { hostWaitMs } from "../core/control/wait-timeout.js"
 import {
   GroupErrno,
   GroupOp,
@@ -66,7 +67,6 @@ const NativeTable = WebAssembly.Table
 const NativeGlobal = WebAssembly.Global
 const memoryBuffer = ownPropertyDescriptor(WebAssembly.Memory.prototype, "buffer")!.get!
 const { ceil, max } = Math
-const toNumber = Number
 const asIntN = BigInt.asIntN
 
 export interface GroupMemberHooks {
@@ -302,7 +302,6 @@ export function createGroupMember(
     return 0
   }
   const chunk = (pages: number): number => call(GroupOp.GROW, pages)[0]!
-  const timeout = (ns: bigint): number => (ns < 0n ? Infinity : toNumber(ns) / 1e6)
   const stopped = (): never => {
     checkFatal()
     throw new ProcessError(GroupErrno.SRCH, "memory group member stopped")
@@ -334,7 +333,7 @@ export function createGroupMember(
   }
   const nativeWait = (addr: number, width: WaitWidth, expected: number | bigint, ns: bigint) => {
     if (width === WAIT32_BYTES && typeof expected === "number")
-      return atomicsWait(words(), addr / WAIT32_BYTES, expected | 0, timeout(ns))
+      return atomicsWait(words(), addr / WAIT32_BYTES, expected | 0, hostWaitMs(ns))
     if (typeof expected !== "bigint" || width !== WAIT64_BYTES)
       throw new TypeError("invalid futex expected value")
     const cells = new BigInt64ArrayConstructor(buffer())
@@ -342,7 +341,7 @@ export function createGroupMember(
       cells as never,
       addr / WAIT64_BYTES,
       asIntN(64, expected) as never,
-      timeout(ns),
+      hostWaitMs(ns),
     )
   }
 
