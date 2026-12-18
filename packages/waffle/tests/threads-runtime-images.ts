@@ -67,6 +67,9 @@ export class ThreadImageWorkers {
   /** A test can hold one page message at the boundary, then forward it unchanged. */
   intercept?: (message: unknown, send: () => void) => void
 
+  /** Keep a Worker's message from the page until the returned promise settles. */
+  hold?: (data: unknown) => Promise<void> | undefined
+
   /** Interpose a message queue on a thread's attachment port. */
   interceptAttachments?: (port: MessagePort) => MessagePort
 
@@ -85,7 +88,14 @@ export class ThreadImageWorkers {
       this.refusedConstructions--
       throw new Error("Worker construction refused")
     }
-    const received = (worker: Worker, data: unknown) => this.#received(worker, data)
+    // This listener is the first one, so a held message reaches no handler of the page.
+    const received = (worker: Worker, event: MessageEvent) => {
+      this.#received(worker, event.data)
+      const held = this.hold?.(event.data)
+      if (!held) return
+      event.stopImmediatePropagation()
+      void held.finally(() => worker.onmessage!(event))
+    }
     const refusePost = (message: unknown) => {
       if (bootstrapRequest(message)?.threadEntry === undefined || this.refusedThreadPosts === 0)
         return
@@ -113,7 +123,7 @@ export class ThreadImageWorkers {
           refuse()
           super(url, options)
           created(this)
-          this.addEventListener("message", ({ data }: MessageEvent) => received(this, data))
+          this.addEventListener("message", (event: MessageEvent) => received(this, event))
         }
         override postMessage(
           message: unknown,

@@ -7,6 +7,7 @@ import {
   COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
   ParkLaneWord,
+  PermitState,
 } from "../../../core/control/park-lane.js"
 import { wakeWorkerProcess, type WorkerProcessTransport } from "../../../proc/worker-client.js"
 import type { ParkKernelHold, ProcessFilesystem } from "../contracts.js"
@@ -70,6 +71,12 @@ export class ThreadParkHold {
     })
     this.retainControl(this.reservations.charge("control", buffer))
     this.copyControl = buffer
+  }
+
+  /** Whether the owner let the image start: from then on it can run guest code. */
+  get permitted(): boolean {
+    const permit = Atomics.load(new Int32Array(this.sab), ParkLaneWord.PERMIT)
+    return permit === PermitState.GRANTED || permit === PermitState.ENTERED
   }
 
   get isReleased(): boolean {
