@@ -178,6 +178,43 @@ describe("two threads read one end", () => {
     })
   }
 
+  // EAGAIN means the pipe was empty. An edge-triggered watch reports these bytes only once, so a
+  // read that lost a claim to the other thread has to try again while there are bytes left.
+  for (const relay of [false, true]) {
+    for (const sizes of [[4], [1, 3], [1, 1, 2]]) {
+      const name = `${relay ? "relay" : "direct"} writes of ${sizes.join(", ")}`
+      test(`${name}: losing a byte to the other is no EAGAIN`, () => {
+        for (let step = 1, reached = true; reached; step++) {
+          reached = false
+          const pipe = controller()
+          const reader = pipe.retain(1, READ)
+          const writers = [pipe.retain(2, WRITE), pipe.retain(3, WRITE)]
+          if (relay) pipe.retain(4, READ).close()
+          let from = 0
+          for (const [index, size] of sizes.entries()) {
+            writers[index % 2]!.tryWrite([bytes(from, size)])
+            from += size
+          }
+          if (relay) {
+            expect(read(reader, 64)).toBe(AGAIN)
+            pipe.pumpRelay()
+          }
+          const first = realms.first.adopt(reader)
+          const second = realms.second.adopt(reader)
+          const reads: (number[] | number)[] = []
+          const act = (n: number) => {
+            if (n !== step) return
+            reached = true
+            reads.push(read(second, 1))
+          }
+          const own = eachStep(realms.first, act, () => read(first, 3))
+          expect(own).not.toBe(AGAIN)
+          expectWhole(reads.concat([own], drain(reader, 64)), 4)
+        }
+      })
+    }
+  }
+
   // The first record is pinned and half read. When the other reader takes its last bytes, the
   // same ring's next record is the pipe's oldest, not the other ring's. The record is the last on
   // its page, so a look at it can find the page gone.
@@ -512,6 +549,25 @@ describe("a relay pipe after its last writer closed", () => {
       pipe.dispose()
     }
   })
+})
+
+// Both threads were told once. The first one's EAGAIN would let it wait for an event that never
+// comes, with three bytes in the pipe.
+test("an edge-triggered watch on a direct pipe is not left with bytes after EAGAIN", async () => {
+  const pipe = controller()
+  const reader = pipe.retain(10, READ)
+  const writer = pipe.retain(12, WRITE)
+  const watch = await watchPipeEdges(pipe, reader)
+  writer.tryWrite([bytes(0, 4)])
+  expect(watch.wait() & PollEvent.POLLIN).not.toBe(0)
+  const first = realms.first.adopt(reader)
+  const second = realms.second.adopt(reader)
+  realms.first.pause("read.copied", () => expect(read(second, 1)).toEqual([0]))
+  expect(read(first, 3)).toEqual([1, 2, 3])
+  expect(realms.first.settled).toBe(true)
+  expect(read(first, 3)).toBe(AGAIN)
+  expect(watch.wait()).toBe(0)
+  watch.close()
 })
 
 describe("an edge-triggered epoll watch on a relay pipe", () => {

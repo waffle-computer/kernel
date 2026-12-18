@@ -13,6 +13,14 @@ export interface MountedDiskHandle {
 }
 
 /**
+ * Check that the storage of every OPFS volume among the mounted `disks` is still its own. A volume
+ * whose storage is gone reports the loss to the page itself.
+ */
+export async function checkDisks(disks: readonly MountedDiskHandle[]): Promise<void> {
+  await Promise.all(disks.map(({ parkable }) => parkable?.disk.check()))
+}
+
+/**
  * Close an unmounted disk once its last reference releases the driver. Resolves with every reason
  * writes the volume acknowledged may be unsaved, or its transport unstopped; never rejects.
  */

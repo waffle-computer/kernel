@@ -17,6 +17,8 @@ export const OpfsIoKind = Object.freeze({
   TRUNCATE_EXTENT: "truncate-extent",
   RECLAIM_EXTENT: "reclaim-extent",
   HOLD_RESERVE: "hold-reserve",
+  /** Only read `meta` and answer whether the open volume's storage is still its own. */
+  CHECK: "check",
   /** Let go of every handle but keep the port: a later `OPEN` attaches the volume again. */
   DETACH: "detach",
   CATALOG_WRITE: "catalog-write",

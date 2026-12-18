@@ -17,6 +17,11 @@ import {
 } from "./fixtures/presence-pages.js"
 
 const worlds: PresenceWorld[] = []
+/**
+ * A follower that joins a live leader with this window counts no start of its own however late the
+ * leader's `here` arrives. It still starts at once when nobody holds the workspace's locks.
+ */
+const PATIENT = { probeWindowMs: 600_000 }
 
 function world(): PresenceWorld {
   const created = new PresenceWorld()
@@ -48,7 +53,7 @@ test("a follower waits on the liveness lock and boots when the leader page close
   const origin = world()
   const a = origin.open("a")
   await leads(a)
-  const b = origin.open("b")
+  const b = origin.open("b", PATIENT)
   await follows(b, a)
   expect(origin.locks.queued(leaderLockName(WORKSPACE))).toEqual(["b"])
   expect(starts(b)).toBe(0)
@@ -64,10 +69,10 @@ test("a follower's reload leaves the leader untouched", async () => {
   await leads(a)
   const signal = a.presence.lease!.signal
   const settled = a.states.length
-  const b = origin.open("b")
+  const b = origin.open("b", PATIENT)
   await follows(b, a)
   b.close()
-  const reloaded = origin.open("b-reloaded")
+  const reloaded = origin.open("b-reloaded", PATIENT)
   await follows(reloaded, a)
   expect(a.states.length).toBe(settled)
   expect(signal.aborted).toBe(false)
@@ -159,7 +164,7 @@ test("a live leader whose page lock drops takes it back and keeps its followers"
   const leader = origin.open("leader")
   await leads(leader)
   const signal = leader.presence.lease!.signal
-  const b = origin.open("b")
+  const b = origin.open("b", PATIENT)
   await follows(b, leader)
 
   leader.suspend()
@@ -172,7 +177,7 @@ test("a live leader whose page lock drops takes it back and keeps its followers"
   expect(leader.role).toBe(PresenceRole.Leader)
   expect(signal.aborted).toBe(false)
   expect(starts(leader)).toBe(1)
-  expect(starts(b)).toBeLessThanOrEqual(1)
+  expect(starts(b)).toBe(0)
   expect(b.live).toBeUndefined()
 })
 
@@ -182,6 +187,8 @@ test("a page waiting on a suspended leader's storage leads once that page is gon
   await leads(leader)
   const b = origin.open("b")
   await follows(b, leader)
+  // A `here` later than the window costs `b` one aborted start before it follows.
+  const before = starts(b)
   leader.suspend()
   await until(
     () => b.presence.state.wait === PresenceWait.SuspendedLeader,
@@ -189,7 +196,7 @@ test("a page waiting on a suspended leader's storage leads once that page is gon
   )
   leader.close()
   await leads(b)
-  expect(starts(b)).toBe(1)
+  expect(starts(b)).toBe(before + 1)
 })
 
 test("a parked leader lets go, a visible follower takes over, and the leader then follows it", async () => {
@@ -197,7 +204,7 @@ test("a parked leader lets go, a visible follower takes over, and the leader the
   const a = origin.open("a", { park: StorageParkPolicy.Hidden })
   await leads(a)
   const lease = a.presence.lease!.signal
-  const b = origin.open("b")
+  const b = origin.open("b", PATIENT)
   await follows(b, a)
 
   a.page.emit(PageSignal.Hidden)
@@ -249,8 +256,8 @@ test("three pages, the leader goes: one new leader, the other follows it, no rep
   const origin = world()
   const a = origin.open("a")
   await leads(a)
-  const b = origin.open("b")
-  const c = origin.open("c")
+  const b = origin.open("b", PATIENT)
+  const c = origin.open("c", PATIENT)
   await follows(b, a)
   await follows(c, a)
   a.close()

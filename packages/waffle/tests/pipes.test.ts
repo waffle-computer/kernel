@@ -382,9 +382,8 @@ test("readiness and transfer load whole 64-bit payload and record page entries",
   }) as typeof Atomics.load
   try {
     expect(writer.readiness().writable).toBe(true)
-    // A write of 4096 bytes would end in the second page.
-    expect(reads).toEqual(new Set([payload + BigInt64Array.BYTES_PER_ELEMENT, records]))
-    reads.clear()
+    // The pool has free pages, so it does not matter which ones the ring has.
+    expect(reads).toEqual(new Set())
     expect(output(reader)).toBe("x")
     expect(reads).toEqual(new Set([payload, records]))
   } finally {
