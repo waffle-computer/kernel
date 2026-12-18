@@ -126,6 +126,14 @@ const cases = {
   io: { pipe: 0, nonblock: 0, pipe2: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
+  restart: {
+    "read-usr1": 0,
+    "read-usr2": 0,
+    "write-usr1": 0,
+    "write-usr2": 0,
+    "ppoll-usr1": 0,
+    "ppoll-usr2": 0,
+  },
   "interrupted-waits": {
     interrupt: 0,
     restart: 0,
@@ -274,6 +282,14 @@ async function compile(directory: string, signal: AbortSignal) {
         mode: "committed",
         code: 0,
         stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
+    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
+    // mode never ends. musl, like the runtime's libc, cancels the read.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "restarting",
+        code: 0,
+        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
       })
     fixtures.push({ program, wasm, oracle })
   }
