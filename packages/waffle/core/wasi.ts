@@ -1,13 +1,6 @@
 import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
-import {
-  CWD_ROUTE_IMPORT,
-  WASM_FATAL_IMPORT,
-  WasmForkImport,
-  WasmImportModule,
-  WasmJsKind,
-  WasmWaitImport,
-} from "../memory/wasm-format.js"
+import { CWD_ROUTE_IMPORT, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
 import { descriptorEndpointInode, isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
@@ -55,13 +48,12 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
-import { forgetHandlerError } from "./control/handler-error.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
 import { GuestExit } from "./control/guest-exit.js"
 import { ExecutionUnwind } from "./unwind.js"
-import { importFailureErrno } from "./wasi/import-failure.js"
+import { ImportBoundary } from "./wasi/import-boundary.js"
 import { releaseOriginOfd } from "./open-file.js"
 // WASI preview1 adapter over filesystem handles and shared open descriptions.
 // Runs synchronously in a guest worker; services supply blocking I/O and readiness.
@@ -223,8 +215,8 @@ export class Wasi {
   readonly descriptors = new DescriptorTable()
   readonly state: WasiState
   private readonly filesystem: Readonly<FilesystemImports>
-  private inImport = false
   private readonly exit = new GuestExit()
+  private readonly boundary: ImportBoundary
   /** How the guest's kernel waits end; the descriptor table takes it once the guest starts. */
   private readonly guestWait: LockWaitControl | undefined
   private importedMemory?: WebAssembly.Memory
@@ -260,6 +252,7 @@ export class Wasi {
   }
 
   constructor(private opts: WasiOptions) {
+    this.boundary = new ImportBoundary(opts, this.exit, this.descriptors)
     const explicitMachineId =
       opts.machineId !== undefined ? validateMachineId(opts.machineId) : undefined
     const preopens = Object.entries(opts.preopens)
@@ -511,7 +504,7 @@ export class Wasi {
 
   /** Preview1 `fd_write` over the bound memory, for a host program that owns no instance. */
   fdWrite(fd: number, iovs: number, count: number, nwritten: number): number {
-    this.hostWrite ??= this.wrap("fd_write", this.functions().fd_write) as FdWrite
+    this.hostWrite ??= this.boundary.wasi("fd_write", this.functions().fd_write) as FdWrite
     try {
       return this.hostWrite(fd, iovs, count, nwritten)
     } catch (error) {
@@ -566,21 +559,24 @@ export class Wasi {
     const extension = this.extension
     const resolveImport = (imp: WebAssembly.ModuleImportDescriptor) => {
       if (imp.module === WasmImportModule.RuntimeFs && imp.kind === "function") {
-        if (Object.hasOwn(filesystem, imp.name)) return this.wrap(imp.name, filesystem[imp.name]!)
+        if (Object.hasOwn(filesystem, imp.name))
+          return this.boundary.wasi(imp.name, filesystem[imp.name]!)
         if (imp.name === CWD_ROUTE_IMPORT && extension && Object.hasOwn(extension, imp.name))
           return this.exit.boundary(extension[imp.name]!)
         return extension && Object.hasOwn(extension, imp.name)
-          ? this.wrap(imp.name, extension[imp.name]!)
+          ? this.boundary.wasi(imp.name, extension[imp.name]!)
           : undefined
       }
       if (imp.module === WasmImportModule.WasiPreview1 && imp.kind === "function") {
-        return Object.hasOwn(impl, imp.name) ? this.wrap(imp.name, impl[imp.name]!) : undefined
+        return Object.hasOwn(impl, imp.name)
+          ? this.boundary.wasi(imp.name, impl[imp.name]!)
+          : undefined
       }
       const supplied = resolveSuppliedNamespace(imp.module)
       const resolved =
         supplied && Object.hasOwn(supplied, imp.name) ? supplied[imp.name] : undefined
       const linked = bindings !== undefined && Object.hasOwn(bindings, imp.module)
-      return this.guardSuppliedImport(imp, resolved, linked)
+      return this.boundary.supplied(imp, resolved, linked)
     }
     const out: WebAssembly.Imports = Object.create(null)
     this.importedMemory = undefined
@@ -607,123 +603,6 @@ export class Wasi {
     const names = Object.keys(Wasi.prototype.functions())
     names.sort()
     return names
-  }
-
-  /** `linked` marks a link group's own binding: another guest module's function, or its memory. */
-  private guardSuppliedImport(
-    imp: WebAssembly.ModuleImportDescriptor,
-    resolved: WebAssembly.ImportValue | undefined,
-    linked: boolean,
-  ): WebAssembly.ImportValue | undefined {
-    if (imp.kind !== "function" || typeof resolved !== "function") return resolved
-    const { guardImport: guard } = this.opts
-    const { exit } = this
-    const fn = resolved as (...args: unknown[]) => unknown
-    const runtimeProc = imp.module === WasmImportModule.RuntimeProc
-    // Both check for themselves. A checkpoint reports a fatal signal through its result, but it
-    // also runs signal handlers, and a handler can exit.
-    const selfGuarded =
-      runtimeProc && (imp.name === WasmForkImport.Restore || imp.name === WASM_FATAL_IMPORT)
-    if (!guard || selfGuarded) return linked ? resolved : exit.boundary(fn)
-    const refuse = (result: unknown) => {
-      if (typeof result === "number" && result < 0) this.opts.checkRefusal?.()
-      return result
-    }
-    // Its modes guard and park for themselves.
-    if (runtimeProc && imp.name === "signal")
-      return (...args: unknown[]) => {
-        exit.enter()
-        try {
-          return refuse(fn(...args))
-        } catch (error) {
-          throw exit.leave(error)
-        }
-      }
-    // Supervised waits own their resume gate. Their terminal sentinel must reach
-    // the Wasm trap instruction without another, guest-catchable host callback.
-    const supervisedWait =
-      runtimeProc && (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
-    return (...args: unknown[]) => {
-      exit.enter()
-      try {
-        guard(imp.name)
-        const result = fn(...args)
-        if (supervisedWait) return result
-        workerWrites?.checkpoint()
-        return refuse(result)
-      } catch (error) {
-        throw exit.leave(error)
-      }
-    }
-  }
-
-  /**
-   * A WASI import as the guest calls it. A successful call enters one `try`: engines charge for a
-   * second one, and it doubled the cost of a call in Firefox. Rarer steps use `exit.boundary`.
-   */
-  private wrap(name: string, fn: (...args: never[]) => number | void) {
-    const trace = this.opts.trace
-    const { exit } = this
-    const call = (args: never[]) => {
-      const outer = this.inImport
-      let running = false
-      try {
-        if (name === "proc_exit" && this.descriptors.inForkChild)
-          throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
-        forgetHandlerError()
-        this.inImport = true
-        running = true
-        const result = fn(...args)
-        if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
-        running = false
-        this.inImport = outer
-        // It can end the guest too, so it belongs in the `try`.
-        workerWrites?.checkpoint()
-        return result
-      } catch (error) {
-        this.inImport = outer
-        return this.importFailure(name, error, running)
-      }
-    }
-    // A signal handler can enter another import before its caller returns. In particular
-    // an import with no descriptor must never inherit the interrupted operation's grants.
-    const nested = exit.boundary((args: never[]) => {
-      const control = this.opts.fs.descriptorControl
-      return control ? control.withGrantRights([], () => call(args)) : call(args)
-    })
-    const checkRefusal = exit.boundary(() => this.opts.checkRefusal?.())
-    return (...args: never[]) => {
-      exit.enter()
-      if (this.opts.guardImport) this.runGuard(name)
-      const result = this.inImport ? nested(args) : call(args)
-      // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
-      // for `watch_ready`'s answer 1, which is not an error.
-      if (result) checkRefusal()
-      return result
-    }
-  }
-
-  /** Its own `try`, because a guard inside the import's slows every call in Firefox. */
-  private runGuard(name: string): void {
-    try {
-      this.opts.guardImport?.(name)
-    } catch (error) {
-      throw this.exit.leave(error)
-    }
-  }
-
-  /** The errno for what import `name` threw, or a throw: only a `running` import has an errno. */
-  private importFailure(name: string, error: unknown, running: boolean): number {
-    try {
-      if (!running) throw error
-      try {
-        return importFailureErrno(this.opts, name, error)
-      } finally {
-        workerWrites?.checkpoint()
-      }
-    } catch (thrown) {
-      throw this.exit.leave(thrown)
-    }
   }
 
   private view(): DataView {
