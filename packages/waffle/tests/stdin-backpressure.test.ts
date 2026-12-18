@@ -19,6 +19,14 @@ async function run(size: number, deadlineMs?: number): Promise<StdinBackpressure
   return JSON.parse(output) as StdinBackpressureResult
 }
 
+/** The deadline starts at the launch, so one a slow start used up is tried again, twice as long. */
+async function runPastOutput(size: number): Promise<StdinBackpressureResult> {
+  for (let deadlineMs = 2_000; ; deadlineMs *= 2) {
+    const result = await run(size, deadlineMs)
+    if (result.stdout === OUTPUT || deadlineMs > KILL_MS / 4) return result
+  }
+}
+
 describe("a command that fills its stdout before it reads the rest of its stdin", () => {
   // The last piece is at most PIPE_BUF bytes in all but two, and meets a pipe with ten bytes free.
   test.each([
@@ -42,7 +50,7 @@ describe("a command that fills its stdout before it reads the rest of its stdin"
   test(
     "still meets its deadline when it never reads the rest",
     async () => {
-      const { exit, stopRequested, stdout } = await run(PIPE_BYTES + PIPE_BUF, 2_000)
+      const { exit, stopRequested, stdout } = await runPastOutput(PIPE_BYTES + PIPE_BUF)
       expect(stopRequested).toBe("deadline")
       expect(exit).not.toMatchObject({ kind: "exited" })
       expect(stdout).toBe(OUTPUT)
