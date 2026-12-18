@@ -119,7 +119,7 @@ test(
         const pipe = new SharedPipe(controller.sharedHandle())
         expect(pipe.holderPresent(KERNEL_FIFO_HOLDER_PID, PipeDirection.WRITE)).toBe(true)
         await relayedWrites(lanes, received.slots[0]!.fd)
-        await eventually(() => tryReadStream(reader), "a")
+        await eventually(() => tryReadStream(reader), "abc")
       } finally {
         await bridge.releaseTransferFds(token)
         reader.close()
