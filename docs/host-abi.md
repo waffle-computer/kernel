@@ -3470,6 +3470,7 @@ the rest. They use no [CPU time](#cpu-time), have no row in `/proc` and do not c
   budget, such as an iPhone's, it keeps one.
 - A Worker stops once the buffers of its threads, which its realm may still hold, would pass
   16 MiB, or 2 MiB on a page with a budget. All of them stay charged until it exits.
+- A Worker that no thread took for 30 seconds stops. A page in the background may stop it later.
 - An idle Worker keeps its place under the page limit. A thread launch that finds no place or no
   room in the ledger stops the one that was idle longest, of any process, and waits for it. A
   Preview 1 program or `exec` refused for memory stops all of them and tries once more.

@@ -8,8 +8,8 @@ import { THREAD_PRELOAD, type ThreadPreload } from "../../worker/preload.js"
 import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
 import type { SharedGuestImages } from "../image-records.js"
 import { WorkerExitObserver, type PreparedWorker } from "../worker-image.js"
-import { MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
-import type { ProcessThreadImages } from "./images.js"
+import { IDLE_THREAD_WORKER_MS, MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
+import type { ProcessThreadImages, ThreadImageClock } from "./images.js"
 import type { ThreadWorkerRecord } from "./worker-record.js"
 
 type Release = () => Promise<void>
@@ -22,8 +22,19 @@ interface Spare extends PreparedWorker {
 interface IdleWorker {
   readonly owner: SharedGuestImages
   readonly worker: ThreadWorkerRecord
+  readonly since: number
   /** Begin its one stop, which takes it out of the pool. */
   readonly stop: () => void
+}
+
+/** A timer that only frees memory must not keep a Bun or Node process alive. */
+const IDLE_CLOCK: ThreadImageClock = {
+  now: () => performance.now(),
+  after(ms, fire) {
+    const timer = setTimeout(fire, ms)
+    ;(timer as { unref?: () => void }).unref?.()
+    return () => clearTimeout(timer)
+  },
 }
 
 interface StoppingSpare {
@@ -38,12 +49,15 @@ interface StoppingSpare {
  * The Workers no thread has. A runtime has one Preview 1 entry, and only secondary images use
  * these. The spare never ran anything, so any process may take it; its observer follows it into an
  * image or proves the spare's own stop. An idle Worker still reaches the memory of the process
- * image it ran for, so only that image may take it, and the image's stop stops it.
+ * image it ran for, so only that image may take it, and the image's stop stops it. One that no
+ * thread took for `IDLE_THREAD_WORKER_MS` is stopped too.
  */
 export class ThreadWorkerPool {
   #spare?: Spare
   /** Longest idle first. */
   #idle: IdleWorker[] = []
+  /** Cancels the one timer, which waits for the longest idle Worker. Absent without one. */
+  #cancelTimer?: () => void
   readonly #users = new Map<Release, () => boolean>()
   #disposed = false
   readonly #stopping = new Set<StoppingSpare>()
@@ -51,6 +65,7 @@ export class ThreadWorkerPool {
   constructor(
     private readonly report: (error: unknown) => void,
     private readonly images: Pick<ProcessThreadImages, "running" | "idleStopping">,
+    private readonly clock: ThreadImageClock = IDLE_CLOCK,
   ) {}
 
   get disposed(): boolean {
@@ -69,8 +84,9 @@ export class ThreadWorkerPool {
 
   /** Keep `worker` for the next thread of `owner`. */
   keep(owner: SharedGuestImages, worker: ThreadWorkerRecord, stop: () => void): void {
-    const entry: IdleWorker = { owner, worker, stop }
+    const entry: IdleWorker = { owner, worker, since: this.clock.now(), stop }
     this.#idle.push(entry)
+    this.#watchOldest()
     // A Worker that dies idle must still leave its process. The proof must not keep it alive.
     const kept = new WeakRef(entry)
     void worker.image.exitProof().then(() => {
@@ -82,14 +98,36 @@ export class ThreadWorkerPool {
   /** The idle Worker `owner` used last. Its caller publishes a thread on it or stops it. */
   takeIdle(owner: SharedGuestImages): ThreadWorkerRecord | undefined {
     const index = this.#idle.findLastIndex((entry) => entry.owner === owner)
-    return index < 0 ? undefined : this.#idle.splice(index, 1)[0]!.worker
+    return index < 0 ? undefined : this.#remove(index)
+  }
+
+  #remove(index: number): ThreadWorkerRecord {
+    const [entry] = this.#idle.splice(index, 1)
+    this.#watchOldest()
+    return entry!.worker
+  }
+
+  /** Aim the timer at the longest idle Worker. A taken or stopping one is no longer in the list. */
+  #watchOldest(): void {
+    this.#cancelTimer?.()
+    this.#cancelTimer = undefined
+    const [oldest] = this.#idle
+    if (!oldest || this.#disposed) return
+    const left = oldest.since + IDLE_THREAD_WORKER_MS - this.clock.now()
+    this.#cancelTimer = this.clock.after(Math.max(0, left), () => this.#stopExpired())
+  }
+
+  #stopExpired(): void {
+    const expired = this.clock.now() - IDLE_THREAD_WORKER_MS
+    for (const { stop } of this.#idle.filter(({ since }) => since <= expired)) stop()
+    this.#watchOldest()
   }
 
   /** `worker`'s stop began: a launch that needs its place may wait for it. */
   idleStopping(worker: ThreadWorkerRecord): void {
     const index = this.#idle.findIndex((entry) => entry.worker === worker)
     if (index < 0) return
-    this.#idle.splice(index, 1)
+    this.#remove(index)
     this.images.idleStopping(worker.exited.promise)
   }
 
@@ -229,6 +267,7 @@ export class ThreadWorkerPool {
 
   dispose(): void {
     this.#disposed = true
+    this.#watchOldest()
     this.discard()
   }
 
