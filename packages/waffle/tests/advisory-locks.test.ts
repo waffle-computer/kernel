@@ -1315,10 +1315,18 @@ describe("runtime_fs advisory locks over the VFS WASI adapter", () => {
         "FATAL_UNWIND",
       )
       // The unwound wait was cancelled in the kernel: the lane serves the next call.
+      // The guest has left for good, so the calls go to its lane directly.
       await peer.call({ op: "setFatal", fatal: false })
-      expect(await peer.flock(pFd, LOCK_EX | LOCK_NB)).toBe(EAGAIN)
+      const relock = () =>
+        peer.call<number>({
+          op: "rawFlock",
+          fd: pFd,
+          ofdId: `${peer.identity.owner}:1`,
+          operation: LOCK_EX | LOCK_NB,
+        })
+      expect(await relock()).toBe(EAGAIN)
       expect(await holderWorker.flock(hFd, LOCK_UN)).toBe(0)
-      expect(await peer.flock(pFd, LOCK_EX | LOCK_NB)).toBe(0)
+      expect(await relock()).toBe(0)
     } finally {
       await f.cleanup()
     }

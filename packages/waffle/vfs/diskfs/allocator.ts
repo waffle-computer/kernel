@@ -270,48 +270,23 @@ export class DiskfsAllocator {
     mergeSavepointIntoParent(parent, top)
   }
 
-  rollbackSavepoint(options: AllocatorRestoreOptions): void {
+  /** Return to exactly the state the latest savepoint began from. */
+  rollbackSavepoint(): void {
     const sp = this.savepoints.pop()
     if (!sp) return
-    if (sp.poppedFreePbns) {
-      for (const pbn of sp.poppedFreePbns) {
-        this.insertFreeInterval(this.freeIntervals, pbn, 1n)
-      }
+    for (const pbn of sp.poppedFreePbns ?? []) {
+      this.insertFreeInterval(this.freeIntervals, pbn, 1n)
     }
     this.reservedBlocks = sp.savedReservedBlocks.slice()
-    const preserveCursors = options.preserveHighWater || options.minHighWaterMark > sp.highWaterMark
-    if (!options.preserveHighWater) {
-      this.activeMetaExtent = sp.activeMetaExtent
-      this.activeDataExtent = sp.activeDataExtent
-    }
-    if (!preserveCursors) {
-      this.restoreSavedExtents(sp.prevExtents)
-      this.nextExtentId = sp.nextExtentId
-    }
-    this.recomputePhysicalTotals(
-      options.preserveHighWater ? 0n : options.minAllocatedBlocks,
-      options.preserveHighWater ? 0n : options.minHighWaterMark,
-    )
-    const removedFreePbns = options.pinnedPbns
-      ? this.excludePinnedPbns(options.pinnedPbns)
-      : undefined
-    this.bubbleRetainedUndoToParent(sp, preserveCursors, removedFreePbns)
+    this.activeMetaExtent = sp.activeMetaExtent
+    this.activeDataExtent = sp.activeDataExtent
+    this.restoreSavedExtents(sp.prevExtents)
+    this.nextExtentId = sp.nextExtentId
+    this.allocatedBlocks = sp.allocatedBlocks
+    this.highWaterMark = sp.highWaterMark
     this.serializingMetadata = false
     this.commitScratchBlocks = []
     this.dirtyTrees = true
-  }
-
-  private bubbleRetainedUndoToParent(
-    sp: AllocatorSavepoint,
-    preserveCursors: boolean,
-    removedFreePbns: readonly bigint[] | undefined,
-  ): void {
-    const parent = this.savepoints[this.savepoints.length - 1]
-    if (!parent) return
-    if (preserveCursors) mergeSavedExtentsIntoParent(parent, sp.prevExtents)
-    if (removedFreePbns && removedFreePbns.length > 0) {
-      mergePoppedFreeIntoParent(parent, removedFreePbns)
-    }
   }
 
   private restoreSavedExtents(
@@ -568,6 +543,15 @@ export class DiskfsAllocator {
       if (iv.blockCount <= 0n) continue
       this.insertFreeInterval(this.freeIntervals, iv.startPbn, iv.blockCount)
     }
+  }
+
+  /** Blocks allocated since the last commit that no root names anymore may be allocated again. */
+  freeUncommitted(pbns: readonly bigint[]): void {
+    if (pbns.length === 0) return
+    for (const iv of coalescePbnsToIntervals(pbns)) {
+      this.insertFreeInterval(this.freeIntervals, iv.startPbn, iv.blockCount)
+    }
+    this.dirtyTrees = true
   }
 
   /** Record newly provisioned extent metadata in the in-memory extent table. */

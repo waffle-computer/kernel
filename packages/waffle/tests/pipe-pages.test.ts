@@ -64,15 +64,24 @@ class Streams {
   }
   /** Each write comes back whole, in the order the pipe accepted them, however reads cut them. */
   check(bytes: Uint8Array): void {
-    for (const [index, byte] of bytes.entries()) {
+    for (let at = 0; at < bytes.length;) {
       const write = this.unread[0]
       if (!write) throw new Error("read beyond the accepted bytes")
-      const { writer } = write
-      if (byte !== ((writer << 6) | (this.read[writer]! & 63)))
-        throw new Error(`byte ${index} of a ${bytes.length}-byte read is ${byte}`)
-      this.read[writer]!++
-      if (--write.left === 0) this.unread.shift()
+      const end = Math.min(bytes.length, at + write.left)
+      this.checkRun(write.writer, bytes, at, end)
+      write.left -= end - at
+      if (write.left === 0) this.unread.shift()
+      at = end
     }
+  }
+  /** `bytes` from `start` to `end` are the next ones of `writer`. */
+  private checkRun(writer: number, bytes: Uint8Array, start: number, end: number): void {
+    const first = this.read[writer]! - start
+    for (let index = start; index < end; index++) {
+      if (bytes[index] === ((writer << 6) | ((first + index) & 63))) continue
+      throw new Error(`byte ${index} of a ${bytes.length}-byte read is ${bytes[index]}`)
+    }
+    this.read[writer] = first + end
   }
   get pending(): number {
     return this.written.reduce((total, count, writer) => total + count - this.read[writer]!, 0)

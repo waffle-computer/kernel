@@ -116,9 +116,9 @@ the pipe's mutex:
   Linux holds one.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
-Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at
-creation and rejects `O_NONBLOCK`. A Unix stream can also carry regular files
-and pipe ends via `SCM_RIGHTS`.
+Use `fcntl(F_SETFL)` to change `O_NONBLOCK`, or ask libc's `pipe2` for
+`O_NONBLOCK` and `O_CLOEXEC` at creation. A Unix stream can also carry regular
+files and pipe ends via `SCM_RIGHTS`.
 
 A pipe is writable, for `poll` and `epoll`, while a write of `PIPE_BUF` (4096) bytes goes in whole.
 With less room a nonblocking write of that size fails with `EAGAIN`, and only a shorter one may still

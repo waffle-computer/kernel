@@ -11,6 +11,7 @@ import {
   role,
   signal,
   store,
+  swallow,
   wait32,
   wait32Result,
   UNREACHABLE,
@@ -170,6 +171,9 @@ export const refusedEnds: Readonly<Record<string, SiblingEnd>> = {
       when(threadIdOf(1).concat(i32(0), I32_LT_S), store(ranOn, i32(1))),
       endProcess,
     ),
+  },
+  "catches everything its refused request throws": {
+    body: untilSealed.concat(swallow(threadIdOf(1).concat([DROP])), runOn),
   },
   "is refused a job-control signal": {
     body: untilSealed.concat(raise(Signal.SIGTSTP), runOn),

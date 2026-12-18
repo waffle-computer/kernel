@@ -97,7 +97,7 @@ test("disposal reports a detached volume whose earlier commit failed, still held
   const { storage, id, runtime, mount, root } = await mountedRuntime()
   await writeThenFault(storage, root)
   expect(await told(runtime.mounts.unmount(mount.id, { detach: true }))).toBe(OK)
-  expect(await told(runtime.dispose())).toBe(PRIOR_FAULT)
+  expect(await told(runtime.dispose())).toBe(`Workspace ${id}: ${PRIOR_FAULT}`)
   expect(await lockFreed(storage, id)).toBe(true)
 })
 
@@ -108,13 +108,13 @@ test("disposal reports a detached volume whose earlier commit failed, closed bef
   expect(await told(root.close())).toBe(OK)
   // The volume is closed and another owner could take it: only the report is left.
   expect(await lockFreed(storage, id)).toBe(true)
-  expect(await told(runtime.dispose())).toBe(PRIOR_FAULT)
+  expect(await told(runtime.dispose())).toBe(`Workspace ${id}: ${PRIOR_FAULT}`)
 })
 
 test("disposal reports a mounted volume whose earlier commit failed once", async () => {
   const { storage, id, runtime, root } = await mountedRuntime()
   await writeThenFault(storage, root)
-  expect(await told(runtime.dispose())).toBe(PRIOR_FAULT)
+  expect(await told(runtime.dispose())).toBe(`Workspace ${id}: ${PRIOR_FAULT}`)
   expect(await lockFreed(storage, id)).toBe(true)
 })
 
@@ -174,7 +174,7 @@ test("disposal reports a detached volume that closed while it still synced anoth
   await filesystem.writeFile("/other/kept.txt", bytes)
   disposing = true
   // Disposal closes `file`, the last reference, and has no caller for what that close reports.
-  expect(await told(filesystem.dispose())).toBe(DISK_ERROR)
+  expect(await told(filesystem.dispose())).toBe(`Workspace ${id}: ${DISK_ERROR}`)
   expect(waited).toBe(true)
 })
 
@@ -210,7 +210,7 @@ test("disposal reports the final commit a guest's last close could not", async (
   expect(await told(guest.closeFd(fd))).toBe(OK)
   expect(await told(failed)).toBe(OK)
   expect(await lockFreed(storage, id)).toBe(true)
-  expect(await told(filesystem.dispose())).toBe(DISK_ERROR)
+  expect(await told(filesystem.dispose())).toBe(`Workspace ${id}: ${DISK_ERROR}`)
 })
 
 test("two mounts of one volume detached together report its failure once, with its code", async () => {
@@ -229,7 +229,7 @@ test("two mounts of one volume detached together report its failure once, with i
   expect(await lockFreed(storage, id)).toBe(true)
   expect(await rejection(runtime.dispose())).toMatchObject({
     errno: Errno.EIO,
-    message: PRIOR_FAULT,
+    message: `Workspace ${id}: ${PRIOR_FAULT}`,
   })
 })
 
@@ -310,7 +310,7 @@ for (const { name, unmounts, told: expected } of unmountRaces) {
     const { filesystem, ...ids } = await failingCloseMounts(Promise.resolve())
     const steps = await Promise.all(unmounts(filesystem.mounts, ids).map(told))
     steps.push(await told(filesystem.dispose()))
-    expect(steps.filter((step) => step === CLOSE_FAILED)).toHaveLength(1)
+    expect(steps.filter((step) => step.endsWith(CLOSE_FAILED))).toHaveLength(1)
   })
 }
 
@@ -321,7 +321,7 @@ test("a failed close nobody waited for is told by disposal", async () => {
     told(filesystem.mounts.unmount(second, { detach: true })),
   ])
   expect(steps).toEqual([OK, OK])
-  expect(await told(filesystem.dispose())).toBe(CLOSE_FAILED)
+  expect(await told(filesystem.dispose())).toBe(`Workspace failing-close: ${CLOSE_FAILED}`)
 })
 
 test("disposal reports a detached volume's dead I/O Worker as the cause", async () => {
@@ -350,7 +350,7 @@ test("disposal reports a detached volume's dead I/O Worker as the cause", async 
   // The page's report and the closed port race; either names the Worker, not a generic fault.
   expect(await rejection(filesystem.dispose())).toMatchObject({
     errno: Errno.EIO,
-    message: expect.stringMatching(/^OPFS I\/O worker (failed|port closed)$/),
+    message: expect.stringMatching(/^Workspace \S+: OPFS I\/O worker (failed|port closed)$/),
   })
   expect(await lockFreed(storage, id)).toBe(true)
 })
