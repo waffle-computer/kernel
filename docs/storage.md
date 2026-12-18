@@ -184,7 +184,7 @@ Deleting a saved file frees its space only after a commit without it, about a se
 commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
 therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
 commit after such a delete that finds no room may use as much of the reserve as the delete frees,
-and up to 256 KiB more for the volume's own records. The volume then frees what the delete left and
+and up to 256 KiB more for the volume's own records. Another 256 KiB stay back for freeing the space. The volume then frees what the delete left and
 takes the reserve back at once. New data can take some of the 256 KiB, so many small deletes on a
 full site shrink the reserve, but only to about half. Deleting a file that shares its extent files
 with others can shrink it further: the space then goes to the volume's next writes, not to the site.

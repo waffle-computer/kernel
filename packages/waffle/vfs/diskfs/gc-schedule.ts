@@ -166,7 +166,7 @@ export class DiskfsGcSchedule {
     return this.reserve.lend(Number(this.savedBlocksDropped) * BLOCK_SIZE).catch(() => false)
   }
 
-  /** A collection commits too, and what waited may have taken all the room it was lent. */
+  /** A collection commits too, and what waited may have taken all the room that was lent. */
   private async collectWithReserve(): Promise<void> {
     await this.reserve.release()
     await this.collect(GcMode.QUIET)

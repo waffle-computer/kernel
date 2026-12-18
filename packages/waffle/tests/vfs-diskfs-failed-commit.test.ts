@@ -410,16 +410,26 @@ class ReservingDisk extends CappedDisk {
 
   async holdReserve(bytes: number): Promise<void> {
     const blocks = bytes / BLOCK_SIZE
-    if (this.used - this.reserved + blocks > this.blocks) throw noRoom()
+    if (blocks > this.reserved && this.used - this.reserved + blocks > this.blocks) throw noRoom()
     this.reserved = blocks
     this.held.push(blocks)
   }
 }
 
 const FULL_RESERVE = RESERVE_BYTES / BLOCK_SIZE
+const KEPT_FOR_COLLECTION = 64
+/** Lent to a commit, then to the collection after it, and taken back. */
+const LENT_FOR_ONE_COMMIT = [KEPT_FOR_COLLECTION, 0, FULL_RESERVE]
 /** Whole extents, which go back to the site once the file is gone. */
 const SAVED = 3 * BLOCKS_PER_EXTENT
 const WAITING = 100
+
+/** The volume takes what is missing within about a second of a commit. */
+async function expectFullReserve(disk: ReservingDisk): Promise<void> {
+  const deadline = performance.now() + SUBPROCESS_TEST_MS / 2
+  while (disk.reserved < FULL_RESERVE && performance.now() < deadline) await Bun.sleep(10)
+  expect(disk.reserved).toBe(FULL_RESERVE)
+}
 
 /**
  * A volume that holds its reserve, a large saved file and a `small` one, on storage with `room`
@@ -431,9 +441,7 @@ async function openReserving(room: number, small?: string) {
   await write(volume.root, "saved", SAVED)
   if (small) await write(volume.root, small, 1)
   await volume.root.sync()
-  const deadline = performance.now() + SUBPROCESS_TEST_MS / 2
-  while (disk.reserved === 0 && performance.now() < deadline) await Bun.sleep(10)
-  expect(disk.reserved).toBe(FULL_RESERVE)
+  await expectFullReserve(disk)
   disk.held.length = 0
   disk.blocks = disk.used + room
   return { ...volume, disk }
@@ -455,7 +463,7 @@ test("deleting a saved file frees its space while other writes wait for room", a
   await root.unlink("saved")
   await root.sync()
   expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.held).toEqual([0, FULL_RESERVE])
+  expect(disk.held).toEqual(LENT_FOR_ONE_COMMIT)
   await write(root, "more", SAVED - BLOCKS_PER_EXTENT)
   await root.sync()
   expect(await savedNames(disk)).toEqual(["more", "waiting"])
@@ -468,7 +476,7 @@ test("a saved file deleted before the first commit that finds no room frees its 
   await root.unlink("saved")
   await root.sync()
   expect(await savedNames(disk)).toEqual(["waiting"])
-  expect(disk.held).toEqual([0, FULL_RESERVE])
+  expect(disk.held).toEqual(LENT_FOR_ONE_COMMIT)
   await close()
 })
 
@@ -491,12 +499,12 @@ test("a delete that frees less than what waits keeps everything, and the reserve
   expect(await accepted(root.sync())).toBe(false)
   await root.unlink("saved")
   expect(await accepted(root.sync())).toBe(false)
-  expect(disk.held).toEqual([0, FULL_RESERVE])
+  expect(disk.held).toEqual([KEPT_FOR_COLLECTION, FULL_RESERVE])
   expect(await savedNames(disk)).toEqual(["saved"])
   expect(await names(root)).toEqual(["waiting"])
 
   // What is missing becomes free elsewhere on the site.
-  disk.blocks += SAVED + WAITING
+  disk.blocks += SAVED + 2 * WAITING
   await root.sync()
   expect(await savedNames(disk)).toEqual(["waiting"])
   await close()
@@ -516,7 +524,7 @@ async function expectReserveWorks({
   await root.unlink("saved")
   await root.sync()
   expect(await savedNames(disk)).toEqual(await names(root))
-  expect(disk.reserved).toBe(FULL_RESERVE)
+  await expectFullReserve(disk)
 }
 
 test("deleting a small saved file does not spend the reserve on what waits", async () => {
@@ -534,9 +542,9 @@ test("deleting a small saved file does not spend the reserve on what waits", asy
 test("deleting a file that was saved only in part lends only for that part", async () => {
   const volume = await openReserving(20, "part")
   const { root, disk, close } = volume
-  await write(root, "part", MOST_WAITING)
+  await write(root, "part", 10 * WAITING)
   await root.unlink("part")
-  await write(root, "waiting", MOST_WAITING)
+  await write(root, "waiting", WAITING / 2)
   expect(await accepted(root.sync())).toBe(false)
   expect(disk.reserved).toBe(FULL_RESERVE)
   await expectReserveWorks(volume)
@@ -562,7 +570,7 @@ test("a delete frees its space though what waited took all the room it was lent"
   await root.unlink("saved")
   while (blocks > FULL_RESERVE / 2 && !(await accepted(root.sync())))
     await waiting.truncate(BigInt(--blocks * BLOCK_SIZE))
-  expect(blocks).toBeGreaterThan(FULL_RESERVE - WAITING)
+  expect(blocks).toBeGreaterThan(FULL_RESERVE - 2 * WAITING)
   expect(await savedNames(disk)).toEqual(["waiting"])
   expect(disk.reserved).toBe(FULL_RESERVE)
   await waiting.close()
@@ -663,6 +671,7 @@ test("a volume with less room than the reserve holds the part that fits", async 
   expect(reserve.wanting).toBe(false)
   disk.blocks = 1
   expect(await reserve.lend(RESERVE_BYTES)).toBe(true)
+  await reserve.release()
   await reserve.take()
   expect(disk.reserved).toBe(0)
   expect(await reserve.lend(RESERVE_BYTES)).toBe(false)
