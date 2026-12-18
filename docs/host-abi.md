@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -222,11 +222,12 @@ runtime instance.
 
 ## WASI clocks
 
-The WASI adapter supports REALTIME (0) and MONOTONIC (1). Both clock getters
-return `EINVAL` (28) for process/thread CPU clocks (2/3) and unknown clock IDs,
-without changing the output. Waffle keeps no per-guest CPU-time clock. Invalid output
-spans return `EFAULT` (21). Poll clock subscriptions use the same supported IDs;
-unsupported clocks produce events with `EINVAL`.
+The WASI adapter supports REALTIME (0) and MONOTONIC (1). An image that runs in a process
+can also read its process's CPU time (2) and the calling thread's (3), described below.
+Both clock getters return `EINVAL` (28) for unknown clock IDs, and for 2 and 3 where there is
+no process, without changing the output. Invalid output spans return `EFAULT` (21). Every
+clock reports a resolution of one microsecond. Poll clock subscriptions accept only 0 and 1;
+other clocks produce events with `EINVAL`.
 
 MONOTONIC counts nanoseconds since the runtime booted, from the same zero in every process.
 The page records the boot instant on the `performance.timeOrigin` timeline that all its
@@ -238,6 +239,35 @@ within a Worker. A guest started four seconds after boot reads at least four sec
 writer's reading. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
 in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or `timerfd_settime` names the same instant
 in every process. Without a runtime, a realm counts from its own time origin.
+
+### CPU time
+
+CPU time is the time an image spends running rather than waiting. Each image measures the
+stretches between its waits on its own clock and adds their lengths to its process. A process
+keeps its total through `exec`, and a thread's time stays in it after the thread exits. A fork
+child starts at zero. After `exec`, clock 3 goes on from the thread that called it, without the
+work the runtime does for that thread between reading its clock and accepting the exec. Clock 2
+counts that work. Clocks 2 and 3 never go backwards.
+
+`runtime_proc.children_cpu_time(out: i32) -> i32` writes the nanoseconds (u64) used by the
+children this process waited for, and by those they waited for. It returns zero or a positive
+WASI errno. `waitid` with `WUSAGE` reports one child's share. A child that was never waited for,
+or that an ignored `SIGCHLD` reaped, adds nothing.
+
+Some limits follow from running in a browser:
+
+- The browser doesn't say when the operating system pauses a Worker, so the figures read high
+  on a busy machine. There is no separate system time.
+- A program awaiting a JavaScript promise counts as running.
+- Clock 2 misses another thread's current stretch until that thread waits, reads a CPU clock or
+  exits. A thread's time is complete once `pthread_join` returns. A thread that only wakes
+  another, for example with `sem_post`, may not have added its stretch yet.
+- A thread that computes while its process is stopped counts until its next check for signals,
+  where it stops.
+- When the runtime ends a Worker from outside, its last stretch is measured in steps of 10 ms,
+  and can be missed but never counted twice.
+- A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
+  the parent, and it reads the parent's clocks.
 
 ## File times
 
@@ -1237,12 +1267,13 @@ Child waits use canonical `runtime_proc.waitid`, while job waits use `runtime_pr
 ```text
 runtime_proc.waitid(idtype: i32, id: i32, options: i32, out: i32) -> i32
 
-WaitIdResult (20 bytes, little-endian)
+WaitIdResult (20 bytes, or 32 with WUSAGE, little-endian)
 offset  0: i32 si_pid     child logical PID, or 0 when WNOHANG finds no ready child
 offset  4: i32 si_code    CLD_EXITED (1), CLD_KILLED (2), CLD_STOPPED (5), CLD_CONTINUED (6), or 0
 offset  8: i32 si_status  exit code (0..255), signal number, or 127/126 for START_FAILED
 offset 12: i32 si_uid     0
 offset 16: i32 si_signo   SIGCHLD (17), or 0 when si_pid == 0
+offset 24: u64 cpu_time   with WUSAGE, nanoseconds used by the child and the children it waited for
 
 runtime_proc.wait_job(job: i32, flags: i32, out: i32) -> i32
 
@@ -1254,9 +1285,11 @@ offset 4: i32 value  exit code, signal number, positive WASI errno, stop signal,
 `waitid` selects direct child processes by `idtype`: `P_ALL` (`0`, ignores `id`), `P_PID` (`1`,
 positive `id`), or `P_PGID` (`2`, `id == 0` selects caller's live process group). `options`
 requires at least one event bit from `WEXITED` (`4`), `WSTOPPED`/`WUNTRACED` (`2`), or
-`WCONTINUED` (`8`), and optionally `WNOHANG` (`1`) and `WNOWAIT` (`0x01000000`); any unknown bit
-or empty event mask returns `-EINVAL` (`-28`). `waitid` validates `out..out+20` before scanning or
-consuming. When `WNOHANG` matches live children with no ready event, `waitid` writes 20 zero bytes
+`WCONTINUED` (`8`), and optionally `WNOHANG` (`1`), `WNOWAIT` (`0x01000000`) and `WUSAGE`
+(`0x02000000`); any unknown bit or empty event mask returns `-EINVAL` (`-28`). `WUSAGE` is
+Waffle's own. It extends the result to 32 bytes with the child's [CPU time](#cpu-time), also for a
+child that stopped or continued. `waitid` validates the whole result's span before scanning or
+consuming. When `WNOHANG` matches live children with no ready event, `waitid` writes a zeroed result
 and returns `0` (never `-EAGAIN`). Blocking `waitid` parks under `RestartClass.SYS` (`SA_RESTART`
 retries, non-`SA_RESTART` returns `-EINTR`). `WNOWAIT` performs a generation-checked non-consuming
 peek. If no matching child exists (including after all matching children auto-reap under `SIG_IGN`

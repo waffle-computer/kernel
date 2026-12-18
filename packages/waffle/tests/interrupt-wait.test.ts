@@ -180,7 +180,9 @@ test("start section, direct calls, indirect calls and ref.func remap past all pr
   config.expected = 1n
   for (const entry of ["run", "direct", "indirect"]) {
     config.entry = entry
-    expect(await withWorker(config)).toMatchObject({ kind: "returned", result: 1, checks: 4 })
+    // The start section waits out a zero timeout, which checks for the end twice. The entry's value
+    // doesn't match, which checks once.
+    expect(await withWorker(config)).toMatchObject({ kind: "returned", result: 1, checks: 3 })
   }
   const guest = new WebAssembly.Instance(new WebAssembly.Module(config.bytes), {
     env: { memory: config.memory, value: () => 17 },
