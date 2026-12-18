@@ -4,7 +4,8 @@ import { EINTR, EIO, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
-import { Wasi } from "../core/index.js"
+import { exitReason } from "../core/control/guest-exit.js"
+import { Wasi, WasiExit } from "../core/index.js"
 import { RIGHTS_ALL } from "../core/rights.js"
 import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
 import { SubscriptionFdReadwrite, SubscriptionRecord } from "../core/wasi/poll-layout.js"
@@ -28,6 +29,7 @@ import {
 } from "../proc/signals.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { HandlerWait } from "./fixtures/handler-error-run.js"
+import { importedFdRead } from "./fixtures/fd-read-import.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { makeBaseService } from "./fixtures/process-service-stub.js"
 import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
@@ -40,6 +42,7 @@ import { TestVfs } from "./vfs-test-fs.js"
 const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
 const CAUGHT = -1
 const SPAWNED = 55
+const EXIT_CODE = 7
 /** What Firefox throws for every failed allocation: equal strings cannot be told apart. */
 const FIREFOX_OUT_OF_MEMORY = "out of memory"
 const Mem = {
@@ -183,9 +186,7 @@ function makeRig(entry: Entry): Rig {
     cleared: () => rig.registered--,
     resumed: () => false,
   })
-  const fdRead = wasi["wrap"]("fd_read", wasi["functions"]().fd_read) as (
-    ...args: number[]
-  ) => number
+  const fdRead = importedFdRead(wasi)
   const request = new TextEncoder().encode(
     JSON.stringify({ executable: "/bin/x", argv: ["x"], env: {}, cwd: "/", job: 0, fds: [] }),
   )
@@ -360,6 +361,35 @@ for (const [name, error] of errors) {
     expect(rig.handled).toBe(2)
   })
 }
+
+for (const entry of entries) {
+  test(`an exit from a nested handler leaves ${entry} after the outer handler cleaned up`, () => {
+    const rig = makeRig(entry)
+    const exit = new WasiExit(EXIT_CODE)
+    rig.inHandler = () => {
+      const thrown = failNestedRead(rig, exit)
+      expect(thrown?.error).toBeInstanceOf(WebAssembly.RuntimeError)
+      // Another import starts, and forgets the recorded error, before the handler lets it go on.
+      expect(rig.enter[SPAWN]()).toBe(SPAWNED)
+      throw thrown!.error
+    }
+    pend(rig, entry)
+    expect(exitReason(thrownBy(rig.guest.run)?.error)).toBe(exit)
+    expect(rig.handled).toBe(2)
+  })
+}
+
+test("an outer handler that keeps a nested exit to itself cannot keep the program running", () => {
+  const rig = makeRig(SPAWN)
+  const exit = new WasiExit(EXIT_CODE)
+  rig.inHandler = () => {
+    expect(failNestedRead(rig, exit)).toBeDefined()
+  }
+  pend(rig, SPAWN)
+  expect(rig.guest.run()).toBe(SPAWNED)
+  const later = thrownBy(rig.enter[HandlerWait.IMPORT])
+  expect(exitReason(later?.error)).toBe(exit)
+})
 
 test("a string a handler caught does not hide a failed allocation in the import that ran it", () => {
   const rig = makeRig(SPAWN)

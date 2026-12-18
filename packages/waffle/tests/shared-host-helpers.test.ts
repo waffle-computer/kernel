@@ -114,6 +114,7 @@ test("proc/intrinsics/host.ts degrades cleanly when Atomics.waitAsync is absent 
     `,
     {
       crypto,
+      performance,
       setTimeout,
       clearTimeout,
       setInterval,
