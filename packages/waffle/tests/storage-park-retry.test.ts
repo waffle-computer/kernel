@@ -143,16 +143,22 @@ test("a page that comes back between two attempts ends the park", async () => {
   expect(scripted.calls).not.toContain("detach")
 })
 
+/** Let queued steps run until `ready`, or fail: with fake timers, nothing else ends the wait. */
+async function turnsUntil(ready: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 1_000 && !ready(); turn++) await Promise.resolve()
+  expect(ready()).toBe(true)
+}
+
 test("a page that comes back between two attempts leaves no timer behind", async () => {
   jest.useFakeTimers()
   try {
     const { scripted } = busyVolume()
     const park = parkOf([scripted])
     const parking = park.park()
-    while (!scripted.calls.includes("gate open")) await Promise.resolve()
+    await turnsUntil(() => scripted.calls.includes("gate open"))
     // The attempt's own time limit, which nothing can clear.
     const limits = jest.getTimerCount()
-    while (jest.getTimerCount() === limits) await Promise.resolve()
+    await turnsUntil(() => jest.getTimerCount() > limits)
     const back = park.reattach()
     expect(await parking).toBe(false)
     await back

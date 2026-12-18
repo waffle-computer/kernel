@@ -96,6 +96,7 @@ import {
 } from "./rooted.js"
 import { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 import {
+  DriverKind,
   WatchChangeKind,
   MutationKind,
   ROOT_CALLER,
@@ -157,6 +158,8 @@ export class VfsEngine {
   private readonly detachedMounts = new Map<MountId, MountNode>()
   // Remember release for as long as a caller can supply the same driver again.
   private readonly driverAttachments = new WeakMap<FilesystemDriver, DriverAttachment>()
+  /** Every driver mounted or still open after its unmount, until its release has settled. */
+  private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
   private readonly entryBoundRoots = new Set<RootedRegistration>()
   private readonly namespaceListeners = new Set<() => void>()
@@ -859,11 +862,11 @@ export class VfsEngine {
   async syncAll(): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
     const failures: unknown[] = []
-    for (const driver of this.driversInUse()) {
+    // Taken at once: a volume released while others sync may fail its last commit meanwhile.
+    for (const attachment of Array.from(this.attachedDrivers)) {
       try {
-        const res = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-        results.push(res)
-        if (res.kind === "durable") await this.emitWatchDurable(driver, res)
+        const result = await this.syncAttached(attachment)
+        if (result) results.push(result)
       } catch (error) {
         failures.push(error)
       }
@@ -872,16 +875,19 @@ export class VfsEngine {
     return results
   }
 
-  /** Each driver once, read live: a volume that let go meanwhile made its final commit as it went. */
-  private *driversInUse(): Generator<FilesystemDriver> {
-    const seen = new Set<FilesystemDriver>()
-    for (const mounts of [this.mounts, this.detachedMounts]) {
-      for (const { driver } of mounts.values()) {
-        if (seen.has(driver)) continue
-        seen.add(driver)
-        yield driver
-      }
+  /** A volume on its way out commits for the last time in its release, so that answers for it. */
+  private async syncAttached({
+    driver,
+    release,
+  }: DriverAttachment): Promise<SyncResult | undefined> {
+    if (release) {
+      // Nothing else keeps unsaved data, and a host directory's release may wait on the host.
+      if (driver.kind === DriverKind.DISKFS) await release
+      return undefined
     }
+    const result = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    if (result.kind === "durable") await this.emitWatchDurable(driver, result)
+    return result
   }
 
   /** Notify durable commit receipt to watchers in strict publication order. */
@@ -1106,7 +1112,7 @@ export class VfsEngine {
 
   private retainDriverAttachment(driver: FilesystemDriver): DriverAttachment {
     let attachment = this.driverAttachments.get(driver)
-    if (attachment?.released) {
+    if (attachment?.release) {
       throw new VfsErrnoError(Errno.EBUSY, "Driver release has started. Mount a fresh driver")
     }
     if (!attachment) {
@@ -1118,10 +1124,10 @@ export class VfsEngine {
         driver,
         coveredInodes: new Map(),
         refCount: 0,
-        released: false,
         ...(unsubRollback ? { unsubRollback } : {}),
       }
       this.driverAttachments.set(driver, attachment)
+      this.attachedDrivers.add(attachment)
     }
     attachment.refCount++
     return attachment
@@ -1129,10 +1135,14 @@ export class VfsEngine {
 
   private async releaseDriverAttachment(attachment: DriverAttachment): Promise<void> {
     attachment.refCount = Math.max(0, attachment.refCount - 1)
-    if (attachment.refCount > 0 || attachment.released) return
-    attachment.released = true
+    if (attachment.refCount > 0 || attachment.release) return
     attachment.unsubRollback?.()
-    await attachment.driver.release()
+    attachment.release = attachment.driver.release()
+    try {
+      await attachment.release
+    } finally {
+      this.attachedDrivers.delete(attachment)
+    }
   }
 
   private mountRoot(driver: FilesystemDriver, type: MountType, flags: MountFlags): MountInfo {
