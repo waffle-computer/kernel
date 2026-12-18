@@ -601,3 +601,32 @@ describe("a dropped block that a revision still names", () => {
     expect(dropped(store, [], new Set())).toEqual([])
   })
 })
+
+describe("the blocks of a commit in flight", () => {
+  const FIRST = 7n
+  const LATER = 9n
+
+  function inFlight(): PendingBlockStore {
+    const store = new PendingBlockStore()
+    for (const pbn of [FIRST, 8n]) store.set(pbn, page(1))
+    store.freeze()
+    return store
+  }
+
+  test("are told apart from later ones, and go when it lands", () => {
+    const store = inFlight()
+    store.set(LATER, page(2))
+    expect(store.unfrozenPbns()).toEqual([LATER])
+    expect([FIRST, LATER].map((pbn) => store.isFrozen(pbn))).toEqual([true, false])
+    store.evictFrozen(() => {})
+    expect(Array.from(store.keys())).toEqual([LATER])
+  })
+
+  test("are forgotten by a rollback, so their places serve new blocks", () => {
+    const store = inFlight()
+    store.clear()
+    store.set(FIRST, page(2))
+    expect(store.isFrozen(FIRST)).toBe(false)
+    expect(store.unfrozenPbns()).toEqual([FIRST])
+  })
+})

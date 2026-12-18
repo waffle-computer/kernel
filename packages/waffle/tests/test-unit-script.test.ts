@@ -15,6 +15,7 @@ import {
   defaultUnitParallelism,
   hasPositionalArg,
   parallelChildEnv,
+  testProcessEnv,
 } from "../scripts/test-unit.ts"
 import {
   CommandCleanupError,
@@ -581,6 +582,13 @@ test("fixture harness retains scratch on failure when running under a nested own
   }
   if (bodyFailed) throw bodyError
   if (cleanupError) throw cleanupError
+})
+
+test("testProcessEnv asks for one GC marker unless the caller already chose a count", () => {
+  expect(testProcessEnv({ A: "b" })).toEqual({ A: "b", BUN_JSC_numberOfGCMarkers: "1" })
+  expect(testProcessEnv({ BUN_JSC_numberOfGCMarkers: "4" })).toEqual({
+    BUN_JSC_numberOfGCMarkers: "4",
+  })
 })
 
 test("parallelChildEnv defaults NO_COLOR=1 only for real parallel flags unless color is already configured", () => {
