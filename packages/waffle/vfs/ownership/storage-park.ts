@@ -218,7 +218,7 @@ export class StoragePark {
   private async letGuestsRun(cancelled: AbortSignal): Promise<void> {
     const unsaved = this.parkable().some((volume) => volume.driver.awaitsRetry)
     const delay = unsaved ? PARK_UNSAVED_RETRY_MS : PARK_RETRY_MS
-    await whenSettled([new Promise((resolve) => setTimeout(resolve, delay))], cancelled)
+    await pause(delay, cancelled)
     if (cancelled.aborted) return
     await whenSettled(
       this.parkable().map((volume) => volume.driver.sync(0n)),
@@ -329,6 +329,20 @@ export class StoragePark {
       volume.driver.relinquish()
     }
   }
+}
+
+/** Resolves after `delayMs`, or as soon as `cancelled` aborts, leaving no timer behind. */
+function pause(delayMs: number, cancelled: AbortSignal): Promise<void> {
+  if (cancelled.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const end = () => {
+      clearTimeout(timer)
+      cancelled.removeEventListener("abort", end)
+      resolve()
+    }
+    const timer = setTimeout(end, delayMs)
+    cancelled.addEventListener("abort", end)
+  })
 }
 
 /** Wait until every one of `pending` fulfills or rejects, or `cancelled` aborts. */

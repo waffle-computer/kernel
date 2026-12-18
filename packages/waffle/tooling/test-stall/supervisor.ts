@@ -31,7 +31,7 @@ import {
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
-import { TEST_HANG_CAP_FLAG } from "../../scripts/test-unit.ts"
+import { TEST_HANG_CAP_FLAG, testProcessEnv } from "../../scripts/test-unit.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..")
 const PRELOAD = join(import.meta.dir, "progress-preload.ts")
@@ -101,7 +101,7 @@ function launch(): OwnedCommand {
   try {
     return startOwned(command.concat(Bun.argv.slice(2)), {
       cwd: PACKAGE,
-      env: { ...process.env, WAFFLE_TEST_PROGRESS: progress },
+      env: { ...testProcessEnv(process.env), WAFFLE_TEST_PROGRESS: progress },
       marker: "WAFFLE_TEST_RUN",
       output: "inherit",
       timeoutMs: NO_DEADLINE_MS,

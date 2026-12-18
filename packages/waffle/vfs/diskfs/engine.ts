@@ -55,7 +55,7 @@ import {
   type DiskfsSyncHost,
 } from "./commit-root.js"
 import { crc32 } from "./crc32.js"
-import { publicationFault, type ExtentDisk, type ExtentWriteBatchItem } from "./disk.js"
+import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import {
   resumeReclaimingExtents,
@@ -128,7 +128,8 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./failed-commit.js"
+import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./commit/failed-commit.js"
+import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenInodes } from "./open-inodes.js"
 import {
@@ -139,21 +140,12 @@ import {
   type OpUndoLog,
 } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
-import { throwFailures } from "../shared/failures.js"
 
 export type { FileStageHandle } from "./stages.js"
 
 const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Storage 1A
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
-
-/** How a release's final commit ended: why it failed, and why writes may be unsaved. */
-interface FinalCommit {
-  readonly failed: readonly unknown[]
-  readonly unsaved: readonly unknown[]
-}
-
-const COMMITTED: FinalCommit = { failed: [], unsaved: [] }
 
 interface CommitOptions {
   readonly pendingGcFree?: readonly FreeIntervalRecord[]
@@ -241,6 +233,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private inRecovery = false
   private inCommit = false
   private dirty = false
+  /** The volume broke and took writes back that no commit holds. */
+  private lostWork = false
   private publicationFaulted = false
   /**
    * Why the last commit found no room, while what it left uncommitted waits for one that lands.
@@ -253,7 +247,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
-  private readonly retirement = Promise.withResolvers<readonly unknown[]>()
+  private readonly retirement = new VolumeRelease(this.releaseHost())
 
   private constructor(
     disk: ExtentDisk,
@@ -1028,7 +1022,11 @@ export class DiskfsDriver implements FilesystemDriver {
    * because an earlier one had faulted, and leaves out work a relinquished volume dropped.
    */
   whenReleased(): Promise<readonly unknown[]> {
-    return this.retirement.promise
+    return this.retirement.whenClosed()
+  }
+
+  whenLastCommitted(): Promise<readonly unknown[]> {
+    return this.retirement.whenCommitted()
   }
 
   /**
@@ -1041,10 +1039,29 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.releasing
   }
 
-  private async retire(): Promise<void> {
+  private retire(): Promise<void> {
     this.closing = true
     this.gcSchedule?.stop()
-    const { failed, unsaved } = await this.finalCommit()
+    return this.retirement.run()
+  }
+
+  private releaseHost(): VolumeReleaseHost {
+    return {
+      readOnly: () => this.readOnlyDriver,
+      fault: () => {
+        this.syncDiskFault()
+        return this.publicationFaulted ? publicationFault(this.disk) : undefined
+      },
+      relinquished: () => this.relinquished,
+      hasUnsavedWork: () => this.lostWork || this.hasUncommittedWork(),
+      sync: () => this.sync(0n),
+      settled: () => this.commitChain.catch(() => undefined).then(() => this.whenBarrierSettled()),
+      retire: () => this.dropMemory(),
+      closeDisk: () => this.disk.close(),
+    }
+  }
+
+  private async dropMemory(): Promise<void> {
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
@@ -1053,28 +1070,6 @@ export class DiskfsDriver implements FilesystemDriver {
     this.dataCache.clear()
     this.inodeCache.clear()
     this.btree.clearCache()
-    const unclosed = await this.disk.close().then(
-      () => [],
-      (error: unknown) => [error],
-    )
-    this.retirement.resolve(unsaved.concat(unclosed))
-    throwFailures(failed.concat(unclosed), "Volume release failed")
-  }
-
-  private async finalCommit(): Promise<FinalCommit> {
-    this.syncDiskFault()
-    if (this.readOnlyDriver || this.relinquished) return COMMITTED
-    if (this.publicationFaulted) return { failed: [], unsaved: [publicationFault(this.disk)] }
-    // Operations admitted before `closing`, and a collection already running, are queued ahead
-    // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
-    // one mutation, even on a clean volume.
-    try {
-      await this.sync(0n)
-      return COMMITTED
-    } catch (error) {
-      // Relinquishing meanwhile cancelled this commit, and dropping its work is no failure.
-      return { failed: [error], unsaved: this.relinquished ? [] : [error] }
-    }
   }
 
   private syncDiskFault(): void {
@@ -1283,9 +1278,17 @@ export class DiskfsDriver implements FilesystemDriver {
   private rollbackIfFaulted(): void {
     if (!this.faultRollbackPending) return
     this.faultRollbackPending = false
+    this.lostWork ||= this.hasUncommittedWork()
     this.rollbackToCommitted()
     for (const stage of this.activeStages.values()) stage.closed = true
     this.activeStages.clear()
+  }
+
+  /** After a turn that met a fault, such as a lost disk: nothing that did not land stays readable. */
+  private async settleFailedTurn(): Promise<void> {
+    if (!this.faultRollbackPending) return
+    if (this.barrier) await this.whenBarrierSettled()
+    this.rollbackIfFaulted()
   }
 
   private async runCrashRecovery(): Promise<void> {
@@ -1334,6 +1337,7 @@ export class DiskfsDriver implements FilesystemDriver {
       return result
     } catch (err) {
       this.syncDiskFault()
+      if (this.publicationFaulted) this.faultRollbackPending = true
       this.roots = savedRoots
       this.nextIno = savedNextIno
       this.nextIncarnation = savedNextInc
@@ -1358,7 +1362,10 @@ export class DiskfsDriver implements FilesystemDriver {
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
     const res = this.commitChain.then(fn, fn)
     const settle = () => this.gcSchedule?.collectIfDue()
-    this.commitChain = res.then(settle, settle)
+    // Runs ahead of the caller's own handler, so it reads nothing a fault took back, unless a root
+    // is still being published: what it holds stays readable until that barrier settles.
+    const settleFailure = () => this.settleFailedTurn().then(settle)
+    this.commitChain = res.then(settle, settleFailure)
     return res
   }
 
@@ -1465,19 +1472,13 @@ export class DiskfsDriver implements FilesystemDriver {
   private async flushPendingBlocksToDiskOnly(): Promise<void> {
     const pbns = this.pendingBlocks.unfrozenPbns()
     if (pbns.length === 0) return
-    await this.writeItems(this.sortedPendingItems(pbns))
+    await this.writePending(pbns)
     this.pendingBlocks.evict(pbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
   }
 
-  private sortedPendingItems(pbns: readonly bigint[]): ExtentWriteBatchItem[] {
-    return sortedPendingWriteItems(this.pendingBlocks, compareWriteItems, pbns)
-  }
-
-  private sortedAllPendingItems(): ExtentWriteBatchItem[] {
-    return sortedPendingWriteItems(this.pendingBlocks, compareWriteItems)
-  }
-
-  private writeItems(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+  /** Write `pbns`, or everything in memory, in disk order. */
+  private writePending(pbns?: readonly bigint[]): Promise<void> {
+    const items = sortedPendingWriteItems(this.pendingBlocks, compareWriteItems, pbns)
     return writeDiskItems(this.disk, items, () => this.syncDiskFault())
   }
 
@@ -1565,8 +1566,8 @@ export class DiskfsDriver implements FilesystemDriver {
       this.commitFailure = undefined
       return this.freezeEpoch(root, options)
     } catch (error) {
-      if (this.publicationFaulted) this.faultRollbackPending = true
-      else if (this.dirty) this.commitFailure = new FailedCommit(error, this.pendingBlocks.size)
+      const waits = this.dirty && !this.publicationFaulted
+      if (waits) this.commitFailure = new FailedCommit(error, this.pendingBlocks.size)
       throw error
     } finally {
       this.inCommit = false
@@ -1604,7 +1605,7 @@ export class DiskfsDriver implements FilesystemDriver {
       roots: this.roots,
     })
     this.setPendingBlock(rootPbn, root.rootPage)
-    await this.writeItems(this.sortedAllPendingItems())
+    await this.writePending()
     return root
   }
 
@@ -1651,6 +1652,7 @@ export class DiskfsDriver implements FilesystemDriver {
     } catch (err) {
       this.publicationFaulted = true
       this.faultRollbackPending = true
+      this.lostWork = true
       this.barrier = undefined
       barrier.epoch.reject(err)
       return
