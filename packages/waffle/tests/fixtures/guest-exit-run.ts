@@ -31,7 +31,7 @@ const HANDLER_EXIT_CODE = 9
 export const RAN_ON = 64
 /** A guest stores 1 here right before it blocks. */
 export const READY = 72
-export const PARKED = 80
+const PARKED = 80
 const IOVEC = 96
 const NREAD = 104
 const BUFFER = 112
