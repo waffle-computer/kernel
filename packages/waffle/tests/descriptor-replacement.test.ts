@@ -585,7 +585,7 @@ test.each([
             ? a.call("fd_close", epoll)
             : a.call("fd_renumber", replacement, epoll)
         expect(result).toBe(SUCCESS)
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: true }
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: true }
       },
       dispatchAfterEffect() {},
     }
