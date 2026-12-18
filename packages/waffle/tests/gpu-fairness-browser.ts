@@ -9,8 +9,13 @@ import {
 } from "./fixtures/gpu/fairness-validation.js"
 import { fairnessMeasurements } from "./fixtures/gpu/fairness-observer.js"
 
+/**
+ * Only a hang should reach this. A loaded machine can take over a minute to draw the peer's 128
+ * frames behind the 200000-draw blob on the software adapter.
+ */
+const HANG_MS = 180_000
 async function checkpoint(page: Page, text: string, slot = 0) {
-  const deadline = Date.now() + 20000
+  const deadline = Date.now() + HANG_MS
   while (Date.now() < deadline) {
     const result = await invoke(page, "drainTriangle", [slot, false])
     if (result.errors.length || result.text.includes("GPU_FAIL"))
@@ -23,6 +28,20 @@ async function current(page: Page, settled = false) {
   const value = await invoke(page, "serviceCommand", [settled ? "fairness-settled" : "snapshot"])
   if (!value?.fairness || value.observerError)
     throw new Error(`Missing current fairness service snapshot: ${JSON.stringify(value)}`)
+  return value
+}
+/**
+ * A guest's close marks its connection terminal and returns. The service sees that on one turn and
+ * retires the connection on a later one, so "GPU_STAGE closed" can be read while it still counts.
+ * After a hang the caller's check fails with the counts last seen.
+ */
+async function retiredTo(page: Page, live: number) {
+  const deadline = Date.now() + HANG_MS
+  let value = await current(page)
+  while (value.connections > live && Date.now() < deadline) {
+    await page.waitForTimeout(10)
+    value = await current(page)
+  }
   return value
 }
 async function arm(page: Page) {
@@ -178,7 +197,7 @@ async function interleavedFrames(page: Page, scheduleSeed: number) {
       const chosen = ready[random % ready.length]!
       const cursor = cursors[chosen.slot]!
       await advanceSeed(page, chosen.slot, cursor)
-      const service = await current(page)
+      const service = await retiredTo(page, cursors.filter((item) => item.frame <= 3).length)
       validateSeededCheckpoint(service, progress(), epoch, baseline)
       if (service.slices < previousSlices)
         throw new Error("Fairness service visits moved backwards")
