@@ -34,6 +34,7 @@ export const threadedPortable = [
   "demux",
   "demux-pipe",
   "cancel",
+  "semaphores",
 ]
 
 const MIB = 1024 * 1024
