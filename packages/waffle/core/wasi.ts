@@ -1,4 +1,4 @@
-import { workerWrites } from "../proc/intrinsics/core.js"
+import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
@@ -47,6 +47,7 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
+import { forgetHandlerError } from "./control/handler-error.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
@@ -421,7 +422,7 @@ export class Wasi {
     try {
       return reopenFd(this.state, fd >>> 0, oflags, fdflags, base, 0n, out)
     } catch (error) {
-      if (error instanceof FilesystemError) return error.errno
+      if (isInstance(error, FilesystemError)) return error.errno
       throw error
     }
   }
@@ -469,7 +470,7 @@ export class Wasi {
       run()
       return null
     } catch (err) {
-      if (err instanceof WasiExit) return err.code
+      if (isInstance(err, WasiExit)) return err.code
       throw err
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
@@ -621,6 +622,7 @@ export class Wasi {
   private wrap(name: string, fn: (...args: never[]) => number | void) {
     const trace = this.opts.trace
     const call = (args: never[]) => {
+      forgetHandlerError()
       const outer = this.inImport
       this.inImport = true
       try {

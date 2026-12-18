@@ -22,7 +22,7 @@ import {
   LOCK_SH,
   LOCK_UN,
 } from "../../core/wasi/lock-commands.js"
-import { atomicsLoad, atomicsStore } from "../../proc/intrinsics/core.js"
+import { atomicsLoad, atomicsStore, isInstance } from "../../proc/intrinsics/core.js"
 import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { EBADF, EIO } from "../../core/control/errno.js"
@@ -147,7 +147,7 @@ function replyRecord(invoke: () => TerminalReply): Uint8Array | number {
     return reply.payload.slice()
   } catch (err) {
     // A fatal signal ends the wait by unwinding the guest, never as an errno.
-    if (err instanceof ExecutionUnwind) throw err
+    if (isInstance(err, ExecutionUnwind)) throw err
     return wasiErrnoFromError(err)
   }
 }
@@ -207,7 +207,7 @@ export function canonical(...paths: readonly string[]): boolean {
 
 /** A fatal signal unwinds through a lock wait; it is control flow, never a lock errno. */
 function lockErrno(err: unknown): number {
-  if (err instanceof ExecutionUnwind) throw err
+  if (isInstance(err, ExecutionUnwind)) throw err
   return wasiErrnoFromError(err)
 }
 
