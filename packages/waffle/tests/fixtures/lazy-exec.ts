@@ -4,7 +4,7 @@ import { compileWat } from "./preview1-runtime.js"
 export const ARRIVED_EXIT = 47
 const HANG_CAP_MS = 10_000
 
-export const arrivedProgram = compileWat(
+const arrivedProgram = compileWat(
   "arrived.wat",
   `(module
     (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
