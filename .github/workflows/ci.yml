@@ -1461,8 +1461,9 @@ jobs:
     needs: artifacts
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
-    # Runner-pool cost guard; storage has case/phase hang guards.
-    timeout-minutes: 45
+    # Runner-pool cost guard; storage has case/phase hang guards. Most full runs take 31 to 42
+    # minutes, but on a slow runner the same steps take up to 1.4 times as long and passed 45.
+    timeout-minutes: 60
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc_or_browser == 'true'
     steps:
       - uses: actions/checkout@v4

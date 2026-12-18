@@ -91,7 +91,6 @@ async function runEngine(
   } catch (error) {
     throw new Error(`${engine} display SHM test failed`, { cause: error })
   } finally {
-    await context.close()
     await runner.closeBrowser(browser)
   }
 }

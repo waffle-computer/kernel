@@ -13,6 +13,7 @@ export function relayedPipeWait(
   allocateShared: (length: number) => SharedArrayBuffer,
   checkActive: () => void,
   interrupted: (() => boolean) | undefined,
+  threaded: boolean,
 ): RelayedPipeWait {
   let own: Int32Array | undefined
   return {
@@ -23,5 +24,6 @@ export function relayedPipeWait(
     },
     checkActive,
     interrupted: interrupted ?? (() => false),
+    threaded,
   }
 }

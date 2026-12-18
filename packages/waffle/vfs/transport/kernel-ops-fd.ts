@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { SyncCaller } from "../engine-helpers.js"
 import type { VfsEngine } from "../engine.js"
 import {
   FD_RIGHT_LOCK,
@@ -91,7 +92,7 @@ export async function handleSyncOp(
       await ofd.unpinIo()
     }
   } else {
-    await host.engine.syncAll()
+    await host.engine.syncAll(SyncCaller.GUEST)
   }
   host.finishOk(state, 0n, 0)
 }

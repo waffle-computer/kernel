@@ -213,7 +213,7 @@ test(
 )
 
 test(
-  "a warm blocking read uses the borrow through its retry and returns to direct IO next call",
+  "a warm blocking read asks the kernel once to hold its pipe and then retries directly",
   async () => {
     await withRelayLanes(async (lanes) => {
       const { a, b, control } = lanes
@@ -225,11 +225,10 @@ test(
       await eventually(() => Atomics.load(control, RelayControl.SERVED) !== served, true)
       expect(writeText(a, write, "x")).toBe(0)
       expect(await pending).toEqual({ errno: 0, text: "x" })
-      const borrowed = Atomics.load(control, RelayControl.ENDPOINT_IO)
-      expect(borrowed).toBeGreaterThanOrEqual(before + 2)
+      expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(before + 1)
       expect(writeText(a, write, "y")).toBe(0)
       expect(await b.run(RelayLaneOp.READ, read, { count: 1 })).toEqual({ errno: 0, text: "y" })
-      expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(borrowed)
+      expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(before + 1)
     })
   },
   TEST_CAP_MS,

@@ -160,6 +160,17 @@ const budgets = {
 }
 /** A case budget for tests whose body outlasts it on purpose. */
 const expiringCase = { ...budgets, case: 80 }
+/**
+ * Budgets for a test that ends its case with a mocked clock. A loaded machine can't spend the case's
+ * own budget before the body starts, and only that one ends at the mocked time.
+ */
+const patientCase = {
+  ...budgets,
+  heartbeat: 10_000,
+  caseDocument: 10_000,
+  group: 10_000,
+  run: 10_000,
+}
 function adapter(
   drive: (host: HostCase) => Promise<unknown>,
   limits: Budgets = budgets,
@@ -1488,13 +1499,13 @@ test(
         const now = spyOn(performance, "now").mockReturnValue(expiredAt)
         try {
           // An extension well past the original case budget, still inside the document bound.
-          expect(() => host.setTimeout(1000)).toThrow("timed out")
+          expect(() => host.setTimeout(2 * patientCase.case)).toThrow("timed out")
           rejected = true
         } finally {
           now.mockRestore()
         }
         return true
-      }, expiringCase),
+      }, patientCase),
       () => new HostDriver(),
       options(root),
     )

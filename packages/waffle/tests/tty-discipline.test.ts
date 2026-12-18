@@ -17,6 +17,7 @@ import {
   TTY_MAX_CANON_RECORDS,
   TTY_OUTPUT_CAP,
   TtyFlushSelector,
+  TtyRole,
   WINSIZE_BYTES,
 } from "../proc/tty/table.js"
 import { Signal } from "../proc/types.js"
@@ -954,5 +955,36 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     expect(d.setWinsize({ rows: 24, cols: 80, xpixel: 800, ypixel: 0 })).toBe(true)
     expect(d.setWinsize({ rows: 24, cols: 80, xpixel: 800, ypixel: 600 })).toBe(true)
     expect(d.setWinsize({ rows: 24, cols: 80, xpixel: 800, ypixel: 600 })).toBe(false)
+  })
+
+  test("a write goes in whole only when there is room for its longest output, or it fails at once", () => {
+    const d = openDiscipline()
+    const half = TTY_OUTPUT_CAP / 2
+    expect(d.takesWhole(TtyRole.SLAVE, half)).toBe(true)
+    expect(d.takesWhole(TtyRole.SLAVE, half + 1)).toBe(false)
+    expect(d.writeSlave(new Uint8Array(half).fill(0x0a))).toBe(half)
+    expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(false)
+    readAllMaster(d)
+
+    const termios = d.getTermios()
+    termios.oflag &= ~TermiosOFlag.OPOST
+    termios.iflag |= TermiosIFlag.IXON
+    d.setTermiosNow(termios)
+    expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP)).toBe(true)
+    expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP + 1)).toBe(false)
+
+    expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP)).toBe(true)
+    expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP + 1)).toBe(false)
+
+    // A stopped terminal takes no output until it starts again.
+    d.writeMaster(enc.encode("\x13"))
+    expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(false)
+    d.writeMaster(enc.encode("\x11"))
+    expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(true)
+
+    d.writeMaster(enc.encode("\x13"))
+    d.onMasterClose()
+    expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(true)
+    expect(d.writeSlave(enc.encode("x"))).toBe(-1)
   })
 })

@@ -22,6 +22,7 @@ import {
   encodeOwnerTtyOpenpt,
   encodeOwnerTtyRead,
   encodeOwnerTtyWrite,
+  TtyWait,
 } from "../proc/tty/endpoint.ts"
 import {
   decodeTermios,
@@ -163,7 +164,7 @@ test("a background thread's terminal read fails with EIO while its process handl
   controlStore(signals.signalState, Signal.SIGTTIN, SignalDisposition.HANDLE)
 
   // The handler runs on the main image only: the thread counts SIGTTIN as blocked.
-  const read = encodeOwnerTtyRead(tty, READ_BYTES, false)
+  const read = encodeOwnerTtyRead(tty, READ_BYTES, TtyWait.BLOCK)
   expect((await send(owner.thread, read)).res).toBe(-EIO)
   expect(takeSignal(signals.signalState, signals.interrupt)).toBe(0)
 
@@ -178,7 +179,7 @@ test("a background thread's terminal write goes through under TOSTOP while its p
   const signals = directoryState(owner.child).signals
   controlStore(signals.signalState, Signal.SIGTTOU, SignalDisposition.HANDLE)
 
-  const write = encodeOwnerTtyWrite(tty, new TextEncoder().encode("x"), false)
+  const write = encodeOwnerTtyWrite(tty, new TextEncoder().encode("x"), TtyWait.BLOCK)
   expect((await send(owner.thread, write)).res).toBe(1)
   expect(takeSignal(signals.signalState, signals.interrupt)).toBe(0)
 
@@ -202,7 +203,7 @@ test("SIGCONT interrupts the terminal read only of the thread whose handler take
   const handle = encodeOwnerSignalDisposition(Signal.SIGCONT, RuntimeSignalMode.HANDLE)
   expect((await send(f.main, handle)).res).toBe(0)
 
-  const read = encodeOwnerTtyRead(tty, READ_BYTES, false)
+  const read = encodeOwnerTtyRead(tty, READ_BYTES, TtyWait.BLOCK)
   // The third thread sends; the main image and the first two threads read.
   const [a, b, sender] = f.secondaries.map((thread) => thread.lane)
   const main = { lane: f.main, id: f.main.publish(read) }
@@ -227,9 +228,9 @@ test("SIGCONT interrupts the terminal read only of the thread whose handler take
 
   // The other thread's read still waits for input, and takes it.
   const line = new TextEncoder().encode("x\n")
-  expect((await send(f.leaderLane, encodeOwnerTtyWrite(master.endpointId, line, false))).res).toBe(
-    2,
-  )
+  expect(
+    (await send(f.leaderLane, encodeOwnerTtyWrite(master.endpointId, line, TtyWait.BLOCK))).res,
+  ).toBe(2)
   await waitUntil(() => !waiting(second))
   expect(second.lane.result(second.id)).toBe(2)
 })
