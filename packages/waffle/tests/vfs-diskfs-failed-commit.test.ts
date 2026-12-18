@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
-import { Errno, VfsEngine, VfsErrnoError } from "../vfs/index.js"
+import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
@@ -40,6 +40,7 @@ class FullDisk extends FaultingMemoryDisk {
 }
 
 interface Volume {
+  readonly engine: VfsEngine
   readonly driver: DiskfsDriver
   readonly root: VfsRootedFilesystem
   close(): Promise<void>
@@ -54,7 +55,7 @@ async function open(disk: FaultingMemoryDisk, maxBlocks?: bigint): Promise<Volum
     await root.close()
     await driver.release()
   }
-  return { driver, root, close }
+  return { engine, driver, root, close }
 }
 
 /** What the volume should hold, by file name. */
@@ -224,7 +225,7 @@ test.each(SEEDS)(
   },
 )
 
-async function expectReopened(disk: FullDisk, files: Files): Promise<void> {
+async function expectReopened(disk: FaultingMemoryDisk, files: Files): Promise<void> {
   const again = await open(disk.cloneAfterCrash())
   expect(await contents(again.root)).toEqual(files)
   await again.close()
@@ -336,6 +337,50 @@ test("deleting what did not fit lets the rest be saved on a disk that stays as f
   await close()
 })
 
+const UNSAVED = 20
+
+/** What pins the blocks that wait, until the function it answers is called. */
+type Hold = (volume: Volume) => Promise<() => Promise<unknown>>
+
+const holdRevision: Hold = async ({ root }) => {
+  const revision = await root.openRevision("saved")
+  return () => revision.close()
+}
+const holdLease: Hold = async ({ engine }) => {
+  const lease = await engine.acquireExecutableLease("/saved", ROOT_CALLER)
+  if (!lease) throw new Error("No lease")
+  return () => lease.release()
+}
+
+test.each([
+  { held: "a revision", hold: holdRevision },
+  { held: "an executable lease", hold: holdLease },
+])("each delete of an unsaved file helps, though $held was open for it", async ({ hold }) => {
+  const disk = new CappedDisk()
+  const volume = await open(disk)
+  const { root, close } = volume
+  await write(root, "saved", 1)
+  await root.chmod("saved", 0o755)
+  await root.sync()
+  disk.blocks = disk.used + 32
+  for (let index = 0; index < UNSAVED; index++) await write(root, `f${index}`, 2)
+  expect(await accepted(root.sync())).toBe(false)
+
+  // Every delete also rewrites tree pages. Were those not used again, no number would be enough.
+  let left = UNSAVED
+  let saved = false
+  while (!saved && left > 0) {
+    const release = await hold(volume)
+    await root.unlink(`f${--left}`)
+    saved = await accepted(root.sync())
+    await release()
+  }
+  expect(saved).toBe(true)
+  expect(left).toBeGreaterThan(0)
+  await expectReopened(disk, await contents(root))
+  await close()
+})
+
 /** A volume whose last commit found no room, with a saved file's revision pinned. */
 async function failedCommitUnderRevision(maxBlocks?: bigint) {
   const disk = new FullDisk()
@@ -400,6 +445,58 @@ test("growing a file by truncating it is refused like a write", async () => {
   await file.close()
   await close()
 })
+
+test("a full volume takes a new mode and new times, and does not try the commit for them", async () => {
+  const startedAt = performance.now()
+  const { root, disk, file, close } = await failedCommit()
+  const refusals = disk.refusals
+  await root.chmod("a", 0o640)
+  await root.setTimes("a", { mtimeNs: 5n })
+  expect(await root.stat("a")).toMatchObject({ mtimeNs: 5n })
+  await file.close()
+  expect(await accepted(write(root, "b", 1))).toBe(false)
+  // After a second, a write tries the commit whatever happened meanwhile.
+  if (performance.now() - startedAt < 1_000) expect(disk.refusals).toBe(refusals)
+
+  disk.full = false
+  await root.sync()
+  const again = await open(disk.cloneAfterCrash())
+  expect((await again.root.stat("a")).mode & 0o777).toBe(0o640)
+  expect((await again.root.stat("a")).mtimeNs).toBe(5n)
+  await again.close()
+  await close()
+})
+
+test("stages and operations that need not land are refused like a write", async () => {
+  const disk = new FullDisk()
+  const { driver, root, close } = await open(disk)
+  const stage = await driver.openFileStage()
+  await root.sync()
+  await write(root, "a", 1)
+  disk.full = true
+  expect(await accepted(root.sync())).toBe(false)
+
+  const name = enc.encode("new")
+  const steps = () => [
+    driver.openFileStage(),
+    driver.appendFileStage(stage, enc.encode("tail")),
+    driver.commitFileStage(stage, 1n, name, { durable: false }),
+    driver.replaceSymlinkWithReceipt(1n, name, enc.encode("a"), { durable: false }),
+  ]
+  for (const step of steps()) expect(await accepted(step)).toBe(false)
+  expect(await names(root)).toEqual(["a"])
+
+  disk.full = false
+  await root.sync()
+  await driver.appendFileStage(stage, enc.encode("tail"))
+  await driver.commitFileStage(stage, 1n, name, { durable: false })
+  expect((await root.readFile("new")).bytes.slice()).toEqual(enc.encode("tail"))
+  await close()
+})
+
+async function names(root: VfsRootedFilesystem): Promise<string[]> {
+  return Array.from((await contents(root)).keys()).toSorted()
+}
 
 test("a durable operation that failed and was undone leaves nothing to try again", async () => {
   const disk = new FullDisk()

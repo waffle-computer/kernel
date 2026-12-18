@@ -1,18 +1,31 @@
 import { MutationKind, type InodeId, type PreparedMutation } from "../types.js"
 
-/** Operations a full volume still takes: they free space once a commit lands, or need next to none. */
+/** Operations that leave the next commit as large as it was. Other file systems take them when full. */
+const INODE_MUTATIONS: ReadonlySet<PreparedMutation["kind"]> = new Set([
+  MutationKind.CHMOD,
+  MutationKind.SET_TIMES,
+])
+
+/** Operations that may free space once a commit lands. */
 const FREEING_MUTATIONS: ReadonlySet<PreparedMutation["kind"]> = new Set([
   MutationKind.UNLINK,
   MutationKind.RMDIR,
   MutationKind.RENAME,
 ])
 
+/** Whether the next commit may need less room after `tx`. */
+export function mayFreeSpace(tx: PreparedMutation): boolean {
+  return !INODE_MUTATIONS.has(tx.kind)
+}
+
 /** Whether a full volume still takes `tx`. A truncate may also make a file longer, as a write does. */
-export async function mayFreeSpace(
+export async function fitsFullVolume(
   tx: PreparedMutation,
   sizeOf: (inode: InodeId) => Promise<bigint | undefined>,
 ): Promise<boolean> {
-  if (tx.kind !== MutationKind.TRUNCATE) return FREEING_MUTATIONS.has(tx.kind)
+  if (tx.kind !== MutationKind.TRUNCATE) {
+    return FREEING_MUTATIONS.has(tx.kind) || INODE_MUTATIONS.has(tx.kind)
+  }
   const size = await sizeOf(tx.inode)
   return size === undefined || tx.size <= size
 }

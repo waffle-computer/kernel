@@ -5,7 +5,7 @@ import { MutationKind, type CallerContext, type ContentRoot } from "../vfs/types
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { CowBTree } from "../vfs/diskfs/btree.js"
 import { BLOCKS_PER_EXTENT, copyBytes, type PhysicalRef } from "../vfs/diskfs/format.js"
-import type { DiskRevisions, PendingBlockStore } from "../vfs/diskfs/revision-pins.js"
+import { PendingBlockStore, type DiskRevisions } from "../vfs/diskfs/revision-pins.js"
 
 /** What the tree's two lending APIs hand out, taken from their signatures. */
 type LentRaw = NonNullable<Awaited<ReturnType<CowBTree["getRaw"]>>>
@@ -568,5 +568,36 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
     } finally {
       await driver.release()
     }
+  })
+})
+
+describe("a dropped block that a revision still names", () => {
+  const HELD = 7n
+  const pinned: ReadonlySet<bigint> = new Set([HELD])
+  const dropped = (store: PendingBlockStore, pbns: readonly bigint[], held = pinned) =>
+    store.drop(pbns, held, () => {})
+
+  function withheld(): PendingBlockStore {
+    const store = new PendingBlockStore()
+    for (const pbn of [HELD, 8n]) store.set(pbn, page(1))
+    expect(dropped(store, [HELD, 8n])).toEqual([8n])
+    return store
+  }
+
+  test("may be used again once, at the first drop after the revision closed", () => {
+    const store = withheld()
+    expect(dropped(store, [])).toEqual([])
+    expect(dropped(store, [], new Set())).toEqual([HELD])
+    expect(dropped(store, [], new Set())).toEqual([])
+  })
+
+  // The collector or the rollback frees it then, and by the next drop it may hold saved data.
+  test.each([
+    { event: "a commit", settle: (store: PendingBlockStore) => store.freeze() },
+    { event: "a rollback", settle: (store: PendingBlockStore) => store.clear() },
+  ])("is not freed by a drop after $event", ({ settle }) => {
+    const store = withheld()
+    settle(store)
+    expect(dropped(store, [], new Set())).toEqual([])
   })
 })
