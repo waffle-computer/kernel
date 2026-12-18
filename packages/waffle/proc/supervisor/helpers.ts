@@ -70,12 +70,16 @@ export interface SupervisorOptions extends ProcessRetirementOptions {
     executable: string,
     resolved: ResolvedExecutable,
   ): (() => Promise<void> | void) | undefined
-  /** Final reversible source checks, followed by the owner seal and lane-only quiescence. */
+  /**
+   * Final reversible source checks, followed by the owner seal and lane-only quiescence. The seal
+   * leaves `threadCpuMicros`, the caller's time, to the new program.
+   */
   commitReplacement(
     pid: number,
     generation: number,
     resolved: ResolvedExecutable,
-    caller?: ExecCaller,
+    caller: ExecCaller | undefined,
+    threadCpuMicros: number,
   ): ReplacementAdmission
   /**
    * The image `generation` of `pid` resolved and is about to launch: the argv it runs and the

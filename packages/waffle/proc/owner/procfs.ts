@@ -1,8 +1,15 @@
 import type { ContextKey } from "../../vfs/types.js"
-import { MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
-import { parkLaneUserTicks } from "../../core/control/park-lane.js"
-import { controlLoad, controlStore } from "../control.js"
-import { directoryRow, SLOT_USER_TICKS } from "../directory/admission.js"
+import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
+import {
+  MICROS_PER_TICK,
+  NOT_RUNNING,
+  startMark,
+  ticksSinceMark,
+} from "../../core/control/clock-ticks.js"
+import { parkLaneStartMark } from "../../core/control/park-lane.js"
+import { controlStore } from "../control.js"
+import { directoryRow } from "../directory/admission.js"
+import { chargeCpuTime, cpuAccount } from "../directory/cpu-time.js"
 import {
   directoryState,
   isCollectedProcess,
@@ -11,34 +18,42 @@ import {
 } from "../directory.js"
 
 /**
- * One absolute sample per image. Threads have distinct park lanes and charge the leader.
- * The owner is the sole writer of both totals. Retirement takes a final sample before the page
- * can unmap the lane, including across exec, where the process and its totals survive.
+ * The owner's charge for an image it stops, made once: before the process can be waited for, or when
+ * the image retires. A stretch belongs to whoever swaps its mark out, so it never counts twice, and
+ * this lane is not read again. The mark comes from another realm's clock, so the charge is at most
+ * the time since the image registered here.
  */
-export function imageUsage(handle: DirectoryHandle, lane: SharedArrayBuffer): () => void {
-  const sample = parkLaneUserTicks(lane)
-  const raw = directoryRow(handle.directory, handle.slot)
-  let seen = 0
+export function imageCharge(
+  handle: DirectoryHandle,
+  lane: SharedArrayBuffer,
+  clock: BootClock = bootClock,
+): () => void {
+  const mark = parkLaneStartMark(lane)
+  const registered = startMark(clock.sinceBoot())
+  let charged = false
   return () => {
-    const ticks = Atomics.load(sample, 0) >>> 0
-    if (ticks <= seen) return
-    const delta = ticks - seen
-    seen = ticks
-    try {
-      const state = directoryState(handle)
-      const process =
-        state.processKind === "thread"
-          ? peekDirectoryProcess(handle.directory, state.processIdentity.pid)
-          : state
-      // Publish the machine total first. It can never trail the task that contributed to it.
-      Atomics.add(raw, SLOT_USER_TICKS, BigInt(delta))
-      if (!process) return
-      const user = process.userTicks
-      const total = (controlLoad(user) >>> 0) + delta
-      controlStore(user, 0, Math.min(MAX_USER_TICKS, total))
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
+    if (charged) return
+    charged = true
+    const now = clock.sinceBoot()
+    const began = Atomics.exchange(mark, 0, NOT_RUNNING) >>> 0
+    const ticks = Math.min(ticksSinceMark(began, now), ticksSinceMark(registered, now))
+    if (ticks > 0) chargeImage(handle, ticks * MICROS_PER_TICK)
+  }
+}
+
+/** A separate-memory thread charges its leader, and nothing once the leader is collected. */
+function chargeImage(handle: DirectoryHandle, micros: number): void {
+  try {
+    const state = directoryState(handle)
+    const charged =
+      state.processKind === "thread"
+        ? peekDirectoryProcess(handle.directory, state.processIdentity.pid)
+        : state
+    if (!charged) return
+    const account = cpuAccount(directoryRow(handle.directory, charged.slot), charged.pid)
+    chargeCpuTime(account, directoryRow(handle.directory, handle.slot), micros)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
   }
 }
 

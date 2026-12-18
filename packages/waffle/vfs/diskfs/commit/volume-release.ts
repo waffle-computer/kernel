@@ -8,8 +8,11 @@ export interface VolumeReleaseHost {
   fault(): Error | undefined
   /** The volume let go of its storage for good, so it commits nothing. */
   relinquished(): boolean
-  hasUncommittedWork(): boolean
+  /** Whether writes are in no commit: still in memory, or taken back when the volume broke. */
+  hasUnsavedWork(): boolean
   sync(): Promise<unknown>
+  /** Waits for the work already queued and for a root that is still being published. */
+  settled(): Promise<void>
   /** After the last commit: take no more work, and drop everything kept in memory. */
   retire(): Promise<void>
   closeDisk(): Promise<void>
@@ -48,7 +51,7 @@ export class VolumeRelease {
   async run(): Promise<void> {
     const { host } = this
     const { failed, unsaved } = await this.commit()
-    this.committed.resolve(failed.length > 0 ? failed : unsaved.concat(this.dropped()))
+    this.committed.resolve(unsaved.concat(this.dropped()))
     await host.retire()
     const unclosed = await host.closeDisk().then(
       () => [],
@@ -61,7 +64,12 @@ export class VolumeRelease {
   private async commit(): Promise<LastCommit> {
     const { host } = this
     const fault = host.fault()
-    if (host.readOnly() || host.relinquished()) return COMMITTED
+    if (host.readOnly()) return COMMITTED
+    if (host.relinquished()) {
+      // A commit that started earlier may still land, which decides whether writes are lost.
+      await host.settled()
+      return COMMITTED
+    }
     if (fault) return { failed: [], unsaved: [fault] }
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
@@ -77,7 +85,7 @@ export class VolumeRelease {
 
   /** Work a relinquished volume let go of before any commit held it. */
   private dropped(): readonly Error[] {
-    if (!this.host.relinquished() || !this.host.hasUncommittedWork()) return []
+    if (!this.host.relinquished() || !this.host.hasUnsavedWork()) return []
     return [new VfsErrnoError(Errno.EIO, "The volume lost its storage before it was saved")]
   }
 }

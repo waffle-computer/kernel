@@ -214,6 +214,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private inRecovery = false
   private inCommit = false
   private dirty = false
+  /** The volume broke and took writes back that no commit holds. */
+  private lostWork = false
   private publicationFaulted = false
   /**
    * Why the last commit found no room, while what it left uncommitted waits for one that lands.
@@ -1039,8 +1041,9 @@ export class DiskfsDriver implements FilesystemDriver {
         return this.publicationFaulted ? publicationFault(this.disk) : undefined
       },
       relinquished: () => this.relinquished,
-      hasUncommittedWork: () => this.hasUncommittedWork(),
+      hasUnsavedWork: () => this.lostWork || this.hasUncommittedWork(),
       sync: () => this.sync(0n),
+      settled: () => this.commitChain.catch(() => undefined).then(() => this.whenBarrierSettled()),
       retire: () => this.dropMemory(),
       closeDisk: () => this.disk.close(),
     }
@@ -1273,6 +1276,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private rollbackIfFaulted(): void {
     if (!this.faultRollbackPending) return
     this.faultRollbackPending = false
+    this.lostWork ||= this.hasUncommittedWork()
     this.rollbackToCommitted()
     for (const stage of this.activeStages.values()) stage.closed = true
     this.activeStages.clear()
@@ -1533,6 +1537,7 @@ export class DiskfsDriver implements FilesystemDriver {
     } catch (err) {
       this.publicationFaulted = true
       this.faultRollbackPending = true
+      this.lostWork = true
       this.barrier = undefined
       barrier.epoch.reject(err)
       return
