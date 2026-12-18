@@ -15,7 +15,7 @@ function hold(locks: FakeLocks, options: { mode?: LockMode; signal?: AbortSignal
 }
 
 async function modes(locks: FakeLocks) {
-  const { held = [], pending = [] } = await locks.query()
+  const { held, pending } = await locks.query()
   return { held: held.map(({ mode }) => mode), pending: pending.map(({ mode }) => mode) }
 }
 

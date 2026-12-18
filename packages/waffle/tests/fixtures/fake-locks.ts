@@ -15,6 +15,9 @@ interface Entry {
   readonly reject: (reason: unknown) => void
 }
 
+/** What `query()` says of a hold or a queued request. */
+type LockState = Required<LockInfo>
+
 interface Options {
   readonly mode?: LockMode
   readonly ifAvailable?: boolean
@@ -93,7 +96,7 @@ export class FakeLocks {
     })
   }
 
-  async query(): Promise<LockManagerSnapshot> {
+  async query(): Promise<{ readonly held: LockState[]; readonly pending: LockState[] }> {
     this.queries++
     if (this.queryFailures > 0) {
       this.queryFailures--
@@ -102,7 +105,7 @@ export class FakeLocks {
     const before = this.beforeSnapshot
     this.beforeSnapshot = undefined
     await before?.()
-    const info = (entry: Entry): LockInfo => ({
+    const info = (entry: Entry): LockState => ({
       name: entry.name,
       mode: entry.mode,
       clientId: entry.client,
