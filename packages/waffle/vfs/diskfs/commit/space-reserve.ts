@@ -57,8 +57,8 @@ export class SpaceReserve {
   }
 
   /** Give all of it back, for a collection that is about to free more. */
-  async release(): Promise<void> {
-    if (this.held !== 0) await this.hold(0)
+  async release(): Promise<boolean> {
+    return this.held !== 0 && this.hold(0)
   }
 
   /** Whether the disk now holds `bytes`. No room is an answer; any other failure ends the attempt. */

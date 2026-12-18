@@ -1657,7 +1657,8 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async deleteInodeAndBlocks(ino: InodeId): Promise<void> {
-    await this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
+    const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
+    await this.gcSchedule?.noteDroppedBlocks(node, 0n)
     await deleteDiskInodeAndBlocks(this.btree, this.roots, ino)
     this.inodeCache.delete(ino)
   }

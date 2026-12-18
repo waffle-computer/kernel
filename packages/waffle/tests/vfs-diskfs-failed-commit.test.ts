@@ -506,7 +506,13 @@ test("a delete that frees less than what waits keeps everything, and the reserve
 const MOST_WAITING = FULL_RESERVE - 2 * WAITING
 
 /** Deleting the large file still frees what waits for room. */
-async function expectReserveWorks({ root, disk }: { root: VfsRootedFilesystem; disk: ReservingDisk }) {
+async function expectReserveWorks({
+  root,
+  disk,
+}: {
+  root: VfsRootedFilesystem
+  disk: ReservingDisk
+}) {
   await root.unlink("saved")
   await root.sync()
   expect(await savedNames(disk)).toEqual(await names(root))
@@ -563,22 +569,25 @@ test("a delete frees its space though what waited took all the room it was lent"
   await close()
 })
 
-test.each([300, 20])("saves by rename beside %i new blocks leave most of the reserve", async (blocks) => {
-  const volume = await openReserving(2_000, "config")
-  const { root, disk, close } = volume
-  const saveBoth = async (step: number) => {
-    await write(root, `new${step}`, blocks)
-    await write(root, "config.new", 1)
-    await root.rename("config.new", "config")
-    await root.sync()
-  }
-  let step = 0
-  while (step < 1_000 && (await accepted(saveBoth(step)))) step++
-  expect(step).toBeLessThan(1_000)
-  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE / 2 - 2 * WAITING)
-  await expectReserveWorks(volume)
-  await close()
-})
+test.each([300, 20])(
+  "saves by rename beside %i new blocks leave most of the reserve",
+  async (blocks) => {
+    const volume = await openReserving(2_000, "config")
+    const { root, disk, close } = volume
+    const saveBoth = async (step: number) => {
+      await write(root, `new${step}`, blocks)
+      await write(root, "config.new", 1)
+      await root.rename("config.new", "config")
+      await root.sync()
+    }
+    let step = 0
+    while (step < 1_000 && (await accepted(saveBoth(step)))) step++
+    expect(step).toBeLessThan(1_000)
+    expect(disk.reserved).toBeGreaterThan(FULL_RESERVE / 2 - 2 * WAITING)
+    await expectReserveWorks(volume)
+    await close()
+  },
+)
 
 test("a delete that landed before the writes that need its space still frees it", async () => {
   const { root, disk, close } = await openReserving(WAITING)
@@ -611,6 +620,34 @@ test("a file deleted while its first commit lands frees its space", async () => 
   await root.sync()
   expect(await savedNames(disk)).toEqual(["saved", "waiting"])
   expect(disk.reserved).toBe(FULL_RESERVE)
+  await close()
+})
+
+/** The volume opened again after its owner is gone, which left a deleted file open. */
+async function reopenAfterCrash(file: string, reserved: number) {
+  const { driver, root, disk } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  await root.open(file, { access: "read" })
+  await root.unlink(file)
+  await root.sync()
+  driver.relinquish()
+  disk.reserved = reserved
+  disk.blocks = disk.used
+  return { ...(await open(disk)), disk }
+}
+
+test("a full volume mounts after a crash left a deleted file open, and frees its space", async () => {
+  const { root, disk, close } = await reopenAfterCrash("saved", FULL_RESERVE)
+  expect(await names(root)).toEqual(["small"])
+  await write(root, "waiting", MOST_WAITING)
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["small", "waiting"])
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  await close()
+})
+
+test("a full volume with little of its reserve left mounts after such a crash", async () => {
+  const { root, close } = await reopenAfterCrash("small", KEPT_FOR_COLLECTION / 2)
+  expect(await names(root)).toEqual(["saved"])
   await close()
 })
 
