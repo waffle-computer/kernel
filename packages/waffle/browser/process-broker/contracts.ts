@@ -193,8 +193,16 @@ export interface ProcessFilesystem {
   detachLane?(sibling: FilesystemIdentity): void | Promise<void>
   /** Settle one lane, retaining its direct-plane pins until physical stop. */
   revokeLane?(identity: FilesystemIdentity): Promise<void>
-  /** Every image stopped. Release the predecessor without exiting its task. */
-  retirePredecessor?(identity: FilesystemIdentity, successor: number): Promise<void>
+  /**
+   * Every image stopped. Release the predecessor without exiting its task. Once `cancelled` aborts,
+   * the successor is being released: leave the predecessor to `quiesce`, which ends it with the
+   * process.
+   */
+  retirePredecessor?(
+    identity: FilesystemIdentity,
+    successor: number,
+    cancelled: AbortSignal,
+  ): Promise<void>
   revoke(identity: FilesystemIdentity): void
   reap(identity: FilesystemIdentity): void | Promise<void>
   quiesce(identity: FilesystemIdentity): Promise<void>

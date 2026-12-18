@@ -337,6 +337,19 @@ export const portablePosixModeCases = {
     "dev-tty 5:0",
     "dev-ptmx 5:2",
   ],
+  "named-semaphore": [
+    "sem-open-missing -1 ENOENT",
+    "sem-open-excl -1 EEXIST",
+    "sem-same-address 1",
+    "sem-wait 0 count=1",
+    "sem-trywait 0 count=0",
+    "sem-trywait-empty -1 EAGAIN",
+    "sem-timedwait-past -1 ETIMEDOUT",
+    "sem-unlink 0",
+    "sem-open-unlinked -1 ENOENT",
+    "sem-post 0 count=1",
+    "sem-close 0",
+  ],
 } as const
 
 const waffleOnlyPosixModeCases = {
