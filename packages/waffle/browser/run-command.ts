@@ -42,7 +42,7 @@ import type { HostTerminalSpawnLease } from "./host-terminal.js"
 import type { BrowserProcessBroker } from "./process-broker.js"
 import { createRuntimeTerminalCodec, hostPipeDestination } from "./runtime-terminals.js"
 import { CommandInput } from "./command-input.js"
-import { yieldTask } from "./yield-task.js"
+import { waitTaskTurn, yieldTask } from "../proc/supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { SignalClaim } from "../proc/signals.js"
 
@@ -566,7 +566,7 @@ class Command {
         if (exit) return exit
         throw new Error("Command leader retired without an outcome")
       }
-      await this.wait(wake, 0, expected).value
+      await waitTaskTurn(this.wait(wake, 0, expected))
     }
   }
 
@@ -583,7 +583,7 @@ class Command {
         if (!leader || exit) return exit
         throw new Error("Command leader retired without an outcome")
       }
-      await this.wait(wake, 0, expected).value
+      await waitTaskTurn(this.wait(wake, 0, expected))
     }
   }
 }
