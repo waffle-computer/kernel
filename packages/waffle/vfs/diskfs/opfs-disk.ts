@@ -361,6 +361,15 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
+  /**
+   * Read whether the volume's storage is still its own, and report a loss as any request that
+   * finds the storage gone does. A disk that is closing, parked or about to be checks nothing.
+   */
+  async check(): Promise<void> {
+    if (this.closed || this.holding) return
+    await this.send({ kind: OpfsIoKind.CHECK })
+  }
+
   private notice(msg: OpfsNotice): void {
     if (msg.type === OpfsMessage.FAULTED) {
       this._faulted = true

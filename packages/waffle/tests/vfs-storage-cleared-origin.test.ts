@@ -103,6 +103,8 @@ test.each([
   ["an uncached extent provisioned", { kind: OpfsIoKind.PROVISION, extent: 3 }],
   ["an uncached extent read", { kind: OpfsIoKind.READ, extent: 2, block: 0 }],
   ["an extent reclaimed", { kind: OpfsIoKind.RECLAIM_EXTENT, extent: 0 }],
+  ["a detach", { kind: OpfsIoKind.DETACH, stamp: true }],
+  ["a storage check", { kind: OpfsIoKind.CHECK }],
   [
     "a checkpoint",
     {
@@ -120,9 +122,13 @@ test.each([
     expect(await request({ kind: OpfsIoKind.PROVISION, extent })).toMatchObject({ ok: true })
   }
   storage.opfs.clearBucket()
+  let closed = 0
+  storage.hooks.close = () => (closed += 1)
 
   expect(await request(body)).toMatchObject(LOST)
   expect(storage.opfs.originBroken).toBe(false)
+  // In a Chromium profile on disk, closing a handle on cleared storage never returns.
+  expect(closed).toBe(0)
 })
 
 test("Clear site data during an extent's handoff wait ends it storage-lost without opening into the old storage", async () => {
