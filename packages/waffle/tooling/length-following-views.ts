@@ -61,7 +61,10 @@ export function lengthFollowingViews(file: string, text: string): LengthFollowin
   const source = ast.createSourceFile(file, text, ast.ScriptTarget.Latest, true)
   const findings: LengthFollowingView[] = []
   function visit(node: ast.Node): void {
-    if (converts(file, node) || (ast.isNewExpression(node) && followsGrowth(file, node, growable))) {
+    if (
+      converts(file, node) ||
+      (ast.isNewExpression(node) && followsGrowth(file, node, growable))
+    ) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart())
       findings.push({ file, line: line + 1, expression: node.getText() })
     }

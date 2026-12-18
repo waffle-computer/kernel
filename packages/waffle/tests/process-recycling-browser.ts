@@ -184,7 +184,9 @@ export function installProcessTestWorker(): void {
   let client: WorkerProcessClient | undefined
   let captured: ReturnType<typeof workerProcessState> | undefined
   let poisoned: ReturnType<typeof poisonProcessIntrinsics> | undefined
-  globalThis.onmessage = async (event: MessageEvent<Request | HeldPipeRequest | PublishRequest>) => {
+  globalThis.onmessage = async (
+    event: MessageEvent<Request | HeldPipeRequest | PublishRequest>,
+  ) => {
     const request = event.data
     if (request.operation === "publish-memory") {
       send("ready")

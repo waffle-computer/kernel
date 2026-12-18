@@ -206,7 +206,10 @@ export class PipePublicationRegistry {
       if (!top) break
       // The link lives in the free cell's owner word. A cell popped and reused meanwhile
       // gives a garbage link, but then the head's ABA count has moved and the CAS fails.
-      const next = atomicsLoad(this.cellWords(top - 1), (top - 1) * CellWord.Stride + CellWord.Owner)
+      const next = atomicsLoad(
+        this.cellWords(top - 1),
+        (top - 1) * CellWord.Stride + CellWord.Owner,
+      )
       if (atomicsCompareExchange(this.free, 0, head, pack(next, high(head) + 1)) === head)
         return top - 1
     }
@@ -224,7 +227,11 @@ export class PipePublicationRegistry {
   private releaseCell(index: number, tag: number): void {
     // A cell out of tags stays retired with no holds, so no reference can enter it again.
     if (tag >= LAST_CELL_TAG) return
-    atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch, (tag + 1) << CELL_TAG_SHIFT)
+    atomicsStore(
+      this.cellWords(index),
+      index * CellWord.Stride + CellWord.Epoch,
+      (tag + 1) << CELL_TAG_SHIFT,
+    )
     for (;;) {
       const head = atomicsLoad(this.free, 0)
       atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Owner, low(head))
@@ -256,13 +263,19 @@ export class PipePublicationRegistry {
     const owner = this.process(pid)
     if (!owner || owner.value & OWNER_REVOKED) throw new Error("pipe process is revoked")
     const index = this.reserveCell()
-    const tag = atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) >>> CELL_TAG_SHIFT
+    const tag =
+      atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) >>>
+      CELL_TAG_SHIFT
     const ref = (tag << CELL_TAG_SHIFT) | index
     const cell = this.canonical(ref)
     // Nobody can enter a cell with no holds, so these stores precede any other use of it.
     atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Owner, pid)
     atomicsStore(cell, 0, ALLOCATED)
-    atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch, (tag << CELL_TAG_SHIFT) | 1)
+    atomicsStore(
+      this.cellWords(index),
+      index * CellWord.Stride + CellWord.Epoch,
+      (tag << CELL_TAG_SHIFT) | 1,
+    )
     // Dekker pair with revocation: the owner store above precedes this row load, and a
     // killer's revoked-row CAS precedes its scan. Either this load sees the revocation or
     // the scan sees this cell.
@@ -327,7 +340,8 @@ export class PipePublicationRegistry {
     let count = 0
     const limit = atomicsLoad(this.allocated, 0)
     for (let index = 0; index < limit; index++)
-      if (atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) & CELL_HOLDS) count++
+      if (atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) & CELL_HOLDS)
+        count++
     return count
   }
   /** Mark the owner revoked. The caller then freezes its cells: the scan follows the CAS. */

@@ -27,6 +27,29 @@ A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memo
 
 The full admitted maximum is charged before construction. A bounded runtime refuses a maximum its budget cannot hold, and an engine that cannot reserve it throws a `RangeError` that admission reports the same way; both are `SharedMemoryAdmissionError` (`ENOMEM`) and the process never starts. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
 
+## Views over growable buffers
+
+Give every typed array and `DataView` over a growable buffer an explicit length, and make a new one when it has to reach further. A view made without a length follows the buffer's length, and JavaScriptCore, the engine of Safari and Bun, handles such a view unsafely: its optimizing compiler, on its own thread, changes the buffer's reference count without a lock. The count can end up too low, and the engine then frees a buffer that is still in use. In Bun 1.4.4 this crashed the whole process after thousands of system calls.
+
+| Buffer                                              | Safe view in JavaScriptCore                                       |
+| --------------------------------------------------- | ----------------------------------------------------------------- |
+| Fixed length, shared or private                     | Any                                                               |
+| Growable and shared                                 | With an explicit length                                           |
+| Private `WebAssembly.Memory` after `toResizableBuffer()` | None: a view with an explicit length crashes as well         |
+
+For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)` in `packages/waffle/core/memory-views.ts` at each use, and do not keep what they return across a guest callback or a wait:
+
+- A shared memory keeps one growable buffer for its whole life. Its `byteLength` is current as soon as any thread has grown the memory, so each call compares that length with the kept view's. An address in a page that another thread just added is always in reach.
+- A private memory keeps its fixed-length buffer. Growth detaches it, which empties the kept view, and the next call takes the new `memory.buffer`.
+
+Neither adds backing: every buffer and view is over the memory's own pages.
+
+A private memory pays for its fixed buffer when it grows. JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth costs about GROWCOST in Bun. A program that grows in larger steps pays it less often.
+
+In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a JavaScript function in which another thread's growth became visible. It is current again when the next function starts, so it always covers an address passed to an import. Do not read an address out of shared memory and use `memory.buffer` for it in the same function: use `memoryViews`.
+
+`packages/waffle/tooling/length-following-views.ts` finds views without a length and calls of `toResizableBuffer()`. `bun run quality` and the tests run it.
+
 ## Growing while Workers start or stop
 
 WebKit before 327337@main ([bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591)) can

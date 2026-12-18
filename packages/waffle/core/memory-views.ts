@@ -27,6 +27,10 @@ type MemoryBuffer = (ArrayBuffer | SharedArrayBuffer) & {
 }
 type ConvertibleMemory = WebAssembly.Memory & { toResizableBuffer?(): MemoryBuffer }
 
+function isShared(buffer: MemoryBuffer): boolean {
+  return typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
+}
+
 /**
  * A shared memory's one growable buffer, where the engine has them. Its length is right the moment
  * any thread grows the memory, and it saves a new buffer object for each growth, which
@@ -34,15 +38,13 @@ type ConvertibleMemory = WebAssembly.Memory & { toResizableBuffer?(): MemoryBuff
  */
 function lastingBuffer(memory: ConvertibleMemory): MemoryBuffer {
   const buffer: MemoryBuffer = memory.buffer
-  const shared = typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
-  if (!shared || buffer.growable) return buffer
+  if (!isShared(buffer) || buffer.growable) return buffer
   return memory.toResizableBuffer?.() ?? buffer
 }
 
 function growthSign(buffer: MemoryBuffer): GrowthSign {
   if (buffer.growable) return GrowthSign.NEW_LENGTH
-  const shared = typeof SharedArrayBuffer === "function" && buffer instanceof SharedArrayBuffer
-  return shared || buffer.resizable ? GrowthSign.NEW_BUFFER : GrowthSign.EMPTY_VIEW
+  return isShared(buffer) || buffer.resizable ? GrowthSign.NEW_BUFFER : GrowthSign.EMPTY_VIEW
 }
 
 /**
