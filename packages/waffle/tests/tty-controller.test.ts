@@ -54,6 +54,7 @@ import {
   decodeTtyEndpointReply,
   TTY_WRITE_MAX_BYTES,
   TtyEndpoint,
+  TtyWait,
   type OwnerTtyRequestReply,
 } from "../proc/tty/endpoint.js"
 import {
@@ -235,13 +236,13 @@ function createDirectAbi(
   void transport
   const localTransport = {
     table,
-    read(endpointId: number, maxBytes: number, nonBlock: boolean): OwnerTtyRequestReply {
-      const op = controller.read(caller, endpointId, maxBytes, nonBlock)
+    read(endpointId: number, maxBytes: number, wait: TtyWait): OwnerTtyRequestReply {
+      const op = controller.read(caller, endpointId, maxBytes, wait === TtyWait.NONBLOCK)
       if (op.kind === "parked") return { result: -EAGAIN, payload: new Uint8Array(0) }
       return { result: op.result, payload: op.payload ?? new Uint8Array(0) }
     },
-    write(endpointId: number, bytes: Uint8Array, nonBlock: boolean): number {
-      const op = controller.write(caller, endpointId, bytes, nonBlock)
+    write(endpointId: number, bytes: Uint8Array, wait: TtyWait): number {
+      const op = controller.write(caller, endpointId, bytes, wait === TtyWait.NONBLOCK)
       return op.kind === "parked" ? -EAGAIN : op.result
     },
     ioctl(
@@ -1150,7 +1151,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     const owner = new OwnerLaneView(area)
 
     // Case 1: guest cancels PARKED request and wins -> owner claimParked returns false, lane immediately reusable!
-    const id1 = guest.publish(encodeOwnerTtyRead(1, 16, false))
+    const id1 = guest.publish(encodeOwnerTtyRead(1, 16, TtyWait.BLOCK))
     const copy1 = owner.claim()
     expect(copy1 && "body" in copy1 && copy1.id).toBe(id1)
     expect(owner.park(id1)).toBe(true)
@@ -1158,7 +1159,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     expect(owner.claimParked(id1)).toBe(false)
 
     // Lane is immediately reusable for id2!
-    const id2 = guest.publish(encodeOwnerTtyWrite(1, enc.encode("hi"), true))
+    const id2 = guest.publish(encodeOwnerTtyWrite(1, enc.encode("hi"), TtyWait.NONBLOCK))
     expect(id2).toBe(id1 + 1)
     const copy2 = owner.claim()
     expect(copy2 && "body" in copy2 && copy2.id).toBe(id2)
@@ -1166,7 +1167,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     expect(guest.result(id2)).toBe(2)
 
     // Case 2: owner wins claimParked (PARKED -> CLAIMED) before guest cancels -> cancel returns false and guest reads completed payload!
-    const id3 = guest.publish(encodeOwnerTtyRead(1, 16, false))
+    const id3 = guest.publish(encodeOwnerTtyRead(1, 16, TtyWait.BLOCK))
     expect(owner.claim()).toBeDefined()
     expect(owner.park(id3)).toBe(true)
     expect(owner.claimParked(id3)).toBe(true)
@@ -1203,7 +1204,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
           checkAlive() {},
           signalClaim: SignalClaim.MAIN,
         },
-        encodeOwnerTtyRead(1, 16, false),
+        encodeOwnerTtyRead(1, 16, TtyWait.BLOCK),
         true,
       )
       throw new Error("expected EINTR")
@@ -1329,16 +1330,17 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
 
       // Write from master -> read from slave + echo on master
       expect(
-        (await call(encodeOwnerTtyWrite(master.endpointId, enc.encode("hi\n"), true))).result,
+        (await call(encodeOwnerTtyWrite(master.endpointId, enc.encode("hi\n"), TtyWait.NONBLOCK)))
+          .result,
       ).toBe(3)
-      const sr = await call(encodeOwnerTtyRead(slave.endpointId, 32, true))
+      const sr = await call(encodeOwnerTtyRead(slave.endpointId, 32, TtyWait.NONBLOCK))
       expect(sr.result).toBe(3)
       expect(dec.decode(sr.payload)).toBe("hi\n")
-      const mr = await call(encodeOwnerTtyRead(master.endpointId, 32, true))
+      const mr = await call(encodeOwnerTtyRead(master.endpointId, 32, TtyWait.NONBLOCK))
       expect(dec.decode(mr.payload)).toBe("hi\r\n")
 
       // Malformed / stale endpointId returns -EBADF without faulting the owner!
-      expect((await call(encodeOwnerTtyRead(99999, 16, true))).result).toBe(-EBADF)
+      expect((await call(encodeOwnerTtyRead(99999, 16, TtyWait.NONBLOCK))).result).toBe(-EBADF)
       expect(
         (await call(encodeOwnerTtyIoctl(99999, TtyIoctl.TCGETS, 0, new Uint8Array(0)))).result,
       ).toBe(-EBADF)
@@ -1718,7 +1720,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
           checkAlive() {},
           signalClaim: SignalClaim.MAIN,
         },
-        encodeOwnerTtyRead(1, 16, false),
+        encodeOwnerTtyRead(1, 16, TtyWait.BLOCK),
         true,
       )
       throw new Error("expected EINTR")

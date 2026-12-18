@@ -17,9 +17,12 @@ import {
   TtyFlushSelector,
   type Termios,
   type TtyWinsize,
+  TtyRole,
 } from "./table.js"
 
 const NO_SIGNAL = 0
+/** The most bytes `OPOST` makes of one: `ONLCR` writes a newline as two. */
+const MAX_OUTPUT_EXPANSION = 2
 // Waffle commits whole operations at this many emitted bytes. Linux counts
 // encoded echo operations instead. Neither rule depends on master write size.
 const ECHO_COMMIT_BYTES = 256
@@ -319,6 +322,14 @@ export class TtyDiscipline {
     const need =
       firstByte === undefined ? this.minOutputFree : this.neededSlaveWriteSpace(firstByte)
     return this.outputQueue.space >= need
+  }
+
+  /** Whether a write of `count` bytes goes in whole now. It may refuse one that just fits. */
+  takesWhole(role: TtyRole, count: number): boolean {
+    if (!this.masterOpen) return true
+    if (role === TtyRole.MASTER) return this.masterIngress.space >= count
+    const expansion = (this.termios.oflag & TermiosOFlag.OPOST) === 0 ? 1 : MAX_OUTPUT_EXPANSION
+    return !this.stopped && this.outputQueue.space >= count * expansion
   }
 
   /** Slave write: transforms through OPOST/ONOCR/OCRNL/ONLCR/ONLRET without tearing CRLF. */

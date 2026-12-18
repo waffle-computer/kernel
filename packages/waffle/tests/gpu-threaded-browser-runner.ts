@@ -196,7 +196,6 @@ async function runCompiledInChromium(artifacts: CompiledArtifacts): Promise<void
       assert.equal(report.debtBytes, 0, "Chromium zero debt")
       console.log(JSON.stringify({ stage: "chromium-threaded-gpu-pass", ...report }))
     } finally {
-      await context.close()
       await runner.closeBrowser(browser)
     }
   } finally {

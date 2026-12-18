@@ -63,7 +63,12 @@ async function guest(lanes: RelayLanes, client: VfsConnection, module = relayLan
     onRequest: (op) => requests.push(op),
   })
   const install = await lane.fs.relayedEndpoints()
-  install(lane.wasi.descriptors, { wake: lanes.wake, checkActive() {}, interrupted: () => false })
+  install(lane.wasi.descriptors, {
+    wake: lanes.wake,
+    checkActive() {},
+    interrupted: () => false,
+    threaded: true,
+  })
   return { lane, relays: () => requests.filter((op) => op === VfsOpcode.ENDPOINT_IO).length }
 }
 
@@ -194,7 +199,11 @@ test(
       const connection = sharedFs.connect(fork)
       const { lane } = await guest(lanes, connection)
       const map = connection.initialPipeMaps!.find((entry) => entry.fd === write)!
-      const cache = new DirectPipeCache(connection.attachGeneration, connection.bootstrapClaim)
+      const cache = new DirectPipeCache(
+        connection.attachGeneration,
+        connection.bootstrapClaim,
+        true,
+      )
       const slot = { fd: write, incarnation: map.slotIncarnation }
       try {
         cache.receive({ ...map, attachGeneration: map.attachGeneration + 1 })
