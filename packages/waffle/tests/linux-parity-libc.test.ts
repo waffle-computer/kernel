@@ -32,7 +32,6 @@ useGlobalWorkerRestore(afterEach)
  * | `SI_USER` sender in `siginfo_t` | `kill` and `raise` name the sender | `si_pid` and `si_uid` are 0 | the sender is not yet recorded for `kill` |
  * | `SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK` | granted to any thread | `EPERM` | the host schedules threads, so Waffle cannot apply a policy |
  * | `sched_*` on another live process | its policy | `EPERM` | libc knows only its own process |
- * | `sigqueue` sender's uid in `siginfo_t` | the sender's | 0 | the kernel's record has it, and the pinned libc still looks for it behind the record; the fixture requires it once libc's record has the kernel's size |
  * | `/dev/console` | always present | only on a booted system | `tests/pid1-boot-libc.test.ts` covers its path-only checks |
  * | `getrandom(GRND_RANDOM \| GRND_INSECURE)` | `EINVAL`, or accepted by glibc's vDSO path | `EINVAL` | not printed: native glibc 2.41 and later answers it without the kernel |
  */
