@@ -19,7 +19,6 @@ import {
 } from "../../proc/signals.js"
 import { Signal } from "../../proc/types.js"
 import { TestVfs } from "../vfs-test-fs.js"
-import { withoutResizableBuffer } from "./memory-conversion.js"
 
 interface StartMessage {
   readonly lane: SharedArrayBuffer
@@ -80,9 +79,8 @@ self.onmessage = (event: MessageEvent<StartMessage>) => {
   }
   setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
 
-  // Force fixed-buffer mode so every memory.grow(1) genuinely detaches the old ArrayBuffer.
+  // Every memory.grow(1) detaches the old ArrayBuffer.
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 8 })
-  withoutResizableBuffer(memory)
 
   const dispatcher = new SignalDispatcher({
     signalView: () => view,
