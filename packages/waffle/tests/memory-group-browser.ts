@@ -28,6 +28,9 @@ function flatten(error: unknown): string[] {
   return [String(error instanceof Error ? error.message : error)]
 }
 
+/** What the member turns into the longest nanosecond timeout. */
+const LONGEST_WAIT = 2 ** 31 - 1
+
 const Op = {
   INIT: 1,
   INFO: 2,
@@ -288,6 +291,16 @@ async function images(h: Harness, report: Report) {
   return { a, b }
 }
 
+/** A wait for the longest timeout sleeps until another member wakes it. */
+async function longestWait(h: Harness, a: Member, b: Member, addr: number) {
+  let returned = false
+  const waiting = h.send(a, Op.WAIT32, addr, 0, LONGEST_WAIT).finally(() => (returned = true))
+  let woken = 0
+  while (!woken && !returned) [woken = 0] = await h.call(b, Op.WAKE, addr, 1)
+  const [waited] = await waiting
+  assert(woken === 1 && waited === 0, `longest futex wait woke ${woken}, wait ${waited}`)
+}
+
 /** Real shared bytes, a routed transit pin, cross-member futex, region freed by both detaches. */
 async function sharing(h: Harness, a: Member, b: Member, report: Report) {
   const [created, handle, addr] = await h.call(a, Op.CREATE, 64, 16)
@@ -307,6 +320,7 @@ async function sharing(h: Harness, a: Member, b: Member, report: Report) {
   const [woken] = await h.call(b, Op.WAKE, addr!, 1)
   const [waited] = await waiting
   assert(woken === 1 && waited === 0, `cross-member futex woke ${woken}, wait ${waited}`)
+  await longestWait(h, a, b, addr! + 8)
   assert((await h.call(a, Op.WAIT32, addr!, 0, -1))[0] === 1, "not-equal")
   assert((await h.call(a, Op.WAIT32, addr!, 1, 10))[0] === 2, "timed-out")
   assert((await h.call(a, Op.DETACH, handle!))[0] === 0, "leader detach")
