@@ -3,8 +3,9 @@ import { SUCCESS } from "../core/control/errno.js"
 import { describeResource } from "../core/descriptors.js"
 import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_WRITE } from "../core/rights.js"
 import { O_CREAT } from "../core/wasi/preview1-flags.js"
+import { readStream, writeStream } from "../core/wasi/stream-transfer.js"
 import { attachPipeEndpoint, type PipeEndpoint } from "../proc/pipes.js"
-import { DirectPipeCache } from "../vfs/wasi/direct-pipe-cache.js"
+import { DirectPipeCache, NEEDS_HOLD } from "../vfs/wasi/direct-pipe-cache.js"
 import { createKernelLane } from "./fixtures/kernel-lane.js"
 import { spawnKeeping } from "./fixtures/endpoint-export-harness.js"
 import {
@@ -189,7 +190,7 @@ test.each([
         )
         expect(count).toBe(LENGTH)
         // The first attempt's result, then what it left in the pipe.
-        expect(direct.slice(0, 2)).toEqual(threaded ? [undefined, 0] : [CAPACITY, CAPACITY])
+        expect(direct.slice(0, 2)).toEqual(threaded ? [NEEDS_HOLD, 0] : [CAPACITY, CAPACITY])
         while (received.length < LENGTH) readInto(reader, received)
         expect(received).toEqual(Array.from(bytes))
       } finally {
@@ -197,6 +198,27 @@ test.each([
         lane.dispose()
         await child.release()
       }
+    }),
+  TEST_CAP_MS,
+)
+
+test(
+  "a blocking transfer on a ready pipe in a program with threads parks for a stop first",
+  () =>
+    withRelayLanes(async ({ a, pipe }) => {
+      const ends = pipe()
+      const table = a.wasi.descriptors
+      const reader = table.get(ends.read)!
+      const writer = table.get(ends.write)!
+      const source = reader.resource as PipeEndpoint
+      const queued: number[] = []
+      const checkActive = () => void queued.push(source.readiness().nbytes)
+      const caller = { fs: a.fs, threaded: true, checkActive }
+      const chunks = [new Uint8Array(1)]
+      expect(writeStream(caller, table, writer, writer.resource as PipeEndpoint, chunks)).toBe(1)
+      expect(readStream(caller, table, reader, source, chunks)).toBe(1)
+      // What the pipe held at each check: nothing before the write, and its byte before the read.
+      expect(queued).toEqual([0, 1])
     }),
   TEST_CAP_MS,
 )

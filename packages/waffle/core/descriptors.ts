@@ -126,6 +126,11 @@ export interface Stream {
    * write may go in parts, so its caller keeps the stream open first.
    */
   writeWhole?(chunks: readonly Uint8Array[]): number | undefined
+  /**
+   * What a blocking read returns at once, or `-EAGAIN` when it has to wait. Only for a stream whose
+   * blocking read can wait although `tryRead` has bytes, as a terminal's does for `VMIN`.
+   */
+  readReady?(chunks: readonly Uint8Array[]): number
   /** Explicit immediate operations for async guests; never fall back to blocking preview1 I/O. */
   tryRead?(chunks: readonly Uint8Array[]): number
   tryWrite?(chunks: readonly Uint8Array[]): number

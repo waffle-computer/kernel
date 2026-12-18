@@ -372,6 +372,8 @@ export class KernelSocketRouter {
       if (lane.activeOp) waits.push(lane.activeOp)
     }
     if (waits.length > 0) await Promise.allSettled(waits)
+    // An op that settled just now can still have kept its claim for a frame the fence refuses.
+    for (const lane of Array.from(lanes)) takeHeldSend(lane)
   }
 
   /**
@@ -502,7 +504,11 @@ export class KernelSocketRouter {
     if (fence) {
       await fence
       const stopped = this.droppedCallReply(lane, control)
-      if (stopped) return stopped
+      if (stopped) {
+        // A send ends here between two frames, and no later frame gives its socket back.
+        takeHeldSend(lane)
+        return stopped
+      }
     }
     const services = this.services
     const op = Atomics.load(lane.words, NET_WORD_OP)

@@ -12,6 +12,8 @@ interface StreamCaller {
   readonly fs: FileSystem
   /** Whether the program can start threads. */
   readonly threaded?: boolean | undefined
+  /** Parks while the process is stopped, and unwinds when it ended. */
+  readonly checkActive?: (() => void) | undefined
   readonly raiseSigpipe?: (() => void) | undefined
 }
 
@@ -26,12 +28,16 @@ export function readStream(
   const blocking = !(liveStreamFlags(resource, caller.fs) & FDFLAG_NONBLOCK)
   const replaceable = mayBeReplaced(caller, table, resource)
   if (blocking && !replaceable) return orReplaced(entry, resource.read(chunks))
-  // A terminal's blocking read waits for as many bytes as VMIN asks, so it can't start with this one.
-  const waits = blocking && resource.kind === NodeKinds.TERMINAL
-  const ready = waits ? -EAGAIN : (resource.tryRead?.(chunks) ?? -ENOTSUP)
+  if (blocking) caller.checkActive?.()
+  const ready = (blocking ? readNow(resource, chunks) : resource.tryRead?.(chunks)) ?? -ENOTSUP
   if (!replaceable) return ready
   if (!blocking || ready !== -EAGAIN) return orReplaced(entry, ready)
   return orReplaced(entry, resource.read(chunks, slotHold(caller.fs, table, entry, RIGHT_FD_READ)))
+}
+
+/** What a blocking read returns without waiting, or `-EAGAIN`. */
+function readNow(resource: Stream, chunks: readonly Uint8Array[]): number | undefined {
+  return resource.readReady ? resource.readReady(chunks) : resource.tryRead?.(chunks)
 }
 
 /**
@@ -69,6 +75,7 @@ function writeHeld(
   resource: Stream,
   chunks: readonly Uint8Array[],
 ): number {
+  caller.checkActive?.()
   const whole = resource.writeWhole?.(chunks)
   if (whole !== undefined && whole !== -EAGAIN)
     return finishStreamWrite(caller, resource, chunks, whole)

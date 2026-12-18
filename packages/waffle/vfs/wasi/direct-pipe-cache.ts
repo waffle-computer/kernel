@@ -27,6 +27,10 @@ const required = objectFreeze({
 })
 /** The pipe is not ready and the kernel already holds the descriptor: sleep, with nothing to ask. */
 export const NOT_READY: unique symbol = Symbol("pipe not ready")
+/** The write goes in parts, and moved none: the kernel has to hold the descriptor before the first. */
+export const NEEDS_HOLD: unique symbol = Symbol("pipe write needs a hold")
+/** A direct transfer that moved nothing and needs no request for the transfer itself. */
+type Pending = typeof NOT_READY | typeof NEEDS_HOLD
 type Transfer = typeof EndpointIoOp.READ | typeof EndpointIoOp.WRITE
 
 interface DirectPipe {
@@ -37,8 +41,8 @@ interface DirectPipe {
 }
 
 /**
- * Without `parts`, a blocking write that would go in parts moves none here. Its first request to the
- * kernel takes the hold, so every part goes to the pipe the call started on.
+ * Without `parts`, a blocking write that would go in parts moves none here. It takes the hold first,
+ * so every part goes to the pipe the call started on.
  */
 function transfer(
   endpoint: PipeEndpoint,
@@ -95,7 +99,7 @@ export class DirectPipeCache {
     op: Transfer,
     chunks: readonly Uint8Array[],
     immediate: boolean,
-  ): number | typeof NOT_READY | undefined
+  ): number | Pending | undefined
   /** Undefined hands the call to ENDPOINT_IO, always after dropping the pin. */
   tryIo(
     client: VfsGuestClient,
@@ -103,7 +107,7 @@ export class DirectPipeCache {
     op: keyof typeof required,
     chunks?: readonly Uint8Array[],
     immediate?: boolean,
-  ): number | Readiness | typeof NOT_READY | undefined {
+  ): number | Readiness | Pending | undefined {
     const { right, access } = required[op]
     const generation = client.validatedSlotGeneration(slot.fd, right)
     if (generation === undefined) return undefined
@@ -123,6 +127,7 @@ export class DirectPipeCache {
         !immediate && !(entry.fdflags && atomicsLoad(entry.fdflags, 0) & FDFLAG_NONBLOCK)
       const parts = !blocking || !this.threaded || client.callHeld
       const result = transfer(entry.endpoint, op, chunks!, parts)
+      if (result === undefined) return NEEDS_HOLD
       if (result === -PipeErrno.BADF) return this.evict(slot, entry)
       if (result !== -PipeErrno.AGAIN || !blocking) return result
       return client.callHeld ? NOT_READY : undefined

@@ -78,9 +78,11 @@ export async function opSend(
 ): Promise<ReplySpec> {
   const slots =
     Atomics.load(lane.words, NET_WORD_OP) === NetOp.SENDMSG ? requestSlots(lane.words) : NO_SLOTS
-  if (!slots) return doneReply(EINVAL)
-  if ((flags & ~NET_MSG_KNOWN_MASK) !== 0) return doneReply(ENOTSUP)
   const held = takeHeldSend(lane, callId)
+  if (!slots || (flags & ~NET_MSG_KNOWN_MASK) !== 0) {
+    held?.release()
+    return doneReply(slots ? ENOTSUP : EINVAL)
+  }
   const send = async (claimed: ClaimedSocket): Promise<ReplySpec> => {
     const ep = claimed.endpoint
     const nonBlock = claimed.snapshot.nonBlock || (flags & NET_MSG_DONTWAIT) !== 0
