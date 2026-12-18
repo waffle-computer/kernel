@@ -19,6 +19,7 @@ import {
   nativeCoverage,
   progress,
   peerAdvanced,
+  liveAtRest,
 } from "./gpu-ownership-browser.js"
 
 const names = [
@@ -74,12 +75,15 @@ async function admissionCase(page: Page) {
     const capture = async (name: (typeof names)[number]) => {
       const previous = phases.at(-1)
       const last = progress(previous ? record(previous.service) : observed, peer)
-      const before = await until(page, (service) => peerAdvanced(service, peer, last))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer, last) && liveAtRest(service),
+      )
       const image = await pixels(page, 1, false)
       assertTrianglePixels(image, "green")
       const recoveryPixels = name === "recovered" ? await pixels(page, 10, false) : undefined
       if (recoveryPixels) assertTrianglePixels(recoveryPixels)
-      const after = await screenshotEnd(page, peer, before)
+      const after = await screenshotEnd(page, peer, before, liveAtRest)
       phases.push({
         name,
         peerPid: peerGuest.pid,
@@ -559,6 +563,7 @@ function cohortProof(service: Record<string, unknown>, cohort: Cohort) {
     frames += Number(native.frame)
   }
   requireProof(service.frameTexturesLive === frames, "frame ownership count differs")
+  requireProof(liveAtRest(service), "service credit compared while a connection held a command")
   requireProof(
     integer(service.heapBytes) === cohort.heapUnit * cohort.live.length,
     "unretired service heap credit",
@@ -777,12 +782,18 @@ export function validateAdmissionResult(value: unknown) {
   return timing(record(phases.at(-1)!.service), result.peer)
 }
 
-export async function screenshotEnd(page: Page, peer: unknown, before: Record<string, unknown>) {
+export async function screenshotEnd(
+  page: Page,
+  peer: unknown,
+  before: Record<string, unknown>,
+  settled: (service: Record<string, unknown>) => boolean = () => true,
+) {
   const start = progress(before, peer)
   return until(
     page,
     (service) =>
       peerAdvanced(service, peer, start, number(before.at)) &&
+      settled(service) &&
       entries(record(service.fairness).queue).some(
         (work) =>
           work.connection === peer &&

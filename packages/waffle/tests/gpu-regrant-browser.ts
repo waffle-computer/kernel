@@ -18,6 +18,7 @@ import {
   nativeCoverage,
   progress,
   peerAdvanced,
+  liveAtRest,
 } from "./gpu-ownership-browser.js"
 import {
   bracketProof,
@@ -477,6 +478,7 @@ function cohortProof(
       service.presentCanvasesLive === count,
     "wrong native ownership cohort or topology",
   )
+  requireProof(liveAtRest(service), "service credit compared while a connection held a command")
   requireProof(
     integer(service.heapBytes) === (count === 1 ? baseline : readyHeap),
     "service credit not released before replacement",
@@ -775,14 +777,17 @@ async function regrantCase(page: Page) {
     const capture = async (name: (typeof names)[number]) => {
       const previous = phases.at(-1)
       const last = progress(previous ? record(previous.service) : observed, peer)
-      const before = await until(page, (service) => peerAdvanced(service, peer, last))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer, last) && liveAtRest(service),
+      )
       const peerPixels = await pixels(page, 1, false)
       assertTrianglePixels(peerPixels, "green")
       const replacementPixels = ["replacement", "released", "retired"].includes(name)
         ? await pixels(page, 2, false)
         : undefined
       if (replacementPixels) assertTrianglePixels(replacementPixels, "blue")
-      const after = await screenshotEnd(page, peer, before)
+      const after = await screenshotEnd(page, peer, before, liveAtRest)
       phases.push({
         name,
         peerPid: peerGuest.pid,

@@ -470,6 +470,11 @@ test("the old compiled owner must hold a real native scope result after oversize
     for (const sample of afterHeld(v)) sample.fairness.blobs[0]!.draws--
   }, /oversized replay workload/)
 })
+test("credit is never compared while a connection still holds a command", () => {
+  rejects((v) => {
+    v.phases[3]!.service.owners[1]!.replayBusy = true
+  }, /credit compared while a connection held a command/)
+})
 test("retired ownership, credit, rings, imports and physical stops remain strict", () => {
   rejects((v) => {
     v.phases[4]!.before.owners[2]!.commands.head++

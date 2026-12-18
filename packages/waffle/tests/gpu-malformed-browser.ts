@@ -19,6 +19,7 @@ import {
   nativeCoverage,
   progress,
   peerAdvanced,
+  liveAtRest,
 } from "./gpu-ownership-browser.js"
 import { describeValue } from "./support/describe-value.js"
 
@@ -208,6 +209,7 @@ function ownershipProof(service: Record<string, unknown>, index: number, expecte
       frames: service.frameTexturesLive,
     })}`,
   )
+  requireProof(liveAtRest(service), "service credit compared while a connection held a command")
   requireProof(
     integer(service.heapBytes) === (count === 2 ? expected.readyHeap : expected.baseline),
     "service credit did not return to peer baseline",
@@ -447,13 +449,17 @@ async function malformedCase(page: Page, mode: Mode) {
     const capture = async (name: (typeof names)[number]) => {
       const previous = phases.at(-1)
       const previousProgress = progress(previous ? record(previous.service) : observed, peer)
-      const before = await until(page, (service) => peerAdvanced(service, peer, previousProgress))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer, previousProgress) && liveAtRest(service),
+      )
       const image = await pixels(page, 1, false)
       assertTrianglePixels(image, "green")
       const guest = name === "live" ? undefined : await invoke(page, "ownershipGuest", [2])
       const start = progress(before, peer)
-      const after = await until(page, (service) =>
-        peerAdvanced(service, peer, start, number(before.at)),
+      const after = await until(
+        page,
+        (service) => peerAdvanced(service, peer, start, number(before.at)) && liveAtRest(service),
       )
       phases.push({
         name,

@@ -430,6 +430,9 @@ test("selected holders and every owned resource must physically retire with exac
     value.phases[6]!.before.heapBytes++
   }, /service heap credit/)
   rejects((value) => {
+    value.phases[6]!.before.owners[1]!.replayBusy = true
+  }, /credit compared while a connection held a command/)
+  rejects((value) => {
     value.peerExit.snapshot.holders[0]!.shape.length = 0
   }, /monotonic debt/)
   rejects((value) => {
