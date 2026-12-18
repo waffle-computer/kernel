@@ -79,7 +79,7 @@ const cases = {
     worker: 0,
     race: 0,
   },
-  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, refused: 0 },
   [signalWait]: { wait: 0 },
   [maskedWait]: { ppoll: 0 },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },

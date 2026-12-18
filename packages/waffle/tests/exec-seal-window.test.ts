@@ -5,9 +5,14 @@ import { bindImageParks, createJobStopController } from "../browser/worker/job-s
 import { COPY_CONTROL_BYTES, PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import type { ControlCells } from "../proc/control.js"
 import { reserveDirectoryProcess } from "../proc/directory.js"
-import { ArbiterState, epochAdmits, readArbiter } from "../proc/directory/arbiter.js"
+import {
+  ArbiterState,
+  epochAdmits,
+  MAIN_THREAD_ID,
+  readArbiter,
+} from "../proc/directory/arbiter.js"
 import { observeWorkerWrites, workerWrites } from "../proc/intrinsics/core.js"
-import { claimOutcome, readOutcome } from "../proc/outcome.js"
+import { claimOutcome, claimThreadOutcome, readOutcome } from "../proc/outcome.js"
 import { OWNER_DOORBELL_BYTES } from "../proc/owner/lane.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
@@ -23,6 +28,7 @@ afterEach(() => {
 
 const MAIN_KEY = 1
 const SIBLING_KEY = 2
+const SIBLING_TID = 2
 class Unwound extends Error {}
 
 /** A process with a granted sibling thread whose Worker has bound its parks to the process row. */
@@ -65,6 +71,8 @@ function threadedProcess() {
       unwound.push(readArbiter(arbiterOf(row)).kind)
       throw new Unwound()
     },
+    // The sibling was granted above.
+    () => true,
   )
   return { handle, row, unwound, seal: () => threads.sealExec(handle, MAIN_KEY, generation) }
 }
@@ -121,14 +129,15 @@ test("a sibling that wakes while an exec is refused keeps running", () => {
   expect(process.unwound).toEqual([])
 })
 
+const KILLED = { kind: ProcessExitKind.SIGNALED, code: 9 } as const
 const EXITED = { kind: ProcessExitKind.EXITED, code: 7 } as const
 
-// The seal claims the arbiter first. An exit that lands before the claim refuses the exec; one
-// that lands right after it overtakes the exec. Either way it keeps its result.
+// The seal claims the arbiter first. An end the runtime records before the claim refuses the exec;
+// one right after it overtakes the exec. Either way it keeps its result.
 test.each([
   { landing: "before", step: 1, refused: true },
   { landing: "right after", step: 2, refused: false },
-])("an exit $landing the exec's claim keeps its result", ({ step, refused }) => {
+])("an end recorded $landing the exec's claim keeps its result", ({ step, refused }) => {
   const { handle, row, seal } = threadedProcess()
   const { outcome } = row.signals
   let steps = 0
@@ -139,4 +148,39 @@ test.each([
   else between(seal, exitAtStep)
   expect(readOutcome(outcome)).toMatchObject(EXITED)
   expect(epochAdmits(arbiterOf(row), row.imageAdmission, handle.generation)).toBe(false)
+})
+
+test.each([
+  { end: "another thread's exit", tid: SIBLING_TID, result: EXITED, wins: false },
+  { end: "the exec caller's own exit", tid: MAIN_THREAD_ID, result: EXITED, wins: true },
+  { end: "a signal another thread took", tid: SIBLING_TID, result: KILLED, wins: true },
+])("$end against an accepted exec: wins $wins", ({ tid, result, wins }) => {
+  const { row, seal } = threadedProcess()
+  const { outcome } = row.signals
+  seal()
+  const claimed = claimThreadOutcome(outcome, result, tid)
+  expect(claimed?.kind).toBe(wins ? result.kind : undefined)
+  expect(readOutcome(outcome)?.kind).toBe(wins ? result.kind : undefined)
+  const { kind } = readArbiter(arbiterOf(row))
+  expect(kind).toBe(wins ? ArbiterState.EXITING : ArbiterState.EXECING)
+})
+
+// The seal takes the arbiter before it closes the epoch. An exit between the two yields as well.
+test("another thread's exit yields to the exec from the moment it claims the arbiter", () => {
+  const { row, seal } = threadedProcess()
+  let refusals = 0
+  between(seal, () => {
+    if (readArbiter(arbiterOf(row)).kind !== ArbiterState.EXECING) return
+    if (!claimThreadOutcome(row.signals.outcome, EXITED, SIBLING_TID)) refusals++
+  })
+  expect(refusals).toBeGreaterThan(1)
+  expect(readOutcome(row.signals.outcome)).toBeNull()
+})
+
+// The new image can fail before the process leaves the exec. Its exit must count.
+test("the new image's exit ends the process while the exec is still accepted", () => {
+  const { row, seal } = threadedProcess()
+  seal()
+  // Its main thread was not permitted to start yet, so it has no thread id to yield with.
+  expect(claimThreadOutcome(row.signals.outcome, EXITED, undefined)).toMatchObject(EXITED)
 })

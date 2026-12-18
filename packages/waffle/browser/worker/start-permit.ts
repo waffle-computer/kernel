@@ -28,12 +28,40 @@ export function awaitImageStart(
   return awaitStartPermit(lane, stopped, admits)
 }
 
+/** The image's own view of its start permit: whether it was granted, and so for which thread. */
+export class ImagePermit {
+  #tid: number | undefined
+
+  constructor(
+    private readonly request: RuntimeWorkerRequest,
+    private readonly ownTid: number,
+  ) {}
+
+  /** The image's thread once it may start. An exec seen before could be the one that launched it. */
+  get tid(): number | undefined {
+    return this.#tid
+  }
+
+  readonly granted = (): boolean => this.#tid !== undefined
+
+  /** `startPermitted`, recording a grant. */
+  await(
+    state: RuntimeWorkerState | null,
+    check: () => void,
+    secondaryTask?: SecondaryTask,
+  ): boolean {
+    if (!startPermitted(this.request, state, check, secondaryTask)) return false
+    this.#tid = this.ownTid
+    return true
+  }
+}
+
 /**
  * An image registered with a process owner runs no guest code before the owner grants its start
  * permit and the image's own read of its epoch confirms the grant. A refusal while the process
  * exits leaves the outcome to the exit's claimant.
  */
-export function startPermitted(
+function startPermitted(
   req: RuntimeWorkerRequest,
   runtimeState: RuntimeWorkerState | null,
   checkFatal: () => void,

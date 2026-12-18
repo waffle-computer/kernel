@@ -215,6 +215,7 @@ export async function runStageForkSnapshot(
   try {
     childCwd = host.cloneCwd(parent.cwdRef)
     staged = host.createStagedFork(req, parent, childFds, childCwd)
+    staged.semaphores = parent.semaphores?.clone()
     staged.pendingPort = req.port
   } catch (err) {
     const cleanup = joinReleases([host.releaseCwd(childCwd), childFds.retireContext()])

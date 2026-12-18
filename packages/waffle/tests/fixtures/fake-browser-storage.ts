@@ -7,8 +7,13 @@
 import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
 import { replaceNativeProperty } from "./native-property.ts"
 import { TestOpfsWorker } from "./opfs-worker.js"
+import { CHILD_LIMIT_MS } from "../subprocess-caps.ts"
 
 const OPFS_IO_WORKER_NAME = "waffle-opfs-io"
+/** How `retire()` names a `navigator.storage.getDirectory()` call that has no answer yet. */
+export const ROOT_LOOKUP = "OPFS root lookup"
+
+const ignore = (): void => {}
 
 export class FakeLocks {
   readonly requested: string[] = []
@@ -93,6 +98,11 @@ export class FakeLocks {
     const queued = Promise.withResolvers<void>()
     this.queueWatchers.set(name, (this.queueWatchers.get(name) ?? []).concat(queued.resolve))
     return queued.promise
+  }
+
+  /** Names of the locks held now, exclusively or shared. */
+  heldNames(): readonly string[] {
+    return Array.from(this.queues.keys()).concat(Array.from(this.shared.keys()))
   }
 
   /** Like `LockManager.query`: each held lock with its mode. */
@@ -190,7 +200,19 @@ export interface FakeBrowserStorage {
   readonly channels: ReadonlyMap<string, ReadonlySet<unknown>>
   setPersisted(persisted: boolean | undefined): void
   setGetDirectory(fn: (() => Promise<FakeOpfsDirectory>) | undefined): void
+  /** Put the real globals back at once. Work still running on this storage meets what comes next. */
   restore(): void
+  /**
+   * Wait for the page's background work, then `restore()`. `list()` and `create()` start removals
+   * and draft sweeps nobody awaits, and each holds its workspace's lock until it is done. The
+   * page's one `OpfsIoHost` outlives this storage and its locks, so a sweep cut off from them would
+   * leave its catalog permit charged to the next test's first call, which then fails `EBUSY`.
+   * `create()` first reads the catalog under no lock, so this waits for root lookups too: cut off
+   * there, its sweep would delete drafts in the next test's storage. Every other call on the fake
+   * OPFS settles in the turn it was made. `onWait` hears what each wait is for: lock names and
+   * `ROOT_LOOKUP`. Rejects when the work never ends.
+   */
+  retire(onWait?: (work: readonly string[]) => void): Promise<void>
 }
 
 export function installFakeBrowserStorage(): FakeBrowserStorage {
@@ -226,8 +248,17 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
   let persistedValue: boolean | undefined
   let getDirectoryOverride: (() => Promise<FakeOpfsDirectory>) | undefined
 
+  /** Each settles once a root lookup has its answer. */
+  const lookups = new Set<Promise<void>>()
+  const getDirectory = (): Promise<FakeOpfsDirectory> => {
+    const lookup = getDirectoryOverride?.() ?? Promise.resolve(opfs)
+    const answered = lookup.then(ignore, ignore)
+    lookups.add(answered)
+    void answered.then(() => lookups.delete(answered))
+    return lookup
+  }
+
   const refreshNavigator = (): void => {
-    const getDirectory = getDirectoryOverride ?? (async () => opfs)
     const storage: Record<string, unknown> = { getDirectory }
     if (persistedValue !== undefined) {
       const value = persistedValue
@@ -253,6 +284,30 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
   install("Worker", FakeOpfsRoutingWorker)
   refreshNavigator()
 
+  const restore = (): void => {
+    restoreChannels()
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else Reflect.deleteProperty(globalThis, name)
+    }
+  }
+
+  const running = () =>
+    locks
+      .heldNames()
+      .map((name) => ({ name, done: locks.whenFree(name) }))
+      .concat(Array.from(lookups, (done) => ({ name: ROOT_LOOKUP, done })))
+
+  /** Resolves once nothing runs on this storage and a turn of the event loop has started nothing. */
+  const quiet = async (onWait: (work: readonly string[]) => void): Promise<void> => {
+    do {
+      const work = running()
+      if (work.length > 0) onWait(work.map(({ name }) => name))
+      await Promise.all(work.map(({ done }) => done))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    } while (running().length > 0)
+  }
+
   return {
     opfs,
     locks,
@@ -267,13 +322,19 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
     },
     setGetDirectory(fn) {
       getDirectoryOverride = fn
-      refreshNavigator()
     },
-    restore() {
-      restoreChannels()
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor)
-        else Reflect.deleteProperty(globalThis, name)
+    restore,
+    async retire(onWait = ignore) {
+      const expired = Promise.withResolvers<void>()
+      const timer = setTimeout(() => {
+        const names = running().map(({ name }) => name)
+        expired.reject(new Error(`Work outlived its test: ${names.join(", ")}`))
+      }, CHILD_LIMIT_MS)
+      try {
+        await Promise.race([quiet(onWait), expired.promise])
+      } finally {
+        clearTimeout(timer)
+        restore()
       }
     },
   }
