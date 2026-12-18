@@ -490,7 +490,7 @@ async function fixture(
     snapshot = barrier
     const record = table.require(pid)
     try {
-      const completion = caller.service.exec(pid, spec)
+      const completion = caller.service.exec(pid, spec, 0)
       await flush(pid)
       await until(
         () => readExecCompletion(completion) !== null || barrier.entered || record.revoked,
@@ -1083,6 +1083,7 @@ for (const failure of ["refused", "killed", "lookup"] as const)
           executable: failure === "lookup" ? "missing" : "fixture",
           fds: [{ parent: fd, child: 1 }],
         }),
+        0,
       )
       // The page's admission of the exec waits on the staging, so the flush settles after it.
       const flushing = f.flush(f.pid)
@@ -1622,6 +1623,7 @@ for (const phase of ["in-flight", "resolving"] as const)
       const completion = f.caller.service.exec(
         f.pid,
         request({ executable: phase === "resolving" ? "slow" : "fixture" }),
+        0,
       )
       if (phase === "resolving") {
         await f.flush(f.pid)
@@ -1668,6 +1670,7 @@ test("an export failure before post leaves the source's descriptors untouched", 
             { parent: unsupported, child: 2 },
           ],
         }),
+        0,
       ),
     ).toThrow()
     expect(posted).toBe(0)
@@ -1729,7 +1732,7 @@ test("root and non-Worker callers receive ENOTSUP without changing their process
   const f = await fixture({ hostOnly: true })
   try {
     expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
-    const completion = f.parent.service.exec(f.root.pid, request())
+    const completion = f.parent.service.exec(f.root.pid, request(), 0)
     await f.flush(f.root.pid)
     expect(readExecCompletion(completion)!.result).toBe(-ProcessErrno.NOTSUP)
     expect(readOutcome(f.table.require(f.pid).outcome)).toBeNull()
@@ -1986,7 +1989,7 @@ for (const phase of ["lookup", "source-stop", "target-acquisition"] as const)
         const target = await f.registry.resolve("host")
         if (target.kind !== "module") throw new Error("expected module target")
         f.registry.register("slow-host", { ...target, module: () => loading.promise })
-        const completion = f.caller.service.exec(f.pid, request({ executable: "slow-host" }))
+        const completion = f.caller.service.exec(f.pid, request({ executable: "slow-host" }), 0)
         await f.flush(f.pid)
         await until(() => record.replacement?.state.phase === "resolving")
         f.supervisor.kill(f.pid, 9)
@@ -2160,7 +2163,7 @@ test("a thread-kind caller cannot exec even without opaque worker metadata", asy
   const f = await fixture({ processKind: "thread" })
   try {
     expect(f.table.require(f.pid).processIdentity).toEqual({ pid: f.root.pid, parentPid: 0 })
-    expect(() => f.caller.service.exec(f.pid, request())).toThrow(
+    expect(() => f.caller.service.exec(f.pid, request(), 0)).toThrow(
       expect.objectContaining({ errno: ProcessErrno.NOTSUP }),
     )
     expect(f.table.require(f.pid).image.phase).toBe("current")
@@ -2180,7 +2183,7 @@ test("an undelivered logical thread blocks exec until owned no-consumer rollback
       processKind: "thread",
     })
     expect(f.table.get(tid)).toBeUndefined()
-    const completion = f.caller.service.exec(f.pid, request())
+    const completion = f.caller.service.exec(f.pid, request(), 0)
     await f.flush(f.pid)
     await until(() => readExecCompletion(completion) !== null)
     expect(readExecCompletion(completion)!.result).toBe(-ProcessErrno.NOTSUP)

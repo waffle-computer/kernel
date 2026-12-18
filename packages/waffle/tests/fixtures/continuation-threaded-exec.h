@@ -87,10 +87,11 @@ static void exec_with_job(void) {
   exec_later();
 }
 
-// A repeating timer without SA_RESTART. On Linux it cannot fail an exec either.
+// A timer without SA_RESTART that fires faster than an exec takes. On Linux it can neither fail an
+// exec nor keep it from going ahead.
 static void exec_with_timer(void) {
   handle(SIGALRM, on_unrelated, 0);
-  struct itimerval often = {{0, 20000}, {0, 20000}};
+  struct itimerval often = {{0, 1000}, {0, 1000}};
   check(!setitimer(ITIMER_REAL, &often, NULL), "start the timer");
   exec_later();
 }

@@ -12,6 +12,7 @@ import {
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
+  dataViewSetBigInt64,
   dataViewSetInt32,
   dataViewSetUint32,
   objectFreeze,
@@ -103,10 +104,16 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
+import { microsToNs } from "../core/control/clock-ticks.js"
+import type { CpuClock } from "../core/control/cpu-clock.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
 
 const UNREGISTERED_JOB_WAIT_MS = 10
+/** `children_cpu_time` writes nanoseconds as a u64. */
+const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
+/** How long an exec that was already withdrawn lets a handler wait; it doubles every time. */
+const EXEC_PATIENCE_MS = objectFreeze({ FIRST: 10, LAST: 1000 } as const)
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
 import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
@@ -126,6 +133,7 @@ import {
 } from "../core/control/signal-restart.js"
 import {
   claimedSignalPending,
+  endRequestPending,
   SignalClaim,
   type SignalTransport,
   type SignalView,
@@ -177,7 +185,11 @@ export interface ProcessService extends TimerService, LimitService {
    * `ProcessABIOptions.requestSpawn` overrides it. With neither, the guest's spawn returns ENOSYS.
    */
   requestSpawn?(parentPid: number, request: SpawnRequest): OwnerSpawnTicket
-  exec?(pid: number, request: ExecRequest): SharedArrayBuffer
+  /**
+   * Publish an exec. `threadCpuMicros` is the calling thread's time, which the new program's main
+   * thread inherits only if this exec wins the process.
+   */
+  exec?(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer
   /**
    * Withdraw an exec the page has not claimed. True if it did: its completion still follows, and the
    * page keeps its download until the next exec or `abandonExec`.
@@ -367,6 +379,8 @@ export interface ProcessABIOptions {
   signalDispatcher?: SignalDispatcher
   /** Canonical `SIGPIPE` publisher invoked on broken pipe/socket writes returning `-EPIPE`. */
   raiseSigpipe?(): void
+  /** This image's CPU clocks, once it runs. */
+  cpuClock?(): CpuClock | undefined
   /** Optional worker liveness check wrapped around canonical signal handlers. */
   checkActive?(): void
 }
@@ -395,6 +409,7 @@ const FAULT = 21,
 // A leading BOM is a filename character, not a byte-order marker to strip.
 const pathDecode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const clock = performance.now.bind(performance)
+const { min, max } = Math
 
 /** Guest adapter for the runtime_proc WASM namespace. Only poll, blocking wait_job, and
  * bounded regular-file RPCs on direct-disabled backends wait. FileSystem supplies immediate
@@ -505,6 +520,8 @@ export class ProcessABI {
       thread_exit: () =>
         this.result(() => {
           if (this.childMode || !options.service.threadExit) return -NOSYS
+          // A joiner reads the process's time next, and a reply that is already there ends no stretch.
+          options.cpuClock?.()?.settle()
           return options.service.threadExit()
         }),
       parent_process_id: () => {
@@ -574,6 +591,10 @@ export class ProcessABI {
         this.result(() =>
           this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
         ),
+      children_cpu_time: (out) => {
+        const result = this.result(() => this.childrenCpuTime(out!))
+        return result < 0 ? -result : 0
+      },
       kill: (pid, signal) => this.result(() => this.killImport(pid!, signal!)),
       sigqueue: (pid, signal, value) =>
         this.result(() => this.sigqueueImport(pid!, signal!, value!)),
@@ -905,11 +926,13 @@ export class ProcessABI {
     // signal would end the process.
     if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
     let withdrawn = false
+    let patience = 0
     try {
       for (;;) {
-        const result = this.requestExec(ptr, length)
+        const result = this.requestExec(ptr, length, patience)
         if (result !== undefined) return result
         withdrawn = true
+        patience = min(max(patience * 2, EXEC_PATIENCE_MS.FIRST), EXEC_PATIENCE_MS.LAST)
         this.afterJobControlAction()
         if (this.execInterrupted() && signalsEndDownload(this.options.signalDispatcher))
           return -EINTR
@@ -919,7 +942,7 @@ export class ProcessABI {
     }
   }
   /** Undefined: it was withdrawn, and the page has rolled it back. */
-  private requestExec(ptr: number, length: number): number | undefined {
+  private requestExec(ptr: number, length: number, patience: number): number | undefined {
     // A handler that ends a fork child has already committed its exit, so nothing is left to replace.
     if (this.landingPending) return FORK_LANDING_PENDING
     this.signalView.spawnDiagnostic = ""
@@ -958,8 +981,9 @@ export class ProcessABI {
         atomicsNotify(wake, 0)
       })
       try {
-        const completion = this.options.service.exec(this.options.pid, request)
-        return this.waitExec(completion, wake)
+        const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
+        const completion = this.options.service.exec(this.options.pid, request, threadCpuMicros)
+        return this.waitExec(completion, wake, patience)
       } finally {
         unregister()
       }
@@ -1116,10 +1140,23 @@ export class ProcessABI {
     if (this.landingPending || this.options.signalDispatcher?.isInCriticalSection) return false
     return this.pending()
   }
+  /**
+   * How long until a stop or a pending handler withdraws the exec. A withdrawn exec starts over, so a
+   * timer that fires faster than an exec takes would keep it from ever committing. Handlers therefore
+   * wait longer after each withdrawal. A stop, or a signal that asks the program to end, never waits.
+   */
+  private withdrawExecIn(patientUntil: number): number {
+    if (this.options.isJobStopped?.()) return 0
+    if (!this.execInterrupted()) return Infinity
+    if (endRequestPending(this.signalClaim, this.signalView.signals)) return 0
+    return patientUntil - clock()
+  }
   private waitExec(
     completion: SharedArrayBuffer | undefined,
     wake: Int32Array,
+    patience = 0,
   ): number | undefined {
+    const patientUntil = clock() + patience
     let withdrawable = completion !== undefined
     let withdrawn = false
     for (;;) {
@@ -1138,14 +1175,15 @@ export class ProcessABI {
         return result.result
       }
       // The rollback gives back what the request staged, so its result is waited for.
-      if (withdrawable && (this.options.isJobStopped?.() || this.execInterrupted())) {
+      const withdrawIn = withdrawable ? this.withdrawExecIn(patientUntil) : Infinity
+      if (withdrawIn <= 0) {
         withdrawable = false
         withdrawn = this.options.service.withdrawExec?.(completion!) ?? false
         continue
       }
       const execWait = this.options.waitFatal ?? this.options.wait
-      if (execWait) execWait(Infinity, wake, sequence)
-      else controlWait(wake, 0, sequence)
+      if (execWait) execWait(withdrawIn, wake, sequence)
+      else controlWait(wake, 0, sequence, withdrawIn)
       this.checkFatal()
     }
   }
@@ -1341,6 +1379,16 @@ export class ProcessABI {
   private transferHost(): TransferHost {
     return { fs: this.options.fs, raiseSigpipe: this.options.raiseSigpipe }
   }
+  /** A fork child that still runs in its parent's image has waited for no child. */
+  private childrenCpuTime(out: number): number {
+    const output = this.view(out, CPU_TIME_BYTES)
+    const clock = this.options.cpuClock?.()
+    if (!clock) return -NOSYS
+    const micros = this.childMode ? 0 : clock.childrenTime()
+    dataViewSetBigInt64(output, 0, microsToNs(micros), true)
+    return 0
+  }
+
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
     const word = wake ?? this.signalView.physicalInterrupt

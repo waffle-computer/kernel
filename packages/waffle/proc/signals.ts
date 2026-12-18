@@ -137,6 +137,11 @@ function signalCell(signal: number): boolean {
 export function signalBit(signal: number): bigint {
   return 1n << BigIntConstructor(signal - 1)
 }
+const END_REQUESTS =
+  signalBit(Signal.SIGINT) |
+  signalBit(Signal.SIGTERM) |
+  signalBit(Signal.SIGHUP) |
+  signalBit(Signal.SIGQUIT)
 export const SignalMaskHow = objectFreeze({ BLOCK: 0, UNBLOCK: 1, SETMASK: 2 })
 
 export function createSignalState(source?: ControlCells | SharedArrayBuffer): ControlCells {
@@ -168,12 +173,7 @@ export function defaultSignalTerminates(signal: number): boolean {
  * no handled signal ends. A child's exit, a timer or a window resize says nothing about the wait.
  */
 export function asksToEnd(signal: number): boolean {
-  return (
-    signal === Signal.SIGINT ||
-    signal === Signal.SIGTERM ||
-    signal === Signal.SIGHUP ||
-    signal === Signal.SIGQUIT
-  )
+  return (signalBit(signal) & END_REQUESTS) !== 0n
 }
 /** Unchecked: `signal` names a cell. Ignore-default and stop-default signals never terminate. */
 function terminatesByDefault(signal: number): boolean {
@@ -1359,6 +1359,16 @@ export const SignalClaim = objectFreeze({
   MEMBER: "member",
 } as const)
 export type SignalClaim = (typeof SignalClaim)[keyof typeof SignalClaim]
+
+/** The signals whose handlers `claim`'s image can run now. */
+export function claimedSignalSet(claim: SignalClaim, transport: SignalTransport): bigint {
+  if (claim === SignalClaim.MAIN) return deliverableSignalSet(transport.signalState)
+  return threadSignalSet(transport)
+}
+/** Whether one of them asks the program to end. */
+export function endRequestPending(claim: SignalClaim, transport: SignalTransport): boolean {
+  return (claimedSignalSet(claim, transport) & END_REQUESTS) !== 0n
+}
 
 /** Whether `claim`'s image has pending work that interrupts a wait: `signalPending` for the main image. */
 export function claimedSignalPending(claim: SignalClaim, transport: SignalTransport): boolean {

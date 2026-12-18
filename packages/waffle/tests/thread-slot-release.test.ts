@@ -98,7 +98,7 @@ describe("thread exit announcement", () => {
     const p = fullProcess()
     const leaving = p.keys[0]!
     p.threads.threadExit(p.caller(leaving))
-    expect(errnoOf(() => p.threads.sealExec(p.handle, leaving, p.generation))).toBe(
+    expect(errnoOf(() => p.threads.sealExec(p.handle, leaving, p.generation, 0n, 0))).toBe(
       ProcessErrno.SRCH,
     )
   })

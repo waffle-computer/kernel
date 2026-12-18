@@ -134,6 +134,8 @@ export type WorkerProcessMessage =
       operation: typeof ProcOperation.EXEC
       transport: WorkerProcessTransport
       request: ExecRequest
+      /** The calling thread's CPU time, left to the new program only by the exec that wins. */
+      threadCpuMicros: number
       completion: SharedArrayBuffer
     }
   | {

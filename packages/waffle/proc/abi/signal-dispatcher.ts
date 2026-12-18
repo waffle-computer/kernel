@@ -14,11 +14,10 @@ import { controlLoad } from "../control.js"
 import {
   asksToEnd,
   claimedSignalPending,
-  deliverableSignalSet,
+  claimedSignalSet,
   mayHoldPendingSignal,
   SignalClaim,
   threadSignalPending,
-  threadSignalSet,
   type SignalView,
 } from "../signals.js"
 
@@ -82,8 +81,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
 
   /** The exact deliverable set two wait attempts compare. */
   private deliverable(view: SignalView): bigint {
-    if (this.claim === SignalClaim.MAIN) return deliverableSignalSet(view.signals.signalState)
-    return threadSignalSet(view.signals)
+    return claimedSignalSet(this.claim, view.signals)
   }
 
   get hasDispatcher(): boolean {

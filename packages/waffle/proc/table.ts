@@ -176,6 +176,8 @@ export const ResolutionPhase = objectFreeze({
 
 export interface ProcessReplacement {
   readonly caller?: ExecCaller
+  /** The calling thread's CPU time, which the seal leaves to the new program. */
+  readonly threadCpuMicros: number
   releaseImage?: () => Promise<void> | void
   admission?: ReplacementAdmission
   readonly image: ProcessImage
