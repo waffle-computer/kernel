@@ -44,6 +44,8 @@ const EBADF = 8
 /** A finite cap on a wait nothing should end early, so a lost stop still ends the run. */
 const waitHangCapNs = 60_000_000_000n
 const waitExpiredNs = 1_000_000n
+/** The longest timeout a wait takes. */
+const waitLongestNs = 2n ** 63n - 1n
 
 const storeByte = (address: number, byte: number) => i32(address).concat(i32(byte), [0x3a, 0, 0])
 /** One iovec at `iov` over `length` bytes at `data`. */
@@ -113,7 +115,7 @@ export const overlapLayout = {
   canaryCount: 88,
 } as const
 
-/** A wait32 and a wait64 parked together in two threads while main writes. */
+/** A wait32 and a wait64 parked together, for the longest timeout, in two threads while main writes. */
 export function overlappingWaitModule() {
   const p = overlapLayout
   return guestModule({
@@ -128,11 +130,11 @@ export function overlappingWaitModule() {
     ),
     secondary: role(
       1,
-      store(p.results[0], wait32Result(p.waits[0], waitHangCapNs)).concat(
+      store(p.results[0], wait32Result(p.waits[0], waitLongestNs)).concat(
         store(p.results[0] + 4, wait32Result(p.waits[0], waitExpiredNs)),
       ),
     ).concat(
-      store(p.results[1], wait64Result(p.waits[1], waitHangCapNs)),
+      store(p.results[1], wait64Result(p.waits[1], waitLongestNs)),
       store(p.results[1] + 4, wait64Result(p.waits[1], waitExpiredNs)),
     ),
   })
