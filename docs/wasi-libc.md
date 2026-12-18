@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.29](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012)
+[Waffle libc 0.4.30](https://github.com/waffle-computer/wasi-libc/tree/d616e2a81128a88cd215b8f7069b407744f9e50f)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -60,7 +60,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/d616e2a81128a88cd215b8f7069b407744f9e50f#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -112,7 +112,13 @@ preopen. It returns zero on success or -1 with `errno` set on failure. A reserve
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.
 
-`pipe2` accepts only `O_CLOEXEC`; any other flag, `O_NONBLOCK` included, returns `EINVAL` before a pipe is created. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
+`sem_open`, `sem_close` and `sem_unlink` give named semaphores between processes. The semaphore is the
+file `/dev/shm/sem.NAME`, as in glibc, and the kernel counts on it (see
+[named semaphores](host-abi.md#named-semaphores)), because two processes share no memory to wait on.
+Opening a semaphore again returns the same address until its last `sem_close`. A process can hold 4,096
+(`SEM_NSEMS_MAX`). Without `waffle-process.o`, `sem_open` fails with `ENOSYS`.
+
+`pipe2` accepts `O_CLOEXEC` and `O_NONBLOCK`, alone or together. Any other flag returns `EINVAL` before a pipe is created, including `O_DIRECT` and `O_EXCL`, which Linux uses for packet and notification pipes. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
 
 The `waffle-v0.4.16` sysroot sets `FD_CLOEXEC` with a separate `runtime_proc.fd_cloexec` call after opening the file. A sibling can spawn between the calls. Updating the runtime alone cannot change that sequence in an existing binary.
 
@@ -135,6 +141,7 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
 - `ppoll` and `pselect` wait under their signal mask, which the kernel swaps in and out as one step with
   the wait (see [masked poll](host-abi.md#masked-poll)). A signal that only the temporary mask allows ends the wait
   with `EINTR`, unless a descriptor is already ready. Without `waffle-process.o` the mask is ignored.
+- On the threads target, a handler that runs while `sem_wait` or `sem_timedwait` waits ends the wait with `EINTR`, as on Linux: always for `sem_timedwait`, and for `sem_wait` unless the action has `SA_RESTART`. The first handler decides, and the ended wait takes no unit. Mutexes, condition variables, read-write locks, barriers and `pthread_join` go on waiting.
 - `SIGKILL` and `SIGSTOP` reject a new action with `EINVAL`, and masking them does nothing. Querying their action reports the default. `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` route their disposition, mask and delivery through the kernel so job control (`^Z`, background TTY reads/writes, `waitpid(..., WUNTRACED | WCONTINUED)`) works end to end.
 
 `abort()` ends a Waffle command with `SIGABRT`. `abort.c` calls a weak `__waffle_abort` hook defined in `waffle-abort.o` (kept separate from `waffle-signal.o` and `waffle-signal-dispatch.o` so linking `waffle-process.o` or `waffle-fork.o` without `sigaction()` emits no `__waffle_signal_dispatch` export or `claim_signal` import). The hook raises `SIGABRT`, which runs an installed handler only when `SIGABRT` is deliverable (not blocked or ignored), then calls `runtime_proc.signal(SIGABRT, RP_SIGNAL_ABORT)` (see [the host ABI](host-abi.md#signal-mask)), which ends the process by `SIGABRT` whatever the handler, disposition or mask, as Linux guarantees. `abort()` never blocks signals or writes the `actions[]` table, so it cannot race another thread's `sigaction`. A program linked without `waffle-process.o`, `waffle-fork.o`, or signal calls leaves the hook unresolved: its `abort()` stays a trap and it imports nothing from `runtime_proc`. In Phase 1 fork child mode, every terminal-capable `runtime_proc.signal` and `runtime_proc.signal_mask` call checks for a `+1` fork landing, and `write`/`writev`/`send`/`sendmsg` check `__waffle_fork_check_pipe_landing(EPIPE)` (before freeing multi-iovec buffers) via `runtime_proc.signal(0, 4)` to invoke `__waffle_fork_longjmp()`; both pipe and socket `SIGPIPE` (including buffered `sendmsg`) latch the landing and unwind cleanly.

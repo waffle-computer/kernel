@@ -147,6 +147,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Page-owned VFS executable binding store, not imported by the guest bootstrap.",
   "core/preview1-abi.ts":
     "Page-owned static Preview 1 ABI inventory, not imported by the guest bootstrap.",
+  "proc/supervisor/task-turn.ts": "Page-owned waits, not imported by the guest bootstrap.",
   "proc/supervisor/worker-broker-helpers.ts":
     "Page-owned worker-broker helpers, not imported by the guest bootstrap.",
   "proc/worker-broker.ts": "Page-owned message broker, not imported by the guest bootstrap.",

@@ -691,7 +691,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
         (memory (export "memory") 1)
         (data (i32.const 100) "ready\\0a")
         ;; offset 0: volatile flag set by __waffle_signal_dispatch
-        ;; offset 64..92: the 28-byte raw siginfo record
+        ;; offset 64..88: the 24-byte raw siginfo record
         (func (export "__waffle_signal_dispatch") (result i32)
           (local $sig i32)
           (local.set $sig (call $claim_signal (i32.const 64)))

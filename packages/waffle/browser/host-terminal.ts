@@ -6,6 +6,7 @@ import type {
 } from "../core/terminal-handle.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
+import { yieldTask } from "../proc/supervisor/task-turn.js"
 import { TtyTableView, TTY_MASTER_INGRESS_CAP } from "../proc/tty/table.js"
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "../proc/worker-client.js"
 import type { Runtime } from "../runtime.js"
@@ -369,7 +370,10 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
       const observed = Atomics.load(opened.notify, 0)
       if (this.availableIngress(opened) > 0) return
       const wait = atomicsWaitAsync(opened.notify, 0, observed)
-      if (!wait.async) continue
+      if (!wait.async) {
+        await yieldTask()
+        continue
+      }
       let wakeLocal!: () => void
       const local = new Promise<void>((resolve) => {
         wakeLocal = resolve
