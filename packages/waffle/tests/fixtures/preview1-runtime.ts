@@ -4,7 +4,7 @@ import { createRuntime, type Runtime } from "../../runtime.js"
 /** Compile a WAT guest, which may use shared memory and the bulk memory instructions. */
 export async function compileWat(name: string, wat: string): Promise<Uint8Array<ArrayBuffer>> {
   const compiler = await wabt()
-  const parsed = compiler.parseWat(name, wat, { threads: true, bulk_memory: true })
+  const parsed = compiler.parseWat(name, wat, { threads: true, bulk_memory: true, exceptions: true })
   try {
     return new Uint8Array(parsed.toBinary({ log: false }).buffer.slice(0))
   } finally {
