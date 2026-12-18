@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { exists, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { FakeDriver } from "./fake-driver.js"
 import { SafariDriver } from "../../testing/page-runner/safari-driver.js"
@@ -106,6 +106,38 @@ test("cleanup verification failure survives an unconfirmed driver stop", async (
   } finally {
     release.resolve()
     await stopping
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/** Longer than the 2 s a removal once got, as a busy disk or busy I/O threads can make it. */
+const SLOW_REMOVAL_MS = 2_200
+
+test("a passing run whose scratch folder is slow to remove still passes", async () => {
+  const root = await mkdtemp(scratchTemplate("startup-", { layout: RUNNER_TMPDIR_LAYOUT }))
+  const driver = new FakeDriver("pass", { list: ["control"], result: true })
+  const removed: string[] = []
+  try {
+    const result = await runPageSuiteWith(
+      adapter,
+      () => driver,
+      { scratchRoot: root, resultPath: join(root, "result.json"), port: "ephemeral" },
+      {
+        ...processSuiteHost,
+        async removeFolder(path) {
+          expect(await exists(path)).toBe(true)
+          await Bun.sleep(SLOW_REMOVAL_MS)
+          await processSuiteHost.removeFolder(path)
+          removed.push(path)
+        },
+      },
+    )
+    expect(result.failures).toEqual([])
+    expect(result.cleanup.scratch.status).toBe("confirmed")
+    expect(result.exit).toBe(0)
+    expect(removed).toHaveLength(1)
+    expect(await exists(removed[0]!)).toBe(false)
+  } finally {
     await rm(root, { recursive: true, force: true })
   }
 })

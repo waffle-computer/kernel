@@ -309,6 +309,8 @@ export type SuiteHost = {
   readonly every: Every
   /** The wait between a document's state polls. */
   readonly pause: (ms: number) => Promise<void>
+  /** Removes the run's scratch folder and all in it. */
+  readonly removeFolder: (path: string) => Promise<void>
 }
 /** The process's own facilities. Tests spread it and replace the one they step. */
 export const processSuiteHost: SuiteHost = {
@@ -318,6 +320,7 @@ export const processSuiteHost: SuiteHost = {
     return () => clearInterval(interval)
   },
   pause: (ms) => Bun.sleep(ms),
+  removeFolder: (path) => rm(path, { recursive: true, force: true }),
 }
 type FirstCommandFailure = NativeCommandFailure & {
   readonly hostNow: number
@@ -428,14 +431,25 @@ async function stopCollector(
     return { status: "unconfirmed", detail: String(error) }
   }
 }
-async function removeScratch(scratch: string, stopped: boolean): Promise<CleanupStep> {
+/**
+ * How long a run's scratch folder may take to remove. It only catches a hang: nothing uses the
+ * folder any more, but a busy disk or busy I/O threads can hold an ordinary removal for seconds,
+ * and a run whose removal is unconfirmed fails. It stays below the 30 s a unit test gets and the
+ * grace `browser-command.ts` gives a stopped suite, so that a hang is reported by its own name.
+ */
+const SCRATCH_REMOVAL_HANG_MS = 20_000
+async function removeScratch(
+  scratch: string,
+  stopped: boolean,
+  removeFolder: SuiteHost["removeFolder"],
+): Promise<CleanupStep> {
   if (!stopped)
     return {
       status: "unconfirmed",
       detail: `Retained ${scratch}, consumers not confirmed stopped`,
     }
   try {
-    await bounded(rm(scratch, { recursive: true, force: true }), 2000, "scratch cleanup")
+    await bounded(removeFolder(scratch), SCRATCH_REMOVAL_HANG_MS, "scratch cleanup")
     return { status: "confirmed", detail: "Owned scratch removed after consumers stopped" }
   } catch (error) {
     return { status: "unconfirmed", detail: String(error) }
@@ -523,7 +537,7 @@ export async function runPageSuiteWith<R>(
   adapter: SuiteAdapter<R>,
   factory: DriverFactory,
   options: RunOptions,
-  { timeout, every, pause }: SuiteHost,
+  { timeout, every, pause, removeFolder }: SuiteHost,
 ): Promise<SuiteResult> {
   const { started, port, page } = runConfiguration(adapter, options)
   const { required, selectedCases, selected, run, collector, budgets } = selectCases(
@@ -611,7 +625,8 @@ export async function runPageSuiteWith<R>(
         collector.fail("diagnostics-write", String(error))
       }
     }
-    if (scratch) scratchCleanup = await removeScratch(scratch, stopped && diagnosticsSaved)
+    if (scratch)
+      scratchCleanup = await removeScratch(scratch, stopped && diagnosticsSaved, removeFolder)
   }
   const signal = controller.signal
   const runDeadline = started + budgets.run

@@ -1,4 +1,4 @@
-import type { SuiteHost } from "../../testing/page-runner/suite-host.js"
+import { processSuiteHost, type SuiteHost } from "../../testing/page-runner/suite-host.js"
 
 /**
  * A suite host whose pollers run only when a test steps them, so a test can force the order in
@@ -16,7 +16,8 @@ export class SteppedHost implements SuiteHost {
   get parkedCount(): number {
     return this.waiting.length
   }
-  readonly timeout = (ms: number): AbortSignal => AbortSignal.timeout(ms)
+  readonly timeout = processSuiteHost.timeout
+  readonly removeFolder = processSuiteHost.removeFolder
   readonly every = (_ms: number, tick: () => void): (() => void) => {
     const entry = () => tick()
     this.ticks.push(entry)
