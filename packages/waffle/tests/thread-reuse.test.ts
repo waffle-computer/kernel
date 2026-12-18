@@ -145,7 +145,7 @@ const replacement = JSON.stringify({
 })
 const execSuccessorProgram = `(drop (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length})))`
 
-/** A process with one idle Worker, which runs `main` on GO. */
+/** A process with one idle Worker, which runs `main` on `go`. */
 async function idleBesideSuccessor(main: string) {
   const guest = spawnThread() + bytes(PATHS, replacement) + awaitWord(GO) + main
   const command = await launch.start(await threaded(guest, ""), undefined, [
@@ -154,7 +154,13 @@ async function idleBesideSuccessor(main: string) {
   const service = await launch.program.runtime.processes()
   const { worker } = launch.images.launches[0]!
   await eventually(() => service.isIdleWorker(worker), true)
-  return { command, worker }
+  // The successor brings a second memory, so the first one is picked while it is the only one.
+  const words = new Int32Array(launch.images.memory.buffer)
+  const go = () => {
+    Atomics.store(words, GO / Int32Array.BYTES_PER_ELEMENT, 1)
+    Atomics.notify(words, GO / Int32Array.BYTES_PER_ELEMENT)
+  }
+  return { command, go, worker }
 }
 
 type Admit = (runtime: symbol, plan: ProcessPlan) => Ticket
@@ -183,8 +189,8 @@ describe("an idle Worker and a new main image", () => {
   test(
     "is stopped by its process's exec, which releases the old memory",
     async () => {
-      const { command, worker } = await idleBesideSuccessor(execSuccessorProgram)
-      launch.images.signal(GO)
+      const { command, go, worker } = await idleBesideSuccessor(execSuccessorProgram)
+      go()
       const { exit } = await launch.program.settled(command)
       expect(exit).toMatchObject({ kind: "exited", code: successorCode })
       expect(launch.images.closed.has(worker)).toBe(true)
@@ -195,10 +201,10 @@ describe("an idle Worker and a new main image", () => {
   test(
     "is stopped for an exec the ledger refused, which then succeeds",
     async () => {
-      const { command } = await idleBesideSuccessor(execSuccessorProgram)
+      const { command, go } = await idleBesideSuccessor(execSuccessorProgram)
       const refused = refuseOnce()
       try {
-        launch.images.signal(GO)
+        go()
         const { exit } = await launch.program.settled(command)
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
         expect(refused.images()).toBe(2)
@@ -212,7 +218,7 @@ describe("an idle Worker and a new main image", () => {
   test(
     "is stopped for a program the ledger refused, which then starts",
     async () => {
-      const { command, worker } = await idleBesideSuccessor("")
+      const { command, go, worker } = await idleBesideSuccessor("")
       const refused = refuseOnce()
       try {
         const other = launch.program.runtime.spawn(successorPath, [])
@@ -223,7 +229,7 @@ describe("an idle Worker and a new main image", () => {
       } finally {
         refused.restore()
       }
-      launch.images.signal(GO)
+      go()
       expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
     },
     TEST_CAP_MS,

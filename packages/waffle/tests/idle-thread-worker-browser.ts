@@ -8,13 +8,13 @@ const POLL_MS = 5
 const PROGRAM = "/bin/idle-thread"
 
 /** The words the guest's main thread waits on: for its second thread, then for its exit. */
-export interface IdleThreadGuest {
+interface IdleThreadGuest {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly next: number
   readonly finish: number
 }
 
-export interface IdleFailureOutcome {
+interface IdleFailureOutcome {
   readonly failure: LateFailure
   readonly reported: boolean
   /** The second thread ran on another Worker than the one that failed. */
