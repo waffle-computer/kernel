@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { EAGAIN } from "../core/control/errno.js"
+import { forgetHandlerError, recordHandlerError } from "../core/control/handler-error.js"
 import type { Stream } from "../core/descriptors.js"
+import { DescriptorSlotChanged } from "../core/relay/endpoint.js"
 import { transferDirect } from "../proc/abi/transfer.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { PipeEndpoint } from "../proc/pipes.js"
@@ -276,6 +278,31 @@ describe("a transfer whose end goes away inside it", () => {
     pipe.revoke(2)
     expect(transferDirect(host, true, writer, bytes)).toBeUndefined()
     expect(unread()).toBe(CAPACITY)
+  })
+
+  test("an error that left the SIGPIPE handler is not taken for a replaced descriptor", () => {
+    const { pipe, writer } = halfFull()
+    pipe.revoke(1)
+    // What an import the handler called may throw, as the dispatcher records and rethrows it.
+    const error = new DescriptorSlotChanged()
+    let handlers = 0
+    const raiseSigpipe = () => {
+      handlers++
+      recordHandlerError(error)
+      throw error
+    }
+    try {
+      let thrown: unknown
+      try {
+        transferDirect({ ...host, raiseSigpipe }, true, writer, new Uint8Array(1))
+      } catch (caught) {
+        thrown = caught
+      }
+      expect(thrown).toBe(error)
+      expect(handlers).toBe(1)
+    } finally {
+      forgetHandlerError()
+    }
   })
 
   test("a refused read took nothing", () => {
