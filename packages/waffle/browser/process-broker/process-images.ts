@@ -1353,7 +1353,7 @@ export class ProcessImages {
     const child = this.children.get(pid)
     if (child?.workerImage?.acquired !== true || child.generation !== caller?.generation)
       return false
-    if (child.sharedGuest && !this.options.filesystem.detachLane) return false
+    if (child.sharedGuest && !this.options.filesystem.endLane) return false
     const record = this.options.table.get(pid)
     if (record?.processKind !== "process" || !this.currentChild(child)) return false
     if (child.stopped || child.stopping || child.failed || child.replacing) return false
@@ -1423,7 +1423,8 @@ export class ProcessImages {
     await this.terminateMain(child)
     if (!(await child.workerImage!.exitProof()))
       throw new Error("exec main Worker exit is unproven")
-    await this.options.filesystem.detachLane!(child.filesystem)
+    const unmapped = await this.options.filesystem.endLane!(child.filesystem)
+    unmapped()
     child.attachments!.detach(MAIN_THREAD, DetachWitness.STOPPED)
   }
 

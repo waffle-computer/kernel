@@ -266,7 +266,7 @@ async function stopRunningWorker(
           host.images.processOwnerImageStopSettled(record.ownerImage)
         proven = await exitProof(image)
         if (!proven) throw unprovenExit(record.tid)
-        if (record.sibling) await host.filesystem.detachLane?.(record.sibling)
+        if (record.sibling) (await host.filesystem.endLane!(record.sibling))()
       },
       cleanup: () => {},
     })
@@ -309,7 +309,7 @@ async function endThread(
   const { charges, image } = record.worker
   try {
     await image.endThread(await revokedDrain(host, main, record))
-    const unmapped = record.sibling && (await host.filesystem.endLane?.(record.sibling))
+    const unmapped = record.sibling && (await host.filesystem.endLane!(record.sibling))
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {
     for (const charge of main.attachments?.end(record) ?? []) charges.push(charge)
