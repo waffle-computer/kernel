@@ -3,8 +3,8 @@
  * and workspace presence depend on: exclusive and shared modes over FIFO queues, `ifAvailable`,
  * `steal`, `signal`, `query()` with client ids, a client's exit, which drops its queued requests
  * and releases its holds, and WebKit's suspension of a page, which rejects every request of the
- * page with `AbortError` and releases its holds while the page lives on. Grants run their callback
- * in a microtask, as a browser runs them in a later task.
+ * page with `AbortError` and releases its holds while the page lives on. Every answer, a grant or
+ * the null of `ifAvailable`, runs its callback in a microtask, as a browser runs it in a later task.
  */
 interface Entry {
   readonly name: string
@@ -14,6 +14,9 @@ interface Entry {
   readonly resolve: (value: unknown) => void
   readonly reject: (reason: unknown) => void
 }
+
+/** What `query()` says of a hold or a queued request. */
+type LockState = Required<LockInfo>
 
 interface Options {
   readonly mode?: LockMode
@@ -28,9 +31,15 @@ export const PAGE_CLIENT = "page"
 const abortError = (message: string) => new DOMException(message, "AbortError")
 
 export class FakeLocks {
-  private readonly held = new Map<string, Entry[]>()
+  private readonly granted = new Map<string, Entry[]>()
   private readonly queues = new Map<string, Entry[]>()
   private readonly exited = new Set<string>()
+  /** Names of every request so far, in order. */
+  readonly requested: string[] = []
+  /** Names of queued requests their signal abandoned before they were granted. */
+  readonly abandoned: string[] = []
+  private readonly freeWatchers = new Map<string, (() => void)[]>()
+  private readonly queueWatchers = new Map<string, (() => void)[]>()
   /** Requests the manager rejects, as a browser may refuse one. */
   refuse: (name: string) => boolean = () => false
   /** Runs once, at the next `query()`, before its snapshot is taken. */
@@ -71,20 +80,23 @@ export class FakeLocks {
     const run = typeof options === "function" ? options : callback!
     const client = this.client
     const mode = opts.mode ?? "exclusive"
+    this.requested.push(name)
     return new Promise((resolve, reject) => {
       const entry: Entry = { name, mode, client, callback: run, resolve, reject }
       if (this.exited.has(client)) return
       if (this.refuse(name)) return reject(new DOMException("refused", "InvalidStateError"))
-      if (opts.signal?.aborted) return reject(abortError("aborted"))
+      if (opts.signal?.aborted) return reject(opts.signal.reason)
       if (opts.steal) return this.steal(entry)
       if (!this.queue(name).length && this.grantable(entry)) return this.grant(entry)
-      if (opts.ifAvailable) return this.settle(entry, null)
+      if (opts.ifAvailable) return queueMicrotask(() => this.settle(entry, null))
       this.queue(name).push(entry)
-      opts.signal?.addEventListener("abort", () => this.withdraw(entry), { once: true })
+      notify(this.queueWatchers, name)
+      const { signal } = opts
+      signal?.addEventListener("abort", () => this.withdraw(entry, signal.reason), { once: true })
     })
   }
 
-  async query(): Promise<LockManagerSnapshot> {
+  async query(): Promise<{ readonly held: LockState[]; readonly pending: LockState[] }> {
     this.queries++
     if (this.queryFailures > 0) {
       this.queryFailures--
@@ -93,13 +105,13 @@ export class FakeLocks {
     const before = this.beforeSnapshot
     this.beforeSnapshot = undefined
     await before?.()
-    const info = (entry: Entry): LockInfo => ({
+    const info = (entry: Entry): LockState => ({
       name: entry.name,
       mode: entry.mode,
       clientId: entry.client,
     })
     const pending = Array.from(this.queues.values()).flat().map(info)
-    return { held: Array.from(this.held.values()).flat().map(info), pending }
+    return { held: Array.from(this.granted.values()).flat().map(info), pending }
   }
 
   /** The client's thread ended: its queued requests vanish and its holds are released. */
@@ -127,7 +139,7 @@ export class FakeLocks {
   exitOthers(): void {
     const all = Array.from(this.queues.values())
       .flat()
-      .concat(Array.from(this.held.values()).flat())
+      .concat(Array.from(this.granted.values()).flat())
     const clients = new Set(all.map((entry) => entry.client))
     clients.delete(this.client)
     for (const client of clients) this.exit(client)
@@ -135,14 +147,36 @@ export class FakeLocks {
 
   /** The client holding `name` now, if any; the first, when it is held shared. */
   holder(name: string): string | undefined {
-    return this.held.get(name)?.[0]?.client
+    return this.granted.get(name)?.[0]?.client
+  }
+
+  /** Whether anyone holds `name`, exclusively or shared. */
+  held(name: string): boolean {
+    return this.holders(name).length > 0
+  }
+
+  /** Names of the locks held now, exclusively or shared. */
+  heldNames(): readonly string[] {
+    return Array.from(this.granted.keys())
+  }
+
+  /** Resolves once nobody holds `name` or waits for it: at once when it is free. */
+  whenFree(name: string): Promise<void> {
+    if (!this.held(name)) return Promise.resolve()
+    return watch(this.freeWatchers, name)
+  }
+
+  /** Resolves once a request for `name` waits in its queue. */
+  whenQueued(name: string): Promise<void> {
+    if (this.queue(name).length) return Promise.resolve()
+    return watch(this.queueWatchers, name)
   }
 
   /** Locks `client` holds and requests it has queued, across every name. */
   entries(client: string): number {
     const all = Array.from(this.queues.values())
       .flat()
-      .concat(Array.from(this.held.values()).flat())
+      .concat(Array.from(this.granted.values()).flat())
     return all.filter((entry) => entry.client === client).length
   }
 
@@ -158,11 +192,11 @@ export class FakeLocks {
   }
 
   private holders(name: string): Entry[] {
-    return this.held.get(name) ?? []
+    return this.granted.get(name) ?? []
   }
 
   private holds(client: string): Entry[] {
-    return Array.from(this.held.values())
+    return Array.from(this.granted.values())
       .flat()
       .filter((entry) => entry.client === client)
   }
@@ -189,22 +223,23 @@ export class FakeLocks {
 
   private steal(entry: Entry): void {
     const holders = this.holders(entry.name)
-    this.held.delete(entry.name)
+    this.granted.delete(entry.name)
     for (const holder of holders) holder.reject(abortError("lock stolen"))
     this.grant(entry)
   }
 
-  private withdraw(entry: Entry): void {
+  private withdraw(entry: Entry, reason: unknown): void {
     const queue = this.queue(entry.name)
     const index = queue.indexOf(entry)
     if (index < 0) return
     queue.splice(index, 1)
-    entry.reject(abortError("aborted"))
+    this.abandoned.push(entry.name)
+    entry.reject(reason)
     this.next(entry.name)
   }
 
   private grant(entry: Entry): void {
-    this.held.set(entry.name, this.holders(entry.name).concat(entry))
+    this.granted.set(entry.name, this.holders(entry.name).concat(entry))
     queueMicrotask(() => {
       if (!this.holders(entry.name).includes(entry)) return
       this.settle(entry, { name: entry.name, mode: entry.mode } as Lock)
@@ -237,8 +272,8 @@ export class FakeLocks {
     const holders = this.holders(entry.name)
     if (!holders.includes(entry)) return
     const left = holders.filter((holder) => holder !== entry)
-    if (left.length) this.held.set(entry.name, left)
-    else this.held.delete(entry.name)
+    if (left.length) this.granted.set(entry.name, left)
+    else this.granted.delete(entry.name)
     this.next(entry.name)
   }
 
@@ -246,5 +281,21 @@ export class FakeLocks {
   private next(name: string): void {
     const queue = this.queue(name)
     while (queue.length && this.grantable(queue[0]!)) this.grant(queue.shift()!)
+    if (!this.held(name)) notify(this.freeWatchers, name)
   }
+}
+
+type Watchers = Map<string, (() => void)[]>
+
+/** Settles at the next `notify` for `name`. */
+function watch(watchers: Watchers, name: string): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  watchers.set(name, (watchers.get(name) ?? []).concat(resolve))
+  return promise
+}
+
+function notify(watchers: Watchers, name: string): void {
+  const waiting = watchers.get(name) ?? []
+  watchers.delete(name)
+  for (const wake of waiting) wake()
 }
