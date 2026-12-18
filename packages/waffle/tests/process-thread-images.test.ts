@@ -3,10 +3,10 @@ import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread
 import {
   ProcessThreadImages,
   type BuiltThreadImage,
-  type ThreadImageClock,
   type ThreadImageSteps,
   type ThreadImageWaits,
 } from "../browser/process-broker/threads/images.ts"
+import type { ThreadImageClock } from "../browser/process-broker/threads/clock.ts"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.ts"
 import {
   SharedMemoryAdmissionError,

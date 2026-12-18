@@ -2,6 +2,7 @@ import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
+import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { GroupPlan, type RuntimeReservations } from "../../../memory/reservations.js"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
@@ -26,6 +27,7 @@ import type {
 import type { ProcessEgress } from "../network-egress.js"
 import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
 import type { GraphicsConnection, GraphicsGrant } from "../../display/protocol.js"
+import type { TerminalOutputReader } from "../../terminal-output.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
@@ -172,7 +174,7 @@ async function buildThreadImage(
     if (record.ownerImage === undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "the thread's process has no owner")
     key = record.ownerImage
-    record.output = host.terminalOutputs.open(main.identity.rootPid)
+    record.output = openTerminalOutput(host, main, worker)
     if (!reused) constructWorker(host, worker, pool?.take(source))
   } catch (error) {
     abortThreadImage(host, main, record)
@@ -192,6 +194,18 @@ async function buildThreadImage(
     stopped: record.over.promise,
     workerExited: reused ? undefined : worker.exited.promise,
   }
+}
+
+/** The thread's terminal buffer. Its bytes return once its Worker, which maps it, is gone. */
+function openTerminalOutput(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  { charges }: ThreadWorkerRecord,
+): TerminalOutputReader {
+  const output = host.terminalOutputs.open(main.identity.rootPid)
+  const charge = host.reservations.charge("control", output.connection.buffer)
+  if (charge) charges.push((proven) => proven && charge.release())
+  return output
 }
 
 /** One thread's launch on a Worker, with the buffers the page made for that thread. */
@@ -444,6 +458,7 @@ function threadMessage(
       workerFailed(host, main, record.worker, data.message)
       return
     case WorkerMessageType.SHARED_CONTROL_ALLOCATION:
+      record.worker.mappedBytes += sharedArrayBufferMaxByteLength(data.buffer)
       record.worker.image.controlAllocated(data.buffer)
       return
     case WorkerMessageType.TERMINAL_OUTPUT:

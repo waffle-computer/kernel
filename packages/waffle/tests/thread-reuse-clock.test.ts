@@ -47,14 +47,16 @@ test(
   async () => {
     const command = await launch.start(await threaded(main, thread, imports))
     const service = await launch.program.runtime.processes()
-    const { request, worker } = launch.images.launches[0]!
+    const { worker } = launch.images.launches[0]!
     await eventually(() => service.isIdleWorker(worker), true)
     await eventually(() => launch.waitOf(launch.main!)?.address, GO)
 
     const account = accountOf(launch.main!.runtimeProcess!)
     const used = processCpuTime(account)
     expect(used).toBeGreaterThanOrEqual(BUSY_US)
-    expect(Atomics.load(parkLaneStartMark(request.parkLane!), 0)).toBe(NOT_RUNNING)
+    expect(Atomics.load(parkLaneStartMark(launch.images.parkLanes.get(worker)!), 0)).toBe(
+      NOT_RUNNING,
+    )
     await Bun.sleep(IDLE_MS)
     expect(processCpuTime(account)).toBe(used)
 

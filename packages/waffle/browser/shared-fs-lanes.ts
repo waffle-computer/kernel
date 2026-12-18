@@ -334,8 +334,9 @@ export class ContextLaneCharges {
 
   /**
    * The kernel confirmed `laneId` is unmapped (or never attached it). Clear its strong pin so
-   * page wrappers can be collected; lift the guest-mapping hold only when the guest itself is
-   * detached (`guestStopped`), never on a kernel attach refusal alone.
+   * page wrappers can be collected. Return its bytes only when the guest itself is detached
+   * (`guestStopped`), never on a kernel attach refusal alone; a lane that left the runtime waits
+   * for its receipt.
    */
   unpin(contextKey: ContextKey, laneId: number, guestStopped: boolean): void {
     const charged = this.byContext.get(contextKey)
@@ -347,7 +348,10 @@ export class ContextLaneCharges {
         entry.deferred = false
         entry.charge.undefer()
       }
-      if (guestStopped && !this.canRefund(contextKey)) charged.lanes.delete(laneId)
+      if (guestStopped) {
+        if (this.canRefund(contextKey)) entry.charge.release()
+        charged.lanes.delete(laneId)
+      }
     }
     if (charged.lanes.size === 0 && !charged.slotTable && !charged.kernel) {
       this.byContext.delete(contextKey)

@@ -3423,20 +3423,21 @@ detached thread has no joiner: like on Linux, it holds its place until its exit 
 kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
 then.
 
-A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
-counts against the page limit and the memory ledger until then. An image is leaving once its
+A Worker holds its place under the page limit and its charged memory until it exits, also while it
+[waits for another thread](#the-next-thread-takes-the-worker). An image is leaving once its
 stop began, and for 1 second after its thread announced its exit, since the Worker stops just
 after the announcement. A thread that announces and keeps running stops counting as leaving after
 that second. A spawn that finds no room for its image, under the page limit or in the ledger,
 waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
 since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
-is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
+is left of those 5 seconds. With no image leaving it stops an idle Worker and waits for that one,
+and with no idle Worker either it returns `-EAGAIN` at once. A spawn still waiting
 when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
 refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
 
-A pool that joins all its threads and starts as many again briefly holds both sets of images,
-so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
-whose budget does not cover that, the new spawns wait for the stops instead of failing.
+A pool that joins all its threads and starts as many again can briefly hold both sets of images: a
+thread that starts before a joined one's Worker is idle gets a Worker of its own. On a runtime
+whose budget does not cover both, the new spawns wait for Workers to stop instead of failing.
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
@@ -3469,11 +3470,15 @@ the rest. They use no [CPU time](#cpu-time), have no row in `/proc` and do not c
 - An image keeps as many idle Workers as the CPUs the kernel reports. On a page with a memory
   budget, such as an iPhone's, it keeps one.
 - A Worker stops once the buffers of its threads, which its realm may still hold, would pass
-  16 MiB, or 2 MiB on a page with a budget. All of them stay charged until it exits.
+  16 MiB, or 2 MiB on a page with a budget. All of them stay charged until it exits. They are the
+  buffers each thread started with and the ones it allocated, such as the rings of the pipes it
+  made. A ring that another thread or process made does not count for a Worker that only uses it.
 - A Worker that no thread took for 30 seconds stops. A page in the background may stop it later.
 - An idle Worker keeps its place under the page limit. A thread launch that finds no place or no
   room in the ledger stops the one that was idle longest, of any process, and waits for it. A
-  Preview 1 program or `exec` refused for memory stops all of them and tries once more.
+  Preview 1 program or `exec` refused for memory stops all of them, waits at most 5 seconds for
+  them and for those already stopping, and tries once more. A `fork` refused for memory stops none
+  and fails with `ENOMEM`.
 - An error that surfaces in an idle Worker ends that Worker and is reported. It never reaches the
   process's next thread.
 

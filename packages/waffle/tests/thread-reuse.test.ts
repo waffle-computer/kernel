@@ -4,6 +4,8 @@ import {
   ProcessThreadImages,
   type BuiltThreadImage,
 } from "../browser/process-broker/threads/images.js"
+import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
+import { ThreadAttachmentEpoch } from "../browser/process-broker/threads/attachments.js"
 import { bytes as reservedBytes } from "../memory/platform.js"
 import { SharedMemoryLedger, type ProcessPlan, type Ticket } from "../memory/reservations.js"
 import {
@@ -69,11 +71,15 @@ describe("the Worker of an ended thread", () => {
       await eventually(() => launch.images.launches.length, 2)
       const [first, second] = launch.images.launches
       expect(second!.worker).toBe(worker)
-      expect(second!.request.threadEntry).toMatchObject({ launch: 2 })
-      expect(second!.request.threadEntry!.tid).not.toBe(first!.request.threadEntry!.tid)
-      expect(second!.request.parkLane).not.toBe(first!.request.parkLane)
-      expect(second!.request.filesystem!.sab).not.toBe(first!.request.filesystem!.sab)
-      expect(second!.request.processOwner!.body).not.toBe(first!.request.processOwner!.body)
+      expect(second!.entry).toMatchObject({ launch: 2 })
+      expect(second!.entry.tid).not.toBe(first!.entry.tid)
+      for (const path of ["parkLane", "filesystem.sab", "processOwner.body"]) {
+        const [one, next] = [first!, second!].map(({ buffers }) =>
+          buffers.find((buffer) => buffer.path === path),
+        )
+        expect(one).toBeDefined()
+        expect(next!.id).not.toBe(one!.id)
+      }
       await eventually(() => service.isIdleWorker(worker), true)
       await finish()
       expect(launch.images.closed.has(worker)).toBe(true)
@@ -137,6 +143,33 @@ describe("the Worker of an ended thread", () => {
   )
 })
 
+describe("a thread whose idle Worker's launch finds no memory", () => {
+  const refusing = {
+    "before anything is attached": () => spyOn(ThreadAttachmentEpoch.prototype, "attach"),
+    "once everything is attached": () => spyOn(TerminalOutputs.prototype, "open"),
+  }
+  test.each(Object.entries(refusing))(
+    "waits for that Worker to exit and runs on a new one: refused %s",
+    async (_when, refuse) => {
+      const { finish, worker } = await sequence()
+      const refused = refuse().mockImplementationOnce(() => {
+        throw noMemory()
+      })
+      try {
+        launch.images.signal(GO)
+        await eventually(() => launch.images.launches.length, 2)
+        expect(launch.images.launches[1]!.worker).not.toBe(worker)
+        expect(launch.images.closed.has(worker)).toBe(true)
+      } finally {
+        refused.mockRestore()
+      }
+      await finish()
+      expect(reported()).toBe("")
+    },
+    TEST_CAP_MS,
+  )
+})
+
 const replacement = JSON.stringify({
   executable: successorPath,
   argv: [successorPath],
@@ -169,25 +202,31 @@ async function idleBesideSuccessor(
 
 type Admit = (runtime: symbol, plan: ProcessPlan) => Ticket
 
-/** The ledger refuses the `nth` image once; `images` counts the images that asked. */
-function refuseOnce(nth = 1) {
-  const ledger = SharedMemoryLedger.prototype as unknown as { admit: Admit }
-  const real = ledger.admit
+/** What the ledger throws when it has no room. */
+function noMemory() {
   const none = reservedBytes(0)
-  const refusal = {
+  return new SharedMemoryAdmissionError({
     kind: SharedMemoryRefusalKind.BUDGET,
     requested: none,
     available: none,
     budget: none,
     awaitingRelease: none,
-  }
+  })
+}
+
+/** The ledger refuses the images `refuses` picks by their number; `images` counts all that asked. */
+function refuseImages(refuses: (image: number) => boolean) {
+  const ledger = SharedMemoryLedger.prototype as unknown as { admit: Admit }
+  const real = ledger.admit
   let images = 0
   const admit = spyOn(ledger, "admit").mockImplementation(function (this: unknown, runtime, plan) {
-    if (plan.connection && ++images === nth) throw new SharedMemoryAdmissionError(refusal)
+    if (plan.connection && refuses(++images)) throw noMemory()
     return real.call(this, runtime, plan)
   })
   return { images: () => images, restore: () => admit.mockRestore() }
 }
+
+const refuseOnce = (nth = 1) => refuseImages((image) => image === nth)
 
 describe("an idle Worker and a launch that finds no memory", () => {
   test(
@@ -261,6 +300,67 @@ describe("an idle Worker and a launch that finds no memory", () => {
   )
 })
 
+/** Keep `worker` alive after the page stops it, until the test lets it exit. */
+function holdExit(worker: Worker) {
+  const exit = Promise.withResolvers<void>()
+  const asked = Promise.withResolvers<void>()
+  const terminate = worker.terminate.bind(worker)
+  worker.terminate = (() => {
+    asked.resolve()
+    return exit.promise.then(terminate)
+  }) as typeof worker.terminate
+  return { asked: asked.promise, release: exit.resolve }
+}
+
+describe("several launches that find no memory together", () => {
+  test(
+    "all wait for the one idle Worker, and all start",
+    async () => {
+      const { command, go, worker } = await idleBesideSuccessor("")
+      const exit = holdExit(worker)
+      const refused = refuseImages(() => !launch.images.closed.has(worker))
+      try {
+        const others = [1, 2].map(() => launch.program.runtime.spawn(successorPath, []).result)
+        await eventually(() => refused.images(), 2)
+        exit.release()
+        for (const { exit } of await Promise.all(others))
+          expect(exit).toMatchObject({ kind: "exited", code: successorCode })
+        expect(refused.images()).toBe(4)
+      } finally {
+        exit.release()
+        refused.restore()
+      }
+      go()
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
+    "wait for an idle Worker whose stop began before they asked",
+    async () => {
+      const { command, go, worker } = await idleBesideSuccessor("")
+      const exit = holdExit(worker)
+      const data = { type: WorkerMessageType.IDLE_FAILED, launch: 1, message: "left over" }
+      worker.onmessage!(new MessageEvent("message", { data }))
+      await exit.asked
+      const refused = refuseImages(() => !launch.images.closed.has(worker))
+      try {
+        const other = launch.program.runtime.spawn(successorPath, []).result
+        await eventually(() => refused.images(), 1)
+        exit.release()
+        expect((await other).exit).toMatchObject({ kind: "exited", code: successorCode })
+      } finally {
+        exit.release()
+        refused.restore()
+      }
+      go()
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
+    },
+    TEST_CAP_MS,
+  )
+})
+
 const payload = (ticket: number, mainImage: number): ThreadLaunchPayload => ({
   ticket,
   mainImage,
@@ -310,7 +410,7 @@ async function fullPage() {
           const oldest = idle.shift()
           if (!oldest) return false
           const gone = Promise.withResolvers<void>()
-          threads.idleStopping(gone.promise)
+          threads.workerLeaving(gone.promise)
           evicted.push(() => {
             oldest.exit()
             gone.resolve()

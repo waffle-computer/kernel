@@ -19,6 +19,31 @@ function bootstrapRequest(message: unknown): Partial<RuntimeWorkerRequest> | und
   return request
 }
 
+/** One shared buffer a start message carried. Equal ids are the same buffer. */
+interface PostedBuffer {
+  /** Where the message had it, such as `filesystem.sab`. */
+  readonly path: string
+  readonly id: number
+  readonly bytes: number
+}
+
+/** One thread start, without its buffers: holding them would look like a leak of the page's. */
+interface ThreadLaunch {
+  readonly worker: Worker
+  readonly entry: NonNullable<RuntimeWorkerRequest["threadEntry"]>
+  readonly buffers: readonly PostedBuffer[]
+}
+
+/** The shared buffers `value` reaches, as a message would carry them, by their path in it. */
+function sharedBuffers(value: unknown, path = "", found = new Map<SharedArrayBuffer, string>()) {
+  if (value instanceof SharedArrayBuffer) return found.has(value) ? found : found.set(value, path)
+  if (ArrayBuffer.isView(value)) return sharedBuffers(value.buffer, path, found)
+  if (typeof value !== "object" || value === null) return found
+  for (const [key, part] of Object.entries(value))
+    sharedBuffers(part, path ? `${path}.${key}` : key, found)
+  return found
+}
+
 /**
  * Watches the Workers a page creates while a threaded program runs: which carry the process's
  * shared memory, which are thread images and with what tid, which thread images started and
@@ -43,10 +68,11 @@ export class ThreadImageWorkers {
   /** Thread ids whose Worker proved them over; the Worker may then run another thread. */
   readonly ended = new Set<number>()
   /** Every thread start the page posted, in order. One Worker can be in it more than once. */
-  readonly launches: {
-    readonly worker: Worker
-    readonly request: Partial<RuntimeWorkerRequest>
-  }[] = []
+  readonly launches: ThreadLaunch[] = []
+  /** The bytes of shared buffers each thread Worker's guests allocated while they ran. */
+  readonly allocated = new Map<Worker, number>()
+  readonly #bufferIds = new WeakMap<SharedArrayBuffer, number>()
+  #nextBuffer = 0
   /** Every native memory an image Worker received; a process maps exactly one. */
   readonly memories = new Set<WebAssembly.Memory>()
   /** Each image's park lane, which holds its job-stop acknowledgement. */
@@ -218,10 +244,11 @@ export class ThreadImageWorkers {
     this.memories.add(request.sharedMemory)
     this.images.add(worker)
     if (request.parkLane) this.parkLanes.set(worker, request.parkLane)
-    const tid = request.threadEntry?.tid
-    if (tid === undefined) return
+    const entry = request.threadEntry
+    if (entry === undefined) return
+    const { tid } = entry
     this.tids.set(worker, tid)
-    this.launches.push({ worker, request })
+    this.launches.push({ worker, entry, buffers: this.#postedBuffers(request) })
     const alive = Array.from(this.tids.keys()).filter((image) => !this.closed.has(image))
     this.peakThreadImages = Math.max(this.peakThreadImages, alive.length)
     this.#postedAt.set(worker, performance.now())
@@ -229,6 +256,14 @@ export class ThreadImageWorkers {
     if (!claim) return
     this.claims.set(tid, claim)
     this.#unclaimed.set(claim, Atomics.load(new Int32Array(claim), 0))
+  }
+
+  #postedBuffers(request: Partial<RuntimeWorkerRequest>): PostedBuffer[] {
+    return Array.from(sharedBuffers(request), ([buffer, path]) => {
+      const id = this.#bufferIds.get(buffer) ?? this.#nextBuffer++
+      this.#bufferIds.set(buffer, id)
+      return { path, id, bytes: buffer.maxByteLength }
+    })
   }
 
   #received(worker: Worker, data: unknown): void {
@@ -240,6 +275,10 @@ export class ThreadImageWorkers {
     if (data.type === WorkerLifetimeType.REPORT && posted !== undefined) {
       this.lifetimeReportMs.push(performance.now() - posted)
       this.#postedAt.delete(worker)
+    }
+    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
+      const { buffer } = data as unknown as { readonly buffer: SharedArrayBuffer }
+      this.allocated.set(worker, (this.allocated.get(worker) ?? 0) + buffer.maxByteLength)
     }
     if (data.type === WorkerMessageType.THREAD_STARTED) this.started.add(tid)
     if (data.type === WorkerMessageType.THREAD_RETURNED) this.returned.add(tid)

@@ -2,7 +2,17 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { VFS_LANE_BYTES } from "../vfs/runtime-bridge.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { awaitWord, DONE, GO, MAIN_READY, READY, set, threaded } from "./fixtures/sibling-guests.js"
+import {
+  awaitWord,
+  DONE,
+  GO,
+  loaded,
+  MAIN_READY,
+  PIPE,
+  READY,
+  set,
+  threaded,
+} from "./fixtures/sibling-guests.js"
 import { ThreadedProgram } from "./fixtures/threaded-program.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { ThreadImageWorkers } from "./threads-runtime-images.js"
@@ -15,8 +25,6 @@ const THREADS = 150
 const STEP = 30
 /** What the buffers of one Worker's threads may add up to on a page without a memory budget. */
 const WORKER_BYTES = 16 * 1024 * 1024
-/** Lanes that may still wait for collection, such as the last thread's. */
-const UNCOLLECTED_LANES = 4
 
 let images: ThreadImageWorkers
 let program: ThreadedProgram
@@ -44,37 +52,23 @@ function watchKernelLanes(): ReadonlySet<number> {
   return lanes
 }
 
-/** The shared buffers `value` reaches, as a message would carry them. */
-function sharedBuffers(value: unknown, found = new Set<SharedArrayBuffer>()) {
-  if (value instanceof SharedArrayBuffer) return found.add(value)
-  if (ArrayBuffer.isView(value)) return sharedBuffers(value.buffer, found)
-  if (typeof value !== "object" || value === null) return found
-  for (const part of Object.values(value)) sharedBuffers(part, found)
-  return found
-}
-
-/** How many bytes each Worker mapped for its threads alone, by the start messages it got. */
+/** How many bytes each Worker mapped for its threads alone: what they got and what they made. */
 function mappedByWorker(): number[] {
-  const starts = images.launches.map(({ worker, request }) => ({
-    worker,
-    buffers: sharedBuffers(request),
-  }))
-  const uses = new Map<SharedArrayBuffer, number>()
-  for (const buffer of starts.flatMap(({ buffers }) => Array.from(buffers)))
-    uses.set(buffer, (uses.get(buffer) ?? 0) + 1)
-  const mapped = new Map<Worker, number>()
-  for (const { worker, buffers } of starts)
-    for (const buffer of buffers)
-      if (uses.get(buffer) === 1)
-        mapped.set(worker, (mapped.get(worker) ?? 0) + buffer.maxByteLength)
+  const uses = new Map<number, number>()
+  for (const { id } of images.launches.flatMap(({ buffers }) => buffers))
+    uses.set(id, (uses.get(id) ?? 0) + 1)
+  const mapped = new Map(images.allocated)
+  for (const { worker, buffers } of images.launches)
+    for (const { id, bytes } of buffers)
+      if (uses.get(id) === 1) mapped.set(worker, (mapped.get(worker) ?? 0) + bytes)
   return Array.from(mapped.values())
 }
 
 const clear = (word: number) => `(i32.atomic.store (i32.const ${word}) (i32.const 0))`
 
-/** On GO, create and join `THREADS` threads one after the other, then wait for MAIN_READY. */
-const main = `${awaitWord(GO)}
-  (local.set $i (i32.const ${THREADS}))
+/** On GO, create and join `count` threads one after the other, then wait for MAIN_READY. */
+const creating = (count: number) => `${awaitWord(GO)}
+  (local.set $i (i32.const ${count}))
   (loop $next
     (drop (call $thread_spawn (i32.const 0)))
     ${awaitWord(DONE)} ${clear(DONE)}
@@ -86,12 +80,11 @@ test(
   async () => {
     const lanes = watchKernelLanes()
     restore = images.install()
-    const command = await program.start(await threaded(main, ""), {
+    const command = await program.start(await threaded(creating(THREADS), ""), {
       filesystem: { storage: "memory" },
     })
     await eventually(() => images.memories.size, 1)
     const bytes = () => {
-      Bun.gc(true) // A lane's bytes return once its buffer is collected.
       const { reservedBytes, awaitingReleaseBytes } = program.runtime.sharedMemory.snapshot()
       return reservedBytes - awaitingReleaseBytes // Without what earlier runtimes left.
     }
@@ -106,16 +99,46 @@ test(
     expect(images.tids.size).toBeLessThan(THREADS)
     // Each Worker stopped before its threads' buffers passed the limit.
     expect(Math.max(...mappedByWorker())).toBeLessThanOrEqual(WORKER_BYTES)
-    images.launches.length = 0 // The recorded start requests would keep the lanes alive.
     await eventually(() => lanes.size, lanesBefore)
     // An idle Worker keeps what its threads mapped charged until it exits.
     for (const worker of images.tids.keys()) worker.terminate()
     await eventually(() => images.closed.size, images.tids.size)
-    const allowed = bytesBefore + UNCOLLECTED_LANES * VFS_LANE_BYTES
-    await eventually(() => bytes() <= allowed, true)
+    // Only words of a few bytes wait for a collection: they add up to less than one lane.
+    await eventually(() => bytes() < bytesBefore + VFS_LANE_BYTES, true)
 
     images.signal(MAIN_READY)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
   },
   2 * TEST_CAP_MS,
+)
+
+const PIPING_THREADS = 12
+const PIPES = 20
+/** Make and close `PIPES` pipes, whose rings the thread's own Worker allocates. */
+const piping = `(local.set $i (i32.const ${PIPES}))
+  (loop $next
+    (drop (call $pipe (i32.const ${PIPE})))
+    (drop (call $fd_close ${loaded(PIPE)}))
+    (drop (call $fd_close ${loaded(PIPE + Int32Array.BYTES_PER_ELEMENT)}))
+    (br_if $next (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))`
+
+test(
+  "a Worker stops before the buffers its threads allocated pass the limit",
+  async () => {
+    restore = images.install()
+    const command = await program.start(await threaded(creating(PIPING_THREADS), piping), {
+      filesystem: { storage: "memory" },
+    })
+    await eventually(() => images.memories.size, 1)
+    images.signal(GO)
+    await eventually(() => images.word(READY), 1)
+    expect(images.launches).toHaveLength(PIPING_THREADS)
+    const allocated = Array.from(images.allocated.values()).reduce((sum, bytes) => sum + bytes, 0)
+    expect(allocated).toBeGreaterThan(WORKER_BYTES)
+    expect(images.tids.size).toBeLessThan(PIPING_THREADS)
+    expect(Math.max(...mappedByWorker())).toBeLessThanOrEqual(WORKER_BYTES)
+    images.signal(MAIN_READY)
+    expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
+  },
+  TEST_CAP_MS,
 )

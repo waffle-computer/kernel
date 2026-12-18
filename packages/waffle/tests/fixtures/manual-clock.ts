@@ -1,4 +1,4 @@
-import type { ThreadImageClock } from "../../browser/process-broker/threads/images.js"
+import type { ThreadImageClock } from "../../browser/process-broker/threads/clock.js"
 
 /** A clock the test moves by hand: a wait expires only when the test advances past it. */
 export function manualClock() {

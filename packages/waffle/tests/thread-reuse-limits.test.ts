@@ -1,13 +1,17 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import type { RuntimeChild, SharedGuestImages } from "../browser/process-broker/image-records.js"
 import { keepWorker, takeWorker } from "../browser/process-broker/threads/reuse.js"
-import type { ThreadImageClock } from "../browser/process-broker/threads/images.js"
+import type { ThreadImageClock } from "../browser/process-broker/threads/clock.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import {
   ThreadWorkerState,
   type ThreadWorkerRecord,
 } from "../browser/process-broker/threads/worker-record.js"
-import { IDLE_THREAD_WORKER_MS, onlineCpuCount } from "../core/control/thread-limits.js"
+import {
+  IDLE_THREAD_WORKER_MS,
+  onlineCpuCount,
+  THREAD_IMAGE_STOP_WAIT_MS,
+} from "../core/control/thread-limits.js"
 import type { RuntimeReservations } from "../memory/reservations.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { manualClock } from "./fixtures/manual-clock.js"
@@ -30,7 +34,8 @@ function setup(clock?: ThreadImageClock) {
     (error) => {
       throw error
     },
-    { running: 0, idleStopping() {} },
+    { running: 0, workerLeaving() {} },
+    clock,
     clock,
   )
   const ended = (changes: object = {}) =>
@@ -101,26 +106,74 @@ describe("a process image keeps", () => {
   })
 })
 
-describe("a Worker that stays idle", () => {
-  const exited = Promise.withResolvers<void>()
-
-  /** A pool on a clock the test moves, with Workers that note their stop. */
-  function idleSetup() {
-    const time = manualClock()
-    const { ended, main, pool, shared } = setup(time.clock)
-    const stopped: ThreadWorkerRecord[] = []
-    const keep = () => {
-      const worker = ended({ exited })
-      const stop = () => {
-        stopped.push(worker)
-        pool.idleStopping(worker)
-      }
-      expect(keepWorker(main as unknown as RuntimeChild, worker, pool, UNBOUNDED, stop)).toBe(true)
-      return worker
+/** A pool on a clock the test moves, with Workers that note their stop. */
+function idleSetup() {
+  const time = manualClock()
+  const { ended, main, pool, shared } = setup(time.clock)
+  const stopped: ThreadWorkerRecord[] = []
+  const keep = () => {
+    const worker = ended({ exited: Promise.withResolvers<void>() })
+    const stop = () => {
+      stopped.push(worker)
+      pool.leaving(worker)
     }
-    return { ...time, keep, pool, shared, stopped }
+    expect(keepWorker(main as unknown as RuntimeChild, worker, pool, UNBOUNDED, stop)).toBe(true)
+    return worker
+  }
+  return { ...time, keep, pool, shared, stopped }
+}
+
+describe("a program refused for memory", () => {
+  /** Whether `room` settled, once every callback that was due ran. */
+  async function settled(room: Promise<void>): Promise<boolean> {
+    return Promise.race([room.then(() => true), Bun.sleep(0).then(() => false)])
   }
 
+  test("waits for nothing when no Worker is idle or leaving", async () => {
+    const { keep, pool } = idleSetup()
+    expect(pool.evictAll()).toBeUndefined()
+    const worker = keep()
+    const room = pool.evictAll()!
+    worker.exited.resolve()
+    await room
+    expect(pool.evictAll()).toBeUndefined()
+  })
+
+  test("waits for every idle Worker, as does one refused after it", async () => {
+    const { keep, pending, pool, stopped } = idleSetup()
+    const workers = [keep(), keep()]
+    const rooms = [pool.evictAll()!, pool.evictAll()!]
+    expect(stopped).toEqual(workers)
+    workers[0]!.exited.resolve()
+    expect(await Promise.all(rooms.map(settled))).toEqual([false, false])
+    workers[1]!.exited.resolve()
+    expect(await Promise.all(rooms.map(settled))).toEqual([true, true])
+    expect(pending()).toBe(0)
+  })
+
+  test("waits for a Worker that stopped because no thread took it", async () => {
+    const { advance, keep, pool, stopped } = idleSetup()
+    const worker = keep()
+    advance(IDLE_THREAD_WORKER_MS)
+    expect(stopped).toEqual([worker])
+    const room = pool.evictAll()!
+    expect(await settled(room)).toBe(false)
+    worker.exited.resolve()
+    expect(await settled(room)).toBe(true)
+  })
+
+  test("waits no longer than a thread launch does for a stop that hangs", async () => {
+    const { advance, keep, pool } = idleSetup()
+    keep()
+    const room = pool.evictAll()!
+    advance(THREAD_IMAGE_STOP_WAIT_MS - 1)
+    expect(await settled(room)).toBe(false)
+    advance(1)
+    expect(await settled(room)).toBe(true)
+  })
+})
+
+describe("a Worker that stays idle", () => {
   test("stops after its time, the longest idle one first, with one timer for all", () => {
     const { advance, keep, pending, pool, shared, stopped } = idleSetup()
     expect(pending()).toBe(0)
@@ -175,7 +228,7 @@ describe("a Worker that stays idle", () => {
   test("leaves no timer once its process or the page ends", () => {
     const process = idleSetup()
     const worker = process.keep()
-    process.pool.idleStopping(worker)
+    process.pool.leaving(worker)
     expect(process.pending()).toBe(0)
     const page = idleSetup()
     page.keep()

@@ -5,6 +5,7 @@ import {
 } from "../../../core/control/thread-limits.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
+import { HOST_CLOCK, type ThreadImageClock } from "./clock.ts"
 import { noRoom } from "./memory-room.ts"
 
 /** A thread image the page built but has not yet bound to its owner reservation. */
@@ -72,21 +73,6 @@ const PRODUCTION_WAITS: ThreadImageWaits = {
   exitGraceMs: THREAD_EXIT_STOP_GRACE_MS,
 }
 
-/** The time the waits run on; tests drive it by hand. */
-export interface ThreadImageClock {
-  now(): number
-  /** Run `fire` once after `ms`; the returned function cancels it. */
-  after(ms: number, fire: () => void): () => void
-}
-
-const HOST_CLOCK: ThreadImageClock = {
-  now: () => performance.now(),
-  after(ms, fire) {
-    const timer = setTimeout(fire, ms)
-    return () => clearTimeout(timer)
-  },
-}
-
 /** A launch that found no room while an image was leaving, waiting for that image to stop. */
 interface QueuedLaunch {
   readonly payload: ThreadLaunchPayload
@@ -114,10 +100,10 @@ function gone(error: unknown): boolean {
  *
  * A Worker holds memory from its launch until its exit, whether or not a thread has it, so the
  * runtime cap and the memory ledger count it until then. An image is leaving once its stop began,
- * or for `THREAD_EXIT_STOP_GRACE_MS` after its thread announced its exit; an idle Worker is leaving
- * once its stop began. A launch with no room stops an idle Worker if nothing is leaving. It waits,
- * in order, only while something is leaving, and for at most `THREAD_IMAGE_STOP_WAIT_MS` from when
- * it first found no room, since a stop can hang; with nothing leaving it fails at once.
+ * or for `THREAD_EXIT_STOP_GRACE_MS` after its thread announced its exit; a Worker without a thread
+ * is leaving once its stop began. A launch with no room stops an idle Worker if nothing is leaving.
+ * It waits, in order, only while something is leaving, and for at most `THREAD_IMAGE_STOP_WAIT_MS`
+ * from when it first found no room, since a stop can hang; with nothing leaving it fails at once.
  */
 export class ProcessThreadImages {
   #running = 0
@@ -129,8 +115,8 @@ export class ProcessThreadImages {
   readonly #announced = new Set<number>()
   /** The grace of each announced image whose stop has not begun. */
   readonly #graces = new Map<number, () => void>()
-  /** Idle Workers whose stop began. */
-  #idleLeaving = 0
+  /** Workers without a thread whose stop began. */
+  #workersLeaving = 0
   #queued: QueuedLaunch[] = []
   #disposed = false
 
@@ -159,11 +145,11 @@ export class ProcessThreadImages {
     else this.#refuse(launch)
   }
 
-  /** An idle Worker's stop began; `exited` settles once it is gone. */
-  idleStopping(exited: Promise<void>): void {
-    this.#idleLeaving++
+  /** The stop of a Worker without a thread began; `exited` settles once it is gone. */
+  workerLeaving(exited: Promise<void>): void {
+    this.#workersLeaving++
     void exited.then(() => {
-      this.#idleLeaving--
+      this.#workersLeaving--
       this.#serveQueue()
     })
   }
@@ -210,7 +196,7 @@ export class ProcessThreadImages {
   }
 
   get #anyLeaving(): boolean {
-    return this.#leaving.size > 0 || this.#idleLeaving > 0
+    return this.#leaving.size > 0 || this.#workersLeaving > 0
   }
 
   #start({ payload, deadline }: Launch): void {

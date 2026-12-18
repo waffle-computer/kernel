@@ -329,7 +329,7 @@ test(
 
 const entry = new URL("../browser/preview1-worker.ts", import.meta.url)
 const owner = {} as SharedGuestImages
-const pageOf = (running: number) => ({ running, idleStopping() {} })
+const pageOf = (running: number) => ({ running, workerLeaving() {} })
 
 test(
   "Worker capacity goes to demand before a shared spare, recovering on retry",

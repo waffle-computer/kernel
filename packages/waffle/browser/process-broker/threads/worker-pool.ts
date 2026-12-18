@@ -8,8 +8,13 @@ import { THREAD_PRELOAD, type ThreadPreload } from "../../worker/preload.js"
 import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
 import type { SharedGuestImages } from "../image-records.js"
 import { WorkerExitObserver, type PreparedWorker } from "../worker-image.js"
-import { IDLE_THREAD_WORKER_MS, MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
-import type { ProcessThreadImages, ThreadImageClock } from "./images.js"
+import {
+  IDLE_THREAD_WORKER_MS,
+  MAX_RUNTIME_THREADS,
+  THREAD_IMAGE_STOP_WAIT_MS,
+} from "../../../core/control/thread-limits.js"
+import { HOST_CLOCK, IDLE_CLOCK, type ThreadImageClock } from "./clock.js"
+import type { ProcessThreadImages } from "./images.js"
 import type { ThreadWorkerRecord } from "./worker-record.js"
 
 type Release = () => Promise<void>
@@ -25,16 +30,6 @@ interface IdleWorker {
   readonly since: number
   /** Begin its one stop, which takes it out of the pool. */
   readonly stop: () => void
-}
-
-/** A timer that only frees memory must not keep a Bun or Node process alive. */
-const IDLE_CLOCK: ThreadImageClock = {
-  now: () => performance.now(),
-  after(ms, fire) {
-    const timer = setTimeout(fire, ms)
-    ;(timer as { unref?: () => void }).unref?.()
-    return () => clearTimeout(timer)
-  },
 }
 
 interface StoppingSpare {
@@ -56,6 +51,8 @@ export class ThreadWorkerPool {
   #spare?: Spare
   /** Longest idle first. */
   #idle: IdleWorker[] = []
+  /** The exits of Workers no thread has any more, whose memory is on its way back. */
+  readonly #leaving = new Set<Promise<void>>()
   /** Cancels the one timer, which waits for the longest idle Worker. Absent without one. */
   #cancelTimer?: () => void
   readonly #users = new Map<Release, () => boolean>()
@@ -64,8 +61,9 @@ export class ThreadWorkerPool {
 
   constructor(
     private readonly report: (error: unknown) => void,
-    private readonly images: Pick<ProcessThreadImages, "running" | "idleStopping">,
+    private readonly images: Pick<ProcessThreadImages, "running" | "workerLeaving">,
     private readonly clock: ThreadImageClock = IDLE_CLOCK,
+    private readonly waitClock: ThreadImageClock = HOST_CLOCK,
   ) {}
 
   get disposed(): boolean {
@@ -123,12 +121,17 @@ export class ThreadWorkerPool {
     this.#watchOldest()
   }
 
-  /** `worker`'s stop began: a launch that needs its place may wait for it. */
-  idleStopping(worker: ThreadWorkerRecord): void {
+  /**
+   * The stop of an idle Worker, or of one whose launch was refused, began: a launch that needs its
+   * place or its memory may wait for it.
+   */
+  leaving(worker: ThreadWorkerRecord): void {
     const index = this.#idle.findIndex((entry) => entry.worker === worker)
-    if (index < 0) return
-    this.#remove(index)
-    this.images.idleStopping(worker.exited.promise)
+    if (index >= 0) this.#remove(index)
+    const { promise } = worker.exited
+    this.#leaving.add(promise)
+    void promise.then(() => this.#leaving.delete(promise))
+    this.images.workerLeaving(promise)
   }
 
   /** Stop the longest idle Worker of any process. False without one. */
@@ -138,12 +141,20 @@ export class ThreadWorkerPool {
     return oldest !== undefined
   }
 
-  /** Stop every idle Worker. Settles once they are gone, or undefined without one. */
+  /**
+   * Stop every idle Worker. Settles once they and the ones already leaving are gone, or after
+   * `THREAD_IMAGE_STOP_WAIT_MS`, since a stop can hang. Undefined without any.
+   */
   evictAll(): Promise<void> | undefined {
-    if (!this.#idle.length) return undefined
-    const evicted = this.#idle.slice()
-    for (const { stop } of evicted) stop()
-    return Promise.all(evicted.map(({ worker }) => worker.exited.promise)).then(() => {})
+    for (const { stop } of this.#idle.slice()) stop()
+    if (!this.#leaving.size) return undefined
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const cancel = this.waitClock.after(THREAD_IMAGE_STOP_WAIT_MS, resolve)
+    void Promise.all(this.#leaving).then(() => {
+      cancel()
+      resolve()
+    })
+    return promise
   }
 
   /** Each process epoch joins once, regardless of how many threads it creates. */

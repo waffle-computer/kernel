@@ -74,8 +74,10 @@ export function abortThreadImage(
       terminated?.catch((error) => host.images.report(error))
       worker.ticket.abort()
       worker.alias.abortBeforeTransfer()
+      settleCharges(worker.charges, true)
       return
     }
+    host.workers.threads?.leaving(worker)
     const stopping = stopAbortedAlias(worker, terminated)
     worker.stopping ??= stopping.finally(() => workerLeft(main, worker))
     worker.stopping.catch((error) => host.images.report(error))
@@ -131,7 +133,9 @@ export async function threadReturned(
   if (clean && worker.provesEnd && main.attachments?.canEnd(record)) {
     worker.state = ThreadWorkerState.ENDING
     startRevocation(main, record)
-    if (await threadEndProven(worker)) {
+    const proven = await threadEndProven(worker)
+    // A stop that began meanwhile ends the thread itself.
+    if (proven && worker.state === ThreadWorkerState.ENDING) {
       worker.ending = endThread(host, main, record)
       if (await leftIdle(host, main, record, worker.ending)) return
     }
@@ -213,7 +217,7 @@ export function stopThreadWorker(
   worker: ThreadWorkerRecord,
 ): Promise<void> {
   const { thread } = worker
-  if (worker.state === ThreadWorkerState.IDLE) host.workers.threads?.idleStopping(worker)
+  if (worker.state === ThreadWorkerState.IDLE) host.workers.threads?.leaving(worker)
   worker.state = ThreadWorkerState.STOPPING
   worker.ended.resolve(false)
   // An end that began finishes first: everything of the thread is freed there, once.
