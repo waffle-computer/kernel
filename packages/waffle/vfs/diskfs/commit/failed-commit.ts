@@ -1,5 +1,4 @@
-import { Errno, VfsErrnoError } from "../errno.js"
-import { MutationKind, type InodeId, type PreparedMutation } from "../types.js"
+import { MutationKind, type InodeId, type PreparedMutation } from "../../types.js"
 
 /**
  * Operations that neither add data nor free any. Other file systems take them when full. For a saved
@@ -72,19 +71,4 @@ export class FailedCommit {
   noteDropped(waiting: number): void {
     this.waiting = waiting
   }
-}
-
-/** How a release's final commit ended: why it failed, and why writes may be unsaved. */
-export interface FinalCommit {
-  readonly failed: readonly unknown[]
-  readonly unsaved: readonly unknown[]
-}
-
-export const COMMITTED: FinalCommit = { failed: [], unsaved: [] }
-
-/** Why a release lost writes, if it did. `dropped` is whether it left work no commit holds. */
-export function lostWrites({ failed, unsaved }: FinalCommit, dropped: boolean): readonly unknown[] {
-  if (failed.length > 0) return failed
-  if (unsaved.length > 0 || !dropped) return unsaved
-  return [new VfsErrnoError(Errno.EIO, "The volume lost its storage before it was saved")]
 }
