@@ -77,6 +77,8 @@ export class ChannelHub {
     return {
       post: (message) => {
         if (page.suspended || page.closed) return
+        if (!this.subscribers.has(subscriber))
+          throw new DOMException("The channel is closed", "InvalidStateError")
         this.traffic.push({ page: page.name, channel: name, message })
         if (name === presenceChannelName(WORKSPACE))
           this.posted.push({ page: page.name, message: message as PresenceMessage })

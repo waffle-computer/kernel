@@ -368,7 +368,7 @@ export class PagePresence implements WorkspacePresence {
   private readonly retirements = new Set<Promise<void>>()
   /** Leaderships whose runtime may still hold the workspace's files: this page says `ending`. */
   private readonly closing = new Set<Leadership>()
-  /** Every leader this page followed while its lock showed: one that says `lost` outdates it. */
+  /** Every leader this page followed: one that says `lost` outdates it. */
   private readonly followedLeaders = new Set<string>()
   /** What this page asked since it was shown while parked. */
   private question: Question | undefined
@@ -479,7 +479,8 @@ export class PagePresence implements WorkspacePresence {
   private heard(message: HereMessage): void {
     const { role } = this.current
     if (role === PresenceRole.Follower) {
-      if (message.phase !== LeaderPhase.Ending) void this.followerHeard(message)
+      // Its own leader, or one that took over while this page's request for the lock was queued.
+      if (message.phase !== LeaderPhase.Ending) this.follow(message)
       return
     }
     if (this.isParked) {
@@ -548,12 +549,6 @@ export class PagePresence implements WorkspacePresence {
     this.oldPage = undefined
     clearTimeout(this.reask)
     this.reask = undefined
-  }
-
-  /** A follower hears its leader again, or moves to another leader whose lock it can see. */
-  private async followerHeard(message: HereMessage): Promise<void> {
-    if (message.leaderId !== this.current.leaderId && (await this.leaderHidden())) return
-    if (this.current.role === PresenceRole.Follower) this.follow(message)
   }
 
   /**

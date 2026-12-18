@@ -128,10 +128,10 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
   storage announces.
 - A starting page that hears `here` before its runtime holds storage aborts the start and follows.
   Two visible pages that join a cold workspace together race once for the lock, the loser pays one
-  aborted start, and nothing is queued that could hand leadership back and forth. A page that hears
-  `here` first asks whether the liveness lock is held right now, with a shared `ifAvailable`
-  request: a leader that says `here` holds it, so a free lock means the speaker's locks are not this
-  page's, and that page is never followed.
+  aborted start, and nothing is queued that could hand leadership back and forth. Before it follows,
+  the page asks whether the liveness lock is held right now, with a shared `ifAvailable` request: a
+  leader that says `here` holds it, so a free lock means the speaker's locks are not this page's, and
+  that page is not followed.
 - A follower requests the liveness lock in shared mode. The grant means the leader page closed,
   crashed or was suspended. The follower releases it at once and joins again, and the first
   visible page that finds no leader starts and boots from disk. The old leader's processes are
@@ -227,6 +227,10 @@ No message can tell a frozen page from a closed one, and waiting forever would l
 closed after an ordinary crash. A page whose runtime becomes ready just after a clear, before it
 notices, also leaves a mark behind it. A page whose stop is never proven keeps new pages waiting until it
 closes.
+
+Followers can mix an old and a new leader up while the old one is frozen or just back, because the liveness lock
+shows that a leader holds it and not which one: an old follower may view the new leader, and a new
+follower may hear the old leader last. They hold no files, and end with a request to reload.
 
 Presence also covers only pages of the same workspace. Chromium deletes the files of the whole site,
 so an old page that leads another workspace, or holds OPFS handles of its own, costs the new pages
