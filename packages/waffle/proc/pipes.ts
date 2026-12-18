@@ -434,8 +434,8 @@ export class PipeState {
     return false
   }
   /**
-   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writes + relay
-   * moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
+   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = published bytes +
+   * relay moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
    * closed/hangup/gen bits`).
    */
   epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
@@ -467,8 +467,9 @@ export class PipeState {
         hangup,
         nbytes: nbytes > 0 ? nbytes : 0,
       })
-      // A delivery by the relay is news too: a read before it returned EAGAIN.
-      inSeq = (low(atomicsLoad(this.sources.sequence, 0)) + atomicsLoad(this.handoff, 0)) | 0
+      // `readEpollBytes` counted these writes. A delivery by the relay is news too: a read before it
+      // returned EAGAIN.
+      inSeq = (this.sources.published + atomicsLoad(this.handoff, 0)) | 0
     }
 
     if (canWrite) {
@@ -527,7 +528,9 @@ export class PipeState {
    * How many times a scan found the write end writable again. Linux wakes writers only when a read
    * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled
    * and drained between two scans was never seen full: bytes written to and read from it since the
-   * last edge stand for that. `attempts` and `consumed` were read before `writable`.
+   * last edge stand for that. `attempts` and `consumed` were read before `writable`. The ticket
+   * count will do for `attempts`: a write takes its ticket inside its section, and the pipe is not
+   * writable until that ends.
    *
    * Another writer's page can also make room when it goes back to the pool, without a read. If no
    * scan saw the pipe full before that, the edge waits for the next read.
