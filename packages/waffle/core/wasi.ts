@@ -660,7 +660,6 @@ export class Wasi {
       const outer = this.inImport
       let running = false
       try {
-        if (this.opts.guardImport) this.opts.guardImport(name)
         if (name === "proc_exit" && this.descriptors.inForkChild)
           throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
         forgetHandlerError()
@@ -687,11 +686,21 @@ export class Wasi {
     const checkRefusal = exit.boundary(() => this.opts.checkRefusal?.())
     return (...args: never[]) => {
       exit.enter()
+      if (this.opts.guardImport) this.runGuard(name)
       const result = this.inImport ? nested(args) : call(args)
       // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
       // for `watch_ready`'s answer 1, which is not an error.
       if (result) checkRefusal()
       return result
+    }
+  }
+
+  /** Its own `try`, because a guard inside the import's slows every call in Firefox. */
+  private runGuard(name: string): void {
+    try {
+      this.opts.guardImport?.(name)
+    } catch (error) {
+      throw this.exit.leave(error)
     }
   }
 
