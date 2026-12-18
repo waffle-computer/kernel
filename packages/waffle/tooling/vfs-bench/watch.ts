@@ -8,7 +8,7 @@
 import { VfsEngine } from "../../vfs/engine.js"
 import { TmpfsBudget, TmpfsDriver } from "../../vfs/tmpfs.js"
 import type { VfsRootedFilesystem } from "../../vfs/rooted.js"
-import { RootBinding, type WatchBatch } from "../../vfs/types.js"
+import type { WatchBatch } from "../../vfs/types.js"
 import { median } from "./analysis.js"
 
 const DEFAULT_RUNS = 9
@@ -22,6 +22,12 @@ interface Bench {
   readonly before?: (bench: Scene) => Promise<void>
   /** Opens a watch on the folder that was just created. */
   readonly each?: (bench: Scene, folder: string) => Promise<void>
+}
+
+/** Milliseconds in the creates of one run. */
+interface Spent {
+  readonly wall: number
+  readonly cpu: number
 }
 
 interface Scene {
@@ -65,7 +71,7 @@ async function drain(batches: AsyncIterable<WatchBatch>): Promise<void> {
   while (!(await reader.next()).done) {}
 }
 
-async function measure(bench: Bench): Promise<number> {
+async function measure(bench: Bench): Promise<Spent> {
   const engine = new VfsEngine({ tmpfsBudget: new TmpfsBudget(VOLUME_BYTES) })
   const driver = new TmpfsDriver({ budget: engine.tmpfsBudget })
   await engine.mount({ at: "/", driver })
@@ -74,41 +80,48 @@ async function measure(bench: Bench): Promise<number> {
   const drains: Promise<void>[] = []
   const scene: Scene = {
     async watch(path, recursive) {
-      // A root bound to its entry is verified again after every change, which would be timed too.
-      const watched = await engine.openRoot(path, { binding: RootBinding.INODE })
+      // Bound to its entry, as the page's watches are.
+      const watched = await engine.openRoot(path)
       roots.push(watched)
       drains.push(drain(watched.watch({ recursive })))
     },
   }
   await root.mkdir("tree")
   await bench.before?.(scene)
-  let spent = 0
+  let wall = 0
+  let cpu = 0
   for (let index = 0; index < bench.folders; index++) {
+    const busy = process.cpuUsage()
     const started = performance.now()
     await root.mkdir(`tree/d${index}`)
-    spent += performance.now() - started
+    wall += performance.now() - started
+    const { user, system } = process.cpuUsage(busy)
+    cpu += (user + system) / 1_000
     await bench.each?.(scene, `/tree/d${index}`)
   }
   for (const watched of roots) await watched.close()
   await Promise.all(drains)
   await root.close()
-  return spent
+  return { wall, cpu }
 }
 
 const runsFlag = process.argv.indexOf("--runs")
 const runs = runsFlag === -1 ? DEFAULT_RUNS : Number(process.argv[runsFlag + 1])
 if (!Number.isInteger(runs) || runs < 1) throw new Error("--runs takes a positive whole number")
 
-const samples = BENCHES.map((): number[] => [])
+const samples = BENCHES.map((): Spent[] => [])
 // Whole rounds, so a slow moment on the host lands on every case instead of one.
 for (const bench of BENCHES) await measure(bench)
 for (let run = 0; run < runs; run++)
   for (const [index, bench] of BENCHES.entries()) samples[index]!.push(await measure(bench))
 
 console.log(`Bun ${Bun.version}, ${runs} runs after one warm-up; milliseconds in mkdir alone\n`)
-console.log("| Case | Median | Lowest | Highest |\n| --- | ---: | ---: | ---: |")
+console.log("| Case | Median | Lowest | Highest | CPU |\n| --- | ---: | ---: | ---: | ---: |")
 for (const [index, bench] of BENCHES.entries()) {
-  const times = samples[index]!
-  const cells = [median(times), Math.min(...times), Math.max(...times)].map((ms) => ms.toFixed(1))
+  const times = samples[index]!.map((sample) => sample.wall)
+  const cpu = median(samples[index]!.map((sample) => sample.cpu))
+  const cells = [median(times), Math.min(...times), Math.max(...times), cpu].map((ms) =>
+    ms.toFixed(1),
+  )
   console.log(`| ${bench.name} | ${cells.join(" | ")} |`)
 }
