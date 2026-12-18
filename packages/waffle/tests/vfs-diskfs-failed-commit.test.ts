@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import type { DiskfsOpenOptions } from "../vfs/diskfs/engine.js"
+import { SyncCaller } from "../vfs/engine-helpers.js"
 import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
@@ -275,7 +276,7 @@ test("a filesystem that cannot be saved does not keep the others from it", async
   }
   disks[0]!.full = true
   disks[1]!.full = true
-  const failure = await engine.syncAll().catch((error: unknown) => error)
+  const failure = await engine.syncAll(SyncCaller.PAGE).catch((error: unknown) => error)
   expect(failure).toMatchObject({ errno: Errno.ENOSPC })
   expect(String(failure)).toContain(`${FULL}; ${FULL}`)
   const last = await open(disks[2]!.cloneAfterCrash())

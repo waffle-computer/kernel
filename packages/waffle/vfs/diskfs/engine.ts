@@ -128,7 +128,8 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./failed-commit.js"
+import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./commit/failed-commit.js"
+import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenInodes } from "./open-inodes.js"
 import {
@@ -139,21 +140,12 @@ import {
   type OpUndoLog,
 } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
-import { throwFailures } from "../shared/failures.js"
 
 export type { FileStageHandle } from "./stages.js"
 
 const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Storage 1A
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
-
-/** How a release's final commit ended: why it failed, and why writes may be unsaved. */
-interface FinalCommit {
-  readonly failed: readonly unknown[]
-  readonly unsaved: readonly unknown[]
-}
-
-const COMMITTED: FinalCommit = { failed: [], unsaved: [] }
 
 interface CommitOptions {
   readonly pendingGcFree?: readonly FreeIntervalRecord[]
@@ -253,7 +245,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
-  private readonly retirement = Promise.withResolvers<readonly unknown[]>()
+  private readonly retirement = new VolumeRelease(this.releaseHost())
 
   private constructor(
     disk: ExtentDisk,
@@ -1028,7 +1020,11 @@ export class DiskfsDriver implements FilesystemDriver {
    * because an earlier one had faulted, and leaves out work a relinquished volume dropped.
    */
   whenReleased(): Promise<readonly unknown[]> {
-    return this.retirement.promise
+    return this.retirement.whenClosed()
+  }
+
+  whenLastCommitted(): Promise<readonly unknown[]> {
+    return this.retirement.whenCommitted()
   }
 
   /**
@@ -1041,10 +1037,28 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.releasing
   }
 
-  private async retire(): Promise<void> {
+  private retire(): Promise<void> {
     this.closing = true
     this.gcSchedule?.stop()
-    const { failed, unsaved } = await this.finalCommit()
+    return this.retirement.run()
+  }
+
+  private releaseHost(): VolumeReleaseHost {
+    return {
+      readOnly: () => this.readOnlyDriver,
+      fault: () => {
+        this.syncDiskFault()
+        return this.publicationFaulted ? publicationFault(this.disk) : undefined
+      },
+      relinquished: () => this.relinquished,
+      hasUncommittedWork: () => this.hasUncommittedWork(),
+      sync: () => this.sync(0n),
+      retire: () => this.dropMemory(),
+      closeDisk: () => this.disk.close(),
+    }
+  }
+
+  private async dropMemory(): Promise<void> {
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
@@ -1053,28 +1067,6 @@ export class DiskfsDriver implements FilesystemDriver {
     this.dataCache.clear()
     this.inodeCache.clear()
     this.btree.clearCache()
-    const unclosed = await this.disk.close().then(
-      () => [],
-      (error: unknown) => [error],
-    )
-    this.retirement.resolve(unsaved.concat(unclosed))
-    throwFailures(failed.concat(unclosed), "Volume release failed")
-  }
-
-  private async finalCommit(): Promise<FinalCommit> {
-    this.syncDiskFault()
-    if (this.readOnlyDriver || this.relinquished) return COMMITTED
-    if (this.publicationFaulted) return { failed: [], unsaved: [publicationFault(this.disk)] }
-    // Operations admitted before `closing`, and a collection already running, are queued ahead
-    // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
-    // one mutation, even on a clean volume.
-    try {
-      await this.sync(0n)
-      return COMMITTED
-    } catch (error) {
-      // Relinquishing meanwhile cancelled this commit, and dropping its work is no failure.
-      return { failed: [error], unsaved: this.relinquished ? [] : [error] }
-    }
   }
 
   /** Take note of a fault the disk latched. */

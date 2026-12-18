@@ -1,4 +1,4 @@
-import { MutationKind, type InodeId, type PreparedMutation } from "../types.js"
+import { MutationKind, type InodeId, type PreparedMutation } from "../../types.js"
 
 /**
  * Operations that neither add data nor free any. Other file systems take them when full. For a saved

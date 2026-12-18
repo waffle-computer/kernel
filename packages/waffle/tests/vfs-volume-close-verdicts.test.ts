@@ -2,8 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
+import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import { SyncCaller } from "../vfs/engine-helpers.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { catalogMountHarness, diskMount } from "./fixtures/catalog-mount-harness.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
@@ -21,10 +24,13 @@ const COMMIT = "commit failed"
 const DISK = "disk close failed"
 const TRANSPORT = "transport close failed"
 const LOST = "I/O worker failed"
+const FULL = "storage is full"
 
 const Commit = {
   Fine: "fine",
   Failed: "failed",
+  /** The site has no room: the commit fails, and the disk stays sound. */
+  Full: "refused for space",
   /** An earlier fault makes the release skip its commit. */
   Skipped: "skipped",
   /** The I/O Worker is gone: the commit is skipped and the disk's close fails for that cause. */
@@ -45,6 +51,7 @@ class ScriptedDisk extends FaultingMemoryDisk {
   loss: Error | undefined
   faulted = false
   failCommits = false
+  full = false
 
   constructor(private readonly script: Script) {
     super()
@@ -57,6 +64,10 @@ class ScriptedDisk extends FaultingMemoryDisk {
       this.failCommits = true
       return
     }
+    if (this.script.commit === Commit.Full) {
+      this.full = true
+      return
+    }
     this.faulted = true
     if (this.script.commit === Commit.Lost) this.loss = new VfsErrnoError(Errno.EIO, LOST)
   }
@@ -64,6 +75,11 @@ class ScriptedDisk extends FaultingMemoryDisk {
   override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
     if (this.failCommits) throw new VfsErrnoError(Errno.EIO, COMMIT)
     return super.publishRoot(...args)
+  }
+
+  override async writeBatch(...args: Parameters<FaultingMemoryDisk["writeBatch"]>) {
+    if (this.full) throw new VfsErrnoError(Errno.ENOSPC, FULL)
+    return super.writeBatch(...args)
   }
 
   override async close(): Promise<void> {
@@ -80,8 +96,8 @@ async function scriptedVolume(script: Script) {
   const hooks = { beforeUnlink: () => {} }
   class Engine extends VfsEngine {
     // The background sync would commit at a time no test controls.
-    override async syncAll() {
-      return []
+    override async syncAll(caller: SyncCaller) {
+      return caller === SyncCaller.KERNEL ? [] : super.syncAll(caller)
     }
 
     override unmount(...[id, options]: Parameters<VfsEngine["unmount"]>) {
@@ -122,14 +138,14 @@ async function scriptedVolume(script: Script) {
 
 type Volume = Awaited<ReturnType<typeof scriptedVolume>>
 
-/** What each caller heard, always with the `EIO` of its causes. */
+/** What each caller heard, always with the code of its causes. */
 async function heard(step: Promise<unknown>): Promise<string> {
   try {
     await step
     return OK
   } catch (error) {
     const { message, errno } = error as { message: string; errno?: number }
-    expect(errno).toBe(Errno.EIO)
+    expect(errno).toBe(message.endsWith(FULL) ? Errno.ENOSPC : Errno.EIO)
     return message
   }
 }
@@ -257,4 +273,115 @@ test("an unmount that fails for another reason leaves the volume's record for di
   await file.close()
   await closed
   expect(await heard(dispose())).toBe(disposal(FAULT))
+})
+
+/** What a commit that lost writes may be heard to fail with. */
+const losses: Readonly<Record<Commit, readonly string[]>> = {
+  [Commit.Fine]: [OK],
+  [Commit.Failed]: [COMMIT, FAULT],
+  [Commit.Full]: [FULL],
+  [Commit.Skipped]: [FAULT],
+  [Commit.Lost]: [LOST],
+}
+
+/** When `filesystem.sync()` is called, against the step that ends a detached volume. */
+const syncs: Readonly<
+  Record<string, (sync: () => Promise<string>, end: () => Promise<string>) => Promise<string>>
+> = {
+  "called just before": async (sync, end) => (await Promise.all([sync(), end()]))[0],
+  "called meanwhile": async (sync, end) => (await Promise.all([end(), sync()]))[1],
+  "called after": async (sync, end) => {
+    await end()
+    return sync()
+  },
+}
+
+describe("a sync of every filesystem", () => {
+  async function detachedVolume(commit: Commit, diskFails = false) {
+    const script = { commit, diskFails, transportFails: false }
+    const volume = await scriptedVolume(script)
+    const { filesystem, mount, disk } = volume
+    expect(await heard(filesystem.mounts.unmount(mount.id, { detach: true }))).toBe(OK)
+    disk.arm()
+    return { ...volume, sync: () => heard(filesystem.sync()) }
+  }
+
+  for (const commit of Object.values(Commit))
+    for (const [when, call] of Object.entries(syncs))
+      test(`${when} the last close of a detached volume whose last commit is ${commit}`, async () => {
+        const { file, sync, closed, dispose } = await detachedVolume(commit)
+        expect(losses[commit]).toContain(await call(sync, () => heard(file.close())))
+        await closed
+        // A sync the close overtook failed by itself, so one more may tell what the close lost.
+        if (when === "called just before") await sync()
+        expect(await sync()).toBe(OK)
+        const disposed = losses[commit].map((cause) => (cause === OK ? OK : disposal(cause)))
+        expect(disposed).toContain(await heard(dispose()))
+      })
+
+  for (const [when, call] of Object.entries(syncs))
+    test(`${when} a close that saved everything succeeds though the disk did not close`, async () => {
+      const { file, sync, dispose } = await detachedVolume(Commit.Fine, true)
+      expect(await call(sync, () => heard(file.close()))).toBe(OK)
+      expect(await heard(dispose())).toBe(disposal(DISK))
+    })
+
+  test.each(Object.values(Commit))(
+    "called just before a disposal hears of a detached volume whose last commit is %s",
+    async (commit) => {
+      const { sync, dispose } = await detachedVolume(commit)
+      const [synced] = await Promise.all([sync(), heard(dispose())])
+      expect(losses[commit]).toContain(synced)
+    },
+  )
+
+  /** An engine whose one volume is detached with an open file that has unsaved data. */
+  async function detachedEngine() {
+    const disk = new ScriptedDisk({ commit: Commit.Skipped, diskFails: false, transportFails: false })
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true })
+    const engine = new VfsEngine()
+    const mount = await engine.mount({ at: "/", driver })
+    const root = await engine.openRoot("/")
+    const file = await root.open("a.txt", { access: "readwrite", create: true })
+    await root.close()
+    await engine.unmount(mount.id, { detach: true })
+    const sync = (caller: SyncCaller) => heard(engine.syncAll(caller))
+    return { disk, driver, file, sync }
+  }
+
+  test("by the kernel or a guest leaves what a close lost to be told to the page, once", async () => {
+    const { disk, file, sync } = await detachedEngine()
+    disk.arm()
+    expect(await heard(file.close())).toBe(OK)
+    expect(await sync(SyncCaller.KERNEL)).toBe(OK)
+    expect(await sync(SyncCaller.GUEST)).toBe(FAULT)
+    expect(await sync(SyncCaller.PAGE)).toBe(FAULT)
+    expect(await sync(SyncCaller.PAGE)).toBe(OK)
+    expect(await sync(SyncCaller.GUEST)).toBe(OK)
+  })
+
+  test("does not wait for the release of a filesystem that keeps nothing unsaved", async () => {
+    class EndlessRelease extends TmpfsDriver {
+      override release = () => new Promise<void>(() => {})
+    }
+    const engine = new VfsEngine()
+    const mount = await engine.mount({ at: "/", driver: new EndlessRelease() })
+    const root = await engine.openRoot("/")
+    await engine.unmount(mount.id, { detach: true })
+    void root.close()
+    expect(await heard(engine.syncAll(SyncCaller.PAGE))).toBe(OK)
+  })
+
+  test.each([
+    { left: "unsaved data", saved: false, told: "The volume lost its storage before it was saved" },
+    { left: "nothing unsaved", saved: true, told: OK },
+  ])("hears of a volume that let go of its storage with $left", async ({ saved, told }) => {
+    const { driver, file, sync } = await detachedEngine()
+    if (saved) expect(await sync(SyncCaller.PAGE)).toBe(OK)
+    driver.relinquish()
+    const closing = heard(file.close())
+    expect(await sync(SyncCaller.PAGE)).toBe(told)
+    expect(await closing).toBe(OK)
+    expect(await sync(SyncCaller.PAGE)).toBe(OK)
+  })
 })
