@@ -100,7 +100,11 @@ static void names(void) {
   memset(name + used, 'n', sizeof name - used);
   name[LONGEST_NAME + 2] = 0;
   report_open("too long", name, O_CREAT, 0);
-  report_unlink("too long", name);
+  // Not compared: glibc 2.42 and older pass this name to the kernel, which answers
+  // ENAMETOOLONG. Newer ones refuse it themselves with ENOENT, and so does Waffle.
+#ifdef __wasm__
+  REQUIRE(sem_unlink(name) == -1 && errno == ENOENT);
+#endif
   name[LONGEST_NAME + 1] = 0;
   report_open("longest", name, O_CREAT, 0);
   report_unlink("longest", name);
