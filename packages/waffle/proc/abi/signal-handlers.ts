@@ -124,9 +124,9 @@ interface RawSiginfoFields {
   readonly pid?: number
   readonly status?: number
   readonly valLo?: number
-  readonly valHi?: number
+  /** A timer's high value word or a sender's uid, which share the word at offset 16. */
+  readonly valHiOrUid?: number
   readonly overrun?: number
-  readonly uid?: number
 }
 
 /** Write the `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
@@ -135,9 +135,8 @@ function writeRawSiginfo(view: DataView, fields: RawSiginfoFields = {}): void {
   dataViewSetInt32(view, RawSiginfoOffset.PID, (fields.pid ?? 0) | 0, true)
   dataViewSetInt32(view, RawSiginfoOffset.STATUS, (fields.status ?? 0) | 0, true)
   dataViewSetUint32(view, RawSiginfoOffset.VAL_LO, (fields.valLo ?? 0) >>> 0, true)
-  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHi ?? 0) >>> 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHiOrUid ?? 0) >>> 0, true)
   dataViewSetInt32(view, RawSiginfoOffset.OVERRUN, (fields.overrun ?? 0) | 0, true)
-  dataViewSetUint32(view, RawSiginfoOffset.UID, (fields.uid ?? 0) >>> 0, true)
 }
 
 /** Validate and split `runtime_proc.signal(signal, mode)` into `(baseMode, chldFlags)`. */
@@ -229,14 +228,14 @@ function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
   }
   if (queued.code !== SiCode.SI_TIMER) {
     const { code, pid, uid, value } = queued
-    writeRawSiginfo(view, { code, pid, uid, valLo: value })
+    writeRawSiginfo(view, { code, pid, valLo: value, valHiOrUid: uid })
     return
   }
   writeRawSiginfo(view, {
     code: queued.code,
     pid: queued.timerId,
     valLo: queued.sivalLo,
-    valHi: queued.sivalHi,
+    valHiOrUid: queued.sivalHi,
     overrun: queued.overrun,
   })
 }
