@@ -6,6 +6,7 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeController, type PipeSharedHandle } from "../proc/pipes.js"
 import { Errno } from "../vfs/errno.js"
+import { HeldEndpointKind } from "../vfs/kernel/endpoint-holds.js"
 import { EndpointIoOp, EndpointReadiness } from "../vfs/transport/lane-layout.js"
 import {
   PipeRingRelay,
@@ -116,7 +117,12 @@ const lateUses: readonly {
   {
     use: "releases nothing",
     run: (relay, { user, ...source }) =>
-      relay.retire({ ...source, holdId: user, unpinned: Promise.resolve() }),
+      relay.retire({
+        ...source,
+        kind: HeldEndpointKind.PIPE_RING,
+        holdId: user,
+        unpinned: Promise.resolve(),
+      }),
   },
 ]
 for (const { use, run } of lateUses) {
