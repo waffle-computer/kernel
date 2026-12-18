@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1Executor, resolvePreview1Executor } from "./worker/preview1.js"
+import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -252,19 +252,6 @@ export function preloadThread(
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
   return bootstrap(request, await preview1BootstrapExecutor(request))
-}
-
-async function preview1BootstrapExecutor(request: RuntimeWorkerRequest): Promise<WorkerExecutor> {
-  try {
-    return await resolvePreview1Executor(request)
-  } catch (error) {
-    return {
-      ...preview1Executor,
-      setup() {
-        throw error
-      },
-    }
-  }
 }
 
 /** Internal entry point for the broker envelope. Executor requests never contain the binding. */
