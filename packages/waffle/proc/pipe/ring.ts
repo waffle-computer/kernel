@@ -518,7 +518,7 @@ class PageMap {
    * at `position` now. An exhausted pool first takes back pages earlier laps left behind, as a
    * write would. */
   canMap(position: number, consumed: number): boolean {
-    if (this.keeps(this.wrap(position), consumed) || this.hasRoom()) return true
+    if (this.hasRoom() || this.keeps(this.wrap(position), consumed)) return true
     return this.pool.scavenge() && this.hasRoom()
   }
   private hasRoom(): boolean {
@@ -847,7 +847,8 @@ export class Ring {
     const reservation = pack(pid, owner || HOST_RESERVATION)
     const previous = atomicsCompareExchange(this.reservation, 0, NO_RESERVATION, reservation)
     if (previous === NO_RESERVATION) return reservation
-    // Duplicate admission must not try a second slot. A sweep only ever retries this slot.
+    // Two reservations of one process at once must not take two slots. A sweep only ever retries
+    // this slot.
     if (!sweeping && low(previous) === pid)
       throw new Error("pipe process reservation is in progress")
   }
@@ -1107,6 +1108,10 @@ export class Ring {
       ticket: atomicsLoad(this.space.tickets, slot * RecordStride.Tickets),
     }
   }
+  /** Whether any byte of `record`, a head this view read, was consumed since. */
+  readPast(record: PipeRecord): boolean {
+    return low(this.load(1)) !== (record.end - record.remaining) >>> 0
+  }
   private recordSlot(record: number): number {
     const id = this.records.find(record)
     if (id < 0) return -1
@@ -1271,7 +1276,10 @@ export class Ring {
     // Hold the consumed cell from its load to the consuming CAS.
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, wanted, supervisor, this.cursor(1, mapped), expected, filled)
+      const cursor = this.cursor(1, mapped)
+      if (!expected) return this.readHead(chunks, wanted, supervisor, cursor)
+      const consumed = atomicsLoad(cursor, 0)
+      return this.readHeld(chunks, wanted, supervisor, cursor, consumed, expected, filled)
     } finally {
       this.drop(mapped)
     }
@@ -1283,9 +1291,23 @@ export class Ring {
   readWhole(chunks: readonly Uint8Array[], wanted: number, least: number): number {
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, wanted, false, this.cursor(1, mapped), undefined, 0, least)
+      return this.readHead(chunks, wanted, false, this.cursor(1, mapped), least)
     } finally {
       this.drop(mapped)
+    }
+  }
+  /** Read whatever record is at the head, again if another consumer was faster. */
+  private readHead(
+    chunks: readonly Uint8Array[],
+    wanted: number,
+    supervisor: boolean,
+    cursor: BigInt64Array,
+    least = 0,
+  ): number {
+    for (;;) {
+      const consumed = atomicsLoad(cursor, 0)
+      const count = this.readHeld(chunks, wanted, supervisor, cursor, consumed, undefined, 0, least)
+      if (count !== -PipeErrno.AGAIN || atomicsLoad(cursor, 0) === consumed) return count
     }
   }
   private readHeld(
@@ -1293,11 +1315,11 @@ export class Ring {
     wanted: number,
     supervisor: boolean,
     consumption: BigInt64Array,
+    consumed: bigint,
     expected: PipeRecord | undefined,
     filled: number,
     least = 0,
   ): number {
-    const consumed = atomicsLoad(consumption, 0)
     const consumedWords = splitWord(consumed)
     const position = consumedWords[LOW]!,
       flags = consumedWords[HIGH]!

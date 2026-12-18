@@ -48,6 +48,7 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
+import { microsToNs } from "./control/clock-ticks.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
@@ -125,6 +126,8 @@ import {
   encoder,
   followsFinal,
   getRandomValues,
+  CLOCK_PROCESS_CPUTIME_ID,
+  CLOCK_THREAD_CPUTIME_ID,
   isSupportedClock,
   isSupportedFileSize,
   lookupFlags,
@@ -1058,6 +1061,21 @@ export class Wasi {
         ? (this.opts.fs.sync?.(resource.handle) ?? SUCCESS)
         : SUCCESS
 
+    /** Whether the guest can read clock `id`. Reads no clock, so it charges no time. */
+    const canReadClock = (id: number): boolean =>
+      isSupportedClock(id) ||
+      ((id === CLOCK_PROCESS_CPUTIME_ID || id === CLOCK_THREAD_CPUTIME_ID) &&
+        this.opts.cpuClock?.() !== undefined)
+    /** A clock the guest can read now, in nanoseconds. Undefined for any other id. */
+    const readClock = (id: number): bigint | undefined => {
+      if (isSupportedClock(id)) return nowNs(id)
+      const clock = this.opts.cpuClock?.()
+      if (!clock) return undefined
+      if (id === CLOCK_PROCESS_CPUTIME_ID) return microsToNs(clock.processTime())
+      if (id === CLOCK_THREAD_CPUTIME_ID) return microsToNs(clock.threadTime())
+      return undefined
+    }
+
     return {
       args_sizes_get: (countPtr: number, sizePtr: number) => sizes(this.args, countPtr, sizePtr),
       args_get: (argv: number, buf: number) => fill(this.args, argv, buf),
@@ -1065,17 +1083,18 @@ export class Wasi {
       environ_get: (environ: number, buf: number) => fill(this.env, environ, buf),
 
       clock_res_get: (id: number, ptr: number) => {
-        if (!isSupportedClock(id)) return EINVAL
+        if (!canReadClock(id)) return EINVAL
         ptr >>>= 0
         if (ptr + 8 > this.bytes().length) return EFAULT
         this.view().setBigUint64(ptr, 1000n, true)
         return SUCCESS
       },
       clock_time_get: (id: number, _precision: bigint, ptr: number) => {
-        if (!isSupportedClock(id)) return EINVAL
+        const time = readClock(id)
+        if (time === undefined) return EINVAL
         ptr >>>= 0
         if (ptr + 8 > this.bytes().length) return EFAULT
-        this.view().setBigUint64(ptr, nowNs(id), true)
+        this.view().setBigUint64(ptr, time, true)
         return SUCCESS
       },
 

@@ -4,6 +4,13 @@
  * fake runtime whose "kernel" takes the workspace lock as a Worker would. A page can close, which
  * ends its page and Worker locks, or be suspended as WebKit suspends one: its page locks go, its
  * Worker keeps the workspace lock, and it hears nothing until it resumes.
+ *
+ * The site's data can be cleared while pages are open, with what Chromium does then: pages opened
+ * later and Workers started later get another lock manager and an empty storage, and when a
+ * runtime from before the clear closes its handles, every file written since is deleted.
+ *
+ * Nothing here waits on time: a test holds a page's incoming messages with `ChannelHub.hold` and
+ * gates a runtime's boot, opening and disposal with promises it settles itself.
  */
 import { workspaceLockName } from "../../vfs/diskfs/workspace-lock.js"
 import {
@@ -17,6 +24,7 @@ import {
   PagePresence,
   type LeaderRuntime,
   type PresenceChannel,
+  type PresenceHost,
   type PresenceStartup,
   type PresenceState,
 } from "../../vfs/ownership/presence.js"
@@ -28,6 +36,7 @@ import {
   type PresenceMessage,
 } from "../../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason, type OwnerLoss } from "../../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
 import { DrivenPage } from "./driven-page.js"
 import { FakeLocks } from "./fake-locks.js"
@@ -41,9 +50,14 @@ export interface ChannelPeer {
   readonly closed: boolean
 }
 
-/** Every channel of the origin: a post reaches every other open subscriber, a task later. */
+/**
+ * Every channel of the origin: a post reaches every other open subscriber, a task later, or once
+ * the test lets messages to a held page through.
+ */
 export class ChannelHub {
   private readonly subscribers = new Set<Subscriber>()
+  /** Deliveries to held pages, by page, in order. */
+  private readonly held = new Map<string, (() => void)[]>()
   /** Every presence message posted, by page, in order. */
   readonly posted: { readonly page: string; readonly message: PresenceMessage }[] = []
   /** Every message posted on any channel, presence and views alike, in order. */
@@ -63,19 +77,41 @@ export class ChannelHub {
     return {
       post: (message) => {
         if (page.suspended || page.closed) return
+        if (!this.subscribers.has(subscriber))
+          throw new DOMException("The channel is closed", "InvalidStateError")
         this.traffic.push({ page: page.name, channel: name, message })
         if (name === presenceChannelName(WORKSPACE))
           this.posted.push({ page: page.name, message: message as PresenceMessage })
         for (const peer of Array.from(this.subscribers)) {
           if (peer === subscriber || peer.name !== name) continue
           const data = structuredClone(message)
-          setTimeout(() => {
+          const deliver = () => {
             if (this.subscribers.has(peer) && !peer.page.suspended) peer.receive(data)
-          })
+          }
+          const queue = this.held.get(peer.page.name)
+          if (queue) queue.push(deliver)
+          else setTimeout(deliver)
         }
       },
       close: () => this.subscribers.delete(subscriber),
     }
+  }
+
+  /** How many channels `page` has open. */
+  openChannels(page: ChannelPeer): number {
+    return Array.from(this.subscribers).filter((subscriber) => subscriber.page === page).length
+  }
+
+  /** Keep every message to `page` until `release`, as a page busy with a long task does. */
+  hold(page: ChannelPeer): void {
+    if (!this.held.has(page.name)) this.held.set(page.name, [])
+  }
+
+  /** Deliver what `page` was held from, in order, and stop holding it. */
+  release(page: ChannelPeer): void {
+    const queue = this.held.get(page.name) ?? []
+    this.held.delete(page.name)
+    for (const deliver of queue) setTimeout(deliver)
   }
 
   drop(page: ChannelPeer): void {
@@ -100,18 +136,41 @@ export interface PageOptions {
   readonly locks?: (page: PageLocks) => PageLocks
   /** How long a joining page waits for `here` while the workspace's locks are held. */
   readonly probeWindowMs?: number
+  /** How long a joining page that finds neither locks nor files listens before it starts. */
+  readonly quietWindowMs?: number
+  /** How long another page may stay silent before this one counts it as suspended or gone. */
+  readonly suspendedLeaderMs?: number
 }
 
 /** The origin: its locks, its channels, and the pages open on it. */
 export class PresenceWorld {
-  readonly locks = new FakeLocks()
+  /** The lock manager pages and Workers get now. */
+  locks = new FakeLocks()
+  /** Whether a page led the workspace since the site's data was last cleared. */
+  led: boolean
   readonly channels = new ChannelHub()
   readonly pages: TestPage[] = []
+
+  /** An origin where a page led the workspace before, unless `led` says none did. */
+  constructor({ led = true }: { readonly led?: boolean } = {}) {
+    this.led = led
+  }
 
   open(name: string, options: PageOptions = {}): TestPage {
     const page = new TestPage(this, name, options)
     this.pages.push(page)
     return page
+  }
+
+  /** Clear the site's data under the open pages. */
+  clearSiteData(): void {
+    this.locks = new FakeLocks()
+    this.led = false
+  }
+
+  /** Runtimes whose files Chromium deleted because an older runtime closed its handles. */
+  wiped(): FakeRuntime[] {
+    return this.pages.flatMap((page) => page.runtimes).filter((runtime) => runtime.wiped)
   }
 
   /** Who holds the workspace lock: a page's kernel, or nobody. */
@@ -129,6 +188,9 @@ export class PresenceWorld {
 export class TestPage {
   readonly page: DrivenPage
   readonly lifecycle: PageLifecycle
+  /** The lock manager this page got when it opened. */
+  readonly lockManager: FakeLocks
+  readonly host: PresenceHost
   readonly presence: PagePresence
   readonly states: PresenceState[] = []
   readonly runtimes: FakeRuntime[] = []
@@ -142,9 +204,14 @@ export class TestPage {
   beforeStorage: Promise<void> | undefined
   /** Work the app's start still does after the runtime is ready. */
   afterReady: Promise<void> | undefined
+  /** A parked runtime's reattach waits until this settles. */
+  beforeReattach: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
   slowAbort: Promise<void> | undefined
-  /** Disposing a runtime takes until this settles. */
+  /**
+   * Disposing a runtime takes until this settles. Rejected, the disposal fails and its Workers
+   * are never proven stopped: their handles stay open until the page closes.
+   */
   slowDispose: Promise<void> | undefined
   /**
    * A start that reports no startup stages and ignores its signal: once this settles it answers
@@ -161,22 +228,27 @@ export class TestPage {
     readonly name: string,
     private readonly options: PageOptions,
   ) {
+    this.lockManager = world.locks
     this.page = new DrivenPage(!(options.visible ?? true))
     this.lifecycle = new PageLifecycle(this.page)
+    this.host = {
+      locks: (options.locks ?? ((locks) => locks))(this.lockManager.manager(name)),
+      lifecycle: this.lifecycle,
+      ledBefore: () => world.led,
+      rememberLed: () => void (world.led = true),
+      channel: (channel, receive) => world.channels.open(this, channel, receive),
+      // The page's own id is its name; each view it opens later gets a fresh one.
+      newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
+      revision: options.revision ?? PRESENCE_REVISION,
+      probeWindowMs: options.probeWindowMs ?? 30,
+      quietWindowMs: options.quietWindowMs ?? 60,
+      suspendedLeaderMs: options.suspendedLeaderMs ?? 150,
+      livenessRetryMs: 2,
+    }
     this.presence = new PagePresence(
       WORKSPACE,
       { start: (startup) => this.start(startup) },
-      {
-        locks: (options.locks ?? ((locks) => locks))(world.locks.manager(name)),
-        lifecycle: this.lifecycle,
-        channel: (channel, receive) => world.channels.open(this, channel, receive),
-        // The page's own id is its name; each view it opens later gets a fresh one.
-        newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
-        revision: options.revision ?? PRESENCE_REVISION,
-        probeWindowMs: options.probeWindowMs ?? 30,
-        suspendedLeaderMs: 150,
-        livenessRetryMs: 2,
-      },
+      this.host,
     )
     this.presence.onChange = (state) => this.states.push(state)
   }
@@ -199,14 +271,15 @@ export class TestPage {
     if (this.closed) return
     this.closed = true
     this.world.channels.drop(this)
-    this.world.locks.exit(this.name)
-    this.world.locks.exit(this.kernel)
+    this.lockManager.exit(this.name)
+    this.lockManager.exit(this.kernel)
+    for (const runtime of this.runtimes) runtime.exit()
   }
 
   /** WebKit suspends the page: page locks go, the Worker keeps its locks, the page hears nothing. */
   suspend(): void {
     this.suspended = true
-    this.resumeLocks = this.world.locks.suspend(this.name)
+    this.resumeLocks = this.lockManager.suspend(this.name)
   }
 
   resume(): void {
@@ -224,6 +297,18 @@ export class TestPage {
   thaw(): void {
     this.suspended = false
     this.page.emit(PageSignal.Visible)
+  }
+
+  /** The `probe` messages this page posted. */
+  get probes(): number {
+    return this.said(PresenceMessageKind.Probe)
+  }
+
+  /** The messages of `kind` this page posted. */
+  said(kind: PresenceMessageKind): number {
+    return this.world.channels.posted.filter(
+      ({ page, message }) => page === this.name && message.kind === kind,
+    ).length
   }
 
   /** Whether this page said `here` after the first `skip` messages the origin posted. */
@@ -261,6 +346,14 @@ export class TestPage {
  */
 export class FakeRuntime implements LeaderRuntime {
   disposed = false
+  /** An older runtime closed its handles after a clear: this one's files are gone. */
+  wiped = false
+  /** The origin's lock manager when this runtime's Workers started; its storage is as old. */
+  private readonly locks: FakeLocks
+  /** Its I/O Worker holds handles on the workspace's files. */
+  private handles = false
+  /** Settles once this runtime's Workers are gone, and with them its handles. */
+  private readonly stop = Promise.withResolvers<void>()
   private release: (() => void) | undefined
   private opening = true
   private readonly abandoned = new AbortController()
@@ -277,7 +370,10 @@ export class FakeRuntime implements LeaderRuntime {
       park: async () => this.park(),
       reattach: async () => this.reattach(),
       checkpoint: async () => {},
+      check: async () => this.check(),
+      stopped: this.stop.promise,
     }
+    this.locks = page.world.locks
     this.leave = page.lifecycle.watch(participant)
   }
 
@@ -288,6 +384,9 @@ export class FakeRuntime implements LeaderRuntime {
 
   async open({ signal, onStartupStage }: PresenceStartup): Promise<void> {
     onStartupStage(RuntimeStartupStage.Opening)
+    // The page cannot see the lifetime locks of Workers that got another lock manager.
+    if (this.locks !== this.page.lockManager)
+      throw new VfsOwnerLostError("VFS Kernel Worker exited")
     const abort = AbortSignal.any([signal, this.abandoned.signal])
     const free = await this.lock({ ifAvailable: true })
     if (!free) {
@@ -298,6 +397,7 @@ export class FakeRuntime implements LeaderRuntime {
       })
     }
     if (abort.aborted) throw abort.reason
+    this.handles = true
     onStartupStage(RuntimeStartupStage.LockAcquired)
     const failure = this.page.failOpen
     this.page.failOpen = undefined
@@ -306,13 +406,41 @@ export class FakeRuntime implements LeaderRuntime {
     onStartupStage(RuntimeStartupStage.Ready)
   }
 
+  /** A filesystem leaves the page lifecycle as its shutdown begins, and stops its Workers after. */
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
     this.opening = false
-    await this.page.slowDispose
-    this.unlock()
     this.leave()
+    await this.page.slowDispose
+    this.closeHandles()
+    this.unlock()
+    this.stop.resolve()
+  }
+
+  /** The page is gone, and this runtime's Workers with it. */
+  exit(): void {
+    this.locks.exit(this.page.kernel)
+    this.closeHandles()
+    this.stop.resolve()
+  }
+
+  /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
+  private async check(): Promise<void> {
+    if (!this.handles) return
+    if (this.locks === this.page.world.locks && !this.wiped) return
+    this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
+    throw new VfsOwnerLostError("The volume is gone")
+  }
+
+  /** The Workers stop: a runtime from before a clear deletes every file written since. */
+  private closeHandles(): void {
+    if (!this.handles) return
+    this.handles = false
+    const { world } = this.page
+    if (this.locks === world.locks) return
+    for (const runtime of world.pages.flatMap((page) => page.runtimes))
+      if (runtime.handles && runtime.locks === world.locks) runtime.wiped = true
   }
 
   /** The runtime loses its storage, as a reattach that finds another owner does. */
@@ -322,21 +450,32 @@ export class FakeRuntime implements LeaderRuntime {
   }
 
   private park(): boolean {
+    this.closeHandles()
     this.unlock()
     return true
   }
 
   private async reattach(): Promise<void> {
+    await this.page.beforeReattach
     if (this.release || this.disposed) return
-    if (await this.lock({ ifAvailable: true })) return
-    const loss = { reason: OwnerLossReason.Superseded, message: "Another page wrote the workspace" }
-    this.leave(loss)
-    throw new Error(loss.message)
+    const { world } = this.page
+    const cleared = this.locks !== world.locks
+    if (!cleared && (await this.lock({ ifAvailable: true }))) {
+      this.handles = true
+      return
+    }
+    // After a clear it finds no volume, or waits for the one a newer page holds open there.
+    const gone = cleared && world.storageHolder() === undefined
+    while (cleared && world.storageHolder() !== undefined && !this.disposed) await Bun.sleep(5)
+    if (this.disposed) throw new Error("The runtime was disposed while it waited for its volume")
+    const reason = gone ? OwnerLossReason.StorageLost : OwnerLossReason.Superseded
+    this.leave({ reason, message: "The storage is not the one this page left" })
+    throw new Error(reason)
   }
 
   /** Take the workspace lock as this page's kernel Worker. Answers whether it was granted. */
   private lock(options: { readonly ifAvailable?: boolean; readonly signal?: AbortSignal }) {
-    const { locks } = this.page.world
+    const { locks } = this
     const granted = Promise.withResolvers<boolean>()
     const held = Promise.withResolvers<void>()
     const request = locks.as(this.page.kernel, () =>

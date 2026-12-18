@@ -69,6 +69,7 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  nowait: { signal: 0, cancel: 0, stop: 0, answers: 0 },
   "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
@@ -116,10 +117,28 @@ const cases = {
   [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, refused: 0 },
   [signalWait]: { wait: 0 },
   [maskedWait]: { ppoll: 0 },
+  cpu: {
+    idle: 0,
+    busy: 0,
+    children: 0,
+    paused: 0,
+    killed: 0,
+    handler: 0,
+    exec: 0,
+    "exec-thread": 0,
+  },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, pipe2: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
+  restart: {
+    "read-usr1": 0,
+    "read-usr2": 0,
+    "write-usr1": 0,
+    "write-usr2": 0,
+    "ppoll-usr1": 0,
+    "ppoll-usr2": 0,
+  },
   "interrupted-waits": {
     interrupt: 0,
     restart: 0,
@@ -270,6 +289,14 @@ async function compile(directory: string, signal: AbortSignal) {
         mode: "committed",
         code: 0,
         stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
+    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
+    // mode never ends. musl, like the runtime's libc, cancels the read.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "restarting",
+        code: 0,
+        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
       })
     fixtures.push({ program, wasm, oracle })
   }

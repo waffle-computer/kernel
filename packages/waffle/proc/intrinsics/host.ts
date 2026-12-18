@@ -334,6 +334,10 @@ export function cryptoRandomUUID(): string {
 export const performanceNow = performance.now.bind(performance)
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)
+/** Only Node and Bun have it. */
+export const scheduleImmediate = (
+  globalThis as { setImmediate?: (callback: () => void) => unknown }
+).setImmediate?.bind(globalThis)
 export const scheduleInterval = globalThis.setInterval.bind(globalThis)
 export const cancelInterval = globalThis.clearInterval.bind(globalThis)
 
@@ -577,11 +581,4 @@ export function raceNativePromises<T>(a: Promise<T>, b: Promise<T>): Promise<T> 
     afterNativePromise(a, onResolve, onReject)
     afterNativePromise(b, onResolve, onReject)
   })
-}
-
-const settledPromise = Promise.resolve()
-/** Run a private callback in a later microtask without a guest-replaceable scheduler. */
-export function afterMicrotask(callback: () => void): void {
-  // A throwing callback surfaces as an unhandled rejection, as queueMicrotask would report it.
-  void apply(promiseThenMethod, settledPromise, [callback])
 }

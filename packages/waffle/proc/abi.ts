@@ -12,6 +12,7 @@ import {
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
+  dataViewSetBigInt64,
   dataViewSetInt32,
   dataViewSetUint32,
   objectFreeze,
@@ -103,9 +104,13 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
+import { microsToNs } from "../core/control/clock-ticks.js"
+import type { CpuClock } from "../core/control/cpu-clock.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
 
 const UNREGISTERED_JOB_WAIT_MS = 10
+/** `children_cpu_time` writes nanoseconds as a u64. */
+const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
 import { forgetHandlerError, leavesImport } from "../core/control/handler-error.js"
@@ -177,7 +182,11 @@ export interface ProcessService extends TimerService, LimitService {
    * `ProcessABIOptions.requestSpawn` overrides it. With neither, the guest's spawn returns ENOSYS.
    */
   requestSpawn?(parentPid: number, request: SpawnRequest): OwnerSpawnTicket
-  exec?(pid: number, request: ExecRequest): SharedArrayBuffer
+  /**
+   * Publish an exec. `threadCpuMicros` is the calling thread's time, which the new program's main
+   * thread inherits only if this exec wins the process.
+   */
+  exec?(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -361,6 +370,8 @@ export interface ProcessABIOptions {
   signalDispatcher?: SignalDispatcher
   /** Canonical `SIGPIPE` publisher invoked on broken pipe/socket writes returning `-EPIPE`. */
   raiseSigpipe?(): void
+  /** This image's CPU clocks, once it runs. */
+  cpuClock?(): CpuClock | undefined
   /** Optional worker liveness check wrapped around canonical signal handlers. */
   checkActive?(): void
 }
@@ -499,6 +510,8 @@ export class ProcessABI {
       thread_exit: () =>
         this.result(() => {
           if (this.childMode || !options.service.threadExit) return -NOSYS
+          // A joiner reads the process's time next, and a reply that is already there ends no stretch.
+          options.cpuClock?.()?.settle()
           return options.service.threadExit()
         }),
       parent_process_id: () => {
@@ -568,6 +581,10 @@ export class ProcessABI {
         this.result(() =>
           this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
         ),
+      children_cpu_time: (out) => {
+        const result = this.result(() => this.childrenCpuTime(out!))
+        return result < 0 ? -result : 0
+      },
       kill: (pid, signal) => this.result(() => this.killImport(pid!, signal!)),
       sigqueue: (pid, signal, value) =>
         this.result(() => this.sigqueueImport(pid!, signal!, value!)),
@@ -940,7 +957,8 @@ export class ProcessABI {
         atomicsNotify(wake, 0)
       })
       try {
-        const completion = this.options.service.exec(this.options.pid, request)
+        const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
+        const completion = this.options.service.exec(this.options.pid, request, threadCpuMicros)
         return this.waitExec(completion, wake)
       } finally {
         unregister()
@@ -1307,6 +1325,16 @@ export class ProcessABI {
   private transferHost(): TransferHost {
     return { fs: this.options.fs, raiseSigpipe: this.options.raiseSigpipe }
   }
+  /** A fork child that still runs in its parent's image has waited for no child. */
+  private childrenCpuTime(out: number): number {
+    const output = this.view(out, CPU_TIME_BYTES)
+    const clock = this.options.cpuClock?.()
+    if (!clock) return -NOSYS
+    const micros = this.childMode ? 0 : clock.childrenTime()
+    dataViewSetBigInt64(output, 0, microsToNs(micros), true)
+    return 0
+  }
+
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
     const word = wake ?? this.signalView.physicalInterrupt

@@ -101,6 +101,8 @@ the pipe's mutex:
 
 - While another thread reads the same end, a read can return early. Its bytes are still
   consecutive: it stops at the first byte the other thread took.
+  So with several reading threads, read until `EAGAIN` before waiting for an `EPOLLET` event: a
+  short read does not mean the pipe is empty.
 - Once more than one process has held the read end, or a FIFO's read end was opened again while a
   writer held it, a relay hands each reader its bytes. While a writer is still open, a read returns
   what the relay already delivered, which can be less than the pipe holds. After the last writer

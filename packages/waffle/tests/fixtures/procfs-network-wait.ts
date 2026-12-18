@@ -1,18 +1,19 @@
 import { NetHost } from "../../browser/net/host.js"
 import { NetRequestType } from "../../browser/net/protocol.js"
 import { RingReader } from "../../browser/net/ring.js"
-import { startWorkerClock } from "../../browser/worker/job-stop.js"
-import { OWNER_DOORBELL_BYTES } from "../../core/control/cells.js"
+import { startWorkerCpuClock } from "../../browser/worker/cpu-clock.js"
+import type { DirectoryHandle } from "../../proc/directory.js"
 
 interface Request {
   laneId: number
   lane: SharedArrayBuffer
   ring: SharedArrayBuffer
+  process: DirectoryHandle
   time: Int32Array
 }
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {
-  const { laneId, lane, ring, time } = data
+  const { laneId, lane, process, ring, time } = data
   const host = new NetHost(
     ring,
     (message) => {
@@ -21,21 +22,23 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
     undefined,
     { shared: true },
   )
-  const finish = startWorkerClock(
+  const now = () => Atomics.load(time, 0)
+  const clock = startWorkerCpuClock({
     lane,
     laneId,
-    new SharedArrayBuffer(OWNER_DOORBELL_BYTES),
-    undefined,
-    () => Atomics.load(time, 0),
-  )
+    process,
+    secondary: false,
+    now,
+    boot: { sinceBoot: now, bootEpochMs: 0 },
+  })
   try {
     host.connect("127.0.0.1", 8501)
-    // Run without a park or a tick report until the test releases this phase.
+    // Run without a park until the test releases this phase.
     while (Atomics.load(time, 1) === 0) continue
     const reader = new RingReader(ring)
     reader.wait(reader.generation(), -1)
   } finally {
-    finish()
+    clock.stop()
     host.dispose()
   }
 }

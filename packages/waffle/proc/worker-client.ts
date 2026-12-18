@@ -351,7 +351,7 @@ export class WorkerProcessClient {
       this.options.descriptors.closeUnlisted(fds)
     }
   }
-  exec(pid: number, request: ExecRequest): SharedArrayBuffer {
+  exec(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer {
     this.admitTransfer()
     if (workerProcessState(this.options.transport).processKind === "thread")
       throw new ProcessError(ProcessErrno.NOTSUP, "thread members cannot exec")
@@ -417,6 +417,7 @@ export class WorkerProcessClient {
           fds: snapshot.fds,
           ...(snapshot.exactDescriptors ? { exactDescriptors: true } : {}),
         },
+        threadCpuMicros,
         completion,
       })
     } catch (error) {
