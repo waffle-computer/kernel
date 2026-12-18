@@ -4,6 +4,7 @@ import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-wo
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
+  ensureStorageRoot,
   OpfsIoKind,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
@@ -89,8 +90,7 @@ async function clearWhileWaiting(volume: string, removal: WaitingRemoval): Promi
 }
 
 async function createVolumeFile(volume: string, file: string): Promise<void> {
-  const root = await navigator.storage.getDirectory()
-  const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  const disks = await (await ensureStorageRoot("OPFS test storage")).openDisks(true)
   const dir = await disks.getDirectoryHandle(volume, { create: true })
   await dir.getFileHandle(file, { create: true })
 }

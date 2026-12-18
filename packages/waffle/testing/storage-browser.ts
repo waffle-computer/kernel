@@ -4,7 +4,7 @@ import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -28,6 +28,7 @@ import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
   afterHandoff,
+  disksDirectory,
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
   withStorageCleanup,
@@ -366,7 +367,8 @@ async function remountAfterOpfsExit(
 
     releaseMeta = await holdOpfsFile(workspace(0), DISKFS_OPFS_META)
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
-    const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
+    const { disks } = (await findStorageRoot("OPFS test storage"))!
+    const metaPath = `${disks}/${workspace(0)}/${DISKFS_OPFS_META}`
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
       contention instanceof VfsError &&
@@ -632,14 +634,10 @@ async function removeAfterDispose(worker: string | URL): Promise<void> {
     await fs.sync()
     await fs.dispose()
     await api.remove(info.id)
-    const disks = await (
-      await navigator.storage.getDirectory()
-    ).getDirectoryHandle(DISKFS_OPFS_ROOT)
-    const left = await disks.getDirectoryHandle(info.id).then(
-      () => true,
-      () => false,
+    check(
+      !(await opfsVolumeDirectory(info.id)),
+      "Removal right after disposal left the volume directory",
     )
-    check(!left, "Removal right after disposal left the volume directory")
   } finally {
     await removeOpfsDirectoryEntry(info.id).catch(() => {})
   }
@@ -1057,7 +1055,7 @@ async function parkWhileGuestWrites(
  * engine refuses, as Chromium, Firefox and WebKit do while a sync handle is open under it.
  */
 async function removeLiveVolume(workspace: string): Promise<boolean> {
-  const disks = await (await navigator.storage.getDirectory()).getDirectoryHandle(DISKFS_OPFS_ROOT)
+  const disks = (await disksDirectory())!
   try {
     await disks.removeEntry(workspace, { recursive: true })
     return true

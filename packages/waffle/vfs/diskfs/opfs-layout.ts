@@ -1,4 +1,6 @@
+import { NodeKinds } from "../../core/node-kinds.js"
 import { MAX_EXTENT_ID } from "./format.js"
+import { domErrorName, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -24,11 +26,17 @@ export const OpfsIoKind = Object.freeze({
   CATALOG_FLUSH: "catalog-flush",
 } as const)
 
-/** Directory holding diskfs volumes in OPFS (`<root>/<workspace>`). */
+/**
+ * Directory holding diskfs volumes in OPFS (`<root>/<workspace>`). Storage made since the site's
+ * data was last cleared adds a random suffix to this and the next name; see `StorageRoot`.
+ */
 export const DISKFS_OPFS_ROOT = "waffle-disks"
 
 /** Sibling directory holding the two-slot OPFS workspace catalog (`slot-0.bin`, `slot-1.bin`). */
 export const WORKSPACE_CATALOG_DIR = "waffle-workspace-catalog"
+
+/** File in a suffixed `DISKFS_OPFS_ROOT` that marks it as elected. No workspace can have its name. */
+export const STORAGE_ROOT_MARK = "waffle-storage-root.mark"
 
 /**
  * Name prefix of the scratch file an OPFS I/O Worker creates in the OPFS root to learn how the
@@ -60,4 +68,177 @@ export function opfsExtentFileName(extent: number): string {
 export function isDiskfsOpfsExtentName(name: string): boolean {
   const id = DISKFS_OPFS_EXTENT.exec(name)?.[1]
   return id !== undefined && Number(id) <= MAX_EXTENT_ID
+}
+
+/** Attempts before a page gives up. Pages that get in each other's way try again at random times. */
+const MAX_ATTEMPTS = 100
+const ATTEMPT_RETRY_MS = 20
+
+/**
+ * What a call fails with when another page removes, or is busy with, the same candidate: Chromium
+ * says `NoModificationAllowedError` and Firefox `UnknownError` for some of these.
+ */
+const RACE_ERRORS: ReadonlySet<string | undefined> = new Set([
+  "NotFoundError",
+  "NoModificationAllowedError",
+  "InvalidModificationError",
+  "UnknownError",
+])
+
+/**
+ * The directories a site's volumes and workspace catalog live in now.
+ *
+ * In Chromium, clearing the site's data can leave a file's sync handle lock on its path until the
+ * browser restarts, with no file or page left. So storage made after a clear never reuses a path:
+ * both directories take one random suffix, chosen when the site has no storage. Storage from before
+ * the suffix existed has none, and stays where it is.
+ */
+export class StorageRoot {
+  /** Name of the directory that holds every volume, `<disks>/<workspace>`. */
+  readonly disks: string
+  /** Name of the directory that holds the two catalog slots. */
+  readonly catalog: string
+
+  constructor(
+    private readonly opfs: FileSystemDirectoryHandle,
+    private readonly suffix: string,
+  ) {
+    this.disks = `${DISKFS_OPFS_ROOT}${suffix}`
+    this.catalog = `${WORKSPACE_CATALOG_DIR}${suffix}`
+  }
+
+  /**
+   * The volumes' directory. One with a suffix exists from its election on: creating it here would
+   * bring back storage that was cleared meanwhile, beside the storage another page elected since.
+   */
+  openDisks(create: boolean): Promise<FileSystemDirectoryHandle> {
+    return this.opfs.getDirectoryHandle(this.disks, { create: create && this.suffix === "" })
+  }
+
+  openCatalog(create: boolean): Promise<FileSystemDirectoryHandle> {
+    return this.opfs.getDirectoryHandle(this.catalog, { create })
+  }
+}
+
+/** The site's storage root, or undefined while it has none. Writes nothing. */
+export function findStorageRoot(context: string): Promise<StorageRoot | undefined> {
+  return pastRaces(async () => {
+    const opfs = await requireOpfsRoot(context)
+    return { value: await electedRoot(opfs, await listRoots(opfs)) }
+  })
+}
+
+/**
+ * The site's storage root, elected if it has none. Pages that elect at the same moment end with the
+ * same root, without a lock: after Chromium clears a site's data, old and new pages no longer see
+ * each other's Web Locks.
+ *
+ * A page creates a candidate, removes every other candidate, and only then marks its own with a file
+ * in it. The browser refuses to remove a directory that holds a file, and to create a file in one
+ * that is gone. Of two candidates, the page that created the later one finds the earlier one in its
+ * listing. It can mark its own only after removing the earlier one, which then can never be marked.
+ * So no two candidates are ever both marked.
+ */
+export function ensureStorageRoot(context: string): Promise<StorageRoot> {
+  return pastRaces(async () => {
+    const opfs = await requireOpfsRoot(context)
+    const root = (await electedRoot(opfs, await listRoots(opfs))) ?? (await proposeRoot(opfs))
+    return { value: root }
+  })
+}
+
+/** Run `attempt` until no other page gets in its way, then answer its value. */
+async function pastRaces<T>(attempt: () => Promise<{ readonly value: T }>): Promise<T> {
+  let failure: unknown
+  for (let count = 0; count < MAX_ATTEMPTS; count++) {
+    try {
+      return (await resolveForOpen(DISKFS_OPFS_ROOT, attempt)).value
+    } catch (error) {
+      if (!RACE_ERRORS.has(domErrorName(error))) throw error
+      failure = error
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.random() * ATTEMPT_RETRY_MS))
+  }
+  throw failure
+}
+
+interface FoundRoots {
+  /** Whether there is storage from before roots had a suffix. */
+  readonly unsuffixed: boolean
+  /** Suffix of every candidate and elected root, in name order. */
+  readonly suffixes: readonly string[]
+}
+
+interface ListedDirectory {
+  entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
+}
+
+async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
+  const suffixes: string[] = []
+  let unsuffixed = false
+  for await (const [name, { kind }] of (opfs as unknown as ListedDirectory).entries()) {
+    if (kind !== NodeKinds.DIRECTORY) continue
+    if (name === DISKFS_OPFS_ROOT || name === WORKSPACE_CATALOG_DIR) unsuffixed = true
+    else if (name.startsWith(`${DISKFS_OPFS_ROOT}-`))
+      suffixes.push(name.slice(DISKFS_OPFS_ROOT.length))
+  }
+  return { unsuffixed, suffixes: suffixes.toSorted() }
+}
+
+/**
+ * The marked root. One with a suffix wins over one without: only a page still running an older
+ * Waffle makes the latter beside it.
+ */
+async function electedRoot(
+  opfs: FileSystemDirectoryHandle,
+  { unsuffixed, suffixes }: FoundRoots,
+): Promise<StorageRoot | undefined> {
+  for (const suffix of suffixes) {
+    if (await isMarked(opfs, suffix)) return new StorageRoot(opfs, suffix)
+  }
+  return unsuffixed ? new StorageRoot(opfs, "") : undefined
+}
+
+async function isMarked(opfs: FileSystemDirectoryHandle, suffix: string): Promise<boolean> {
+  try {
+    const dir = await opfs.getDirectoryHandle(`${DISKFS_OPFS_ROOT}${suffix}`, { create: false })
+    await dir.getFileHandle(STORAGE_ROOT_MARK, { create: false })
+    return true
+  } catch (error) {
+    if (domErrorName(error) === "NotFoundError") return false
+    throw error
+  }
+}
+
+/** Elect a new root. Fails with one of `RACE_ERRORS` when another page's candidate got in the way. */
+async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot> {
+  const suffix = `-${crypto.randomUUID()}`
+  const proposed = new StorageRoot(opfs, suffix)
+  const dir = await opfs.getDirectoryHandle(proposed.disks, { create: true })
+  try {
+    const { suffixes } = await listRoots(opfs)
+    for (const other of suffixes) if (other !== suffix) await removeCandidate(opfs, other)
+    await dir.getFileHandle(STORAGE_ROOT_MARK, { create: true })
+    if (await isMarked(opfs, suffix)) return proposed
+    throw new DOMException("Another page removed this candidate", "NotFoundError")
+  } catch (error) {
+    // Out of the others' way. A candidate that is marked after all stays, and the next try finds it.
+    await opfs.removeEntry(proposed.disks).catch(() => {})
+    throw error
+  }
+}
+
+/**
+ * Remove another page's candidate. Fails when it is marked or its page is using it. One that holds
+ * something but no mark is what a page left that wrote after a clear took its root: no page elects
+ * that again, so it stays and is ignored.
+ */
+async function removeCandidate(opfs: FileSystemDirectoryHandle, suffix: string): Promise<void> {
+  try {
+    await opfs.removeEntry(`${DISKFS_OPFS_ROOT}${suffix}`)
+  } catch (error) {
+    if (domErrorName(error) === "NotFoundError") return
+    if (domErrorName(error) !== "InvalidModificationError" || (await isMarked(opfs, suffix)))
+      throw error
+  }
 }

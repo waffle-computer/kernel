@@ -3,6 +3,7 @@ import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import {
   OpfsIoKind,
+  DISKFS_OPFS_ROOT,
   WORKSPACE_CATALOG_DIR,
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
@@ -81,7 +82,10 @@ test("workspaces.create() in an origin a stale handle broke rejects STORAGE_REST
   expect(error).toBeInstanceOf(VfsError)
   expect(error).toMatchObject({
     code: VfsErrorCode.StorageRestartRequired,
-    detail: { name: "InvalidStateError", file: WORKSPACE_CATALOG_DIR },
+    detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
+  })
+  expect(await rejection(workspaces().list())).toMatchObject({
+    code: VfsErrorCode.StorageRestartRequired,
   })
 })
 

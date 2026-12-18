@@ -70,6 +70,19 @@ test("never syncs on hidden, yet still tries to park for the back/forward cache"
   expect(calls).toEqual(["checkpoint", "checkpoint", "park", "reattach"])
 })
 
+test("a page focused again checks its storage, and parks or reattaches nothing", () => {
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const open = participant(StorageParkPolicy.Never)
+  const starting = participant(StorageParkPolicy.Never, { starting: true })
+  const { observing, heard } = observer()
+  lifecycle.watch(open.filesystem)
+  lifecycle.watch(starting.filesystem)
+  lifecycle.observe(observing)
+  page.emit(PageSignal.Focused)
+  expect([open.calls, starting.calls, heard]).toEqual([["check"], [], []])
+})
+
 test("auto without a DOM never parks on hidden", () => {
   const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)

@@ -235,6 +235,7 @@
           "tests/fixtures/{preopen-node,signal-step,wasi-command}-host.ts",
           "tests/fixtures/{diagnostic,start-failure}-public.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
+          "tests/storage-root-election-worker.ts",
           "tests/network-{failure,growth,resource,signal}-control.ts",
           "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the

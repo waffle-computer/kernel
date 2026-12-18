@@ -1,0 +1,289 @@
+/**
+ * Clears the site's data under open pages the way a browser does, and checks that a page loaded
+ * afterwards always gets a working filesystem, without a browser restart. One profile on disk
+ * carries a whole run, because Chromium keeps the locks a clear leaves behind until it restarts.
+ */
+import { resolve } from "node:path"
+import type { BrowserContext, Page } from "playwright"
+import { navigateTestPage } from "../testing/browser-navigation.js"
+import {
+  BrowserRunnerLifecycle,
+  browserBundle,
+  engines,
+} from "../testing/browser-runner-lifecycle.js"
+import { within } from "../testing/storage-runner-request.js"
+import { CLEAR_SITE_DATA_PATH } from "../testing/storage-navigation-diagnostics.js"
+import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { PresenceRole } from "../vfs/ownership/presence.js"
+import { withEngineContext } from "./fixtures/engine-context.js"
+import {
+  assert,
+  assertOutdated,
+  electedLeader,
+  joinNamed,
+  openReadyPage,
+  type PageHandle,
+  read,
+  servePresencePages,
+  snapshot,
+  waitFor,
+  waitForModule,
+  waitForSettled,
+  write,
+} from "./fixtures/presence-browser-pages.js"
+import { verifyElections } from "./fixtures/storage-root-election.js"
+
+/** What a Chromium clear deletes, as `Storage.clearDataForOrigin` takes it. */
+const CHROMIUM_CLEARS = Object.freeze({
+  "files only": "file_systems",
+  /** What the developer tools' "Clear site data" button sends. */
+  "developer tools":
+    "cookies,file_systems,indexeddb,local_storage,shader_cache,websql,service_workers,cache_storage,interest_groups,shared_storage,storage_buckets",
+  "every type": "all",
+})
+
+/** Hang cap for one clear, and for closing one page. */
+const CLEAR_CAP_MS = 90_000
+
+type EngineName = keyof typeof engines
+type Clear = (context: BrowserContext, page: Page, origin: string) => Promise<void>
+
+/** A clear that a response header asks for, which every engine carries out. */
+const clearByHeader: Clear = async (_context, page) => {
+  const status = await page.evaluate(
+    async (path) => (await fetch(path)).status,
+    CLEAR_SITE_DATA_PATH,
+  )
+  assert(status === 200, `The clearing response had status ${status}`)
+}
+
+const clearByDevTools =
+  (storageTypes: string): Clear =>
+  async (context, page, origin) => {
+    const cdp = await context.newCDPSession(page)
+    await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes })
+    await cdp.detach()
+  }
+
+/** Every case opens the same workspace, so a path left locked by one fails the next. */
+const WORKSPACE = "cleared-site"
+
+interface Site {
+  readonly context: BrowserContext
+  readonly origin: string
+  clear(page: Page): Promise<void>
+}
+
+function closePage(page: Page): Promise<void> {
+  return within(page.close(), CLEAR_CAP_MS, "closing a page")
+}
+
+async function lead(page: Page): Promise<Page> {
+  await joinNamed(page, WORKSPACE)
+  await waitForSettled(page, PresenceRole.Leader)
+  return page
+}
+
+async function openLeader({ context, origin }: Site): Promise<Page> {
+  return lead(await openReadyPage(context, origin))
+}
+
+async function reload({ origin }: Site, page: Page): Promise<Page> {
+  await navigateTestPage(page, origin)
+  return waitForModule(page)
+}
+
+/** `page` leads an empty workspace, writes to it, and a page opened later finds the file. */
+async function assertUsable(site: Site, page: Page, what: string): Promise<void> {
+  const left = await read(page, "/before.txt").catch(() => undefined)
+  assert(left === undefined, `${what}: the cleared file is still there`)
+  await write(page, "/after.txt", what)
+  await closePage(page)
+  const later = await openLeader(site)
+  const kept = await read(later, "/after.txt")
+  assert(kept === what, `${what}: a later page read ${JSON.stringify(kept)}`)
+  await closePage(later)
+}
+
+/** The user comes back to `page` from the browser's settings or another window. */
+function focus(page: Page): Promise<boolean> {
+  return page.evaluate(() => dispatchEvent(new Event("focus")))
+}
+
+/**
+ * The user's report: the data is cleared while the page is open and writing, then reloaded.
+ * Firefox finishes the clear only once the page let its files go, which it does when focused.
+ */
+async function busyThenReloaded(site: Site): Promise<void> {
+  const page = await openLeader(site)
+  await write(page, "/before.txt", "before")
+  await page.evaluate(() => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.churn())
+  let cleared = false
+  const clearing = site.clear(page).then(() => {
+    cleared = true
+  })
+  const focusing = waitFor(
+    page,
+    () => focus(page),
+    () => cleared,
+    "the clear ends",
+  )
+  await Promise.all([clearing, focusing])
+  await focus(page)
+  await assertOutdated(page, 1, "The busy page")
+  await assertUsable(site, await leadOrClearAgain(site, page), "busy, reloaded")
+}
+
+/**
+ * `page`, reloaded, leads. When the clear met one of the old page's calls halfway, Chromium fails
+ * every OPFS create of the site afterwards, which a second clear ends.
+ */
+async function leadOrClearAgain(site: Site, page: Page): Promise<Page> {
+  await joinNamed(await reload(site, page), WORKSPACE)
+  const { state, error } = await waitFor(
+    page,
+    () => snapshot(page),
+    (seen) => seen.state.role === PresenceRole.Leader || seen.state.role === PresenceRole.Ended,
+    "the reloaded page leads or fails",
+  )
+  if (state.role === PresenceRole.Leader) return page
+  assert(error?.includes("data is cleared again"), `The reloaded page did not lead: ${error}`)
+  console.log("The clear broke the site's OPFS; clearing it again")
+  await site.clear(page)
+  return lead(await reload(site, page))
+}
+
+/** A tab opened after the clear leads, although an idle tab from before it still led. */
+async function openedBesideOldTab(site: Site): Promise<void> {
+  const old = await openLeader(site)
+  await write(old, "/before.txt", "before")
+  await site.clear(old)
+  const page = await openLeader(site)
+  await assertOutdated(old, 1, "The old tab")
+  await assertUsable(site, page, "beside an old tab")
+  await closePage(old)
+}
+
+async function closedThenReopened(site: Site): Promise<void> {
+  const page = await openLeader(site)
+  await write(page, "/before.txt", "before")
+  await site.clear(page)
+  await closePage(page)
+  await assertUsable(site, await openLeader(site), "closed, reopened")
+}
+
+/**
+ * Both open tabs say their storage is gone and ask for a reload, the leader once its window gets
+ * the focus back. Reloaded, one leads and the other follows it.
+ */
+async function leaderAndFollower(site: Site): Promise<void> {
+  const leader = await openLeader(site)
+  await write(leader, "/before.txt", "before")
+  const follower = await openReadyPage(site.context, site.origin)
+  await joinNamed(follower, WORKSPACE)
+  await waitForSettled(follower, PresenceRole.Follower)
+  await site.clear(leader)
+  await focus(leader)
+  await assertOutdated(leader, 1, "The old leader")
+  await assertOutdated(follower, 0, "The old follower")
+  const pages = [await reload(site, leader), await reload(site, follower)]
+  await Promise.all(pages.map((page) => joinNamed(page, WORKSPACE)))
+  const elected = await electedLeader(pages)
+  await closePage(pages.find((page) => page !== elected)!)
+  await assertUsable(site, elected, "two tabs")
+}
+
+/** A second clear, once right after the first and once under the storage made since. */
+async function clearedTwice(site: Site): Promise<void> {
+  const page = await openLeader(site)
+  await write(page, "/before.txt", "before")
+  await site.clear(page)
+  await site.clear(page)
+  await lead(await reload(site, page))
+  await write(page, "/before.txt", "before")
+  await site.clear(page)
+  await assertUsable(site, await lead(await reload(site, page)), "cleared twice")
+}
+
+const CASES = [
+  busyThenReloaded,
+  closedThenReopened,
+  openedBesideOldTab,
+  leaderAndFollower,
+  clearedTwice,
+]
+
+/** Give the site the storage an earlier Waffle made, which has no suffix in its name. */
+async function makeUnsuffixedRoot({ context, origin }: Site): Promise<void> {
+  const page = await openReadyPage(context, origin)
+  await page.evaluate(async (name) => {
+    await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true })
+  }, DISKFS_OPFS_ROOT)
+  await closePage(page)
+}
+
+async function verifyClear(
+  lifecycle: BrowserRunnerLifecycle,
+  origin: string,
+  engine: EngineName,
+  name: string,
+  clear: Clear,
+): Promise<void> {
+  const profile = await lifecycle.directory(lifecycle.scratch, `${engine}-cleared-site-`)
+  const context = await lifecycle.persistent(engine, profile)
+  const site: Site = {
+    context,
+    origin,
+    clear: (page) => within(clear(context, page, origin), CLEAR_CAP_MS, "clearing the site"),
+  }
+  try {
+    await makeUnsuffixedRoot(site)
+    for (const run of CASES) {
+      const started = performance.now()
+      await run(site).catch((error: unknown) => {
+        throw new Error(`${engine}, ${name}, ${run.name}`, { cause: error })
+      })
+      const seconds = ((performance.now() - started) / 1000).toFixed(1)
+      console.log(`PASS ${engine}: cleared by ${name}, ${run.name} (${seconds} s)`)
+    }
+  } finally {
+    await lifecycle.closeContext(context)
+    await lifecycle.removeDirectory(profile)
+  }
+}
+
+async function runEngine(
+  lifecycle: BrowserRunnerLifecycle,
+  origin: string,
+  engine: EngineName,
+): Promise<void> {
+  await withEngineContext(lifecycle, engine, "election", async (context, browser) => {
+    const page = await openReadyPage(context, origin)
+    const elections = await verifyElections(page, ELECTION_WORKER)
+    console.log(`PASS ${engine} ${browser.version()}: ${elections} storage root elections agree`)
+  })
+  await verifyClear(lifecycle, origin, engine, "response header", clearByHeader)
+  if (engine !== "chromium") return
+  for (const [name, types] of Object.entries(CHROMIUM_CLEARS))
+    await verifyClear(lifecycle, origin, engine, name, clearByDevTools(types))
+}
+
+const ELECTION_WORKER = "/election-worker.js"
+
+async function main(args: readonly string[]): Promise<void> {
+  const selected = (args.length ? args : ["chromium"]) as EngineName[]
+  for (const name of selected) if (!(name in engines)) throw new Error(`Unknown browser: ${name}`)
+  const lifecycle = new BrowserRunnerLifecycle()
+  try {
+    await lifecycle.init()
+    const worker = resolve(import.meta.dir, "storage-root-election-worker.ts")
+    const origin = await servePresencePages(lifecycle, {
+      [ELECTION_WORKER]: await browserBundle(worker),
+    })
+    for (const engine of selected) await runEngine(lifecycle, origin, engine)
+  } finally {
+    await lifecycle.close()
+  }
+}
+
+if (import.meta.main) await main(process.argv.slice(2))

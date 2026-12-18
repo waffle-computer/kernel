@@ -1,7 +1,7 @@
 /**
  * The page lifecycle for persistent filesystems and workspace presence: the one place that listens
- * for `visibilitychange`, `pagehide` and `pageshow` on their behalf. Loaded only by a filesystem
- * whose root is a persistent OPFS volume, or by presence.
+ * for `visibilitychange`, `pagehide`, `pageshow` and `focus` on their behalf. Loaded only by a
+ * filesystem whose root is a persistent OPFS volume, or by presence.
  */
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 
@@ -26,6 +26,8 @@ export const PageSignal = Object.freeze({
   Stashed: "stashed",
   /** `pageshow` from the back/forward cache. */
   Restored: "restored",
+  /** The window's `focus`: the user is back from another window, the browser's own UI included. */
+  Focused: "focused",
 } as const)
 export type PageSignal = (typeof PageSignal)[keyof typeof PageSignal]
 
@@ -133,12 +135,20 @@ export class PageLifecycle {
   }
 
   /**
-   * Have every registered filesystem read whether its storage is still its own. Observers hear of
-   * one that lost it.
+   * Have every registered filesystem that is open read whether its storage is still its own, and
+   * answer whether some are open and none found it gone. Observers hear of one that lost it.
    */
-  checkStorage(): void {
-    for (const participant of this.participants.keys())
-      if (!participant.starting()) participant.check().catch(ignore)
+  async checkStorage(): Promise<boolean> {
+    const open = Array.from(this.participants.keys()).filter((each) => !each.starting())
+    const intact = await Promise.all(
+      open.map((each) =>
+        each.check().then(
+          () => true,
+          () => false,
+        ),
+      ),
+    )
+    return intact.length > 0 && intact.every(Boolean)
   }
 
   /**
@@ -180,6 +190,11 @@ export class PageLifecycle {
   }
 
   private apply(signal: PageSignal): void {
+    // The browser's dialogs and developer tools clear a site's data without hiding its page.
+    if (signal === PageSignal.Focused) {
+      void this.checkStorage()
+      return
+    }
     this.storageSignal(signal)
     if (signal !== PageSignal.Hidden && signal !== PageSignal.Visible) return
     const visible = signal === PageSignal.Visible
@@ -273,6 +288,7 @@ function pageSource(): PageLifecycleSource {
       addEventListener("pageshow", (event) => {
         if (fromBackForwardCache(event)) listener(PageSignal.Restored)
       })
+      addEventListener("focus", () => listener(PageSignal.Focused))
     },
   }
 }

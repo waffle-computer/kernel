@@ -10,7 +10,7 @@ export interface StorageErrorDetail {
   /** The `DOMException` name, such as `NoModificationAllowedError`. */
   readonly name: string
   readonly message: string
-  /** The OPFS path the failed operation targeted, such as `waffle-disks/<workspace>/meta`. */
+  /** The OPFS path the failed operation targeted, such as `waffle-disks-<suffix>/<workspace>/meta`. */
   readonly file: string
 }
 
