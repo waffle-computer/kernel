@@ -296,7 +296,7 @@ test("a storage check changes nothing, fails while parked, and finds storage tha
 
   page.emit(PageSignal.Hidden)
   await parked(fs)
-  await expect(fs.host.checkStorage()).rejects.toThrow()
+  expect(await rejection(fs.host.checkStorage())).toMatchObject({ errno: Errno.EIO })
   page.emit(PageSignal.Visible)
   await unparked(fs)
   await fs.host.checkStorage()
@@ -325,7 +325,7 @@ test("a check or a park whose read of meta fails once carries on with the storag
   }
 
   failOnce()
-  await expect(fs.host.checkStorage()).rejects.toThrow()
+  expect(await rejection(fs.host.checkStorage())).toMatchObject({ errno: Errno.EIO })
   failOnce()
   page.emit(PageSignal.Hidden)
   await parked(fs)
