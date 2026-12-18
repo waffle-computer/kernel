@@ -245,6 +245,21 @@ test("a page whose lock query misses a live leader yields to its here after one 
   expect(origin.storageHolder()).toBe(a.kernel)
 })
 
+test("a first visit whose query answers after its last probe went out sends no second one", async () => {
+  const origin = new PresenceWorld({ led: false })
+  worlds.push(origin)
+  const { locks, asked } = heldQueries()
+  const a = origin.open("a", { locks })
+  origin.channels.hold(a)
+  await until(() => a.probes === 2, "a sends its last probe")
+  asked[0]!.resolve(NOTHING_HELD)
+  await Bun.sleep(SETTLE_MS)
+  expect(a.probes).toBe(2)
+  origin.channels.release(a)
+  await leads(a)
+  expect(origin.channels.openChannels(a)).toBe(1)
+})
+
 test("leave() while the query is pending: its answer starts nothing", async () => {
   const origin = world()
   const { locks, asked } = heldQueries()
