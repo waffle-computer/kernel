@@ -15,6 +15,8 @@ const PIPE_BUF = 4096
 const CAPACITY = 65_536
 /** Not a power of two, so a lost, repeated or swapped page shows. */
 const PERIOD = 251
+/** A pipeful from any place in the period. */
+const PATTERN = Uint8Array.from({ length: PERIOD + CAPACITY }, (_, at) => at % PERIOD)
 
 const teardown: (() => void)[] = []
 afterEach(() => {
@@ -29,7 +31,8 @@ class Bytes {
     return this.sent - this.received
   }
   next(size: number): Uint8Array {
-    return Uint8Array.from({ length: size }, (_, at) => (this.sent + at) % PERIOD)
+    const from = this.sent % PERIOD
+    return PATTERN.slice(from, from + size)
   }
   write(writer: PipeEndpoint, size: number): number {
     const count = writer.tryWrite([this.next(size)])
@@ -216,7 +219,7 @@ function dieReopening(pipe: PipeController, pids: readonly number[], then: () =>
 
 /** A writer that opens now and fills the pipe until a write is refused, or nothing if every slot is
  * busy or the pipe still has room. */
-function fullAfterOpening(shared: SharedPipe, bytes: Bytes): PipeEndpoint | undefined {
+function fullAfterOpening(shared: SharedPipe): PipeEndpoint | undefined {
   const cell = () => new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   let writer: PipeEndpoint
   try {
@@ -224,7 +227,7 @@ function fullAfterOpening(shared: SharedPipe, bytes: Bytes): PipeEndpoint | unde
   } catch {
     return undefined
   }
-  while (bytes.write(writer, PIPE_BUF) > 0);
+  while (writer.tryWrite([PATTERN.subarray(0, PIPE_BUF)]) > 0);
   return writer.readiness().writable ? undefined : writer
 }
 
@@ -263,10 +266,10 @@ describe("pages that drained writers keep", () => {
   // With nothing to deliver, the sweep is the only thing that can tell the writer.
   test("wake a writer that found the pipe full at any step of the turn that frees them", () => {
     let freed = 0
+    const realm = new PipeRealm()
     for (let step = 1, reached = true; reached; step++) {
       reached = false
-      const realm = new PipeRealm()
-      const { pipe, busy, idle, bytes } = idleWriters(realm)
+      const { pipe, busy, idle } = idleWriters(realm)
       for (const writer of idle.concat(busy)) writer.close()
       const shared = new SharedPipe(pipe.sharedHandle())
       let late: PipeEndpoint | undefined
@@ -276,14 +279,16 @@ describe("pages that drained writers keep", () => {
         (n) => {
           if (n !== step) return
           reached = true
-          late = fullAfterOpening(shared, bytes)
+          late = fullAfterOpening(shared)
           if (late) seen = Atomics.load(late.notification, 0)
         },
         () => pipe.pumpRelay(),
       )
-      if (!late?.readiness().writable) continue
-      freed++
-      expect(Atomics.load(late.notification, 0)).not.toBe(seen)
+      if (late?.readiness().writable) {
+        freed++
+        expect(Atomics.load(late.notification, 0)).not.toBe(seen)
+      }
+      pipe.dispose()
     }
     expect(freed).toBeGreaterThan(0)
   })
