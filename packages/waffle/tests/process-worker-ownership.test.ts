@@ -1584,7 +1584,7 @@ test("a host consuming claim rejects a Worker that wins after host observation",
       raced = true
       expect(f.root.wait(1, pid)?.code).toBe(8)
     }
-    return true
+    return 0
   })
   try {
     expectErrno(() => f.supervisor.reap(1, pid), 12)
