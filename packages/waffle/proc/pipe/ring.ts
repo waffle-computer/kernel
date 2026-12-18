@@ -723,8 +723,9 @@ export class Ring {
   private publicationCell?: BigInt64Array
   private consumptionMapped = 0
   private consumptionCell?: BigInt64Array
-  /** The registry's cell words, for validating loads without a call into the registry. */
-  private readonly cellWords?: Int32Array
+  /** The registry's cell words, for validating loads without a call into the registry. `cursor`
+   * renews them with each mapping it caches, so they cover every mapped cell. */
+  private cellWords?: Int32Array
   readonly epoch: BigInt64Array
   private readonly reservation: BigInt64Array
   readonly capacity: number
@@ -754,7 +755,6 @@ export class Ring {
     this.demand = new Int32ArrayConstructor(buffer, offset + 32, 1)
     this.epoch = new BigInt64ArrayConstructor(buffer, offset + RING_EPOCH_AT, 1)
     this.reservation = new BigInt64ArrayConstructor(buffer, offset + 40, 1)
-    this.cellWords = registry?.cellWords
     this.capacity = space.capacity
     this.recordCapacity = records(space.capacity)
     this.atomicBytes = mathMin(PIPE_BUF, space.capacity)
@@ -956,18 +956,24 @@ export class Ring {
       return
     }
   }
+  /** Map a registry cell: its cursor, and cell words that reach it. */
+  private mapCell(ref: number): BigInt64Array {
+    const cell = this.registry!.canonical(ref)
+    this.cellWords = this.registry!.cellWords(ref & CELL_INDEX)
+    return cell
+  }
   /** Raw cursor for a mapping word from `hold`: the registry cell, or the local cursor. */
   private cursor(at: 0 | 1, mapped: number): BigInt64Array {
     if (mapped <= 0) return at ? this.localConsumed : this.localPublished
     if (at === 0) {
       if (this.publicationMapped !== mapped) {
-        this.publicationCell = this.registry!.canonical(mapped - 1)
+        this.publicationCell = this.mapCell(mapped - 1)
         this.publicationMapped = mapped
       }
       return this.publicationCell!
     }
     if (this.consumptionMapped !== mapped) {
-      this.consumptionCell = this.registry!.canonical(mapped - 1)
+      this.consumptionCell = this.mapCell(mapped - 1)
       this.consumptionMapped = mapped
     }
     return this.consumptionCell!
