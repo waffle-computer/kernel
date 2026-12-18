@@ -430,11 +430,18 @@ export class WorkerProcessBroker {
     const key = `${workerProcessDirectoryId(transport)}:${transport.pid}`
     this.queued.set(key, transport)
     this.trace(transport, "queued")
-    const pending = this.spawn(transport, request, receipt).finally(() => this.queued.delete(key))
-    const tracked = pending.catch((error) => this.report(error))
+    const settled = this.spawn(transport, request, receipt).finally(() => this.queued.delete(key))
+    const tracked = settled.then(
+      (refusal) => {
+        if (refusal && !refusal.ended) this.report(refusal.error)
+      },
+      (error) => this.report(error),
+    )
     this.spawning.add(tracked)
     void tracked.finally(() => this.spawning.delete(tracked))
-    return pending
+    return settled.then((refusal) => {
+      if (refusal) throw refusal.error
+    })
   }
   /**
    * One turn on the shared admission queue. A spawn's turns never wait on its attach or its
@@ -780,13 +787,14 @@ export class WorkerProcessBroker {
    * Two short turns around the receipt's attach. The first refuses at once a child whose
    * gate is already closed, publishing the refusal before its attach settles; the second
    * rechecks the gate and registers the child synchronously. A refusal's rollback, quiesce
-   * and confirmation run off the queue, and confirm the child only after its cleanup.
+   * and confirmation run off the queue, and confirm the child only after its cleanup. Returns
+   * the refusal once its cleanup finished, and rejects when that cleanup failed.
    */
   private async spawn(
     transport: WorkerProcessTransport,
     request: SpawnRequest,
     receipt: SpawnReceipt,
-  ): Promise<void> {
+  ): Promise<SpawnRefusal | undefined> {
     const early = await this.turn(() => this.spawnGate(transport, receipt))
     if (early) return this.refused(early)
     let attachFailure: { readonly error: unknown } | undefined
@@ -798,7 +806,7 @@ export class WorkerProcessBroker {
       )
     }
     const late = await this.turn(() => this.registerSpawn(transport, request, receipt))
-    if (late) return this.refused(late)
+    return late && this.refused(late)
   }
   /** The first turn: undefined when the child may wait for its attach. */
   private async spawnGate(
@@ -951,6 +959,7 @@ export class WorkerProcessBroker {
   ): SpawnRefusal {
     this.trace(transport, "rejected", reason)
     const state = workerProcessState(transport)
+    const ended = this.endedBeforeLaunch(transport)
     const ready = Promise.withResolvers<void>()
     ready.promise.catch(() => {})
     this.pendingAdmittedCleanup.add(state.pid)
@@ -959,7 +968,12 @@ export class WorkerProcessBroker {
       this.rejectAdmitted(transport, error, codec, receipt, ready, finalizer),
     )
     cleanup.catch(() => {})
-    return { error, cleanup }
+    return { error, ended, cleanup }
+  }
+  /** Whether a kill or its command's stop got to this child first. A refusal then is expected. */
+  private endedBeforeLaunch(transport: WorkerProcessTransport): boolean {
+    if (readOutcome(workerProcessState(transport).signals.outcome)) return true
+    return this.options.commandStopped?.(transport) ?? false
   }
   /**
    * Publish an unadmitted child's refusal inside a turn, and start its cleanup without holding
@@ -975,6 +989,8 @@ export class WorkerProcessBroker {
   ): SpawnRefusal {
     this.trace(transport, "rejected", reason)
     const state = workerProcessState(transport)
+    // Read before the refusal claims the outcome for itself.
+    const ended = this.endedBeforeLaunch(transport)
     const finalizer =
       existingFinalizer ?? this.createFinalizer(transport, state.pid, receipt).finalizer
     const rejected: RejectedCleanup = {
@@ -994,11 +1010,11 @@ export class WorkerProcessBroker {
       this.rejectSpawn(transport, codec, receipt, rejected),
     )
     cleanup.catch(() => {})
-    return { error, cleanup }
+    return { error, ended, cleanup }
   }
-  private async refused(refusal: SpawnRefusal): Promise<never> {
+  private async refused(refusal: SpawnRefusal): Promise<SpawnRefusal> {
     await refusal.cleanup
-    throw refusal.error
+    return refusal
   }
   private registerPipeRevocations(
     supervisor: ProcessSupervisor,

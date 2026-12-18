@@ -1256,8 +1256,8 @@ export class ProcessFdTable {
     }
   }
 
-  getFdFlags(fd: number): number {
-    return this.require(fd).cloexec ? FD_FLAG_CLOEXEC : 0
+  getFdFlags(fd: number, expectedIncarnation?: number, call?: DescriptorBorrow): number {
+    return this.requireGrant(fd, undefined, expectedIncarnation, call).cloexec ? FD_FLAG_CLOEXEC : 0
   }
 
   /**

@@ -157,7 +157,7 @@ test.each([
     const command = await launch.start(source)
     await eventually(() => launch.pipes.length, 1)
     const ring = launch.pipes[0]!
-    await eventually(() => Atomics.load(ring.sequence, 0) >= 2n, true)
+    await eventually(() => Atomics.load(ring.sources.sequence, 0) >= 2n, true)
     expect(ring.queued()).toBe(CAPACITY)
     launch.images.signal(GO)
     await eventually(() => word(READY), 1)

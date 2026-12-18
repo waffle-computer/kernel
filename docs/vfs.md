@@ -320,8 +320,8 @@ references are the FIFO's reader and writer counts, and the node keeps how many 
 writers have ever arrived. A blocking `O_RDONLY` waits until a writer arrives and a blocking
 `O_WRONLY` until a reader does; a reader or writer already open counts, and so does one parked on
 the other side, so an opener that arrives and leaves again still releases it. A handled signal ends
-the wait with `EINTR`, or restarts it when every handler is `SA_RESTART`, unless the partner already
-arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
+the wait with `EINTR`, or restarts it when the first handler that runs is `SA_RESTART`, unless the
+partner already arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
 fails with `ENXIO` before any pipe is made, `O_RDONLY | O_NONBLOCK` opens alone and polls without a
 hangup until a writer arrives, and `O_RDWR` never waits. Every lane, the opener's included, reaches
 a FIFO end with `ENDPOINT_IO`. When the last end closes the pipe retires, and its unread bytes go

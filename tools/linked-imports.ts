@@ -66,10 +66,10 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["posix-modes"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sync umask",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sem_attach sem_detach sem_getvalue sem_post sem_wait sync umask",
       runtime_net: "bind socket",
       runtime_proc:
-        "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of signal signal_mask spawn tty_ioctl tty_openpt wait_job",
+        "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of process_id signal signal_mask spawn tty_ioctl tty_openpt wait_job",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_rename path_symlink path_unlink_file poll_oneoff proc_exit random_get",
     },
@@ -404,8 +404,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-fork-limits"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc:
-        "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
+      runtime_proc: "clock_nanosleep exec fork_begin fork_exit fork_restore prlimit signal waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_write poll_oneoff proc_exit",
     },
@@ -441,7 +440,8 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["thread-signal-mask"],
     {
       runtime_fs: "cwd_route getcwd",
-      runtime_proc: "job_of poll release_start_status signal signal_mask spawn start_status thread_exit waitid",
+      runtime_proc:
+        "job_of poll release_start_status signal signal_mask spawn start_status thread_exit waitid",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_seek fd_write proc_exit sched_yield",
@@ -467,6 +467,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit sched_yield",
+    },
+  ],
+  [
+    ["pipe-reads"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
+      runtime_proc:
+        "fd_cloexec fd_dup job_of pipe2 poll release_start_status signal spawn start_status thread_exit thread_id waitid",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open poll_oneoff proc_exit sched_yield",
     },
   ],
   [
@@ -537,6 +548,15 @@ const kernelContracts: readonly LinkedImportContract[] = [
         "clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_write path_filestat_get path_open path_unlink_file poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-fifo-reopen"],
+    {
+      runtime_fs: "cwd_route getcwd path_mkfifo path_open_mode",
+      runtime_proc: "clock_nanosleep signal",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_read fd_write path_open path_unlink_file poll_oneoff proc_exit",
     },
   ],
   [
@@ -636,13 +656,25 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["continuation-threaded"],
     {
       runtime_fs:
-        "chdir cwd_route fd_add_seals fd_filestat_ext fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
+        "chdir cwd_route fd_add_seals fd_filestat_ext fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode sem_attach sem_detach sem_post sem_wait",
       runtime_proc:
         "claim_signal exec fd_cloexec fd_dup fork_reserve fork_resume kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending thread_exit thread_kill waitid",
       wafflify: "suspend",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_open proc_exit sched_yield",
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_unlink_file proc_exit random_get sched_yield",
+    },
+  ],
+  [
+    ["continuation-semaphores"],
+    {
+      runtime_fs:
+        "cwd_route fd_filestat_ext getcwd path_open_mode sem_attach sem_detach sem_getvalue sem_post sem_wait",
+      runtime_proc:
+        "claim_signal clock_nanosleep exec fork_reserve fork_resume kill kill_group probe_process process_id signal signal_mask sigsuspend waitid",
+      wafflify: "suspend",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_write path_link path_open path_unlink_file poll_oneoff proc_exit random_get",
     },
   ],
   [

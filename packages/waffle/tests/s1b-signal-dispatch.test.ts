@@ -58,6 +58,7 @@ import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { createRuntime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { importedFdRead } from "./fixtures/fd-read-import.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
@@ -169,7 +170,7 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(invoked).toBe(0)
   })
 
-  test("SYS, NOINTR, NOHAND restart classes and mixed multi-handler SA_RESTART arbitration", () => {
+  test("SYS, NOINTR, NOHAND restart classes, and the first of several handlers deciding SA_RESTART", () => {
     const transport = makeTransport()
     const view = makeSignalView(transport)
     setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -206,20 +207,57 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(sysRestarted).toBe(77)
     expect(sysAttempts).toBe(2)
 
-    // SYS + mixed (handler 1 SA_RESTART, handler 2 no SA_RESTART) -> returns EINTR.
+    // SYS + two handlers: the first one alone decides, as on Linux, where only the first signal
+    // taken meets the interrupted call.
     queue = [DispatchFlags.RAN | DispatchFlags.SA_RESTART, DispatchFlags.RAN]
     requestSignal(transport, Signal.SIGUSR1, true)
-    let mixedAttempts = 0
-    const mixedRes = runInterruptibleImport(
+    let firstRestartsAttempts = 0
+    const firstRestarts = runInterruptibleImport(
       dispatcher,
       () => {
-        mixedAttempts++
-        throw new RestartError(RestartClass.SYS)
+        firstRestartsAttempts++
+        if (firstRestartsAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 78
       },
       () => -EINTR,
     )
-    expect(mixedRes).toBe(-EINTR)
-    expect(mixedAttempts).toBe(1)
+    expect(firstRestarts).toBe(78)
+    expect(firstRestartsAttempts).toBe(2)
+
+    queue = [DispatchFlags.RAN, DispatchFlags.RAN | DispatchFlags.SA_RESTART]
+    requestSignal(transport, Signal.SIGUSR1, true)
+    let firstInterruptsAttempts = 0
+    const firstInterrupts = runInterruptibleImport(
+      dispatcher,
+      () => {
+        firstInterruptsAttempts++
+        if (firstInterruptsAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 79
+      },
+      () => -EINTR,
+    )
+    expect(firstInterrupts).toBe(-EINTR)
+    expect(firstInterruptsAttempts).toBe(1)
+
+    // SYS + a cancel during a later handler: libc's NO_RESTART ends the call whatever the first
+    // handler chose, so the canceled thread leaves its cancellation point.
+    queue = [
+      DispatchFlags.RAN | DispatchFlags.SA_RESTART,
+      DispatchFlags.RAN | DispatchFlags.NO_RESTART,
+    ]
+    requestSignal(transport, Signal.SIGUSR1, true)
+    let canceledAttempts = 0
+    const canceled = runInterruptibleImport(
+      dispatcher,
+      () => {
+        canceledAttempts++
+        if (canceledAttempts === 1) throw new RestartError(RestartClass.SYS)
+        return 80
+      },
+      () => -EINTR,
+    )
+    expect(canceled).toBe(-EINTR)
+    expect(canceledAttempts).toBe(1)
 
     // NOHAND + SA_RESTART -> still returns EINTR when any handler ran.
     queue = [DispatchFlags.RAN | DispatchFlags.SA_RESTART]
@@ -348,7 +386,7 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(dispatcher.isInCriticalSection).toBe(false)
     // Subsequent dispatch still works cleanly.
     const afterUnwind = dispatcher.dispatchPendingSignals()
-    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, allRestart: false })
+    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, restart: false })
   })
 
   test("CRITICAL_EXIT_DISPATCH preserves deferred RestartClass and isolates nested handlers", () => {
@@ -691,7 +729,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
         (memory (export "memory") 1)
         (data (i32.const 100) "ready\\0a")
         ;; offset 0: volatile flag set by __waffle_signal_dispatch
-        ;; offset 64..92: the 28-byte raw siginfo record
+        ;; offset 64..88: the 24-byte raw siginfo record
         (func (export "__waffle_signal_dispatch") (result i32)
           (local $sig i32)
           (local.set $sig (call $claim_signal (i32.const 64)))
@@ -863,7 +901,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
   })
 
-  test("Wasi.wrap rethrows WebAssembly.Exception (longjmp) and WebAssembly.RuntimeError from signal handlers", () => {
+  test("an import rethrows WebAssembly.Exception (longjmp) and WebAssembly.RuntimeError from signal handlers", () => {
     const transport = makeTransport()
     const view = makeSignalView(transport)
     setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -898,12 +936,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     const dv = new DataView(memory.buffer)
     dv.setUint32(64, 128, true)
     dv.setUint32(68, 4, true)
-    const wrappedRead = wasi["wrap"]("fd_read", wasi["functions"]().fd_read) as (
-      fd: number,
-      iovs: number,
-      count: number,
-      nreadPtr: number,
-    ) => number
+    const wrappedRead = importedFdRead(wasi)
 
     // 1. WebAssembly.Exception (longjmp/siglongjmp) propagates intact rather than EIO.
     const tag = new WebAssembly.Tag({ parameters: ["i32"] })

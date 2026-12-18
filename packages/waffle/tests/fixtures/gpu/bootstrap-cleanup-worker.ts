@@ -7,6 +7,7 @@ import {
 } from "../../../browser/worker.js"
 import { WasiExit } from "../../../core/index.js"
 import { ProcessError } from "../../../core/control/errors.js"
+import { exitReason } from "../../../core/control/guest-exit.js"
 import { RecordRing } from "../../../browser/gpu/ring.js"
 import { section, text } from "../publication-wasm.js"
 
@@ -85,9 +86,10 @@ function run(state: RunState, imports: WebAssembly.Imports, context: WorkerBindi
   try {
     start(state, imports, context)
   } catch (error) {
-    if (error instanceof RuntimeWorkerSignal) metrics.signal = error.signal
-    if (error instanceof ProcessError) metrics.errno = error.errno
-    if (request.mode === "retained-signal" && error instanceof RuntimeWorkerSignal)
+    const reason = exitReason(error)
+    if (reason instanceof RuntimeWorkerSignal) metrics.signal = reason.signal
+    if (reason instanceof ProcessError) metrics.errno = reason.errno
+    if (request.mode === "retained-signal" && reason instanceof RuntimeWorkerSignal)
       pause(request, 1, "selected")
     throw error
   }

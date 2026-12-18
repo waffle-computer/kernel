@@ -561,7 +561,10 @@ for (const kind of ["epoll", "eventfd"] as const) {
   })
 }
 
-test("an interrupted epoll_pwait does not move to the epoll another thread put there", () => {
+test.each([
+  ["replaced", "does not move to the new epoll"],
+  ["closed", "reports the interrupt"],
+] as const)("an interrupted epoll_pwait whose epoll another thread %s %s", (change) => {
   withSiblingKernelLanes(guest, (a, b) => {
     const hostA = eventHost(a)
     const epoll = runEpollCreate1(hostA, 0)
@@ -577,8 +580,12 @@ test("an interrupted epoll_pwait does not move to the epoll another thread put t
       dispatchPendingSignals: () => {
         held.push(b.fs.client.holdsDescriptor(epoll))
         expect(takeSignal(signalState, interrupt)).toBe(Signal.SIGUSR1)
-        expect(a.call("fd_renumber", replacement, epoll)).toBe(SUCCESS)
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: true }
+        const result =
+          change === "closed"
+            ? a.call("fd_close", epoll)
+            : a.call("fd_renumber", replacement, epoll)
+        expect(result).toBe(SUCCESS)
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: true }
       },
       dispatchAfterEffect() {},
     }

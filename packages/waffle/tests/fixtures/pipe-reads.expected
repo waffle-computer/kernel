@@ -1,0 +1,12 @@
+one process: writes of 10 and 20, read 30
+one process: 300 writes of 1, read 300
+one process: a blocked read woke with 10
+one process: 90 bytes and a close, read 25, 64, 1, 0
+shared end: writes of 10 and 20, read 30
+shared end: 300 writes of 1, read 300
+shared end: a blocked read woke with 10
+shared end: 90 bytes and a close, read 25, 64, 1, 0
+one process: 0 bytes left, 0 short reads beside a hangup
+shared end: 0 bytes left, 0 short reads beside a hangup
+two threads: 20000 numbers, each once, 0 holes
+two processes: 20000 numbers, each once, 0 holes

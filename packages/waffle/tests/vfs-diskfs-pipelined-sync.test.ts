@@ -244,7 +244,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     expect(await readText(root, "b.txt")).toBeUndefined()
   })
 
-  test("a sync whose epoch rolls back before its barrier rejects instead of reporting success", async () => {
+  test("a sync whose commit fails before its barrier rejects, and the next one saves the same writes", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "a.txt", "a1")
@@ -262,14 +262,12 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
 
     await first
     expect(await errnoOf(second)).toBe(Errno.EIO)
-    expect(await errnoOf(third)).toBe(Errno.EIO)
-    // A pre-barrier failure does not fault the volume.
-    expect(await readText(root, "b.txt")).toBeUndefined()
-    await writeText(root, "c.txt", "c1")
-    await driver.sync(0n)
+    // A pre-barrier failure does not fault the volume: the third sync makes its own attempt.
+    await third
+    expect(await readText(root, "b.txt")).toBe("b1")
     const reopened = await mount(disk.cloneAfterCrash(), false)
     expect(await readText(reopened.root, "a.txt")).toBe("a1")
-    expect(await readText(reopened.root, "c.txt")).toBe("c1")
+    expect(await readText(reopened.root, "b.txt")).toBe("b1")
   })
 
   test("syncs during a held barrier publish the newer prefix next, in sequence", async () => {
@@ -422,7 +420,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     expect(replay.receipt.commit).toBe(durable.commit)
   })
 
-  test("a sync queued behind a freeze whose pre-barrier write fails rejects", async () => {
+  test("a sync queued behind a freeze whose pre-barrier write fails makes its own attempt", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "a.txt", "a1")
@@ -434,11 +432,13 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     disk.faults.shortWriteNext = true
     disk.releaseWrites()
     expect(await errnoOf(first)).toBe(Errno.EIO)
-    expect(await errnoOf(second)).toBe(Errno.EIO)
-    expect(await errnoOf(release)).toBe(Errno.EIO)
+    await second
+    await release
+    const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect(await readText(reopened.root, "a.txt")).toBe("a1")
   })
 
-  test("a rollback leaves the durable watermark at the last surviving mutation", async () => {
+  test("a failed commit keeps its mutations, and the next one reports them durable", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "a.txt", "a1")
@@ -446,39 +446,29 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     await writeText(root, "b.txt", "b1")
     disk.faults.shortWriteNext = true
     expect(await errnoOf(driver.sync(0n))).toBe(Errno.EIO)
-    expect(driver.currentMutationSeq()).toBe(kept)
+    const unsaved = driver.currentMutationSeq()
+    expect(unsaved).toBeGreaterThan(kept)
     await driver.rotateFallbackSlot()
-    expect((await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))).throughMutation).toBe(kept)
+    expect((await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))).throughMutation).toBe(unsaved)
   })
 
-  test("O_SYNC rejects a rolled-back write even after its sequence is reused", async () => {
+  test("O_SYNC rejects a write its commit could not save, and the next commit saves it", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     const file = await root.open("sync.txt", { access: "write", create: true, sync: true })
-    const durable = await driver.sync(0n)
-    const apply = driver.apply.bind(driver)
-    driver.apply = async (caller, operation) => {
-      const applied = await apply(caller, operation)
-      if (operation.kind !== "write") return applied
-      disk.faults.shortWriteNext = true
-      expect(await errnoOf(driver.sync(0n))).toBe(Errno.EIO)
-      await apply(caller, { ...operation, bytes: enc.encode("other") })
-      expect((await driver.sync(0n)).throughMutation).toBe(durable.throughMutation + 1n)
-      return applied
-    }
-
-    try {
-      expect(await errnoOf(file.write(enc.encode("discarded")))).toBe(Errno.EIO)
-      expect(await file.seek(0n, "current")).toBe(0n)
-      const reopened = await mount(disk.cloneAfterCrash(), false)
-      expect(await readText(reopened.root, "sync.txt")).toBe("other")
-    } finally {
-      await file.close()
-      await driver.release()
-    }
+    await driver.sync(0n)
+    disk.faults.shortWriteNext = true
+    expect(await errnoOf(file.write(enc.encode("kept")))).toBe(Errno.EIO)
+    expect(await file.seek(0n, "current")).toBe(0n)
+    expect(await readText(root, "sync.txt")).toBe("kept")
+    await driver.sync(0n)
+    const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect(await readText(reopened.root, "sync.txt")).toBe("kept")
+    await file.close()
+    await driver.release()
   })
 
-  test("streamed O_SYNC append places its first frame at the surviving EOF", async () => {
+  test("streamed O_SYNC append places its first frame after writes a failed commit kept", async () => {
     const disk = new FaultingMemoryDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "append.txt", "a")
@@ -494,6 +484,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
       if (frame === 0) {
         disk.faults.shortWriteNext = true
         expect(await errnoOf(driver.sync(0n))).toBe(Errno.EIO)
+        await driver.sync(0n)
       }
       return frames[frame++]
     }
@@ -501,9 +492,9 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     try {
       const count = await file.writeFramed(pullFrame)
       expect(count).toBe(2)
-      expect(await file.seek(0n, "current")).toBe(3n)
+      expect(await file.seek(0n, "current")).toBe(6n)
       const reopened = await mount(disk.cloneAfterCrash(), false)
-      expect(await readText(reopened.root, "append.txt")).toBe("axy")
+      expect(await readText(reopened.root, "append.txt")).toBe("azzzxy")
     } finally {
       await file.close()
       await driver.release()
@@ -693,7 +684,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
   })
 
   test.each([1, 2, 3])(
-    "streamed O_SYNC counts only the durable prefix after frame %i rolls back",
+    "streamed O_SYNC counts only the durable prefix when the commit of frame %i fails",
     async (failFrame) => {
       const disk = new HeldBarrierDisk()
       const { driver, engine } = await mount(disk)
@@ -734,11 +725,8 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
             await disk.barrierHeld()
             return applied
           }
-          if (frames === failFrame) {
-            disk.faults.shortWriteNext = true
-            expect(await errnoOf(driver.sync(0n))).toBe(Errno.EIO)
-            return applied
-          }
+          // The commit this frame's own sync runs next fails.
+          if (frames === failFrame) disk.faults.shortWriteNext = true
           if (frames < failFrame) await driver.sync(0n)
           return applied
         }
@@ -861,7 +849,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     expect(await readText(reopened.root, "b.txt")).toBe("b1")
   })
 
-  test("whole-volume sync and release fail when admitted work rolls back before their turn", async () => {
+  test("whole-volume sync and release save admitted work whose commit failed before their turn", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "a.txt", "a1")
@@ -879,8 +867,10 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     await first
     await mkdir
     expect(await errnoOf(rotation)).toBe(Errno.EIO)
-    expect(await errnoOf(whole)).toBe(Errno.EIO)
-    expect(await errnoOf(release)).toBe(Errno.EIO)
+    await whole
+    await release
+    const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect((await reopened.root.stat("later")).kind).toBe("directory")
   })
 
   test("durable watch watermarks never move backwards", async () => {
@@ -952,7 +942,7 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     expect(await errnoOf(reopened.getattr(caller, ino))).toBe(Errno.ENOENT)
   })
 
-  test("a sync whose epoch rolled back fails at once, not after a later publication", async () => {
+  test("a sync whose writes a failed commit kept settles with the commit that saves them", async () => {
     const disk = new HeldBarrierDisk()
     const { driver, root } = await mount(disk)
     await writeText(root, "a.txt", "a1")
@@ -972,9 +962,11 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     expect(await errnoOf(failsB)).toBe(Errno.EIO)
     await disk.barrierHeld()
     await drainMicrotasks()
-    expect(second.settled()).toBe(true)
-    expect(await errnoOf(second.promise)).toBe(Errno.EIO)
+    expect(second.settled()).toBe(false)
     disk.releaseBarriers()
     await later
+    await second.promise
+    const reopened = await mount(disk.cloneAfterCrash(), false)
+    expect(await readText(reopened.root, "b.txt")).toBe("b1")
   })
 })
