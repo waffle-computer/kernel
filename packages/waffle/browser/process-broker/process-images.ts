@@ -11,6 +11,7 @@ import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
+import type { PipeReturns } from "./pipes/returns.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import {
@@ -170,6 +171,7 @@ export class ProcessImages {
       readonly transport: WorkerProcessBroker
       readonly workers: ReadyWorkerPool
       readonly pipes: WorkerPipeBroker
+      readonly pipeReturns: PipeReturns
       readonly rootDirectories: RootDirectories
       readonly sharedGuests: SharedMemoryHost
       readonly terminalOutputs: TerminalOutputs
@@ -192,6 +194,8 @@ export class ProcessImages {
       mapped: (child) => {
         this.admissions.claim(child.transport)
         this.#directories.mapped(child.identity.directory, child.directoryToken)
+        const { rootPid, pid } = child.identity
+        this.owners.pipeReturns.imageMapped(rootPid, child.directoryToken, pid)
         this.#lifetimes.workerMapped(child.transport.lifetime)
       },
       attached: (context) => this.#workerLanes.add(context),
@@ -893,6 +897,7 @@ export class ProcessImages {
         this.detachAttachments(image, DetachWitness.UNPOSTED)
         this.#lifetimes.workerStopped(image.transport.lifetime, true)
         this.#directories.stopped(image.identity.directory, image.directoryToken, true)
+        this.owners.pipeReturns.imageStopped(image.identity.rootPid, image.directoryToken)
       },
     )
     return {
@@ -994,6 +999,7 @@ export class ProcessImages {
       filesystem: this.options.filesystem,
       workers: this.owners.workers,
       pipes: this.owners.pipes,
+      pipeReturns: this.owners.pipeReturns,
       terminalOutputs: this.owners.terminalOutputs,
       hostIdentity: this.owners.hostIdentity,
       bootEpochNs: this.owners.bootEpochNs,
@@ -1532,6 +1538,10 @@ export class ProcessImages {
     const token = child.directoryToken
     const ownerImage = child.ownerImage
     const detached = child.workerImage?.detachExitObserver()
+    const { rootPid } = child.identity
+    detached?.observer.whenExited((proven) => {
+      if (proven) this.owners.pipeReturns.imageStopped(rootPid, token)
+    })
     // A shared alias settles its ticket through its own stop, on the same exit proof.
     const shared = child.sharedGuest
     const settleTicket = shared ? undefined : detached?.settleTicket

@@ -48,6 +48,7 @@ import {
   PipeErrno,
   PipeFlag,
   PipeLifetime,
+  type PipeLifetimeState,
   RING_UNOWNED,
   RingRefs,
   defaultPipeWake,
@@ -76,10 +77,19 @@ import {
   type PipeRecord,
   checkPipeLayout,
   length,
-  pipeLayout,
+  newPipeBuffer,
   pipeSpace,
-  stampPipeLayout,
 } from "./pipe/ring.js"
+import {
+  FIRST_USE,
+  lifetimeOpen,
+  lifetimeWord,
+  servesUse,
+  type PipeBufferSource,
+  type PipeCells,
+  type PipeEndCells,
+  type PipeParts,
+} from "./pipe/reuse.js"
 import { availableBytes, ringFind, ringForEach, ringReduce, ringSome } from "./pipe/ring-list.js"
 
 export { PipeErrno } from "./pipe/control.js"
@@ -116,6 +126,8 @@ export interface PipeOptions extends BootstrapClaimed {
   interrupted?(): boolean
   /** True when `wake` is the process directory wake word notified on job stop. */
   sharedDirectoryWake?: boolean
+  /** Where a Worker that uses the buffers of its closed pipes again gets them. */
+  buffers?: PipeBufferSource
   /** Realm-local accounting hook. Never placed in cloneable endpoint handles. */
   allocateShared?: (length: number) => SharedArrayBuffer
   /**
@@ -154,6 +166,8 @@ export interface PipeEndpointHandle extends BootstrapClaimed {
   /** Stable open-description id minted once per new `fdflags` cell and preserved on transfer. */
   descriptionId?: string
   registry?: PipePublicationRegistryHandle
+  /** Which of the buffer's pipes this is: a program uses the buffer of a closed pipe again. */
+  use: number
 }
 
 /**
@@ -170,7 +184,7 @@ export interface PipeReservation {
 /** What every endpoint of one pipe shares: enough to reserve, bind and release its ends. */
 export type PipeSharedHandle = Pick<
   PipeEndpointHandle,
-  "id" | "buffer" | "capacity" | "maxWriters" | "maxReaders" | "wake" | "registry"
+  "id" | "buffer" | "capacity" | "maxWriters" | "maxReaders" | "wake" | "registry" | "use"
 >
 
 /** `PipeState.reserveHolder`: the home slot refuses a reopen for now; wait and try again. */
@@ -233,6 +247,7 @@ export class PipeState {
   readonly maxWriters: number
   readonly maxReaders: number
   readonly buffer: SharedArrayBuffer
+  readonly use: number
   readonly id: string
   readonly wake: Int32Array
   readonly registry?: PipePublicationRegistry
@@ -247,6 +262,8 @@ export class PipeState {
   readonly sharedDirectoryWake: boolean
   /** `PipeOptions.realmLocal`. */
   realmLocal = false
+  /** The cells the pipe came with, for its first two ends. */
+  firstCells: Partial<PipeCells> | undefined
   constructor(
     handle: Pick<
       PipeEndpointHandle,
@@ -258,6 +275,7 @@ export class PipeState {
       | "wake"
       | "registry"
       | "bootstrapClaim"
+      | "use"
     >,
     private readonly allocateShared: (length: number) => SharedArrayBuffer = allocatePipeBuffer,
     checkActive?: () => void,
@@ -273,6 +291,7 @@ export class PipeState {
     this.reservationOwner = pipeReservationOwner(this.bootstrap)
     checkPipeLayout(handle.buffer, handle.capacity, handle.maxWriters, handle.maxReaders)
     this.buffer = handle.buffer
+    this.use = handle.use
     this.id = handle.id
     this.registry = handle.registry ? attachPipePublicationRegistry(handle.registry) : undefined
     this.capacity = handle.capacity
@@ -726,11 +745,23 @@ export class PipeState {
     descriptionId?: string,
   ): PipeEndpoint {
     this.checkProcess(pid)
+    const cells = fdflags === undefined ? this.takeFirstCells(mode) : undefined
     // Allocate before acquiring a ring reference, so failed allocation owns no endpoint.
-    const flags = fdflags ?? this.allocateShared(ENDPOINT_CELL_BYTES)
+    const flags = fdflags ?? cells?.fdflags ?? this.allocateShared(ENDPOINT_CELL_BYTES)
     const descId = fdflags === undefined ? cryptoRandomUUID() : descriptionId
-    const lifetime = this.allocateShared(ENDPOINT_CELL_BYTES)
+    const lifetime = cells?.lifetime ?? this.allocateShared(ENDPOINT_CELL_BYTES)
     return this.bind(this.reserve(pid, mode), lifetime, flags, descId)
+  }
+  /** The cells the pipe came with for its first end of `mode`, once. */
+  private takeFirstCells(mode: PipeDirection): PipeEndCells | undefined {
+    const cells = this.firstCells
+    if (!cells) return undefined
+    if (mode === PipeDirection.WRITE) {
+      this.firstCells = { read: cells.read }
+      return cells.write
+    }
+    this.firstCells = { write: cells.write }
+    return cells.read
   }
   private checkProcess(pid: number): void {
     if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff || this.closed)
@@ -755,7 +786,10 @@ export class PipeState {
       clearPipeReservation(this.bootstrap)
     }
   }
-  /** The endpoint that owns `reservation`'s reference; its close releases the reference. */
+  /**
+   * The endpoint that owns `reservation`'s reference; its close releases the reference. `lifetime`
+   * is a cell no other end uses.
+   */
   bind(
     reservation: PipeReservation,
     lifetime: SharedArrayBuffer | ArrayBuffer,
@@ -763,6 +797,7 @@ export class PipeState {
     descriptionId?: string,
   ): PipeEndpoint {
     const { pid, mode, slot, incarnation } = this.checkedReservation(reservation)
+    atomicsStore(new Int32ArrayConstructor(lifetime), 0, lifetimeWord(this.use, PipeLifetime.OPEN))
     return new PipeEndpoint(this, pid, mode, slot, incarnation, lifetime, fdflags, descriptionId)
   }
   /** Drop an unbound reservation's reference. */
@@ -799,6 +834,8 @@ export class PipeState {
   }
   /** Release one reference on a ring, freezing the ring when it was the last. */
   releaseSlot(mode: PipeDirection, slot: number, incarnation: number): void {
+    // The page closes a dead process's ends late: by then the buffer may serve another pipe.
+    if (!servesUse(this)) return
     const ring = (mode === PipeDirection.WRITE ? this.writers : this.readers)[slot]!
     const section = ring.enter(incarnation, this.reservationOwner)
     if (section !== Section.NONE) {
@@ -845,6 +882,7 @@ export class PipeState {
       }
       if (owner !== 0 || !this.claimFresh(ring, pid, mode, slot)) continue
       selected = slot
+      incarnation = ring.incarnation
       break
     }
     if (selected < 0) {
@@ -1238,7 +1276,7 @@ export class PipeEndpoint implements Stream {
             directoryWake: state.sharedDirectoryWake,
             ...(descriptionId !== undefined ? { descriptionId } : {}),
           },
-          pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined },
+          pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined, kernelWrites: false },
           hold: () => this.holdRing(),
         }
     this.lifetime = new Int32ArrayConstructor(lifetime)
@@ -1250,7 +1288,7 @@ export class PipeEndpoint implements Stream {
   get live(): boolean {
     return (
       !this.state.disposed &&
-      atomicsLoad(this.lifetime, 0) !== PipeLifetime.CLOSED &&
+      lifetimeOpen(atomicsLoad(this.lifetime, 0), this.state.use) &&
       this.ring.incarnation === this.incarnation &&
       this.ring.references > 0 &&
       !this.state.registry?.isRevoked(this.pid)
@@ -1278,6 +1316,7 @@ export class PipeEndpoint implements Stream {
       fdflags: typedArrayBuffer(this.flags) as SharedArrayBuffer,
       ...(this.descriptionId !== undefined ? { descriptionId: this.descriptionId } : {}),
       registry: this.state.registry?.handle(),
+      use: this.state.use,
     }
   }
   forProcess(pid: number): PipeEndpoint {
@@ -1317,12 +1356,18 @@ export class PipeEndpoint implements Stream {
   private holdRing(): () => void {
     // The page and Worker imported the same lifetime. Once the kernel owns it,
     // disposing the page proxy must not consume the successor's same-PID reference.
-    atomicsCompareExchange(this.lifetime, 0, PipeLifetime.OPEN, PipeLifetime.KERNEL)
+    this.moveLifetime(PipeLifetime.OPEN, PipeLifetime.KERNEL)
     return () => this.release(PipeLifetime.KERNEL)
   }
-  private release(owner: typeof PipeLifetime.OPEN | typeof PipeLifetime.KERNEL): void {
-    if (atomicsCompareExchange(this.lifetime, 0, owner, PipeLifetime.CLOSED) !== owner) return
+  private release(owner: Exclude<PipeLifetimeState, typeof PipeLifetime.CLOSED>): void {
+    if (!this.moveLifetime(owner, PipeLifetime.CLOSED)) return
     this.state.releaseSlot(this.mode, this.slot, this.incarnation)
+  }
+  /** False when the end was not `from`, or its cell serves an end of a later pipe. */
+  private moveLifetime(from: PipeLifetimeState, to: PipeLifetimeState): boolean {
+    const word = lifetimeWord(this.state.use, from)
+    const next = lifetimeWord(this.state.use, to)
+    return atomicsCompareExchange(this.lifetime, 0, word, next) === word
   }
   tryWrite(chunks: readonly Uint8Array[]): number {
     if (this.mode !== PipeDirection.WRITE || !this.live) return -PipeErrno.BADF
@@ -1505,17 +1550,16 @@ export class PipeController {
       const wake = options.registry?.wake ?? options.wake ?? defaultPipeWake(options.allocateShared)
       if (!isSharedArrayBuffer(typedArrayBuffer(wake)) || typedArrayLength(wake) !== 1)
         throw new TypeError("pipe wake must be one shared int32")
-      const buffer = (options.allocateShared ?? allocatePipeBuffer)(
-        pipeLayout(capacity, maxWriters, maxReaders).bytes,
-      )
-      stampPipeLayout(buffer)
+      const limits = { capacity, maxWriters, maxReaders }
+      const parts: PipeParts = options.buffers
+        ? options.buffers.acquire(limits)
+        : { buffer: newPipeBuffer(limits, options.allocateShared), use: FIRST_USE }
       this.state = new PipeState(
         {
           id: cryptoRandomUUID(),
-          buffer,
-          capacity,
-          maxWriters,
-          maxReaders,
+          buffer: parts.buffer,
+          use: parts.use,
+          ...limits,
           wake,
           registry: options.registry?.handle(),
           bootstrapClaim: options.bootstrapClaim,
@@ -1525,6 +1569,7 @@ export class PipeController {
         options.sharedDirectoryWake === true,
         options.interrupted,
       )
+      this.state.firstCells = parts.cells
     }
     this.state.realmLocal = options.realmLocal === true
     if (options.relay !== "manual") this.startRelay()
@@ -1548,6 +1593,7 @@ export class PipeController {
       maxWriters: this.state.maxWriters,
       maxReaders: this.state.maxReaders,
       wake: this.state.wake,
+      use: this.state.use,
       ...(registry ? { registry } : {}),
     }
   }
@@ -1635,7 +1681,8 @@ export class PipeController {
     this.reportClosed()
   }
   private reportClosed(): void {
-    if (!this.closed || this.reportedClosed) return
+    // Reported first: a disposed pipe's buffer may serve another pipe, so its state says nothing.
+    if (this.reportedClosed || !this.closed) return
     this.reportedClosed = true
     this.onClosed?.()
   }

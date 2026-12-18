@@ -127,6 +127,7 @@ export function pipeSharedHandle(handle: PipeEndpointHandle): PipeSharedHandle {
     maxWriters: handle.maxWriters,
     maxReaders: handle.maxReaders,
     wake: handle.wake,
+    use: handle.use,
     ...(handle.registry ? { registry: handle.registry } : {}),
   }
 }

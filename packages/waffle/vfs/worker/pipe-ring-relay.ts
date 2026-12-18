@@ -327,7 +327,7 @@ export class PipeRingRelay {
     reply: Uint8Array,
   ): Promise<RelayReply> {
     const pipe = await (target.adopted ? this.adopted(target.user) : this.use(target))
-    if (!pipe) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+    if (!this.mappedBy(target.user, pipe)) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
     const writerOpen = target.adopted ? target.writerOpen : undefined
     return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, writerOpen)
   }
@@ -353,7 +353,7 @@ export class PipeRingRelay {
   ): Promise<Omit<PipeRing, "directoryWake">> {
     try {
       const pipe = await this.use({ ...source, user })
-      if (!pipe) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+      if (!this.mappedBy(user, pipe)) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
       const reservation = pipe.reserve(pid, source.direction)
       return {
         pipeId: reservation.pipeId,
@@ -445,6 +445,14 @@ export class PipeRingRelay {
     pipe.release(pipeReservation(reservation))
   }
 
+  /**
+   * Whether `user` still maps `pipe`. Checked after a wait, in the turn that touches the pipe: once
+   * it is unmapped, its buffer may serve another pipe.
+   */
+  private mappedBy(user: bigint, pipe: SharedPipe | undefined): pipe is SharedPipe {
+    return pipe !== undefined && this.users.get(user) === pipe.id && this.pipes.has(pipe.id)
+  }
+
   /** The pipe `user` adopted, while it maps it. */
   private adopted(user: bigint): Promise<SharedPipe | undefined> {
     const pipeId = this.users.get(user)
@@ -471,6 +479,7 @@ export class PipeRingRelay {
       const pipe = await this.use({ ...retirement, user: retirement.holdId })
       if (!pipe) throw new PipeRingFault(retirement.ring.pipeId)
       await retirement.unpinned
+      if (!this.mappedBy(retirement.holdId, pipe)) throw new PipeRingFault(retirement.ring.pipeId)
       pipe.release(pipeReservation(retirement))
     } finally {
       this.ended(retirement.holdId)

@@ -155,6 +155,8 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
   if (resource.kernelHandle !== undefined) {
     const err = fs.setFileFlags?.(resource.kernelHandle, flags)
     if (err) return err
+    // By now another thread may have closed the pipe, and its word may serve a newer one.
+    if (resource.kernelEndpoint?.pipeFlags?.kernelWrites) return SUCCESS
     if (resource.fdflags !== undefined) resource.fdflags = flags
     return SUCCESS
   }

@@ -23,6 +23,8 @@ import {
   type PipeReservation,
   type PipeSharedHandle,
 } from "./pipes.js"
+import { OwnPipeBuffers } from "./pipe/own-buffers.js"
+import { returnPipeBuffer, servesUse } from "./pipe/reuse.js"
 import { pipeSharedHandle } from "./pipe/shared-pipe.js"
 import { TtyEndpoint, type TtyEndpointTransport } from "./tty/endpoint.js"
 import { TtyRole } from "./tty/table.js"
@@ -222,6 +224,8 @@ interface WorkerPipeHostBaseOptions {
   pipe?: Pick<PipeOptions, "capacity" | "maxWriters" | "maxReaders">
   checkActive?(): void
   interrupted?(): boolean
+  /** How many buffers of closed pipes to ask back for new ones. None without it. */
+  reuseLimit?: number
 }
 
 type WorkerPipeRegistry = PipePublicationRegistry | PipePublicationRegistryHandle
@@ -240,6 +244,7 @@ export class WorkerPipeHost {
   private readonly pid: number
   private readonly directoryWake: Int32Array
   private readonly sharedDirectoryWake: boolean
+  private readonly buffers?: OwnPipeBuffers
   constructor(private readonly options: WorkerPipeHostOptions) {
     if (options.allocateShared && !options.registry)
       throw new TypeError("tracked pipe allocation requires a supplied registry")
@@ -252,6 +257,14 @@ export class WorkerPipeHost {
     this.sharedDirectoryWake = sameWakeWord(this.registry.wake, state.wake)
     if (!options.registry) this.registry.registerProcess(this.pid)
     else if (this.registry.isRevoked(this.pid)) throw new Error("pipe process is revoked")
+    if (options.reuseLimit) {
+      this.buffers = new OwnPipeBuffers({
+        allocateShared: options.allocateShared,
+        registry: this.registry,
+        limit: options.reuseLimit,
+        checkActive: options.checkActive,
+      })
+    }
   }
   codec(
     fallback: WorkerDescriptorCodec | undefined = this.options.fallback,
@@ -270,6 +283,7 @@ export class WorkerPipeHost {
     const controller = new PipeController({
       ...this.options.pipe,
       registry: this.registry,
+      ...(this.buffers ? { buffers: this.buffers } : {}),
       allocateShared: this.options.allocateShared,
       checkActive: this.options.checkActive,
       interrupted: this.options.interrupted,
@@ -278,17 +292,21 @@ export class WorkerPipeHost {
       relay: "manual",
     })
     let reader: PipeEndpoint | undefined, writer: PipeEndpoint | undefined
+    let published = false
     try {
       reader = controller.retain(this.pid, PipeDirection.READ)
       writer = controller.retain(this.pid, PipeDirection.WRITE)
       // Publish before returning endpoints to guest code. No guest-created MessageChannel or
       // page reply lies on this synchronous path; the page alone starts the relay loop.
+      published = true
       this.options.notice?.(reader.handle())
       return [reader, writer]
     } catch (error) {
       reader?.close()
       writer?.close()
       controller.dispose()
+      // The page never heard of it, so it will not return the buffer.
+      if (!published) returnPipeBuffer(controller.sharedHandle(), this.registry.wake)
       throw error
     }
   }
@@ -314,9 +332,23 @@ export interface WorkerPipeBrokerOptions extends Pick<
     register(root: number, pipe: PipeSharedHandle): void
     retire(root: number, id: string): void
   }
+  /** Returns the buffers of retired pipes to the programs that made them. */
+  returns?: PipeReturnSink
   /** Releases an unadopted TTY transfer hold when a token is discarded or a page proxy closes. */
   onReleaseTtyTransfer?(transferId: number): void
 }
+/** What decides when a retired pipe's buffer may serve another pipe. */
+export interface PipeReturnSink {
+  /** The broker dropped pipe `handle` of root `root`, whose every end has closed. */
+  retired(root: number, handle: PipeSharedHandle): void
+  /** Whether pipe `id` retired and its buffer is not returned yet. */
+  pending(id: string): boolean
+  /** The fs kernel maps pipe `id` until `kernelUnmapped`. */
+  kernelMapped(id: string): void
+  kernelUnmapped(id: string): void
+}
+/** Attaching a pipe whose buffer may already serve another one: it has closed. */
+const RETIRED_PIPE = { closed: true } as const
 interface AttachedPipe {
   readonly controller: PipeController
   /** The authenticated root the first attach named, if any. */
@@ -335,14 +367,16 @@ export class WorkerPipeBroker {
   /**
    * The canonical attach point. `root` is the root the caller authenticated: the image that
    * posted the notice, the process a descriptor is imported into, or the image launched with
-   * this stderr. A pipe already closed is registered and retired in the same call.
+   * this stderr. A pipe already closed is registered and retired in the same call. A handle that
+   * arrives after its pipe retired attaches nothing.
    */
-  attach(handle: PipeEndpointHandle, root?: number): PipeController {
+  attach(handle: PipeEndpointHandle, root?: number): Pick<PipeController, "closed"> {
     if (this.disposed) throw new Error("worker pipe broker is disposed")
     // A cached controller must not stand in for a retired image's handle to the same pipe.
     requireBootstrapClaim(handle)
     const existing = this.controllers.get(handle.id)
     if (existing) return existing.controller
+    if (this.options.returns?.pending(handle.id) || !servesUse(handle)) return RETIRED_PIPE
     // Register before starting: an already-closed delayed announcement can synchronously
     // report closure as its automatic relay starts, without leaving a stale map entry.
     let controller: PipeController | undefined = undefined
@@ -400,11 +434,18 @@ export class WorkerPipeBroker {
     if (this.options.relay !== "manual") controller.startRelay()
     return controller.sharedHandle()
   }
+  /** The kernel asks to map pipe `id`. False once the pipe retired: its buffer may be reused. */
+  mapForKernel(id: string): boolean {
+    if (this.options.returns?.pending(id)) return false
+    this.options.returns?.kernelMapped(id)
+    return true
+  }
   /**
-   * The kernel let go of kernel pipe `id`. A pipe no end was ever admitted to never retires idle,
+   * The kernel let go of pipe `id`. A kernel pipe no end was ever admitted to never retires idle,
    * so it is disposed here; one that closed has retired already.
    */
   releaseKernelPipe(id: string): void {
+    this.options.returns?.kernelUnmapped(id)
     const attached = this.controllers.get(id)
     if (!attached?.kernel) return
     attached.controller.dispose()
@@ -466,8 +507,9 @@ export class WorkerPipeBroker {
     if (!controller.closed || attached?.controller !== controller) return
     this.controllers.delete(id)
     controller.dispose()
-    if (attached.root !== undefined && !attached.kernel)
-      this.options.forward?.retire(attached.root, id)
+    if (attached.root === undefined || attached.kernel) return
+    this.options.returns?.retired(attached.root, controller.sharedHandle())
+    this.options.forward?.retire(attached.root, id)
   }
   /** Embeddings stop their task's consumers first. Disposing a shared pipe while a background
    * descendant still uses it would revoke that independent process's endpoints as well.

@@ -30,6 +30,7 @@ export const PipeControl = objectFreeze({
 })
 /** Which owner can release this particular reference, shared by every imported proxy. */
 export const PipeLifetime = objectFreeze({ OPEN: 0, CLOSED: 1, KERNEL: 2 } as const)
+export type PipeLifetimeState = (typeof PipeLifetime)[keyof typeof PipeLifetime]
 /** Values of the pipe control flags. */
 export const PipeFlag = objectFreeze({ CLEAR: 0, SET: 1 })
 /** Admission generation that no endpoint can enter any more. */

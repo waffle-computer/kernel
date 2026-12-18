@@ -166,6 +166,8 @@ export interface ProcessOwnerHostOptions {
   onRefused?(key: number, id: number): void
   /** The owner disposed a fork reservation `(key, pid)` without launch/preset (e.g. `FORK_CANCEL`). */
   onForkDisposed?(key: number, pid: number): void
+  /** The process owner dropped pipe `id`, which the page retired. */
+  onPipeRetired?(id: string): void
   /** The owner settled retirement of image `key` (evicts cached precommit targets). */
   onImageSettled?(key: number): void
   /** The owner latched a terminal boot transition for booted root `root`. */
@@ -1627,6 +1629,7 @@ export class ProcessOwnerHost {
         return
       case OwnerPageType.PIPE_RETIRED:
         this.dropOwnerPipe(message.root, message.id)
+        this.options.onPipeRetired?.(message.id)
         return
       case OwnerPageType.ROOT_RETIRED:
         this.sentRoots.delete(message.key)
