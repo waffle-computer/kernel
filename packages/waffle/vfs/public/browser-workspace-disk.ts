@@ -266,6 +266,7 @@ export async function authorizeWorkspaceMeta(
   id: WorkspaceId,
   options: {
     readonly allowUnformatted: boolean
+    readonly signal?: AbortSignal
     readonly host?: OpfsIoHost
     readonly source?: OpfsSource
   },
@@ -276,6 +277,7 @@ export async function authorizeWorkspaceMeta(
       create: false,
       readOnly: true,
       metaOnly: true,
+      ...(options.signal ? { signal: options.signal } : {}),
       host: options.host ?? runtimeOpfsIoHost,
       source: options.source ?? {},
     })

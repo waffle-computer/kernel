@@ -130,7 +130,7 @@ function maskedPoll(h: PollHarness, backend = maskBackend(h), count = 1) {
 const handlerRan = (): SignalDispatchResult => ({
   kind: SignalDispatchKind.dispatched,
   handlersRun: 1,
-  allRestart: false,
+  restart: false,
 })
 
 test("a handler's siglongjmp keeps the temporary mask but releases the wait's registrations", () => {
@@ -364,7 +364,7 @@ for (const [name, poll] of pollers) {
       interruptPending: () => pending,
       dispatch: () => {
         pending = false
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: false }
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: false }
       },
     })
     writeClock(h.view, 0n)

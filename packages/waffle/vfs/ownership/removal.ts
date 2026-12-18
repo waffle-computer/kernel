@@ -26,7 +26,7 @@ export interface WorkspaceRemovalOps {
    * Re-read the latest catalog snapshot (running Step 0 durable re-flush barrier when needed) and
    * return `id`'s row and dual-slot completion state, or `undefined` if `id` has no row.
    */
-  readDurableEntry(id: WorkspaceId): Promise<DurableCatalogEntry | undefined>
+  readDurableEntry(id: WorkspaceId, signal?: AbortSignal): Promise<DurableCatalogEntry | undefined>
   /**
    * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`), verify v1 format via
    * `selectSuperblock` (throwing `UnsupportedFormatError` on newer format before changing the
@@ -38,10 +38,10 @@ export interface WorkspaceRemovalOps {
    */
   authorizePhysicalMeta(
     id: WorkspaceId,
-    options: { readonly allowUnformatted: boolean },
+    options: { readonly allowUnformatted: boolean; readonly signal?: AbortSignal },
   ): Promise<() => Promise<void>>
   /** Write `{ state: "deleting", authorized }` (with metadata `{}`) to the inactive catalog slot. */
-  writeDeleting(id: WorkspaceId, authorized: boolean): Promise<void>
+  writeDeleting(id: WorkspaceId, authorized: boolean, signal?: AbortSignal): Promise<void>
   /** Write `{ state: "deleted" }` (with metadata `{}`) to the inactive catalog slot. */
   writeDeleted(id: WorkspaceId): Promise<void>
   /** Remove `id`'s row from the catalog strictly if it is still `state === "draft"`. */
@@ -68,12 +68,16 @@ export interface RemovalResult {
  *    idempotently (`NotFoundError` = ok).
  * 4. Write `{ deleted }` to both catalog slots so both durably agree `deleted` and retain the ID
  *    anchor permanently.
+ *
+ * `signal` ends every wait up to the first `deleting` write, so an aborted removal changed nothing.
+ * A removal that has written it ignores the signal and finishes.
  */
 async function removeWorkspaceLocked(
   id: WorkspaceId,
   ops: WorkspaceRemovalOps,
+  signal?: AbortSignal,
 ): Promise<RemovalResult> {
-  const entry = await ops.readDurableEntry(id)
+  const entry = await ops.readDurableEntry(id, signal)
   if (!entry) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
   if (entry.row.state === CatalogRowState.DELETED && entry.bothSlotsDeleted) {
     return { volumeId: id, state: CatalogRowState.DELETED, resumedFromDeleting: false }
@@ -88,9 +92,10 @@ async function removeWorkspaceLocked(
   if (!alreadyAuthorized) {
     const releaseMeta = await ops.authorizePhysicalMeta(id, {
       allowUnformatted: row.state === CatalogRowState.DRAFT,
+      ...(signal ? { signal } : {}),
     })
     try {
-      if (row.state !== CatalogRowState.DELETING) await ops.writeDeleting(id, false)
+      if (row.state !== CatalogRowState.DELETING) await ops.writeDeleting(id, false, signal)
       await ops.writeDeleting(id, true)
     } finally {
       await releaseMeta()
@@ -114,6 +119,7 @@ export async function removeWorkspace(
   options: {
     readonly isMountedInRuntime?: (id: WorkspaceId) => boolean
     readonly onLocked?: () => void
+    readonly signal?: AbortSignal
   } = {},
 ): Promise<RemovalResult> {
   if (options.isMountedInRuntime?.(id)) {
@@ -124,7 +130,7 @@ export async function removeWorkspace(
   }
   const releaseLock = await ops.lockExclusive(id, options.onLocked)
   try {
-    return await removeWorkspaceLocked(id, ops)
+    return await removeWorkspaceLocked(id, ops, options.signal)
   } finally {
     await releaseLock()
   }
@@ -158,7 +164,10 @@ export async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalO
 
 /** Backend-agnostic removal contract exposed on `WorkspacesBackendDeps`. */
 export function createWorkspaceRemover(ops: WorkspaceRemovalOps): {
-  remove(id: WorkspaceId, options?: { readonly onLocked?: () => void }): Promise<void>
+  remove(
+    id: WorkspaceId,
+    options?: { readonly onLocked?: () => void; readonly signal?: AbortSignal },
+  ): Promise<void>
   cleanupDraft(id: WorkspaceId): Promise<void>
 } {
   return {
