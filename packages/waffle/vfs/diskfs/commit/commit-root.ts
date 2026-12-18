@@ -1,6 +1,6 @@
-import { BLOCK_SIZE, type CommitReceipt } from "../types.js"
-import type { AllocatorSnapshot } from "./allocator.js"
-import type { ExtentDisk } from "./disk.js"
+import { BLOCK_SIZE, type CommitReceipt } from "../../types.js"
+import type { AllocatorSnapshot } from "../allocator.js"
+import type { ExtentDisk } from "../disk.js"
 import {
   EXTENT_SIZE,
   FORMAT_MAJOR_V1,
@@ -10,8 +10,8 @@ import {
   SUPPORTED_INCOMPAT_FEATURES,
   SUPPORTED_RO_COMPAT_FEATURES,
   encodeSuperblockSlot,
-} from "./format.js"
-import { encodeRootRecordWithCrc, type DiskfsRoots } from "./root-record.js"
+} from "../format.js"
+import { encodeRootRecordWithCrc, type DiskfsRoots } from "../root-record.js"
 
 export interface DiskfsCommitRootInput {
   readonly uuid: Uint8Array

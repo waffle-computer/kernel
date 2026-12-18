@@ -1,7 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
+import { RESERVE_BYTES, SpaceReserve } from "../vfs/diskfs/commit/space-reserve.js"
 import { Errno, VfsEngine, VfsErrnoError } from "../vfs/index.js"
+import { BLOCKS_PER_EXTENT } from "../vfs/diskfs/format.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
@@ -291,13 +293,27 @@ test("a write after something was deleted tries the commit at once", async () =>
   await close()
 })
 
-/** Storage with room for `blocks` blocks, counted as the length each extent file reaches. */
+/** Storage with room for `blocks` blocks, counted as the length each file reaches. */
 class CappedDisk extends FaultingMemoryDisk {
   blocks = Number.POSITIVE_INFINITY
+  reserved = 0
   private readonly lengths = new Map<number, number>()
 
   get used(): number {
-    return Array.from(this.lengths.values()).reduce((total, length) => total + length, 0)
+    return Array.from(this.lengths.values()).reduce(
+      (total, length) => total + length,
+      this.reserved,
+    )
+  }
+
+  override async truncateExtent(extent: number, blocks: number): Promise<void> {
+    await super.truncateExtent(extent, blocks)
+    this.lengths.set(extent, Math.min(blocks, this.lengths.get(extent) ?? 0))
+  }
+
+  override async reclaimExtent(extent: number): Promise<void> {
+    await super.reclaimExtent(extent)
+    this.lengths.delete(extent)
   }
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
@@ -334,6 +350,125 @@ test("deleting what did not fit lets the rest be saved on a disk that stays as f
   expect(Array.from((await contents(again.root)).keys()).toSorted()).toEqual(["saved", "small"])
   await again.close()
   await close()
+})
+
+/** Holds room back as OPFS does: a file of nothing that counts at its full length. */
+class ReservingDisk extends CappedDisk {
+  readonly held: number[] = []
+
+  async holdReserve(bytes: number): Promise<void> {
+    const blocks = bytes / BLOCK_SIZE
+    if (this.used - this.reserved + blocks > this.blocks) throw noRoom()
+    this.reserved = blocks
+    this.held.push(blocks)
+  }
+}
+
+const FULL_RESERVE = RESERVE_BYTES / BLOCK_SIZE
+/** Whole extents, which go back to the site once the file is gone. */
+const SAVED = 3 * BLOCKS_PER_EXTENT
+const WAITING = 100
+
+/** A volume that holds its reserve and a saved file, on storage with `room` blocks left. */
+async function openReserving(room: number) {
+  const disk = new ReservingDisk()
+  const volume = await open(disk)
+  await write(volume.root, "saved", SAVED)
+  await volume.root.sync()
+  const deadline = performance.now() + SUBPROCESS_TEST_MS / 2
+  while (disk.reserved === 0 && performance.now() < deadline) await Bun.sleep(10)
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  disk.held.length = 0
+  disk.blocks = disk.used + room
+  return { ...volume, disk }
+}
+
+async function names(root: VfsRootedFilesystem): Promise<string[]> {
+  const found: string[] = []
+  for await (const page of root.readdir(".")) {
+    for (const entry of page) found.push(dec.decode(entry.name))
+  }
+  return found.toSorted()
+}
+
+async function savedNames(disk: CappedDisk): Promise<string[]> {
+  const again = await open(disk.cloneAfterCrash())
+  const found = await names(again.root)
+  await again.close()
+  return found
+}
+
+test("deleting a saved file frees its space while other writes wait for room", async () => {
+  const { root, disk, close } = await openReserving(20)
+  await write(root, "waiting", WAITING)
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.held).toEqual([])
+
+  await root.unlink("saved")
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["waiting"])
+  expect(disk.held).toEqual([0, FULL_RESERVE])
+  await write(root, "more", SAVED - BLOCKS_PER_EXTENT)
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["more", "waiting"])
+  await close()
+})
+
+test("a saved file deleted before the first commit that finds no room frees its space", async () => {
+  const { root, disk, close } = await openReserving(20)
+  await write(root, "waiting", WAITING)
+  await root.unlink("saved")
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["waiting"])
+  expect(disk.held).toEqual([0, FULL_RESERVE])
+  await close()
+})
+
+test("a write that does not fit never takes the room held for a delete", async () => {
+  const { root, disk, close } = await openReserving(20)
+  await write(root, "waiting", WAITING)
+  expect(await accepted(root.sync())).toBe(false)
+  await root.unlink("waiting")
+  await accepted(write(root, "again", WAITING))
+  await accepted(root.sync())
+  expect(disk.held).toEqual([])
+  disk.blocks = Number.POSITIVE_INFINITY
+  await close()
+})
+
+test("a delete that frees less than what waits keeps everything, and the reserve", async () => {
+  const { root, disk, close } = await openReserving(20)
+  await write(root, "waiting", FULL_RESERVE + SAVED)
+  expect(await accepted(root.sync())).toBe(false)
+  await root.unlink("saved")
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.held).toEqual([0, FULL_RESERVE])
+  expect(await savedNames(disk)).toEqual(["saved"])
+  expect(await names(root)).toEqual(["waiting"])
+
+  // What is missing becomes free elsewhere on the site.
+  disk.blocks += SAVED + WAITING
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["waiting"])
+  await close()
+})
+
+test("a volume with less room than the reserve holds the part that fits", async () => {
+  const disk = new ReservingDisk()
+  const reserve = new SpaceReserve(disk)
+  disk.blocks = (FULL_RESERVE / 16) * 5 + 1
+  await reserve.take()
+  expect(disk.reserved).toBe((FULL_RESERVE / 16) * 5)
+  disk.blocks = FULL_RESERVE
+  await reserve.take()
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  expect(reserve.wanting).toBe(false)
+  disk.blocks = 1
+  expect(await reserve.lend()).toBe(true)
+  await reserve.take()
+  expect(disk.reserved).toBe(0)
+  expect(await reserve.lend()).toBe(false)
+  expect(reserve.wanting).toBe(true)
 })
 
 /** A volume whose last commit found no room, with a saved file's revision pinned. */

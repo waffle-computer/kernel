@@ -180,8 +180,16 @@ ones in an extent file; places with waiting data after them still count. Deletin
 last therefore helps at once.
 
 Deleting a saved file frees its space only after a commit without it, about a second after the last
-commit, and not while other writes wait to be saved: the next commit has to fit those too. If it does
-not, delete the unsaved files written last, or free space elsewhere on the site.
+commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
+therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
+commit after such a delete that finds no room may use the reserve. The volume then frees what the
+delete left and takes the reserve back at once, so new writes never use it up.
+
+The reserve is an empty file with a length: it counts against the quota but holds no data. A volume
+takes it about a second after its first commit and keeps it between sessions. On a site with less
+room it takes the whole MiB that fit, and asks for the rest after later commits. If more waits to be
+saved than the free space and the reserve hold together, the delete frees nothing yet: delete the
+unsaved files written last, or free space elsewhere on the site.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.

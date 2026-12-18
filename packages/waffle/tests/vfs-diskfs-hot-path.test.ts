@@ -13,7 +13,7 @@ import {
   encodeFreeIntervalCount,
   type DiskInode,
 } from "../vfs/diskfs/codec.js"
-import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit-root.js"
+import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit/commit-root.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
 import { FaultingMemoryDisk, type ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
