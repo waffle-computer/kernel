@@ -1,4 +1,4 @@
-import { closeWithinLimit } from "../testing/browser-close.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import type { Page } from "playwright"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"

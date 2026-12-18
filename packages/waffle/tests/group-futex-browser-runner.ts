@@ -2,7 +2,7 @@ import { webkit, type Browser } from "playwright"
 import { resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { closeWithinLimit } from "../testing/browser-close.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.ts"
 
 const base = process.argv.includes("--base")

@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { chromium, type Browser, type Page } from "playwright"
-import { closeWithinLimit } from "../testing/browser-close.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { launchTracked } from "../testing/browser-processes.ts"
 import {
   closeBrowserResources,

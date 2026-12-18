@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib"
 import wabt from "wabt"
 import type { Browser, BrowserContext, Page } from "playwright"
 import { OperationPageLog, runOperation } from "./operation-page-log.js"
-import { closeWithinLimit } from "../testing/browser-close.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
 

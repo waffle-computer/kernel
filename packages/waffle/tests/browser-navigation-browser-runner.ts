@@ -1,4 +1,4 @@
-import { closeWithinLimit } from "../testing/browser-close.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { BrowserRunnerLifecycle, engines } from "../testing/browser-runner-lifecycle.js"
 import type { Browser, Page } from "playwright"
 import { navigateTestPage } from "../testing/browser-navigation.js"

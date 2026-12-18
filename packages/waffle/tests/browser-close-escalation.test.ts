@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { chromium, firefox, webkit, type BrowserContext } from "playwright"
-import { closeWithinLimit } from "../testing/browser-close.ts"
+import { closeWithinLimit } from "./browser-close.ts"
 import {
   describeProcesses,
   inExit,
