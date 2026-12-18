@@ -86,6 +86,14 @@ export interface SwallowingGuest {
   readonly exit: { readonly kind: string; readonly code: number }
 }
 
+/** Its read waits without the kernel at first, then asks it to hold the descriptor. */
+export const signaledReader: SwallowingGuest = {
+  name: "a fatal signal that ends a blocking read",
+  source: guestModule({ imports, initial: swallow(block).concat(runOn) }),
+  send: Signal.SIGTERM,
+  exit: { kind: "signaled", code: Signal.SIGTERM },
+}
+
 export const swallowingGuests: readonly SwallowingGuest[] = [
   {
     name: "proc_exit",
@@ -109,12 +117,7 @@ export const swallowingGuests: readonly SwallowingGuest[] = [
     }),
     exit: { kind: "signaled", code: Signal.SIGTERM },
   },
-  {
-    name: "a fatal signal that ends a blocking read",
-    source: guestModule({ imports, initial: swallow(block).concat(runOn) }),
-    send: Signal.SIGTERM,
-    exit: { kind: "signaled", code: Signal.SIGTERM },
-  },
+  signaledReader,
   {
     name: "an exit in a signal handler",
     source: guestModule({
@@ -151,12 +154,12 @@ export const swallowingGuests: readonly SwallowingGuest[] = [
   },
 ]
 
-/** Run `guest`; `local` runs load the Worker sources directly. */
-export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean) {
+/** Run `guest` in `preview1` Workers; `local` runs load the Worker sources directly. */
+export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean, preview1?: URL) {
   const images = new ThreadImageWorkers()
   const restore = images.install()
   const errors: string[] = []
-  const runtime = createThreadRuntime(local, errors)
+  const runtime = createThreadRuntime(local, errors, undefined, preview1)
   try {
     const programs = [{ path: PATH, source: async () => guest.source }]
     await installPrograms(runtime, [defineProgramPackage({ name: "swallows", programs })])

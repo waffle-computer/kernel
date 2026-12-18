@@ -441,9 +441,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (exitClaimant) atomicsStore(exitClaimant, 0, tid)
     claimed = true
   }
-  /** The owner refuses an image's requests only after the arbiter names the exec that replaces it. */
+  /**
+   * The owner refuses an image's requests only after the arbiter names the exec that replaces it,
+   * and a dead process's only after its outcome is published.
+   */
   const checkRefusal = () => {
     if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
+    checkFatal()
   }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
