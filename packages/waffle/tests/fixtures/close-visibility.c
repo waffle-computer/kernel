@@ -19,6 +19,8 @@
 #define ROUNDS 100
 #define SETTLE_US 2000
 #define SETTLE_ROUNDS 5000
+// More than a pipe holds, so the write waits for the reader.
+#define LARGE_WRITE 300000
 
 #define CHECK(expression)                                                        \
   do {                                                                           \
@@ -156,6 +158,20 @@ static void every_observer(enum kind kind, enum closer closer) {
   }
 }
 
+static struct ends open_blocking_ends(enum kind kind) {
+  int fds[2];
+  if (kind == PIPE) {
+    CHECK(pipe(fds) == 0);
+    return (struct ends){fds[0], fds[1]};
+  }
+  int hold = open(FIFO, O_RDWR);
+  CHECK(hold >= 0);
+  CHECK((fds[0] = open(FIFO, O_RDONLY)) >= 0);
+  CHECK((fds[1] = open(FIFO, O_WRONLY)) >= 0);
+  CHECK(close(hold) == 0);
+  return (struct ends){fds[0], fds[1]};
+}
+
 static void *blocked_read(void *argument) {
   char byte;
   CHECK(read(*(int *)argument, &byte, 1) == 1);
@@ -165,18 +181,7 @@ static void *blocked_read(void *argument) {
 // A running read keeps its end: the close returns at once, later closes do not wait for that read
 // either, and the end goes when the read finishes.
 static void close_under_read(enum kind kind) {
-  struct ends ends;
-  int fds[2];
-  if (kind == PIPE) {
-    CHECK(pipe(fds) == 0);
-    ends = (struct ends){fds[0], fds[1]};
-  } else {
-    int hold = open(FIFO, O_RDWR);
-    CHECK(hold >= 0);
-    CHECK((ends.reader = open(FIFO, O_RDONLY)) >= 0);
-    CHECK((ends.writer = open(FIFO, O_WRONLY)) >= 0);
-    CHECK(close(hold) == 0);
-  }
+  struct ends ends = open_blocking_ends(kind);
   pthread_t thread;
   CHECK(pthread_create(&thread, NULL, blocked_read, &ends.reader) == 0);
   usleep(100000);
@@ -193,6 +198,31 @@ static void close_under_read(enum kind kind) {
   }
   CHECK(close(ends.writer) == 0);
   printf("%s closed under a read: %s\n", kind_names[kind], refused ? "released after it" : "kept");
+}
+
+static char large[LARGE_WRITE];
+
+static void *blocked_write(void *argument) {
+  CHECK(write(*(int *)argument, large, sizeof large) == sizeof large);
+  return NULL;
+}
+
+// A write that goes in parts keeps its end too: the close returns while the write still waits for
+// room, and the reader gets every byte before the end of the file.
+static void close_under_write(enum kind kind) {
+  struct ends ends = open_blocking_ends(kind);
+  pthread_t thread;
+  CHECK(pthread_create(&thread, NULL, blocked_write, &ends.writer) == 0);
+  usleep(100000);
+  CHECK(close(ends.writer) == 0);
+  static char into[4096];
+  ssize_t moved, total = 0;
+  while ((moved = read(ends.reader, into, sizeof into)) > 0) total += moved;
+  CHECK(moved == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(close(ends.reader) == 0);
+  printf("%s closed under a large write: %s\n", kind_names[kind],
+         total == LARGE_WRITE ? "every byte arrived" : "cut short");
 }
 
 int main(void) {
@@ -212,6 +242,8 @@ int main(void) {
   CHECK(pthread_join(thread, NULL) == 0);
   close_under_read(PIPE);
   close_under_read(FIFO_ENDS);
+  close_under_write(PIPE);
+  close_under_write(FIFO_ENDS);
   CHECK(unlink(FIFO) == 0);
   return 0;
 }

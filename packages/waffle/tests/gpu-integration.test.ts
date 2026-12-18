@@ -20,8 +20,13 @@ import { completionBytes } from "../browser/gpu/codec.js"
 import { createDisplayOwner } from "../browser/display/owner.js"
 import { GpuService } from "../browser/gpu/service.js"
 import { GpuConnection } from "../browser/gpu/scheduler.js"
-import { GPU_TERMINAL, ServiceCredit } from "../browser/gpu/protocol.js"
-import type { GraphicsOpen } from "../browser/display/protocol.js"
+import {
+  GPU_CONNECTION_LIMIT,
+  GPU_ERRNO,
+  GPU_TERMINAL,
+  ServiceCredit,
+} from "../browser/gpu/protocol.js"
+import { OpenStatus, type GraphicsOpen } from "../browser/display/protocol.js"
 import { command, deferred, handle, ROOT, settle } from "./fixtures/gpu/core-fixture.js"
 
 const cleanups: (() => unknown)[] = []
@@ -339,6 +344,33 @@ test("service setup failure settles open controls and only the offending connect
   expect(Atomics.load(new Int32Array(valid.control), 0)).toBe(1)
   expect(service.snapshot().connections).toBe(1)
 })
+
+for (const [opener, grant] of [
+  ["the same grant", 1],
+  ["another grant", 2],
+] as const)
+  test(`${opener} can open at the limit right after a close, before the next service turn`, () => {
+    const replies: unknown[] = []
+    const service = new GpuService((message) => replies.push(message), {
+      access: serviceAccess(),
+      root: {},
+    })
+    cleanups.push(() => service.dispose())
+    for (let id = 1; id <= GPU_CONNECTION_LIMIT; id++)
+      expect(service.admitOpen(1, openRecord(id), [])).toBe(true)
+    const refused = openRecord(GPU_CONNECTION_LIMIT + 1)
+    expect(service.admitOpen(grant, refused, [])).toBe(false)
+    expect(Atomics.load(new Int32Array(refused.control), 0)).toBe(GPU_ERRNO.resource)
+    service.closeConnection(1, 1)
+    const next = openRecord(GPU_CONNECTION_LIMIT + 2)
+    expect(service.admitOpen(grant, next, [])).toBe(true)
+    expect(Atomics.load(new Int32Array(next.control), 0)).toBe(OpenStatus.open)
+    expect(replies).toEqual([{ type: "closed", grant: 1, id: 1 }])
+    expect(service.snapshot()).toMatchObject({
+      connections: GPU_CONNECTION_LIMIT,
+      cleanupFailures: 0,
+    })
+  })
 
 test("revoke settles an open before worker construction, and grant disposal is idempotent", async () => {
   let creates = 0

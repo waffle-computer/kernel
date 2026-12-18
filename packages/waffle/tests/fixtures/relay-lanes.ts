@@ -432,6 +432,7 @@ export async function withRelayLanes(
         wake,
         checkActive() {},
         interrupted: () => Atomics.load(control, RelayControl.INTERRUPT) !== 0,
+        threaded: true,
       })
     }
     // A notice reaches the page at once, unless the test holds the image's notices back.

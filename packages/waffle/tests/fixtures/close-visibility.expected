@@ -52,3 +52,5 @@ terminal, dup2 in a thread, poll reader: 0 missed
 terminal, dup2 in a thread, epoll: 0 missed
 pipe closed under a read: released after it
 fifo closed under a read: released after it
+pipe closed under a large write: every byte arrived
+fifo closed under a large write: every byte arrived

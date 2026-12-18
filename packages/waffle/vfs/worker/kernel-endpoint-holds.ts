@@ -1,3 +1,4 @@
+import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import type { PipeSharedHandle } from "../../proc/pipes.js"
 import type { FifoPipe, FifoPipes } from "../kernel/fifo.js"
 import type { PipeRing } from "../../core/filesystem.js"
@@ -15,6 +16,13 @@ import {
   type KernelEventSink,
   type ServedPipe,
 } from "./protocol.js"
+
+/** The process a pipe end's reference ends with; none for a terminal or the kernel's own reference. */
+function referencePid(retirement: EndpointRetirement): number | undefined {
+  if (retirement.kind === HeldEndpointKind.TERMINAL) return undefined
+  const { pid } = retirement.ring
+  return pid === KERNEL_FIFO_HOLDER_PID ? undefined : pid
+}
 
 /**
  * The fs kernel's endpoint holds. Once the page serves the kernel's endpoint requests, lanes hand
@@ -52,7 +60,7 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
           })
         : this.server().then((relay) => relay.retire(retirement))
     // Ordinary closes report faults asynchronously. Staged rollback also needs the rejection.
-    void release.catch((error: unknown) => this.fault(error))
+    void release.catch((error: unknown) => this.fault(error, referencePid(retirement)))
     return release
   }
 
@@ -108,9 +116,9 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   }
 
   /** A release that cannot happen leaks a ring reference or a terminal hold: the page reports it. */
-  private fault(error: unknown): void {
+  private fault(error: unknown, pid?: number): void {
     const message = error instanceof Error ? error.message : String(error)
-    this.emit()?.({ type: PipeRingEventType.FAULT, message })
+    this.emit()?.({ type: PipeRingEventType.FAULT, message, pid })
   }
 
   private source(): PipeRingSource {

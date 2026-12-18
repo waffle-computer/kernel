@@ -43,9 +43,13 @@ export class CallScope {
     return this.#requirements.length > 0
   }
 
-  /** Once the kernel has authorized a blocking call, all retries use its borrowed entry. */
+  /** Whether the kernel keeps the call's descriptors, so a replaced slot can't end them. */
+  get held(): boolean {
+    return this.#published
+  }
+
+  /** The slot generation this call was checked against. A slot that moved on since is the kernel's to serve. */
   validatedSlotGeneration(fd: number, right: bigint): number | undefined {
-    if (this.#published) return undefined
     for (let i = 0; i < this.#requirements.length; i++) {
       const check = this.#requirements[i]!
       if (check.fd === fd && check.right === right && !check.anyOf) return check.generation

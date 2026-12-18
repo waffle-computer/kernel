@@ -1,11 +1,5 @@
-import {
-  OpenDescription,
-  describeResource,
-  type HoldWhile,
-  type Readiness,
-  type Stream,
-  type VirtualFileState,
-} from "./open-file.js"
+import { OpenDescription, describeResource } from "./open-file.js"
+import type { Stream } from "./wasi/stream.js"
 import {
   arrayAppend,
   arraySort,
@@ -78,7 +72,7 @@ import {
   type ForkTableSnapshot,
 } from "./descriptor-binding.js"
 
-export type { HoldWhile, Readiness, Stream, VirtualFileState }
+export type { HoldWhile, Readiness, Stream, VirtualFileState } from "./wasi/stream.js"
 export { DeviceEndpoint }
 
 /** The endpoint slot of a device kind and, for kinds with several, its unit. */

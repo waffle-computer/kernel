@@ -552,6 +552,7 @@ async function start(data: Start): Promise<void> {
     },
     // Its only caller is `RelayedPipe.block` (core/relay/pipe.ts), which asks after a transfer
     // found nothing to move, just before the lane waits.
+    threaded: true,
     interrupted: () => {
       bumpServed(control)
       return interrupted()

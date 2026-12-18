@@ -709,7 +709,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       if (server) this.inPipeOrder(pipeId, () => isolate(() => server.unmap(pipeId)))
       return
     }
-    if (server) isolate(() => server.fault(new Error(data.message)))
+    if (server) isolate(() => server.fault(new Error(data.message), data.pid))
   }
 
   /** Run `step` once pipe `pipeId`'s earlier events are served. */
@@ -1615,8 +1615,11 @@ export interface KernelEndpointServer {
   release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps pipe `pipeId`. */
   unmap(pipeId: string): void
-  /** The kernel could not release a ring reference it held, so the reference leaked. */
-  fault(error: Error): void
+  /**
+   * The kernel could not release a ring reference it held, for process `pid` unless it was the
+   * kernel's own. The reference leaked, unless it ended with that process.
+   */
+  fault(error: Error, pid?: number): void
   /**
    * Description cell `cellId`, once a lane of fs context `installer` posted it;
    * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.
