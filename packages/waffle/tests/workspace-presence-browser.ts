@@ -61,6 +61,8 @@ export interface PresencePageApi {
   busy(totalMs: number, taskMs: number): void
   /** Join with a window for `here` longer than any test, so only the lock query can end it. */
   joinPatiently(id: string): void
+  /** The same, and without end for a page its locks do not show: only a past leader ends that. */
+  joinReturning(id: string): void
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
   waitUntilFree(id: string, timeoutMs: number): Promise<void>
   /**
@@ -252,6 +254,11 @@ const pageApi: PresencePageApi = {
 
   joinPatiently(id) {
     const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS }
+    take(id, new PagePresence(id, { start }, host))
+  },
+
+  joinReturning(id) {
+    const host = { ...pagePresenceHost(), probeWindowMs: ENDLESS_MS, quietWindowMs: ENDLESS_MS }
     take(id, new PagePresence(id, { start }, host))
   },
 

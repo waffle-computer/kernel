@@ -264,7 +264,7 @@ what it created before it rejects. Every page passes the same workspace name to 
 
 | `role`       | Meaning                                                                                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"joining"`  | Asking whether another page leads. Ends at once if no page holds an existing workspace, after 1 second for a new one, else within 250 ms. `wait: "old-page"`: see below. |
+| `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, after 1 second on its first start here, else within 250 ms. `wait: "old-page"`: see below. |
 | `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
 | `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
@@ -285,7 +285,9 @@ the workspace's files, since the browser deletes every file written since the cl
 closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once
 the old page has been silent for 5 seconds.
 
-A page that creates a workspace listens for 1 second first, which hears an old page whose scripts
+The first start of a workspace in a browser, or after a clear, listens for 1 second first. Presence
+remembers in `localStorage`, under `waffle-presence-led:<workspace>`, that a page led the workspace,
+and clearing the site's data removes that too. The second hears an old page whose scripts
 run in tasks shorter than half a second. An old page that is frozen, or busier than that, is not
 heard: the new page leads, and the browser deletes its files when the old page closes or comes back.
 The new page then reports `"storage-lost"`, at its next save at the latest. The same happens when the

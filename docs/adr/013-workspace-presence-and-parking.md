@@ -111,8 +111,8 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
 
 - A joining page posts `probe` and asks `navigator.locks.query()` who holds the workspace lock and
   the leader liveness lock. If either is held, or the query fails, the page listens for 250 ms for
-  `here`. Once nobody holds them, or the window ends in silence, the page looks up whether the
-  workspace's files exist. If they do, a visible page starts at once. If they do not, it starts
+  `here`. Once nobody holds them, or the window ends in silence, a visible page starts at once if a
+  page is known to have led the workspace since the site's data was last cleared. If not, it starts
   only after 1 second from its probe without a `here` (see [After the site's data is
   cleared](#after-the-sites-data-is-cleared)). Starting means calling `start`, which creates its
   runtime with `onBusy: "wait"` and the `signal` presence passes. A hidden page waits until it is
@@ -173,17 +173,15 @@ OPFS, even files that are open, and reports nothing, when an old page's last ope
 when an old page with open handles reads one of its files by name. So a page from before the clear
 has to close its files before a new page writes anything.
 
-- A page looks up whether the workspace's `meta` exists by name, with `getDirectory`,
-  `getDirectoryHandle` and `getFileHandle` without `create`. Such lookups change nothing from
-  either side, and every page, old or new, sees the new OPFS through them. They take under 2 ms in
-  Chromium and Firefox once the site has used OPFS. The first OPFS use in a new profile takes
-  0.4 s in Chromium and 1 s in Firefox at the median, which the runtime's start would pay anyway.
-- A page that would create the workspace listens for 1 second from its probe before it starts. A
-  live page answers a message once its current task ends: one task late in Chromium and WebKit and
-  two in Firefox, measured with tasks of 0.2 and 1 second. One second hears every page whose tasks
-  stay under half a second, and costs only a page that creates the workspace. Two pages opening a
-  new workspace together both wait, both start, and the workspace lock picks one. A page whose
-  workspace exists starts at once: waiting would not save files already written in the new OPFS.
+- A page that leads a workspace remembers it in `localStorage`, under `waffle-presence-led:<id>`,
+  once its runtime is ready. Clearing the site's data removes that mark, so while it is there, no
+  page from before a clear can hold the workspace's files.
+- Without the mark, a page listens for 1 second from its probe before it starts. A live page answers
+  a message once its current task ends: one task late in Chromium and WebKit and two in Firefox,
+  measured with tasks of 0.2 and 1 second. One second hears every page whose tasks stay under half
+  a second, and costs only the first start of a workspace, or the first after a clear. Two pages
+  opening a new workspace together both wait, both start, and the workspace lock picks one. With the
+  mark, a page starts at once. A page that cannot use `localStorage` waits on every start.
 - A leader checks its storage whenever it hears `probe` and whenever it is shown, by reading
   `meta` by name as every checkpoint does. In a page from before the clear `meta` is gone: the
   runtime ends on the usual `storage-lost` path, and the page says `lost`. That read is one of the
@@ -195,11 +193,11 @@ has to close its files before a new page writes anything.
   runtime ended: lost storage, `leave()`, or a failed start. A start still under way when the
   storage is lost is aborted. A disposal that fails has no proof, so the page answers until it
   closes.
-- A joining or starting page that hears `here` from a page whose liveness lock it cannot see, while
-  the workspace does not exist, aborts its start and waits with `wait: "old-page"`. It asks again
+- A joining or starting page that hears `here` from a page whose liveness lock it cannot see, and
+  finds no mark, aborts its start and waits with `wait: "old-page"`. It asks again
   every second and joins again once that page has been silent for 5 seconds, the time after which a
-  silent page counts as suspended. The app should ask the user to close the site's other tabs. If
-  the workspace exists, such a `here` is ignored, as above.
+  silent page counts as suspended. The app should ask the user to close the site's other tabs. With
+  the mark, such a `here` is ignored: waiting would not save files already written since the clear.
 - A page that ever followed a leader that says `lost` is from before the clear as well, whether the
   message or the grant of that leader's liveness lock comes first. Its presence ends without a
   start. A page that never followed that leader is not affected.
@@ -278,8 +276,12 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   the same guarantee with silence: a page that cannot prove it never goes quiet.
 - **End a new page with an error that asks to close the site's other tabs.** The user would have to
   reload after closing them. The `old-page` wait gives the same reason and goes on by itself.
-- **Listen the quiet second on every start.** Only a page that creates the workspace has files an
-  old page can cost it.
+- **Listen the quiet second on every start.** Only the first start after a clear can meet a page
+  from before it.
+- **Look the workspace up in OPFS** to learn whether it is new. After a clear, the new page's lookup
+  makes Chromium create the site's new OPFS, which the old page's storage check then deletes. In a
+  profile on disk the new page's start then failed with `STORAGE_RESTART_REQUIRED` in 7 of 34 test
+  runs, and in none of 26 without the lookup.
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
 - **Retry from the page.** It would need the kernel to explain why a park failed, and a hidden
@@ -331,7 +333,7 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
 - After the site's data is cleared, every page open then needs a reload to use a workspace again,
   and a page opened later waits until they have closed the workspace's files, then 5 seconds more.
-- A page that creates a workspace waits 1 second before it starts.
+- The first start of a workspace in a browser waits 1 second, as does the first after a clear.
 - With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the
   workspace from disk when the first closes. The first tab's running processes do not move.
 - A desktop leader that the browser freezes keeps the workspace until it thaws or closes, and

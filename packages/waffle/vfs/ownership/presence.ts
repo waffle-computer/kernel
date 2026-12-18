@@ -19,6 +19,7 @@ import {
   lockFree,
   nobodyRuns,
 } from "./leader-liveness.js"
+import { ledBefore, rememberLed } from "./led-marker.js"
 import type { JsonValue, RuntimeView } from "../public/types.js"
 import { pageLifecycle, StorageChange, type PageLifecycle } from "./page-lifecycle.js"
 import {
@@ -33,7 +34,6 @@ import {
 } from "./presence-protocol.js"
 import type { GrantFollower, PageChannel, ViewHost } from "./presence-views.js"
 import { LazyFollowerView, LazyLeaderViews } from "./view-loader.js"
-import { workspaceStored } from "./stored-workspace.js"
 import { ViewRevokeReason } from "./view-revoke.js"
 
 /** What this page is to the workspace. */
@@ -69,7 +69,7 @@ export const PresenceWait = Object.freeze({
   OtherVersion: "other-version",
   /**
    * Joining: a page that was open when the site's data was cleared still holds the workspace's
-   * files, and the workspace does not exist yet. Ask the user to close the site's other tabs. This
+   * files, which go when that page closes them. Ask the user to close the site's other tabs. This
    * page starts once that page has been silent for 5 seconds.
    */
   OldPage: "old-page",
@@ -155,8 +155,10 @@ export interface PresenceHost {
     PageLifecycle,
     "visible" | "observe" | "checkStorage" | "stopped" | "outdated" | "outdate"
   >
-  /** Whether the workspace's files exist, looked up without opening, reading or creating any. */
-  stored(workspace: string): Promise<boolean>
+  /** Whether a page led the workspace since the site's data was last cleared. */
+  ledBefore(workspace: string): boolean
+  /** Remember that this page led the workspace. */
+  rememberLed(workspace: string): void
   /** Open the channel named `name`, calling `receive` with every message another page posts. */
   channel<Message = PresenceMessage>(
     name: string,
@@ -167,8 +169,8 @@ export interface PresenceHost {
   /** How long a joining page waits for a leader to answer while the workspace's locks are held. */
   readonly probeWindowMs: number
   /**
-   * How long a joining page that finds neither the workspace's locks nor its files listens before
-   * it creates the workspace, for a page whose locks it cannot see.
+   * How long a joining page listens for a page whose locks it cannot see, where none is known to
+   * have led the workspace since the site's data was last cleared.
    */
   readonly quietWindowMs: number
   /**
@@ -184,7 +186,7 @@ const PROBE_WINDOW_MS = 250
 /**
  * A live page answers a message once its current task ends: measured in Chromium 159 and WebKit
  * 27.2 one task late, and in Firefox 159 two. One second hears pages whose tasks stay under half a
- * second in every engine, and costs only a page that creates the workspace.
+ * second in every engine, and costs only the first start after a clear or on a new workspace.
  */
 const QUIET_WINDOW_MS = 1_000
 const SUSPENDED_LEADER_MS = 5_000
@@ -194,7 +196,8 @@ export function pagePresenceHost(): PresenceHost {
   return {
     locks: requireWebLocks("Web Locks API is required for workspace presence"),
     lifecycle: pageLifecycle(),
-    stored: workspaceStored,
+    ledBefore,
+    rememberLed,
     channel<Message>(name: string, receive: (data: unknown) => void) {
       const channel = new BroadcastChannelConstructor(name)
       channel.onmessage = (event) => receive(event.data)
@@ -308,17 +311,15 @@ interface Discovery {
   /** When the probe went out: every window counts from it. */
   readonly since: number
   timer: ReturnType<typeof setTimeout> | undefined
-  /** The window ended, or the locks showed nobody runs the workspace. */
-  settled: boolean
 }
 
 /**
  * One page's part in a workspace's presence, as a state machine over `PresenceRole`.
  *
  * Joining probes and asks the browser whether the workspace or leader liveness lock is held. If
- * one is, the page waits a short window for `here`. If neither is and the workspace's files exist,
- * nobody runs it and the page starts at once. If its files do not exist either, it listens for a
- * longer quiet window first: Chromium gives pages opened after the site's data was cleared other
+ * one is, the page waits a short window for `here`. If neither is and a page led the workspace
+ * since the site's data was last cleared, nobody runs it and the page starts at once. If none is
+ * known to have led it, the page listens for a longer quiet window first: Chromium gives pages opened after the site's data was cleared other
  * locks and an empty storage, and a page from before the clear that still holds the old files
  * would delete everything the new one writes once those files close. A visible page that heard
  * nothing then starts its runtime; a hidden one waits until shown. The workspace lock decides who
@@ -326,8 +327,8 @@ interface Discovery {
  *
  * A `here` whose liveness lock shows makes a joining or starting page a follower, aborting its
  * start, and the follower waits on that lock. A `here` whose lock does not show is from a page of
- * the other half of a cleared site: one whose workspace exists ignores it, and one whose workspace
- * does not exist waits until that page has been silent for `suspendedLeaderMs`. A page says `here`
+ * the other half of a cleared site: the hearer ignores it if a page led the workspace since the
+ * clear, and otherwise waits until that page has been silent for `suspendedLeaderMs`. A page says `here`
  * while its runtime holds storage, and goes on saying it, as `ending`, until the Workers of a
  * runtime that ended are proven stopped. A leader asked by a probe checks its storage, and one
  * whose storage is gone says `lost`: every page that followed it is from before the clear.
@@ -500,16 +501,16 @@ export class PagePresence implements WorkspacePresence {
   /**
    * A joining or starting page follows a leader whose lock shows; a page whose runtime ended is
    * not followed, and the workspace lock decides. A page whose lock does not show is from the
-   * other half of a cleared site. If the workspace exists, this page's own start decides. If it
-   * does not, that page may still hold the old files, and this page waits for it to go.
+   * other half of a cleared site. If a page led the workspace since the clear, this page's own
+   * start decides. If none did, that page may still hold the old files, and this page waits for it
+   * to go.
    */
   private async joiningHeard(message: HereMessage): Promise<void> {
     if (!(await this.leaderHidden())) {
       if (this.seeking && message.phase !== LeaderPhase.Ending) this.yieldTo(message)
       return
     }
-    if (!this.seeking || (await this.host.stored(this.workspace))) return
-    if (this.seeking) this.heardOldPage()
+    if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
   }
 
   private yieldTo(message: HereMessage): void {
@@ -656,10 +657,10 @@ export class PagePresence implements WorkspacePresence {
       return
     }
     this.stopListening()
-    const probe: Discovery = { since: performance.now(), timer: undefined, settled: false }
+    const probe: Discovery = { since: performance.now(), timer: undefined }
     this.probe = probe
     this.sayProbe()
-    probe.timer = setTimeout(() => void this.settle(probe), this.host.probeWindowMs)
+    probe.timer = setTimeout(() => this.settle(probe), this.host.probeWindowMs)
     void this.startIfFree(probe)
     if (this.current.role !== PresenceRole.Joining || this.current.wait !== undefined)
       this.update({ role: PresenceRole.Joining })
@@ -667,21 +668,19 @@ export class PagePresence implements WorkspacePresence {
 
   /** End `probe`'s window early if no page holds the workspace's locks. */
   private async startIfFree(probe: Discovery): Promise<void> {
-    if (await nobodyRuns(this.host.locks, this.workspace)) await this.settle(probe)
+    if (await nobodyRuns(this.host.locks, this.workspace)) this.settle(probe)
   }
 
   /**
-   * Nobody answered `probe` within its window, or nobody holds the workspace's locks. If the
-   * workspace's files exist, this page starts now. If not, it listens until the quiet window from
-   * the probe has passed, since a page from before a clear holds locks this page cannot see.
+   * Nobody answered `probe` within its window, or nobody holds the workspace's locks. If a page led
+   * the workspace since the site's data was last cleared, this page starts now. If not, it listens
+   * until the quiet window from the probe has passed, since a page from before a clear holds locks
+   * this page cannot see.
    */
-  private async settle(probe: Discovery): Promise<void> {
-    if (this.probe !== probe || probe.settled) return
-    probe.settled = true
-    clearTimeout(probe.timer)
-    const stored = await this.host.stored(this.workspace)
+  private settle(probe: Discovery): void {
     if (this.probe !== probe) return
-    if (stored) {
+    clearTimeout(probe.timer)
+    if (this.host.ledBefore(this.workspace)) {
       this.silence()
       return
     }
@@ -816,8 +815,12 @@ export class PagePresence implements WorkspacePresence {
     if (leadership.over) return
     this.finishStart(attempt)
     leadership.phase = LeaderPhase.Ready
-    if (leadership.storage === LeaderStorage.Ended) void this.storageEnded(leadership)
-    else this.answer()
+    if (leadership.storage === LeaderStorage.Ended) {
+      void this.storageEnded(leadership)
+      return
+    }
+    this.host.rememberLed(this.workspace)
+    this.answer()
   }
 
   /** This page's runtime holds the workspace's storage: lead. */

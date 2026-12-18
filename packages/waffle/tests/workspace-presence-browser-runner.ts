@@ -322,7 +322,8 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
 
 /**
  * With a window for `here` that never ends, a lone page starts on the browser's word that nobody
- * holds the workspace, and a page opened while it leads starts nothing and follows it.
+ * holds the workspace, and a page opened while it leads starts nothing and follows it. A page that
+ * opens the workspace later starts at once, without listening for a page its locks do not show.
  */
 async function verifyLonePage(context: BrowserContext, origin: string): Promise<void> {
   const lone = await openReadyPage(context, origin)
@@ -336,6 +337,16 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
     const followed = await waitForSettled(second, PresenceRole.Follower)
     assertFollows(followed, led, "second page")
     assert(followed.starts === 0, `Second page started ${followed.starts} runtimes`)
+    await second.close()
+    await lone.close()
+    const returning = await openReadyPage(context, origin)
+    await returning.evaluate(
+      (target) =>
+        (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinReturning(target),
+      id,
+    )
+    await waitForSettled(returning, PresenceRole.Leader)
+    await returning.close()
   } finally {
     await lone.close()
     await second.close()

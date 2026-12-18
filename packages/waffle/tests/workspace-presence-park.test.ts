@@ -4,7 +4,6 @@ import { SharedFilesystemStatus } from "../browser/shared-fs-state.js"
 import { PageLifecycle, PageSignal, StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PresenceRole, PagePresence, type PresenceStartup } from "../vfs/ownership/presence.js"
 import { PRESENCE_REVISION } from "../vfs/ownership/presence-protocol.js"
-import { workspaceStored } from "../vfs/ownership/stored-workspace.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { catalogMountHarness } from "./fixtures/catalog-mount-harness.js"
@@ -45,7 +44,8 @@ class StoragePage {
       {
         locks: storage.locks as unknown as LockManager,
         lifecycle: this.lifecycle,
-        stored: workspaceStored,
+        ledBefore: () => true,
+        rememberLed: () => {},
         channel: (channel, receive) => hub.open(this, channel, receive),
         newId: () => name,
         revision: PRESENCE_REVISION,

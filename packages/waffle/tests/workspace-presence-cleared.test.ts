@@ -31,7 +31,7 @@ const worlds: PresenceWorld[] = []
 /** Quiet windows a waiting page asks through: more than the page gives a silent one. */
 const PATIENT_ASKS = 6
 
-function world(options?: { readonly stored?: boolean }): PresenceWorld {
+function world(options?: { readonly led?: boolean }): PresenceWorld {
   const created = new PresenceWorld(options)
   worlds.push(created)
   return created
@@ -302,31 +302,19 @@ test("a superseded page whose runtime cannot start again asks for a reload", asy
 })
 
 test("two pages on a first visit elect one leader without waiting for an old page", async () => {
-  const origin = world({ stored: false })
+  const origin = world({ led: false })
   const pages = ["b", "c"].map((name) => origin.open(name))
   await until(() => pages.some((page) => page.live?.holdsStorage), "one leads")
   const leader = pages.find((page) => page.live?.holdsStorage)!
   await leads(leader)
   for (const page of pages) if (page !== leader) await follows(page, leader)
   expect(pages.some(waitedForOldPage)).toBe(false)
-  expect(origin.stored).toBe(true)
+  expect(origin.led).toBe(true)
 })
 
-test("a page whose workspace exists starts without listening for old pages", async () => {
+test("a page starts without listening where one led since the last clear", async () => {
   const origin = world()
   const page = origin.open("page", { quietWindowMs: 600_000 })
   await leads(page)
   expect(page.probes).toBe(1)
-})
-
-test("a workspace removed on purpose is created again after the quiet window", async () => {
-  const origin = world()
-  const first = origin.open("first")
-  await leads(first)
-  await first.presence.leave()
-  origin.stored = false
-  const again = origin.open("again")
-  await leads(again)
-  expect(waitedForOldPage(again)).toBe(false)
-  expect(origin.stored).toBe(true)
 })

@@ -6,9 +6,8 @@
  * Worker keeps the workspace lock, and it hears nothing until it resumes.
  *
  * The site's data can be cleared while pages are open, with what Chromium does then: pages opened
- * later and Workers started later get another lock manager and an empty storage, every page looks
- * up names in the new storage, and when a runtime from before the clear closes its handles, every
- * file written since is deleted.
+ * later and Workers started later get another lock manager and an empty storage, and when a
+ * runtime from before the clear closes its handles, every file written since is deleted.
  *
  * Nothing here waits on time: a test holds a page's incoming messages with `ChannelHub.hold` and
  * gates a runtime's boot, opening and disposal with promises it settles itself.
@@ -138,14 +137,14 @@ export interface PageOptions {
 export class PresenceWorld {
   /** The lock manager pages and Workers get now. */
   locks = new FakeLocks()
-  /** Whether the workspace's files exist in the storage pages see now. */
-  stored: boolean
+  /** Whether a page led the workspace since the site's data was last cleared. */
+  led: boolean
   readonly channels = new ChannelHub()
   readonly pages: TestPage[] = []
 
-  /** An origin where the workspace exists already, unless `stored` says it does not. */
-  constructor({ stored = true }: { readonly stored?: boolean } = {}) {
-    this.stored = stored
+  /** An origin where a page led the workspace before, unless `led` says none did. */
+  constructor({ led = true }: { readonly led?: boolean } = {}) {
+    this.led = led
   }
 
   open(name: string, options: PageOptions = {}): TestPage {
@@ -157,7 +156,7 @@ export class PresenceWorld {
   /** Clear the site's data under the open pages. */
   clearSiteData(): void {
     this.locks = new FakeLocks()
-    this.stored = false
+    this.led = false
   }
 
   /** Runtimes whose files Chromium deleted because an older runtime closed its handles. */
@@ -226,7 +225,8 @@ export class TestPage {
     this.host = {
       locks: (options.locks ?? ((locks) => locks))(this.lockManager.manager(name)),
       lifecycle: this.lifecycle,
-      stored: async () => world.stored,
+      ledBefore: () => world.led,
+      rememberLed: () => void (world.led = true),
       channel: (channel, receive) => world.channels.open(this, channel, receive),
       // The page's own id is its name; each view it opens later gets a fresh one.
       newId: () => (this.ids++ === 0 ? name : `${name}-view-${this.ids}`),
@@ -389,7 +389,6 @@ export class FakeRuntime implements LeaderRuntime {
     }
     if (abort.aborted) throw abort.reason
     this.handles = true
-    if (this.locks === this.page.world.locks) this.page.world.stored = true
     onStartupStage(RuntimeStartupStage.LockAcquired)
     const failure = this.page.failOpen
     this.page.failOpen = undefined
@@ -431,7 +430,6 @@ export class FakeRuntime implements LeaderRuntime {
     this.handles = false
     const { world } = this.page
     if (this.locks === world.locks) return
-    world.stored = false
     for (const runtime of world.pages.flatMap((page) => page.runtimes))
       if (runtime.handles && runtime.locks === world.locks) runtime.wiped = true
   }
