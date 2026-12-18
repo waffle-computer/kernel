@@ -207,8 +207,10 @@ async function run(
     await closeWithinLimit(page)
     return { result, ...workers, requested: Array.from(requested).toSorted() }
   }
-  return runOperation(runPage, [() => context && closeWithinLimit(context), () => server.stop(true)], () =>
-    log.report(page),
+  return runOperation(
+    runPage,
+    [() => context && closeWithinLimit(context), () => server.stop(true)],
+    () => log.report(page),
   )
 }
 
