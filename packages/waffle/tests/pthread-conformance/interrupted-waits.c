@@ -197,19 +197,28 @@ static void run_nested(int blocked) {
 }
 
 // SIGUSR1's handler waits itself, and SIGUSR2 interrupts that wait. Each wait
-// follows the handler that interrupted it.
+// follows the handler that interrupted it. The waiter blocks SIGUSR2 outside
+// that handler, so one sent too late for the inner wait can't end the outer.
 static sem_t inner;
 static atomic_int entered, left;
 static const char *inner_outcome;
 
+static void mask_usr2(int how) {
+  sigset_t set;
+  REQUIRE(sigemptyset(&set) == 0 && sigaddset(&set, SIGUSR2) == 0);
+  REQUIRE(pthread_sigmask(how, &set, NULL) == 0);
+}
+
 static void on_usr1_waits(int signal) {
   (void)signal;
+  mask_usr2(SIG_UNBLOCK);
   atomic_store(&entered, 1);
   inner_outcome = outcome(sem_wait(&inner));
   atomic_store(&left, 1);
 }
 
 static void *waits_around_handler(void *unused) {
+  mask_usr2(SIG_BLOCK);
   const char *result = outcome(sem_wait(&sem));
   atomic_store(&returned, 1);
   say("inner %s, outer %s\n", inner_outcome, result);
