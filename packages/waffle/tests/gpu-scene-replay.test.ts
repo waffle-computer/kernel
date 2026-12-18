@@ -1,7 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { decodeCall } from "../browser/gpu/codec.ts"
+import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import { DescriptorLowering } from "../browser/gpu/lowering.ts"
-import { GpuProtocolError, GPU_TERMINAL } from "../browser/gpu/protocol.ts"
+import { GpuCallError, GpuProtocolError, GPU_TERMINAL } from "../browser/gpu/protocol.ts"
 import type { GpuConnection } from "../browser/gpu/scheduler.ts"
 import {
   command,
@@ -379,6 +380,40 @@ test("depth/stencil dictionaries omit only their specified sentinels and retain 
       depthBiasSlopeScale: 0,
       depthBiasClamp: 0,
     })
+  } finally {
+    connection.close(GPU_TERMINAL.closed)
+  }
+})
+
+test("fragment targets keep sparse holes as null at their locations", () => {
+  const { target } = sceneTarget()
+  const { connection } = rig(target)
+  try {
+    const table = connection.replay.handles
+    table.reserve(handle(4), "shader_module")
+    const module = {}
+    table.bind(handle(4), "shader_module", { kind: "native", value: module })
+    const lower = new DescriptorLowering(table)
+    const formats = gpuStream.enums["enum.texture_format"]
+    const hole = { next_in_chain: [], format: formats.undefined, blend: null, write_mask: 15n }
+    const red = { ...hole, format: formats.RGBA8_unorm }
+    const fragment = {
+      next_in_chain: [],
+      module: handle(4),
+      entry_point: null,
+      constants: [],
+      targets: [hole, red, hole],
+    }
+    expect(lower.dictionary("fragment_state", fragment)).toEqual({
+      module,
+      constants: {},
+      targets: [null, { format: "rgba8unorm", writeMask: 15 }, null],
+    })
+    const blend = { operation: 1, src_factor: 2, dst_factor: 1 }
+    const blendedHole = { ...hole, blend: { color: blend, alpha: blend } }
+    expect(() =>
+      lower.dictionary("fragment_state", { ...fragment, targets: [red, blendedHole] }),
+    ).toThrow(new GpuCallError("Color target 1 sets blend state without a format"))
   } finally {
     connection.close(GPU_TERMINAL.closed)
   }

@@ -752,7 +752,10 @@ export class WorkerProcessBroker {
             workerProcessDirectoryId(transport),
             transport.generation - 1,
           )
-          this.setTransport(transport.pid, transport)
+          // The process keeps the receipt of the spawn that started it, which its exit drops.
+          const replaced = this.bindings.get(transport.pid)
+          const finalizer = replaced?.kind === "worker" ? replaced.finalizer : undefined
+          this.setTransport(transport.pid, transport, finalizer)
           this.confirmExec(transport)
         },
         discard: (staged) =>
