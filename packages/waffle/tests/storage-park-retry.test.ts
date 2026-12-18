@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, setDefaultTimeout, test } from "bun:test"
 import type { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { ReattachVerdict, type OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { StoragePark, type ParkableVolume } from "../vfs/ownership/storage-park.js"
@@ -141,6 +141,31 @@ test("a page that comes back between two attempts ends the park", async () => {
   await back
   expect(park.parked).toBe(false)
   expect(scripted.calls).not.toContain("detach")
+})
+
+/** Let queued steps run until `ready`, or fail: with fake timers, nothing else ends the wait. */
+async function turnsUntil(ready: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 1_000 && !ready(); turn++) await Promise.resolve()
+  expect(ready()).toBe(true)
+}
+
+test("a page that comes back between two attempts leaves no timer behind", async () => {
+  jest.useFakeTimers()
+  try {
+    const { scripted } = busyVolume()
+    const park = parkOf([scripted])
+    const parking = park.park()
+    await turnsUntil(() => scripted.calls.includes("gate open"))
+    // The attempt's own time limit, which nothing can clear.
+    const limits = jest.getTimerCount()
+    await turnsUntil(() => jest.getTimerCount() > limits)
+    const back = park.reattach()
+    expect(await parking).toBe(false)
+    await back
+    expect(jest.getTimerCount()).toBe(limits)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test("a page that comes back while a gate is closing ends the park", async () => {
