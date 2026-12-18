@@ -12,6 +12,17 @@
 
 #include "libc-fixture.h"
 
+#ifdef __wasi__
+#include <wasi/waffle_siginfo.h>
+// libc reports a sender's uid only when its record is the kernel's 24 bytes, which hold the uid.
+enum { KERNEL_RECORD_BYTES = 24 };
+static uid_t sender_uid(void) {
+  return WAFFLE_RAW_SIGINFO_SIZE == KERNEL_RECORD_BYTES ? getuid() : 0;
+}
+#else
+static uid_t sender_uid(void) { return getuid(); }
+#endif
+
 enum { FIRST_VALUE = 41, INVALID_SIGNAL = 65, UNKNOWN_SYSCALL = 100000 };
 
 static const char *error_name(int error) {
@@ -74,7 +85,7 @@ static void check_queue(void) {
   siginfo_t info;
   check(sigtimedwait(&rt, &info, &now) == SIGRTMIN, "take rt");
   int rt_value = info.si_code == SI_QUEUE && info.si_value.sival_int == FIRST_VALUE;
-  int sender = info.si_pid == getpid() && info.si_uid == getuid();
+  int sender = info.si_pid == getpid() && info.si_uid == sender_uid();
   const char *drained = outcome(sigtimedwait(&rt, &info, &now));
   sigset_t usr1;
   check(sigemptyset(&usr1) == 0 && sigaddset(&usr1, SIGUSR1) == 0, "usr1 wait set");
@@ -92,7 +103,7 @@ static void on_queued(int sig, siginfo_t *info, void *context) {
   (void)context;
   handled_code = sig == SIGRTMIN && info->si_code == SI_QUEUE;
   handled_value = info->si_value.sival_int;
-  handled_sender = info->si_pid == getpid() && info->si_uid == getuid();
+  handled_sender = info->si_pid == getpid() && info->si_uid == sender_uid();
 }
 
 static void check_handler(void) {

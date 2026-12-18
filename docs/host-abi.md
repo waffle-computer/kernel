@@ -1744,13 +1744,13 @@ own-memory members and the secondaries they create with `-28` (`EINVAL`). On a s
 process row, `claim_signal` takes the lowest caught, unblocked signal pending on that thread or
 given to it from the process ([signal mask](#signal-mask)), writes its sender's record, and
 returns its number, or `0` when it holds none or a Phase 1 fork landing is pending. A signal sent
-with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and `uid` = the sender's
-uid; one from the process writes what the main image's claim would.
+with `thread_kill` writes `code = SI_TKILL` (`-6`), `pid` = the process ID and, in `val_hi`, the
+sender's uid; one from the process writes what the main image's claim would.
 `runtime_proc.interrupted() -> i32` takes the same signal without writing a record: the lowest deliverable handled signal of the
 process on the main image, the lowest caught, unblocked signal sent or given to the thread on a
 secondary, and `0` on an own-memory member and the secondaries it creates. On the main image,
-`claim_signal` validates a 28-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
-`val_lo`, `val_hi`, `overrun`, `uid`, little-endian 32-bit words at offsets 0 to 24) before
+`claim_signal` validates a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
+`val_lo`, `val_hi`, `overrun`, little-endian 32-bit words at offsets 0 to 20) before
 consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
 fork landing is pending), writes the coherent metadata record, and returns the claimed signal
@@ -1759,9 +1759,13 @@ POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `sta
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
 `sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the
-sender's uid in `uid`, the value in `val_lo`, and zero elsewhere. Every field a claim does not name
-is zero. libc's `<wasi/waffle_siginfo.h>` declares the record, and its size is
-`WAFFLE_RAW_SIGINFO_SIZE`.
+sender's uid in `val_hi`, the value in `val_lo`, and zero elsewhere. A value is one word on wasm32,
+and only a timer's record uses `val_hi` for the value's high half, so the word is free for the uid of
+a record that has a sender. Every field a claim does not name is zero. The kernel never writes past
+the 24 bytes ([records in guest memory](#records-in-guest-memory)). libc's
+`<wasi/waffle_siginfo.h>` declares the record; from `waffle-v0.4.28` to `waffle-v0.4.30` it ends in a
+seventh word, `uid`, which the kernel doesn't write. libc clears the record first, so programs built
+with those releases read `si_uid` as 0.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1777,7 +1781,7 @@ and returns `-27` (`EINTR`).
 implements POSIX `sigtimedwait`, `sigwaitinfo`, and `sigwait`. `set_ptr` points to an 8-byte
 little-endian signal bitmask (`SIGKILL` and `SIGSTOP` bits are silently masked off), `signo_ptr`
 points to a 4-byte `i32` output receiving the dequeued signal number (`1..64`), `info_ptr` is an
-optional (`0` for null) 28-byte `waffle_raw_siginfo` record matching `claim_signal`, and
+optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_signal`, and
 `timeout_ptr` is an optional (`0` for null, infinite wait) 16-byte `raw_timespec` (`tv_sec: i64`,
 `tv_nsec: i32`, `pad: i32`). All non-null spans and timeout fields (`tv_sec >= 0`,
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
@@ -2755,6 +2759,14 @@ only, without asserting a compatibility range; published `waffle-program-release
 `waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.
+
+### Records in guest memory
+
+A record the kernel writes into guest memory never grows under the same import name, and a field
+never changes its meaning there. A program reserves the size its libc declared when it was built,
+often on the stack, and the kernel can't tell which size that was: every byte beyond it overwrites
+something the program still uses. New data goes into a field that is always zero in that record, or
+the program asks for the longer record, with a length argument, an option bit or a new import name.
 
 ## Byte pathnames
 
