@@ -88,6 +88,11 @@ static void exec_with_job(void) {
 }
 
 static void *signal_often(void *arg) {
+  // The thread in exec takes every one of them.
+  sigset_t blocked;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGURG);
+  check(!pthread_sigmask(SIG_BLOCK, &blocked, NULL), "block SIGURG");
   for (;;) {
     check(!kill(original, SIGURG), "signal the process");
     usleep(1000);
