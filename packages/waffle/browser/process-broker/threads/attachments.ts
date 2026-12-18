@@ -80,6 +80,8 @@ export interface ThreadAttachmentProvider<Posted = unknown> {
    * this ends with its Worker.
    */
   end?(thread: AttachedThread): WorkerCharge | undefined
+  /** Whether `end` covers `thread`, for a provider that decides it per thread. */
+  canEnd?(thread: AttachedThread): boolean
   /** Once per epoch, after every detach of the epoch. */
   close?(epoch: number): void
 }
@@ -212,8 +214,11 @@ export class ThreadAttachmentEpoch {
   }
 
   /** Whether every attachment of `thread` can end before its Worker exits. */
-  canEnd({ tid }: AttachedThread): boolean {
-    return this.#providers.every(({ provider, threads }) => !threads.has(tid) || provider.end)
+  canEnd(thread: AttachedThread): boolean {
+    return this.#providers.every(({ provider, threads }) => {
+      if (!threads.has(thread.tid)) return true
+      return provider.canEnd ? provider.canEnd(thread) : provider.end !== undefined
+    })
   }
 
   /** `thread` ended: free its attachments, and return what settles their bytes. */
@@ -311,6 +316,7 @@ export function perThreadAttachment<Posted>(
       providers.delete(thread.tid)
       provider?.detach(thread, witness)
     },
+    canEnd: (thread) => providers.get(thread.tid)?.end !== undefined,
     end: (thread) => {
       const provider = providers.get(thread.tid)
       providers.delete(thread.tid)

@@ -846,7 +846,8 @@ export class Ring {
     const reservation = pack(pid, owner || HOST_RESERVATION)
     const previous = atomicsCompareExchange(this.reservation, 0, NO_RESERVATION, reservation)
     if (previous === NO_RESERVATION) return reservation
-    // Duplicate admission must not try a second slot. A sweep only ever retries this slot.
+    // Two reservations of one process at once must not take two slots. A sweep only ever retries
+    // this slot.
     if (!sweeping && low(previous) === pid)
       throw new Error("pipe process reservation is in progress")
   }

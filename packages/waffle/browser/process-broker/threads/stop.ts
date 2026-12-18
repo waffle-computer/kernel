@@ -8,6 +8,7 @@ import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
 import { revokeMainAttachments } from "./main-revocation.js"
 import { keepWorker } from "./reuse.js"
+import { threadEndProven } from "./thread-end.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 
 // How a secondary thread ends, and how its Worker does. A thread that returned ends on the
@@ -70,10 +71,9 @@ export function abortThreadImage(
     // An alias never launched aborts with its admission: no Worker was given its memory. A
     // launched alias may be held by its Worker, so it settles on the Worker's exit proof.
     if (worker.ticket.admission === AliasAdmission.Admitted) {
+      terminated?.catch((error) => host.images.report(error))
       worker.ticket.abort()
       worker.alias.abortBeforeTransfer()
-      workerLeft(main, worker)
-      terminated?.catch((error) => host.images.report(error))
       return
     }
     const stopping = stopAbortedAlias(worker, terminated)
@@ -81,6 +81,7 @@ export function abortThreadImage(
     worker.stopping.catch((error) => host.images.report(error))
   } finally {
     threadLeft(main, record)
+    if (!worker.stopping) workerLeft(main, worker)
   }
 }
 
@@ -122,10 +123,10 @@ export async function threadReturned(
   if (worker.state !== ThreadWorkerState.RUNNING) return
   record.stopBegan.resolve()
   const clean = record.entered && !error && !cleanupErrors.length
-  if (clean && worker.ends?.expects(worker.source) && main.attachments?.canEnd(record)) {
+  if (clean && worker.provesEnd && main.attachments?.canEnd(record)) {
     worker.state = ThreadWorkerState.ENDING
     startRevocation(main, record)
-    if (await worker.ends.wait(worker)) {
+    if (await threadEndProven(worker)) {
       worker.ending = endThread(host, main, record)
       if (await leftIdle(host, main, record, worker.ending)) return
     }
