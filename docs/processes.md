@@ -122,7 +122,8 @@ files and pipe ends via `SCM_RIGHTS`.
 
 A pipe is writable, for `poll` and `epoll`, while a write of `PIPE_BUF` (4096) bytes goes in whole.
 With less room a nonblocking write of that size fails with `EAGAIN`, and only a shorter one may still
-go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room.
+go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room. For an
+`EPOLLET` watch of the read end, a write refused with `EAGAIN` is no new event, while on Linux it is.
 
 ## Guest PTYs and host terminals
 
