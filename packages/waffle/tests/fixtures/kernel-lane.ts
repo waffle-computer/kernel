@@ -21,6 +21,8 @@ export interface KernelLaneOptions {
    * adopts the process's descriptors on first use.
    */
   readonly sibling?: boolean
+  /** The lane is the first thread of a process that starts others. A sibling lane always is one. */
+  readonly threaded?: boolean
   /** Take the launcher's inherited-fd snapshot before WASI records the root namespace.
    * A cache test can omit this to observe adoption on first use. */
   readonly snapshotInherited?: boolean
@@ -57,6 +59,7 @@ export function createKernelLane(
     fs,
     preopens: options.sibling ? {} : { "/": "/" },
     ...(options.sibling ? { stdio: { 0: null, 1: null, 2: null } } : {}),
+    threaded: options.threaded ?? options.sibling,
     ...(options.hostCallFd === undefined ? {} : { hostCallFd: options.hostCallFd }),
     ...(options.interruptPending ? { interruptPending: options.interruptPending } : {}),
     namespaces: { env: { memory } },
