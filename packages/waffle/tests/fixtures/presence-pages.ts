@@ -131,6 +131,8 @@ export interface PageOptions {
   readonly probeWindowMs?: number
   /** How long a joining page that finds neither locks nor files listens before it starts. */
   readonly quietWindowMs?: number
+  /** How long another page may stay silent before this one counts it as suspended or gone. */
+  readonly suspendedLeaderMs?: number
 }
 
 /** The origin: its locks, its channels, and the pages open on it. */
@@ -233,7 +235,7 @@ export class TestPage {
       revision: options.revision ?? PRESENCE_REVISION,
       probeWindowMs: options.probeWindowMs ?? 30,
       quietWindowMs: options.quietWindowMs ?? 60,
-      suspendedLeaderMs: 150,
+      suspendedLeaderMs: options.suspendedLeaderMs ?? 150,
       livenessRetryMs: 2,
     }
     this.presence = new PagePresence(

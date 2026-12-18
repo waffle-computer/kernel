@@ -39,9 +39,11 @@ export const LeaderPhase = Object.freeze({
 } as const)
 export type LeaderPhase = (typeof LeaderPhase)[keyof typeof LeaderPhase]
 
-interface ProbeMessage {
+export interface ProbeMessage {
   readonly kind: typeof PresenceMessageKind.Probe
   readonly rev: number
+  /** Set by a page that has to tell an answer to this probe from any other `here`. */
+  readonly probeId?: string | undefined
 }
 
 export interface HereMessage {
@@ -50,6 +52,8 @@ export interface HereMessage {
   readonly leaderId: string
   /** Absent when the leader runs another revision, whose phases this build does not know. */
   readonly phase?: LeaderPhase
+  /** The `probeId` of the probe this answers, if it had one. */
+  readonly answers?: string | undefined
 }
 
 interface ReadyMessage {
@@ -88,15 +92,16 @@ export function decodePresenceMessage(
   revision: number,
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
-  const { kind, rev, leaderId, phase, viewerId } = data as Record<string, unknown>
+  const { kind, rev, leaderId, phase, viewerId, probeId, answers } = data as Record<string, unknown>
   if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
-  if (kind === PresenceMessageKind.Probe) return { kind, rev }
+  if (kind === PresenceMessageKind.Probe) return { kind, rev, probeId: optionalId(probeId) }
   if (typeof leaderId !== "string" || leaderId === "") return undefined
   if (rev !== revision)
     return kind === PresenceMessageKind.Here ? { kind, rev, leaderId } : undefined
   switch (kind) {
     case PresenceMessageKind.Here:
-      return phases.has(phase) ? { kind, rev, leaderId, phase: phase as LeaderPhase } : undefined
+      if (!phases.has(phase)) return undefined
+      return { kind, rev, leaderId, phase: phase as LeaderPhase, answers: optionalId(answers) }
     case PresenceMessageKind.Ready:
       if (typeof viewerId !== "string" || viewerId === "") return undefined
       return { kind, rev, leaderId, viewerId }
@@ -106,3 +111,5 @@ export function decodePresenceMessage(
       return undefined
   }
 }
+
+const optionalId = (id: unknown): string | undefined => (typeof id === "string" ? id : undefined)

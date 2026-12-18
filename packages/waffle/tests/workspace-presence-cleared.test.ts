@@ -75,6 +75,44 @@ async function keepsAsking(page: TestPage): Promise<void> {
   )
 }
 
+/** A page that led and parked when it was hidden. Its reattach waits for `reattach.resolve()`. */
+async function parkedPage(origin: PresenceWorld) {
+  const parked = origin.open("parked", { park: StorageParkPolicy.Hidden })
+  await leads(parked)
+  await park(parked)
+  const reattach = Promise.withResolvers<void>()
+  parked.beforeReattach = reattach.promise
+  return { parked, reattach }
+}
+
+async function park(page: TestPage): Promise<void> {
+  page.page.emit(PageSignal.Hidden)
+  await until(() => page.role === PresenceRole.Parked, `${page.name} parks`)
+}
+
+/** `page` hears all that `held` kept from it, and has looked up each speaker's lock. */
+async function hearsAll(origin: PresenceWorld, page: TestPage): Promise<void> {
+  origin.channels.release(page)
+  for (let turn = 0; turn < 10; turn++) await Bun.sleep(1)
+}
+
+/** A shown parked page hears `leader` answer, after `leader` let its lock go, and asks again. */
+async function doubts(
+  origin: PresenceWorld,
+  parked: TestPage,
+  leader: TestPage,
+  gone: () => unknown,
+) {
+  origin.channels.hold(parked)
+  const answers = leader.said(PresenceMessageKind.Here)
+  parked.page.emit(PageSignal.Visible)
+  await until(() => leader.said(PresenceMessageKind.Here) > answers, `${leader.name} answers`)
+  await gone()
+  const asked = parked.probes
+  origin.channels.release(parked)
+  await until(() => parked.probes > asked, `${parked.name} asks again`)
+}
+
 test("a new page waits for the old leader to close its files, then leads", async () => {
   const { origin, old } = await clearedLeader()
   const next = origin.open("next")
@@ -142,6 +180,55 @@ test("a start that loses its storage is aborted, and answers until its runtime i
   expect(origin.wiped()).toEqual([])
 })
 
+test("a leader whose runtime faults while the app still starts answers until its files close", async () => {
+  const origin = world()
+  const old = origin.open("old")
+  const ready = Promise.withResolvers<void>()
+  old.afterReady = ready.promise
+  await until(() => old.role === PresenceRole.Leader, "old holds storage")
+  origin.clearSiteData()
+  old.live!.lose({ reason: OwnerLossReason.Fault, message: "the I/O Worker failed" })
+  const next = origin.open("next")
+  await keepsAsking(next)
+  expect(starts(next)).toBe(0)
+  ready.resolve()
+  await until(() => old.role === PresenceRole.Ended, "old ends")
+  await leads(next)
+  expect(origin.wiped()).toEqual([])
+})
+
+test("a waiting page says so until its start begins, also when it was hidden meanwhile", async () => {
+  const { origin, old } = await clearedLeader()
+  const next = origin.open("next")
+  await until(() => waitedForOldPage(next), "next hears the old page")
+  next.page.emit(PageSignal.Hidden)
+  await outdated(old)
+  // Hidden, it starts nothing once the old page was silent for long enough.
+  await Bun.sleep(next.host.suspendedLeaderMs * 2)
+  expect(starts(next)).toBe(0)
+  next.page.emit(PageSignal.Visible)
+  await leads(next)
+  expect(next.states.map(({ role, wait }) => ({ role, wait }))).toEqual([
+    { role: PresenceRole.Joining, wait: PresenceWait.OldPage },
+    { role: PresenceRole.Starting, wait: undefined },
+    { role: PresenceRole.Leader, wait: undefined },
+  ])
+})
+
+test("a waiting page that is hidden and shown does not give the old page up sooner", async () => {
+  const { origin, old } = await clearedLeader()
+  const next = origin.open("next", { suspendedLeaderMs: 600_000 })
+  await until(() => waitedForOldPage(next), "next hears the old page")
+  origin.channels.hold(old)
+  const asked = next.probes
+  next.page.emit(PageSignal.Hidden)
+  next.page.emit(PageSignal.Visible)
+  await Bun.sleep(next.host.quietWindowMs * 4)
+  expect(next.presence.state).toEqual({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  expect(next.probes).toBeLessThanOrEqual(asked + 1)
+  expect(starts(next)).toBe(0)
+})
+
 test("old followers end with their leader and start nothing, their views with them", async () => {
   const origin = world()
   const old = origin.open("old")
@@ -185,29 +272,140 @@ test("an old follower granted its leader's lock before it hears the loss still e
   expect(origin.wiped()).toEqual([])
 })
 
+test("a page still ends with a leader it followed before it followed another", async () => {
+  const origin = world()
+  const first = origin.open("first", { park: StorageParkPolicy.Hidden })
+  await leads(first)
+  const follower = origin.open("follower")
+  await follows(follower, first)
+  follower.page.emit(PageSignal.Hidden)
+  await park(first)
+  const second = origin.open("second", { park: StorageParkPolicy.Hidden })
+  await leads(second)
+  await follows(follower, second)
+  await park(second)
+  await until(() => follower.role === PresenceRole.Joining, "follower joins again")
+  origin.clearSiteData()
+  first.page.emit(PageSignal.Visible)
+  await outdated(follower)
+  expect(starts(follower)).toBe(0)
+})
+
+test("a page that is closing its runtime still ends with a leader it followed", async () => {
+  const origin = world()
+  const first = origin.open("first", { park: StorageParkPolicy.Hidden })
+  await leads(first)
+  const second = origin.open("second")
+  await follows(second, first)
+  await park(first)
+  await leads(second)
+  const disposing = Promise.withResolvers<void>()
+  second.slowDispose = disposing.promise
+  const leaving = second.presence.leave()
+  expect(second.role).toBe(PresenceRole.Ended)
+  origin.clearSiteData()
+  first.page.emit(PageSignal.Visible)
+  await until(() => second.lifecycle.outdated, "second learns that it is outdated")
+  disposing.resolve()
+  await leaving
+})
+
+for (const { does, leave } of [
+  { does: "closed", leave: (page: TestPage) => page.close() },
+  { does: "parked", leave: park },
+])
+  test(`a parked page shown to what a leader that has ${does} said meanwhile is not outdated`, async () => {
+    const origin = world()
+    const { parked, reattach } = await parkedPage(origin)
+    origin.channels.hold(parked)
+    const leader = origin.open("leader", { park: StorageParkPolicy.Hidden })
+    await leads(leader)
+    await leave(leader)
+    expect(leader.said(PresenceMessageKind.Here)).toBeGreaterThan(1)
+    parked.page.emit(PageSignal.Visible)
+    await hearsAll(origin, parked)
+    expect(parked.lifecycle.outdated).toBe(false)
+    reattach.resolve()
+    await leads(parked)
+    expect(starts(parked)).toBe(1)
+  })
+
 test("a parked page that once hears a leader its locks do not show is not outdated", async () => {
   const origin = world()
-  const parked = origin.open("parked", { park: StorageParkPolicy.Hidden })
-  await leads(parked)
-  parked.page.emit(PageSignal.Hidden)
-  await until(() => parked.role === PresenceRole.Parked, "parked parks")
+  const { parked, reattach } = await parkedPage(origin)
   const leader = origin.open("leader")
   await leads(leader)
-  const reattaching = Promise.withResolvers<void>()
-  parked.beforeReattach = reattaching.promise
+  // WebKit suspends the leader after it answered: its page locks go, its kernel keeps storage.
+  await doubts(origin, parked, leader, () => leader.suspend())
+  leader.resume()
+  reattach.resolve()
+  await follows(parked, leader)
+  expect(parked.lifecycle.outdated).toBe(false)
+})
+
+test("a parked page that hears two leaders once each is not outdated", async () => {
+  const origin = world()
+  const { parked, reattach } = await parkedPage(origin)
+  const first = origin.open("first")
+  await leads(first)
+  const second = origin.open("second", { visible: false })
+  const booting = Promise.withResolvers<void>()
+  second.beforeStorage = booting.promise
+  await doubts(origin, parked, first, async () => {
+    first.close()
+    second.page.emit(PageSignal.Visible)
+    await until(() => starts(second) === 1, "second starts")
+    origin.channels.hold(second)
+  })
+  // The second leader answers what the parked page asked because of the first one, and closes.
   origin.channels.hold(parked)
+  booting.resolve()
+  await leads(second)
+  const answers = second.said(PresenceMessageKind.Here)
+  origin.channels.release(second)
+  await until(() => second.said(PresenceMessageKind.Here) > answers, "second answers")
+  second.close()
+  await hearsAll(origin, parked)
+  expect(parked.lifecycle.outdated).toBe(false)
+  reattach.resolve()
+  await leads(parked)
+})
+
+test("a parked page shown twice to a leader that parks each time is not outdated", async () => {
+  const origin = world()
+  const { parked, reattach } = await parkedPage(origin)
+  const leader = origin.open("leader", { park: StorageParkPolicy.Hidden })
+  await leads(leader)
+  await doubts(origin, parked, leader, () => park(leader))
+  parked.page.emit(PageSignal.Hidden)
+  leader.page.emit(PageSignal.Visible)
+  await leads(leader)
+  await doubts(origin, parked, leader, () => park(leader))
+  expect(parked.lifecycle.outdated).toBe(false)
+  reattach.resolve()
+  await leads(parked)
+})
+
+test("a parked page shown while another page's runtime ends is not outdated", async () => {
+  const origin = world()
+  const { parked, reattach } = await parkedPage(origin)
+  const leader = origin.open("leader")
+  await leads(leader)
+  // Its Workers are never proven stopped, so it goes on answering without its lock.
+  const failing = Promise.withResolvers<void>()
+  failing.promise.catch(() => {})
+  leader.slowDispose = failing.promise
+  failing.reject(new Error("the I/O Worker did not stop"))
+  await leader.presence.leave()
   const answers = leader.said(PresenceMessageKind.Here)
   parked.page.emit(PageSignal.Visible)
   await until(() => leader.said(PresenceMessageKind.Here) > answers, "leader answers")
-  // WebKit suspends the leader after it answered: its page locks go, its kernel keeps storage.
-  leader.suspend()
-  const asked = parked.probes
-  origin.channels.release(parked)
-  await until(() => parked.probes > asked, "parked asks again")
-  leader.resume()
-  reattaching.resolve()
-  await follows(parked, leader)
+  await hearsAll(origin, parked)
+  expect(parked.probes).toBe(2)
   expect(parked.lifecycle.outdated).toBe(false)
+  leader.close()
+  reattach.resolve()
+  await leads(parked)
 })
 
 test("a leader parked before the clear comes back to a new leader, and ends", async () => {

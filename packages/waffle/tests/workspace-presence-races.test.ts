@@ -321,6 +321,28 @@ test("leave() waits for the runtime of a start it aborted before that start held
   expect(a.role).toBe(PresenceRole.Ended)
 })
 
+test("a page that is ending is not followed: a follower keeps its state, a new page waits", async () => {
+  const origin = world()
+  const disposing = Promise.withResolvers<void>()
+  const a = origin.open("a")
+  await leads(a)
+  const b = origin.open("b", { visible: false })
+  await follows(b, a)
+  a.slowDispose = disposing.promise
+  const leaving = a.presence.leave()
+  const followed = b.states.length
+  const said = a.said(PresenceMessageKind.Here)
+  const c = origin.open("c")
+  await until(() => a.said(PresenceMessageKind.Here) > said, "a says it is ending", CAP_MS)
+  await until(() => starts(c) === 1, "c starts", CAP_MS)
+  expect(b.states.slice(followed)).toEqual([])
+  expect(c.states.map((state) => state.role)).not.toContain(PresenceRole.Follower)
+  disposing.resolve()
+  await leaving
+  await leads(c)
+  expect(starts(c)).toBe(1)
+})
+
 test("a follower hears nothing new when another page probes", async () => {
   const origin = world()
   const a = origin.open("a")

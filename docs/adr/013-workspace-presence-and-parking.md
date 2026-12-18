@@ -188,31 +188,37 @@ has to close its files before a new page writes anything.
   calls that make Chromium delete the new files, and it costs nothing here because the new page has
   written nothing yet. A check that fails for another reason proves nothing, and the runtime goes on.
 - A page says `here` as `ending` from the moment its runtime ends until every Worker that could
-  hold the workspace's files is proven stopped. Losing storage terminates the I/O Worker instead of
+  hold the workspace's files is proven stopped, even if the app's start has not answered with that
+  runtime yet. Losing storage terminates the I/O Worker instead of
   closing its handles, and disposal waits for proof that the Worker exited. This holds however the
   runtime ended: lost storage, `leave()`, or a failed start. A start still under way when the
   storage is lost is aborted. A disposal that fails has no proof, so the page answers until it
   closes.
 - A joining or starting page that hears `here` from a page whose liveness lock it cannot see, and
   finds no mark, aborts its start and waits with `wait: "old-page"`. It asks again
-  every second and joins again once that page has been silent for 5 seconds, the time after which a
-  silent page counts as suspended. The app should ask the user to close the site's other tabs. With
+  every second and starts once that page has been silent for 5 seconds, the time after which a
+  silent page counts as suspended. The wait shows until the start begins, so the app can ask the user
+  to close the site's other tabs for as long as it matters. With
   the mark, such a `here` is ignored: waiting would not save files already written since the clear.
 - A page that ever followed a leader that says `lost` is from before the clear as well, whether the
   message or the grant of that leader's liveness lock comes first. Its presence ends without a
   start. A page that never followed that leader is not affected.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
-  a page shown while parked sends `probe`. A leader whose lock it cannot see that answers twice, a
-  second apart, ends the parked page's presence. One answer is not enough: WebKit drops a suspended
-  page's own locks, so a leader may answer and lose its lock right after.
+  a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
+  answers. If the leader's lock does not show once its answer is there, the page asks again with a
+  new id, and if the same leader answers that too and its lock still does not show, the parked
+  page's presence ends. One answer is not enough: the leader may have closed, parked or been
+  suspended right after it. Nor is any `here` without the id: messages wait while a page is stalled,
+  so a page shown again can hear everything a leader said that is long gone.
 - `storage-lost` ends presence for the whole document, with an `OWNER_LOST` error that asks for a
   reload, and a later `joinWorkspace` in it ends the same way. A runtime started there would get
   Workers whose lifetime locks the page cannot see, and the page's liveness lock would tell the new
   pages nothing. The rule is the same in every browser: the loss cannot say which locks the page has.
 
-No message authorizes a start, so no answer has to be matched to a request or a leadership: a
-replayed or late `here` can only make a page wait longer.
+No message authorizes a start, so a joining page matches no answer to its request: a replayed or
+late `here` can only make it wait longer. Ending a parked page cannot be taken back, so only there
+an answer has to name the question.
 
 This leaves cases open. An old leader that is frozen, or busy with tasks longer than about half
 a second, is not heard in time. The new page leads then, and when the old page comes back or closes,

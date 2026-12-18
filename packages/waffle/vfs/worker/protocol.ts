@@ -1138,8 +1138,8 @@ export type KernelWorkerRequest =
    */
   | { readonly id: number; readonly type: typeof KernelRequestType.REATTACH_STORAGE }
   /**
-   * Read whether every OPFS volume's storage is still its own: answers `false` when a volume cannot
-   * tell, as while parked. One whose storage is gone fails this request and notifies `owner-lost`.
+   * Read whether every OPFS volume's storage is still its own. A volume that cannot tell, as while
+   * parked, says nothing. One whose storage is gone fails this request and notifies `owner-lost`.
    */
   | { readonly id: number; readonly type: typeof KernelRequestType.CHECK_STORAGE }
   | { readonly id: number; readonly type: typeof KernelRequestType.DISPOSE }

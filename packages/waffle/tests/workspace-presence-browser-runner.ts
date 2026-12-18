@@ -495,6 +495,87 @@ async function verifyClearedWhileParked(context: BrowserContext, origin: string)
   await reopened.close()
 }
 
+/** Answers `GET /` from any origin only once `open` is called. */
+function stallServer() {
+  const asked = Promise.withResolvers<void>()
+  const opened = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 120,
+    async fetch() {
+      asked.resolve()
+      await opened.promise
+      return new Response("", { headers: { "access-control-allow-origin": "*" } })
+    },
+  })
+  return {
+    url: `http://127.0.0.1:${server.port}/`,
+    /** A page asked, so its main thread is stalled. */
+    asked: asked.promise,
+    open: () => opened.resolve(),
+    stop: () => server.stop(true),
+  }
+}
+
+/** What the page that led meanwhile did before the stalled page heard anything. */
+const Meanwhile = Object.freeze({ Closed: "closed", Parked: "parked" } as const)
+type Meanwhile = (typeof Meanwhile)[keyof typeof Meanwhile]
+
+/**
+ * A parked page's main thread stalls while another page leads and then closes or parks. Shown, it
+ * hears all the other page said at once. Nothing was cleared, so it goes on, with that page's file.
+ */
+async function verifyStalledWhileParked(
+  context: BrowserContext,
+  origin: string,
+  meanwhile: Meanwhile,
+): Promise<void> {
+  const name = `presence-stalled-${meanwhile}`
+  const parked = await openReadyPage(context, origin)
+  const other = await openReadyPage(context, origin)
+  const stall = stallServer()
+  try {
+    await show(parked, true)
+    await joinNamed(parked, name)
+    await waitForSettled(parked, PresenceRole.Leader)
+    await show(parked, false)
+    await waitForSettled(parked, PresenceRole.Parked)
+    const stalled = parked.evaluate(
+      (url) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.stallThenShow(url),
+      stall.url,
+    )
+    await Promise.race([stall.asked, stalled])
+    await show(other, true)
+    await joinNamed(other, name)
+    await waitForSettled(other, PresenceRole.Leader)
+    await write(other, "/meanwhile.txt", "kept")
+    if (meanwhile === Meanwhile.Closed) await other.close()
+    else {
+      await show(other, false)
+      await waitForSettled(other, PresenceRole.Parked)
+    }
+    stall.open()
+    await stalled
+    // The other page wrote, so this page's runtime is superseded and it starts another.
+    const back = await waitFor(
+      parked,
+      () => snapshot(parked),
+      ({ state, starts }) =>
+        state.role === PresenceRole.Ended || (state.role === PresenceRole.Leader && starts === 2),
+      "the stalled page leads again",
+    )
+    assert(!back.error, `A page that stalled while parked ended: ${back.error}`)
+    await waitForSettled(parked, PresenceRole.Leader)
+    assert((await read(parked, "/meanwhile.txt")) === "kept", "The stalled page misses a file")
+  } finally {
+    stall.open()
+    await parked.close()
+    await other.close()
+    await stall.stop()
+  }
+}
+
 /** Long enough for a new page to join, hear and wait, in tasks under the quiet window. */
 const BUSY_MS = 4_000
 const BUSY_TASK_MS = 300
@@ -571,9 +652,11 @@ async function runBrowser(
     await verifyLonePage(context, origin)
     await verifyColdRace(context, origin)
     await verifyMirroring(context, origin)
+    for (const meanwhile of Object.values(Meanwhile))
+      await verifyStalledWhileParked(context, origin, meanwhile)
     if (engine === "chromium") await verifyClearedProfiles(lifecycle, context, origin)
     console.log(
-      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover`,
+      `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, a lone page starts without waiting and the next follows it, cold race elects one leader, followers mirror the leader's terminal through a stall and a failover, a page that stalled while parked leads again`,
     )
   })
 }

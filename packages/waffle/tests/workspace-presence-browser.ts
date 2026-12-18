@@ -59,6 +59,11 @@ export interface PresencePageApi {
    * scripts is, so it answers messages late.
    */
   busy(totalMs: number, taskMs: number): void
+  /**
+   * Stall this page's main thread in one task until `url` answers, then show the page in that same
+   * task, so it is visible before it hears anything said meanwhile.
+   */
+  stallThenShow(url: string): void
   /** Join with a window for `here` longer than any test, so only the lock query can end it. */
   joinPatiently(id: string): void
   /** The same, and without end for a page its locks do not show: only a past leader ends that. */
@@ -250,6 +255,13 @@ const pageApi: PresencePageApi = {
       if (performance.now() < until) setTimeout(task)
     }
     setTimeout(task)
+  },
+
+  stallThenShow(url) {
+    const request = new XMLHttpRequest()
+    request.open("GET", url, false)
+    request.send()
+    pageApi.show(true)
   },
 
   joinPatiently(id) {
