@@ -13,6 +13,7 @@ import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { Errno } from "../vfs/errno.js"
@@ -274,6 +275,70 @@ test("an owner holding the lock at reattach supersedes the parked one", async ()
   expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Superseded])
   await second.fs.writeFile("/still-mine.txt", "second")
   expect(await text(second.fs, "/still-mine.txt")).toBe("second")
+})
+
+test("a storage check changes nothing, skips a parked volume, and finds storage that is gone", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-check")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  let writes = 0
+  storage.hooks.write = () => void (writes += 1)
+  await fs.host.checkStorage()
+  expect(writes).toBe(0)
+
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  await fs.host.checkStorage()
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await fs.host.checkStorage()
+  expect(losses).toEqual([])
+
+  storage.opfs.clearBucket()
+  expect(await rejection(fs.host.checkStorage())).toBeInstanceOf(VfsOwnerLostError)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("a check or a park whose read of meta fails once carries on with the storage intact", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-unreadable")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  let failures = 0
+  const failOnce = () => {
+    storage.hooks.onReadFile = (path) => {
+      if (!path.endsWith("/meta")) return
+      storage.hooks.onReadFile = undefined
+      failures += 1
+      throw new DOMException("The file could not be read", "NotReadableError")
+    }
+  }
+
+  failOnce()
+  await fs.host.checkStorage()
+  failOnce()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  expect(failures).toBe(2)
+  expect(losses).toEqual([])
+  expect(await text(fs, "/kept.txt")).toBe("kept")
+})
+
+test("a park that finds the storage cleared loses it", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-cleared")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  storage.opfs.clearBucket()
+  page.emit(PageSignal.Hidden)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
 })
 
 test("a removed workspace directory is storage-lost and nothing is created again", async () => {

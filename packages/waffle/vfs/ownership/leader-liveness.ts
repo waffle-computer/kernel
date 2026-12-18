@@ -57,6 +57,18 @@ export function holdLock(
 }
 
 /**
+ * Whether `name` could be held in `mode` right now. It takes the lock for a moment if so, and
+ * never waits in line.
+ */
+export function lockFree(
+  locks: Pick<LockManager, "request">,
+  name: string,
+  mode: LockMode,
+): Promise<boolean> {
+  return locks.request(name, { mode, ifAvailable: true }, (lock) => lock !== null)
+}
+
+/**
  * Whether no page runs `workspace`: no runtime holds its storage and no leader its liveness lock.
  * `false` when the browser refuses to answer. The answer may be stale once it arrives, so it
  * only decides when to start, never who owns the storage. A shared hold of the liveness lock is

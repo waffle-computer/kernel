@@ -3,7 +3,7 @@
  * for `visibilitychange`, `pagehide` and `pageshow` on their behalf. Loaded only by a filesystem
  * whose root is a persistent OPFS volume, or by presence.
  */
-import type { OwnerLoss } from "../runtime-error.js"
+import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 
 /** How a persistent workspace treats a hidden page; `workspaceOwnership.park`. */
 export const StorageParkPolicy = Object.freeze({
@@ -75,6 +75,16 @@ export interface StorageParkParticipant {
   reattach(): Promise<unknown>
   /** Commit everything acknowledged so far. */
   checkpoint(): Promise<unknown>
+  /**
+   * Read whether its storage is still its own, changing nothing. Storage that is gone ends the
+   * filesystem, as any use that finds it gone does.
+   */
+  check(): Promise<void>
+  /**
+   * Settles once every Worker that could hold the filesystem's OPFS handles is proven stopped, and
+   * never if that cannot be proven.
+   */
+  readonly stopped: Promise<void>
 }
 
 const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
@@ -90,10 +100,18 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
  *
  * Observers hear visibility, and every park, reattach and end of a registered filesystem's storage
  * once that filesystem has finished it, so presence lets its liveness lock go only after storage.
+ *
+ * Storage that is lost outdates the document for good. Chromium gives every Worker started after a
+ * clear of the site's data another lock manager than the page's own, so a runtime started here
+ * again could not prove its own Workers alive, nor would this page's locks mean anything to pages
+ * opened since. Only a reload brings the two back together.
  */
 export class PageLifecycle {
   private readonly participants = new Map<StorageParkParticipant, ParticipantState>()
   private readonly observers = new Set<PageObserver>()
+  /** Filesystems that left and whose Workers are not proven stopped yet. */
+  private readonly stopping = new Set<Promise<void>>()
+  private lost = false
 
   constructor(private readonly source: PageLifecycleSource) {
     source.listen((signal) => this.apply(signal))
@@ -102,6 +120,34 @@ export class PageLifecycle {
   /** Whether the page is visible now. */
   get visible(): boolean {
     return !this.source.hidden()
+  }
+
+  /** The site's storage was lost under this document: it takes no workspace again. */
+  get outdated(): boolean {
+    return this.lost
+  }
+
+  /** A page that shares this one's locks lost its storage, or this page's locks proved outdated. */
+  outdate(): void {
+    this.lost = true
+  }
+
+  /**
+   * Have every registered filesystem read whether its storage is still its own. Observers hear of
+   * one that lost it.
+   */
+  checkStorage(): void {
+    for (const participant of this.participants.keys())
+      if (!participant.starting()) participant.check().catch(ignore)
+  }
+
+  /**
+   * Settles once no filesystem of this document can hold OPFS handles any more: every one that left
+   * has proven its Workers stopped. Never, while one cannot. Filesystems still registered are not
+   * waited for.
+   */
+  async stopped(): Promise<void> {
+    while (this.stopping.size > 0) await Promise.all(Array.from(this.stopping))
   }
 
   /**
@@ -115,9 +161,16 @@ export class PageLifecycle {
     if (this.source.hidden()) this.leave(participant, state, false)
     return (loss) => {
       if (!this.participants.delete(participant)) return
+      this.awaitStop(participant.stopped)
+      if (loss?.reason === OwnerLossReason.StorageLost) this.outdate()
       // A filesystem leaves from inside its own shutdown or failure; observers hear it after.
       queueMicrotask(() => this.tell(StorageChange.Ended, loss))
     }
+  }
+
+  private awaitStop(stopped: Promise<void>): void {
+    this.stopping.add(stopped)
+    void stopped.then(() => this.stopping.delete(stopped), ignore)
   }
 
   /** Register `observer` until the returned function runs. */
