@@ -24,7 +24,7 @@ import {
   pipePause,
   typedArrayLength,
 } from "./intrinsics.ts"
-import type { Readiness, Stream } from "../core/descriptors.js"
+import type { HoldWhile, Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
@@ -82,6 +82,7 @@ import {
   newPipeBuffer,
   pipeSpace,
 } from "./pipe/ring.js"
+import { blockOnPipe } from "./pipe/blocking.js"
 import type {
   PipeEndpointHandle,
   PipeOptions,
@@ -1328,22 +1329,11 @@ export class PipeEndpoint implements Stream {
     if (this.state.relay) this.state.signal()
   }
 
-  read(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryRead(chunks))
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number {
+    return blockOnPipe(this.notification, this.state, () => this.tryRead(chunks), held)
   }
-  write(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryWrite(chunks))
-  }
-  private block(operation: () => number): number {
-    for (;;) {
-      const observed = atomicsLoad(this.notification, 0)
-      this.state.checkActive?.()
-      const result = operation()
-      if (result !== -PipeErrno.AGAIN) return result
-      if (this.state.interrupted?.()) return -PipeErrno.INTR
-      if (this.state.sharedDirectoryWake) atomicsWait(this.notification, 0, observed)
-      else atomicsWait(this.notification, 0, observed, 10)
-    }
+  write(chunks: readonly Uint8Array[], held?: HoldWhile): number {
+    return blockOnPipe(this.notification, this.state, () => this.tryWrite(chunks), held)
   }
   readiness(): Readiness {
     if (!this.live) return this.closedReadiness()
