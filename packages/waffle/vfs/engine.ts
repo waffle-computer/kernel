@@ -852,15 +852,14 @@ export class VfsEngine {
     }
   }
 
-  /** Sync every mounted filesystem. One that fails does not keep the others from being saved. */
+  /**
+   * Sync every filesystem in use, also one unmounted while something still holds it open. One that
+   * fails does not keep the others from being saved.
+   */
   async syncAll(): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
     const failures: unknown[] = []
-    const seen = new Set<FilesystemDriver>()
-    // Read live: a volume unmounted meanwhile made its final commit as it went.
-    for (const { driver } of this.mounts.values()) {
-      if (seen.has(driver)) continue
-      seen.add(driver)
+    for (const driver of this.driversInUse()) {
       try {
         const res = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
         results.push(res)
@@ -871,6 +870,18 @@ export class VfsEngine {
     }
     throwFailures(failures, "Sync failed")
     return results
+  }
+
+  /** Each driver once, read live: a volume that let go meanwhile made its final commit as it went. */
+  private *driversInUse(): Generator<FilesystemDriver> {
+    const seen = new Set<FilesystemDriver>()
+    for (const mounts of [this.mounts, this.detachedMounts]) {
+      for (const { driver } of mounts.values()) {
+        if (seen.has(driver)) continue
+        seen.add(driver)
+        yield driver
+      }
+    }
   }
 
   /** Notify durable commit receipt to watchers in strict publication order. */

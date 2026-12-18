@@ -391,6 +391,35 @@ test.each([
   await close()
 })
 
+/** Fails for good at the next block write once told to. */
+class BreakingDisk extends FaultingMemoryDisk {
+  breaks = false
+  faulted = false
+
+  override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+    if (!this.breaks) return super.writeBatch(items)
+    this.faulted = true
+    throw new VfsErrnoError(Errno.EIO, "the disk broke")
+  }
+}
+
+test("a disk that breaks during a stage append takes unsaved writes back at once", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const saved = await contents(root)
+  await root.rename("a", "unsaved")
+  const stage = await driver.openFileStage()
+  disk.breaks = true
+  // Long enough to spill to the disk before any commit.
+  const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
+  await expect(append).rejects.toMatchObject({ errno: Errno.EIO })
+  expect(await contents(root)).toEqual(saved)
+  await root.close()
+  await driver.release()
+})
+
 test("growing a file by truncating it is refused like a write", async () => {
   const { root, file, disk, close } = await failedCommit()
   expect(await accepted(file.truncate(8192n))).toBe(false)

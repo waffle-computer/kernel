@@ -564,11 +564,11 @@ export class VfsKernelWorkerHost {
   }
 
   private scheduleBackgroundSync(): void {
-    if (this.disposed || !this.initialized || this.mountedDisks.length === 0) return
+    if (this.disposed || !this.initialized || this.ownedDisks().length === 0) return
     if (this.bgSyncTimer !== undefined) clearTimeout(this.bgSyncTimer)
     this.bgSyncTimer = setTimeout(() => {
       this.bgSyncTimer = undefined
-      if (this.disposed || this.mountedDisks.length === 0) return
+      if (this.disposed || this.ownedDisks().length === 0) return
       const retry = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
       void this.engine.syncAll().then(retry, retry)
     }, 40)

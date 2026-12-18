@@ -60,6 +60,11 @@ const EMPTY_PENDING_BLOCKS: ReadonlyMap<bigint, Uint8Array> = new Map()
 export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
   private map = new Map<bigint, Uint8Array>()
   private pins = 0
+  /**
+   * The blocks of the epoch whose barrier is in flight. They stay readable here until the barrier
+   * lands, and are never rewritten or spilled meanwhile.
+   */
+  private readonly frozen = new Set<bigint>()
 
   get size(): number {
     return this.map.size
@@ -106,6 +111,26 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
     this.map.forEach((value, key) => callbackfn.call(thisArg, value, key, this))
   }
 
+  isFrozen(pbn: bigint): boolean {
+    return this.frozen.has(pbn)
+  }
+
+  /** The epoch that holds every block here now waits for its barrier. */
+  freeze(): void {
+    for (const pbn of this.map.keys()) this.frozen.add(pbn)
+  }
+
+  unfrozenPbns(): bigint[] {
+    const pbns = Array.from(this.map.keys())
+    return this.frozen.size === 0 ? pbns : pbns.filter((pbn) => !this.frozen.has(pbn))
+  }
+
+  /** The barrier landed, and the disk holds the frozen blocks. */
+  evictFrozen(onEvict: (pbn: bigint, bytes: Uint8Array) => void): void {
+    this.evict(this.frozen, onEvict)
+    this.frozen.clear()
+  }
+
   pinSnapshot(): ReadonlyMap<bigint, Uint8Array> | undefined {
     if (this.map.size === 0) return undefined
     this.pins++
@@ -129,6 +154,7 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
   }
 
   clear(): void {
+    this.frozen.clear()
     if (this.pins > 0) {
       this.map = new Map()
       this.pins = 0

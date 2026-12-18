@@ -200,11 +200,6 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly inodeCache = new DiskInodeCache()
   private readonly dataCacheLimit: number
   private readonly pendingBlocks = new PendingBlockStore()
-  /**
-   * Pending blocks of the epoch whose barrier is in flight. They stay readable in `pendingBlocks`
-   * until the barrier lands, and are never rewritten or spilled meanwhile.
-   */
-  private readonly frozenPbns = new Set<bigint>()
   /** Every block the in-flight epoch allocated, including ones a stage spill already wrote. */
   private frozenAllocatedPbns = new Set<bigint>()
   /** At most one root barrier is in flight; roots publish strictly in sequence. */
@@ -1234,7 +1229,6 @@ export class DiskfsDriver implements FilesystemDriver {
       this.activeStages.delete(id)
     }
     this.pendingBlocks.clear()
-    this.frozenPbns.clear()
     this.dataCache.clear()
     this.inodeCache.clear()
     this.btree.clearCache()
@@ -1291,6 +1285,13 @@ export class DiskfsDriver implements FilesystemDriver {
     this.activeStages.clear()
   }
 
+  /** After a turn that met a fault, such as a lost disk: nothing that did not land stays readable. */
+  private async settleFailedTurn(): Promise<void> {
+    if (!this.faultRollbackPending) return
+    if (this.barrier) await this.whenBarrierSettled()
+    this.rollbackIfFaulted()
+  }
+
   private async runCrashRecovery(): Promise<void> {
     this.inRecovery = true
     try {
@@ -1337,6 +1338,7 @@ export class DiskfsDriver implements FilesystemDriver {
       return result
     } catch (err) {
       this.syncDiskFault()
+      if (this.publicationFaulted) this.faultRollbackPending = true
       this.roots = savedRoots
       this.nextIno = savedNextIno
       this.nextIncarnation = savedNextInc
@@ -1361,7 +1363,9 @@ export class DiskfsDriver implements FilesystemDriver {
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
     const res = this.commitChain.then(fn, fn)
     const settle = () => this.gcSchedule?.collectIfDue()
-    this.commitChain = res.then(settle, settle)
+    // Runs ahead of the caller's own handler, so it reads nothing a fault took back.
+    const settleFailure = () => this.settleFailedTurn().then(settle)
+    this.commitChain = res.then(settle, settleFailure)
     return res
   }
 
@@ -1399,7 +1403,7 @@ export class DiskfsDriver implements FilesystemDriver {
       !this.revisions.blockBacked &&
       this.view.canRewrite(pbn) &&
       this.pendingBlocks.has(pbn) &&
-      !this.frozenPbns.has(pbn)
+      !this.pendingBlocks.isFrozen(pbn)
     )
   }
 
@@ -1466,15 +1470,10 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Stage spill: writes this epoch's blocks early. Frozen blocks belong to the in-flight barrier. */
   private async flushPendingBlocksToDiskOnly(): Promise<void> {
-    const pbns = this.unfrozenPendingPbns()
+    const pbns = this.pendingBlocks.unfrozenPbns()
     if (pbns.length === 0) return
     await this.writeItems(this.sortedPendingItems(pbns))
     this.pendingBlocks.evict(pbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
-  }
-
-  private unfrozenPendingPbns(): bigint[] {
-    if (this.frozenPbns.size === 0) return Array.from(this.pendingBlocks.keys())
-    return Array.from(this.pendingBlocks.keys()).filter((pbn) => !this.frozenPbns.has(pbn))
   }
 
   private sortedPendingItems(pbns: readonly bigint[]): ExtentWriteBatchItem[] {
@@ -1573,8 +1572,8 @@ export class DiskfsDriver implements FilesystemDriver {
       this.commitFailure = undefined
       return this.freezeEpoch(root, options)
     } catch (error) {
-      if (this.publicationFaulted) this.faultRollbackPending = true
-      else if (this.dirty) this.commitFailure = new FailedCommit(error, this.pendingBlocks.size)
+      const waits = this.dirty && !this.publicationFaulted
+      if (waits) this.commitFailure = new FailedCommit(error, this.pendingBlocks.size)
       throw error
     } finally {
       this.inCommit = false
@@ -1617,7 +1616,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private freezeEpoch(root: DiskfsCommitRoot, options: CommitOptions | undefined): CommitBarrier {
-    for (const pbn of this.pendingBlocks.keys()) this.frozenPbns.add(pbn)
+    this.pendingBlocks.freeze()
     // Blocks a stage spill already wrote this epoch stop being rollback-owned only when it lands.
     this.frozenAllocatedPbns = this.epochAllocatedPbns
     this.epochAllocatedPbns = new Set()
@@ -1663,8 +1662,7 @@ export class DiskfsDriver implements FilesystemDriver {
       barrier.epoch.reject(err)
       return
     }
-    this.pendingBlocks.evict(this.frozenPbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
-    this.frozenPbns.clear()
+    this.pendingBlocks.evictFrozen((pbn, bytes) => this.cacheDataBlock(pbn, bytes))
     this.frozenAllocatedPbns = new Set()
     this.activeSlot = root.targetSlot
     this.commitSequence = root.nextSequence

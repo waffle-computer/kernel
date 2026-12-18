@@ -285,6 +285,31 @@ test("a write the browser cuts short for its quota is ENOSPC", async () => {
   expect(await told(filesystem.dispose())).toBe(OK)
 })
 
+test("a detached volume's writes are saved in the background", async () => {
+  const { filesystem, mount, root, free, reread } = await opfsStorage().then(withRoot)
+  const file = await root.open("a.txt", { access: "readwrite", create: true })
+  await root.sync()
+  expect(await told(filesystem.mounts.unmount(mount, { detach: true }))).toBe(OK)
+  const landed = free()
+  await file.write(enc.encode(NEW))
+  // Only the background commit can land this while the file stays open.
+  expect(await told(landed)).toBe(OK)
+  await file.close()
+  await root.close()
+  expect(await told(filesystem.dispose())).toBe(OK)
+  expect(await reread("a.txt")).toBe(NEW)
+})
+
+test("a workspace list entry the browser cuts short for its quota is ENOSPC", async () => {
+  const browser = withBrowserStorage()
+  browser.hooks.writesNothing = () => true
+  expect(await told(createBrowserWorkspacesApi().create({ name: "full" }))).toMatchObject({
+    errno: Errno.ENOSPC,
+  })
+  browser.hooks.writesNothing = undefined
+  expect(await told(createBrowserWorkspacesApi().create({ name: "full" }))).toBe(OK)
+})
+
 test("a disposal names every workspace it could not save", async () => {
   const { filesystem, workspace, root, fill } = await opfsStorage().then(withRoot)
   const other = await createBrowserWorkspacesApi().create({ name: "other" })
