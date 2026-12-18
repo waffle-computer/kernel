@@ -1,5 +1,14 @@
 # @waffle-os/runtime
 
+## 0.0.203
+
+### Patch Changes
+
+- d9fd974: Creating or opening OPFS workspaces at the same time no longer fails with `EMFILE` ("Aggregate OPFS handle limit exceeded") while other handles are on their way back. The request waits up to 20 seconds for handles to come free, and stops waiting when its runtime stops or its open is aborted.
+- b3bcb44: The page no longer keeps a reference to a finished threaded program's shared memory. Before, the browser could not collect the last finished program's memory, so it stayed charged to the page's budget.
+- 19db240: Signals no longer overwrite 4 bytes of a program's stack. In 0.0.201 and 0.0.202 the kernel wrote a 28-byte signal record, but programs built with wasi-libc `waffle-v0.4.27` or older reserve 24 bytes for it, so a signal given to a handler changed whatever the interrupted code kept behind the record. In `dash` this could make a pipeline lose its output and still exit 0. The record is 24 bytes again. A queued signal's sender uid now travels inside it, so `si_uid` is 0 until libc reads it from there.
+- e73c1e9: Stopping a booted system or a command no longer freezes the page while another Worker keeps changing the process directory. The page waited for the stop in a loop that went on at once whenever the directory had changed, so timers and Worker messages, including the stop report it waited for, ran only after the changes ended. Those loops now give the page a task turn on every pass.
+
 ## 0.0.202
 
 ### Patch Changes

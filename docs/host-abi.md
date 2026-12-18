@@ -1165,6 +1165,9 @@ won. Its status depends on how far the `exec` got:
 - **Once it launched, exit status 126** and a host diagnostic. Adapter setup or guest
   instantiation failed.
 
+A signal that ends the process at any point of an `exec` keeps its own status, as on Linux. Both
+images' descriptors, locks and lanes are then released with the process.
+
 The old main thread can no longer take catchable signals after commit.
 Signals can still arrive. Once all old Workers have stopped, the owner resets
 caught dispositions to default and preserves ignored dispositions, the signal
@@ -1869,7 +1872,8 @@ A supervised memory wait can return a spurious success. The guest rechecks its c
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
 timeout, including a zero timeout. A stop that interrupts wait entry or resume returns a
 spurious success after continue. A later stop inside a handler preserves the wait result.
-Memory waits never return `EINTR` or a signal number.
+The wait itself never returns `EINTR` or a signal number. libc notes a handler that ran during the
+wait, so that `sem_wait` and `sem_timedwait` can fail with `EINTR`.
 
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
@@ -3670,8 +3674,9 @@ runtime_fs.sem_getvalue(id: u32, out_value_ptr: u32) -> errno
 ```
 
 - `sem_attach` opens the file `fd` names as a semaphore and writes its id. The semaphore keeps the
-  file, so `fd` can be closed and the file unlinked. It returns `EACCES` unless `fd` is open for
-  reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
+  file, so `fd` can be closed and the file unlinked. Until the last detach no other file gets its
+  inode number, so a program can tell from `st_dev` and `st_ino` that it already has the semaphore
+  open. It returns `EACCES` unless `fd` is open for reading and writing, `EINVAL` for anything but a regular file of at least 16 bytes
   (`sizeof(sem_t)`), `ENOTSUP` for a file outside tmpfs, `EPERM` for a file sealed against writes,
   `EBUSY` while a shared mapping holds the file, and `EMFILE` when the process already has 4,096
   semaphores open.
