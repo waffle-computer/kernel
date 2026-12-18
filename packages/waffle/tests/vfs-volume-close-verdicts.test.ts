@@ -25,6 +25,7 @@ const DISK = "disk close failed"
 const TRANSPORT = "transport close failed"
 const LOST = "I/O worker failed"
 const FULL = "storage is full"
+const UNSAVED = "The volume lost its storage before it was saved"
 
 const Commit = {
   Fine: "fine",
@@ -52,6 +53,10 @@ class ScriptedDisk extends FaultingMemoryDisk {
   faulted = false
   failCommits = false
   full = false
+  /** The disk breaks on the next write of blocks. */
+  breakOnWrite = false
+  /** Called while a root is being published, which waits for the result. */
+  onPublish = async () => {}
 
   constructor(private readonly script: Script) {
     super()
@@ -73,12 +78,17 @@ class ScriptedDisk extends FaultingMemoryDisk {
   }
 
   override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
+    await this.onPublish()
     if (this.failCommits) throw new VfsErrnoError(Errno.EIO, COMMIT)
     return super.publishRoot(...args)
   }
 
   override async writeBatch(...args: Parameters<FaultingMemoryDisk["writeBatch"]>) {
     if (this.full) throw new VfsErrnoError(Errno.ENOSPC, FULL)
+    if (this.breakOnWrite) {
+      this.faulted = true
+      throw new VfsErrnoError(Errno.EIO, COMMIT)
+    }
     return super.writeBatch(...args)
   }
 
@@ -337,7 +347,11 @@ describe("a sync of every filesystem", () => {
 
   /** An engine whose one volume is detached with an open file that has unsaved data. */
   async function detachedEngine() {
-    const disk = new ScriptedDisk({ commit: Commit.Skipped, diskFails: false, transportFails: false })
+    const disk = new ScriptedDisk({
+      commit: Commit.Skipped,
+      diskFails: false,
+      transportFails: false,
+    })
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true })
     const engine = new VfsEngine()
     const mount = await engine.mount({ at: "/", driver })
@@ -373,7 +387,7 @@ describe("a sync of every filesystem", () => {
   })
 
   test.each([
-    { left: "unsaved data", saved: false, told: "The volume lost its storage before it was saved" },
+    { left: "unsaved data", saved: false, told: UNSAVED },
     { left: "nothing unsaved", saved: true, told: OK },
   ])("hears of a volume that let go of its storage with $left", async ({ saved, told }) => {
     const { driver, file, sync } = await detachedEngine()
@@ -382,6 +396,64 @@ describe("a sync of every filesystem", () => {
     const closing = heard(file.close())
     expect(await sync(SyncCaller.PAGE)).toBe(told)
     expect(await closing).toBe(OK)
+    expect(await sync(SyncCaller.PAGE)).toBe(OK)
+  })
+
+  test.each([
+    { step: "writing blocks", broken: { breakOnWrite: true } },
+    { step: "publishing a root", broken: { failCommits: true } },
+  ])("hears of a volume that broke while $step and then let go of its storage", async (row) => {
+    const { disk, driver, file, sync } = await detachedEngine()
+    Object.assign(disk, row.broken)
+    expect(await sync(SyncCaller.KERNEL)).toBe(COMMIT)
+    driver.relinquish()
+    expect(await heard(file.close())).toBe(OK)
+    expect(await sync(SyncCaller.PAGE)).toBe(UNSAVED)
+    expect(await sync(SyncCaller.PAGE)).toBe(OK)
+  })
+
+  /** Holds the next root the disk is asked to publish. */
+  function holdRoot(disk: ScriptedDisk) {
+    const publish = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    disk.onPublish = () => {
+      started.resolve()
+      return publish.promise
+    }
+    return { started: started.promise, publish: publish.resolve }
+  }
+
+  test.each([
+    { ends: "lands", failCommits: false, earlier: OK, told: OK },
+    { ends: "fails", failCommits: true, earlier: COMMIT, told: UNSAVED },
+  ])("waits for a root that $ends after the volume let go of its storage", async (row) => {
+    const { disk, driver, file, sync } = await detachedEngine()
+    const { started, publish } = holdRoot(disk)
+    const earlier = sync(SyncCaller.KERNEL)
+    await started
+    driver.relinquish()
+    const closing = heard(file.close())
+    const synced = sync(SyncCaller.PAGE)
+    disk.failCommits = row.failCommits
+    publish()
+    expect(await earlier).toBe(row.earlier)
+    expect(await synced).toBe(row.told)
+    expect(await closing).toBe(OK)
+  })
+
+  test.each([
+    { ends: "lands", failCommits: false, closed: OK, told: OK },
+    { ends: "fails", failCommits: true, closed: COMMIT, told: UNSAVED },
+  ])("hears how a last commit $ends once its volume let go of its storage", async (row) => {
+    const { disk, driver, file, sync } = await detachedEngine()
+    const { started, publish } = holdRoot(disk)
+    const closing = heard(file.close())
+    await started
+    driver.relinquish()
+    disk.failCommits = row.failCommits
+    publish()
+    expect(await closing).toBe(row.closed)
+    expect(await sync(SyncCaller.PAGE)).toBe(row.told)
     expect(await sync(SyncCaller.PAGE)).toBe(OK)
   })
 })
