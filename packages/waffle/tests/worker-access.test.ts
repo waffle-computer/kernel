@@ -647,13 +647,17 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     // 2. Same-PID image replacement (`exec` -> /bin/successor, generation 1 -> generation 2) with
     //    async physical teardown (`stopImage`) held open while all old VFS probes are unsettled.
     stopFence = f.deferStopImage()
-    const execCompletion = childClient.exec(childPid, {
-      executable: "/bin/successor",
-      argv: ["/bin/successor"],
-      env: {},
-      cwd: "/",
-      fds: [],
-    })
+    const execCompletion = childClient.exec(
+      childPid,
+      {
+        executable: "/bin/successor",
+        argv: ["/bin/successor"],
+        env: {},
+        cwd: "/",
+        fds: [],
+      },
+      0,
+    )
     const execMsg = childMessages.shift()!
     if (execMsg.operation !== "exec") throw new Error("expected exec message")
     const wakeBeforeReplace = Atomics.load(childClient.wake, 0)
