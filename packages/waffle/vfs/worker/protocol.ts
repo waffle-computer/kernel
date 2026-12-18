@@ -1261,6 +1261,8 @@ interface HostPipeRingCreateNotification {
 interface HostPipeRingFaultNotification {
   readonly type: typeof PipeRingEventType.FAULT
   readonly message: string
+  /** The process whose reference it is; none for a reference of the kernel's own. */
+  readonly pid?: number | undefined
 }
 
 /** The notifications the kernel sends the page about the description cells it relays. */
