@@ -262,7 +262,11 @@ test("/proc/stat counts no running stretch for longer than its process has lived
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ budget: engine.tmpfsBudget }) })
   const table = new FsContextTable(engine, { clock })
-  table.createProcess({ contextKey: 1, task: { taskPid: 1 }, caller: { ...ROOT_CALLER, contextKey: 1 } })
+  table.createProcess({
+    contextKey: 1,
+    task: { taskPid: 1 },
+    caller: { ...ROOT_CALLER, contextKey: 1 },
+  })
   const unused = () => {
     throw new Error("not sampled")
   }

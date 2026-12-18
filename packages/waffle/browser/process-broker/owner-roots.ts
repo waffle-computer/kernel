@@ -428,7 +428,13 @@ export class OwnerRoots {
 
   sealExec(pid: number, generation: number, key: number, threadCpuMicros: number): Promise<void> {
     const { root, transport } = this.execSource(pid)
-    return this.host.sealExec(root.key, transport.slot, pid, generation, key, threadCpuMicros)
+    return this.host.sealExec(root.key, {
+      slot: transport.slot,
+      pid,
+      generation,
+      key,
+      threadCpuMicros,
+    })
   }
 
   async commitExec(pid: number, generation: number, guest: boolean): Promise<number> {

@@ -35,6 +35,7 @@ import type {
   PipeNoticeDisposition,
 } from "../../proc/owner/service.js"
 import type { BootOutcome } from "../../proc/directory/boot-state.js"
+import type { ExecSealRequest } from "../../proc/owner/service-messages.js"
 import type { AdoptedAutoReapedChild } from "../../proc/owner/sigchld.js"
 import type { OwnerSignalTarget } from "../../proc/owner/signals.js"
 import type { OwnerLaunchPayload, OwnerSpawnLaunchPayload } from "../../proc/owner/spawn.js"
@@ -518,23 +519,12 @@ export class ProcessOwnerHost {
   }
 
   /** Seal the exact source the page received the request from. */
-  async sealExec(
-    root: number,
-    slot: number,
-    pid: number,
-    generation: number,
-    key: number,
-    threadCpuMicros: number,
-  ): Promise<void> {
+  async sealExec(root: number, seal: ExecSealRequest): Promise<void> {
     await this.requestControl(this.pendingExecTurns, root, (id) => ({
       type: OwnerControlType.EXEC_SEAL,
       id,
       root,
-      slot,
-      pid,
-      generation,
-      key,
-      threadCpuMicros,
+      ...seal,
     }))
   }
 

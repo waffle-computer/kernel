@@ -763,6 +763,7 @@ export class ProcessSupervisor {
     pid: number,
     staged: {
       caller?: ExecCaller
+      /** The caller's CPU time; a caller without a CPU clock leaves none. */
       threadCpuMicros: number
       request: ExecRequest
       bindsBeforeSeal?: boolean

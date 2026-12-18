@@ -329,6 +329,11 @@ export type ServiceControlMessage =
     }
 
 /** The same main registration is installed after an ordinary launch or a successful restore. */
+/** What the page sends to seal an exec: its source image and the caller's CPU time. */
+export type ExecSealRequest = Omit<
+  Extract<ServiceControlMessage, { type: typeof OwnerControlType.EXEC_SEAL }>,
+  "type" | "id" | "root"
+>
 export type MainRegistration = Omit<
   Extract<ServiceControlMessage, { type: typeof OwnerControlType.IMAGE }>,
   "type"

@@ -41,7 +41,9 @@ export interface WorkerCpuClock extends CpuClock {
 function chargedAccount(process: DirectoryHandle): { account: CpuAccount; thread: boolean } {
   const state = directoryState(process)
   const thread = state.processKind === "thread"
-  const leader = thread ? peekDirectoryProcess(process.directory, state.processIdentity.pid) : undefined
+  const leader = thread
+    ? peekDirectoryProcess(process.directory, state.processIdentity.pid)
+    : undefined
   const charged = leader ?? state
   const account = cpuAccount(directoryRow(process.directory, charged.slot), charged.pid)
   return { account, thread }

@@ -141,15 +141,18 @@ function tryConsumeDirectoryChild(
 ): WaitIdResult | null {
   const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
   const handle = { directory, slot: child.slot, pid: child.pid }
-  const usage = () =>
-    (options & WaitIdOptions.WUSAGE) === 0 ? undefined : childCpuMicros(handle)
+  const usage = () => ((options & WaitIdOptions.WUSAGE) === 0 ? undefined : childCpuMicros(handle))
   if (
     (options & WaitIdOptions.WEXITED) !== 0 &&
     controlLoad(child.confirmed) !== 0 &&
     controlLoad(child.jobConfirmed) !== 0
   ) {
     const exited = nowait ? peekedExit(handle, usage) : collectedExit(handle, options, onReaped)
-    if (exited) return withUsage(waitIdResultFromExit(child.processIdentity.pid, exited.exit), exited.cpuMicros)
+    if (exited)
+      return withUsage(
+        waitIdResultFromExit(child.processIdentity.pid, exited.exit),
+        exited.cpuMicros,
+      )
   }
   const event = takeStateEvent(child.signals.outcome, options)
   return event && withUsage(waitIdResultFromStateEvent(child.processIdentity.pid, event), usage())
@@ -242,8 +245,7 @@ function tryConsumeSupervisorChild(
   options: number,
 ): WaitIdResult | null {
   const nowait = (options & WaitIdOptions.WNOWAIT) !== 0
-  const usage = () =>
-    (options & WaitIdOptions.WUSAGE) === 0 ? undefined : recordCpuMicros(record)
+  const usage = () => ((options & WaitIdOptions.WUSAGE) === 0 ? undefined : recordCpuMicros(record))
   if ((options & WaitIdOptions.WEXITED) !== 0 && record.result) {
     // The exit is final once seen; read its time before the reap frees the row.
     const cpuMicros = usage()

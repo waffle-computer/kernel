@@ -371,7 +371,7 @@ export class OwnerThreads {
     key: number,
     epoch: number,
     pending = 0n,
-    threadCpuMicros = 0,
+    threadCpuMicros: number,
   ): void {
     const set = this.#processes.get(handle.pid)
     const caller = set?.images.get(key)
