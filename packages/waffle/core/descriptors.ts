@@ -100,6 +100,9 @@ export interface VirtualFileState {
   readonly data: Uint8Array
   offset: number
 }
+/** Runs the rest of a transfer, sleeps included, while something keeps its stream open. */
+export type HoldWhile = (wait: () => number) => number
+
 /** Pipe and terminal services supply I/O and level-triggered readiness, never guest pointers.
  * I/O returns a byte count or negative WASI errno. Preview1 adapters may block inside read/write.
  */
@@ -110,8 +113,9 @@ export interface Stream {
   readonly virtualFile?: VirtualFileState
   /** Supported fdflags share open-description state across duplication and endpoint transfer. */
   fdflags?: number
-  read(chunks: readonly Uint8Array[]): number
-  write(chunks: readonly Uint8Array[]): number
+  /** A call that sleeps for long does so inside `held`, which keeps the stream open meanwhile. */
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number
+  write(chunks: readonly Uint8Array[], held?: HoldWhile): number
   /** Explicit immediate operations for async guests; never fall back to blocking preview1 I/O. */
   tryRead?(chunks: readonly Uint8Array[]): number
   tryWrite?(chunks: readonly Uint8Array[]): number
@@ -1045,6 +1049,16 @@ export class DescriptorTable {
       arrayAppend(kernelChecks, { handle, right, inheriting, anyOf, generation })
     }
     return kernelChecks.length === 0 ? run() : control.withGrantRights(kernelChecks, run)
+  }
+  /**
+   * Run `run` in a grant scope that names `entry` by its slot, so that its first request makes the
+   * kernel hold the slot until `run` returns. `withGrantRights` leaves out a pipe end of this image,
+   * whose transfers ask the kernel nothing.
+   */
+  withSlotHeld<T>(entry: Descriptor, right: bigint, run: () => T): T {
+    const handle = descriptorHandle(entry)
+    if (!this.#control || handle === undefined) return run()
+    return this.#control.withGrantRights([{ handle, right }], run)
   }
   /** The caller's live root capability, including any guest rights reductions. */
   rootPreopen(): Descriptor | undefined {

@@ -2,6 +2,7 @@ import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { forgetHandlerError, leftHandler } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
+import { GuestExit } from "../../core/control/guest-exit.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -97,6 +98,7 @@ export class CommandContinuation {
   private hidden?: (resume: boolean) => number
   private poison?: (error: ContinuationFailure) => void
   private rewindObserver?: RewindObservation
+  private readonly exit = new GuestExit()
 
   constructor(
     readonly request: RuntimeWorkerRequest,
@@ -142,22 +144,28 @@ export class CommandContinuation {
       if (module === WasmImportModule.RuntimeFs && name === CWD_ROUTE_IMPORT) {
         if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
         const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
-        namespace[name] = () => {
+        namespace[name] = this.exit.boundary(() => {
           if (this.hidden || this.reserved) this.fail(ForkError.Closed)
           return route
-        }
+        })
         continue
       }
       const proc = module === WasmImportModule.RuntimeProc
       if (observeRewind && proc && name === WASM_FATAL_IMPORT) {
-        namespace[name] = (...args: number[]) => this.invokeObservedFatal(module, name, args)
+        namespace[name] = this.exit.boundary((...args: number[]) =>
+          this.invokeObservedFatal(module, name, args),
+        )
         continue
       }
       if (observeRewind && proc && name === WasmForkImport.Resume) {
-        namespace[name] = (...args: number[]) => this.invokeObservedResume(module, name, args)
+        namespace[name] = this.exit.boundary((...args: number[]) =>
+          this.invokeObservedResume(module, name, args),
+        )
         continue
       }
-      namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
+      namespace[name] = this.exit.boundary((...args: number[]) =>
+        this.invoke(module, name, proc, args),
+      )
     }
     return imports
   }
@@ -351,6 +359,14 @@ export class CommandContinuation {
     }
   }
 
+  private runGuest(resumed: () => void): void {
+    try {
+      resumed()
+    } catch (error) {
+      throw this.exit.reason(error)
+    }
+  }
+
   /** A fresh child binds its waits inside the resumed leaf. A parent already has
    * its bindings. Both drop guest wait supervision before any host-side cleanup. */
   replay(arena: number): void {
@@ -358,9 +374,10 @@ export class CommandContinuation {
     try {
       const entry = this.request.threadEntry ?? this.request.continuation?.restore?.shared?.entry
       if (!entry) this.image.rewind(arena)
-      const run = entry
+      const resumed = entry
         ? () => this.image.rewindThread(arena, entry.tid, entry.startArg)
         : this.image.start
+      const run = () => this.runGuest(resumed)
       const probe = this.request.continuation?.probe
       if (this.live && probe) {
         this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)

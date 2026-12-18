@@ -1,4 +1,5 @@
 import { EAGAIN, EBADF, EISDIR, ENOSYS, EPIPE, ESTALE } from "../../core/control/errno.js"
+import { leftHandler } from "../../core/control/handler-error.js"
 import {
   descriptorKernelFd,
   type Descriptor,
@@ -53,7 +54,7 @@ export function transferDirect(
     const result = transferBytes(host, write, resource, bytes)
     return result === -ESTALE || result === -EBADF ? undefined : result
   } catch (error) {
-    if (!isInstance(error, DescriptorSlotChanged)) throw error
+    if (leftHandler(error) || !isInstance(error, DescriptorSlotChanged)) throw error
     return undefined
   }
 }

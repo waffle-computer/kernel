@@ -721,9 +721,11 @@ but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bit
 When another thread replaces `fd` during a call, for example with `dup2`, the call acts on the old
 description or the new one, as on Linux, and a call that had to wait stays on the description it
 started with. The call fails with `-EBADF` only after 64 replacements in a row, each just before the
-request reached the kernel. This holds for the calls here, for `fcntl`'s flag changes and for the
-event and epoll calls. Socket calls are the exception: they return `-EBADF` when the socket was
-replaced once before the request reached the kernel.
+request reached the kernel. This holds for the calls here, for `fd_read` and `fd_write` on a pipe,
+for `fcntl`'s flag changes and for the event and epoll calls. A pipe read or write stays on its pipe
+once it has waited for a millisecond; before that it can move to the new description, as if it had
+started after the replacement. Socket calls are the exception: they return `-EBADF` when the socket
+was replaced once before the request reached the kernel.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
 modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
@@ -1136,9 +1138,8 @@ terminates the process still wins over the `exec`.
 
 From then on the owner refuses the requests of the other threads. A call that would
 return an error ends its thread instead. That includes a `thread-spawn` that loses
-admission or was still waiting for room, which would otherwise return `-EAGAIN`. The
-thread leaves the guest through a JavaScript exception, so code with a Wasm `catch_all`
-around the call can still run until the runtime stops its Worker.
+admission or was still waiting for room, which would otherwise return `-EAGAIN`.
+[Leaving a guest](#leaving-a-guest) describes how the thread ends.
 
 A process created with `processKind: "thread"` has its own memory. Such a
 member, or a leader with another such member, gets `-ENOTSUP` before commit.
@@ -2081,6 +2082,38 @@ on ownerless processes or Phase 1 fork children), and ignored defaults return ze
 revocation or terminal unwind.
 An already-selected `SIGKILL` remains authoritative across all these paths.
 
+### Leaving a guest
+
+Some calls end the guest instead of returning: `proc_exit`, a committed `exec`, a fatal signal, and
+any call after the process has ended. The guest sees a WebAssembly trap. A trap passes every Wasm
+`catch` and `catch_all`, including C++ `catch (...)`, while a JavaScript exception would not.
+
+- Leaving is final for the image. If JavaScript between two guest frames catches the trap and calls
+  the guest again, the next host call traps again.
+- The runtime turns the trap back into its reason where it called the guest, so exit statuses,
+  signals and error reports never show the trap. An `unreachable` or another trap of the program
+  itself stays the program's own crash.
+- JavaScript that sits between the runtime and the guest, such as an executor's own imports, sees a
+  `WebAssembly.RuntimeError`. If it lets the error through or rethrows it, the runtime reports the
+  right exit.
+- A function that an executor adds or replaces in its `imports` hook is outside this boundary. An
+  `ExecutionUnwind` that it throws itself, for example from `context.checkActive()`, stays a
+  JavaScript error that a guest's `catch_all` can catch. If it wraps one of the runtime's imports, it
+  sees the trap and needs `exitReason` to tell what it stands for.
+- An executor that calls a guest export itself and reports errors itself must first ask what the
+  error stands for, or it reports a normal exit as a crash. The runtime cannot do this for it,
+  because it is not part of that call. `exitReason(error)` from
+  `@waffle-os/runtime/adapter/worker` returns an `ExecutionUnwind`, such as `WasiExit` or
+  `RuntimeWorkerSignal`, for an exit and any other error unchanged. Rethrow the original error, so
+  that guest frames further out cannot catch it.
+- Only an `ExecutionUnwind` becomes a trap. Any other error that an import throws reaches the guest
+  as it is, and a `catch_all` can catch it.
+- A `Wasi` that you construct yourself wraps every function you supply as an import. A supplied
+  function with a `v128` parameter therefore fails with a `TypeError` when the guest calls it.
+- The trap comes from a small helper module that the runtime compiles in the Worker. Under a content
+  security policy that forbids WebAssembly compilation, `new Wasi()` throws, even if the program
+  itself was compiled elsewhere.
+
 ### Stop polling
 
 `Worker.terminate()` does not stop guest code that is running: Chromium lets it run about 2 s
@@ -2098,9 +2131,11 @@ therefore asks guests to stop through the process outcome, which they poll:
   dequeue may clear it. Nonzero means only "something was published, look again": waits
   use it to wake, and an executor's JavaScript may read it, or `WorkerExecutor.interruptPending()`,
   to decide when to poll sooner. Only `signal(0, 4)` decides whether to stop.
-- What the guest must do: let that throw unwind. Do not catch it or run more guest code. The
-  worker thread then returns to its event loop and ends, which is what frees a memory group
-  member's pages for reuse ([Memory groups](memory-groups.md#exit-proof)).
+- What the guest must do: nothing in Wasm, where the throw is a trap that no `catch_all` catches
+  ([Leaving a guest](#leaving-a-guest)). JavaScript between the poll and the runtime must let it
+  unwind and run no more guest code. The worker thread then returns to its event loop and ends,
+  which is what frees a memory group member's pages for reuse
+  ([Memory groups](memory-groups.md#exit-proof)).
 - What the host guarantees: before the broker terminates a single-threaded process's worker
   (kill, runtime disposal, a failed or abandoned launch, or any other physical stop), it selects `SIGKILL` as
   the outcome if none is selected yet, so `signal(0, 4)` throws before `terminate()`. It does so

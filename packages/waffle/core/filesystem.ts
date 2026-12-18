@@ -452,6 +452,11 @@ export interface FileSystem {
   seek(handle: FileHandle, offset: bigint, whence: SeekWhence): bigint
   /** Read live open-file-description flags (`FDFLAG_APPEND | FDFLAG_NONBLOCK`), or `undefined` if unmanaged. */
   getFileFlags?(handle: FileHandle): number | undefined
+  /**
+   * Have the kernel keep `handle`'s description open until the current grant scope ends, even if
+   * another thread replaces the descriptor. Throws `FilesystemError` when that already happened.
+   */
+  holdDescriptor?(handle: FileHandle): void
   /** Update live open-file-description flags (`FDFLAG_APPEND | FDFLAG_NONBLOCK`). Zero on success, positive WASI errno on failure. */
   setFileFlags?(handle: FileHandle, flags: number): number
   /** Select EOF and write all chunks atomically. Success includes the resulting description offset;

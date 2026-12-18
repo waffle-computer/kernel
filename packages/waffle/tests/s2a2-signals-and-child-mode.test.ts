@@ -73,6 +73,7 @@ import {
   makeS2a2OwnerEnv,
   mountS2a2OwnerService,
 } from "./fixtures/s2a2-harness.js"
+import { callGuest } from "./fixtures/publication-wasm.js"
 
 const ECHILD = ProcessErrno.CHILD
 const EPERM = ProcessErrno.PERM
@@ -241,7 +242,7 @@ test("Gate 6: SignalView physical-vs-local split across ProcessABI, Wasi poll_on
   const pollOneoff = (
     wasi.imports(pollProbeMod).wasi_snapshot_preview1 as Record<string, (...a: number[]) => number>
   ).poll_oneoff!
-  expect(() => pollOneoff(0, 64, 1, 128)).toThrow(ProcessSignalExit)
+  expect(() => callGuest(() => pollOneoff(0, 64, 1, 128))).toThrow(ProcessSignalExit)
   expect(pollCheckCalls).toBeGreaterThan(0)
 
   // Restore parent view: parent's handled SIGUSR1 is still pending and visible!
@@ -1024,7 +1025,7 @@ test("Gate 6 (P2 #8): runtime_proc.poll checks physical fatal mid-scan on direct
   const pollOneoff = (
     wasi.imports(pollProbeMod).wasi_snapshot_preview1 as Record<string, (...a: number[]) => number>
   ).poll_oneoff!
-  expect(() => pollOneoff(0, 64, 1, 128)).toThrow(ProcessSignalExit)
+  expect(() => callGuest(() => pollOneoff(0, 64, 1, 128))).toThrow(ProcessSignalExit)
   expect(readinessCalls).toBe(1)
   expect(pollCheckCalls).toBeGreaterThanOrEqual(2)
   expect(interruptPendingCalls).toBe(1)

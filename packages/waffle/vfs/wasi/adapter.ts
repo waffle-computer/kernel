@@ -58,6 +58,7 @@ import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
 import {
+  FcntlFdCmd,
   FtruncateFlagBit,
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
@@ -1092,6 +1093,19 @@ export class VfsWasiFileSystem implements FileSystem {
     const fd = open?.fd ?? this.requireOpenFd(handle)
     if (fd === null) return undefined
     return readFdflags(this.client, fd, open)
+  }
+
+  holdDescriptor(handle: FileHandle): void {
+    const fd = this.requireOpenFd(handle)
+    if (fd === null) return
+    const rec = this.handles.get(handle)
+    const incarnation = rec?.kind === "open" ? rec.slotIncarnation : undefined
+    try {
+      // The smallest request that names the slot. Its grant scope makes the kernel hold the slot.
+      this.client.fcntlFdSync(fd, FcntlFdCmd.F_GETFD, 0n, incarnation)
+    } catch (err) {
+      throw new FilesystemError(mapErrno(err))
+    }
   }
 
   setFileFlags(handle: FileHandle, flags: number): number {
