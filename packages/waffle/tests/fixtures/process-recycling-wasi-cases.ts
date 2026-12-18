@@ -17,3 +17,10 @@ export const wasiWorkerCases: readonly WasiWorkerCase[] = [false, true]
     run: () => nestedWasi(shared),
   }))
   .concat(fdReopenCases().map(({ label, run }) => ({ label, run: () => run() })))
+
+/**
+ * The cases that share one page and one Worker. Each `fd_reopen` case builds its own filesystem,
+ * memory and process table, and `tests/fd-reopen.test.ts` runs them all in one process. The nested
+ * WASI cases check that a context exits, so each keeps its own page.
+ */
+export const sharedPageLabels: readonly string[] = fdReopenCases().map(({ label }) => label)
