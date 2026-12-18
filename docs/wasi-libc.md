@@ -112,6 +112,12 @@ preopen. It returns zero on success or -1 with `errno` set on failure. A reserve
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.
 
+`sem_open`, `sem_close` and `sem_unlink` give named semaphores between processes. The semaphore is the
+file `/dev/shm/sem.NAME`, as in glibc, and the kernel counts on it (see
+[named semaphores](host-abi.md#named-semaphores)), because two processes share no memory to wait on.
+Opening a semaphore again returns the same address until its last `sem_close`. A process can hold 4,096
+(`SEM_NSEMS_MAX`). Without `waffle-process.o`, `sem_open` fails with `ENOSYS`.
+
 `pipe2` accepts `O_CLOEXEC` and `O_NONBLOCK`, alone or together. Any other flag returns `EINVAL` before a pipe is created, including `O_DIRECT` and `O_EXCL`, which Linux uses for packet and notification pipes. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
 
 The `waffle-v0.4.16` sysroot sets `FD_CLOEXEC` with a separate `runtime_proc.fd_cloexec` call after opening the file. A sibling can spawn between the calls. Updating the runtime alone cannot change that sequence in an existing binary.
