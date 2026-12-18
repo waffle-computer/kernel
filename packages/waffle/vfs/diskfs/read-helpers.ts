@@ -340,12 +340,12 @@ export interface DiskDirEntryHost {
   readonly roots: DiskfsRoots
   readonly rootInode: InodeId
   readonly ownerEpoch: bigint
-  readonly openRefs: ReadonlyMap<InodeId, number>
   allocIncarnation(): bigint
   nextMetadataVersion(prev?: bigint): bigint
   putInode(node: DiskInode): Promise<void>
   requireInode(ino: InodeId): Promise<DiskInode>
-  hasActiveRevision(ino: InodeId): boolean
+  /** An open reference or a pinned revision keeps the inode without links. */
+  isHeld(ino: InodeId): boolean
   stageHost(): DiskfsStageHost
   /** Count a newly recorded open orphan; reclaim it if its last pin went away meanwhile. */
   recordOpenOrphan(ino: InodeId): void
@@ -466,9 +466,7 @@ async function releaseDiskEntryTarget(
   host.noteUnlinked(child, parent)
   if (child.nlink !== 0n || child.ino === host.rootInode) return child
   const reclaimed =
-    (host.openRefs.get(child.ino) ?? 0) === 0 &&
-    !host.hasActiveRevision(child.ino) &&
-    (await reclaimDetachedSubtreeIfDir(host.stageHost(), child.ino))
+    !host.isHeld(child.ino) && (await reclaimDetachedSubtreeIfDir(host.stageHost(), child.ino))
   if (reclaimed) return child
   const orphanKey = encodeU64Key(KeyTag.ORPHAN, child.ino)
   const alreadyOrphan = await host.btree.get(host.roots.openOrphans, orphanKey)

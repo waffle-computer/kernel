@@ -56,7 +56,7 @@ import {
   type RootRecord,
 } from "./root-record.js"
 import {
-  cleanupFileStage,
+  deleteStageRecord,
   encodeOpIdKey,
   recordOperationReceipt,
   type DiskfsStageHost,
@@ -334,28 +334,33 @@ export interface DiskfsPublicCommitMeta {
   readonly durableWatermark?: CommitReceipt
 }
 
-export async function finalizeDiskfsPublicCommit(
+type ReplayableOp = Pick<
+  DiskfsPublicOpResult,
+  "mutationSeq" | "replayed" | "replayedDurable" | "replayedCommit"
+>
+
+/** The operation only answered a receipt that is durable already: it needs no commit. */
+export function replaysDurableReceipt(res: ReplayableOp): boolean {
+  return Boolean(res.replayed && res.replayedDurable)
+}
+
+/** What an operation reports of its commit: `applied` is the receipt it ended with. */
+export function publicCommitMeta(
   volumeId: string,
-  commitSequence: bigint,
   durable: boolean,
-  res: {
-    readonly mutationSeq: bigint
-    readonly replayed?: boolean
-    readonly replayedDurable?: boolean
-    readonly replayedCommit?: bigint
-  },
-  finishCommit: (durable: boolean) => Promise<CommitReceipt>,
-): Promise<DiskfsPublicCommitMeta> {
+  res: ReplayableOp,
+  applied: CommitReceipt,
+): DiskfsPublicCommitMeta {
   const skipCommit = Boolean(res.replayed && (!durable || res.replayedDurable))
   const durableCommitted = durable && !skipCommit
   const committed: CommitReceipt = skipCommit
     ? {
         kind: "durable",
         volume: volumeId,
-        commit: res.replayedCommit ?? commitSequence,
+        commit: res.replayedCommit ?? applied.commit,
         throughMutation: res.mutationSeq,
       }
-    : await finishCommit(durable)
+    : applied
   const receipt = res.replayed ? { ...committed, throughMutation: res.mutationSeq } : committed
   return {
     receipt,
@@ -393,8 +398,9 @@ export async function applyDiskfsReplaceContent(
         throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
       }
       const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-      // Idempotent retry: clean up the unused stage and replay the stored receipt without touching live inodes.
-      await cleanupFileStage(host, stage)
+      // Idempotent retry: delete the unused stage and replay the stored receipt without touching
+      // live inodes. The caller closes the stage once this is committed.
+      await deleteStageRecord(host, stage)
       return {
         mutationSeq: rec.mutationSeq,
         targetIno: rec.targetIno,
