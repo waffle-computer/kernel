@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "fixture.h"
+#include "futex.h"
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -121,6 +122,13 @@ static void spin(int milliseconds) {
   uint64_t end = wall_time() + (uint64_t)milliseconds * ms;
   while (wall_time() < end) {}
 }
+/** Make futex waits that cannot sleep for `milliseconds` of real time. */
+static void recheck(int milliseconds) {
+  static _Atomic int word;
+  uint64_t end = wall_time() + (uint64_t)milliseconds * ms;
+  while (wall_time() < end)
+    for (int count = 0; count < 100; ++count) REQUIRE(futex_wait(&word, 1, -1) == mismatch);
+}
 
 static pid_t spawn(char *mode) {
   char *args[] = {program, mode, NULL};
@@ -204,6 +212,9 @@ static void busy(void) {
   process = process_time();
   join(start(spin_thread, NULL));
   at_least("a joined thread's time is complete", process_time() - process, spun_thread_ms);
+  thread = thread_time();
+  recheck(pause_ms);
+  at_least("waits that cannot sleep count", thread_time() - thread, spun_thread_ms);
 }
 
 static void *never_drops(void *arg) {
