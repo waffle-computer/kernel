@@ -1,4 +1,5 @@
 import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
+import { raceAbort } from "../diskfs/opfs-probe.js"
 import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availability.js"
 import {
   CatalogRowState,
@@ -26,14 +27,16 @@ import {
   type DurableCatalogEntry,
   type WorkspaceRemovalOps,
 } from "../ownership/removal.js"
-import { StorageBackend } from "../types.js"
+import { StorageBackend, type FilesystemDriver } from "../types.js"
+import type { OpenedWorkspaceDisk } from "./browser-workspace-disk.js"
 import type { WorkspaceId, WorkspaceInfo, WorkspaceMetadata, WorkspacesApi } from "./types.js"
 import {
   createWorkspacesApi,
+  abortedBy,
+  cleanedUp,
   type DraftWorkspaceSession,
   type VolumeLeaseProvider,
   type WorkspaceCatalogStore,
-  unlessAborted,
 } from "./workspaces.js"
 
 /** Internal typed seams for deterministic OPFS workspace & catalog tests. */
@@ -287,25 +290,32 @@ function createCatalogStore(
     async createDraftSession(workspaceName, { signal } = {}): Promise<DraftWorkspaceSession> {
       const info = await newWorkspaceInfo(workspaceName, {})
       const releaseLock = await lockWorkspace(info.id, { wait: false })
-      let opened:
-        | Awaited<ReturnType<(typeof import("./browser-workspace-disk.js"))["openWorkspaceDisk"]>>
-        | undefined
+      let inserted = false
+      let opening: Promise<OpenedWorkspaceDisk> | undefined
+      let closing: Promise<void> | undefined
       let settled = false
       const releaseOnce = async (): Promise<void> => {
         if (settled) return
         settled = true
         await releaseLock()
       }
+      /** Also waits for an open the abort left behind, so the volume's Worker is gone after it. */
+      const closeDisk = async (): Promise<void> => {
+        closing ??= opening?.then((disk) => disk.close())
+        await closing
+      }
       const discard = async (): Promise<void> => {
-        await opened?.close().catch(() => undefined)
+        await closeDisk().catch(() => undefined)
         await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
         await releaseOnce()
       }
+      let driver: FilesystemDriver
       try {
         await insertDraftRow(info, signal)
+        inserted = true
         await onDraftStage?.("after-draft-row", info.id)
         const { openWorkspaceDisk } = await import("./browser-workspace-disk.js")
-        opened = await openWorkspaceDisk(info.id, {
+        opening = openWorkspaceDisk(info.id, {
           create: true,
           readOnly: false,
           wait: false,
@@ -314,43 +324,32 @@ function createCatalogStore(
           host,
           source,
         })
+        driver = (await raceAbort(opening, signal)).driver
         await onDraftStage?.("after-format", info.id)
       } catch (error) {
-        await unlessAborted(discard(), signal)
+        // An insertion that the abort ended wrote nothing, so there is nothing to look for.
+        const nothingWritten = !inserted && abortedBy(error, signal)
+        await cleanedUp(nothingWritten ? releaseOnce() : discard(), signal)
         throw error
-      }
-      const activeDisk = opened
-      let diskClosed = false
-      const closeDisk = async (): Promise<void> => {
-        if (diskClosed) return
-        diskClosed = true
-        await activeDisk.close()
       }
       return {
         info,
         lease: {
           volumeId: diskVolumeId(info.id),
-          driver: activeDisk.driver,
+          driver,
           async syncBeforeRelease() {
-            const receipt = await activeDisk.driver.sync(0n)
+            const receipt = await driver.sync(0n)
             return receipt.kind === "durable" ? receipt.commit : 0n
           },
           releaseLease: closeDisk,
         },
         async publish() {
-          await closeDisk()
+          await raceAbort(closeDisk(), signal)
           await publishDraftRow(info, signal)
           await releaseOnce()
           return info
         },
-        async abort() {
-          try {
-            await closeDisk().catch(() => undefined)
-            await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
-          } finally {
-            await releaseOnce()
-          }
-        },
+        abort: discard,
       }
     },
 

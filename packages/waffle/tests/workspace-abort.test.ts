@@ -1,5 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { ArchiveError } from "../vfs/archive/index.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { OPFS_QUEUE_WAIT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { WORKSPACE_CATALOG_LOCK_NAME, readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
@@ -31,13 +33,16 @@ afterEach(async () => {
   retire = undefined
 })
 
-function setup(onDraftStage?: OpfsWorkspacesTestOptions["onDraftStage"]) {
+function setup(
+  onDraftStage?: OpfsWorkspacesTestOptions["onDraftStage"],
+  { handles = HANDLES, opfsIo = testOpfsWorker } = {},
+) {
   const storage = installFakeBrowserStorage()
   retire = () => storage.retire()
-  const host = new OpfsIoHost(HANDLES)
+  const host = new OpfsIoHost(handles)
   const api = createOpfsWorkspacesApi({
     opfsHost: host,
-    opfsSource: { opfsIo: testOpfsWorker },
+    opfsSource: { opfsIo },
     ...(onDraftStage ? { onDraftStage } : {}),
   })
   return { storage, host, api, abort: new AbortController() }
@@ -55,6 +60,26 @@ async function holdHandles(host: OpfsIoHost): Promise<() => void> {
   const release = () => worker.exit()
   releases.push(release)
   return release
+}
+
+/**
+ * An open volume with every handle, as a mounted root has, whose Worker does not answer when asked
+ * to give some back. `asked` resolves once it was asked, and `answer()` then lets it answer.
+ */
+async function silentVolume(host: OpfsIoHost, handles: number) {
+  const worker = new TestOpfsWorker()
+  const owner = host.owner({ opfsIo: () => worker.asWorker() })
+  releases.push(() => void owner.stop(false))
+  expect((await owner.open()).maxHandles).toBe(handles)
+  const trims = worker.trims!
+  const reply = trims.onmessage!
+  const asked = Promise.withResolvers<void>()
+  let answer = (): void => {}
+  trims.onmessage = (event) => {
+    answer = () => reply.call(trims, event)
+    asked.resolve()
+  }
+  return { asked: asked.promise, answer: () => answer() }
 }
 
 /** Hold the catalog's lock, as another page would, until the returned release runs. */
@@ -92,6 +117,7 @@ async function expectDiscarded({ storage, api }: Env, id: string): Promise<void>
 
 test("an import aborted while its first catalog write waits for a handle writes nothing", async () => {
   const env = setup()
+  const seed = await env.api.create({ name: "seed" })
   const release = await holdHandles(env.host)
   const importing = rejection(
     env.api.import(new Blob().stream(), { name: "unwanted", signal: env.abort.signal }),
@@ -100,9 +126,59 @@ test("an import aborted while its first catalog write waits for a handle writes 
   env.abort.abort(reason)
   expect(await importing).toBe(reason)
   expect(env.host.reservedHandles).toBe(HANDLES)
+  // Nothing was written, so no cleanup keeps the catalog from a page that has handles of its own.
+  const elsewhere = createOpfsWorkspacesApi({
+    opfsHost: new OpfsIoHost(HANDLES),
+    opfsSource: { opfsIo: testOpfsWorker },
+  })
+  const next = await elsewhere.create({ name: "next" })
+  expect(env.host.reservedHandles).toBe(HANDLES)
   release()
-  expect((await env.api.create({ name: "next" })).name).toBe("next")
-  expect((await env.api.list()).map(({ name }) => name)).toEqual(["next"])
+  expect((await env.api.list()).map(({ id }) => id)).toEqual([seed.id, next.id])
+})
+
+test("an import or a removal aborted while a volume is asked for handles rejects at once", async () => {
+  const handles = 4
+  const env = setup(undefined, { handles })
+  const { id } = await env.api.create({ name: "kept" })
+  const { asked } = await silentVolume(env.host, handles)
+  const importing = rejection(
+    env.api.import(new Blob().stream(), { name: "unwanted", signal: env.abort.signal }),
+  )
+  await asked
+  const stop = new AbortController()
+  const removing = rejection(env.api.remove(id, { signal: stop.signal }))
+  // The removal waits behind the import, first for the catalog's lock and then for its request.
+  await env.storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME)
+  const started = performance.now()
+  env.abort.abort(reason)
+  expect(await importing).toBe(reason)
+  await catalogWaitsForHandle(env)
+  stop.abort()
+  expect(await removing).toMatchObject({ errno: Errno.EINTR })
+  // Without the abort, both wait until the volume's time to answer has run out.
+  expect(performance.now() - started).toBeLessThan(OPFS_QUEUE_WAIT_MS / 2)
+  expect(env.host.reservedHandles).toBe(handles)
+  expect(await readCatalogRow(id)).toMatchObject(LISTED)
+})
+
+test("a volume that gives handles back after the abort leaves them free", async () => {
+  const handles = 4
+  const env = setup(undefined, { handles })
+  const { asked, answer } = await silentVolume(env.host, handles)
+  const importing = rejection(
+    env.api.import(new Blob().stream(), { name: "unwanted", signal: env.abort.signal }),
+  )
+  await asked
+  env.abort.abort(reason)
+  expect(await importing).toBe(reason)
+  expect(env.host.reservedHandles).toBe(handles)
+  answer()
+  while (env.host.reservedHandles === handles) await Bun.sleep(0)
+  expect(env.host.reservedHandles).toBe(handles - 1)
+  // The aborted write did not take the handle, so the next one can.
+  await env.host.withCatalogHandle(async () => {})
+  expect(env.host.reservedHandles).toBe(handles - 1)
 })
 
 test("an import aborted while its volume waits for handles is discarded once they return", async () => {
@@ -166,6 +242,65 @@ test("an import aborted while its publication waits for the catalog is discarded
   await env.storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME)
   env.abort.abort(reason)
   expect(await result).toBe(reason)
+  release()
+  await expectDiscarded(env, draft)
+})
+
+test("an import aborted while its volume closes does not wait for the volume's Worker", async () => {
+  let draft = ""
+  let importing = false
+  let volume: TestOpfsWorker | undefined
+  const workers: TestOpfsWorker[] = []
+  const opfsIo = () => {
+    const worker = new TestOpfsWorker()
+    workers.push(worker)
+    return worker.asWorker()
+  }
+  const env: Env = setup(
+    (stage, id) => {
+      if (!importing || stage !== "after-format") return
+      draft = id
+      volume = workers.at(-1)!
+      volume.delayExit = true
+    },
+    { opfsIo },
+  )
+  const archive = await archiveOf(env)
+  importing = true
+  const result = rejection(
+    env.api.import(archive.stream(), { name: "unwanted", signal: env.abort.signal }),
+  )
+  while (!volume) await Bun.sleep(0)
+  releases.push(() => volume?.exit())
+  await volume.stopping.promise
+  env.abort.abort(reason)
+  expect(await result).toBe(reason)
+  // The cleanup waits for that Worker's exit, under the workspace's lock.
+  expect(env.storage.locks.held(workspaceLockName(draft))).toBe(true)
+  expect(await readCatalogRow(draft)).toMatchObject({ state: "draft" })
+  volume.exit()
+  await expectDiscarded(env, draft)
+})
+
+test("an abort during a failed import's cleanup reports the failure at once", async () => {
+  let draft = ""
+  let release = (): void => {}
+  const env: Env = setup(async (stage, id) => {
+    if (stage !== "after-format") return
+    draft = id
+    release = await holdCatalog(env)
+  })
+  const importing = rejection(
+    env.api.import(new Blob(["not an archive"]).stream(), {
+      name: "unwanted",
+      signal: env.abort.signal,
+    }),
+  )
+  await env.storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME)
+  env.abort.abort(reason)
+  const failure = await importing
+  expect(failure).toBeInstanceOf(ArchiveError)
+  expect(failure).not.toMatchObject({ code: "ABORTED" })
   release()
   await expectDiscarded(env, draft)
 })

@@ -450,6 +450,8 @@ function assertGrantable(owner: OpfsOwner, { io, cap }: Volume): void {
   if (cap || io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
 }
 
+const CATALOG_WRITE_CANCELLED = "Catalog write cancelled"
+
 /** What ends a catalog write's wait for its handle early. Neither interrupts a write that has it. */
 interface CatalogBorrower {
   readonly owner?: OpfsOwner
@@ -458,7 +460,7 @@ interface CatalogBorrower {
 
 function assertWaiting({ owner, signal }: CatalogBorrower): void {
   if (owner?.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
-  if (signal?.aborted) throw abortError(signal, "Catalog write cancelled")
+  if (signal?.aborted) throw abortError(signal, CATALOG_WRITE_CANCELLED)
 }
 
 /** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
@@ -556,21 +558,33 @@ export class OpfsIoHost {
     }
   }
 
+  /**
+   * An abort answers the caller at once, while a trim it waited for finishes in the queue. The
+   * queue step that takes the handle also ends the listening, so an aborted request never has it.
+   */
   private async borrowCatalogHandle(borrower: CatalogBorrower = {}): Promise<void> {
     this.locked = true
+    assertWaiting(borrower)
     const { signal } = borrower
-    signal?.addEventListener("abort", this.changed, { once: true })
+    const aborted = Promise.withResolvers<void>()
+    const onAbort = (): void => {
+      this.changed()
+      aborted.reject(abortError(signal!, CATALOG_WRITE_CANCELLED))
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    const borrowed = this.borrow(async () => {
+      assertWaiting(borrower)
+      await this.retryRetiringCatalogLocked()
+      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+      await this.makeRoom(CATALOG_HANDLE)
+      assertWaiting(borrower)
+      this.catalog = CATALOG_HANDLE
+      signal?.removeEventListener("abort", onAbort)
+    })
     try {
-      await this.borrow(async () => {
-        assertWaiting(borrower)
-        await this.retryRetiringCatalogLocked()
-        if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
-        await this.makeRoom(CATALOG_HANDLE)
-        assertWaiting(borrower)
-        this.catalog = CATALOG_HANDLE
-      })
+      await Promise.race([borrowed, aborted.promise])
     } finally {
-      signal?.removeEventListener("abort", this.changed)
+      signal?.removeEventListener("abort", onAbort)
     }
   }
 

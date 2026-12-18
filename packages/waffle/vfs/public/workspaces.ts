@@ -254,19 +254,16 @@ function untilAborted<T>(
 }
 
 /**
- * Wait for `cleanup` unless `signal` aborted: the caller then gets its answer at once and the
- * cleanup, which the signal never interrupts, finishes behind it.
+ * Wait for `cleanup`, but only until `signal` aborts: the caller then gets its answer at once and
+ * the cleanup, which the signal never interrupts, finishes behind it. Never rejects, since the
+ * caller already has a failure to report.
  */
-export async function unlessAborted(
-  cleanup: Promise<void>,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  if (!signal?.aborted) return cleanup
-  quietly(() => cleanup)
+export function cleanedUp(cleanup: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  return untilAborted(cleanup, signal, "Workspace cleanup left behind").catch(() => undefined)
 }
 
 /** Whether `error` is `signal`'s abort rather than a failure of the work's own. */
-function abortedBy(error: unknown, signal: AbortSignal | undefined): boolean {
+export function abortedBy(error: unknown, signal: AbortSignal | undefined): boolean {
   if (!signal?.aborted) return false
   if (error === signal.reason) return true
   return error instanceof VfsErrnoError && error.errno === Errno.ECANCELED
@@ -565,8 +562,7 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
         await runImportOnLease(source, draft.lease, archive, options)
         return await draft.publish()
       } catch (err) {
-        const cleanup = draft.abort().catch(() => undefined)
-        await unlessAborted(cleanup, options.signal)
+        await cleanedUp(draft.abort(), options.signal)
         throw err
       }
     },
