@@ -2,7 +2,7 @@ import { isDefaultWorkerSource, RuntimeService, type WorkerSource } from "../../
 import type { ThreadWorkerRecord } from "./worker-record.js"
 
 /** How long a returned thread's Worker has to prove that the thread ended. */
-export const THREAD_END_WAIT_MS = 250
+const THREAD_END_WAIT_MS = 250
 
 /**
  * Which Worker sources are worth waiting for. Waffle's own always is. An embedder's source may
