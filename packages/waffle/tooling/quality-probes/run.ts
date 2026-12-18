@@ -9,7 +9,7 @@ import {
   lengthFollowingViewFindings,
   lengthFollowingViewMessage,
   lengthFollowingViews,
-} from "../length-following-views.js"
+} from "./length-following-views.ts"
 import { gateProbes } from "./gate-probes.ts"
 import { gitBaseProbes } from "./git-base-probes.ts"
 import { checkStopped, root, stopProbes } from "./harness.ts"

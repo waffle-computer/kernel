@@ -48,7 +48,7 @@ A private memory pays for its fixed buffer when it grows. JavaScriptCore counts 
 
 In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a JavaScript function in which another thread's growth became visible. It is current again when the next function starts, so it always covers an address passed to an import. Do not read an address out of shared memory and use `memory.buffer` for it in the same function: use `memoryViews`.
 
-`packages/waffle/tooling/length-following-views.ts` finds views without a length and calls of `toResizableBuffer()`. `bun run quality` and the tests run it.
+`packages/waffle/tooling/quality-probes/length-following-views.ts` finds views without a length and calls of `toResizableBuffer()`. `bun run quality` and the tests run it.
 
 ## Growing while Workers start or stop
 

@@ -111,6 +111,6 @@ export function lengthFollowingViewMessage(findings: readonly LengthFollowingVie
 }
 
 if (import.meta.main) {
-  const findings = lengthFollowingViewFindings(join(import.meta.dir, ".."))
+  const findings = lengthFollowingViewFindings(join(import.meta.dir, "../.."))
   if (findings.length) throw new Error(lengthFollowingViewMessage(findings))
 }

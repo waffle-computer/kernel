@@ -367,8 +367,6 @@ export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer 
 const wasmMemoryBufferGetter = descriptor(WebAssembly.Memory.prototype, "buffer")!.get!
 const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
 const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
-const arrayBufferByteLength = (buffer: ArrayBuffer): number =>
-  apply(arrayBufferByteLengthGetter, buffer, noArguments)
 export const ArrayBufferConstructor = ArrayBuffer
 export const RangeErrorConstructor = RangeError
 const rangeErrorPrototype = RangeError.prototype
@@ -403,33 +401,53 @@ export function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBuffer | Shar
 /** Read the current buffer through captured natives, including after memory.grow. */
 export function wasmMemoryByteLength(memory: WebAssembly.Memory): number {
   const buffer = wasmMemoryBuffer(memory)
-  return isSharedArrayBuffer(buffer)
-    ? sharedArrayBufferByteLength(buffer)
-    : arrayBufferByteLength(buffer)
+  return memoryBufferKind(buffer).byteLength(buffer)
+}
+/** How to read the buffers of one memory, through captured natives. */
+export interface MemoryBufferKind {
+  readonly shared: boolean
+  byteLength(buffer: ArrayBuffer | SharedArrayBuffer): number
+  /** Whether growth makes `buffer` itself longer, instead of replacing it. */
+  growsInPlace(buffer: ArrayBuffer | SharedArrayBuffer): boolean
+}
+const sharedKind: MemoryBufferKind = {
+  shared: true,
+  byteLength: (buffer) => apply(sharedLength!, buffer, noArguments),
+  growsInPlace: (buffer) =>
+    sharedGrowable !== undefined && apply(sharedGrowable, buffer, noArguments),
+}
+const privateKind: MemoryBufferKind = {
+  shared: false,
+  byteLength: (buffer) => apply(arrayBufferByteLengthGetter, buffer, noArguments),
+  growsInPlace: (buffer) =>
+    arrayBufferResizable !== undefined && apply(arrayBufferResizable, buffer, noArguments),
+}
+/**
+ * The kind of `buffer` and of every later buffer of the same memory. Ask once for each memory, not
+ * after each growth: the question throws and catches an error for a private one.
+ */
+export function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBufferKind {
+  return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
 }
 /** All of a guest memory as it is now. Growth does not extend the view. */
 export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
   return new Uint8ArrayConstructor(wasmMemoryBuffer(memory), 0, wasmMemoryByteLength(memory))
 }
-/** A repeated {@link wasmMemoryByteLength} that asks the memory for its buffer only when needed. */
+/** A repeated {@link wasmMemoryByteLength} that asks only for what can have changed. */
 export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
-  // A shared memory's growable buffer has the current length, whichever thread grew the memory.
-  let lasting: SharedArrayBuffer | undefined
-  // Growth replaces a fixed-length buffer, so the same one still has the same length.
-  let known: ArrayBuffer | SharedArrayBuffer | undefined
-  let length = 0
+  let buffer = wasmMemoryBuffer(memory)
+  const kind = memoryBufferKind(buffer)
+  let growsInPlace = kind.growsInPlace(buffer)
+  let length = kind.byteLength(buffer)
   return () => {
-    if (lasting) return sharedArrayBufferByteLength(lasting)
-    const buffer = wasmMemoryBuffer(memory)
-    if (buffer === known) return length
-    if (!isSharedArrayBuffer(buffer)) {
-      const resizable = arrayBufferResizable && apply(arrayBufferResizable, buffer, noArguments)
-      known = resizable ? undefined : buffer
-      return (length = arrayBufferByteLength(buffer))
-    }
-    if (sharedGrowable && apply(sharedGrowable, buffer, noArguments)) lasting = buffer
-    known = buffer
-    return (length = sharedArrayBufferByteLength(buffer))
+    // A growable shared buffer has the current length, whichever thread grew the memory.
+    if (kind.shared && growsInPlace) return kind.byteLength(buffer)
+    const current = wasmMemoryBuffer(memory)
+    // Growth replaces a fixed-length buffer, so the same one still has the same length.
+    if (current === buffer && !growsInPlace) return length
+    buffer = current
+    growsInPlace = kind.growsInPlace(current)
+    return (length = kind.byteLength(current))
   }
 }
 

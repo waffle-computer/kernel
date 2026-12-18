@@ -5,7 +5,7 @@ import {
   lengthFollowingViewMessage,
   lengthFollowingViews,
   staleFixedBuffers,
-} from "../tooling/length-following-views.js"
+} from "../tooling/quality-probes/length-following-views.js"
 
 const root = join(import.meta.dir, "..")
 const found = (source: string) => lengthFollowingViews("browser/seed.ts", source).length
