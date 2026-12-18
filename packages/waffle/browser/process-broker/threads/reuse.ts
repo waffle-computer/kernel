@@ -38,11 +38,12 @@ function reuseLimits(reservations: RuntimeReservations): ReuseLimits {
 
 /** What a thread's start request maps into its Worker for that thread alone. */
 export function threadBytes(request: RuntimeWorkerRequest): number {
-  const { filesystem, processOwner, socketLane, parkLane, copyControl } = request
+  const { filesystem, processOwner, terminalOutput, socketLane, parkLane, copyControl } = request
   const buffers = [
     filesystem.sab,
     processOwner?.lane,
     processOwner?.body,
+    terminalOutput?.buffer,
     socketLane?.lane,
     parkLane,
     copyControl,

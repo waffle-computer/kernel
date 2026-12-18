@@ -13,6 +13,8 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 const THREADS = 150
 /** How often the wait for `THREADS` threads must see progress. */
 const STEP = 30
+/** What the buffers of one Worker's threads may add up to on a page without a memory budget. */
+const WORKER_BYTES = 16 * 1024 * 1024
 /** Lanes that may still wait for collection, such as the last thread's. */
 const UNCOLLECTED_LANES = 4
 
@@ -40,6 +42,32 @@ function watchKernelLanes(): ReadonlySet<number> {
     send()
   }
   return lanes
+}
+
+/** The shared buffers `value` reaches, as a message would carry them. */
+function sharedBuffers(value: unknown, found = new Set<SharedArrayBuffer>()) {
+  if (value instanceof SharedArrayBuffer) return found.add(value)
+  if (ArrayBuffer.isView(value)) return sharedBuffers(value.buffer, found)
+  if (typeof value !== "object" || value === null) return found
+  for (const part of Object.values(value)) sharedBuffers(part, found)
+  return found
+}
+
+/** How many bytes each Worker mapped for its threads alone, by the start messages it got. */
+function mappedByWorker(): number[] {
+  const starts = images.launches.map(({ worker, request }) => ({
+    worker,
+    buffers: sharedBuffers(request),
+  }))
+  const uses = new Map<SharedArrayBuffer, number>()
+  for (const buffer of starts.flatMap(({ buffers }) => Array.from(buffers)))
+    uses.set(buffer, (uses.get(buffer) ?? 0) + 1)
+  const mapped = new Map<Worker, number>()
+  for (const { worker, buffers } of starts)
+    for (const buffer of buffers)
+      if (uses.get(buffer) === 1)
+        mapped.set(worker, (mapped.get(worker) ?? 0) + buffer.maxByteLength)
+  return Array.from(mapped.values())
 }
 
 const clear = (word: number) => `(i32.atomic.store (i32.const ${word}) (i32.const 0))`
@@ -72,10 +100,12 @@ test(
 
     images.signal(GO)
     for (let started = STEP; started <= THREADS; started += STEP)
-      await eventually(() => images.tids.size >= started, true)
+      await eventually(() => images.launches.length >= started, true)
     await eventually(() => images.word(READY), 1)
     expect(images.launches).toHaveLength(THREADS)
     expect(images.tids.size).toBeLessThan(THREADS)
+    // Each Worker stopped before its threads' buffers passed the limit.
+    expect(Math.max(...mappedByWorker())).toBeLessThanOrEqual(WORKER_BYTES)
     images.launches.length = 0 // The recorded start requests would keep the lanes alive.
     await eventually(() => lanes.size, lanesBefore)
     // An idle Worker keeps what its threads mapped charged until it exits.
