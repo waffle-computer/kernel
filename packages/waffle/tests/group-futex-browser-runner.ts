@@ -2,6 +2,7 @@ import { webkit, type Browser } from "playwright"
 import { resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.ts"
 
 const base = process.argv.includes("--base")
@@ -65,7 +66,7 @@ const [pageBundle, workerBundle] = await Promise.all([
 let server: ReturnType<typeof Bun.serve> | undefined
 let browser: Awaited<ReturnType<typeof webkit.launch>> | undefined
 async function cleanup() {
-  await browser?.close()
+  if (browser) await closeWithinLimit(browser)
   await server?.stop(true)
 }
 async function runArm(browser: Browser, url: string, width: 4 | 8, arm: string): Promise<void> {
@@ -121,7 +122,7 @@ async function runArm(browser: Browser, url: string, width: 4 | 8, arm: string):
       }),
     )
   } finally {
-    await page.close()
+    await closeWithinLimit(page)
   }
 }
 process.once("SIGTERM", () => void cleanup().finally(() => process.exit(143)))

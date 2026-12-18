@@ -1,3 +1,4 @@
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import type { Page } from "playwright"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
@@ -276,7 +277,7 @@ async function isolatedCase<T>(source: Page, url: string, action: (page: Page) =
     await navigateTestPage(page, url)
     return await action(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 export async function fairnessCases(page: Page, url: string, available: boolean) {
