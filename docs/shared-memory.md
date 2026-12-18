@@ -45,9 +45,9 @@ For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)`
 
 None of them adds backing: every buffer and view is over the memory's own pages.
 
-Bun is the exception because no view of a resizable private memory is safe there. The price is paid when such a memory grows: JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes about 0.2 ms longer in Bun. A program that grows in larger steps pays it less often. The exception can go when the Bun release Waffle pins contains the engine's fix.
+Bun is the exception because no view of a resizable private memory is safe there. The price is paid when such a memory grows: JavaScriptCore counts each new `memory.buffer` object at the memory's full size and may collect garbage for it, so the first system call after each growth takes 0.1 to 0.2 ms longer in Bun. A program that grows in larger steps pays it less often. The exception can go when the Bun release Waffle pins contains the engine's fix.
 
-WebKit has the same unsafe code as Bun. A page that repeated the use that crashes Bun did not crash WebKit 27.2 in 40 runs with private memory, and Safari itself was not tested. Waffle keeps the resizable buffer in WebKit because a new buffer for each growth took 0.3 to 0.4 ms there, against about 4 µs. If WebKit does crash, set `RESIZE_PRIVATE_MEMORY` in `memory-views.ts` to `false` for every engine.
+WebKit has the same unsafe code as Bun. A page that repeated the use that crashes Bun did not crash WebKit 27.2 in 40 runs with private memory, and Safari itself was not tested. Waffle keeps the resizable buffer in WebKit because a new buffer for each growth took 0.3 to 0.4 ms there, against 2 to 4 µs. If WebKit does crash, set `RESIZE_PRIVATE_MEMORY` in `memory-views.ts` to `false` for every engine.
 
 In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a JavaScript function in which another thread's growth became visible. It is current again when the next function starts, so it always covers an address passed to an import. Do not read an address out of shared memory and use `memory.buffer` for it in the same function: use `memoryViews`.
 
