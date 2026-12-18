@@ -52,7 +52,8 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
           })
         : this.server().then((relay) => relay.retire(retirement))
     // Ordinary closes report faults asynchronously. Staged rollback also needs the rejection.
-    void release.catch((error: unknown) => this.fault(error))
+    const pid = retirement.kind === HeldEndpointKind.TERMINAL ? undefined : retirement.ring.pid
+    void release.catch((error: unknown) => this.fault(error, pid))
     return release
   }
 
@@ -108,9 +109,9 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   }
 
   /** A release that cannot happen leaks a ring reference or a terminal hold: the page reports it. */
-  private fault(error: unknown): void {
+  private fault(error: unknown, pid?: number): void {
     const message = error instanceof Error ? error.message : String(error)
-    this.emit()?.({ type: PipeRingEventType.FAULT, message })
+    this.emit()?.({ type: PipeRingEventType.FAULT, message, pid })
   }
 
   private source(): PipeRingSource {
