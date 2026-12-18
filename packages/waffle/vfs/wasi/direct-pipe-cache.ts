@@ -35,17 +35,17 @@ interface DirectPipe {
 }
 
 /**
- * A blocking write that would go in parts moves none here. The kernel holds the descriptor from the
- * first request on, so every part goes to the pipe the call started on.
+ * Until the kernel holds the descriptor, a blocking write that would go in parts moves none here.
+ * Its first request takes the hold, so every part goes to the pipe the call started on.
  */
 function transfer(
   endpoint: PipeEndpoint,
   op: Transfer,
   chunks: readonly Uint8Array[],
-  blocking: boolean,
+  parts: boolean,
 ): number | undefined {
   if (op === EndpointIoOp.READ) return endpoint.tryRead(chunks)
-  return blocking ? endpoint.writeWhole(chunks) : endpoint.tryWrite(chunks)
+  return parts ? endpoint.tryWrite(chunks) : endpoint.writeWhole(chunks)
 }
 
 /** Only the kernel sends on this port. Views borrow the table's hold and never close it. */
@@ -117,7 +117,7 @@ export class DirectPipeCache {
       }
       const blocking =
         !immediate && !(entry.fdflags && atomicsLoad(entry.fdflags, 0) & FDFLAG_NONBLOCK)
-      const result = transfer(entry.endpoint, op, chunks!, blocking)
+      const result = transfer(entry.endpoint, op, chunks!, !blocking || client.callHeld)
       if (result === -PipeErrno.BADF) return this.evict(slot, entry)
       return result === -PipeErrno.AGAIN && blocking ? undefined : result
     } finally {
