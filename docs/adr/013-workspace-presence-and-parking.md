@@ -214,11 +214,12 @@ has to close its files before a new page writes anything.
 No message authorizes a start, so no answer has to be matched to a request or a leadership: a
 replayed or late `here` can only make a page wait longer.
 
-This leaves cases open. An old leader that is frozen, or busy with tasks longer than the quiet
-second, is not heard in time. The new page leads then, and when the old page comes back or closes,
+This leaves cases open. An old leader that is frozen, or busy with tasks longer than about half
+a second, is not heard in time. The new page leads then, and when the old page comes back or closes,
 Chromium deletes what the new one has saved. The new leader reports `storage-lost` at its next save.
 No message can tell a frozen page from a closed one, and waiting forever would leave the workspace
-closed after an ordinary crash. A page whose stop is never proven keeps new pages waiting until it
+closed after an ordinary crash. A page whose runtime becomes ready just after a clear, before it
+notices, also leaves a mark behind it. A page whose stop is never proven keeps new pages waiting until it
 closes.
 
 Presence also covers only pages of the same workspace. Chromium deletes the files of the whole site,
@@ -281,7 +282,7 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **Look the workspace up in OPFS** to learn whether it is new. After a clear, the new page's lookup
   makes Chromium create the site's new OPFS, which the old page's storage check then deletes. In a
   profile on disk the new page's start then failed with `STORAGE_RESTART_REQUIRED` in 7 of 34 test
-  runs, and in none of 26 without the lookup.
+  runs, and in none of 46 without the lookup.
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
   can close only clean volumes.
 - **Retry from the page.** It would need the kernel to explain why a park failed, and a hidden

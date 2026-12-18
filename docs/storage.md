@@ -287,7 +287,7 @@ the old page has been silent for 5 seconds.
 
 The first start of a workspace in a browser, or after a clear, listens for 1 second first. Presence
 remembers in `localStorage`, under `waffle-presence-led:<workspace>`, that a page led the workspace,
-and clearing the site's data removes that too. The second hears an old page whose scripts
+and clearing the site's data removes that too. That second is enough to hear an old page whose scripts
 run in tasks shorter than half a second. An old page that is frozen, or busier than that, is not
 heard: the new page leads, and the browser deletes its files when the old page closes or comes back.
 The new page then reports `"storage-lost"`, at its next save at the latest. The same happens when the
