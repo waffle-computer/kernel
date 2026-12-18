@@ -139,17 +139,22 @@ test("a send that a signal ends between two frames gives its socket back while a
 })
 
 test("a send between two frames keeps a closed socket open until a fork fences its thread", async () => {
-  const h = await createNetHarness()
+  /** Sockets whose last descriptor closed, as far as the router heard. */
+  const closed: number[] = []
+  const h = await createNetHarness({
+    wrapBridge: (base) => ({
+      ...base,
+      onSocketLastFdClosed: (listener) =>
+        base.onSocketLastFdClosed((endpointId, sequence) => {
+          listener(endpointId, sequence)
+          closed.push(endpointId)
+        }),
+    }),
+  })
   try {
     const { other, otherTx, sender, peer, send } = await blockedSend(h)
-    let closing = false
-    const { markLastFdClosed } = sender
-    sender.markLastFdClosed = (namespace) => {
-      closing = true
-      markLastFdClosed.call(sender, namespace)
-    }
     await close(other, otherTx)
-    await until("the kernel reports the close", () => closing)
+    await until("the kernel reports the close", () => closed.includes(sender.id))
     expect(sender.fdsClosed).toBe(false)
     peer.consumeBytes(NET_LANE_PAYLOAD_BYTES)
     for (let turn = 0; turn < REPLY_MICROTASKS; turn++) await Promise.resolve()
