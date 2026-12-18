@@ -457,7 +457,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
     }
   })
 
-  test("stage spill flushPendingBlocksToDiskOnly forks shared pendingBlocks without mutating active pins", async () => {
+  test("a stage spill forks shared pendingBlocks without mutating active pins", async () => {
     const { driver, root } = await mount()
     const live = internals(driver)
     try {
@@ -467,7 +467,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       const sharedMap = live.revisions.pinned.get(rev.revisionToken)!.pinnedPending
       const keysBefore = Array.from(sharedMap.keys())
 
-      // Appending >64 blocks to a FileStage triggers flushPendingBlocksToDiskOnly.
+      // Appending >64 blocks to a FileStage spills its blocks early.
       const stage = await driver.openFileStage({ mode: 0o644 })
       await driver.appendFileStage(stage, new Uint8Array(70 * BLOCK_SIZE).fill(0x99))
 

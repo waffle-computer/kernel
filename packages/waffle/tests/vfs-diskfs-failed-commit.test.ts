@@ -427,10 +427,11 @@ test("a saved file deleted before the first commit that finds no room frees its 
 test("a write that does not fit never takes the room held for a delete", async () => {
   const { root, disk, close } = await openReserving(20)
   await write(root, "waiting", WAITING)
+  await write(root, "also", WAITING)
   expect(await accepted(root.sync())).toBe(false)
-  await root.unlink("waiting")
-  await accepted(write(root, "again", WAITING))
-  await accepted(root.sync())
+  // This file was never saved, so deleting it gives the site nothing back.
+  await root.unlink("also")
+  expect(await accepted(root.sync())).toBe(false)
   expect(disk.held).toEqual([])
   disk.blocks = Number.POSITIVE_INFINITY
   await close()
