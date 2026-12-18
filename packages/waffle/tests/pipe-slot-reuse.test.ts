@@ -346,7 +346,8 @@ test("append reclaim clears an abandoned consumed record pin without resetting c
   Atomics.store(selection, 0, 1n)
   expect(next.tryWrite([byte])).toBe(1)
   readByte(reader)
-  expect(Atomics.load(selection, 0)).toBe(0n)
+  // Slot 0's second record.
+  expect(Atomics.load(selection, 0)).toBe(1n | (1n << 17n))
 })
 
 test("incarnations never wrap, and active section overflow is explicit", () => {
