@@ -2,6 +2,8 @@ import { InterruptProfile, type InterruptRewriteProfile } from "../../core/inter
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import { loadWafflify, type WafflifyResult } from "../../interrupt/wafflify.js"
+import { SigchldCode } from "../../proc/directory/admission.js"
+import { WaitIdOptions, WaitIdType } from "../../proc/types.js"
 import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import { KIND_SCALE, MemoryGuest, MemoryRequest } from "./memory-limit-protocol.js"
 import { compileWat } from "./preview1-runtime.js"
@@ -12,10 +14,13 @@ const ARENA_PAGE = 2
 const PAGES = ARENA_PAGE + abi.static_arena.bytes / PAGE_BYTES
 const ARENA = ARENA_PAGE * PAGE_BYTES
 const RESULT = 40_000
-const IOVEC = 40_016
-const COUNT = 40_024
-const BYTE = 40_032
+const IOVEC = 40_064
+const COUNT = 40_072
+const BYTE = 40_080
 const SPAWN = 41_000
+/** Where `waitid` writes these in its result. */
+const SI_CODE = 4
+const SI_STATUS = 8
 
 const { host_module: proc, intrinsic_module: intrinsic, ...forkImport } = abi.imports
 const imports = `
@@ -26,6 +31,7 @@ const imports = `
   (import "${proc}" "spawn" (func $spawn (param i32 i32) (result i32)))
   (import "${proc}" "job_of" (func $job_of (param i32) (result i32)))
   (import "${proc}" "wait_job" (func $wait_job (param i32 i32 i32) (result i32)))
+  (import "${proc}" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
   (import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))`
@@ -69,21 +75,27 @@ const transfer = (call: string, fd: number, address: number, length: number) => 
     (then unreachable))`
 
 const serve = `
-  (func $wait (param $pid i32) (result i32)
+  (func $wait_spawned (param $pid i32) (result i32)
     (if (i32.le_s (local.get $pid) (i32.const 0)) (then (return (local.get $pid))))
     (if (call $wait_job (call $job_of (local.get $pid)) (i32.const 0) (i32.const ${RESULT}))
       (then unreachable))
     (i32.add
       (i32.mul (i32.load (i32.const ${RESULT})) (i32.const ${KIND_SCALE}))
       (i32.load (i32.const ${RESULT + 4}))))
+  (func $wait_forked (param $pid i32) (result i32)
+    (if (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $pid) (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${RESULT}))
+      (then unreachable))
+    (if (i32.ne (i32.load (i32.const ${RESULT + SI_CODE})) (i32.const ${SigchldCode.CLD_EXITED})) (then unreachable))
+    (i32.load (i32.const ${RESULT + SI_STATUS})))
   (func $answer (result i32) (local $pid i32)
     (if ${isRequest(MemoryRequest.ANSWER)} (then (return (i32.const 0))))
     (if ${isRequest(MemoryRequest.SPAWN)}
-      (then (return (call $wait (call $spawn (i32.const ${SPAWN}) (i32.const ${request.byteLength}))))))
+      (then (return (call $wait_spawned (call $spawn (i32.const ${SPAWN}) (i32.const ${request.byteLength}))))))
     (if (i32.eqz ${isRequest(MemoryRequest.FORK)}) (then unreachable))
     (local.set $pid (call $fork))
     (if (i32.eqz (local.get $pid)) (then (call $exit (i32.const 0)) unreachable))
-    (call $wait (local.get $pid)))
+    (if (i32.lt_s (local.get $pid) (i32.const 0)) (then (return (local.get $pid))))
+    (call $wait_forked (local.get $pid)))
   (func $serve (local $result i32)
     (block $done
       (loop $next

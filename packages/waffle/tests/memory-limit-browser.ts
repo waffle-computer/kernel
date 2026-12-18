@@ -63,8 +63,9 @@ class GuestSession {
       deadlineMs: HANG_CAP_MS,
       onLeaderExit: CommandLeaderExit.STOP,
     })
-    this.ended = this.command.result.then((result) => {
-      throw new Error(`${path} ended before its answer: ${JSON.stringify(result)}`)
+    this.ended = this.command.result.then(({ exit, stderr }) => {
+      const output = new TextDecoder().decode(stderr.bytes)
+      throw new Error(`${path} ended before its answer: ${JSON.stringify(exit)} ${output}`)
     })
     // Only a request in progress cares.
     this.ended.catch(() => {})
