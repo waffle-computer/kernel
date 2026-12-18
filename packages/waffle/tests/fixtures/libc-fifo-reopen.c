@@ -87,8 +87,37 @@ static void run(const char *name, int reopened_first) {
   check(unlink(path) == 0, "remove FIFO");
 }
 
+// After the end of the file a writer opens again, writes and closes, over and over. A blocking read
+// returns its bytes, never the end before them.
+static void return_after_end(void) {
+  enum { ROUNDS = 200 };
+  unlink(path);
+  check(mkfifo(path, 0600) == 0, "make FIFO");
+  int first = open_end(O_RDONLY);
+  int writer = open_end(O_WRONLY);
+  check(close(first) == 0, "close first reader");
+  // A blocking end. Its open does not wait, because a writer is there.
+  int reader = open(path, O_RDONLY);
+  check(reader >= 0, "open blocking reader");
+  check(close(writer) == 0, "close first writer");
+  int early = 0;
+  for (int round = 0; round < ROUNDS; round++) {
+    check(read(reader, buffer, 8) == 0, "end of file");
+    writer = open_end(O_WRONLY);
+    check(write(writer, "x", 1) == 1, "write one byte");
+    check(close(writer) == 0, "close writer");
+    if (read(reader, buffer, 8) == 1) continue;
+    early++;
+    check(read(reader, buffer, 8) == 1, "late byte");
+  }
+  say("a writer that returned %d times: %d reads showed the end too early\n", ROUNDS, early);
+  check(close(reader) == 0, "close reader");
+  check(unlink(path) == 0, "remove FIFO");
+}
+
 int main(void) {
   run("first reader reopened", 1);
   run("first reader kept", 0);
+  return_after_end();
   return 0;
 }
