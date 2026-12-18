@@ -164,7 +164,8 @@ a process owner and run without a memory group or graphics grant. The build tran
 - After capture, the kernel restores the snapshot in a fresh instance. The child stays hidden
   until it reaches the resume point. On success, `runtime_proc.fork_resume() -> i32` returns
   the child PID in the parent and zero in the child. If the kernel rolls back the reservation,
-  the parent resumes with a negative WASI errno.
+  the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
+  the child, otherwise `EAGAIN`.
 
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture
