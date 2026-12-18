@@ -13,31 +13,44 @@ import {
 } from "../proc/intrinsics.ts"
 import type { Stream } from "../core/descriptors.js"
 
-/** The stream methods that must pass the admission check before they run. */
-const GuardedStreamMethod = objectFreeze({
-  READ: "read",
-  WRITE: "write",
-  TRY_READ: "tryRead",
-  TRY_WRITE: "tryWrite",
-  WRITE_WHOLE: "writeWhole",
-  READINESS: "readiness",
-  RECV: "recv",
-  SHUTDOWN: "shutdown",
-  ACCEPT: "accept",
-} as const)
+type StreamMethod = {
+  [Key in keyof Stream]-?: NonNullable<Stream[Key]> extends (...args: never[]) => unknown
+    ? Key
+    : never
+}[keyof Stream]
+
+/**
+ * Which stream methods must pass the admission check before they run. It names every method of
+ * `Stream`, so a new one does not compile before it is listed here.
+ */
+const GUARDS_ADMISSION: Readonly<Record<StreamMethod, boolean>> = objectFreeze({
+  __proto__: null,
+  read: true,
+  readReady: true,
+  tryRead: true,
+  write: true,
+  writeWhole: true,
+  tryWrite: true,
+  readiness: true,
+  recv: true,
+  shutdown: true,
+  accept: true,
+  forProcess: true,
+  // Cleanup, and calls that move no data.
+  unwatchReadiness: false,
+  hasLocalPending: false,
+  registerWake: false,
+  filetype: false,
+  stat: false,
+  acquireControllingTty: false,
+  discardForkChild: false,
+  close: false,
+  withHandle: false,
+  revoke: false,
+})
 
 function guardsAdmission(key: PropertyKey): boolean {
-  return (
-    key === GuardedStreamMethod.READ ||
-    key === GuardedStreamMethod.WRITE ||
-    key === GuardedStreamMethod.TRY_READ ||
-    key === GuardedStreamMethod.TRY_WRITE ||
-    key === GuardedStreamMethod.WRITE_WHOLE ||
-    key === GuardedStreamMethod.READINESS ||
-    key === GuardedStreamMethod.RECV ||
-    key === GuardedStreamMethod.SHUTDOWN ||
-    key === GuardedStreamMethod.ACCEPT
-  )
+  return (GUARDS_ADMISSION as Readonly<Record<PropertyKey, boolean | undefined>>)[key] === true
 }
 
 function wrapStreamMethod(

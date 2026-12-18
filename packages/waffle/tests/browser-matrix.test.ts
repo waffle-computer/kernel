@@ -63,6 +63,7 @@ const runners = [
 const networkControls = "network-controls"
 const nativeGpu = "gpu-native"
 const asyncGpu = "gpu-async"
+const memoryLimit = "memory-limit"
 const bootstrapArrival = "bootstrap-arrival"
 const memoryGroup = "memory-group"
 const isolatedBase = [networkControls, memoryGroup]
@@ -143,6 +144,7 @@ function expectedFullMatrixCommands(): string[] {
     `${nativeGpu}:chromium`,
     `${asyncGpu}:chromium,firefox`,
     `${asyncGpu}:webkit`,
+    `${memoryLimit}:chromium,firefox`,
     `${bootstrapArrival}:webkit`,
   ]
   for (const runner of runners) {
@@ -284,6 +286,13 @@ writeFileSync("bootstrap-arrival.finished", engines);
 if (process.env.MATRIX_FAIL.split("|").includes("bootstrap-arrival:" + engines)) throw Error("bootstrap arrival fixture failure");
 `
 
+const memoryLimitFixture = `
+import { appendFileSync, existsSync } from "node:fs";
+${parallelFinishedHelper}
+if (!${JSON.stringify(runners)}.every(parallelFinished)) throw Error("early memory limit");
+appendFileSync("memory-limit.invocations", process.argv.slice(2).join(",") + "\\n");
+`
+
 const matrixEntry = `
 import { writeFileSync } from "node:fs";
 let failures = [];
@@ -336,6 +345,7 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
       )
     await writeFile(join(root, "tests/gpu-native-browser-runner.ts"), nativeGpuFixture)
     await writeFile(join(root, "tests/gpu-async-browser-runner.ts"), asyncGpuFixture)
+    await writeFile(join(root, "tests/memory-limit-browser-runner.ts"), memoryLimitFixture)
     await writeFile(
       join(root, "tests/bootstrap-arrival-browser-runner.ts"),
       bootstrapArrivalFixture,
@@ -398,6 +408,9 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
     ).toEqual(expectedFailures)
     expect(await readFile(join(root, "gpu-async.invocations"), "utf8")).toBe(
       "chromium,firefox\nwebkit\n",
+    )
+    expect(await readFile(join(root, `${memoryLimit}.invocations`), "utf8")).toBe(
+      "chromium,firefox\n",
     )
     expect(await readFile(join(root, `${bootstrapArrival}.invocations`), "utf8")).toBe("webkit\n")
     for (const runner of runners) {

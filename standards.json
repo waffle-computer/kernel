@@ -225,7 +225,7 @@
           "tests/page-runner/process-recycling-{error,fs}-control-worker.ts",
           "tests/page-runner/{consumer-control-chunk,process-recycling-storage-control}.ts",
           "tests/fixtures/busy-exit-{fs,guest,opfs}-worker.ts",
-          "tests/fixtures/{fast-exit,kernel-node,link-relay,lock-attacker,memory-group}-worker.ts",
+          "tests/fixtures/{fast-exit,kernel-node,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
           "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
           "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
           "tests/fixtures/interrupt-browser-worker.ts",

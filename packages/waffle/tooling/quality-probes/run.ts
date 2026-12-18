@@ -5,6 +5,11 @@ import {
   unaccountedSharedConstruction,
   unaccountedSharedMessage,
 } from "../shared-reservations.js"
+import {
+  lengthFollowingViewFindings,
+  lengthFollowingViewMessage,
+  lengthFollowingViews,
+} from "./length-following-views.ts"
 import { gateProbes } from "./gate-probes.ts"
 import { gitBaseProbes } from "./git-base-probes.ts"
 import { checkStopped, root, stopProbes } from "./harness.ts"
@@ -22,6 +27,10 @@ if (
   )
 )
   throw new Error("Shared reservation guard accepted its seeded violation")
+const followingViews = lengthFollowingViewFindings(root)
+if (followingViews.length) throw new Error(lengthFollowingViewMessage(followingViews))
+if (!lengthFollowingViews("browser/quality-seed.ts", "new Uint8Array(memory.buffer)").length)
+  throw new Error("Length-following view guard accepted its seeded violation")
 process.once("SIGINT", stopProbes)
 process.once("SIGTERM", stopProbes)
 
