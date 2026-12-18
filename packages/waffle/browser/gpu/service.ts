@@ -223,6 +223,9 @@ export class GpuService {
   #admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): boolean {
     const grant = this.#grant(grantId)
     if (grant.phase !== "live") return false
+    // A guest can close one connection and open the next before the turn that would retire the
+    // first. The closed one must not hold a connection slot or heap credit against the new one.
+    this.#retireSealed()
     grant.opening.add(open)
     let admitted = false
     grant.access.run(() => {
@@ -420,13 +423,7 @@ export class GpuService {
     const acknowledgements = Array.from(this.#grants).filter(
       ([, grant]) => grant.phase === "ready-to-ack",
     )
-    const retiring = Array.from(this.#connections.values()).filter(
-      (owner) => owner.phase === "sealed",
-    )
-    for (const owner of retiring) {
-      if (owner.access.active || this.#grant(owner.grant).access.active) continue
-      this.#retire(owner)
-    }
+    this.#retireSealed()
     for (const [id, grant] of this.#grants) this.#readyGrant(id, grant)
     for (const [id, grant] of acknowledgements) {
       if (grant.phase !== "ready-to-ack" || grant.access.active || grant.opening.size) continue
@@ -439,6 +436,18 @@ export class GpuService {
         Array.from(this.#connections.values()).every((owner) => owner.phase === "retained"))
     )
       this.#finishDispose()
+  }
+
+  #retireSealed(): void {
+    const retiring = Array.from(this.#connections.values()).filter(
+      (owner) => owner.phase === "sealed",
+    )
+    for (const owner of retiring) {
+      // Cleanup of an earlier owner can admit an open, which retires the rest of this list.
+      if (owner.phase !== "sealed") continue
+      if (owner.access.active || this.#grant(owner.grant).access.active) continue
+      this.#retire(owner)
+    }
   }
 
   #readyGrant(id: number, grant: GrantOwner): void {
