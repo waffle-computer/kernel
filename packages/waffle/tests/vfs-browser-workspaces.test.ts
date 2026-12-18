@@ -32,8 +32,8 @@ import {
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
-  type FakeLocks,
 } from "./fixtures/fake-browser-storage.js"
+import type { FakeLocks } from "./fixtures/fake-locks.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()
