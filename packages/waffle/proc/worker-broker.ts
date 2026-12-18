@@ -56,9 +56,9 @@ import {
   workerProcessState,
   type WorkerDescriptorCodec,
   type WorkerProcessMessage,
-  type WorkerProcessNotice,
   type WorkerProcessTransport,
 } from "./worker-client.js"
+import type { WorkerProcessNotice } from "./owner/worker-transport.js"
 import {
   attemptEach,
   bindingHandle,
