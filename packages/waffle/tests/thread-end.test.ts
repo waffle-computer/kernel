@@ -132,7 +132,11 @@ describe("a thread that returned", () => {
       const { command, worker } = await waitingThread()
       const service = await launch.program.runtime.processes()
       const termination = holdTermination(worker)
-      const charged = () => launch.program.runtime.sharedMemory.snapshot().reservedBytes
+      const charged = () => {
+        const { reservedBytes, awaitingReleaseBytes } =
+          launch.program.runtime.sharedMemory.snapshot()
+        return reservedBytes - awaitingReleaseBytes // Without what earlier runtimes left.
+      }
       const running = charged()
       launch.images.signal(NEVER)
       await eventually(() => service.isIdleWorker(worker), true)

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { VFS_LANE_BYTES } from "../vfs/runtime-bridge.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { awaitWord, DONE, GO, MAIN_READY, set, threaded } from "./fixtures/sibling-guests.js"
+import { awaitWord, DONE, GO, MAIN_READY, READY, set, threaded } from "./fixtures/sibling-guests.js"
 import { ThreadedProgram } from "./fixtures/threaded-program.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { ThreadImageWorkers } from "./threads-runtime-images.js"
@@ -9,7 +10,9 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 // A process may create threads for as long as it lives, so an ended thread must leave nothing
 // behind: its filesystem lane, the pin the kernel keeps on that lane, and its charged bytes.
 
-const THREADS = 40
+const THREADS = 80
+/** Lanes that may still wait for collection, such as the last thread's. */
+const UNCOLLECTED_LANES = 4
 
 let images: ThreadImageWorkers
 let program: ThreadedProgram
@@ -39,44 +42,44 @@ function watchKernelLanes(): ReadonlySet<number> {
 
 const clear = (word: number) => `(i32.atomic.store (i32.const ${word}) (i32.const 0))`
 
-/** On GO, run and join `THREADS` threads one after the other, then set MAIN_READY. */
-const round = `${awaitWord(GO)} ${clear(GO)}
+/** On GO, create and join `THREADS` threads one after the other, then wait for MAIN_READY. */
+const main = `${awaitWord(GO)}
   (local.set $i (i32.const ${THREADS}))
   (loop $next
     (drop (call $thread_spawn (i32.const 0)))
     ${awaitWord(DONE)} ${clear(DONE)}
     (br_if $next (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))
-  ${set(MAIN_READY)}`
+  ${set(READY)} ${awaitWord(MAIN_READY)}`
 
 test(
   "threads that ended leave no lane, pin or byte in a process that lives on",
   async () => {
     const lanes = watchKernelLanes()
     restore = images.install()
-    const command = await program.start(await threaded(round + round + awaitWord(GO), ""), {
+    const command = await program.start(await threaded(main, ""), {
       filesystem: { storage: "memory" },
     })
     await eventually(() => images.memories.size, 1)
-
-    const bytes = () => liveBytes(program.runtime)
-    const before = lanes.size
-
-    /** Run one more round, then take the idle Workers away, which hold what their threads mapped. */
-    const runRound = async (rounds: number) => {
-      images.signal(MAIN_READY, 0)
-      images.signal(GO)
-      await eventually(() => images.word(MAIN_READY), 1)
-      expect(images.launches).toHaveLength(rounds * THREADS)
-      await eventually(() => lanes.size, before)
-      for (const worker of images.tids.keys()) if (!images.closed.has(worker)) worker.terminate()
-      await eventually(() => images.closed.size, images.tids.size)
+    const bytes = () => {
+      Bun.gc(true) // A lane's bytes return once its buffer is collected.
+      const { reservedBytes, awaitingReleaseBytes } = program.runtime.sharedMemory.snapshot()
+      return reservedBytes - awaitingReleaseBytes // Without what earlier runtimes left.
     }
-    await runRound(1)
-    const afterFirst = bytes()
-    await runRound(2)
-    await eventually(() => bytes() <= afterFirst, true)
-    expect(images.tids.size).toBeLessThan(THREADS)
+    const lanesBefore = lanes.size
+    const bytesBefore = bytes()
+
     images.signal(GO)
+    await eventually(() => images.word(READY), 1)
+    expect(images.launches).toHaveLength(THREADS)
+    expect(images.tids.size).toBeLessThan(THREADS)
+    await eventually(() => lanes.size, lanesBefore)
+    // An idle Worker keeps what its threads mapped charged until it exits.
+    for (const worker of images.tids.keys()) worker.terminate()
+    await eventually(() => images.closed.size, images.tids.size)
+    const allowed = bytesBefore + UNCOLLECTED_LANES * VFS_LANE_BYTES
+    await eventually(() => bytes() <= allowed, true)
+
+    images.signal(MAIN_READY)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
   },
   TEST_CAP_MS,
