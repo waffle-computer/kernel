@@ -962,8 +962,8 @@ Adapted upstream file:
 
 Adapted upstream files:
 
-- `libc-top-half/musl/src/thread/common/sem_open.c`: keeps musl's steps but attaches the file through `runtime_fs.sem_attach` instead of mapping it, because two processes share no memory to wait on. It also holds the list of open semaphores, the named waits and `sem_close`. Upstream leaves the file out of WASI builds.
-- `libc-top-half/musl/src/thread/common/sem_unlink.c`: uses glibc's file name, `/dev/shm/sem.NAME`.
+- `libc-top-half/musl/src/thread/common/sem_open.c`: keeps musl's steps but attaches the file through `runtime_fs.sem_attach` instead of mapping it, because two processes share no memory to wait on. It also holds the list of open semaphores, the named waits and `sem_close`. Upstream's WASI build returns `NULL` and sets no error.
+- `libc-top-half/musl/src/thread/common/sem_unlink.c`: removes glibc's file name, `/dev/shm/sem.NAME`. Upstream leaves this file out of WASI builds.
 - `libc-top-half/musl/src/thread/common/{sem_post,sem_timedwait,sem_trywait,sem_getvalue}.c`: branch to the named functions when the `sem_t` carries `sem_open`'s mark.
 - `libc-top-half/musl/{include/limits.h,src/conf/sysconf.c}`: `SEM_NSEMS_MAX` is 4,096 on Preview 1, and `sysconf` reports both semaphore limits.
 
