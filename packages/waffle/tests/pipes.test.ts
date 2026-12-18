@@ -1297,8 +1297,9 @@ for (const check of ["read", "readiness"] as const)
           array.byteOffset === pidOffset &&
           ++visits === eofVisit
         ) {
-          // EOF has already passed slot 0 when it reaches the parent's slot 15. Complete spawn's synchronous writer reservation
-          // in slot 0 and parent exit here, before the child's worker has started.
+          // EOF has already passed slot 0 when it reaches the parent's slot 15. Complete spawn's
+          // synchronous writer reservation in slot 0 and parent exit here, before the child's
+          // worker has started.
           Atomics.load = original
           child = writer.forProcess(16)
           writer.close()

@@ -409,4 +409,25 @@ describe("an edge-triggered watch after the last close", () => {
     expect(readOne(reader)).toBe(END_OF_FILE)
     watch.close()
   })
+
+  test("two readers that take turns do not take the last byte from each other for ever", async () => {
+    const { pipe, reader, other, writer, watch } = await watched()
+    const otherWatch = await watchPipeEdges(pipe, other)
+    const turns = [
+      { end: reader, edges: watch },
+      { end: other, edges: otherWatch },
+    ]
+    expect(writer.tryWrite([byte])).toBe(1)
+    writer.close()
+    let read = 0
+    for (let turn = 0; turn < 64 && read === 0; turn++) {
+      const { end, edges } = turns[turn % turns.length]!
+      if (edges.wait() === NOTHING_READY) continue
+      read = Math.max(readOne(end), 0)
+      pipe.pumpRelay()
+    }
+    expect(read).toBe(1)
+    watch.close()
+    otherWatch.close()
+  })
 })

@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -38,6 +39,8 @@ static void on_usr1(int sig) {
 }
 
 static int run_child_mode(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "--exit") == 0)
+    return 0;
   if (argc >= 3 && strcmp(argv[1], "--wake-efd") == 0) {
     int fd = atoi(argv[2]);
     uint64_t val = 42;
@@ -595,6 +598,72 @@ static void test_epoll_and_poll_rdhup(void) {
   say("poll-rdhup: triple=1 out_rdhup=1 unread_fin=1 full_close=1 dgram=0\n");
 }
 
+// What poll and epoll both report of a read end: readable, hung up, both or neither.
+static const char *pipe_state(int fd) {
+  struct pollfd entry = {.fd = fd, .events = POLLIN};
+  check(poll(&entry, 1, 0) >= 0, "poll read end");
+  int ep = epoll_create1(0);
+  check(ep >= 0, "epoll_create1 hangup");
+  struct epoll_event watch = {.events = EPOLLIN}, event = {0};
+  check(epoll_ctl(ep, EPOLL_CTL_ADD, fd, &watch) == 0, "epoll_ctl read end");
+  check(epoll_wait(ep, &event, 1, 0) >= 0, "epoll_wait read end");
+  check(close(ep) == 0, "close hangup epoll");
+  int in = (entry.revents & POLLIN) != 0, hup = (entry.revents & POLLHUP) != 0;
+  if (in != ((event.events & EPOLLIN) != 0) || hup != ((event.events & EPOLLHUP) != 0))
+    return "poll and epoll differ";
+  static const char *const states[] = {"none", "in", "hup", "in+hup"};
+  return states[in + 2 * hup];
+}
+
+static void report_hangup(const char *name, int reader, int writer) {
+  char bytes[2];
+  const char *empty = pipe_state(reader);
+  check(write(writer, "four", 4) == 4, "write four bytes");
+  const char *open_writer = pipe_state(reader);
+  check(close(writer) == 0, "close last writer");
+  const char *closed_writer = pipe_state(reader);
+  check(read(reader, bytes, sizeof bytes) == 2, "read two bytes");
+  const char *two_left = pipe_state(reader);
+  check(read(reader, bytes, sizeof bytes) == 2, "read the last two bytes");
+  const char *drained = pipe_state(reader);
+  check(read(reader, bytes, sizeof bytes) == 0, "end of file");
+  check(close(reader) == 0, "close reader");
+  say("hangup %s: empty=%s written=%s closed=%s two_left=%s drained=%s\n", name, empty, open_writer,
+      closed_writer, two_left, drained);
+}
+
+// A pipe hangs up with its last writer, not once it is read empty. Waffle serves a pipe that a
+// second process held for reading, and a FIFO that was opened again, through another path.
+static void test_hangup_beside_unread_bytes(const char *self_path) {
+  int ends[2];
+  check(pipe(ends) == 0, "pipe");
+  report_hangup("pipe", ends[0], ends[1]);
+
+  check(pipe(ends) == 0, "inherited pipe");
+  char *argv[] = {(char *)self_path, (char *)"--exit", NULL};
+  pid_t child;
+  int status;
+  check(posix_spawn(&child, self_path, NULL, NULL, argv, environ) == 0, "posix_spawn reader");
+  check(waitpid(child, &status, 0) == child && status == 0, "reap reader");
+  report_hangup("pipe-inherited", ends[0], ends[1]);
+
+  const char *path = "hangup-fifo";
+  for (int again = 0; again < 2; again++) {
+    unlink(path);
+    check(mkfifo(path, 0600) == 0, "mkfifo");
+    int reader = open(path, O_RDONLY | O_NONBLOCK);
+    int writer = open(path, O_WRONLY);
+    check(reader >= 0 && writer >= 0, "open FIFO");
+    if (again)
+      check(close(reader) == 0, "close first reader");
+    if (again)
+      reader = open(path, O_RDONLY);
+    check(fcntl(reader, F_SETFL, 0) == 0, "blocking reader");
+    report_hangup(again ? "fifo-reopened" : "fifo", reader, writer);
+    check(unlink(path) == 0, "unlink FIFO");
+  }
+}
+
 int main(int argc, char **argv) {
   int child_rc = run_child_mode(argc, argv);
   if (child_rc >= 0)
@@ -607,5 +676,6 @@ int main(int argc, char **argv) {
   test_epoll_validation_and_nesting();
   test_epoll_et_oneshot_nested_and_pwait();
   test_epoll_and_poll_rdhup();
+  test_hangup_beside_unread_bytes(argv[0]);
   return 0;
 }
