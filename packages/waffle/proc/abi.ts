@@ -9,7 +9,6 @@ import {
   BigIntConstructor,
   ErrorConstructor,
   Int32ArrayConstructor,
-  isInstance,
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
@@ -146,7 +145,6 @@ import {
   type WaitIdResult,
 } from "./types.js"
 import { runWaitIdImport } from "./abi/waitid.js"
-import { NodeKinds } from "../core/node-kinds.js"
 
 /** One outstanding owner spawn. */
 export interface OwnerSpawnTicket {

@@ -85,11 +85,11 @@ async function siblingLane(lanes: RelayLanes, client: VfsConnection): Promise<Ke
   return lane
 }
 
-/** Sleep this thread, where the kernel's Worker runs on, until `done`. */
-function waitHere(done: () => boolean): void {
+/** Sleep this thread, where the kernel's Worker runs on, until the kernel let go of `end`. */
+function waitUntilGone(end: PipeEndpoint): void {
   const word = new Int32Array(new SharedArrayBuffer(4))
   const deadline = Date.now() + HANG_CAP_MS
-  while (!done()) {
+  while (end.live) {
     if (Date.now() >= deadline) throw new Error("the kernel did not release the pipe end")
     Atomics.wait(word, 0, 0, 1)
   }
@@ -121,84 +121,82 @@ function beforeTransfer(end: PipeEndpoint, before: () => void): void {
   }
 }
 
-describe("a pipe end of this image", () => {
-  test(
-    "a read refused because the end is gone takes the replacement's bytes",
-    () =>
-      withRelayLanes(async (lanes) => {
-        const b = threadOn(lanes.a)
-        const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
-        try {
-          const old = await mappedPipe(lanes)
-          const replacement = await mappedPipe(lanes)
-          const spare = lanes.a.wasi.descriptors.dup(old.write)
-          expect(b.write(old.write, OLD)).toBe(OLD.length)
-          expect(b.write(replacement.write, NEW)).toBe(NEW.length)
-          const end = ownEnd(lanes.a, old.read)
-          beforeTransfer(end, () => {
-            expect(a.wasi.descriptors.dupTo(replacement.read, old.read, false)).toBe(old.read)
-            waitHere(() => !end.live)
-          })
-          expect(b.read(old.read)).toBe(NEW)
-          expect(tryReadStream(ownEnd(lanes.a, replacement.read) as Stream)).toBe(-EAGAIN)
-          expect(spare).toBeGreaterThan(0)
-        } finally {
-          a.dispose()
-        }
-      }, ADOPTING),
-    TEST_CAP_MS,
-  )
+test(
+  "a read on this image's pipe end refused because the end is gone takes the replacement's bytes",
+  () =>
+    withRelayLanes(async (lanes) => {
+      const b = threadOn(lanes.a)
+      const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
+      try {
+        const old = await mappedPipe(lanes)
+        const replacement = await mappedPipe(lanes)
+        const spare = lanes.a.wasi.descriptors.dup(old.write)
+        expect(b.write(old.write, OLD)).toBe(OLD.length)
+        expect(b.write(replacement.write, NEW)).toBe(NEW.length)
+        const end = ownEnd(lanes.a, old.read)
+        beforeTransfer(end, () => {
+          expect(a.wasi.descriptors.dupTo(replacement.read, old.read, false)).toBe(old.read)
+          waitUntilGone(end)
+        })
+        expect(b.read(old.read)).toBe(NEW)
+        expect(tryReadStream(ownEnd(lanes.a, replacement.read) as Stream)).toBe(-EAGAIN)
+        expect(spare).toBeGreaterThan(0)
+      } finally {
+        a.dispose()
+      }
+    }, ADOPTING),
+  TEST_CAP_MS,
+)
 
-  test(
-    "a write refused because the end is gone goes to the replacement once",
-    () =>
-      withRelayLanes(async (lanes) => {
-        const b = threadOn(lanes.a)
-        const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
-        try {
-          const old = await mappedPipe(lanes)
-          const replacement = await mappedPipe(lanes)
-          const end = ownEnd(lanes.a, old.write)
-          beforeTransfer(end, () => {
-            expect(a.wasi.descriptors.dupTo(replacement.write, old.write, false)).toBe(old.write)
-            waitHere(() => !end.live)
-          })
-          expect(b.write(old.write, NEW)).toBe(NEW.length)
-          expect(b.read(replacement.read)).toBe(NEW)
-          expect(b.read(replacement.read)).toBe(-EAGAIN)
-          // Every writer of the old pipe is gone and nothing was written to it.
-          expect(b.read(old.read)).toBe(0)
-          expect(b.sigpipes()).toBe(0)
-        } finally {
-          a.dispose()
-        }
-      }, ADOPTING),
-    TEST_CAP_MS,
-  )
+test(
+  "a write on this image's pipe end refused because the end is gone goes to the replacement once",
+  () =>
+    withRelayLanes(async (lanes) => {
+      const b = threadOn(lanes.a)
+      const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
+      try {
+        const old = await mappedPipe(lanes)
+        const replacement = await mappedPipe(lanes)
+        const end = ownEnd(lanes.a, old.write)
+        beforeTransfer(end, () => {
+          expect(a.wasi.descriptors.dupTo(replacement.write, old.write, false)).toBe(old.write)
+          waitUntilGone(end)
+        })
+        expect(b.write(old.write, NEW)).toBe(NEW.length)
+        expect(b.read(replacement.read)).toBe(NEW)
+        expect(b.read(replacement.read)).toBe(-EAGAIN)
+        // Every writer of the old pipe is gone and nothing was written to it.
+        expect(b.read(old.read)).toBe(0)
+        expect(b.sigpipes()).toBe(0)
+      } finally {
+        a.dispose()
+      }
+    }, ADOPTING),
+  TEST_CAP_MS,
+)
 
-  test(
-    "a transfer on an end that another descriptor keeps open acts on the old pipe",
-    () =>
-      withRelayLanes(async (lanes) => {
-        const b = threadOn(lanes.a)
-        const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
-        try {
-          const old = await mappedPipe(lanes)
-          const replacement = await mappedPipe(lanes)
-          expect(a.wasi.descriptors.dup(old.write)).toBeGreaterThan(0)
-          beforeTransfer(ownEnd(lanes.a, old.write), () =>
-            expect(a.wasi.descriptors.dupTo(replacement.write, old.write, false)).toBe(old.write),
-          )
-          expect(b.write(old.write, OLD)).toBe(OLD.length)
-          expect(b.read(old.read)).toBe(OLD)
-          expect(b.read(replacement.read)).toBe(-EAGAIN)
-        } finally {
-          a.dispose()
-        }
-      }, ADOPTING),
-    TEST_CAP_MS,
-  )
-})
+test(
+  "a transfer on this image's pipe end that another descriptor keeps open acts on the old pipe",
+  () =>
+    withRelayLanes(async (lanes) => {
+      const b = threadOn(lanes.a)
+      const a = await siblingLane(lanes, lanes.sharedFs.connectSibling(lanes.identity))
+      try {
+        const old = await mappedPipe(lanes)
+        const replacement = await mappedPipe(lanes)
+        expect(a.wasi.descriptors.dup(old.write)).toBeGreaterThan(0)
+        beforeTransfer(ownEnd(lanes.a, old.write), () =>
+          expect(a.wasi.descriptors.dupTo(replacement.write, old.write, false)).toBe(old.write),
+        )
+        expect(b.write(old.write, OLD)).toBe(OLD.length)
+        expect(b.read(old.read)).toBe(OLD)
+        expect(b.read(replacement.read)).toBe(-EAGAIN)
+      } finally {
+        a.dispose()
+      }
+    }, ADOPTING),
+  TEST_CAP_MS,
+)
 
 describe("a pipe end of another image", () => {
   for (const direction of ["read", "write"] as const) {
