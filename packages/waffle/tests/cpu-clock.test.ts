@@ -25,7 +25,8 @@ import { atomicsWait } from "../proc/intrinsics/core.js"
 import { controlLoad } from "../core/control/cells.js"
 import { imageCharge } from "../proc/owner/procfs.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
-import { ProcessError } from "../proc/types.js"
+import { selectOutcome } from "../proc/outcome.js"
+import { ProcessError, ProcessExitKind } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { accountOf } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
@@ -295,7 +296,8 @@ test("a full word stays full and keeps its pid, and a pid needs only its low 15 
   expect(cpuMicros(emptyCpuWord(pid), pid - 0x8000)).toBe(0)
 })
 
-test("of two threads racing exec, only the winner leaves its time to the new program", () => {
+/** A process of two started threads, with keys 1 and 2, and the owner's record of them. */
+function threadedProcess() {
   const transport = createWorkerProcessTransport({ capacity: 4 })
   const handle = { directory: transport.directory, slot: transport.slot, pid: transport.pid }
   const epoch = controlLoad(workerProcessState(transport).imageAdmission, 0)
@@ -305,11 +307,23 @@ test("of two threads racing exec, only the winner leaves its time to the new pro
   threads.registerMain({ key: 1, handle, generation: epoch, parkLane: parkLane() })
   threads.bindThread(threads.reserveThread(handle, epoch), { key: 2, parkLane: parkLane() })
   threads.settlePermits(handle.pid)
-  const account = accountOf(handle)
+  return { transport, handle, epoch, threads, account: accountOf(handle) }
+}
+
+test("of two threads racing exec, only the winner leaves its time to the new program", () => {
+  const { handle, epoch, threads, account } = threadedProcess()
   // A caller's Worker reports its own time; a value that is not whole microseconds leaves nothing.
   handOverThreadCpuTime(account, 1.5)
   expect(inheritedThreadCpuTime(account)).toBe(0)
   threads.sealExec(handle, 2, epoch, 0n, 12_000)
   expect(() => threads.sealExec(handle, 1, epoch, 0n, 50_000)).toThrow(ProcessError)
   expect(inheritedThreadCpuTime(account)).toBe(12_000)
+})
+
+test("an exec that loses to the process's exit leaves no time behind", () => {
+  const { transport, handle, epoch, threads, account } = threadedProcess()
+  const exit = { kind: ProcessExitKind.EXITED, code: 0 }
+  expect(selectOutcome(workerProcessState(transport).signals.outcome, exit)).toMatchObject(exit)
+  expect(() => threads.sealExec(handle, 2, epoch, 0n, 12_000)).toThrow(ProcessError)
+  expect(inheritedThreadCpuTime(account)).toBe(0)
 })

@@ -16,6 +16,7 @@ import { joinStarted, type StartedPart } from "../../proc/supervisor/join-starte
 import {
   canConfirmImageExit,
   confirmClaimantCrash,
+  replacedCleanupFailed,
   deferCompletion,
   reportImageExit,
 } from "./retirement/image-completion.js"
@@ -1005,12 +1006,14 @@ export class ProcessImages {
       enrollOperations: (main, tid) => this.enrollThreadOperations(main, tid),
       processMessage: (main, thread, data) => this.threadProcessMessage(main, thread, data),
       processEnded: (main, data) => {
-        if (!this.currentChild(main) || deferCompletion(main, data, this.host)) return
+        if (!this.currentChild(main)) return
+        if (replacedCleanupFailed(main.context, data)) return
+        if (deferCompletion(main, data, this.host)) return
         reportImageExit(main.context, data)
       },
-      processFailed: (main, error) => {
+      processFailed: (main, { tid, threadPark }, error) => {
         if (!this.currentChild(main)) return
-        main.context.fail(error)
+        main.context.fail(error, threadPark.permitted ? tid : undefined)
       },
     })
   }
@@ -1109,6 +1112,7 @@ export class ProcessImages {
         context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
         return
       }
+      if (replacedCleanupFailed(context, data)) return
       if (deferCompletion(child, data, this.host)) return
       child.failed = true
       this.host.report(new Error(`${data.message}: ${data.cleanupErrors.join("; ")}`))
@@ -1205,7 +1209,11 @@ export class ProcessImages {
     }
     // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
     if (status !== 0) context.startFailed(event.error ?? new Error(event.message))
-    else context.fail(new Error(event.message))
+    else
+      context.fail(
+        new Error(event.message),
+        child.threadPark?.permitted ? MAIN_THREAD_ID : undefined,
+      )
     if (canConfirmImageExit(child)) this.disposeNetwork(child)
   }
   private quiesceChild(child: RuntimeChild): void | Promise<void> {
@@ -1389,7 +1397,7 @@ export class ProcessImages {
         try {
           await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
         } finally {
-          // A sibling may have selected proc_exit just before its Worker stopped.
+          // A signal may have selected the outcome in a sibling just before its Worker stopped.
           // Its output has drained and no completion message can still arrive.
           if (this.currentChild(child) && publishSelected(child.context.outcome))
             child.sharedGuest.ended = true

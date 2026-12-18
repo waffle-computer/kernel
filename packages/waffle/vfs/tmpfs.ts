@@ -67,6 +67,7 @@ import {
   writeSparsePages,
   zeroShrunkMappedRange,
 } from "./shared/tmpfs-shared.js"
+import { TmpfsSemaphores, type InodeSemaphore } from "./shared/tmpfs-semaphore.js"
 export type { TmpfsActiveMapping } from "./shared/tmpfs-shared.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
@@ -123,6 +124,7 @@ interface TmpInode {
   fileSeals: number
   readonly memfdName: Uint8Array | undefined
   activeMapping: TmpfsActiveMapping | undefined
+  semaphore?: InodeSemaphore | undefined
   openRefs: number
   revisionRefs: number
   pages: Map<number, CowPage>
@@ -176,6 +178,18 @@ export class TmpfsDriver implements FilesystemDriver {
   private nextEntrySeq = 1n
   private nextRevisionToken = 1n
   private released = false
+
+  /** The named semaphores whose counts are in files of this filesystem. */
+  readonly semaphores = new TmpfsSemaphores({
+    budget: () => this.budget,
+    find: (inode) => this.inodes.get(inode),
+    require: (inode) => this.requireInode(inode),
+    dropIdleRevision: (inode) => this.invalidateSharedRevisionPages(this.requireInode(inode)),
+    contentChanged: (inode) => this.contentChanged(this.requireInode(inode)),
+    releasePage: (cow) => this.releaseCowPage(cow),
+    retainOpen: (inode) => this.retainOpen(inode),
+    releaseOpen: (inode) => this.releaseOpen(inode),
+  })
 
   constructor(options: TmpfsDriverOptions = {}) {
     this.volumeId = options.volumeId ?? `tmpfs-${crypto.randomUUID()}`
@@ -559,6 +573,7 @@ export class TmpfsDriver implements FilesystemDriver {
       record: this.toRecord(node),
       fileSeals: node.fileSeals,
       activeMapping: node.activeMapping,
+      semaphore: node.semaphore,
     }
   }
 
@@ -769,13 +784,8 @@ export class TmpfsDriver implements FilesystemDriver {
     const oldPages = target.pages
     target.pages = freshPages
     target.size = BigInt(bytes.byteLength)
-    const now = nowNs()
-    target.mtimeNs = now
-    target.ctimeNs = now
-    target.contentSeq++
-    target.metadataSeq++
+    this.contentChanged(target)
     for (const cow of oldPages.values()) this.releaseCowPage(cow)
-    this.mutationSeq++
     const rec = this.toRecord(target)
     return {
       mutationSeq: this.mutationSeq,
@@ -1388,6 +1398,16 @@ export class TmpfsDriver implements FilesystemDriver {
     node.metadataSeq++
   }
 
+  /** Stamp a change of the file's bytes, which is also a change of its metadata. */
+  private contentChanged(node: TmpInode): void {
+    const now = nowNs()
+    node.mtimeNs = now
+    node.ctimeNs = now
+    node.contentSeq++
+    node.metadataSeq++
+    this.mutationSeq++
+  }
+
   private applyWrite(
     tx: Extract<PreparedMutation, { kind: typeof MutationKind.WRITE }>,
   ): AppliedMutation {
@@ -1419,12 +1439,7 @@ export class TmpfsDriver implements FilesystemDriver {
       (pages, offset, src) => this.writeSparseCowPages(pages, offset, src),
     )
     if (endOffset > node.size) node.size = endOffset
-    const now = nowNs()
-    node.mtimeNs = now
-    node.ctimeNs = now
-    node.contentSeq++
-    node.metadataSeq++
-    this.mutationSeq++
+    this.contentChanged(node)
     return {
       mutationSeq: this.mutationSeq,
       inode: this.toRecord(node),
@@ -1454,12 +1469,7 @@ export class TmpfsDriver implements FilesystemDriver {
       this.shrinkSparsePages(node, tx.size)
     }
     node.size = tx.size
-    const now = nowNs()
-    node.mtimeNs = now
-    node.ctimeNs = now
-    node.contentSeq++
-    node.metadataSeq++
-    this.mutationSeq++
+    this.contentChanged(node)
     return { mutationSeq: this.mutationSeq, inode: this.toRecord(node) }
   }
 

@@ -269,13 +269,17 @@ test("worker-spawned descendants carry the cgroup through transport, broker admi
   ).rejects.toMatchObject({ errno: ProcessErrno.PERM })
   expect(owner.payloads.size).toBe(committed)
   expect(messages).toHaveLength(0)
-  grandchild.child.exec(grandchild.pid, {
-    executable: "fixture",
-    argv: [],
-    env: {},
-    cwd: "/",
-    fds: [],
-  })
+  grandchild.child.exec(
+    grandchild.pid,
+    {
+      executable: "fixture",
+      argv: [],
+      env: {},
+      cwd: "/",
+      fds: [],
+    },
+    0,
+  )
   const exec = messages.shift()!
   expect(exec.operation).toBe("exec")
   if (exec.operation === "exec") expect(exec.transport.cgroup).toBe("submission-1")

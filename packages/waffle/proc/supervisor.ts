@@ -67,6 +67,7 @@ import {
 import {
   OutcomeCell,
   claimWaitEvent,
+  execOutlivesThread,
   hasWaitContEvent,
   hasWaitStopEvent,
   outcomeWord,
@@ -712,7 +713,7 @@ export class ProcessSupervisor {
         if (image.phase === ImagePhase.CURRENT && this.imageActive(record, image))
           this.exit(record.pid, code)
       },
-      fail: (error) => this.failImage(record, image, error),
+      fail: (error, tid) => this.failImage(record, image, error, tid),
       startFailed: (error) => {
         if (this.imageActive(record, image)) this.imageFailure(record, image, error)
       },
@@ -727,20 +728,36 @@ export class ProcessSupervisor {
       this.failStart(record.pid, error)
     else this.failImage(record, image, error)
   }
-  private failImage(record: ProcessRecord, image: ProcessImage, error: unknown): void {
+  private failImage(
+    record: ProcessRecord,
+    image: ProcessImage,
+    error: unknown,
+    tid?: number,
+  ): void {
     if (!this.imageActive(record, image) || record.revoked) return
     const selected = readOutcome(record.outcome)
     if (selected?.kind === ProcessExitKind.SIGNALED) {
       this.retirement.finish(record.pid, selected)
       return
     }
-    if (image.phase === ImagePhase.RETIRING) {
+    if (this.execCommitted(record, image)) {
+      // The exec stops this thread's Worker next, and kills the process if that fails.
+      if (tid !== undefined && execOutlivesThread(record.outcome, tid))
+        return this.options.onError(error)
       this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
       return
     }
     if (image.generation > FIRST_IMAGE_GENERATION) this.options.replacementFailed(record.pid, error)
-    this.retirement.finish(record.pid, { kind: ProcessExitKind.EXITED, code: 126 }, undefined, true)
+    const failed = { kind: ProcessExitKind.EXITED, code: 126 } as const
+    // The owner can commit an exec between the check above and this claim.
+    const outlived = () => this.options.onError(error)
+    this.retirement.finish(record.pid, failed, undefined, { tid, outlived })
+  }
+  /** Whether an exec of `image` can no longer be refused, though its acknowledgement may be late. */
+  private execCommitted({ replacement }: ProcessRecord, image: ProcessImage): boolean {
+    if (image.phase === ImagePhase.RETIRING) return true
+    return replacement?.image === image && replacement.admission?.sealed() === true
   }
   /**
    * Reserve the replacement of `pid`'s current image for one exec, before its staging first

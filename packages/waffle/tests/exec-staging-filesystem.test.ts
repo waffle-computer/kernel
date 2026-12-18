@@ -371,7 +371,7 @@ async function fixture(
       registerRevocation: () => () => {},
       prepareExec: () => ({ data: {} }),
     })
-    const completion = client.exec(image.pid, request)
+    const completion = client.exec(image.pid, request, 0)
     const message = notices.shift()
     if (message?.operation !== "exec") throw new Error("missing exec notice")
     const record = supervisor.table.require(image.pid)
@@ -2480,7 +2480,7 @@ test("SIGKILL during successor publication joins the kernel acknowledgement befo
   }
 })
 
-test("proc_exit selected during noncaller settlement wins before snapshot even before exit publication", async () => {
+test("an outcome the runtime selects during noncaller settlement wins before snapshot even before its publication", async () => {
   const f = await fixture(async () => 0, withheldFinalization(512))
   const main = await threadedSource(f, 1)
   const outcome = workerProcessState(main.transport).signals.outcome

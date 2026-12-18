@@ -43,6 +43,7 @@ import {
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
 import type { CanonicalOfd, CanonicalOfdResource, ProcessFdTable } from "../kernel/ofd.js"
+import type { InodeSemaphore } from "../shared/tmpfs-semaphore.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
 
@@ -69,8 +70,11 @@ export interface SlotWatchTarget {
   readonly slotId: bigint
 }
 
+/** What a lane waits on: an event description, or a named semaphore's file. */
+export type EventWaitSource = CanonicalOfd | InodeSemaphore
+
 interface RegisteredEventWait {
-  readonly ofd: CanonicalOfd
+  readonly source: EventWaitSource
   readonly token: EventWaitToken
   readonly slotWatch?: SlotWatchTarget | undefined
   readonly unwatch: () => void

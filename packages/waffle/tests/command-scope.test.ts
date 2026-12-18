@@ -377,7 +377,7 @@ test.each(policies)(
           message.resolve(posted)
         },
       })
-      const completion = source.exec(child.pid, request)
+      const completion = source.exec(child.pid, request, 0)
       const posted = await message.promise
       const handoff = commandExecTransfer(child.transport)
       if (!handoff) throw new Error("missing scoped exec handoff")

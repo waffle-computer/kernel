@@ -887,6 +887,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   const badFds = new DescriptorTable()
   cleanups.push(() => badFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    threadCpuMicros: 0,
     caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {
@@ -921,6 +922,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   const okFds = new DescriptorTable()
   cleanups.push(() => okFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    threadCpuMicros: 0,
     caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {
