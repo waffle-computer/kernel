@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 import type { StopOrderOptions, StopOrderReport } from "./stop-order-browser.js"
@@ -100,7 +101,7 @@ async function busy(page: Page): Promise<string[]> {
     await navigateTestPage(fresh, page.url())
     return await busyIn(fresh)
   } finally {
-    await browser.close()
+    await closeWithinLimit(browser)
   }
 }
 

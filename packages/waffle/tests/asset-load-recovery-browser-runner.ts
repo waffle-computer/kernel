@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { chromium, type Browser, type Page } from "playwright"
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { launchTracked } from "../testing/browser-processes.ts"
 import {
   closeBrowserResources,
@@ -115,7 +116,7 @@ async function run(): Promise<void> {
   await ready(page, url)
   assert.equal(await page.evaluate(() => window.assetRecovery.load()), "loaded")
   await page.evaluate(() => window.assetRecovery.dispose())
-  await page.close()
+  await closeWithinLimit(page)
 
   const failed = await context.newPage()
   await ready(failed, url)
@@ -132,10 +133,9 @@ async function run(): Promise<void> {
   assert.deepEqual(await failed.evaluate(() => window.assetRecovery.snapshot()), state)
   removed = false
   await failed.evaluate(() => window.assetRecovery.dispose())
-  await failed.close()
+  await closeWithinLimit(failed)
 
   await workerRecovery(context, url)
-  await context.close()
   console.log(
     "packed consumer: lazy chunk removal, early worker errors, preservation failure, bounded reload passed",
   )
@@ -208,7 +208,7 @@ async function workerRecovery(
   await waitForPageCondition(page, () => window.assetRecovery.progress().failures === 1)
   assert.equal(await page.evaluate(() => window.assetRecovery.reload(false)), "blocked")
   await page.evaluate(() => window.assetRecovery.dispose())
-  await page.close()
+  await closeWithinLimit(page)
 }
 
 async function closeBrowsers(): Promise<void> {

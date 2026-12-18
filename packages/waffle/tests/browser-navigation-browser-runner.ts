@@ -1,3 +1,4 @@
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { BrowserRunnerLifecycle, engines } from "../testing/browser-runner-lifecycle.js"
 import type { Browser, Page } from "playwright"
 import { navigateTestPage } from "../testing/browser-navigation.js"
@@ -29,7 +30,7 @@ async function verifyNavigation(browser: Browser, index: number): Promise<void> 
     const url = `${server.url}${index === 9 ? "error" : index}`
     await verifyDocument(page, url, index === 9 ? 503 : 200, browser.browserType().name())
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 
@@ -73,7 +74,7 @@ async function verifyExistingRoute(browser: Browser): Promise<void> {
     if (result !== "rejected" || served.has(url))
       throw new Error("Navigation bypassed the existing request handler")
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 
@@ -90,7 +91,7 @@ async function verifyContextRoute(browser: Browser): Promise<void> {
     await verifyDocument(page, url, 200, browser.browserType().name())
     if (continued !== 1) throw new Error("The context route did not continue the navigation")
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 

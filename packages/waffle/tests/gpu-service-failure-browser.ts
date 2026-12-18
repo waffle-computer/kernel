@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -78,7 +79,7 @@ export async function serviceFailureCases(source: Page, url: string, available: 
     await navigateTestPage(page, url)
     return await serviceFailureCase(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 function requireProof(ok: boolean, message: string): asserts ok {

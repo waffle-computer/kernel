@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -132,7 +133,7 @@ export async function disposalCases(source: Page, url: string, available: boolea
     await navigateTestPage(page, url)
     return await disposalCase(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 

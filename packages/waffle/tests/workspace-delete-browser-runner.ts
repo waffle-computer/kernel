@@ -1,5 +1,6 @@
 import { resolve } from "node:path"
 import type { BrowserContext, Page } from "playwright"
+import { closeWithinLimit } from "../testing/browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import {
   BrowserRunnerLifecycle,
@@ -49,7 +50,7 @@ async function runClosedWorkerRound(
     `closed-worker-${round}`,
   )
   await expectOpenElsewhere(deleter, id, true)
-  await owner.close()
+  await closeWithinLimit(owner)
 
   await deleter.evaluate(
     ([targetId]) =>
@@ -106,7 +107,7 @@ async function verifyClosedPageWorkerDelete(
       await runClosedWorkerRound(context, deleter, origin, round)
     }
   } finally {
-    await deleter.close()
+    await closeWithinLimit(deleter)
   }
 }
 
