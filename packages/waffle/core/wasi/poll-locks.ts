@@ -9,6 +9,7 @@ import {
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
+import { hostWaitMs } from "../control/wait-timeout.js"
 import {
   RestartClass,
   RestartError,
@@ -665,7 +666,7 @@ function scanPollOneoff(
       })
       continue
     }
-    waitMs = Math.min(waitMs, Number(remaining) / 1e6)
+    waitMs = Math.min(waitMs, hostWaitMs(remaining))
   }
   for (let i = 0; i < subscriptions.length; i++) {
     const event = pollFdEvent(state, subscriptions[i]!, watched, watchedMap)
