@@ -250,17 +250,21 @@ export class NetHost {
       })
   }
 
-  /** Calls onNews whenever the helper writes to the ring (Atomics.waitAsync, else a short timer). */
-  private watchRing(): void {
+  /**
+   * Calls onNews for every ring generation after `handled` (Atomics.waitAsync, else a short timer).
+   * The generation is sampled before the drain and the callback, so a record the helper publishes
+   * while they run ends the next wait at once.
+   */
+  private watchRing(handled = this.ring.generation()): void {
     if (this.disposed) return
-    const seen = this.ring.generation()
     const again = () => {
       if (this.disposed) return
+      const seen = this.ring.generation()
       this.drain()
-      if (this.ring.generation() !== seen && this.newsCallback) this.newsCallback()
-      this.watchRing()
+      if (seen !== handled) this.newsCallback?.()
+      this.watchRing(seen)
     }
-    const waiting = this.ring.waitAsync(seen)
+    const waiting = this.ring.waitAsync(handled)
     if (waiting) afterNativePromise(waiting, again, ignore)
     else scheduleTimeout(again, 4)
   }
@@ -276,6 +280,8 @@ export class NetHost {
       if (this.disposed) return
       const seen = atomicsLoad(word, WATCH_CELL_SEQ)
       if (this.notifications?.watches()?.pending()) this.newsCallback?.()
+      // Disposing already settled this loop's waits; one armed after that would never end.
+      if (this.disposed) return
       const waiting = atomicsWaitAsync(word, WATCH_CELL_SEQ, seen)
       if (waiting.async) afterNativePromise(waiting.value, turn, ignore)
       else afterMicrotask(turn)
