@@ -300,3 +300,14 @@ export function largeCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<Array
   )
   return scaleWasmModule(wasmCommand(library), targetBytes)
 }
+
+/**
+ * A small runnable command made as large by one custom section. The filesystem, admission and the
+ * store handle every byte of it, but the engine compiles little code, so it takes a fraction of the
+ * memory `largeCommand` takes to run.
+ */
+export function paddedCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<ArrayBuffer> {
+  const command = largeCommand(1)
+  const padding = encode(WasmSection.Custom, [name("padding"), new Uint8Array(targetBytes)])
+  return join([command, padding])
+}
