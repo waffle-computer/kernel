@@ -120,7 +120,6 @@ static int churn(int id, int rounds, uintptr_t *low, uintptr_t *high) {
   return 0;
 }
 
-// [0] request seq (page), [1] done seq (member), [2] op, [3..7] args, [8..15] results.
 // Milliseconds as a futex timeout: negative waits forever, and INT32_MAX is the longest timeout.
 static int64_t wait_ns(int32_t ms) {
   if (ms < 0) return -1;
@@ -128,6 +127,7 @@ static int64_t wait_ns(int32_t ms) {
   return (int64_t)ms * 1000000;
 }
 
+// [0] request seq (page), [1] done seq (member), [2] op, [3..7] args, [8..15] results.
 static volatile int32_t command[16] __attribute__((aligned(16)));
 
 static void run(void) {
