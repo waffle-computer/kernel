@@ -47,16 +47,24 @@ export class GuestExit {
     this.#trap = trap
   }
 
-  /** `fn` as the guest imports it. */
+  /**
+   * `fn` as the guest imports it. An import that already has a wrapper calls `enter` and `leave`
+   * there instead, which saves every call a second one.
+   */
   boundary<A extends never[], R>(fn: (...args: A) => R): (...args: A) => R {
     return (...args) => {
-      if (this.#reason !== undefined) throw this.#raise(this.#reason)
+      this.enter()
       try {
         return fn(...args)
       } catch (error) {
-        throw this.#leave(error)
+        throw this.leave(error)
       }
     }
+  }
+
+  /** Every import starts here: a guest that left leaves again. */
+  enter(): void {
+    if (this.#reason !== undefined) throw this.#raise(this.#reason)
   }
 
   /** Why the guest ended, for what escaped it: its own exit first, whatever it caught before. */
@@ -64,8 +72,8 @@ export class GuestExit {
     return this.#reason ?? exitReason(error)
   }
 
-  /** What the guest gets for `error`, which one of its imports threw. */
-  #leave(error: unknown): unknown {
+  /** What an import throws into the guest for `error`. */
+  leave(error: unknown): unknown {
     if (this.#reason !== undefined) return this.#raise(this.#reason)
     const reason = exitReason(error)
     if (!isInstance(reason, ExecutionUnwind)) return error

@@ -501,7 +501,11 @@ export class Wasi {
   /** Preview1 `fd_write` over the bound memory, for a host program that owns no instance. */
   fdWrite(fd: number, iovs: number, count: number, nwritten: number): number {
     this.hostWrite ??= this.wrap("fd_write", this.functions().fd_write) as FdWrite
-    return this.hostWrite(fd, iovs, count, nwritten)
+    try {
+      return this.hostWrite(fd, iovs, count, nwritten)
+    } catch (error) {
+      throw this.exit.reason(error)
+    }
   }
 
   /** Serve `runtime_fs` imports beyond core's, such as the libc profile (core/wasi/libc-profile.ts). */
@@ -553,7 +557,7 @@ export class Wasi {
       if (imp.module === WasmImportModule.RuntimeFs && imp.kind === "function") {
         if (Object.hasOwn(filesystem, imp.name)) return this.wrap(imp.name, filesystem[imp.name]!)
         if (imp.name === CWD_ROUTE_IMPORT && extension && Object.hasOwn(extension, imp.name))
-          return extension[imp.name]
+          return this.exit.boundary(extension[imp.name]!)
         return extension && Object.hasOwn(extension, imp.name)
           ? this.wrap(imp.name, extension[imp.name]!)
           : undefined
@@ -564,7 +568,8 @@ export class Wasi {
       const supplied = resolveSuppliedNamespace(imp.module)
       const resolved =
         supplied && Object.hasOwn(supplied, imp.name) ? supplied[imp.name] : undefined
-      return this.guardSuppliedImport(imp, resolved)
+      const linked = bindings !== undefined && Object.hasOwn(bindings, imp.module)
+      return this.guardSuppliedImport(imp, resolved, linked)
     }
     const out: WebAssembly.Imports = Object.create(null)
     this.importedMemory = undefined
@@ -581,7 +586,7 @@ export class Wasi {
         this.bindMemory(value)
         this.importedMemory = value
       }
-      ns[imp.name] = this.leavesForGood(imp, value, bindings) ? this.exit.boundary(value) : value
+      ns[imp.name] = value
     }
     return out
   }
@@ -593,46 +598,50 @@ export class Wasi {
     return names
   }
 
-  /**
-   * Whether `value` needs the guest's exit boundary. A link group's own bindings are other guest
-   * modules' functions, and a fatal checkpoint reports through its result, which then traps.
-   */
-  private leavesForGood(
-    imp: WebAssembly.ModuleImportDescriptor,
-    value: WebAssembly.ImportValue,
-    bindings: object | undefined,
-  ): value is (...args: never[]) => unknown {
-    if (typeof value !== "function") return false
-    if (bindings && Object.hasOwn(bindings, imp.module)) return false
-    return imp.module !== WasmImportModule.RuntimeProc || imp.name !== WASM_FATAL_IMPORT
-  }
-
+  /** `linked` marks a link group's own binding: another guest module's function, or its memory. */
   private guardSuppliedImport(
     imp: WebAssembly.ModuleImportDescriptor,
     resolved: WebAssembly.ImportValue | undefined,
+    linked: boolean,
   ): WebAssembly.ImportValue | undefined {
-    const guard = this.opts.guardImport
-    if (!guard || imp.kind !== "function" || typeof resolved !== "function") return resolved
-    const runtimeProc = imp.module === WasmImportModule.RuntimeProc
-    if (runtimeProc && (imp.name === WasmForkImport.Restore || imp.name === "__waffle_fatal"))
-      return resolved
+    if (imp.kind !== "function" || typeof resolved !== "function") return resolved
+    const { guardImport: guard } = this.opts
+    const { exit } = this
     const fn = resolved as (...args: unknown[]) => unknown
+    const runtimeProc = imp.module === WasmImportModule.RuntimeProc
+    // A fatal checkpoint reports through its result, which then traps.
+    if (runtimeProc && imp.name === WASM_FATAL_IMPORT) return resolved
+    if (!guard || (runtimeProc && imp.name === WasmForkImport.Restore))
+      return linked ? resolved : exit.boundary(fn)
     const refuse = (result: unknown) => {
       if (typeof result === "number" && result < 0) this.opts.checkRefusal?.()
       return result
     }
     // Its modes guard and park for themselves.
-    if (runtimeProc && imp.name === "signal") return (...args: unknown[]) => refuse(fn(...args))
+    if (runtimeProc && imp.name === "signal")
+      return (...args: unknown[]) => {
+        exit.enter()
+        try {
+          return refuse(fn(...args))
+        } catch (error) {
+          throw exit.leave(error)
+        }
+      }
     // Supervised waits own their resume gate. Their terminal sentinel must reach
     // the Wasm trap instruction without another, guest-catchable host callback.
     const supervisedWait =
       runtimeProc && (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
     return (...args: unknown[]) => {
-      guard(imp.name)
-      const result = fn(...args)
-      if (supervisedWait) return result
-      workerWrites?.checkpoint()
-      return refuse(result)
+      exit.enter()
+      try {
+        guard(imp.name)
+        const result = fn(...args)
+        if (supervisedWait) return result
+        workerWrites?.checkpoint()
+        return refuse(result)
+      } catch (error) {
+        throw exit.leave(error)
+      }
     }
   }
 
@@ -652,19 +661,25 @@ export class Wasi {
         workerWrites?.checkpoint()
       }
     }
+    const { exit } = this
     return (...args: never[]) => {
-      if (this.opts.guardImport) this.opts.guardImport(name)
-      if (name === "proc_exit" && this.descriptors.inForkChild) {
-        throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
+      exit.enter()
+      try {
+        if (this.opts.guardImport) this.opts.guardImport(name)
+        if (name === "proc_exit" && this.descriptors.inForkChild) {
+          throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
+        }
+        // A signal handler can enter another import before its caller returns. In particular
+        // an import with no descriptor must never inherit the interrupted operation's grants.
+        const control = this.inImport ? this.opts.fs.descriptorControl : undefined
+        const result = control ? control.withGrantRights([], () => call(args)) : call(args)
+        // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
+        // for `watch_ready`'s answer 1, which is not an error.
+        if (result) this.opts.checkRefusal?.()
+        return result
+      } catch (error) {
+        throw exit.leave(error)
       }
-      // A signal handler can enter another import before its caller returns. In particular
-      // an import with no descriptor must never inherit the interrupted operation's grants.
-      const control = this.inImport ? this.opts.fs.descriptorControl : undefined
-      const result = control ? control.withGrantRights([], () => call(args)) : call(args)
-      // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
-      // for `watch_ready`'s answer 1, which is not an error.
-      if (result) this.opts.checkRefusal?.()
-      return result
     }
   }
 
