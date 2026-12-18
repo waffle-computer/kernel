@@ -32,17 +32,17 @@ import {
   dataViewGetUint32,
   dataViewSetUint32,
   isInstance,
+  typedArrayBuffer,
   typedArrayLength,
   typedArraySet,
   typedArraySubarray,
-  wasmMemoryBuffer,
   rethrowStackExhaustion,
+  wasmMemoryBytes,
 } from "../../proc/intrinsics.ts"
 
 const RangeErrorConstructor = RangeError
 import type { SignalDispatcherHandle } from "../../core/control/signal-restart.js"
 import {
-  NET_LANE_PAYLOAD_BYTES,
   NET_SCM_MAX_FD,
   NET_WORD_BYTES,
   NET_FD_WORDS,
@@ -171,9 +171,9 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     readonly view: DataView
     readonly len: number
   } => {
-    const buffer = wasmMemoryBuffer(options.memory())
-    const bytes = new Uint8ArrayConstructor(buffer)
-    return { bytes, view: new DataViewConstructor(buffer), len: typedArrayLength(bytes) }
+    const bytes = wasmMemoryBytes(options.memory())
+    const len = typedArrayLength(bytes)
+    return { bytes, view: new DataViewConstructor(typedArrayBuffer(bytes), 0, len), len }
   }
 
   const resolveFd = (
@@ -360,14 +360,11 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     if (typeof resolved === "number") return resolved
     // An oversized datagram fails before any of it is copied.
     if (bLen > NET_DATAGRAM_MAX && isDatagram(resolved.entry)) return EMSGSIZE
-    const hasRights = control !== undefined && control.count > 0
-    const slots = hasRights ? collectSlots(initial.view, control.ptr, control.count) : undefined
+    const slots = control?.count
+      ? collectSlots(initial.view, control.ptr, control.count)
+      : undefined
     if (typeof slots === "number") return slots
-    const data = copyGuestBytes(
-      initial.bytes,
-      bPtr,
-      hasRights ? Math.min(bLen, NET_LANE_PAYLOAD_BYTES) : bLen,
-    )
+    const data = copyGuestBytes(initial.bytes, bPtr, bLen)
     const to = aLen > 0 ? copyGuestBytes(initial.bytes, aPtr, aLen) : undefined
     const res = client.send(resolved.grant, data, flags >>> 0, false, to, slots)
     checkActive()

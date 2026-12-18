@@ -2,6 +2,7 @@ import type { Readiness } from "../../core/descriptors.js"
 import { Signal } from "../types.js"
 import { ByteRing, EMPTY_BYTES } from "./byte-ring.js"
 import {
+  ANY_WRITE_LENGTH,
   cloneTermios,
   createDefaultTermios,
   POSIX_VDISABLE,
@@ -17,9 +18,12 @@ import {
   TtyFlushSelector,
   type Termios,
   type TtyWinsize,
+  TtyRole,
 } from "./table.js"
 
 const NO_SIGNAL = 0
+/** The most bytes `OPOST` makes of one: `ONLCR` writes a newline as two. */
+const MAX_OUTPUT_EXPANSION = 2
 // Waffle commits whole operations at this many emitted bytes. Linux counts
 // encoded echo operations instead. Neither rule depends on master write size.
 const ECHO_COMMIT_BYTES = 256
@@ -319,6 +323,28 @@ export class TtyDiscipline {
     const need =
       firstByte === undefined ? this.minOutputFree : this.neededSlaveWriteSpace(firstByte)
     return this.outputQueue.space >= need
+  }
+
+  /** Whether a slave read returns at once also when nothing is typed. */
+  get slaveReadsNeverWait(): boolean {
+    return !this.isCanonical && this.vmin === 0 && this.vtime === 0
+  }
+
+  /**
+   * The longest slave write certain to go in whole now; a longer one may still fit. Without a
+   * master every write fails at once, whatever its length.
+   */
+  get slaveWriteRoom(): number {
+    if (!this.masterOpen) return ANY_WRITE_LENGTH
+    if (this.stopped) return 0
+    const expansion = (this.termios.oflag & TermiosOFlag.OPOST) === 0 ? 1 : MAX_OUTPUT_EXPANSION
+    return Math.floor(this.outputQueue.space / expansion)
+  }
+
+  /** Whether a write of `count` bytes goes in whole now, or fails at once. */
+  takesWhole(role: TtyRole, count: number): boolean {
+    if (role === TtyRole.SLAVE) return this.slaveWriteRoom >= count
+    return !this.masterOpen || this.masterIngress.space >= count
   }
 
   /** Slave write: transforms through OPOST/ONOCR/OCRNL/ONLCR/ONLRET without tearing CRLF. */

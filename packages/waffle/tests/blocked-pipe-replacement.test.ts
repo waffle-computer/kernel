@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
-import { SUCCESS } from "../core/control/errno.js"
+import { EINTR, SUCCESS } from "../core/control/errno.js"
 import { describeResource } from "../core/descriptors.js"
+import { ExecutionUnwind } from "../core/unwind.js"
 import { attachPipeEndpoint, type PipeEndpoint } from "../proc/pipes.js"
 import { createKernelLane, type KernelLane } from "./fixtures/kernel-lane.js"
 import {
@@ -111,6 +112,67 @@ for (const { direction, startsLate, thread } of calls) {
   )
 }
 
+/** How a held read ends other than by reading bytes. */
+const endings = [
+  { name: "a signal", end: "interrupt", result: EINTR },
+  { name: "the end of the file", end: "eof", result: SUCCESS },
+  { name: "a trap", end: "trap", result: undefined },
+] as const
+for (const { name, end, result } of endings) {
+  test(
+    `the kernel lets go of a closed pipe once ${name} ended the blocked read`,
+    () =>
+      withRelayLanes(
+        async (lanes) => {
+          const controller = lanes.servedPipe()
+          const far = controller.retain(PIPE_PID + 1, "write")
+          let armed = false
+          let held: boolean | undefined
+          let sibling: KernelLane | undefined
+          const finish = () => {
+            if (!armed || lanes.aRequests.length === 0 || held !== undefined) return
+            expect(sibling!.wasi.descriptors.close(read)).toBe(true)
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+            held = own.live
+            if (end === "eof") far.close?.()
+            if (end === "trap") throw new ExecutionUnwind("trapped")
+          }
+          const own = attachPipeEndpoint(controller.retain(PIPE_PID, "read").handle(), {
+            checkActive: finish,
+            interrupted: () => end === "interrupt" && held !== undefined,
+          }) as PipeEndpoint
+          const [read] = lanes.a.wasi.descriptors.addPipe(
+            describeResource(own),
+            describeResource(lanes.servedPipe().retain(PIPE_PID, "write")),
+            { readBase: PIPE_READ_RIGHTS, writeBase: PIPE_WRITE_RIGHTS },
+          )
+          await warmPipe(lanes, read)
+          sibling = createKernelLane(
+            { client: lanes.sharedFs.connectSibling(lanes.identity), dispose() {} },
+            relayLanePreview1(),
+            { sibling: true },
+          )
+          try {
+            const view = new DataView(lanes.a.memory.buffer)
+            view.setUint32(IOVEC, BUFFER, true)
+            view.setUint32(IOVEC + 4, 3, true)
+            lanes.aRequests.length = 0
+            armed = true
+            const call = () => lanes.a.call("fd_read", read, IOVEC, 1, COUNT_OUT)
+            if (result === undefined) expect(call).toThrow("trapped")
+            else expect(call()).toBe(result)
+            expect(held).toBe(true)
+            await eventually(() => own.live, false)
+          } finally {
+            sibling.dispose()
+          }
+        },
+        { fifos: true },
+      ),
+    TEST_CAP_MS,
+  )
+}
+
 test(
   "an fd_read on a pipe end that another thread replaced before it started reads the replacement",
   () =>
@@ -130,11 +192,12 @@ test(
           { sibling: true },
         )
         try {
-          const read = end.read.bind(end)
-          end.read = (chunks, held) => {
+          const tryRead = end.tryRead.bind(end)
+          end.tryRead = (chunks) => {
+            end.tryRead = tryRead
             expect(sibling.wasi.descriptors.dupTo(replacement.read, old.read, false)).toBe(old.read)
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
-            return read(chunks, held)
+            return tryRead(chunks)
           }
           const view = new DataView(lanes.a.memory.buffer)
           view.setUint32(IOVEC, BUFFER, true)

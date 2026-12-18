@@ -10,10 +10,12 @@ import {
   isSharedArrayBuffer,
   objectKeys,
   typedArrayFill,
+  typedArrayLength,
   typedArraySet,
   typedArraySubarray,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  wasmMemoryBytes,
   wasmModuleImports,
   isInstance,
   isStackExhaustion,
@@ -204,9 +206,8 @@ export class WorkerForkController {
     if (!memory || !wasi || !process || !signalView) {
       throw new ErrorConstructor("fork_restore missing worker runtime bindings")
     }
-    const currentBuffer = wasmMemoryBuffer(memory)
-    const currentLength = wasmMemoryByteLength(memory)
-    const dst = new Uint8ArrayConstructor(currentBuffer)
+    const dst = wasmMemoryBytes(memory)
+    const currentLength = typedArrayLength(dst)
     typedArraySet(dst, new Uint8ArrayConstructor(active.snapshot))
     if (currentLength > active.snapshotLength) {
       typedArrayFill(typedArraySubarray(dst, active.snapshotLength, currentLength), 0)
@@ -301,10 +302,7 @@ export class WorkerForkController {
     try {
       const length = wasmMemoryByteLength(memory)
       const snapshot = new ArrayBufferConstructor(length)
-      typedArraySet(
-        new Uint8ArrayConstructor(snapshot),
-        new Uint8ArrayConstructor(wasmMemoryBuffer(memory)),
-      )
+      typedArraySet(new Uint8ArrayConstructor(snapshot), wasmMemoryBytes(memory))
       this.options.setSnapshotBytes(length)
       charged = true
       const childSignals = createLocalSignalTransport()

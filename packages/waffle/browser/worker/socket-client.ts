@@ -226,8 +226,11 @@ function scatterBytes(source: Uint8Array, length: number, chunks: readonly Uint8
 interface SendFrame {
   readonly flags: number
   readonly callId: number
+  /** Bytes from this frame's first to the send's last. */
   readonly total: number
   readonly to: Uint8Array | undefined
+  /** The descriptors the first frame of a `sendmsg` carries. */
+  readonly slots: Int32Array | undefined
 }
 
 function interruptedRecv(): SocketRecvResult {
@@ -415,7 +418,8 @@ export class KernelSocketClient {
 
   /**
    * Send `data`, to `to` (a wire socket address) when given. A stream splits it into lane
-   * frames; a datagram socket takes it whole from the first frame, which names the total.
+   * frames, and its blocking send ends short only when a signal, a timeout or an error ended it
+   * after some bytes. A datagram socket takes it whole from the first frame, which names the total.
    */
   send(
     grant: SocketDescriptorGrant,
@@ -426,9 +430,7 @@ export class KernelSocketClient {
     slots?: Int32Array,
   ): SocketCountResult {
     const total = typedArrayLength(data)
-    if (total === 0 || slots) {
-      return this.finishSendSingle(grant, data, flags, propagateRestart, to, slots)
-    }
+    if (total === 0) return this.sendEmpty(grant, data, flags, propagateRestart, to, slots)
     const callId = this.allocateCallId()
     let frameFlags = flags
     let offset = 0
@@ -436,7 +438,13 @@ export class KernelSocketClient {
       const end = Math.min(total, offset + NET_LANE_PAYLOAD_BYTES)
       const chunkLen = end - offset
       const chunk = typedArraySubarray(data, offset, end)
-      const frame = { flags: frameFlags, callId, total, to }
+      const frame = {
+        flags: frameFlags,
+        callId,
+        total: total - offset,
+        to,
+        slots: offset ? undefined : slots,
+      }
       const step = this.sendFrame(grant, frame, chunk, offset, propagateRestart)
       if (step.done) return step.result
       offset += step.written
@@ -603,21 +611,10 @@ export class KernelSocketClient {
     | { readonly done: true; readonly result: SocketCountResult }
     | { readonly done: false; readonly written: number; readonly nextNonblock: boolean } {
     const frameFlags = frame.flags
-    const op = frame.to ? NetOp.SENDTO : NetOp.SEND
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const reply = this.request(
-          op,
-          grant,
-          frameFlags,
-          frame.callId,
-          frame.total,
-          0,
-          chunk,
-          true,
-          frame.to,
-        )
+        const reply = this.requestSend(grant, frame, chunk)
         if (reply.kind !== NET_REPLY_DONE) {
           if (offset > 0) return { done: true, result: { errno: 0, count: offset } }
           throw new RestartError(replyRestartClass(reply.kind))
@@ -636,7 +633,16 @@ export class KernelSocketClient {
     )
   }
 
-  private finishSendSingle(
+  private requestSend(grant: SocketDescriptorGrant, frame: SendFrame, data: Uint8Array): RawReply {
+    const { flags, callId, total, to, slots } = frame
+    const plain = to ? NetOp.SENDTO : NetOp.SEND
+    const count = slots ? typedArrayLength(slots) / NET_FD_WORDS : 0
+    if (slots) typedArraySet(this.words, slots, NET_WORD_FDS)
+    const op = slots ? NetOp.SENDMSG : plain
+    return this.request(op, grant, flags, callId, total, count, data, true, to)
+  }
+
+  private sendEmpty(
     grant: SocketDescriptorGrant,
     data: Uint8Array,
     flags: number,
@@ -644,24 +650,11 @@ export class KernelSocketClient {
     to: Uint8Array | undefined,
     slots?: Int32Array,
   ): SocketCountResult {
-    const plain = to ? NetOp.SENDTO : NetOp.SEND
-    const op = slots ? NetOp.SENDMSG : plain
+    const frame = { flags, callId: 0, total: 0, to, slots }
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const count = slots ? typedArrayLength(slots) / NET_FD_WORDS : 0
-        if (slots) typedArraySet(this.words, slots, NET_WORD_FDS)
-        const reply = this.request(
-          op,
-          grant,
-          flags,
-          0,
-          typedArrayLength(data),
-          count,
-          data,
-          true,
-          to,
-        )
+        const reply = this.requestSend(grant, frame, data)
         if (reply.kind !== NET_REPLY_DONE) throw new RestartError(replyRestartClass(reply.kind))
         if (reply.errno !== 0) return this.handleSendErrno(reply.errno, flags)
         return { errno: 0, count: reply.val0 }

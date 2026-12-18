@@ -2,9 +2,10 @@ import { expect, test } from "bun:test"
 import { TestVfs as MemFS } from "./vfs-test-fs.js"
 import { GuestIO, guestFixture } from "../tooling/vfs-guest.ts"
 import { withStrictDecoder } from "./fixtures/buffer-boundaries.ts"
+import { makeResizable } from "./fixtures/resizable-memory.ts"
 
 test("guest readdir snapshots resizable guest memory before decoding names", async () => {
-  const guest = new GuestIO(new MemFS(), new WebAssembly.Module(guestFixture()))
+  const guest = new GuestIO(new MemFS(), new WebAssembly.Module(guestFixture()), makeResizable)
   try {
     const memory = (guest as unknown as { bytes: Uint8Array }).bytes
     expect(Reflect.get(memory.buffer, "resizable")).toBe(true)
