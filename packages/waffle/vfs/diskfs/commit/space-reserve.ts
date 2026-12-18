@@ -6,7 +6,10 @@ import { isNoSpace } from "./failed-commit.js"
 export const RESERVE_BYTES = 16 * 1024 * 1024
 /** Where there is less room, the reserve takes what there is in steps down to this. */
 const SMALLEST_STEP_BYTES = 64 * 1024
-/** Lent on top of what deletes free, for the tree pages the commit writes anew. */
+/**
+ * Room for the tree pages one commit writes anew. The reserve lends this on top of what deletes free,
+ * and keeps as much back for the commits of the collection that follows.
+ */
 const TREE_PAGES_BYTES = 64 * BLOCK_SIZE
 /** Waiting data may take the room for tree pages too. Below this the reserve lends none for them. */
 const KEPT_BYTES = RESERVE_BYTES / 2
@@ -51,12 +54,12 @@ export class SpaceReserve {
   async lend(bytes: number): Promise<boolean> {
     if (this.held === undefined) await this.take()
     const held = this.held ?? 0
-    if (held === 0) return false
+    if (held <= TREE_PAGES_BYTES) return false
     const treePages = held > KEPT_BYTES ? TREE_PAGES_BYTES : 0
-    return this.hold(Math.max(0, held - bytes - treePages))
+    return this.hold(Math.max(TREE_PAGES_BYTES, held - bytes - treePages))
   }
 
-  /** Give all of it back, for a collection that is about to free more. */
+  /** Give the rest back too, for a collection that is about to free more. */
   async release(): Promise<void> {
     if (this.held !== 0) await this.hold(0)
   }
