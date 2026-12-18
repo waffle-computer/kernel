@@ -16,7 +16,7 @@ import {
   EpollEventFlag,
 } from "../../core/wasi/event-fd-constants.js"
 import { PollEvent } from "../../core/wasi/poll-event.js"
-import type { PipeEpollReadiness } from "../../proc/pipes.js"
+import type { PipeEpollReadiness } from "../../proc/pipe/epoll.js"
 import { ttyEpollState, type TtyTableView } from "../../proc/tty/table.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey } from "../types.js"

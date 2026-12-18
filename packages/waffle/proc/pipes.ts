@@ -37,7 +37,6 @@ import {
   enterPipeReservation,
   pipeReservationOwner,
   requireBootstrapClaim,
-  type BootstrapClaimed,
 } from "../core/control/bootstrap-claim.ts"
 import {
   ENDPOINT_CELL_BYTES,
@@ -59,10 +58,13 @@ import {
 } from "./pipe/control.js"
 import { RECORD_MASK, high, low, pack, recordCounter, ticketOrder } from "./pipe/cursor-word.js"
 import {
-  type PipePublicationRegistry,
-  attachPipePublicationRegistry,
-  type PipePublicationRegistryHandle,
-} from "./pipe/registry.js"
+  PipeClosedBit,
+  type PipeEpollFifoOptions,
+  type PipeEpollReadiness,
+  WritableEdges,
+  closedSequence,
+} from "./pipe/epoll.js"
+import { type PipePublicationRegistry, attachPipePublicationRegistry } from "./pipe/registry.js"
 import {
   HEADER,
   WRITER_MASK_AT,
@@ -80,12 +82,17 @@ import {
   newPipeBuffer,
   pipeSpace,
 } from "./pipe/ring.js"
+import type {
+  PipeEndpointHandle,
+  PipeOptions,
+  PipeReservation,
+  PipeSharedHandle,
+} from "./pipe/handles.js"
 import {
   FIRST_USE,
   lifetimeOpen,
   lifetimeWord,
   servesUse,
-  type PipeBufferSource,
   type PipeCells,
   type PipeEndCells,
   type PipeParts,
@@ -107,85 +114,12 @@ export {
   type PoolLayout,
 } from "./pipe/ring.js"
 
-export interface PipeOptions extends BootstrapClaimed {
-  /** Each process owns one bounded ring. Capacity must be a power of two. */
-  capacity?: number
-  maxWriters?: number
-  maxReaders?: number
-  /** Share this word across a process service so one poll can wait on unrelated descriptors. */
-  wake?: Int32Array
-  /** Worker-created pipes leave relay ownership to the supervisor. */
-  relay?: "auto" | "manual"
-  /** Service-wide canonical cursors let an authorized killer revoke unknown descendant pipes. */
-  registry?: PipePublicationRegistry
-  /** Supervisor lifecycle callback after every reference/reservation is gone. */
-  onClosed?(): void
-  /** Guest stop/fatal check run before blocking in `PipeEndpoint.read`/`write`. */
-  checkActive?(): void
-  /** Nonconsuming signal-pending probe; interrupts blocking pipe read/write with `-EINTR`. */
-  interrupted?(): boolean
-  /** True when `wake` is the process directory wake word notified on job stop. */
-  sharedDirectoryWake?: boolean
-  /** Where a Worker that uses the buffers of its closed pipes again gets them. */
-  buffers?: PipeBufferSource
-  /** Realm-local accounting hook. Never placed in cloneable endpoint handles. */
-  allocateShared?: (length: number) => SharedArrayBuffer
-  /**
-   * Only this realm maps the pipe, so no page serves it to the kernel: its ends hand the kernel
-   * no ring and release their own references on close.
-   */
-  realmLocal?: boolean
-  /** How an automatic relay yields one task after its own progress. Defaults to
-   * setTimeout(0), which browsers clamp to 4 ms when nested; page relays pass a
-   * message-channel yield so a pipeline is not paced at 4 ms per write. */
-  relayYield?: () => Promise<void>
-  /**
-   * Writers may return after every writer has closed, as on a FIFO: the relay restarts a held
-   * reader's stopped delivery when one does. Without it, a stopped delivery is final.
-   */
-  reopenable?: boolean
-}
-/** Structured-cloneable capability. Transfer preserves one reference; forProcess/duplicate
- * reserve new references. Slot incarnations fence supported operations after reuse.
- */
-export interface PipeEndpointHandle extends BootstrapClaimed {
-  /** SAB wrappers change identity when cloned; this stable id identifies the underlying pipe. */
-  id: string
-  buffer: SharedArrayBuffer
-  capacity: number
-  maxWriters: number
-  maxReaders: number
-  wake: Int32Array
-  pid: number
-  mode: PipeDirection
-  slot: number
-  incarnation: number
-  lifetime: SharedArrayBuffer
-  /** Shared by every inherited/duplicated reference to this open description. */
-  fdflags: SharedArrayBuffer
-  /** Stable open-description id minted once per new `fdflags` cell and preserved on transfer. */
-  descriptionId?: string
-  registry?: PipePublicationRegistryHandle
-  /** Which of the buffer's pipes this is: a program uses the buffer of a closed pipe again. */
-  use: number
-}
-
-/**
- * One reference a spawn reserved on the child's ring before the child has a lifetime cell.
- * Plain data, so it crosses realms; whoever holds it consumes it once, by bind or release.
- */
-export interface PipeReservation {
-  readonly pipeId: string
-  readonly pid: number
-  readonly mode: PipeDirection
-  readonly slot: number
-  readonly incarnation: number
-}
-/** What every endpoint of one pipe shares: enough to reserve, bind and release its ends. */
-export type PipeSharedHandle = Pick<
+export type {
   PipeEndpointHandle,
-  "id" | "buffer" | "capacity" | "maxWriters" | "maxReaders" | "wake" | "registry" | "use"
->
+  PipeOptions,
+  PipeReservation,
+  PipeSharedHandle,
+} from "./pipe/handles.js"
 
 /** `PipeState.reserveHolder`: the home slot refuses a reopen for now; wait and try again. */
 export const REOPEN_REFUSED: unique symbol = Symbol("reopen refused")
@@ -217,16 +151,6 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
 const WRITER_MASK_BITS = 31
 const WRITER_MASK_OVERFLOW = 1 << WRITER_MASK_BITS
 
-const PIPE_CLOSED_GEN_MASK = 0x00ff_ffff
-const PIPE_CLOSED_GEN_SHIFT = 5
-const PipeClosedBit = {
-  DISPOSED: 1,
-  EOF: 2,
-  READER_HANGUP: 4,
-  HAS_READERS: 8,
-  HIDE_HANGUP: 0x1000_0000,
-} as const
-
 function writerIndex(mask: number): number {
   return WRITER_MASK_BITS - mathClz32(mask & -mask)
 }
@@ -255,8 +179,7 @@ export class PipeState {
   readonly reservationOwner: number
   private lastReader = 0
   private lastWriter?: Ring
-  /** The last `writableEdges`, and whether the next writable scan is one whatever happened. */
-  private readonly writeEdge = { count: 0, due: false, attempts: 0, consumed: 0 }
+  private readonly writableEdges = new WritableEdges()
   readonly checkActive?: () => void
   readonly interrupted?: () => boolean
   readonly sharedDirectoryWake: boolean
@@ -479,14 +402,13 @@ export class PipeState {
     let outSeq = 0
     const disposed = this.disposed
     const attempts = low(atomicsLoad(this.sequence, 0))
-    const gen = atomicsLoad(this.control, PipeControl.GENERATION) & PIPE_CLOSED_GEN_MASK
+    const gen = atomicsLoad(this.control, PipeControl.GENERATION)
     let bits = 0
     if (disposed) bits |= PipeClosedBit.DISPOSED
     if (this.eof()) bits |= PipeClosedBit.EOF
     if (this.readerHangup()) bits |= PipeClosedBit.READER_HANGUP
     if (this.hasReaders()) bits |= PipeClosedBit.HAS_READERS
-    const errHupSeq =
-      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
+    const errHupSeq = closedSequence(gen, bits, hideHangup)
 
     if (canRead) {
       const nbytes = this.readEpollBytes(disposed)
@@ -515,7 +437,7 @@ export class PipeState {
       })
       mask |= canRead ? writeMask & PollEvent.POLLOUT : writeMask
       // Not `hangup`: whether a watch hides it must not look like a change of the pipe.
-      outSeq = this.writableEdges((readers || rawHangup) && !anyFull, attempts, consumed)
+      outSeq = this.writableEdges.scan((readers || rawHangup) && !anyFull, attempts, consumed)
     }
 
     return { mask, inSeq, outSeq, errHupSeq }
@@ -552,26 +474,6 @@ export class PipeState {
       if (liveWriter && !ring.writable) anyFull = true
     }
     return { anyFull, consumed }
-  }
-
-  /**
-   * How many times a scan found the write end writable again. Linux wakes writers only when a read
-   * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled
-   * and drained between two scans was never seen full: bytes written to and read from it since the
-   * last edge stand for that. `attempts` and `consumed` were read before `writable`.
-   */
-  private writableEdges(writable: boolean, attempts: number, consumed: number): number {
-    const edge = this.writeEdge
-    if (!writable) {
-      edge.due = true
-      return edge.count
-    }
-    if (!edge.due && (attempts === edge.attempts || consumed === edge.consumed)) return edge.count
-    edge.due = false
-    edge.attempts = attempts
-    edge.consumed = consumed
-    edge.count = (edge.count + 1) | 0
-    return edge.count
   }
 
   private readerPending(ring: Ring): boolean {
@@ -1751,15 +1653,4 @@ export function attachPipeController(
   options: Pick<PipeOptions, "relay" | "onClosed" | "allocateShared" | "relayYield"> = {},
 ): PipeController {
   return new PipeController(options, handle)
-}
-
-export interface PipeEpollFifoOptions {
-  readonly hideHangup: boolean
-}
-
-export interface PipeEpollReadiness {
-  readonly mask: number
-  readonly inSeq: number
-  readonly outSeq: number
-  readonly errHupSeq: number
 }

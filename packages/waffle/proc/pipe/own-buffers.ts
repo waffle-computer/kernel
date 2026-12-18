@@ -153,13 +153,16 @@ export class OwnPipeBuffers implements PipeBufferSource {
   }
 }
 
+/** No `O_NONBLOCK`, `O_APPEND` or any other status flag. */
+const NO_STATUS_FLAGS = 0
+
 function newCells(allocate: (length: number) => SharedArrayBuffer): PipeEndCells {
   return { lifetime: allocate(ENDPOINT_CELL_BYTES), fdflags: allocate(ENDPOINT_CELL_BYTES) }
 }
 
 /** The end that takes the cells writes their lifetime word. */
 function clearFlags({ fdflags }: PipeEndCells): void {
-  atomicsStore(new Int32ArrayConstructor(fdflags), 0, 0)
+  atomicsStore(new Int32ArrayConstructor(fdflags), 0, NO_STATUS_FLAGS)
 }
 
 function sameLimits(left: PipeLimits, right: PipeLimits): boolean {

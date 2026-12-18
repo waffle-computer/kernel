@@ -20,7 +20,7 @@ import {
   typedArrayFill,
   typedArrayLength,
 } from "../intrinsics.ts"
-import type { PipeEndpointHandle, PipeOptions, PipeSharedHandle } from "../pipes.js"
+import type { PipeEndpointHandle, PipeOptions, PipeSharedHandle } from "./handles.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { NO_DEMAND, PipeErrno, RingRefs, allocatePipeBuffer } from "./control.js"
 import {

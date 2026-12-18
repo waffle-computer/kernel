@@ -6,7 +6,7 @@ import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import { UnprovenWorkers } from "./worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
-import { commandRootReleased } from "../command-owner.js"
+import { commandRootBuffers, commandRootReleased } from "../command-owner.js"
 import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
@@ -1673,16 +1673,4 @@ function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
     throw new Error("Shared-memory Preview 1 requires validated source bytes")
   }
   return undefined
-}
-
-function* commandRootBuffers(
-  root: WorkerProcessTransport,
-): Iterable<{ readonly label: "control" | "pipe-registry"; readonly buffer: SharedArrayBuffer }> {
-  yield { label: "control", buffer: root.directory }
-  if (root.commandTransfer) yield { label: "control", buffer: root.commandTransfer }
-  const data = root.data as
-    | { pipeRegistry?: { buffer: SharedArrayBuffer }; ttyTable?: { buffer: SharedArrayBuffer } }
-    | undefined
-  if (data?.pipeRegistry) yield { label: "pipe-registry", buffer: data.pipeRegistry.buffer }
-  if (data?.ttyTable) yield { label: "control", buffer: data.ttyTable.buffer }
 }

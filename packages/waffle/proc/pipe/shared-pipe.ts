@@ -6,13 +6,12 @@ import {
 } from "../intrinsics.ts"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { ENDPOINT_CELL_BYTES } from "./control.js"
+import type { PipeEpollFifoOptions, PipeEpollReadiness } from "./epoll.js"
 import {
   PipeState,
   REOPEN_REFUSED,
   type PipeEndpoint,
   type PipeEndpointHandle,
-  type PipeEpollFifoOptions,
-  type PipeEpollReadiness,
   type PipeOptions,
   type PipeReservation,
   type PipeSharedHandle,

@@ -7,11 +7,11 @@ import { ProcessError } from "../../core/control/errors.js"
 import {
   PipeErrno,
   type PipeEndpoint,
-  type PipeEpollReadiness,
   type PipeReservation,
   type PipeSharedHandle,
 } from "../../proc/pipes.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
+import type { PipeEpollReadiness } from "../../proc/pipe/epoll.js"
 import { SharedPipe } from "../../proc/pipe/shared-pipe.js"
 import type { FifoPipe, FifoReservation } from "../kernel/fifo.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"

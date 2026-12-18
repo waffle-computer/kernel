@@ -169,10 +169,11 @@ int main(int argc, char **argv) {
       REQUIRE(close(other) == 0);
       return write(end, "hello", 5) != 5;
     }
-    // Both ends stay open here, so the child is always inside a transfer when it dies.
+    // Both ends stay open here, so the child is always inside a transfer when it dies. A write into
+    // a nearly full pipe may take only part of the data.
     int reads = !strcmp(mode, "busy-read");
     for (;;) {
-      REQUIRE(write(other, data, sizeof data) == sizeof data);
+      REQUIRE(write(other, data, sizeof data) > 0);
       REQUIRE(!reads || read(end, data, sizeof data) > 0);
     }
   }
