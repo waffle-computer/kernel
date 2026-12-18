@@ -75,37 +75,40 @@ for (const [encoding, guard] of Object.entries(ENCODINGS)) {
   })
 }
 
-test("an embedder that swallows a nested guest's exit cannot keep the guest running", async () => {
-  let instance: WebAssembly.Instance | undefined
-  let swallowed: unknown
-  const wasi = host({
-    embedder: {
-      call() {
-        try {
-          ;(instance!.exports.leave as () => void)()
-        } catch (error) {
-          swallowed = error
-        }
-        return 0
+for (const [next, later] of [
+  ["calls the host again", `(drop (call $yield)) ${ranOn}`],
+  ["returns", ""],
+] as const)
+  test(`a guest whose embedder swallowed its exit keeps its status when it ${next}`, async () => {
+    let instance: WebAssembly.Instance | undefined
+    let swallowed: unknown
+    const wasi = host({
+      embedder: {
+        call() {
+          try {
+            ;(instance!.exports.leave as () => void)()
+          } catch (error) {
+            swallowed = error
+          }
+          return 0
+        },
       },
-    },
-  })
-  const guest = await launch(
-    wasi,
-    `(module ${preamble}
+    })
+    const guest = await launch(
+      wasi,
+      `(module ${preamble}
       (import "embedder" "call" (func $call (result i32)))
       ${memory}
       (func (export "leave") (call $exit (i32.const ${EXIT_CODE})))
       (func (export "_start")
         (drop (call $call))
-        (drop (call $yield))
-        ${ranOn}))`,
-  )
-  instance = guest.instance
-  expect(guest.run()).toBe(EXIT_CODE)
-  expect(swallowed).toBeInstanceOf(WebAssembly.RuntimeError)
-  expect(guest.ranOn()).toBe(0)
-})
+        ${later}))`,
+    )
+    instance = guest.instance
+    expect(guest.run()).toBe(EXIT_CODE)
+    expect(swallowed).toBeInstanceOf(WebAssembly.RuntimeError)
+    expect(guest.ranOn()).toBe(0)
+  })
 
 test("a guest's own trap, its own exceptions and an embedder's errors stay what they were", async () => {
   const embedderError = new Error("embedder")

@@ -6,13 +6,16 @@ import { Signal } from "../../proc/types.js"
 import {
   call,
   DROP,
+  END,
   guestModule,
   i32,
+  I32_EQ,
   signal,
   spawnImport,
   store,
   swallow,
   wait32,
+  when,
 } from "../threads-guest-module.js"
 import { createThreadRuntime } from "../threads-runtime-host.js"
 import { ThreadImageWorkers } from "../threads-runtime-images.js"
@@ -32,9 +35,9 @@ const PARKED = 80
 const IOVEC = 96
 const NREAD = 104
 const BUFFER = 112
+/** Where a dispatcher has `claim_signal` write the signal's `siginfo_t`. */
+const SIGINFO = 512
 const STDIN = 0
-/** How many signals a dispatcher can claim at once. */
-const SIGNAL_LIMIT = 64
 
 const Import = { SPAWN: 0, EXIT: 1, READ: 2, SIGNAL: 3, CLAIM_SIGNAL: 4 } as const
 const imports = [
@@ -59,9 +62,21 @@ const block = store(IOVEC, i32(BUFFER)).concat(
   call(Import.READ),
   DROP,
 )
-/** Takes the pending signal, then does `body`. */
-const dispatch = (body: number[]) =>
-  i32(SIGNAL_LIMIT).concat(call(Import.CLAIM_SIGNAL), DROP, body, i32(DispatchFlags.RAN))
+/** Runs no import of its own: only the checkpoints in the loop can end it. */
+const spin = signal(READY).concat([0x03, 0x40, 0x0c, 0, END])
+/** Takes the pending signal and leaves its number on the stack. */
+const claim = i32(SIGINFO).concat(call(Import.CLAIM_SIGNAL))
+/** SIGUSR1's handler lets signals in as libc does, then swallows what SIGUSR2's handler throws. */
+const nestedDispatch = when(
+  claim.concat(i32(Signal.SIGUSR2), [I32_EQ]),
+  exit(HANDLER_EXIT_CODE),
+).concat(
+  setSignal(0, RuntimeSignalMode.CRITICAL_EXIT),
+  swallow(setSignal(Signal.SIGUSR2, RuntimeSignalMode.RAISE)),
+  setSignal(Signal.SIGUSR2, RuntimeSignalMode.HANDLE),
+  runOn,
+  i32(DispatchFlags.RAN),
+)
 
 export interface SwallowingGuest {
   readonly name: string
@@ -105,7 +120,31 @@ export const swallowingGuests: readonly SwallowingGuest[] = [
     source: guestModule({
       imports,
       initial: setSignal(Signal.SIGUSR1, RuntimeSignalMode.HANDLE).concat(swallow(block), runOn),
-      dispatch: dispatch(exit(HANDLER_EXIT_CODE)),
+      dispatch: claim.concat(DROP, exit(HANDLER_EXIT_CODE), i32(DispatchFlags.RAN)),
+    }),
+    send: Signal.SIGUSR1,
+    exit: { kind: "exited", code: HANDLER_EXIT_CODE },
+  },
+  {
+    name: "an exit in a signal handler that interrupts a loop",
+    source: guestModule({
+      imports,
+      initial: setSignal(Signal.SIGUSR1, RuntimeSignalMode.HANDLE).concat(swallow(spin), runOn),
+      dispatch: claim.concat(DROP, exit(HANDLER_EXIT_CODE), i32(DispatchFlags.RAN)),
+    }),
+    send: Signal.SIGUSR1,
+    exit: { kind: "exited", code: HANDLER_EXIT_CODE },
+  },
+  {
+    name: "an exit in a handler that ran inside another handler",
+    source: guestModule({
+      imports,
+      initial: setSignal(Signal.SIGUSR1, RuntimeSignalMode.HANDLE).concat(
+        setSignal(Signal.SIGUSR2, RuntimeSignalMode.HANDLE),
+        swallow(block),
+        runOn,
+      ),
+      dispatch: nestedDispatch,
     }),
     send: Signal.SIGUSR1,
     exit: { kind: "exited", code: HANDLER_EXIT_CODE },

@@ -1,4 +1,4 @@
-import { workerWrites } from "../proc/intrinsics/core.js"
+import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
@@ -48,6 +48,7 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
+import { forgetHandlerError } from "./control/handler-error.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
@@ -424,7 +425,7 @@ export class Wasi {
     try {
       return reopenFd(this.state, fd >>> 0, oflags, fdflags, base, 0n, out)
     } catch (error) {
-      if (error instanceof FilesystemError) return error.errno
+      if (isInstance(error, FilesystemError)) return error.errno
       throw error
     }
   }
@@ -470,10 +471,12 @@ export class Wasi {
     this[resumeCommand]()
     try {
       run()
+      // A guest that left keeps its exit, even when JavaScript swallowed the trap and it returned.
+      this.exit.enter()
       return null
     } catch (err) {
       const reason = this.exit.reason(err)
-      if (reason instanceof WasiExit) return reason.code
+      if (isInstance(reason, WasiExit)) return reason.code
       throw reason
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
@@ -609,10 +612,11 @@ export class Wasi {
     const { exit } = this
     const fn = resolved as (...args: unknown[]) => unknown
     const runtimeProc = imp.module === WasmImportModule.RuntimeProc
-    // A fatal checkpoint reports through its result, which then traps.
-    if (runtimeProc && imp.name === WASM_FATAL_IMPORT) return resolved
-    if (!guard || (runtimeProc && imp.name === WasmForkImport.Restore))
-      return linked ? resolved : exit.boundary(fn)
+    // Both check for themselves. A checkpoint reports a fatal signal through its result, but it
+    // also runs signal handlers, and a handler can exit.
+    const selfGuarded =
+      runtimeProc && (imp.name === WasmForkImport.Restore || imp.name === WASM_FATAL_IMPORT)
+    if (!guard || selfGuarded) return linked ? resolved : exit.boundary(fn)
     const refuse = (result: unknown) => {
       if (typeof result === "number" && result < 0) this.opts.checkRefusal?.()
       return result
@@ -648,6 +652,7 @@ export class Wasi {
   private wrap(name: string, fn: (...args: never[]) => number | void) {
     const trace = this.opts.trace
     const call = (args: never[]) => {
+      forgetHandlerError()
       const outer = this.inImport
       this.inImport = true
       try {

@@ -377,7 +377,12 @@ const FIREFOX_OUT_OF_MEMORY = "out of memory"
 export function isFailedAllocation(error: unknown): boolean {
   if (error === FIREFOX_OUT_OF_MEMORY) return true
   if (typeof error !== "object" || error === null) return false
-  return objectGetPrototypeOf(error) === rangeErrorPrototype
+  try {
+    return objectGetPrototypeOf(error) === rangeErrorPrototype
+  } catch {
+    // A revoked proxy refuses even this read. It is no failed allocation.
+    return false
+  }
 }
 /** The native byte length of a genuine non-shared ArrayBuffer, or undefined for anything else. */
 export function arrayBufferLength(value: unknown): number | undefined {

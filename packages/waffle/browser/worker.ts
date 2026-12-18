@@ -162,6 +162,7 @@ import {
   Int32ArrayConstructor,
   typedArrayLength,
   typedArrayBuffer,
+  isInstance,
   reflectApply,
   SetConstructor,
 } from "../proc/intrinsics.ts"
@@ -788,10 +789,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     )
   }
   const terminalResult = (error: unknown): { code: number; signal?: number } | null => {
-    if (error instanceof WasiExit) return { code: error.code }
+    if (isInstance(error, WasiExit)) return { code: error.code }
     const signal =
-      error instanceof RuntimeWorkerSignal ||
-      (processSignalExit && error instanceof processSignalExit)
+      isInstance(error, RuntimeWorkerSignal) ||
+      (processSignalExit && isInstance(error, processSignalExit))
         ? error.signal
         : executor.terminalSignal?.(error)
     return signal === undefined ? null : { code: 128 + signal, signal }
