@@ -170,7 +170,7 @@ import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
-import { writeAll } from "../core/chunks.js"
+import { writeAll } from "../core/wasi/chunks.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,

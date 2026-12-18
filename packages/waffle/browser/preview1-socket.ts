@@ -12,7 +12,7 @@ import {
   RIGHT_SOCK_SHUTDOWN,
   RIGHT_SOCK_ACCEPT,
 } from "../core/rights.js"
-import { writeAll } from "../core/chunks.js"
+import { writeAll } from "../core/wasi/chunks.js"
 import type { DescriptorTable, Readiness, Stream } from "../core/descriptors.js"
 import { Riflags, type StreamReceive } from "../core/sock-flags.js"
 import { NetHost } from "./net/host.js"
