@@ -280,6 +280,7 @@ export const enforcedModules = [
   "proc/pipe/cursor-word.ts",
   "proc/pipe/delivery.ts",
   "proc/pipe/epoll.ts",
+  "proc/pipe/handles.ts",
   "proc/pipe/own-buffers.ts",
   "proc/pipe/registry.ts",
   "proc/pipe/reuse.ts",

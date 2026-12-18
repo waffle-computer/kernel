@@ -157,7 +157,7 @@ export interface PipeLayout {
 }
 export type PipeLimits = Pick<PipeSharedHandle, "capacity" | "maxWriters" | "maxReaders">
 /** Deterministic layout from the handle's capacity and slot counts. */
-export function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): PipeLayout {
+function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): PipeLayout {
   const pageBytes = mathMin(PAGE_LIMIT, capacity),
     pages = capacity / pageBytes
   const recordPage = mathMin(RECORD_PAGE_LIMIT, records(capacity)),
