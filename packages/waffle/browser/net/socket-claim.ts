@@ -16,6 +16,8 @@ import { NET_WORD_DESC_ID, NET_WORD_FD, NET_WORD_INCARNATION } from "./socket-la
 export interface ClaimedSocket {
   readonly endpoint: KernelSocketEndpoint
   readonly snapshot: SharedSlotSnapshot
+  /** Keep the socket open until `release`, for a send that moved some bytes. */
+  holdForSend(): void
   release(): void
 }
 
@@ -79,13 +81,18 @@ export function claimLaneSocket(
     return { error: EBADF }
   }
   let released = false
+  let endSend: (() => void) | undefined
   return {
     endpoint,
     snapshot: snap,
+    holdForSend: () => {
+      endSend ??= endpoint.holdForSend()
+    },
     release: () => {
       if (released) return
       released = true
       unpinSharedSlot(pinWords, lane.pinIndex)
+      endSend?.()
     },
   }
 }

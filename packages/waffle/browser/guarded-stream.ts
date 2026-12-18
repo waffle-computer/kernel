@@ -19,6 +19,7 @@ const GuardedStreamMethod = objectFreeze({
   WRITE: "write",
   TRY_READ: "tryRead",
   TRY_WRITE: "tryWrite",
+  WRITE_WHOLE: "writeWhole",
   READINESS: "readiness",
   RECV: "recv",
   SHUTDOWN: "shutdown",
@@ -31,6 +32,7 @@ function guardsAdmission(key: PropertyKey): boolean {
     key === GuardedStreamMethod.WRITE ||
     key === GuardedStreamMethod.TRY_READ ||
     key === GuardedStreamMethod.TRY_WRITE ||
+    key === GuardedStreamMethod.WRITE_WHOLE ||
     key === GuardedStreamMethod.READINESS ||
     key === GuardedStreamMethod.RECV ||
     key === GuardedStreamMethod.SHUTDOWN ||
