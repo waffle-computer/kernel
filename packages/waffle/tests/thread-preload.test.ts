@@ -32,6 +32,13 @@ const sequentialSource = guestModule({
   initial: wait32(FIRST).concat(spawn, wait32(SECOND), spawn, wait32(FINISH)),
 })
 
+/** Both threads run at once, so the second can't take the first one's Worker. */
+const overlappingSource = guestModule({
+  imports: [spawnImport],
+  initial: wait32(FIRST).concat(spawn, wait32(SECOND), spawn, wait32(FINISH)),
+  secondary: wait32(HOLD),
+})
+
 const concurrentFullSource = guestModule({
   imports: [spawnImport],
   initial: wait32(FIRST).concat(
@@ -71,22 +78,23 @@ async function withThreadProgram(
 test(
   "only a secondary image takes the spare and the last process exit stops its replacement",
   async () => {
-    await withThreadProgram(sequentialSource, async (images, runtime) => {
+    await withThreadProgram(overlappingSource, async (images, runtime) => {
       const command = runtime.spawn("/bin/spare")
       void command.result.catch(() => {})
       await until(() => images.images.size === 1)
       expect(images.preloads.size).toBe(0)
       images.signal(FIRST)
-      await until(() => images.retired(2))
+      await until(() => images.started.has(2))
       expect(images.preloads.size).toBe(1)
       const spare = Array.from(images.preloads.keys())[0]!
       expect(images.preloads.get(spare)).toEqual({ type: THREAD_PRELOAD })
       expect(images.images.has(spare)).toBe(false)
       images.signal(SECOND)
-      await until(() => images.retired(3))
+      await until(() => images.started.has(3))
       expect(images.tids.get(spare)).toBe(3)
       const replacements = Array.from(images.preloads.keys()).filter((w) => !images.images.has(w))
       expect(replacements.length).toBeGreaterThanOrEqual(1)
+      images.signal(HOLD)
       images.signal(FINISH)
       expect((await command.result).exit?.code).toBe(0)
       for (const unused of replacements) expect(images.closed.has(unused)).toBe(true)

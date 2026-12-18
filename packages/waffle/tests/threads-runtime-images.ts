@@ -43,8 +43,10 @@ export class ThreadImageWorkers {
   /** Thread ids whose Worker proved them over; the Worker may then run another thread. */
   readonly ended = new Set<number>()
   /** Every thread start the page posted, in order. One Worker can be in it more than once. */
-  readonly launches: { readonly worker: Worker; readonly request: Partial<RuntimeWorkerRequest> }[] =
-    []
+  readonly launches: {
+    readonly worker: Worker
+    readonly request: Partial<RuntimeWorkerRequest>
+  }[] = []
   /** Every native memory an image Worker received; a process maps exactly one. */
   readonly memories = new Set<WebAssembly.Memory>()
   /** Each image's park lane, which holds its job-stop acknowledgement. */

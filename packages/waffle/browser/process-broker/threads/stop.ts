@@ -212,7 +212,7 @@ export function stopThreadWorker(
   worker.ended.resolve(false)
   // An end that began finishes first: everything of the thread is freed there, once.
   const stop = worker.ending
-    ? () => stopEndedWorker(main, worker, worker.ending!)
+    ? () => stopEndedWorker(worker, worker.ending!)
     : () => stopRunningWorker(host, main, worker, thread!)
   worker.stopping ??= stop().finally(() => workerLeft(main, worker))
   thread?.stopBegan.resolve()
@@ -221,7 +221,6 @@ export function stopThreadWorker(
 
 /** Stop a Worker whose thread ended, or is ending, on its own proof. */
 async function stopEndedWorker(
-  main: RuntimeChild,
   { alias, charges, image }: ThreadWorkerRecord,
   ending: Promise<void>,
 ): Promise<void> {

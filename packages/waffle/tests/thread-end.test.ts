@@ -91,21 +91,20 @@ function threadBuffers(): SharedArrayBuffer[] {
 
 describe("a thread that returned", () => {
   test(
-    "ends before its Worker exits, and that Worker never writes to its buffers again",
+    "never writes to its buffers again, though its Worker lives on",
     async () => {
       const { command, worker } = await waitingThread()
-      const termination = holdTermination(worker)
+      const service = await launch.program.runtime.processes()
       launch.images.signal(NEVER)
-      await eventually(termination.asked, true)
+      await eventually(() => service.isIdleWorker(worker), true)
       const views = threadBuffers().map((buffer) => new Uint8Array(buffer))
       expect(views.length).toBeGreaterThanOrEqual(5)
       for (const view of views) view.fill(PATTERN)
       await Bun.sleep(QUIET_MS)
       expect(launch.images.closed.has(worker)).toBe(false)
       for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
-      termination.release()
-      await eventually(() => launch.images.closed.has(worker), true)
       await finish(command)
+      for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
     },
     TEST_CAP_MS,
   )
@@ -114,16 +113,19 @@ describe("a thread that returned", () => {
     "keeps its bytes charged until its Worker exits",
     async () => {
       const { command, worker } = await waitingThread()
+      const service = await launch.program.runtime.processes()
       const termination = holdTermination(worker)
       const charged = () => launch.program.runtime.sharedMemory.snapshot().reservedBytes
       const running = charged()
       launch.images.signal(NEVER)
-      await eventually(termination.asked, true)
+      await eventually(() => service.isIdleWorker(worker), true)
       await Bun.sleep(QUIET_MS)
       expect(charged()).toBeGreaterThanOrEqual(running)
+      launch.images.signal(GO)
+      await eventually(termination.asked, true)
       termination.release()
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
       await eventually(() => charged() < running, true)
-      await finish(command)
     },
     TEST_CAP_MS,
   )
@@ -141,9 +143,9 @@ describe("a thread that returned", () => {
         launch.images.signal(NEVER)
         await eventually(() => held !== undefined, true)
         expect(launch.images.stopped.has(worker)).toBe(false)
+        expect(ended).not.toHaveBeenCalled()
         held!()
-        await eventually(() => launch.images.stopped.has(worker), true)
-        expect(ended).toHaveBeenCalledTimes(1)
+        await eventually(() => ended.mock.calls.length, 1)
       } finally {
         ended.mockRestore()
       }
