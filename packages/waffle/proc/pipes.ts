@@ -838,7 +838,7 @@ export class PipeState {
       const ring = rings[slot]!
       const owner = ring.owner
       if (owner === -pid) throw new Error("pipe process reservation is in progress")
-      const own = owner === pid ? this.claimOwn(ring, pid) : undefined
+      const own = owner === pid ? this.claimOwn(ring, pid, mode) : undefined
       if (own !== undefined) {
         selected = slot
         incarnation = own
@@ -980,21 +980,28 @@ export class PipeState {
       if (source.owner > 0) source.bind(pid, RingBindKind.CONSUMED)
     })
   }
-  private claimOwn(ring: Ring, pid: number): number | undefined {
+  /**
+   * `pid`'s own ring at its current incarnation, or at a new one when `pid`'s last release froze
+   * the ring: the kernel holds a pipe end again each time a message carries it. `undefined` when
+   * the ring cannot be claimed now.
+   */
+  private claimOwn(ring: Ring, pid: number, mode: PipeDirection): number | undefined {
     const { incarnation, mode: section } = ring.enterCurrent(this.reservationOwner)
     try {
       if (ring.owner !== pid) return undefined
-      this.addReference(ring)
-      return incarnation
+      if (this.addReference(ring)) return incarnation
     } finally {
       ring.leave(section)
     }
+    return this.reclaim(ring, pid, mode, this.refreezeHolder)
   }
-  private addReference(ring: Ring): void {
+  /** One more reference on a live ring; `false` when its last one was released. */
+  private addReference(ring: Ring): boolean {
     for (;;) {
       const refs = ring.references
-      if (refs <= 0) throw new Error("pipe endpoint is closed")
-      if (atomicsCompareExchange(ring.refs, 0, refs, refs + 1) === refs) return
+      if (refs < 0) throw new Error("pipe process is revoked")
+      if (refs === 0) return false
+      if (atomicsCompareExchange(ring.refs, 0, refs, refs + 1) === refs) return true
     }
   }
   private claimFresh(ring: Ring, pid: number, mode: PipeDirection, slot: number): boolean {
@@ -1014,7 +1021,12 @@ export class PipeState {
       ring.releaseReservation(reservation)
     }
   }
-  private reclaim(ring: Ring, pid: number, mode: PipeDirection): number | undefined {
+  private reclaim(
+    ring: Ring,
+    pid: number,
+    mode: PipeDirection,
+    failed = this.abandon,
+  ): number | undefined {
     const owner = ring.owner
     const epoch = atomicsLoad(ring.epoch, 0)
     const incarnation = incarnationOf(low(epoch))
@@ -1031,7 +1043,7 @@ export class PipeState {
     const reservation = ring.beginReservation(this.reservationOwner, pid)
     if (reservation === undefined) return undefined
     try {
-      return this.reclaimReserved(ring, owner, incarnation, pid, mode, this.abandon)
+      return this.reclaimReserved(ring, owner, incarnation, pid, mode, failed)
     } finally {
       ring.releaseReservation(reservation)
     }

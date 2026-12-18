@@ -14,6 +14,7 @@ const { PipeController, PipePublicationRegistry, SharedPipe, pipeRingOffset } = 
 type PipeController = ProductionPipeController
 type Endpoint = ReturnType<PipeController["retain"]>
 
+const GUEST = 7
 const PAUSE = hooks.pipePause
 const controllers: PipeController[] = []
 afterEach(() => {
@@ -302,4 +303,43 @@ test("a cancelled reopen gives up while the slot refuses it", async () => {
   const pending = fifo.shared.reopenHolderSlot(HOLDER, PipeDirection.READ, controller.signal)
   controller.abort(new Error("cancelled"))
   expect(pending).rejects.toThrow("cancelled")
+})
+
+// The kernel also holds each pipe end a socket message carries, on a pipe that the process still
+// reserves on. A message that is gone must leave the end sendable again.
+for (const mode of [PipeDirection.WRITE, PipeDirection.READ]) {
+  test(`a process reserves the ${mode} end again after its last release`, async () => {
+    const pipe = new PipeController({ relay: "manual", capacity: 64 })
+    controllers.push(pipe)
+    const shared = new SharedPipe(pipe.sharedHandle())
+    const fifo = { pipe, shared }
+    const bind = (pid: number, end: PipeDirection) =>
+      pipe.bind(shared.reserve(pid, end), cell(), cell())
+    const reader = bind(GUEST, PipeDirection.READ)
+    const writer = bind(GUEST, PipeDirection.WRITE)
+    const slots = new Set<number>()
+    for (let round = 0; round < 2 * shared.ringCount(mode); round++) {
+      const held = bind(HOLDER, mode)
+      slots.add(held.handle().slot)
+      const [from, to] = mode === PipeDirection.WRITE ? [held, reader] : [writer, held]
+      write(from, "a")
+      expect(receive(fifo, to, "a")).toBe("a")
+      held.close()
+    }
+    expect(slots.size).toBe(1)
+    write(writer, "b")
+    expect(receive(fifo, reader, "b")).toBe("b")
+    writer.close()
+    expect(settledRead(fifo, reader)).toBe(0)
+  })
+}
+
+test("a revoked process never reserves again", () => {
+  const pipe = new PipeController({ relay: "manual", capacity: 64 })
+  controllers.push(pipe)
+  const shared = new SharedPipe(pipe.sharedHandle())
+  shared.reserve(GUEST, PipeDirection.READ)
+  shared.reserve(HOLDER, PipeDirection.WRITE)
+  pipe.revoke(HOLDER)
+  expect(() => shared.reserve(HOLDER, PipeDirection.WRITE)).toThrow("pipe process is revoked")
 })
