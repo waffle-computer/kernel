@@ -1,6 +1,7 @@
 import { totalLength, writeAll } from "./chunks.js"
 import { EAGAIN, ENOTSUP, EPIPE } from "../control/errno.js"
-import type { Descriptor, DescriptorTable, Stream } from "../descriptors.js"
+import type { Descriptor, DescriptorTable } from "../descriptors.js"
+import type { Stream } from "./stream.js"
 import { FDFLAG_NONBLOCK } from "../fd-flags.js"
 import type { FileSystem } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"

@@ -1,7 +1,8 @@
 import { EBADF, ESTALE } from "../control/errno.js"
 import { leftHandler } from "../control/handler-error.js"
 import { descriptorHandle } from "../descriptor-binding.js"
-import type { Descriptor, DescriptorTable, HoldWhile, Stream } from "../descriptors.js"
+import type { Descriptor, DescriptorTable } from "../descriptors.js"
+import type { HoldWhile, Stream } from "./stream.js"
 import { FilesystemError, type FileHandle, type FileSystem } from "../filesystem.js"
 import { DescriptorSlotChanged } from "../relay/endpoint.js"
 
