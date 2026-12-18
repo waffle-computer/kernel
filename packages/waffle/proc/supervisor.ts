@@ -1,6 +1,6 @@
 import { omittedOr } from "../core/control/omitted.js"
 import { admitProcessObservation } from "./observation.js"
-import { wakeDirectory, type DirectoryHandle } from "./directory.js"
+import { wakeDirectory, type DirectoryHandle, type WaitedProcess } from "./directory.js"
 import {
   canProbeJobTarget,
   canProbeTarget,
@@ -111,13 +111,19 @@ import { NodeKinds } from "../core/node-kinds.js"
 
 export type { RootProcessOptions, SupervisorOptions }
 
+/**
+ * Observe a child, or with `consume` claim its collection. Returns the CPU time that the claim
+ * credited to the parent, in microseconds, or null if the child was already collected.
+ */
+type ChildAccessCheck = (pid: number, consume: boolean) => number | null
+
 /** Responsive control plane. launch must hand execution to a worker, never run a guest inline. */
 export class ProcessSupervisor {
   readonly table: ProcessTable
   private readonly options: SupervisorOptions
   private readonly jobReadiness = new Set<(job: number) => boolean>()
   private readonly jobReapListeners = new Set<(job: number) => void>()
-  private readonly childAccess = new Set<(pid: number, consume: boolean) => boolean>()
+  private readonly childAccess = new Set<ChildAccessCheck>()
   private readonly jobReapClaims = new Set<(job: number) => boolean>()
   private readonly retirement: ProcessRetirement
   private readonly accesses: SupervisorExecAccess
@@ -303,7 +309,7 @@ export class ProcessSupervisor {
     }
   }
   /** Shared adapters observe retained child authority or atomically claim its collection. */
-  registerChildAccess(check: (pid: number, consume: boolean) => boolean): () => void {
+  registerChildAccess(check: ChildAccessCheck): () => void {
     this.childAccess.add(check)
     return () => {
       this.childAccess.delete(check)
@@ -782,6 +788,8 @@ export class ProcessSupervisor {
     pid: number,
     staged: {
       caller?: ExecCaller
+      /** The caller's CPU time; a caller without a CPU clock leaves none. */
+      threadCpuMicros: number
       request: ExecRequest
       bindsBeforeSeal?: boolean
       populate(): Promise<string | null | undefined>
@@ -833,6 +841,7 @@ export class ProcessSupervisor {
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
       caller: staged.caller,
+      threadCpuMicros: staged.threadCpuMicros,
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
         staged.install()
@@ -933,6 +942,7 @@ export class ProcessSupervisor {
         replacement.image.generation,
         resolved,
         replacement.caller,
+        replacement.threadCpuMicros,
       )
       replacement.admission = admission
       if (this.retirement.hasProcessSibling(record.pid))
@@ -1273,7 +1283,7 @@ export class ProcessSupervisor {
             throw error
           }
         },
-        reap: (pid) => this.reap(parentPid, pid),
+        reap: (pid) => this.collect(parentPid, pid),
       },
       parentPid,
       idtype,
@@ -1340,11 +1350,14 @@ export class ProcessSupervisor {
     return new Promise((resolve) => record.waiters.add(resolve))
   }
   reap(parentPid: number, pid: number): ProcessExit {
+    return this.collect(parentPid, pid).exit
+  }
+  private collect(parentPid: number, pid: number): WaitedProcess {
     const record = this.child(parentPid, pid)
     if (!record.result) throw new ProcessError(ProcessErrno.AGAIN, "child has not exited")
-    this.checkChildAccess(pid, true)
+    const cpuMicros = this.checkChildAccess(pid, true)
     this.table.remove(pid)
-    return record.result
+    return { exit: record.result, cpuMicros }
   }
   private child(parentPid: number, pid: number): ProcessRecord {
     const record = this.table.get(pid)
@@ -1353,12 +1366,18 @@ export class ProcessSupervisor {
     this.checkChildAccess(pid, false)
     return record
   }
-  private checkChildAccess(pid: number, consume: boolean): void {
+  /** Returns the CPU time that a consuming check credited to the parent, in microseconds. */
+  private checkChildAccess(pid: number, consume: boolean): number {
+    let credited = 0
     for (const check of this.childAccess) {
-      if (check(pid, consume)) continue
-      this.table.remove(pid)
-      throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      const cpuMicros = check(pid, consume)
+      if (cpuMicros === null) {
+        this.table.remove(pid)
+        throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      }
+      credited += cpuMicros
     }
+    return credited
   }
   onChildExit(listener: (event: ChildExitEvent) => void): () => void {
     return this.retirement.onChildExit(listener)
