@@ -620,7 +620,7 @@ export class DiskfsDriver implements FilesystemDriver {
       faultRollbackPending: () => this.faultRollbackPending,
       assertSyncable: () => this.assertSyncable(),
       durableReceipt: () => this.durableReceipt(),
-      rollbackIfFaulted: () => this.rollbackIfFaulted(),
+      settleFault: () => this.settleFault(),
       startCommit: () => this.startCommit(),
       runSerializedCommit: (fn) => this.runSerializedCommit(fn),
     }
@@ -1077,8 +1077,19 @@ export class DiskfsDriver implements FilesystemDriver {
     }
   }
 
+  /** Take note of a fault the disk latched. */
   private syncDiskFault(): void {
-    if (this.disk.faulted) this.publicationFaulted = true
+    if (this.disk.faulted && !this.publicationFaulted) this.noteFault()
+  }
+
+  /**
+   * Nothing can be saved anymore. A read, an entry check or a landing root may find that with no turn
+   * of the chain around it, so ask for one to take back what did not land.
+   */
+  private noteFault(): void {
+    this.publicationFaulted = true
+    this.faultRollbackPending = true
+    void this.runSerializedCommit(() => this.settleFault())
   }
 
   /** Entry check for a new operation: also refuses operations once release has begun. */
@@ -1288,8 +1299,8 @@ export class DiskfsDriver implements FilesystemDriver {
     this.activeStages.clear()
   }
 
-  /** After a turn that met a fault, such as a lost disk: nothing that did not land stays readable. */
-  private async settleFailedTurn(): Promise<void> {
+  /** On the chain, after a fault such as a lost disk: nothing that did not land stays readable. */
+  private async settleFault(): Promise<void> {
     if (!this.faultRollbackPending) return
     if (this.barrier) await this.whenBarrierSettled()
     this.rollbackIfFaulted()
@@ -1341,7 +1352,6 @@ export class DiskfsDriver implements FilesystemDriver {
       return result
     } catch (err) {
       this.syncDiskFault()
-      if (this.publicationFaulted) this.faultRollbackPending = true
       this.roots = savedRoots
       this.nextIno = savedNextIno
       this.nextIncarnation = savedNextInc
@@ -1368,7 +1378,7 @@ export class DiskfsDriver implements FilesystemDriver {
     const settle = () => this.gcSchedule?.collectIfDue()
     // Runs ahead of the caller's own handler, so it reads nothing a fault took back, unless a root
     // is still being published: what it holds stays readable until that barrier settles.
-    const settleFailure = () => this.settleFailedTurn().then(settle)
+    const settleFailure = () => this.settleFault().then(settle)
     this.commitChain = res.then(settle, settleFailure)
     return res
   }
@@ -1654,8 +1664,7 @@ export class DiskfsDriver implements FilesystemDriver {
     try {
       await publishDiskfsCommitRootBarrier(this.disk, this.commitSequence, root)
     } catch (err) {
-      this.publicationFaulted = true
-      this.faultRollbackPending = true
+      this.noteFault()
       this.barrier = undefined
       barrier.epoch.reject(err)
       return

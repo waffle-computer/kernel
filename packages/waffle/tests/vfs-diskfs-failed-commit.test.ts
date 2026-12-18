@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
+import type { DiskfsOpenOptions } from "../vfs/diskfs/engine.js"
 import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
@@ -46,8 +47,8 @@ interface Volume {
   close(): Promise<void>
 }
 
-async function open(disk: FaultingMemoryDisk, maxBlocks?: bigint): Promise<Volume> {
-  const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
+async function open(disk: FaultingMemoryDisk, options: DiskfsOpenOptions = {}): Promise<Volume> {
+  const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, ...options })
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver })
   const root = await engine.openRoot("/")
@@ -384,7 +385,7 @@ test.each([
 /** A volume whose last commit found no room, with a saved file's revision pinned. */
 async function failedCommitUnderRevision(maxBlocks?: bigint) {
   const disk = new FullDisk()
-  const volume = await open(disk, maxBlocks)
+  const volume = await open(disk, { maxBlocks })
   await write(volume.root, "pinned", 1)
   await volume.root.sync()
   const revision = await volume.root.openRevision("pinned")
@@ -436,9 +437,10 @@ test.each([
   await close()
 })
 
-/** Fails for good at the next block write once told to. */
+/** Fails for good at the next block write, or read, once told to. */
 class BreakingDisk extends FaultingMemoryDisk {
   breaks = false
+  readsBreak = false
   faulted = false
   /** Publishing a root waits for this. */
   hold: Promise<void> | undefined
@@ -450,6 +452,15 @@ class BreakingDisk extends FaultingMemoryDisk {
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
     if (!this.breaks) return super.writeBatch(items)
+    this.break()
+  }
+
+  override async read(...args: Parameters<FaultingMemoryDisk["read"]>): Promise<void> {
+    if (!this.readsBreak) return super.read(...args)
+    this.break()
+  }
+
+  private break(): never {
     this.faulted = true
     throw new VfsErrnoError(Errno.EIO, "the disk broke")
   }
@@ -490,6 +501,76 @@ test("a disk that breaks while a root is being published keeps what that root ho
   publishing.resolve()
   await syncing
   await rolledBack
+  expect(await names(root)).toEqual(["published"])
+  await root.close()
+  await driver.release()
+})
+
+test.each([
+  {
+    finder: "a read",
+    find: async (root: VfsRootedFilesystem, disk: BreakingDisk) => {
+      disk.readsBreak = true
+      await root.readFile("unsaved")
+    },
+  },
+  {
+    finder: "the next sync",
+    find: async (root: VfsRootedFilesystem, disk: BreakingDisk) => {
+      disk.faulted = true
+      await root.sync()
+    },
+  },
+  {
+    finder: "the next write",
+    find: async (root: VfsRootedFilesystem, disk: BreakingDisk) => {
+      disk.faulted = true
+      await write(root, "b", 1)
+    },
+  },
+])("a broken disk that $finder finds takes unsaved writes back", async ({ find }) => {
+  const disk = new BreakingDisk()
+  // Keeps one block, so reading the file has to ask the disk.
+  const { driver, root } = await open(disk, { dataCacheLimit: 1 })
+  await write(root, "a", 2)
+  await root.sync()
+  await root.rename("a", "unsaved")
+  let rollbacks = 0
+  const rolledBack = new Promise<void>((resolve) =>
+    driver.onRollback(() => {
+      rollbacks++
+      resolve()
+    }),
+  )
+  await expect(find(root, disk)).rejects.toMatchObject({ errno: Errno.EIO })
+  await rolledBack
+  // A fault is for good, though this disk can be read again to see what is left.
+  disk.readsBreak = false
+  expect(await names(root)).toEqual(["a"])
+  await expect(root.sync()).rejects.toMatchObject({ errno: Errno.EIO })
+  await root.close()
+  await driver.release()
+  expect(rollbacks).toBe(1)
+})
+
+test("a broken disk found while a root is being published keeps what that root holds", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const rolledBack = new Promise<void>((resolve) => driver.onRollback(resolve))
+  const publishing = Promise.withResolvers<void>()
+  disk.hold = publishing.promise
+  await root.rename("a", "published")
+  const syncing = root.sync()
+  await root.rename("published", "unsaved")
+  const later = accepted(root.sync()).catch((error: VfsErrnoError) => error.errno)
+  disk.faulted = true
+  await expect(root.sync()).rejects.toMatchObject({ errno: Errno.EIO })
+  publishing.resolve()
+  await syncing
+  await rolledBack
+  expect(await later).toBe(Errno.EIO)
   expect(await names(root)).toEqual(["published"])
   await root.close()
   await driver.release()
