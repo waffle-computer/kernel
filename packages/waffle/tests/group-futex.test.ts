@@ -698,11 +698,13 @@ test("unsigned high-address snapshots and both widths use an i32 byte location a
   let byteLength = 0x100000000
   const restoreBuffer = replaceNativeProperty(memory, "buffer", { get: () => ({ byteLength }) })
   const realInt32 = globalThis.Int32Array
-  globalThis.Int32Array = new Proxy(realInt32, { construct: () => new realInt32(1) })
-  Atomics.notify = (_view, index) => {
-    locations.push(index)
-    return 0
-  }
+  globalThis.Int32Array = new Proxy(realInt32, {
+    construct(_target, [, address]: [unknown, number]) {
+      locations.push(address)
+      return new realInt32(1)
+    },
+  })
+  Atomics.notify = () => 0
   try {
     for (const width of [4, 8]) {
       Atomics.store(f.cells, WAIT_ADDR, 0x80000000)
@@ -710,7 +712,7 @@ test("unsigned high-address snapshots and both widths use an i32 byte location a
       Atomics.store(f.cells, WAIT_EPOCH, 1)
       Reflect.apply(Reflect.get(owner, "closeWait"), owner, [f.cells])
     }
-    expect(locations).toEqual([0x20000000, 0x20000000])
+    expect(locations).toEqual([0x80000000, 0x80000000])
     byteLength = 64
     Reflect.apply(Reflect.get(owner, "closeWait"), owner, [f.cells])
     expect(locations).toHaveLength(2)

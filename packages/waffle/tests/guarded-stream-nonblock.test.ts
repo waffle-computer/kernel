@@ -130,3 +130,25 @@ test("unrelated guarded writes retain Proxy receiver semantics and cleanup keeps
   expect(() => guarded.read([])).toThrow(WasiExit)
   expect(() => guarded.close!()).not.toThrow()
 })
+
+test("a revoked guarded stream refuses a ready transfer", () => {
+  let active = true
+  const moved: string[] = []
+  const stream: Stream = {
+    kind: "terminal",
+    read: () => 0,
+    write: () => 0,
+    readReady: () => moved.push("read"),
+    writeWhole: () => moved.push("write"),
+    readiness: () => ({ readable: true, writable: true, hangup: false }),
+  }
+  const guarded = guardedStream(stream, () => {
+    if (!active) throw new WasiExit(1)
+  })
+  expect(guarded.readReady!([])).toBe(1)
+  expect(guarded.writeWhole!([])).toBe(2)
+  active = false
+  expect(() => guarded.readReady!([])).toThrow(WasiExit)
+  expect(() => guarded.writeWhole!([])).toThrow(WasiExit)
+  expect(moved).toEqual(["read", "write"])
+})

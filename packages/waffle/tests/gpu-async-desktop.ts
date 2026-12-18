@@ -56,7 +56,6 @@ async function runEngine(
       JSON.stringify({ engine, version: browser.version(), adapter, qualification, ...result }),
     )
   } finally {
-    await context.close()
     await runner.closeBrowser(browser)
   }
 }
