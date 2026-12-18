@@ -55,7 +55,7 @@ import {
   type DiskfsSyncHost,
 } from "./commit-root.js"
 import { crc32 } from "./crc32.js"
-import { publicationFault, type ExtentDisk, type ExtentWriteBatchItem } from "./disk.js"
+import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import {
   resumeReclaimingExtents,
@@ -1475,19 +1475,13 @@ export class DiskfsDriver implements FilesystemDriver {
   private async flushPendingBlocksToDiskOnly(): Promise<void> {
     const pbns = this.pendingBlocks.unfrozenPbns()
     if (pbns.length === 0) return
-    await this.writeItems(this.sortedPendingItems(pbns))
+    await this.writePending(pbns)
     this.pendingBlocks.evict(pbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
   }
 
-  private sortedPendingItems(pbns: readonly bigint[]): ExtentWriteBatchItem[] {
-    return sortedPendingWriteItems(this.pendingBlocks, compareWriteItems, pbns)
-  }
-
-  private sortedAllPendingItems(): ExtentWriteBatchItem[] {
-    return sortedPendingWriteItems(this.pendingBlocks, compareWriteItems)
-  }
-
-  private writeItems(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+  /** Write `pbns`, or everything in memory, in disk order. */
+  private writePending(pbns?: readonly bigint[]): Promise<void> {
+    const items = sortedPendingWriteItems(this.pendingBlocks, compareWriteItems, pbns)
     return writeDiskItems(this.disk, items, () => this.syncDiskFault())
   }
 
@@ -1614,7 +1608,7 @@ export class DiskfsDriver implements FilesystemDriver {
       roots: this.roots,
     })
     this.setPendingBlock(rootPbn, root.rootPage)
-    await this.writeItems(this.sortedAllPendingItems())
+    await this.writePending()
     return root
   }
 
