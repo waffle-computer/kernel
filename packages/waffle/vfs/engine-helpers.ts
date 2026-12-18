@@ -587,8 +587,14 @@ export function rejectMagicSymlink(
   throw new VfsErrnoError(Errno.ENOENT, "Magic link has no live kernel resource")
 }
 
+/** The entries a change names: its target, and for a rename its source. */
+type NamedEntries = Pick<
+  MutationWatchEvent,
+  "driver" | "parentInode" | "name" | "fromParentInode" | "fromName"
+>
+
 /** The open entry-bound roots of one driver. */
-interface DriverRoots {
+export interface DriverRoots {
   readonly open: Set<RootedRegistration>
   /** Each root under every entry its path goes through, by `entryKey`. */
   readonly byEntry: Map<string, Set<RootedRegistration>>
@@ -602,7 +608,7 @@ interface DriverRoots {
  * entries it names to check, and `check` then compares their paths with the driver.
  */
 export class EntryBoundRoots {
-  private readonly drivers = new Map<FilesystemDriver, DriverRoots>()
+  constructor(private readonly drivers = new Map<FilesystemDriver, DriverRoots>()) {}
 
   add(root: RootedRegistration): void {
     // The root of a mount has no entry to lose.
@@ -632,8 +638,8 @@ export class EntryBoundRoots {
     if (roots.open.size === 0) this.drivers.delete(root.driver)
   }
 
-  /** Suspect the roots below the entries a committed change names. */
-  noteChange(event: MutationWatchEvent): void {
+  /** Suspect the roots below the entries a change names. */
+  noteChange(event: NamedEntries): void {
     const roots = this.drivers.get(event.driver)
     if (!roots) return
     suspectBelow(roots, event.parentInode, event.name)
