@@ -34,7 +34,7 @@ import { EXEC_COMPLETION_BYTES, readExecCompletion } from "../proc/exec.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessTable } from "../proc/table.js"
-import { selectOutcome } from "../proc/outcome.js"
+import { claimThreadOutcome, selectOutcome } from "../proc/outcome.js"
 import {
   ProcessErrno,
   ProcessError,
@@ -99,9 +99,10 @@ declareModuleMemory(module, moduleBytes)
 const encoder = new TextEncoder()
 const ALL_RIGHTS = (1n << 29n) - 1n
 const cleanup: (() => unknown)[] = []
-afterEach(async () => {
+async function releaseFixtures(): Promise<void> {
   for (const step of cleanup.splice(0).toReversed()) await step()
-})
+}
+afterEach(releaseFixtures)
 
 async function until(check: () => boolean, label: string): Promise<void> {
   const deadline = performance.now() + 10_000
@@ -190,7 +191,7 @@ async function fixture(
       connect: (identity, park) => fs.connect(identity, park),
       connectSibling: (identity, park, creator) => fs.connectSibling(identity, park, creator),
       revokeLane: (identity) => fs.revokeLane(identity),
-      retirePredecessor: (identity, successor) => fs.retirePredecessor(identity, successor),
+      retirePredecessor: (...args) => fs.retirePredecessor(...args),
       detachLane: (sibling) => fs.detachLane(sibling),
       revoke: (identity) => fs.revoke(identity),
       reap: (identity) => fs.reap(identity),
@@ -371,7 +372,7 @@ async function fixture(
       registerRevocation: () => () => {},
       prepareExec: () => ({ data: {} }),
     })
-    const completion = client.exec(image.pid, request)
+    const completion = client.exec(image.pid, request, 0)
     const message = notices.shift()
     if (message?.operation !== "exec") throw new Error("missing exec notice")
     const record = supervisor.table.require(image.pid)
@@ -574,8 +575,8 @@ function holdExecHandover(f: Fixture) {
   const resume = Promise.withResolvers<void>()
   cleanup.push(() => resume.resolve())
   const retire = f.fs.retirePredecessor.bind(f.fs)
-  f.fs.retirePredecessor = async (identity, successor) => {
-    await retire(identity, successor)
+  f.fs.retirePredecessor = async (identity, successor, cancelled) => {
+    await retire(identity, successor, cancelled)
     retired.resolve(successor)
     await resume.promise
   }
@@ -2480,7 +2481,7 @@ test("SIGKILL during successor publication joins the kernel acknowledgement befo
   }
 })
 
-test("proc_exit selected during noncaller settlement wins before snapshot even before exit publication", async () => {
+test("an outcome the runtime selects during noncaller settlement wins before snapshot even before its publication", async () => {
   const f = await fixture(async () => 0, withheldFinalization(512))
   const main = await threadedSource(f, 1)
   const outcome = workerProcessState(main.transport).signals.outcome
@@ -2693,4 +2694,192 @@ for (const secondary of [false, true])
     await until(() => next() !== undefined, "successor after close")
     next()!.emit({ type: WorkerMessageType.EXIT, code: 0 })
     expect(await main.exit).toMatchObject({ code: 0 })
+  })
+
+/** What ends the process while one of its threads execs. */
+const Ending = { KILL: "a kill", CRASH: "a Worker crash", DISPOSAL: "disposal" } as const
+type Ending = (typeof Ending)[keyof typeof Ending]
+/** Where the ending lands: before the kernel serves a request, or before the page hears the answer. */
+const Landing = { REQUEST: "request", ANSWER: "answer" } as const
+type Landing = (typeof Landing)[keyof typeof Landing]
+const PIPE_FD = 17
+/** The requests before an exec commits. Until then a Worker crash ends with the ordinary 126. */
+const BEFORE_COMMIT: readonly string[] = ["reserveExec", "attachSpawnedLane"]
+const KILLED = { kind: "signaled", code: 9 }
+const CRASHED = { kind: "exited", code: 126 }
+
+/** Call `reach` as each kernel request of an exec lands, and return how to stop watching. */
+function watchRequests(f: Fixture, landing: Landing, reach: (type: string) => void): () => void {
+  const asked = new Map<number, string>()
+  let watching = true
+  f.hooks.onRequest = (req) => {
+    if (!watching || !("id" in req)) return
+    asked.set(req.id, req.type)
+    if (landing === Landing.REQUEST) reach(req.type)
+  }
+  const deliver = f.fake.deliver.bind(f.fake)
+  f.fake.deliver = (data) => {
+    const type = asked.get((data as { readonly id: number }).id)
+    if (watching && type !== undefined && landing === Landing.ANSWER) reach(type)
+    deliver(data)
+  }
+  return () => {
+    watching = false
+  }
+}
+
+/** A process whose exec takes over a file lock, with another process waiting for that lock. */
+async function execWithWaiter(secondary: boolean, threaded = secondary) {
+  const f = await fixture(async () => 0, withheldFinalization(512))
+  const main = threaded ? await threadedSource(f, 1) : await f.source()
+  const caller = secondary ? f.workers[1]! : main.worker
+  const context = main.identity.contextKey
+  const kept = await f.openKernelFile(context, "/kept")
+  const lock = { style: "posix", type: "exclusive", start: 0n, length: 8n } as const
+  await imageLane(caller).fcntlLock(kept, lock)
+  const rival = siblingLane(f, (f.root.data as { filesystem: VfsIdentity }).filesystem)
+  const file = await rival.open("/kept", { access: "read" })
+  const waiter = rival.fcntlLock(file, { ...lock, type: "shared", wait: true }).then(
+    () => "locked",
+    (error: { readonly code?: string }) => error.code,
+  )
+  let closed = 0
+  const pipe = new CanonicalOfd(
+    { kind: "pipe-end", endpointId: 101, direction: "write" },
+    { onLastRef: () => closed++ },
+  )
+  f.processTable.requireProcess(context).fds.installAt(PIPE_FD, pipe, { cloexec: true })
+  const exec = () =>
+    f.exec({ ...main, worker: caller }, new DescriptorTable(), {
+      ...request("next"),
+      exactDescriptors: true,
+    })
+  const successor = () =>
+    f.workers.find(
+      (worker) => worker.request.runtimeProcess?.generation === main.transport.generation + 1,
+    )
+  return { f, main, caller, waiter, closed: () => closed, exec, successor }
+}
+
+/** The kernel requests of an exec that nothing interrupts, in order. */
+async function execRequests(secondary: boolean, threaded = secondary): Promise<readonly string[]> {
+  const { f, exec, successor } = await execWithWaiter(secondary, threaded)
+  const types: string[] = []
+  const stop = watchRequests(f, Landing.REQUEST, (type) => types.push(type))
+  exec()
+  await until(() => successor() !== undefined, "successor launch")
+  stop()
+  expect(types).toContain("retireContext")
+  return types
+}
+
+/** End the process as request `step` of its exec lands, and check everything it held. */
+async function endDuringExec(ending: Ending, landing: Landing, step: number, secondary: boolean) {
+  const { f, main, caller, waiter, closed, exec, successor } = await execWithWaiter(secondary)
+  const { job } = f.supervisor.table.require(main.pid)
+  const crash = new Error("Worker crash fixture")
+  let disposal: Promise<void> | undefined
+  let exit = KILLED
+  let reached = 0
+  const stop = watchRequests(f, landing, (type) => {
+    if (++reached !== step) return
+    if (ending === Ending.DISPOSAL) disposal = f.broker.dispose()
+    // Only a Worker that still runs can crash. Once the exec stopped it, kill the process instead.
+    else if (ending === Ending.CRASH && !caller.terminated) {
+      if (BEFORE_COMMIT.includes(type)) exit = CRASHED
+      caller.onerror?.(new ErrorEvent("error", { error: crash, message: crash.message }))
+    } else f.supervisor.kill(main.pid, 9)
+  })
+  exec()
+  await until(() => reached >= step, `request ${step} of the exec`)
+  if (disposal) await disposal
+  else {
+    main.unwound()
+    successor()?.emit({ type: WorkerMessageType.EXIT, code: 137, signal: 9 })
+    expect(await main.exit).toMatchObject(exit)
+    await until(() => retirementOf(f, job) !== undefined, "retirement")
+    expect(retirementOf(f, job)).toBe("complete")
+  }
+  stop()
+  // Everything the process held is released once. The process waiting for its lock gets it, or
+  // learns that its own filesystem is gone.
+  expect(await waiter).toBe(disposal ? "OWNER_LOST" : "locked")
+  expect(closed()).toBe(1)
+  expect(f.alive(main.identity.contextKey)).toBe(false)
+  const unexpected = f.diagnostics.filter((error) => !String(error).includes(crash.message))
+  expect(unexpected).toEqual([])
+  // A page whose broker cannot be disposed can never create another runtime.
+  await f.broker.dispose()
+}
+
+for (const secondary of [false, true])
+  for (const ending of Object.values(Ending))
+    test(`${ending} at any point of an exec releases the process once (secondary=${secondary})`, async () => {
+      const requests = await execRequests(secondary)
+      for (const landing of Object.values(Landing))
+        for (let step = 1; step <= requests.length; step++) {
+          await releaseFixtures()
+          const point = `${landing} ${step} (${requests[step - 1]})`
+          await endDuringExec(ending, landing, step, secondary).catch((cause: unknown) => {
+            throw new Error(`${ending} at ${point}`, { cause })
+          })
+        }
+    })
+
+/** How another thread of the process stops while the main thread execs. */
+const SiblingStop = { RETURN: "returns", EXIT: "ends the process" } as const
+type SiblingStop = (typeof SiblingStop)[keyof typeof SiblingStop]
+const SIBLING_EXIT = { kind: "exited", code: 5 } as const
+
+/** Stop the other thread as request `step` of the main thread's exec lands. */
+async function stopSiblingDuringExec(stopping: SiblingStop, landing: Landing, step: number) {
+  const { f, main, waiter, closed, exec, successor } = await execWithWaiter(false, true)
+  const sibling = f.workers[1]!
+  const { job } = f.supervisor.table.require(main.pid)
+  const { outcome } = workerProcessState(main.transport).signals
+  let ended = false
+  let reached = 0
+  const stop = watchRequests(f, landing, (type) => {
+    // A Worker that the exec already stopped says nothing more.
+    if (++reached !== step || sibling.terminated) return
+    if (stopping === SiblingStop.RETURN) {
+      sibling.emit({ type: WorkerMessageType.THREAD_RETURNED })
+      return
+    }
+    // As a real Worker does: an exit counts only if it wins the process from the exec.
+    const { tid } = sibling.request.threadEntry!
+    ended = claimThreadOutcome(outcome, SIBLING_EXIT, tid) !== undefined
+    expect(ended).toBe(BEFORE_COMMIT.includes(type))
+    if (!ended) return
+    sibling.emit({ type: WorkerMessageType.EXIT, code: SIBLING_EXIT.code, claimed: true })
+  })
+  exec()
+  await until(() => reached >= step, `request ${step} of the exec`)
+  if (ended) main.worker.emit({ type: WorkerMessageType.EXIT, code: SIBLING_EXIT.code })
+  else {
+    await until(() => successor() !== undefined, "successor launch")
+    successor()!.emit({ type: WorkerMessageType.EXIT, code: 0 })
+  }
+  expect(await main.exit).toMatchObject(ended ? SIBLING_EXIT : { kind: "exited", code: 0 })
+  await until(() => retirementOf(f, job) !== undefined, "retirement")
+  stop()
+  expect(retirementOf(f, job)).toBe("complete")
+  expect(await waiter).toBe("locked")
+  expect(closed()).toBe(1)
+  expect(f.alive(main.identity.contextKey)).toBe(false)
+  expect(f.diagnostics).toEqual([])
+  await f.broker.dispose()
+}
+
+for (const stopping of Object.values(SiblingStop))
+  test(`an exec and another thread that ${stopping} at any point of it agree on one outcome`, async () => {
+    const requests = await execRequests(false, true)
+    for (const landing of Object.values(Landing))
+      for (let step = 1; step <= requests.length; step++) {
+        await releaseFixtures()
+        const point = `${landing} ${step} (${requests[step - 1]})`
+        await stopSiblingDuringExec(stopping, landing, step).catch((cause: unknown) => {
+          throw new Error(`the other thread ${stopping} at ${point}`, { cause })
+        })
+      }
   })

@@ -368,6 +368,59 @@ static int committed(void) {
   return 0;
 }
 
+static atomic_int first_in;
+static atomic_int second_sent;
+static atomic_int second_in;
+
+/** Runs until the second signal is pending behind it. */
+static void hold_first(int sig) {
+  (void)sig;
+  atomic_store(&first_in, 1);
+  while (!atomic_load(&second_sent)) sched_yield();
+}
+
+/** Runs until the cancel was sent. */
+static void hold_second(int sig) {
+  (void)sig;
+  atomic_store(&second_in, 1);
+  while (!atomic_load(&cancel_sent)) sched_yield();
+}
+
+static void restart_with(int sig, void (*handler)(int)) {
+  struct sigaction action;
+  memset(&action, 0, sizeof action);
+  action.sa_handler = handler;
+  action.sa_flags = SA_RESTART;
+  sigemptyset(&action.sa_mask);
+  sigaddset(&action.sa_mask, SIGUSR1);
+  sigaddset(&action.sa_mask, SIGUSR2);
+  REQUIRE(sigaction(sig, &action, NULL) == 0);
+}
+
+/**
+ * Two SA_RESTART handlers interrupt a read, and the cancel comes while the second runs. The
+ * first handler would restart the read, but the read is a cancellation point, so the cancel acts.
+ */
+static int restarting(void) {
+  open_pipe();
+  restart_with(SIGUSR1, hold_first);
+  restart_with(SIGUSR2, hold_second);
+  atomic_store(&ready, 0);
+  atomic_store(&cancel_sent, 0);
+  pthread_t thread = start(wait_read, NULL);
+  await_ready();
+  REQUIRE(pthread_kill(thread, SIGUSR1) == 0);
+  while (!atomic_load(&first_in)) sched_yield();
+  REQUIRE(pthread_kill(thread, SIGUSR2) == 0);
+  atomic_store(&second_sent, 1);
+  while (!atomic_load(&second_in)) sched_yield();
+  REQUIRE(pthread_cancel(thread) == 0);
+  atomic_store(&cancel_sent, 1);
+  say("restarting canceled %d\n", join(thread) == PTHREAD_CANCELED);
+  close_pair();
+  return 0;
+}
+
 static void *finish(void *arg) { return arg; }
 
 /** An exited thread that is not yet joined takes the cancel and keeps its own result. */
@@ -407,6 +460,7 @@ int main(int argc, char **argv) {
   if (!strcmp(mode, "lifo")) return lifo();
   if (!strcmp(mode, "disabled")) return disabled();
   if (!strcmp(mode, "committed")) return committed();
+  if (!strcmp(mode, "restarting")) return restarting();
   if (!strcmp(mode, "exited")) return exited();
   if (!strcmp(mode, "main")) return cancel_main(wait_pause);
   if (!strcmp(mode, "main-sigwait")) return cancel_main(wait_sigwait);

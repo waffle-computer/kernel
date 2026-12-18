@@ -6,6 +6,7 @@ import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import type { BlockAddress } from "../vfs/diskfs/format.js"
 import { gcGrowthGoals, ReadEpochs, type GcPacerOptions } from "../vfs/diskfs/gc-pacer.js"
 import type { DiskfsGcSchedule, DiskfsGcScheduleHost } from "../vfs/diskfs/gc-schedule.js"
+import type { DiskRevisions } from "../vfs/diskfs/revision-pins.js"
 
 // Above every `eventually` cap: a stuck checkpoint fails inside its test, so the test's own
 // cleanup runs before the next test starts.
@@ -406,10 +407,10 @@ describe("diskfs GC pacing: safety around writes, reads, capacity and release", 
     const revision = await driver.captureRevision(CONTEXT, inode.ino)
     // The pin is seen by unlink, then dropped before unlink records the orphan: the moment an
     // in-flight read of a released revision settles.
-    const internals = driver as unknown as { hasActiveRevision(ino: bigint): boolean }
-    const hasActiveRevision = internals.hasActiveRevision.bind(driver)
-    internals.hasActiveRevision = (ino) => {
-      const active = hasActiveRevision(ino)
+    const { revisions } = driver as unknown as { revisions: DiskRevisions }
+    const holds = revisions.holds.bind(revisions)
+    revisions.holds = (ino) => {
+      const active = holds(ino)
       if (active && ino === inode.ino) driver.releaseRevision(revision)
       return active
     }

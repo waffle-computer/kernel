@@ -33,6 +33,7 @@ import { InProcessOwnerWorker, pipeFreeOwnerHost } from "./owner-page-helpers.js
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { FakeLocks, PAGE_CLIENT } from "./fixtures/fake-locks.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { memoryDisks } from "../testing/memory-disks.js"
 import {
   hookKernelRequests,
   kernelWorkerClass,
@@ -275,15 +276,16 @@ test("dispose joins admitted host I/O before the kernel stops", async () => {
   expect(order).toEqual(["stat:file", "disposed"])
 })
 
-test("Runtime.dispose surfaces the kernel's final sync barrier failure", async () => {
-  const Kernel = kernelWorkerClass()
+test("Runtime.dispose surfaces a volume's failed close", async () => {
+  const close = () => Promise.reject(new Error("close failed"))
+  const openDisk = async () => ({ disk: new FaultingMemoryDisk(), close })
+  const Kernel = kernelWorkerClass({ host: { ...memoryDisks(), openDisk } })
   const fake = new Kernel()
   const runtime = runtimeWith(fake)
   await runtime.filesystem.ready()
-  const engine = Reflect.get(fake.kernel, "engine") as VfsEngine
-  engine.syncAll = () => Promise.reject(new Error("final barrier failed"))
+  await runtime.mounts.mount(diskMount("failing", "/mnt"))
   const failure = await rejection(runtime.dispose())
-  expect(String(failure)).toContain("final barrier failed")
+  expect(String(failure)).toContain("close failed")
   // The page guard is released: a new runtime can start.
   const next = runtimeWith(new Kernel())
   expect(next.disposed).toBe(false)
@@ -1876,7 +1878,7 @@ useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
 const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
 const { FakeOpfsDirectory } = await import(new URL("./fake-opfs.ts", fixtures).href);
-const { FakeLocks } = await import(new URL("./fake-browser-storage.ts", fixtures).href);
+const { FakeLocks } = await import(new URL("./fake-locks.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
 const locks = new FakeLocks();
 Object.defineProperty(globalThis, "navigator", {
@@ -2426,9 +2428,9 @@ test("disposal rejects when its final commit fails, and still closes the disk", 
   await driver.sync(0n)
   await fs.writeFile("/unsaved.txt", "unsaved")
   driver.sync = () => Promise.reject(new VfsErrnoError(Errno.EIO, "commit failed"))
-  // Both the final sync and the driver's release commit, and both failures are collected.
   expect(await rejection(fs.dispose())).toMatchObject({
-    message: "VFS kernel disposal failed: commit failed; commit failed",
+    errno: Errno.EIO,
+    message: `Workspace ${id}: commit failed`,
   })
   expect(locks.held(`waffle-diskfs-lock-${id}`)).toBe(false)
   expect(await readFromSession(workspaces, id, "unsaved.txt")).toBe(Errno.ENOENT)

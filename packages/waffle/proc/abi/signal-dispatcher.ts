@@ -7,6 +7,8 @@ import {
   type SignalDispatcherHandle,
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
+import { exitReason } from "../../core/control/guest-exit.js"
+import { forgetHandlerError, recordHandlerError } from "../../core/control/handler-error.js"
 import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
 import {
@@ -206,7 +208,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.criticalDepth > 0) return { kind: SignalDispatchKind.deferred }
     if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) return { kind: SignalDispatchKind.capped }
     let handlersRun = 0
-    let allRestart = true
+    let restart = false
     let emptyIterations = 0
     for (;;) {
       this.options.checkFatal()
@@ -214,17 +216,17 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       this.options.checkFatal()
       if (this.options.hasPendingLanding?.()) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
           : { kind: SignalDispatchKind.capped }
       }
       if (this.criticalDepth > 0) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
           : { kind: SignalDispatchKind.deferred }
       }
       if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
           : { kind: SignalDispatchKind.capped }
       }
       const view = this.options.signalView()
@@ -232,8 +234,10 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       const flags = this.invokeOnce(dispatch)
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined
+        if (handlersRun === 0) restart = (flags & DispatchFlags.SA_RESTART) !== 0
+        // A cancel can come during any handler of the delivery, after the first chose to restart.
+        if ((flags & DispatchFlags.NO_RESTART) !== 0) restart = false
         handlersRun++
-        if ((flags & DispatchFlags.SA_RESTART) === 0) allRestart = false
         emptyIterations = 0
         continue
       }
@@ -241,11 +245,11 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       if (emptyIterations >= MAX_EMPTY_DISPATCH_ITERATIONS) {
         if (attempt && handlersRun === 0) this.emptyWait = attempt
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart }
           : { kind: SignalDispatchKind.capped }
       }
     }
-    return { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+    return { kind: SignalDispatchKind.dispatched, handlersRun, restart }
   }
 
   private invokeOnce(dispatch: () => number): number {
@@ -257,7 +261,13 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     this.hostDispatchDepth++
     try {
       workerWrites?.checkpoint()
-      return dispatch() | 0
+      const flags = dispatch() | 0
+      forgetHandlerError()
+      return flags
+    } catch (error) {
+      const reason = exitReason(error)
+      recordHandlerError(reason)
+      throw reason
     } finally {
       this.hostDispatchDepth--
       this.criticalDepth = savedCritical

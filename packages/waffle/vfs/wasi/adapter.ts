@@ -32,6 +32,7 @@ import {
   type DescriptorControl,
   type DirectoryEntry,
   type EventFdFileSystem,
+  type SemaphoreFileSystem,
   type FileHandle,
   type FileLockSystem,
   type FilePermissions,
@@ -57,6 +58,7 @@ import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
 import {
+  FcntlFdCmd,
   FtruncateFlagBit,
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
@@ -102,6 +104,7 @@ import {
   type RelativeOpenOptions,
 } from "./adapter-helpers.js"
 import { createVfsEventAdapter } from "./adapter-events.js"
+import { createVfsSemaphoreAdapter } from "./adapter-semaphores.js"
 import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
@@ -149,6 +152,7 @@ export class VfsWasiFileSystem implements FileSystem {
   readonly locks: FileLockSystem
   readonly watches: WatchFileSystem
   readonly events: EventFdFileSystem
+  readonly semaphores: SemaphoreFileSystem
   readonly descriptorControl: DescriptorControl
   readonly machineId: string | undefined
   private readonly handles = new Map<FileHandle, HandleRecord>()
@@ -234,6 +238,7 @@ export class VfsWasiFileSystem implements FileSystem {
       cellPublisher: () => this.cellPublisher,
     })
     this.watches = createVfsWatchAdapter(this.client, (handle) => this.requireOpenFd(handle))
+    this.semaphores = createVfsSemaphoreAdapter(this.client, (handle) => this.requireOpenFd(handle))
     this.events = createVfsEventAdapter(this.client, {
       inspectOpen: (handle) => {
         const rec = this.handles.get(handle)
@@ -1088,6 +1093,19 @@ export class VfsWasiFileSystem implements FileSystem {
     const fd = open?.fd ?? this.requireOpenFd(handle)
     if (fd === null) return undefined
     return readFdflags(this.client, fd, open)
+  }
+
+  holdDescriptor(handle: FileHandle): void {
+    const fd = this.requireOpenFd(handle)
+    if (fd === null) return
+    const rec = this.handles.get(handle)
+    const incarnation = rec?.kind === "open" ? rec.slotIncarnation : undefined
+    try {
+      // The smallest request that names the slot. Its grant scope makes the kernel hold the slot.
+      this.client.fcntlFdSync(fd, FcntlFdCmd.F_GETFD, 0n, incarnation)
+    } catch (err) {
+      throw new FilesystemError(mapErrno(err))
+    }
   }
 
   setFileFlags(handle: FileHandle, flags: number): number {

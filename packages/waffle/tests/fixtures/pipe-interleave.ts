@@ -1,7 +1,6 @@
 import * as production from "../../proc/pipes.js"
 import { RING_HEADER } from "../../proc/pipe/ring.js"
 import { isolatedPipes } from "./pipes-intrinsics.ts"
-import type * as Isolated from "./pipes-isolated-entry.ts"
 
 /** Every named pipe step boundary, in the order an operation reaches them. */
 export const PIPE_PAUSE_POINTS = [
@@ -28,7 +27,7 @@ export const PIPE_PAUSE_POINTS = [
   "pool.given",
 ] as const
 export type PipePausePoint = (typeof PIPE_PAUSE_POINTS)[number]
-type Pipes = typeof production & Pick<typeof Isolated, "SharedPipe">
+type Pipes = typeof import("./pipes-isolated-entry.ts")
 type Endpoint = ReturnType<InstanceType<Pipes["PipeController"]>["retain"]>
 
 interface Pause {
@@ -94,6 +93,25 @@ export class PipeRealm {
     } finally {
       this.running = false
     }
+  }
+}
+
+const ATOMICS = ["load", "store", "add", "compareExchange", "or", "and"] as const
+/** Run `step` in `realm`, calling `at(n)` before its n-th atomic operation. `at` has to act in
+ * other realms. */
+export function eachStep<T>(realm: PipeRealm, at: (n: number) => void, step: () => T): T {
+  const atomics = realm.atomics as unknown as Record<string, (...args: unknown[]) => unknown>
+  const saved = ATOMICS.map((name) => [name, atomics[name]!] as const)
+  let count = 0
+  for (const [name, original] of saved)
+    atomics[name] = (...args) => {
+      at(++count)
+      return original(...args)
+    }
+  try {
+    return step()
+  } finally {
+    for (const [name, original] of saved) atomics[name] = original
   }
 }
 
@@ -255,8 +273,8 @@ class KindAudit {
 }
 
 /** Tracks every writer's stream. Each byte names its writer (top two bits) and that writer's
- * byte counter (low six), so `take` proves one read holds bytes of exactly one write, in that
- * writer's order, and `pending` counts committed bytes nobody has read. */
+ * byte counter (low six), so `take` proves a read holds each writer's bytes in order, and
+ * `pending` counts committed bytes nobody has read. */
 export class PipeStreams {
   readonly written = [0, 0, 0, 0]
   readonly read = [0, 0, 0, 0]
@@ -275,13 +293,13 @@ export class PipeStreams {
     const buffer = new Uint8Array(length)
     const count = endpoint.tryRead([buffer])
     if (count <= 0) return count
-    const writer = buffer[0]! >> 6
-    for (let index = 0; index < count; index++) {
-      const expected = (writer << 6) | ((this.read[writer]! + index) & 63)
-      if (buffer[index] !== expected)
-        throw new Error(`writer ${writer} byte ${this.read[writer]! + index} is ${buffer[index]}`)
+    for (const byte of buffer.subarray(0, count)) {
+      const writer = byte >> 6
+      const expected = (writer << 6) | (this.read[writer]! & 63)
+      if (byte !== expected)
+        throw new Error(`writer ${writer} byte ${this.read[writer]!} is ${byte}`)
+      this.read[writer]!++
     }
-    this.read[writer]! += count
     return count
   }
   get pending(): number {

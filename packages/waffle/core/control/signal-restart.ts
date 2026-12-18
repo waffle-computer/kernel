@@ -1,22 +1,6 @@
-const freeze = Object.freeze
-const wasmGlobal = typeof WebAssembly === "object" ? WebAssembly : undefined
-const WasmExceptionCtor = wasmGlobal?.Exception
-const WasmRuntimeErrorCtor = wasmGlobal?.RuntimeError
+import { isInstance } from "../../proc/intrinsics/core.ts"
 
-/**
- * True when `error` is a WebAssembly exception (`longjmp`/`siglongjmp`) or trap thrown while
- * executing guest code (such as a signal handler). Host import wrappers must rethrow these
- * intact rather than converting them to host errnos like `EIO`.
- */
-export function isGuestWasmThrow(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false
-  try {
-    if (WasmExceptionCtor !== undefined && error instanceof WasmExceptionCtor) return true
-    return WasmRuntimeErrorCtor !== undefined && error instanceof WasmRuntimeErrorCtor
-  } catch {
-    return false
-  }
-}
+const freeze = Object.freeze
 
 /** `runtime_proc.signal(signal, mode)` modes. */
 export const RuntimeSignalMode = freeze({
@@ -45,24 +29,30 @@ export const RuntimeSigmaskFlags = freeze({
   NO_DISPATCH: 0x100,
 } as const)
 
-/** Byte offsets of libc's `struct waffle_raw_siginfo` (`<wasi/waffle_siginfo.h>`). */
+/**
+ * Byte offsets of the signal record a claim writes. `VAL_HI` and `UID` are one word: only a timer's
+ * record has a value's high word, and a timer has no sender.
+ */
 export const RawSiginfoOffset = freeze({
   CODE: 0,
   PID: 4,
   STATUS: 8,
   VAL_LO: 12,
   VAL_HI: 16,
+  UID: 16,
   OVERRUN: 20,
-  UID: 24,
 } as const)
 
-/** Size of libc's `struct waffle_raw_siginfo`, which every claim writes whole. */
-export const RAW_SIGINFO_BYTES = 28
+/**
+ * Size of the record, which every claim writes whole. It never grows: published programs reserve
+ * exactly this much on their stack, so a longer record overwrites what they keep behind it.
+ */
+export const RAW_SIGINFO_BYTES = 24
 export const SIGSET_BYTES = 8
 
 /**
  * Canonical Linux-matching syscall restart classes (never cross the Wasm boundary).
- * - `SYS`: restart iff every handler executed during interruption carried `SA_RESTART`.
+ * - `SYS`: restart iff the first handler executed during interruption carried `SA_RESTART`.
  * - `NOINTR`: always restart after handler execution.
  * - `NOHAND`: never restart if any user handler executed (`poll`, `sigsuspend`, `connect`, timed sockets).
  * - `RESTARTBLOCK`: never restart via `SA_RESTART` if any user handler executed (`clock_nanosleep`).
@@ -81,6 +71,8 @@ export const DispatchFlags = freeze({
   NONE: 0,
   RAN: 1,
   SA_RESTART: 2,
+  /** A cancel can act at the interrupted call: it returns `EINTR` whatever the first handler chose. */
+  NO_RESTART: 4,
 } as const)
 
 /** Maximum nested host signal dispatch frames before deferring further recursion. */
@@ -101,7 +93,11 @@ export type SignalDispatchResult =
   | {
       readonly kind: DispatchKind["dispatched"]
       readonly handlersRun: number
-      readonly allRestart: boolean
+      /**
+       * Whether the first handler that ran carried `SA_RESTART`. On Linux only the first signal
+       * taken meets the interrupted call, so it alone decides whether that call restarts.
+       */
+      readonly restart: boolean
     }
 
 /**
@@ -117,6 +113,8 @@ export class RestartError {
 
 /** Narrow layer-0 handle consumed by `core/` and `browser/worker/` without importing `proc/`. */
 export interface SignalDispatcherHandle {
+  /** The guest bound a dispatcher, so a handler can still run once a wait has its result. */
+  readonly hasDispatcher: boolean
   dispatchPendingSignals(): SignalDispatchResult
   dispatchAfterEffect(): void
   recordDeferredRestartClass?(cls: RestartClassValue): void
@@ -136,7 +134,7 @@ export function shouldRestartInterrupt(
   return (
     outcome.handlersRun === 0 ||
     cls === RestartClass.NOINTR ||
-    (cls === RestartClass.SYS && outcome.allRestart)
+    (cls === RestartClass.SYS && outcome.restart)
   )
 }
 
@@ -173,7 +171,7 @@ export function runInterruptibleImport<T>(
       if (postEffect && dispatcher) dispatcher.dispatchAfterEffect()
       return result
     } catch (error) {
-      if (!(error instanceof RestartError)) throw error
+      if (!isInstance(error, RestartError)) throw error
       if (shouldRetryInterruptedImport(dispatcher, error.restartClass)) continue
       return onInterrupted()
     }

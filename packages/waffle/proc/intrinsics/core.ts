@@ -40,10 +40,21 @@ export function observeWorkerWrites(writer: WorkerWrites | undefined): void {
 }
 
 let parks: ParkObserver | undefined
+const INT64_BITS = 64
 
 /** A guest realm executes one image. Observers see no wait arguments or private cells. */
 export function observeWorkerParks(observer: ParkObserver | undefined): void {
   parks = observer
+}
+
+/** Whether the word holds another value. Native waits convert `expected` the same way. */
+function valueDiffers(
+  view: Int32Array | BigInt64Array,
+  index: number,
+  expected: number | bigint,
+): boolean {
+  const value = typeof expected === "bigint" ? bigIntAsIntN(INT64_BITS, expected) : expected | 0
+  return atomicsLoad(view as Int32Array, index) !== value
 }
 
 export const atomicsWait: typeof Atomics.wait = (
@@ -52,13 +63,18 @@ export const atomicsWait: typeof Atomics.wait = (
   expected: number | bigint,
   timeout?: number,
 ) => {
-  const observer = parks
   const writer = workerWrites
-  if (!observer && !writer) return nativeWait(view, index, expected, timeout)
+  if (!parks && !writer) return nativeWait(view, index, expected, timeout)
+  const polls = timeout === 0
+  // Decided by this one read. The native wait would compare again, and a value that changed back by
+  // then would put the image to sleep without an observer.
+  const differs = !polls && valueDiffers(view, index, expected)
+  // A wait that returns at once is part of the image's running stretch: it reads no clock.
+  const observer = polls || differs ? undefined : parks
   observer?.park()
   const parked = writer?.park()
   try {
-    return nativeWait(view, index, expected, timeout)
+    return differs ? "not-equal" : nativeWait(view, index, expected, timeout)
   } finally {
     observer?.resume()
     if (parked) writer?.resume()
@@ -73,6 +89,7 @@ export const NumberConstructor = Number
 export const numberIsInteger = Number.isInteger
 export const numberIsSafeInteger = Number.isSafeInteger
 export const Int32ArrayConstructor = Int32Array
+export const Uint8ArrayConstructor = Uint8Array
 export const objectFreeze = Object.freeze
 export const objectGetPrototypeOf = Object.getPrototypeOf
 export const reflectApply = Reflect.apply
@@ -129,6 +146,23 @@ export function mapForEach<K, V>(
   callback: (value: V, key: K) => void,
 ): void {
   apply(mapForEachMethod, map, [callback])
+}
+export const WeakMapConstructor = WeakMap
+const weakMapGetMethod = WeakMap.prototype.get,
+  weakMapSetMethod = WeakMap.prototype.set,
+  weakMapHasMethod = WeakMap.prototype.has,
+  weakMapDeleteMethod = WeakMap.prototype.delete
+export function weakMapGet<K extends object, V>(map: WeakMap<K, V>, key: K): V | undefined {
+  return apply(weakMapGetMethod, map, [key])
+}
+export function weakMapSet<K extends object, V>(map: WeakMap<K, V>, key: K, value: V): void {
+  apply(weakMapSetMethod, map, [key, value])
+}
+export function weakMapHas<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
+  return apply(weakMapHasMethod, map, [key])
+}
+export function weakMapDelete<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
+  return apply(weakMapDeleteMethod, map, [key])
 }
 export const objectDefineProperty = Object.defineProperty
 export const ErrorConstructor = Error

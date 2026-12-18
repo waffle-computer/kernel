@@ -404,6 +404,16 @@ export const VfsOpcode = {
    * The reply payload holds the limit before the call as a 16-byte `struct rlimit64`.
    */
   FILE_LIMIT: 104,
+  /** Open the tmpfs file at slot `arg0` as a named semaphore of this process; its id is `res`. */
+  SEM_ATTACH: 105,
+  /** Close this process's semaphore `arg0`. */
+  SEM_DETACH: 106,
+  /** Take one unit of semaphore `arg0`, or enroll watch token `arg1` (0 = none) and fail `EAGAIN`. Taking one ends the enrollment. */
+  SEM_TAKE: 107,
+  /** Add one unit to semaphore `arg0` and wake its waiters. */
+  SEM_POST: 108,
+  /** Read the count of semaphore `arg0` into `res`. */
+  SEM_VALUE: 109,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.

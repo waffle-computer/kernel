@@ -1,4 +1,6 @@
+import { PipeDirection } from "../../core/slot-kind.js"
 import { attachPipeEndpoint, type PipeEndpointHandle } from "../../proc/pipes.js"
+import { PipeBenchmarkGate } from "./pipe-benchmark-gate.js"
 
 /** One process of `pipe-benchmark.ts`: it makes `steps` in order, `count` times, each moving
  * `bytes` through one pipe end. It reports "ready", waits for `gate`, then reports how long it
@@ -15,7 +17,7 @@ self.onmessage = ({ data }: MessageEvent<PipeBenchmarkTask>) => {
   const buffer = new Uint8Array(bytes)
   const steps = data.steps.map((handle) => {
     const end = attachPipeEndpoint(handle, { sharedDirectoryWake: true })
-    return handle.mode === "read"
+    return handle.mode === PipeDirection.READ
       ? (chunk: Uint8Array) => end.read([chunk])
       : (chunk: Uint8Array) => end.write([chunk])
   })
@@ -27,7 +29,7 @@ self.onmessage = ({ data }: MessageEvent<PipeBenchmarkTask>) => {
     }
   }
   self.postMessage("ready")
-  Atomics.wait(gate, 0, 0)
+  Atomics.wait(gate, PipeBenchmarkGate.WORD, PipeBenchmarkGate.CLOSED)
   const from = performance.now()
   for (let index = 0; index < count; index++) for (const step of steps) moveAll(step)
   self.postMessage(performance.now() - from)

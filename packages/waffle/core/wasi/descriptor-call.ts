@@ -1,5 +1,12 @@
+import { isInstance } from "../../proc/intrinsics/core.js"
 import { EBADF, ENOTCAPABLE } from "../control/errno.js"
-import type { Descriptor, DescriptorTable, Resource } from "../descriptors.js"
+import { leftHandler } from "../control/handler-error.js"
+import {
+  MAX_REPLACEMENTS_FOLLOWED,
+  type Descriptor,
+  type DescriptorTable,
+  type Resource,
+} from "../descriptors.js"
 import { NodeKinds } from "../node-kinds.js"
 import { DescriptorSlotChanged } from "../relay/endpoint.js"
 import { RIGHT_FD_FILESTAT_GET } from "../rights.js"
@@ -10,7 +17,7 @@ export type OpenedResource = Exclude<Resource, { readonly kind: typeof NodeKinds
 /** A descriptor whose resource opened its inode or endpoint. */
 export type OpenedDescriptor = Descriptor & { readonly resource: OpenedResource }
 
-function isOpenedDescriptor(entry: Descriptor): entry is OpenedDescriptor {
+export function isOpenedDescriptor(entry: Descriptor): entry is OpenedDescriptor {
   return entry.resource.kind !== NodeKinds.PATH
 }
 
@@ -39,18 +46,20 @@ export function withDescriptor<T>(
   run: (entry: Descriptor) => T,
   anyOf = false,
 ): T | number {
-  let stale: Descriptor | undefined
-  for (;;) {
-    const entry = table.get(fd)
-    if (!entry || entry === stale) return EBADF
+  let entry = table.get(fd)
+  for (let replaced = 0; replaced < MAX_REPLACEMENTS_FOLLOWED; replaced++) {
+    if (!entry) return EBADF
     if (refusesPathOnly(entry, right)) return EBADF
     const held = entry.rightsBase & right
     if (anyOf ? held === 0n : held !== right) return ENOTCAPABLE
+    const selected = entry
     try {
-      return table.withGrantRights([{ entry, right, anyOf }], () => run(entry))
+      return table.withGrantRights([{ entry: selected, right, anyOf }], () => run(selected))
     } catch (error) {
-      if (!(error instanceof DescriptorSlotChanged)) throw error
-      stale = entry
+      // What left a signal handler is never this call's own refusal, whatever its class.
+      if (leftHandler(error) || !isInstance(error, DescriptorSlotChanged)) throw error
+      entry = table.reselect(fd, selected)
     }
   }
+  return EBADF
 }

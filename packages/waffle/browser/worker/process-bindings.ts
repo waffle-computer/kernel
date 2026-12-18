@@ -1,6 +1,7 @@
 import { Wasi, type Stream } from "../../core/index.js"
 import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
+import type { CpuClock } from "../../core/control/cpu-clock.js"
 import { ENOSYS, SUCCESS } from "../../core/control/errno.ts"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
@@ -570,22 +571,34 @@ export function requestProcessObserver<R extends RuntimeWorkerRequest>(
 /**
  * `proc_exit` selects its exit code before descriptors, locks and watches go; the outcome is
  * published once the Worker finishes and drains its output. A collected row has nothing to order.
+ * When another thread's accepted exec outlives the caller, only the caller ends: `unwindReplaced`
+ * leaves the guest. `permittedTid` is the caller's thread id, once it was permitted to start.
  */
 export function selectRowExit(
   state: RuntimeWorkerState,
   onClaim?: () => void,
+  permittedTid?: () => number | undefined,
+  unwindReplaced?: () => never,
 ): (code: number) => void {
-  return (code) => {
+  const select = (code: number) => {
+    const exit = { kind: ProcessExitKind.EXITED, code }
     try {
-      selectOutcome(state.signals.outcome, { kind: ProcessExitKind.EXITED, code }, onClaim)
+      return selectOutcome(state.signals.outcome, exit, onClaim, permittedTid?.())
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
+      return null
     }
+  }
+  return (code) => {
+    if (select(code) === undefined) unwindReplaced?.()
   }
 }
 
 export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly onClaim: () => void
+  readonly permittedTid: () => number | undefined
+  readonly unwindReplaced: () => never
+  readonly checkRefusal: () => void
   readonly req: R
   readonly env: Record<string, string>
   readonly fs: FilesystemClient
@@ -615,6 +628,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly processImports: Record<string, (...args: number[]) => number | void>
   readonly signalDispatcher?: SignalDispatcher
   readonly raiseSigpipe?: () => void
+  readonly cpuClock: () => CpuClock | undefined
 }): Wasi {
   const { req, checkActive } = options
   return new Wasi({
@@ -637,7 +651,14 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     },
     sleep: (ms) => parkWorkerSleep(ms, options.sleepCell, options.perfNow, checkActive),
     ...(options.runtimeState
-      ? { exiting: selectRowExit(options.runtimeState, options.onClaim) }
+      ? {
+          exiting: selectRowExit(
+            options.runtimeState,
+            options.onClaim,
+            options.permittedTid,
+            options.unwindReplaced,
+          ),
+        }
       : {}),
     threaded: isThreadedWorkerRequest(req),
     checkActive,
@@ -647,10 +668,12 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     ...(options.threadPark ? { park: options.threadPark } : {}),
     ...(options.runtimeState?.wake ? { directoryWake: options.runtimeState.wake } : {}),
     guardImport: () => options.forkController?.assertNotLanding(),
+    checkRefusal: options.checkRefusal,
     interrupt: options.interrupt,
     interruptPending: workerSignalProbe(options.signalView, options.executor, options.signalClaim),
     ...(options.signalDispatcher ? { signalDispatcher: options.signalDispatcher } : {}),
     ...(options.raiseSigpipe ? { raiseSigpipe: options.raiseSigpipe } : {}),
+    cpuClock: options.cpuClock,
     wait: (word, expected, ms) => {
       checkActive()
       controlWait(word, 0, expected, ms)

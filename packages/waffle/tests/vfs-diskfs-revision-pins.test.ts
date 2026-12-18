@@ -5,7 +5,7 @@ import { MutationKind, type CallerContext, type ContentRoot } from "../vfs/types
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { CowBTree } from "../vfs/diskfs/btree.js"
 import { BLOCKS_PER_EXTENT, copyBytes, type PhysicalRef } from "../vfs/diskfs/format.js"
-import type { PendingBlockStore, PinnedDiskRevision } from "../vfs/diskfs/revision-pins.js"
+import { PendingBlockStore, type DiskRevisions } from "../vfs/diskfs/revision-pins.js"
 
 /** What the tree's two lending APIs hand out, taken from their signatures. */
 type LentRaw = NonNullable<Awaited<ReturnType<CowBTree["getRaw"]>>>
@@ -16,9 +16,8 @@ const ctx: CallerContext = { contextKey: 1, uid: 0, gid: 0, umask: 0o022 }
 /** The driver and tree state these tests observe; none of it is public API. */
 interface DriverInternals {
   readonly btree: CowBTree
-  readonly revisions: Map<bigint, PinnedDiskRevision>
+  readonly revisions: DiskRevisions
   readonly pendingBlocks: PendingBlockStore
-  readonly blockBackedRevisionCount: number
   readonly roots: { readonly fileBlocks: PhysicalRef }
 }
 
@@ -64,7 +63,7 @@ async function readPinnedPage(driver: DiskfsDriver, revision: ContentRoot): Prom
 async function pinAndRead(driver: DiskfsDriver, ino: bigint) {
   const revision = await driver.captureRevision(ctx, ino)
   const first = await readPinnedPage(driver, revision)
-  const pinned = internals(driver).revisions.get(revision.revisionToken)!
+  const pinned = internals(driver).revisions.pinned.get(revision.revisionToken)!
   return { revision, first, pinned }
 }
 
@@ -97,7 +96,7 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     expect((await root.readFile("f.bin")).bytes).toEqual(page(0xb0))
 
     driver.releaseRevision(revision)
-    expect(live.revisions.size).toBe(0)
+    expect(live.revisions.pinned.size).toBe(0)
     const afterRelease = live.roots.fileBlocks.pbn
     await overwrite(root, "f.bin", page(0xc0))
     expect(live.roots.fileBlocks.pbn).toBe(afterRelease)
@@ -131,7 +130,7 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     const { revision } = await pinAndRead(driver, ino)
     driver.releaseRevision(revision)
     driver.releaseRevision(revision)
-    expect(internals(driver).revisions.size).toBe(0)
+    expect(internals(driver).revisions.pinned.size).toBe(0)
     await expect(driver.readPages(revision, 0n, 1)).rejects.toMatchObject({ errno: Errno.ESTALE })
   })
 
@@ -142,10 +141,10 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     const { ino } = await root.stat("f.bin")
     const a = await pinAndRead(driver, ino)
     await pinAndRead(driver, ino)
-    expect(live.revisions.size).toBe(2)
+    expect(live.revisions.pinned.size).toBe(2)
 
     await driver.release()
-    expect(live.revisions.size).toBe(0)
+    expect(live.revisions.pinned.size).toBe(0)
     expect(cachedNode(live.btree, a.pinned.fileBlocksRoot.pbn)).toBeUndefined()
     const read = driver.readPages(a.revision, 0n, 1)
     await expect(read).rejects.toBeInstanceOf(VfsErrnoError)
@@ -237,9 +236,9 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       const revA1 = await driver.captureRevision(ctx, inoA)
       const revA2 = await driver.captureRevision(ctx, inoA)
       const revB1 = await driver.captureRevision(ctx, inoB)
-      const pinA1 = live.revisions.get(revA1.revisionToken)!
-      const pinA2 = live.revisions.get(revA2.revisionToken)!
-      const pinB1 = live.revisions.get(revB1.revisionToken)!
+      const pinA1 = live.revisions.pinned.get(revA1.revisionToken)!
+      const pinA2 = live.revisions.pinned.get(revA2.revisionToken)!
+      const pinB1 = live.revisions.pinned.get(revB1.revisionToken)!
 
       // All three concurrent pins borrow the exact live map with zero cloning.
       expect(pinA1.pinnedPending).toBe(initialPending)
@@ -271,7 +270,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       driver.releaseRevision(revA2)
       driver.releaseRevision(revB1)
       expect(live.pendingBlocks.activePinCount).toBe(0)
-      expect(live.blockBackedRevisionCount).toBe(0)
+      expect(live.revisions.blockBacked).toBe(false)
     } finally {
       await driver.release()
     }
@@ -332,7 +331,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       })
 
       const rev = await driver.captureRevision(ROOT_CALLER, ino)
-      const pinned = live.revisions.get(rev.revisionToken)!
+      const pinned = live.revisions.pinned.get(rev.revisionToken)!
       const sharedMap = pinned.pinnedPending
       const snapSize = sharedMap.size
       const snapKeys = Array.from(sharedMap.keys())
@@ -410,7 +409,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       await publishEntered.promise
 
       const revInFlight = await driver.captureRevision(ctx, ino)
-      const pinnedInFlight = live.revisions.get(revInFlight.revisionToken)!
+      const pinnedInFlight = live.revisions.pinned.get(revInFlight.revisionToken)!
       const sharedInFlight = pinnedInFlight.pinnedPending
       const inFlightKeys = Array.from(sharedInFlight.keys())
       expect(inFlightKeys.length).toBeGreaterThan(0)
@@ -437,7 +436,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       await publishEntered.promise
 
       const revFault = await driver.captureRevision(ctx, ino)
-      const sharedFault = live.revisions.get(revFault.revisionToken)!.pinnedPending
+      const sharedFault = live.revisions.pinned.get(revFault.revisionToken)!.pinnedPending
       const faultKeys = Array.from(sharedFault.keys())
       expect(sharedFault).toBe(live.pendingBlocks.currentSnapshot)
 
@@ -465,7 +464,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       await overwrite(root, "pinned.bin", page(0x88))
       const { ino } = await root.stat("pinned.bin")
       const rev = await driver.captureRevision(ctx, ino)
-      const sharedMap = live.revisions.get(rev.revisionToken)!.pinnedPending
+      const sharedMap = live.revisions.pinned.get(rev.revisionToken)!.pinnedPending
       const keysBefore = Array.from(sharedMap.keys())
 
       // Appending >64 blocks to a FileStage triggers flushPendingBlocksToDiskOnly.
@@ -496,12 +495,12 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       expect(dirtyMap.size).toBeGreaterThanOrEqual(64)
 
       const rev = await driver.captureRevision(ctx, ino)
-      const pinned = live.revisions.get(rev.revisionToken)!
+      const pinned = live.revisions.pinned.get(rev.revisionToken)!
       expect(pinned.btree).toBeUndefined()
       expect(pinned.pinnedPending.size).toBe(0)
       expect(pinned.pinnedPending).not.toBe(dirtyMap)
       expect(live.pendingBlocks.activePinCount).toBe(0)
-      expect(live.blockBackedRevisionCount).toBe(0)
+      expect(live.revisions.blockBacked).toBe(false)
 
       // Writing another file (and even promoting small.txt to block-backed) does not fork dirtyMap!
       await overwrite(root, "other.bin", page(0x51))
@@ -516,7 +515,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       expect(page1!.every((b) => b === 0)).toBe(true)
 
       driver.releaseRevision(rev)
-      expect(live.revisions.size).toBe(0)
+      expect(live.revisions.pinned.size).toBe(0)
       expect(live.pendingBlocks.activePinCount).toBe(0)
     } finally {
       await driver.release()
@@ -531,7 +530,7 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       const { ino } = await root.stat("gc.bin")
 
       const rev1 = await driver.captureRevision(ctx, ino)
-      const replacedMap = live.revisions.get(rev1.revisionToken)!.pinnedPending
+      const replacedMap = live.revisions.pinned.get(rev1.revisionToken)!.pinnedPending
       expect(live.pendingBlocks.currentSnapshot).toBe(replacedMap)
       expect(live.pendingBlocks.activePinCount).toBe(1)
 
@@ -543,23 +542,23 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
 
       // Capture a second revision on the forked map, then release the older revision.
       const rev2 = await driver.captureRevision(ctx, ino)
-      expect(live.revisions.get(rev2.revisionToken)!.pinnedPending).toBe(forkedMap)
+      expect(live.revisions.pinned.get(rev2.revisionToken)!.pinnedPending).toBe(forkedMap)
       expect(live.pendingBlocks.activePinCount).toBe(1)
 
       driver.releaseRevision(rev1)
-      expect(live.revisions.has(rev1.revisionToken)).toBe(false)
+      expect(live.revisions.pinned.has(rev1.revisionToken)).toBe(false)
       expect(live.pendingBlocks.currentSnapshot).toBe(forkedMap)
       expect(live.pendingBlocks.currentSnapshot).not.toBe(replacedMap)
       expect(Object.values(live.pendingBlocks)).not.toContain(replacedMap)
       expect(live.pendingBlocks.activePinCount).toBe(1)
-      for (const pinned of live.revisions.values()) {
+      for (const pinned of live.revisions.pinned.values()) {
         expect(pinned.pinnedPending).not.toBe(replacedMap)
       }
 
       driver.releaseRevision(rev2)
-      expect(live.revisions.size).toBe(0)
+      expect(live.revisions.pinned.size).toBe(0)
       expect(live.pendingBlocks.activePinCount).toBe(0)
-      expect(live.blockBackedRevisionCount).toBe(0)
+      expect(live.revisions.blockBacked).toBe(false)
       expect(Object.values(live.pendingBlocks)).not.toContain(replacedMap)
 
       // Subsequent writes mutate forkedMap in place without reintroducing replacedMap.
@@ -569,5 +568,36 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
     } finally {
       await driver.release()
     }
+  })
+})
+
+describe("a dropped block that a revision still names", () => {
+  const HELD = 7n
+  const pinned: ReadonlySet<bigint> = new Set([HELD])
+  const dropped = (store: PendingBlockStore, pbns: readonly bigint[], held = pinned) =>
+    store.drop(pbns, held, () => {})
+
+  function withheld(): PendingBlockStore {
+    const store = new PendingBlockStore()
+    for (const pbn of [HELD, 8n]) store.set(pbn, page(1))
+    expect(dropped(store, [HELD, 8n])).toEqual([8n])
+    return store
+  }
+
+  test("may be used again once, at the first drop after the revision closed", () => {
+    const store = withheld()
+    expect(dropped(store, [])).toEqual([])
+    expect(dropped(store, [], new Set())).toEqual([HELD])
+    expect(dropped(store, [], new Set())).toEqual([])
+  })
+
+  // The collector or the rollback frees it then, and by the next drop it may hold saved data.
+  test.each([
+    { event: "a commit", settle: (store: PendingBlockStore) => store.freeze() },
+    { event: "a rollback", settle: (store: PendingBlockStore) => store.clear() },
+  ])("is not freed by a drop after $event", ({ settle }) => {
+    const store = withheld()
+    settle(store)
+    expect(dropped(store, [], new Set())).toEqual([])
   })
 })

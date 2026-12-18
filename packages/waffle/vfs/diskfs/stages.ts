@@ -450,7 +450,11 @@ export interface DiskfsStageCommitHost {
   readonly stages: DiskfsStageHost
   withOpRollback<T>(fn: () => Promise<T>): Promise<T>
   tryGetInodeRecord(ino: InodeId): Promise<InodeRecord | undefined>
-  finishCommit(durable: boolean): Promise<CommitReceipt>
+  /** Run `op` and, when `durable`, commit it; a commit that fails undoes it. */
+  applyOp<T>(
+    durable: boolean,
+    op: () => Promise<T>,
+  ): Promise<{ readonly result: T; readonly receipt: CommitReceipt }>
   mutationSeq(): bigint
 }
 
@@ -484,11 +488,10 @@ export async function commitDiskFileStage(
       replayed: true,
     }
   }
-  const committedStage = await host.withOpRollback(() =>
-    applyStageCommitMutations(stages, stage, parentIno, name, options),
-  )
-  stages.markDirty()
-  const receipt = await host.finishCommit(options.durable !== false)
+  const { result: committedStage, receipt } = await host.applyOp(options.durable !== false, () => {
+    stages.markDirty()
+    return applyStageCommitMutations(stages, stage, parentIno, name, options)
+  })
   // Only clear stage state AFTER mutation (and optional durable barrier) succeeds
   stage.tailUsed = 0
   stage.closed = true
@@ -503,20 +506,26 @@ export async function commitDiskFileStage(
   }
 }
 
+/** Delete what the volume records of a stage. Its handle stays open, in case the commit fails. */
+export async function deleteStageRecord(
+  host: DiskfsStageHost,
+  stage: FileStageHandle,
+): Promise<void> {
+  await host.deleteInodeAndBlocks(stage.inode)
+  host.roots.stages = await host.btree.delete(
+    host.roots.stages,
+    encodeU64Key(KeyTag.STAGE, stage.stageId),
+  )
+  host.onStageRemoved()
+  host.markDirty()
+}
+
 export async function cleanupFileStage(
   host: DiskfsStageHost,
   stage: FileStageHandle,
 ): Promise<void> {
   if (stage.closed) return
-  if (!host.readOnlyDriver && !host.released) {
-    await host.deleteInodeAndBlocks(stage.inode)
-    host.roots.stages = await host.btree.delete(
-      host.roots.stages,
-      encodeU64Key(KeyTag.STAGE, stage.stageId),
-    )
-    host.onStageRemoved()
-    host.markDirty()
-  }
+  if (!host.readOnlyDriver && !host.released) await deleteStageRecord(host, stage)
   // Only mark stage closed AFTER B+tree cleanup mutations succeed!
   stage.closed = true
   host.activeStages.delete(stage.stageId)

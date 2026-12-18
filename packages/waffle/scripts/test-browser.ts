@@ -60,6 +60,8 @@ const runners = [
   "tests/s2-event-fds-browser-runner.ts",
   "tests/s3-epoll-browser-runner.ts",
   "tests/masked-poll-browser-runner.ts",
+  "tests/guest-exit-browser-runner.ts",
+  "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,

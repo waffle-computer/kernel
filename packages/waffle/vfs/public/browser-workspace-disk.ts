@@ -2,7 +2,12 @@ import { DiskfsDriver } from "../diskfs/engine.js"
 import { CorruptDiskError, isAllZeroBytes, selectSuperblock } from "../diskfs/format.js"
 import { OpfsExtentDisk, pageOpfsControl } from "../diskfs/opfs-disk.js"
 import { retryHandoff } from "../diskfs/opfs-handoff.js"
-import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
+import {
+  runtimeOpfsIoHost,
+  type OpfsIoHost,
+  type OpfsOwner,
+  type OpfsSource,
+} from "../diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_ROOT } from "../diskfs/opfs-layout.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import {
@@ -26,7 +31,9 @@ import {
   VfsError,
 } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { throwFailures } from "../shared/failures.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../types.js"
+import type { OpfsLease } from "../worker/protocol.js"
 import type { WorkspaceId } from "./types.js"
 
 export interface OpenWorkspaceDiskOptions {
@@ -77,6 +84,23 @@ async function afterClose(
   return new AggregateError([error, stop], "OPFS open failed, and its I/O Worker stop is unproven")
 }
 
+/** Start an I/O Worker and get its handles. An abort ends a wait for them and stops the Worker. */
+async function openLease(
+  owner: OpfsOwner,
+  { metaOnly, signal }: { readonly metaOnly?: boolean; readonly signal?: AbortSignal },
+): Promise<OpfsLease> {
+  const opening = metaOnly ? owner.openMetadataOnly() : owner.open()
+  try {
+    return await raceAbort(opening, signal, "OPFS open cancelled")
+  } catch (error) {
+    // The Worker opened nothing yet, so nobody waits for the proof of its exit.
+    void Promise.resolve()
+      .then(() => owner.stop(false))
+      .catch(() => {})
+    throw error
+  }
+}
+
 async function openRawOpfsDisk(
   id: WorkspaceId,
   options: {
@@ -90,7 +114,7 @@ async function openRawOpfsDisk(
 ): Promise<RawOpfsLease> {
   assertNotStranded(id)
   const owner = options.host.owner(options.source)
-  const lease = options.metaOnly ? await owner.openMetadataOnly() : await owner.open()
+  const lease = await openLease(owner, options)
   const lost = new AbortController()
   const combined = options.signal ? AbortSignal.any([options.signal, lost.signal]) : lost.signal
   let disk: OpfsExtentDisk | undefined
@@ -188,20 +212,13 @@ export async function openWorkspaceDisk(
     async close() {
       if (closed) return
       closed = true
-      const released = await activeDriver.release().then(
-        () => undefined,
-        (error: unknown) => ({ error }),
-      )
-      try {
-        await activeRaw.close()
-      } catch (error) {
-        if (!released) throw error
-        throw new AggregateError([released.error, error], "Workspace close failed")
-      } finally {
-        // A no-op once a stop that could not be proven stranded the workspace's lock.
-        releaseLock?.()
-      }
-      if (released) throw released.error
+      const failures: unknown[] = []
+      const fail = (error: unknown) => void failures.push(error)
+      await activeDriver.release().catch(fail)
+      await activeRaw.close().catch(fail)
+      // A no-op once a stop that could not be proven stranded the workspace's lock.
+      releaseLock?.()
+      throwFailures(failures, "Workspace close failed")
     },
   }
 }
@@ -249,6 +266,7 @@ export async function authorizeWorkspaceMeta(
   id: WorkspaceId,
   options: {
     readonly allowUnformatted: boolean
+    readonly signal?: AbortSignal
     readonly host?: OpfsIoHost
     readonly source?: OpfsSource
   },
@@ -259,6 +277,7 @@ export async function authorizeWorkspaceMeta(
       create: false,
       readOnly: true,
       metaOnly: true,
+      ...(options.signal ? { signal: options.signal } : {}),
       host: options.host ?? runtimeOpfsIoHost,
       source: options.source ?? {},
     })

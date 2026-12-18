@@ -98,9 +98,10 @@ export function localProcessFilesystem(kernel: LocalKernel, ports: MessagePort[]
       wakeVfsLaneLost(identity)
       return kernel.dispatcher.detachLaneSettled(identity.laneId, { releasePin: false })
     },
-    async retirePredecessor(identity: VfsIdentity, successor: number) {
+    async retirePredecessor(identity: VfsIdentity, successor: number, cancelled: AbortSignal) {
       revokeVfsIdentity(identity)
       await kernel.dispatcher.detachLaneSettled(identity.laneId)
+      if (cancelled.aborted) return
       await kernel.processTable.retireContext(identity.contextKey, successor)
       releasePark(identity.laneId)
     },

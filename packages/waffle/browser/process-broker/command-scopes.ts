@@ -23,6 +23,7 @@ import { PipePublicationRegistry, type PipeEndpointHandle } from "../../proc/pip
 import { TTY_TABLE_BYTES } from "../../proc/tty/table.js"
 import { WorkerPipeHost } from "../../proc/worker-pipes.js"
 import type { ProcessSupervisor } from "../../proc/supervisor.js"
+import { waitTaskTurn } from "../../proc/supervisor/task-turn.js"
 import { type CommandPrograms, ProcessErrno, ProcessError } from "../../proc/types.js"
 import {
   wakeWorkerProcess,
@@ -133,6 +134,11 @@ export class CommandScopes {
     return scope !== undefined && this.commandAdmissionClosed(scope)
   }
 
+  /** Whether `transport`'s command was asked to stop. A failed cleanup also closes admission. */
+  stopped(transport: WorkerProcessTransport): boolean {
+    return this.commandScope(transport)?.stopped ?? false
+  }
+
   *cleanupFences(): Iterable<{ pending: Promise<unknown>; failure(): Error | undefined }> {
     for (const scope of this.#roots.values()) {
       yield {
@@ -207,7 +213,7 @@ export class CommandScopes {
         if (transfer.pid === transport.pid && transfer.generation === staged)
           throw new Error("Exec transfer cleanup failed", { cause })
       }
-      await atomicsWaitAsync(state.wake, 0, expected).value
+      await waitTaskTurn(atomicsWaitAsync(state.wake, 0, expected))
     }
   }
 
