@@ -24,6 +24,22 @@ try {
 doesn't request shutdown. The Node adapter uses memory storage. Supply the
 factories even if your browser build normally resolves Worker URLs.
 
+## Avoid long pauses under Bun
+
+In Bun 1.4.4 and 1.4.5, one sleeping thread can block garbage collection in the
+rest of the process ([oven-sh/bun#49314](https://github.com/oven-sh/bun/issues/49314)).
+Waffle runs several Workers that are often asleep, so a guest start, a filesystem call or
+your own code can pause until the sleeping thread wakes. Waffle's own tests paused
+for 5 to 30 seconds. Nothing is lost: the work continues afterwards.
+
+Until a Bun release has the fix, start your program with one marking thread:
+
+```sh
+BUN_JSC_numberOfGCMarkers=1 bun main.ts
+```
+
+Each collection of a large heap then takes longer. Node and browsers don't have this bug.
+
 ## Read a Linux directory
 
 Choose a directory whose contents the guest may read. The next example exposes
