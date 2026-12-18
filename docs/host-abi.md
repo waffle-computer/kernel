@@ -2083,6 +2083,10 @@ any call after the process has ended. The guest sees a WebAssembly trap. A trap 
 - JavaScript that sits between the runtime and the guest, such as an executor's own imports, sees a
   `WebAssembly.RuntimeError`. If it lets the error through or rethrows it, the runtime reports the
   right exit.
+- A function that an executor adds or replaces in its `imports` hook is outside this boundary. An
+  `ExecutionUnwind` that it throws itself, for example from `context.checkActive()`, stays a
+  JavaScript error that a guest's `catch_all` can catch. If it wraps one of the runtime's imports, it
+  sees the trap and needs `exitReason` to tell what it stands for.
 - An executor that calls a guest export itself and reports errors itself must first ask what the
   error stands for, or it reports a normal exit as a crash. The runtime cannot do this for it,
   because it is not part of that call. `exitReason(error)` from
@@ -2091,6 +2095,11 @@ any call after the process has ended. The guest sees a WebAssembly trap. A trap 
   that guest frames further out cannot catch it.
 - Only an `ExecutionUnwind` becomes a trap. Any other error that an import throws reaches the guest
   as it is, and a `catch_all` can catch it.
+- A `Wasi` that you construct yourself wraps every function you supply as an import. A supplied
+  function with a `v128` parameter therefore fails with a `TypeError` when the guest calls it.
+- The trap comes from a small helper module that the runtime compiles in the Worker. Under a content
+  security policy that forbids WebAssembly compilation, `new Wasi()` throws, even if the program
+  itself was compiled elsewhere.
 
 ### Stop polling
 

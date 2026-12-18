@@ -105,7 +105,8 @@ constructors, atomics, and WeakMap operations. Token expiry grants no producer a
 `core/control/guest-exit.ts` keeps the helper trap and the map from a raised trap to its exit reason
 private. It captures the WeakMap operations and `WebAssembly.RuntimeError` at load and compiles the
 helper before guest code runs. Code in the guest realm can read a reason with `exitReason` but cannot
-add or change one.
+add one or replace the one a trap stands for. The reason itself is an ordinary object: its fields,
+such as the `code` of a `WasiExit`, are public and writable, and grant no authority.
 
 The installed command entry and its owner map stay on the page. Guest transports carry only
 their command's shared rollback report. It identifies the producing image and exact spawn

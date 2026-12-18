@@ -6,12 +6,14 @@ const NativeModule = WebAssembly.Module
 const NativeInstance = WebAssembly.Instance
 const calls = { compile: 0, streaming: 0, constructor: 0 }
 const instances: WebAssembly.Instance[] = []
-/** The runtime compiles its own module to end a guest. It is not part of the linked image. */
-function isRuntimeHelper(module: WebAssembly.Module): boolean {
-  const exported = NativeModule.exports(module)
-  return (
-    exported.length === 1 && exported[0]!.name === "trap" && !NativeModule.imports(module).length
-  )
+/**
+ * The module with which the runtime ends a guest, `(module (func (export "trap") unreachable))`. It
+ * compiles these bytes once in a Worker. Every other compile would be of the linked image.
+ */
+const RUNTIME_HELPER = "0061736d0100000001040160000003020100070801047472617000000a05010300000b"
+let helperCompiles = 0
+function isRuntimeHelper(bytes: unknown): boolean {
+  return bytes instanceof Uint8Array && bytes.toHex() === RUNTIME_HELPER
 }
 WebAssembly.compile = (bytes) => {
   calls.compile++
@@ -25,9 +27,9 @@ WebAssembly.compileStreaming = (source) => {
 }
 WebAssembly.Module = new Proxy(NativeModule, {
   construct(Target, args: ConstructorParameters<typeof WebAssembly.Module>) {
-    const module = new Target(...args)
-    if (!isRuntimeHelper(module)) calls.constructor++
-    return module
+    if (isRuntimeHelper(args[0])) helperCompiles++
+    else calls.constructor++
+    return new Target(...args)
   },
 })
 WebAssembly.Instance = new Proxy(NativeInstance, {
@@ -68,6 +70,8 @@ async function run(request: LinkedWorkerRequest): Promise<void> {
       table = exported
       if (Object.values(calls).some((count) => count !== 0))
         throw new Error("worker recompiled the linked image")
+      if (helperCompiles !== 1)
+        throw new Error(`worker compiled the runtime helper ${helperCompiles} times`)
       self.postMessage({ type: "relay-observation", control, calls, relay: 8 })
       return 8
     },
