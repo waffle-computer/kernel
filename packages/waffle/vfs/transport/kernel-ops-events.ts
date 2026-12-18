@@ -14,6 +14,7 @@ import {
 } from "../../core/wasi/event-fd-constants.js"
 import { PollEvent } from "../../core/wasi/poll-event.js"
 import type { ItimerspecParts } from "../../core/wasi/timer-math.js"
+import type { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { createEpollState, type EpollCaller, type EpollRegistry } from "../kernel/epoll.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
@@ -52,6 +53,7 @@ import {
 } from "../kernel/timerfd.js"
 import {
   type AttachedLaneState,
+  type EventWaitSource,
   imageParkLane,
   type RequestSnapshot,
   type SlotWatchTarget,
@@ -67,6 +69,7 @@ const TIMER_SETTIME_REQUEST_BYTES = 32
 const SIGNALFD_META_BYTES = 16
 
 export interface EventOpsHost {
+  readonly engine: VfsEngine
   readonly processTable: FsContextTable
   readonly epoll: EpollRegistry
   readonly timerfdClock?: TimerfdClockHooks | undefined
@@ -74,7 +77,7 @@ export interface EventOpsHost {
   finishOk(state: AttachedLaneState, res: bigint, frameLen?: number): void
   enrollWait(
     state: AttachedLaneState,
-    ofd: CanonicalOfd,
+    source: EventWaitSource,
     tokenId: number,
     waiters: Set<EventWaitToken>,
     slotWatch?: SlotWatchTarget,
@@ -598,7 +601,12 @@ function handleEpollNotifySignal(
   host.finishOk(state, 0n, 0)
 }
 
-/** Dispatch eventfd, timerfd, signalfd, and event-wait opcodes on `VfsKernelDispatcher`. */
+/** The named-semaphore opcodes are consecutive. Their module loads with the first of them. */
+function isSemaphoreOpcode(opcode: number): boolean {
+  return opcode >= VfsOpcode.SEM_ATTACH && opcode <= VfsOpcode.SEM_VALUE
+}
+
+/** Dispatch eventfd, timerfd, signalfd, semaphore, and event-wait opcodes on `VfsKernelDispatcher`. */
 export async function dispatchEventOp(
   host: EventOpsHost,
   state: AttachedLaneState,
@@ -657,6 +665,7 @@ export async function dispatchEventOp(
       handleEpollNotifySignal(host, state, req)
       return true
     default:
-      return false
+      if (!isSemaphoreOpcode(req.opcode)) return false
+      return (await import("./kernel-ops-semaphores.js")).dispatchSemaphoreOp(host, state, req)
   }
 }

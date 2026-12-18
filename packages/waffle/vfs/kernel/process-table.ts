@@ -25,6 +25,7 @@ import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
+import type { ProcessSemaphores } from "../shared/process-semaphores.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
 import type { PinWordRegistry, SharedSlotTableWriter } from "./slot-table.js"
@@ -115,6 +116,8 @@ export interface FsContext {
   cwdRef: RetainedDirRef | undefined
   cwdGeneration: number
   readonly fds: ProcessFdTable
+  /** The named semaphores the process has open. An exec successor starts without them. */
+  semaphores?: ProcessSemaphores | undefined
   readonly threadCancels: Map<number, Set<() => void>>
   alive: boolean
   /** Descriptor holds remain provisional until `publishProcess`, even after exec handover. */
@@ -615,6 +618,7 @@ export class FsContextTable {
         childFds,
         parent.contextKey,
       )
+      if (fork) staged.semaphores = parent.semaphores?.clone()
       staged.pendingPort = req.port
     } catch (err) {
       const cleanup = joinReleases([this.releaseCwdSnapshot(childCwd), childFds.retireContext()])
@@ -846,6 +850,7 @@ export class FsContextTable {
         childFds,
         parentContextKey,
       )
+      child.semaphores = parent.semaphores?.clone()
       child.pendingPort = authorityTag
     } catch (err) {
       if (childCwd) void this.engine.releaseRetainedDirectory(childCwd).catch(() => {})
@@ -1489,6 +1494,7 @@ export class FsContextTable {
             releaseCloexecLocks,
             explicitEntries: options?.explicitEntries,
           })
+    const semaphoresReleased = proc.semaphores?.release()
     this.onContextRetired?.(contextKey)
     for (const listener of Array.from(this.exitListeners)) {
       listener(contextKey, proc.incarnation)
@@ -1500,6 +1506,7 @@ export class FsContextTable {
     const cwdRef = proc.cwdRef
     proc.cwdRef = undefined
     if (cwdRef) await this.engine.releaseRetainedDirectory(cwdRef).catch(() => {})
+    await semaphoresReleased?.catch(() => {})
     for (const entry of detachedFds) {
       await entry.ofd.drop()
     }
