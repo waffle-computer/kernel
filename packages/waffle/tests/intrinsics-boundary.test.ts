@@ -55,6 +55,7 @@ async function isolatedIntrinsics(
   const context = {
     module: { exports: {} },
     crypto: cryptoHost,
+    performance,
     setTimeout,
     clearTimeout,
     setInterval,

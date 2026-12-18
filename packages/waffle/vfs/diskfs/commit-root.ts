@@ -1,4 +1,3 @@
-import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE, type CommitReceipt } from "../types.js"
 import type { AllocatorSnapshot } from "./allocator.js"
 import type { ExtentDisk } from "./disk.js"
@@ -158,12 +157,12 @@ export interface DiskfsSyncHost {
   readonly working: () => Epoch
   readonly barrier: () => CommitBarrier | undefined
   readonly dirty: () => boolean
-  readonly rollbacks: () => number
   readonly faultRollbackPending: () => boolean
   assertSyncable(): void
   durableReceipt(): CommitReceipt
   rollbackIfFaulted(): void
-  freezeCommit(): Promise<CommitBarrier>
+  /** Freeze the working epoch and start its barrier; a failure leaves the epoch uncommitted. */
+  startCommit(): Promise<CommitBarrier>
   runSerializedCommit<T>(fn: () => Promise<T>): Promise<T>
 }
 
@@ -181,11 +180,10 @@ export async function runDiskfsSync(
   }
   if (!writeWatermark) host.assertSyncable()
   if (host.readOnlyDriver) return host.durableReceipt()
-  const rollbacksAtCall = host.rollbacks()
   let target: Epoch | undefined = writeWatermark && host.working()
   for (;;) {
     const pending = target
-    const turn = host.runSerializedCommit(() => executeSyncStep(host, rollbacksAtCall, pending))
+    const turn = host.runSerializedCommit(() => executeSyncStep(host, pending))
     const step = await unlessEpochRetired(turn, pending)
     if (step.kind === SyncStepKind.DONE) return step.receipt
     if (step.kind === SyncStepKind.JOIN) return awaitEpochOutcome(host, step.epoch.outcome)
@@ -203,7 +201,6 @@ function unlessEpochRetired(turn: Promise<SyncStep>, target: Epoch | undefined):
 
 async function executeSyncStep(
   host: DiskfsSyncHost,
-  rollbacksAtCall: number,
   pending: Epoch | undefined,
 ): Promise<SyncStep> {
   const working = host.working()
@@ -211,15 +208,12 @@ async function executeSyncStep(
   host.rollbackIfFaulted()
   // A fault, such as lost storage, answers before the rollback it caused.
   host.assertSyncable()
-  if (!pending && host.rollbacks() !== rollbacksAtCall) {
-    throw new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back")
-  }
   const barrier = host.barrier()
   const target = pending ?? (host.dirty() ? working : barrier?.epoch)
   if (!target) return { kind: SyncStepKind.DONE, receipt: host.durableReceipt() }
   if (target !== working) return { kind: SyncStepKind.JOIN, epoch: target }
   if (barrier) return { kind: SyncStepKind.WAIT, barrier, target }
-  return { kind: SyncStepKind.JOIN, epoch: (await host.freezeCommit()).epoch }
+  return { kind: SyncStepKind.JOIN, epoch: (await host.startCommit()).epoch }
 }
 
 async function awaitEpochOutcome(

@@ -5,6 +5,7 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import { createGraphicsGuest } from "../browser/gpu/guest.js"
 import { RuntimeWorkerSignal } from "../browser/worker.js"
 import { EBADF, ENODEV } from "../core/control/errno.js"
+import { GuestExit } from "../core/control/guest-exit.js"
 import { WasiExit } from "../core/index.js"
 import { ProcessSignalExit } from "../proc/abi.js"
 import { importUnwind } from "./fixtures/gpu/import-unwind.js"
@@ -561,6 +562,10 @@ test("the import observer classifies only actual runtime unwind objects", () => 
   expect(importUnwind(new RuntimeWorkerSignal(9))).toEqual({ kind: "signal", code: 9 })
   expect(importUnwind(new ProcessSignalExit(9))).toEqual({ kind: "signal", code: 9 })
   expect(importUnwind(new WasiExit(1))).toEqual({ kind: "exit", code: 1 })
+  const trap = new GuestExit().leave(new RuntimeWorkerSignal(9))
+  expect(trap).toBeInstanceOf(WebAssembly.RuntimeError)
+  expect(importUnwind(trap)).toEqual({ kind: "signal", code: 9 })
+  expect(importUnwind(new WebAssembly.RuntimeError("unreachable"))).toBeUndefined()
   expect(importUnwind(new TypeError("unrelated native error"))).toBeUndefined()
   expect(importUnwind({ signal: 9 })).toBeUndefined()
 })
