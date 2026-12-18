@@ -15,6 +15,7 @@
 
 #define SETTLE_US 20000
 #define POLL_US 1000
+#define HANDLERS 5
 #define FAR_SECONDS 100
 #define LONGEST_NAME 251
 #define ROUNDS 200
@@ -184,15 +185,33 @@ static void *wait_once(void *timed) {
   return (void *)error;
 }
 
+// A handler that runs before the wait begins does not end it, so this sends
+// more until one does.
+static void send_until_returned(pthread_t thread) {
+  while (!atomic_load(&returned)) {
+    pthread_kill(thread, SIGUSR1);
+    usleep(POLL_US);
+  }
+}
+
+static void run_handlers(pthread_t thread) {
+  usleep(SETTLE_US);
+  for (int sent = 0; sent < HANDLERS; sent++) {
+    REQUIRE(pthread_kill(thread, SIGUSR1) == 0);
+    while (atomic_load(&handled) <= sent) usleep(POLL_US);
+  }
+  usleep(SETTLE_US);
+  REQUIRE(!atomic_load(&returned));
+}
+
 static void report_signal(const char *what, int timed, int flags) {
   install(SIGUSR1, count_handler, flags);
   atomic_store(&handled, 0);
   atomic_store(&returned, 0);
   pthread_t thread = start(wait_once, timed ? &handled : NULL);
-  usleep(SETTLE_US);
-  REQUIRE(pthread_kill(thread, SIGUSR1) == 0);
-  while (!atomic_load(&handled)) usleep(POLL_US);
-  usleep(SETTLE_US);
+  // Only sem_wait restarts.
+  if (flags == SA_RESTART && !timed) run_handlers(thread);
+  else send_until_returned(thread);
   // A restarted wait is still there to take the unit; an ended one leaves it.
   REQUIRE(sem_post(waited) == 0);
   intptr_t error = (intptr_t)join(thread);
