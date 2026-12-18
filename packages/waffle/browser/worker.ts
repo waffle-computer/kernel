@@ -107,7 +107,7 @@ import {
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { type Wasi, WasiExit, type Stream } from "../core/index.js"
-import { exitReason } from "../core/guest-exit.js"
+import { exitReason } from "../core/control/guest-exit.js"
 import type { TerminalOutputWriter } from "./terminal-output.js"
 import {
   closeDiscardedStdio,

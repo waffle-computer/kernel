@@ -1,6 +1,11 @@
-import { isInstance } from "../proc/intrinsics/core.js"
-import { WeakMapConstructor, weakMapGet, weakMapSet } from "../proc/intrinsics/host.js"
-import { ExecutionUnwind } from "./unwind.js"
+import {
+  isInstance,
+  Uint8ArrayConstructor,
+  WeakMapConstructor,
+  weakMapGet,
+  weakMapSet,
+} from "../../proc/intrinsics/core.js"
+import { ExecutionUnwind } from "../unwind.js"
 
 // How a guest leaves its program for good. An import that ends the guest throws an
 // `ExecutionUnwind`. A Wasm `catch_all` catches any JavaScript error but never a trap, not even one
@@ -9,7 +14,7 @@ import { ExecutionUnwind } from "./unwind.js"
 // into its reason. See docs/host-abi.md#leaving-a-guest.
 
 /** `(module (func (export "trap") unreachable))` */
-const TRAP_MODULE = new Uint8Array([
+const TRAP_MODULE = new Uint8ArrayConstructor([
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02,
   0x01, 0x00, 0x07, 0x08, 0x01, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00, 0x0a, 0x05, 0x01, 0x03,
   0x00, 0x00, 0x0b,

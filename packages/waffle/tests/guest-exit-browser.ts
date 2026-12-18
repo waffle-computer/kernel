@@ -1,4 +1,8 @@
-import { catchAllOutcomes, runSwallowingGuest, swallowingGuests } from "./fixtures/guest-exit-run.js"
+import {
+  catchAllOutcomes,
+  runSwallowingGuest,
+  swallowingGuests,
+} from "./fixtures/guest-exit-run.js"
 
 /** @browserEntry Runs guest-exit-trap.test.ts's guests in real browser Workers. */
 export async function runGuestExitBrowser() {

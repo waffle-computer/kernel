@@ -1129,9 +1129,8 @@ terminates the process still wins over the `exec`.
 
 From then on the owner refuses the requests of the other threads. A call that would
 return an error ends its thread instead. That includes a `thread-spawn` that loses
-admission or was still waiting for room, which would otherwise return `-EAGAIN`. The
-thread leaves the guest through a JavaScript exception, so code with a Wasm `catch_all`
-around the call can still run until the runtime stops its Worker.
+admission or was still waiting for room, which would otherwise return `-EAGAIN`.
+[Leaving a guest](#leaving-a-guest) describes how the thread ends.
 
 A process created with `processKind: "thread"` has its own memory. Such a
 member, or a leader with another such member, gets `-ENOTSUP` before commit.
@@ -2053,6 +2052,25 @@ on ownerless processes or Phase 1 fork children), and ignored defaults return ze
 revocation or terminal unwind.
 An already-selected `SIGKILL` remains authoritative across all these paths.
 
+### Leaving a guest
+
+Some calls end the guest instead of returning: `proc_exit`, a committed `exec`, a fatal signal, and
+any call after the process has ended. The guest sees a WebAssembly trap. A trap passes every Wasm
+`catch` and `catch_all`, including C++ `catch (...)`, while a JavaScript exception would not.
+
+- Leaving is final for the image. If JavaScript between two guest frames catches the trap and calls
+  the guest again, the next host call traps again.
+- The runtime turns the trap back into its reason where it called the guest, so exit statuses,
+  signals and error reports never show the trap. An `unreachable` or another trap of the program
+  itself stays the program's own crash.
+- JavaScript that sits between the runtime and the guest, such as an executor's own imports, sees a
+  `WebAssembly.RuntimeError`. To learn what it stands for, call `exitReason(error)` from
+  `@waffle-os/runtime/adapter/worker`. It returns an `ExecutionUnwind`, such as `WasiExit` or
+  `RuntimeWorkerSignal`, for an exit and returns any other error unchanged. Rethrow the original
+  error.
+- Only an `ExecutionUnwind` becomes a trap. Any other error that an import throws reaches the guest
+  as it is, and a `catch_all` can catch it.
+
 ### Stop polling
 
 `Worker.terminate()` does not stop guest code that is running: Chromium lets it run about 2 s
@@ -2070,9 +2088,11 @@ therefore asks guests to stop through the process outcome, which they poll:
   dequeue may clear it. Nonzero means only "something was published, look again": waits
   use it to wake, and an executor's JavaScript may read it, or `WorkerExecutor.interruptPending()`,
   to decide when to poll sooner. Only `signal(0, 4)` decides whether to stop.
-- What the guest must do: let that throw unwind. Do not catch it or run more guest code. The
-  worker thread then returns to its event loop and ends, which is what frees a memory group
-  member's pages for reuse ([Memory groups](memory-groups.md#exit-proof)).
+- What the guest must do: nothing in Wasm, where the throw is a trap that no `catch_all` catches
+  ([Leaving a guest](#leaving-a-guest)). JavaScript between the poll and the runtime must let it
+  unwind and run no more guest code. The worker thread then returns to its event loop and ends,
+  which is what frees a memory group member's pages for reuse
+  ([Memory groups](memory-groups.md#exit-proof)).
 - What the host guarantees: before the broker terminates a single-threaded process's worker
   (kill, runtime disposal, a failed or abandoned launch, or any other physical stop), it selects `SIGKILL` as
   the outcome if none is selected yet, so `signal(0, 4)` throws before `terminate()`. It does so

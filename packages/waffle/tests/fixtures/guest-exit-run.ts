@@ -1,5 +1,5 @@
 import { DispatchFlags, RuntimeSignalMode } from "../../core/control/signal-restart.js"
-import { GuestExit, exitReason } from "../../core/guest-exit.js"
+import { GuestExit, exitReason } from "../../core/control/guest-exit.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { Signal } from "../../proc/types.js"
@@ -8,7 +8,6 @@ import {
   DROP,
   guestModule,
   i32,
-  notify,
   signal,
   spawnImport,
   store,

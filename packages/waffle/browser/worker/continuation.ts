@@ -1,7 +1,7 @@
 import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
-import { GuestExit } from "../../core/guest-exit.js"
+import { GuestExit } from "../../core/control/guest-exit.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {

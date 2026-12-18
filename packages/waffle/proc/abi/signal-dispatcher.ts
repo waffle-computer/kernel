@@ -7,7 +7,7 @@ import {
   type SignalDispatcherHandle,
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
-import { exitReason } from "../../core/guest-exit.js"
+import { exitReason } from "../../core/control/guest-exit.js"
 import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
 import {

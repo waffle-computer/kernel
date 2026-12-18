@@ -16,6 +16,7 @@ import { ProcessSignalExit } from "../proc/abi.js"
 import { hostErrorErrno } from "../proc/abi/host-error.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
+import { callGuest } from "./fixtures/publication-wasm.js"
 
 // Guest code shares the realm with the host imports, so it can change what `instanceof` answers
 // and what any error inherits from.
@@ -202,7 +203,7 @@ async function rethrownReservation(
   let caught: unknown
   realm(() => {
     try {
-      reserve()
+      callGuest(reserve)
     } catch (error) {
       caught = error
     }

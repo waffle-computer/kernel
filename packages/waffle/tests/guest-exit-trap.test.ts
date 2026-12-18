@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { GuestExit } from "../core/guest-exit.js"
+import { GuestExit } from "../core/control/guest-exit.js"
 import { Wasi, WasiExit } from "../core/index.js"
 import {
   catchAllOutcomes,
@@ -27,7 +27,7 @@ const EXIT_CODE = 7
 
 const ENCODINGS = {
   legacy: (call: string, caught: string) => `(try (do ${call}) (catch_all ${caught}))`,
-  "try_table": (call: string, caught: string) =>
+  try_table: (call: string, caught: string) =>
     `(block $caught (try_table (catch_all $caught) ${call}) (br 1)) ${caught}`,
 } as const
 
