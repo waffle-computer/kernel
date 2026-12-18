@@ -2081,10 +2081,14 @@ any call after the process has ended. The guest sees a WebAssembly trap. A trap 
   signals and error reports never show the trap. An `unreachable` or another trap of the program
   itself stays the program's own crash.
 - JavaScript that sits between the runtime and the guest, such as an executor's own imports, sees a
-  `WebAssembly.RuntimeError`. To learn what it stands for, call `exitReason(error)` from
-  `@waffle-os/runtime/adapter/worker`. It returns an `ExecutionUnwind`, such as `WasiExit` or
-  `RuntimeWorkerSignal`, for an exit and returns any other error unchanged. Rethrow the original
-  error.
+  `WebAssembly.RuntimeError`. If it lets the error through or rethrows it, the runtime reports the
+  right exit.
+- An executor that calls a guest export itself and reports errors itself must first ask what the
+  error stands for, or it reports a normal exit as a crash. The runtime cannot do this for it,
+  because it is not part of that call. `exitReason(error)` from
+  `@waffle-os/runtime/adapter/worker` returns an `ExecutionUnwind`, such as `WasiExit` or
+  `RuntimeWorkerSignal`, for an exit and any other error unchanged. Rethrow the original error, so
+  that guest frames further out cannot catch it.
 - Only an `ExecutionUnwind` becomes a trap. Any other error that an import throws reaches the guest
   as it is, and a `catch_all` can catch it.
 

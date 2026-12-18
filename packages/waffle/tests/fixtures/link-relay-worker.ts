@@ -6,6 +6,13 @@ const NativeModule = WebAssembly.Module
 const NativeInstance = WebAssembly.Instance
 const calls = { compile: 0, streaming: 0, constructor: 0 }
 const instances: WebAssembly.Instance[] = []
+/** The runtime compiles its own module to end a guest. It is not part of the linked image. */
+function isRuntimeHelper(module: WebAssembly.Module): boolean {
+  const exported = NativeModule.exports(module)
+  return (
+    exported.length === 1 && exported[0]!.name === "trap" && !NativeModule.imports(module).length
+  )
+}
 WebAssembly.compile = (bytes) => {
   calls.compile++
   if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer))
@@ -18,8 +25,9 @@ WebAssembly.compileStreaming = (source) => {
 }
 WebAssembly.Module = new Proxy(NativeModule, {
   construct(Target, args: ConstructorParameters<typeof WebAssembly.Module>) {
-    calls.constructor++
-    return new Target(...args)
+    const module = new Target(...args)
+    if (!isRuntimeHelper(module)) calls.constructor++
+    return module
   },
 })
 WebAssembly.Instance = new Proxy(NativeInstance, {
