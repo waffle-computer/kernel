@@ -31,6 +31,7 @@ import {
   validateResolvedSocketTarget,
   type SocketNodeIdentity,
   incrementCoveredCount,
+  lostWrites,
   reconstructCanonicalDirPath,
   reconstructCanonicalInodePath,
   rejectMagicSymlink,
@@ -39,6 +40,7 @@ import {
   revalidateEntryRootsForDriver,
   stepMountDotDot,
   traverseMountedChildren,
+  SyncCaller,
   walkVirtualDirectory,
   type DriverAttachment,
   type ExistingTarget,
@@ -157,6 +159,11 @@ export class VfsEngine {
   private readonly detachedMounts = new Map<MountId, MountNode>()
   // Remember release for as long as a caller can supply the same driver again.
   private readonly driverAttachments = new WeakMap<FilesystemDriver, DriverAttachment>()
+  /**
+   * Every driver mounted or still open after its unmount, until its release has settled. One whose
+   * last commit lost writes stays until the page has heard of it from a sync.
+   */
+  private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
   private readonly entryBoundRoots = new Set<RootedRegistration>()
   private readonly namespaceListeners = new Set<() => void>()
@@ -852,25 +859,49 @@ export class VfsEngine {
     }
   }
 
-  /** Sync every mounted filesystem. One that fails does not keep the others from being saved. */
-  async syncAll(): Promise<readonly SyncResult[]> {
+  /**
+   * Sync every filesystem in use, also one unmounted while something still holds it open. One that
+   * fails does not keep the others from being saved.
+   */
+  async syncAll(caller: SyncCaller): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
     const failures: unknown[] = []
-    const seen = new Set<FilesystemDriver>()
-    // Read live: a volume unmounted meanwhile made its final commit as it went.
-    for (const { driver } of this.mounts.values()) {
-      if (seen.has(driver)) continue
-      seen.add(driver)
+    // Taken at once: a volume released while others sync may fail its last commit meanwhile.
+    for (const attachment of Array.from(this.attachedDrivers)) {
       try {
-        const res = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-        results.push(res)
-        if (res.kind === "durable") await this.emitWatchDurable(driver, res)
+        const result = await this.syncAttached(attachment, caller)
+        if (result) results.push(result)
       } catch (error) {
         failures.push(error)
       }
     }
     throwFailures(failures, "Sync failed")
     return results
+  }
+
+  private async syncAttached(
+    attachment: DriverAttachment,
+    caller: SyncCaller,
+  ): Promise<SyncResult | undefined> {
+    if (attachment.release) return this.hearLastCommit(attachment, caller)
+    const { driver } = attachment
+    const result = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    if (result.kind === "durable") await this.emitWatchDurable(driver, result)
+    return result
+  }
+
+  /**
+   * A driver commits for the last time in its release. Whoever closed its last file may have nobody
+   * to tell what that lost, so a sync fails with it: one that runs meanwhile, or else the next one.
+   */
+  private async hearLastCommit(
+    attachment: DriverAttachment,
+    caller: SyncCaller,
+  ): Promise<undefined> {
+    if (caller === SyncCaller.KERNEL) return
+    const lost = await lostWrites(attachment.driver)
+    if (lost.length > 0 && caller === SyncCaller.PAGE) this.attachedDrivers.delete(attachment)
+    throwFailures(lost, "Last commit failed")
   }
 
   /** Notify durable commit receipt to watchers in strict publication order. */
@@ -1095,7 +1126,7 @@ export class VfsEngine {
 
   private retainDriverAttachment(driver: FilesystemDriver): DriverAttachment {
     let attachment = this.driverAttachments.get(driver)
-    if (attachment?.released) {
+    if (attachment?.release) {
       throw new VfsErrnoError(Errno.EBUSY, "Driver release has started. Mount a fresh driver")
     }
     if (!attachment) {
@@ -1107,10 +1138,10 @@ export class VfsEngine {
         driver,
         coveredInodes: new Map(),
         refCount: 0,
-        released: false,
         ...(unsubRollback ? { unsubRollback } : {}),
       }
       this.driverAttachments.set(driver, attachment)
+      this.attachedDrivers.add(attachment)
     }
     attachment.refCount++
     return attachment
@@ -1118,10 +1149,15 @@ export class VfsEngine {
 
   private async releaseDriverAttachment(attachment: DriverAttachment): Promise<void> {
     attachment.refCount = Math.max(0, attachment.refCount - 1)
-    if (attachment.refCount > 0 || attachment.released) return
-    attachment.released = true
+    if (attachment.refCount > 0 || attachment.release) return
     attachment.unsubRollback?.()
-    await attachment.driver.release()
+    attachment.release = attachment.driver.release()
+    try {
+      await attachment.release
+    } finally {
+      const lost = await lostWrites(attachment.driver)
+      if (lost.length === 0) this.attachedDrivers.delete(attachment)
+    }
   }
 
   private mountRoot(driver: FilesystemDriver, type: MountType, flags: MountFlags): MountInfo {

@@ -59,12 +59,28 @@ export interface WalkableMountNode {
   readonly detached?: boolean
 }
 
+/** Why the last commit of a released driver may have lost writes; empty if none were lost. */
+export async function lostWrites(driver: FilesystemDriver): Promise<readonly unknown[]> {
+  return (await driver.whenLastCommitted?.()) ?? []
+}
+
+/** Who hears what a sync of every filesystem could not save. */
+export const SyncCaller = {
+  /** A background commit tells nobody. */
+  KERNEL: "kernel",
+  /** C's `sync()` returns nothing, so what a guest hears stays to be told to the page. */
+  GUEST: "guest",
+  PAGE: "page",
+} as const
+export type SyncCaller = (typeof SyncCaller)[keyof typeof SyncCaller]
+
 export interface DriverAttachment {
   readonly fsId: string
   readonly driver: FilesystemDriver
   readonly coveredInodes: Map<InodeId, number>
   refCount: number
-  released: boolean
+  /** Set once the last mount and open file let go: the driver's one release. */
+  release?: Promise<void>
   unsubRollback?: () => void
 }
 

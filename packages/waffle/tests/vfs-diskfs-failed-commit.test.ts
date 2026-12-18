@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
+import { SyncCaller } from "../vfs/engine-helpers.js"
 import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
@@ -274,7 +275,7 @@ test("a filesystem that cannot be saved does not keep the others from it", async
   }
   disks[0]!.full = true
   disks[1]!.full = true
-  const failure = await engine.syncAll().catch((error: unknown) => error)
+  const failure = await engine.syncAll(SyncCaller.PAGE).catch((error: unknown) => error)
   expect(failure).toMatchObject({ errno: Errno.ENOSPC })
   expect(String(failure)).toContain(`${FULL}; ${FULL}`)
   const last = await open(disks[2]!.cloneAfterCrash())
@@ -434,6 +435,65 @@ test.each([
   await expectReopened(disk, await contents(root))
   await revision.close()
   await close()
+})
+
+/** Fails for good at the next block write once told to. */
+class BreakingDisk extends FaultingMemoryDisk {
+  breaks = false
+  faulted = false
+  /** Publishing a root waits for this. */
+  hold: Promise<void> | undefined
+
+  override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
+    await this.hold
+    return super.publishRoot(...args)
+  }
+
+  override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+    if (!this.breaks) return super.writeBatch(items)
+    this.faulted = true
+    throw new VfsErrnoError(Errno.EIO, "the disk broke")
+  }
+}
+
+test("a disk that breaks during a stage append takes unsaved writes back at once", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const saved = await contents(root)
+  await root.rename("a", "unsaved")
+  const stage = await driver.openFileStage()
+  disk.breaks = true
+  // Long enough to spill to the disk before any commit.
+  const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
+  await expect(append).rejects.toMatchObject({ errno: Errno.EIO })
+  expect(await contents(root)).toEqual(saved)
+  await root.close()
+  await driver.release()
+})
+
+test("a disk that breaks while a root is being published keeps what that root holds", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const stage = await driver.openFileStage()
+  const rolledBack = new Promise<void>((resolve) => driver.onRollback(resolve))
+  const publishing = Promise.withResolvers<void>()
+  disk.hold = publishing.promise
+  await root.rename("a", "published")
+  const syncing = root.sync()
+  await root.rename("published", "unsaved")
+  disk.breaks = true
+  const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
+  await expect(append).rejects.toMatchObject({ errno: Errno.EIO })
+  publishing.resolve()
+  await syncing
+  await rolledBack
+  expect(await names(root)).toEqual(["published"])
+  await root.close()
+  await driver.release()
 })
 
 test("growing a file by truncating it is refused like a write", async () => {
