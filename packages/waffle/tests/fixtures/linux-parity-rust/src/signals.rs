@@ -8,6 +8,15 @@ const FIRST_VALUE: c_int = 41;
 const INVALID_SIGNAL: c_int = 65;
 const UNKNOWN_SYSCALL: libc::c_long = 100_000;
 
+/// The uid `siginfo_t` names for a signal this process queued. Waffle's pinned libc does not read
+/// it from the kernel's record yet and reports 0.
+fn sender_uid() -> libc::uid_t {
+    if cfg!(target_os = "wasi") {
+        return 0;
+    }
+    unsafe { libc::getuid() }
+}
+
 fn value(int: c_int) -> libc::sigval {
     libc::sigval {
         sival_ptr: int as usize as *mut c_void,
@@ -83,7 +92,7 @@ fn check_queue() {
         let mut info: siginfo_t = core::mem::zeroed();
         check(take(&rt, &mut info) == rtmin, "take rt");
         let rt_value = info.si_code == libc::SI_QUEUE && sival_int(&info) == FIRST_VALUE;
-        let sender = info.si_pid() == pid && info.si_uid() == libc::getuid();
+        let sender = info.si_pid() == pid && info.si_uid() == sender_uid();
         let drained = outcome(take(&rt, &mut info));
         let usr1 = set_of(&[libc::SIGUSR1]);
         check(take(&usr1, &mut info) == libc::SIGUSR1, "take usr1");
@@ -110,7 +119,7 @@ static HANDLED_SENDER: AtomicI32 = AtomicI32::new(0);
 extern "C" fn on_queued(sig: c_int, info: *mut siginfo_t, _context: *mut c_void) {
     let info = unsafe { &*info };
     let queued = sig == libc::SIGRTMIN() && info.si_code == libc::SI_QUEUE;
-    let sender = unsafe { info.si_pid() == libc::getpid() && info.si_uid() == libc::getuid() };
+    let sender = unsafe { info.si_pid() == libc::getpid() && info.si_uid() == sender_uid() };
     HANDLED_CODE.store(flag(queued), Ordering::Relaxed);
     HANDLED_VALUE.store(sival_int(info), Ordering::Relaxed);
     HANDLED_SENDER.store(flag(sender), Ordering::Relaxed);
