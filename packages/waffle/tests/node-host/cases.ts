@@ -34,6 +34,7 @@ export const NODE_HOST_LIBC_FIXTURES = [
   "libc-posix-wiring",
   "libc-proc",
   "libc-pipe-fstat",
+  "libc-fifo-reopen",
   "libc-descriptor-io",
   "libc-socket-poll",
   "libc-socket-unconnected",

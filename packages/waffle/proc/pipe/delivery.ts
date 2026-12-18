@@ -21,9 +21,12 @@ import { ringForEach, ringSome } from "./ring-list.js"
 
 const INFLIGHT = 1 << 30
 
-/** What `stageDelivery` has ready. `ALL` is everything the pipe holds after the last close. */
-const Staged = { NOTHING: 0, SOME: 1, ALL: 2 } as const
-type Staged = (typeof Staged)[keyof typeof Staged]
+/** What `stageDelivery` answers when it staged nothing, or staged bytes a writer may still follow.
+ * After the last close it answers instead how many bytes a full delivery holds. */
+const Staged = { NOTHING: -1, OPEN: 0 } as const
+/** Pipefuls the relay may stage after a FIFO's last close. A full ring can come on top, so a FIFO
+ * holds about three, however often its writers come back. */
+const STAGED_PIPES = 2
 
 /** The one delivery a reader has not finished: its ring and how many bytes it got. */
 interface Delivery {
@@ -206,28 +209,28 @@ export class PipeDelivery {
     atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending))
   }
   /**
-   * Stage `budget` bytes, or all the pipe holds if that is less. After the last close of a pipe no
-   * writer can reopen, stage everything and return the writers' pages, so no delivery is cut short
-   * for want of pages.
+   * Stage `budget` bytes, or all the pipe holds if that is less. After the last close, stage
+   * everything and return the writers' pages, so no delivery is cut short for want of pages. A
+   * FIFO's writer can come back and fill the pipe again, so there this stops at `STAGED_PIPES`.
+   * Beyond that the writers keep their pages, and a delivery can be shorter than the answer.
    */
-  private stageDelivery(budget: number): Staged {
+  private stageDelivery(budget: number): number {
     const source = this.state.sources.pin(true)
     // Most deliveries are one write, which needs no count of the rest and no look for a close.
     const size = source?.record.remaining ?? 0
     if (source && !this.pending && size <= budget && this.state.sources.isNewest(source))
-      return this.stage(source, 0, size) ? Staged.SOME : Staged.NOTHING
+      return this.stage(source, 0, size) ? Staged.OPEN : Staged.NOTHING
     const held = this.pending ? typedArrayLength(this.pending) - this.pendingAt : 0
     const ended = this.state.eof()
     const queued = source ? this.state.queued() : 0
-    // A FIFO's writer can come back, so its staging takes only what the delivery lacks, as while
-    // a writer is open; otherwise staging would grow by a pipe's worth with every last close.
-    const all = ended && !this.reopenable
+    const total = held + queued
+    const all = ended && (!this.reopenable || total <= STAGED_PIPES * this.state.capacity)
     const count = all ? queued : mathMin(mathMax(budget - held, 0), queued)
     const staged = source !== undefined && count > 0 && this.stage(source, held, count)
     if (staged && all)
       ringForEach(this.state.writers, (ring) => ring.sweepEnded(this.state.reservationOwner))
     if (!staged && !held) return Staged.NOTHING
-    return ended && count === queued ? Staged.ALL : Staged.SOME
+    return ended ? mathMin(budget, total) : Staged.OPEN
   }
   private stage(source: PipeSource, held: number, count: number): boolean {
     if (this.handoff(() => this.moveToStage(source, held, count)) <= 0) return false
@@ -264,12 +267,16 @@ export class PipeDelivery {
     this.state.signal()
     return true
   }
-  /** Publish a staged piece to a delivery ring, then uncount what it accepted. */
+  /**
+   * Publish a staged piece to a delivery ring, then uncount what it accepted. `full` is what
+   * `stageDelivery` answered. A delivery below it is all the relay can do, so it is marked and the
+   * next read takes it: asking again would only bring the same one back, for ever.
+   */
   private publish(
     destination: { ring: Ring; incarnation: number; budget: number },
     pending: Uint8Array,
     piece: Uint8Array,
-    staged: Staged,
+    full: number,
   ): number {
     const ring = destination.ring
     const delivered = ring.write(
@@ -286,8 +293,7 @@ export class PipeDelivery {
       atomicsStore(ring.demand, 0, delivered === -PipeErrno.AGAIN ? destination.budget : NO_DEMAND)
       return delivered
     }
-    const all = staged === Staged.ALL && delivered < typedArrayLength(piece)
-    ring.answer(all ? delivered : 0)
+    ring.answer(delivered < full ? delivered : 0)
     this.pendingAt += delivered
     atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending) - this.pendingAt)
     return delivered

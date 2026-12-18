@@ -96,6 +96,25 @@ export class PipeRealm {
   }
 }
 
+const ATOMICS = ["load", "store", "add", "compareExchange", "or", "and"] as const
+/** Run `step` in `realm`, calling `at(n)` before its n-th atomic operation. `at` has to act in
+ * other realms. */
+export function eachStep<T>(realm: PipeRealm, at: (n: number) => void, step: () => T): T {
+  const atomics = realm.atomics as unknown as Record<string, (...args: unknown[]) => unknown>
+  const saved = ATOMICS.map((name) => [name, atomics[name]!] as const)
+  let count = 0
+  for (const [name, original] of saved)
+    atomics[name] = (...args) => {
+      at(++count)
+      return original(...args)
+    }
+  try {
+    return step()
+  } finally {
+    for (const [name, original] of saved) atomics[name] = original
+  }
+}
+
 const RECORD_MASK = (1 << 29) - 1
 const LOW = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1 ? 0 : 1
 function halves(value: bigint): [number, number] {

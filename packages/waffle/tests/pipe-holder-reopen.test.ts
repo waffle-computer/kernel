@@ -324,7 +324,7 @@ test("writers that come back one after another meet backpressure, not a growing 
     writer.close()
     for (let turn = 0; turn < 4 && reader.tryRead([one]) !== 1; turn++) fifo.pipe.pumpRelay()
     got.push(one[0]!)
-    expect(accepted.length - got.length).toBeLessThanOrEqual(2 * capacity)
+    expect(accepted.length - got.length).toBeLessThanOrEqual(3 * capacity)
     writer = await open(fifo, PipeDirection.WRITE)
   }
   writer.close()

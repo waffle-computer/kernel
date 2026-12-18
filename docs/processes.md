@@ -106,9 +106,12 @@ the pipe's mutex:
   what the relay already delivered, which can be less than the pipe holds. After the last writer
   closed, a read waits for a full delivery instead, or returns `EAGAIN` on a nonblocking end until
   that delivery makes the end readable again, also for an `EPOLLET` watch. A full delivery holds
-  at most the pipe's capacity, so a larger read returns that much. A writer that stopped for good
-  inside a write keeps the pages it filled; a read then returns what the relay could deliver
-  without them.
+  at most the pipe's capacity, so a larger read returns that much. Two cases leave the relay without
+  the pages for a full delivery, and a read then returns the part it could deliver. One is a writer
+  that stopped for good inside a write. The other is a FIFO that holds more than two pipefuls after
+  its last writer closed, for example because writers kept coming back while nobody read: the relay
+  stages at most two, and a full ring can come on top, so a FIFO holds about three pipefuls where
+  Linux holds one.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
 Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at

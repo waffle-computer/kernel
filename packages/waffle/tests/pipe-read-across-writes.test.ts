@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeController, PipeErrno, PipeState, type PipeEndpoint } from "../proc/pipes.js"
-import { PipeRealm, auditPipePages } from "./fixtures/pipe-interleave.ts"
+import { PipeRealm, auditPipePages, eachStep } from "./fixtures/pipe-interleave.ts"
 import { watchPipeEdges } from "./fixtures/pipe-epoll.ts"
 
 // A read goes on across writes until its buffer is full or the pipe is empty, as Linux's
@@ -36,23 +36,6 @@ function numbers(from: number, count: number): number[] {
   return Array.from(bytes(from, count))
 }
 
-const ATOMICS = ["load", "store", "add", "compareExchange", "or", "and"] as const
-/** Run `step` in `realm`, calling `at(n)` before its n-th atomic operation. */
-function eachStep<T>(realm: PipeRealm, at: (n: number) => void, step: () => T): T {
-  const atomics = realm.atomics as unknown as Record<string, (...args: unknown[]) => unknown>
-  const saved = ATOMICS.map((name) => [name, atomics[name]!] as const)
-  let count = 0
-  for (const [name, original] of saved)
-    atomics[name] = (...args) => {
-      at(++count)
-      return original(...args)
-    }
-  try {
-    return step()
-  } finally {
-    for (const [name, original] of saved) atomics[name] = original
-  }
-}
 const realms = { first: new PipeRealm(), second: new PipeRealm(), stale: new PipeRealm() }
 
 for (const mode of ["direct", "relay"] as const) {

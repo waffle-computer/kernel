@@ -609,6 +609,10 @@ function copyInto(
   scatter.index = index
   scatter.skip = skip
 }
+/** A read is done: let go of its buffers. */
+export function endScatter(): void {
+  scatter.chunks = undefined
+}
 function distance(written: bigint, read: bigint): number {
   return (low(written) - low(read)) >>> 0
 }
@@ -1300,6 +1304,8 @@ export class Ring {
     this.bytes.release(position, count)
     if (complete) this.records.release(record, 1)
     copyInto(chunks, filled, copy, count)
+    // Only a read pinned to a record goes on to another one.
+    if (!expected) endScatter()
     return count
   }
 }

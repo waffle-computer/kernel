@@ -8,7 +8,7 @@ import {
 } from "../intrinsics.ts"
 import { PipeErrno, RING_UNOWNED } from "./control.js"
 import { RECORD_MASK, high, low, pack, ticketOrder } from "./cursor-word.js"
-import { WRITER_MASK_AT, type PipeRecord, type Ring } from "./ring.js"
+import { WRITER_MASK_AT, endScatter, type PipeRecord, type Ring } from "./ring.js"
 
 const SEQUENCE_AT = 24
 const SELECTION_AT = 32
@@ -108,6 +108,7 @@ export class PipeSources {
       if (taken === wanted || count !== source.record.remaining || this.isNewest(source)) break
       source = this.pinOldest(source.pin, atomicsLoad(this.sequence, 0))
     }
+    endScatter()
     return taken || -PipeErrno.AGAIN
   }
   /**

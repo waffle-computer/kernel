@@ -551,6 +551,15 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-fifo-reopen"],
+    {
+      runtime_fs: "cwd_route getcwd path_mkfifo path_open_mode",
+      runtime_proc: "clock_nanosleep signal",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_read fd_write path_open path_unlink_file poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["libc-descriptor-io"],
     {
       runtime_fs:
