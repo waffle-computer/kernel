@@ -2750,7 +2750,11 @@ async function execWithWaiter(secondary: boolean, threaded = secondary) {
   let closed = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => closed++ },
+    {
+      onLastRef: () => {
+        closed++
+      },
+    },
   )
   f.processTable.requireProcess(context).fds.installAt(PIPE_FD, pipe, { cloexec: true })
   const exec = () =>
