@@ -61,7 +61,6 @@ test("a transfer on a FIFO end after its node ended the mapping fails and maps n
     direction: PipeDirection.READ,
     user,
     adopted: true,
-    writerOpen: () => false,
   } as const
   const reply = new Uint8Array(8)
   const live = await relay.serve(target, EndpointIoOp.READ, new Uint8Array(0), 8, reply)

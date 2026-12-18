@@ -1,11 +1,16 @@
 // Process-directed signals in a threaded process: the one thread that does
 // not block a signal runs its handler, a thread that unblocks a pending one
 // takes it, and sigwaitinfo/sigtimedwait work on a thread other than main.
-// A raised signal stays the raising thread's.
+// A raised signal stays the raising thread's. A poll, select or epoll_wait on a
+// descriptor that is already ready returns it though a signal is pending, and
+// the handler has run by the time the call returns.
 #include "fixture.h"
+#include <poll.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/select.h>
 #include <time.h>
 
 static sem_t ready, go, handled;
@@ -153,6 +158,83 @@ static void raised_stay_on_main(void) {
   join(worker);
 }
 
+static int ready_fd, epoll_fd;
+static atomic_int sent, taken;
+
+static void on_taken(int signal) {
+  (void)signal;
+  atomic_fetch_add(&taken, 1);
+}
+
+static int poll_for(int timeout) {
+  struct pollfd entry = {.fd = ready_fd, .events = POLLIN};
+  return poll(&entry, 1, timeout);
+}
+
+static int select_for(int timeout) {
+  struct timeval zero = {0, 0};
+  fd_set reads;
+  FD_ZERO(&reads);
+  FD_SET(ready_fd, &reads);
+  return select(ready_fd + 1, &reads, NULL, NULL, timeout < 0 ? NULL : &zero);
+}
+
+static int epoll_for(int timeout) {
+  struct epoll_event event;
+  return epoll_wait(epoll_fd, &event, 1, timeout);
+}
+
+static const struct {
+  const char *name;
+  int (*wait)(int timeout);
+  int timeout;
+} ready_waits[] = {
+  {"poll", poll_for, 0},        {"poll", poll_for, -1},
+  {"select", select_for, 0},    {"select", select_for, -1},
+  {"epoll_wait", epoll_for, 0}, {"epoll_wait", epoll_for, -1},
+};
+#define READY_WAITS ((int)(sizeof ready_waits / sizeof ready_waits[0]))
+
+// Spins until main has sent the signal: any call that waits could take it first.
+static void *waits_on_ready(void *unused) {
+  sigset_t set = usr1();
+  REQUIRE(pthread_sigmask(SIG_UNBLOCK, &set, NULL) == 0);
+  for (int i = 0; i < READY_WAITS; i++) {
+    REQUIRE(sem_post(&ready) == 0);
+    while (atomic_load(&sent) == i) {
+    }
+    int got = ready_waits[i].wait(ready_waits[i].timeout);
+    int handlers = atomic_load(&taken);
+    say("%s %d: %d ready, %d handled\n", ready_waits[i].name, ready_waits[i].timeout, got,
+        handlers);
+  }
+  return unused;
+}
+
+// Main blocks SIGUSR1, so each one is the worker's.
+static void ready_before_signal(void) {
+  int ends[2];
+  REQUIRE(pipe(ends) == 0);
+  REQUIRE(write(ends[1], "x", 1) == 1);
+  ready_fd = ends[0];
+  epoll_fd = epoll_create1(0);
+  struct epoll_event interest = {.events = EPOLLIN};
+  REQUIRE(epoll_fd >= 0 && epoll_ctl(epoll_fd, EPOLL_CTL_ADD, ready_fd, &interest) == 0);
+  struct sigaction action;
+  memset(&action, 0, sizeof action);
+  action.sa_handler = on_taken;
+  REQUIRE(sigemptyset(&action.sa_mask) == 0);
+  REQUIRE(sigaction(SIGUSR1, &action, NULL) == 0);
+  REQUIRE(sem_init(&ready, 0, 0) == 0);
+  worker = start(waits_on_ready, NULL);
+  for (int i = 0; i < READY_WAITS; i++) {
+    wait_for(&ready);
+    REQUIRE(kill(getpid(), SIGUSR1) == 0);
+    atomic_store(&sent, i + 1);
+  }
+  join(worker);
+}
+
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   if (!strcmp(argv[1], "raise")) {
@@ -160,6 +242,10 @@ int main(int argc, char **argv) {
     return 0;
   }
   block_in_main();
+  if (!strcmp(argv[1], "ready")) {
+    ready_before_signal();
+    return 0;
+  }
   if (!strcmp(argv[1], "any")) {
     install();
     sent_to_process(unblocked, 0);

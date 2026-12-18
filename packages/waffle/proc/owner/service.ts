@@ -9,7 +9,7 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, imageUsage, publishControllingTty } from "./procfs.js"
+import { bindRootContext, imageCharge, publishControllingTty } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -131,6 +131,7 @@ import {
   releaseSpawnStartReceipt,
   serveChildConfirmed,
 } from "./sigchld.js"
+import { PendingSignals } from "./thread-signals/store.ts"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
 import { OwnerLimits, serveLimitOwnerRequest } from "./limits/store.js"
 import {
@@ -263,7 +264,10 @@ export class ProcessOwnerService {
     this.tick?.stop()
     this.releaseAllSignalAcks()
     this.forkFence.releaseAll()
-    for (const root of this.roots.values()) root.timers?.dispose()
+    for (const root of this.roots.values()) {
+      root.timers?.dispose()
+      root.pendingSignals?.dispose()
+    }
   }
 
   handle(message: OwnerControlMessage): void {
@@ -356,6 +360,7 @@ export class ProcessOwnerService {
           },
           onControllingTty: (pid, slot) => publishControllingTty(message.directory, pid, slot),
         })
+        const pendingSignals = new PendingSignals()
         const root: OwnerRoot = {
           key: message.key,
           directory: message.directory,
@@ -385,7 +390,8 @@ export class ProcessOwnerService {
           vfsAllocator: message.vfsAllocator,
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
-          timers: createOwnerTimerStore(() => this.roots.get(message.key), {
+          pendingSignals,
+          timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
           }),
@@ -579,7 +585,7 @@ export class ProcessOwnerService {
       return
     }
     const retire: unknown = message.retire
-    this.sampleProcessUsage(root, message.pid)
+    this.chargeProcessUsage(root, message.pid)
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -653,10 +659,10 @@ export class ProcessOwnerService {
     }
   }
 
-  /** A final report can outrun the doorbell. Sample every image before its row is collectible. */
-  private sampleProcessUsage(root: OwnerRoot, pid: number): void {
+  /** Charge what each stopped image still ran before its row is collectible. */
+  private chargeProcessUsage(root: OwnerRoot, pid: number): void {
     for (const image of this.images.values()) {
-      if (image.root === root && image.handle.pid === pid) image.lane.sampleUsage?.()
+      if (image.root === root && image.handle.pid === pid) image.lane.chargeUsage?.()
     }
   }
 
@@ -757,7 +763,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.sampleUsage = imageUsage(image.handle, message.parkLane)
+      if (row) lane.chargeUsage = imageCharge(image.handle, message.parkLane)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -822,7 +828,7 @@ export class ProcessOwnerService {
       startArg: binding.startArg,
       ...(binding.signals ? { threadSignals: binding.signals } : {}),
     }
-    lane.sampleUsage = imageUsage(main.handle, message.parkLane)
+    lane.chargeUsage = imageCharge(main.handle, message.parkLane)
     addImagePark(main.root, main.handle.pid, park)
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
@@ -922,6 +928,7 @@ export class ProcessOwnerService {
     root?.pipeDirectory.clear()
     root?.ttys.dispose()
     root?.timers?.dispose()
+    root?.pendingSignals?.dispose()
     this.roots.delete(key)
     this.releasedRoots.add(key)
     this.releaseRootSignalAcks(key)
@@ -1004,12 +1011,12 @@ export class ProcessOwnerService {
     if (image?.retired) return
     const rollback = this.continuations?.retire(key)
     if (image) {
-      image.lane.sampleUsage?.()
-      image.lane.sampleUsage = undefined
+      image.lane.chargeUsage?.()
+      image.lane.chargeUsage = undefined
       image.retired = true
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)
-      image.root.timers?.dropThreadSignals(key)
+      image.root.pendingSignals?.dropThread(key)
       routeRowSignals(image.root, image.handle.pid)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
@@ -1597,6 +1604,7 @@ export class ProcessOwnerService {
     for (const root of this.roots.values()) {
       root.ttys.dispose()
       root.timers?.dispose()
+      root.pendingSignals?.dispose()
     }
     this.reportFault(error)
   }

@@ -31,6 +31,7 @@ import {
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
+import { TEST_HANG_CAP_FLAG, testProcessEnv } from "../../scripts/test-unit.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..")
 const PRELOAD = join(import.meta.dir, "progress-preload.ts")
@@ -91,12 +92,16 @@ const timer = setInterval(() => {
 }, POLL_MS)
 process.exitCode = await settle()
 
-/** `bun test` as an owned command; scratch goes with a launch that fails. */
+/**
+ * `bun test` as an owned command; scratch goes with a launch that fails. The reporter's arguments
+ * come last, so a `--timeout` among them replaces the suite's hang cap.
+ */
 function launch(): OwnedCommand {
+  const command = [process.execPath, "test", "--preload", PRELOAD, TEST_HANG_CAP_FLAG]
   try {
-    return startOwned([process.execPath, "test", "--preload", PRELOAD].concat(Bun.argv.slice(2)), {
+    return startOwned(command.concat(Bun.argv.slice(2)), {
       cwd: PACKAGE,
-      env: { ...process.env, WAFFLE_TEST_PROGRESS: progress },
+      env: { ...testProcessEnv(process.env), WAFFLE_TEST_PROGRESS: progress },
       marker: "WAFFLE_TEST_RUN",
       output: "inherit",
       timeoutMs: NO_DEADLINE_MS,

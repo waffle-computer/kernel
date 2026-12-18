@@ -628,6 +628,8 @@ export class SharedFilesystem {
       park: () => this.admit(() => this.parkStorage()),
       reattach: () => this.admit(() => this.reattachStorage()),
       checkpoint: () => this.sync(),
+      check: () => this.admit(() => this.checkStorage()),
+      stopped: this.kernelRetirement.promise,
     }
     if (lifecycle) {
       this.enterLifecycle(() => lifecycle.watch(participant))
@@ -669,6 +671,11 @@ export class SharedFilesystem {
     await this.readyPromise
     await this.host.reattachStorage()
     this.markParked(false)
+  }
+
+  private async checkStorage(): Promise<void> {
+    await this.readyPromise
+    await this.host.checkStorage()
   }
 
   /** `parked` is a flag on a ready filesystem: its status stays `Ready`. */
@@ -1049,10 +1056,20 @@ export class SharedFilesystem {
     return this.track(this.host.detachGuestLane(identity.laneId, { releasePin: false }))
   }
 
-  /** Every predecessor image has stopped. Retire the context with same-task lock semantics. */
-  async retirePredecessor(identity: VfsIdentity, successor: number): Promise<void> {
+  /**
+   * Every predecessor image has stopped. Retire the context with same-task lock semantics. A
+   * process that ends first aborts `cancelled`, and only then releases the successor. Nothing may
+   * wait between the check here and the request, so the kernel always sees the handover first.
+   */
+  async retirePredecessor(
+    identity: VfsIdentity,
+    successor: number,
+    cancelled: AbortSignal,
+  ): Promise<void> {
     reapVfsIdentity(identity)
     if (this.lanes.has(identity.laneId)) await this.detachLane(identity)
+    // Without a successor this context exits with its process: see `quiesce`.
+    if (cancelled.aborted) return
     this.staged.drop(identity.laneId)
     await this.track(
       this.kernelReleasing(

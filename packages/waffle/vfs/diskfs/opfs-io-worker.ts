@@ -136,6 +136,11 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CHECK
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.DETACH
       /** Write this incarnation's open-intent token first, unless it already did. */
       readonly stamp: boolean
@@ -304,10 +309,21 @@ function workerFailure(
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
     return { code: OpfsIoErrorCode.ESTALE }
   }
+  if (error instanceof VfsErrnoError && error.errno === Errno.ENOSPC) {
+    return { code: OpfsIoErrorCode.ENOSPC }
+  }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
   if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
+}
+
+/** Firefox writes less than asked, often nothing, where others throw `QuotaExceededError`. */
+function shortWrite(written: number, asked: number): VfsErrnoError {
+  return new VfsErrnoError(
+    Errno.ENOSPC,
+    `No space left: the browser wrote ${written} of ${asked} bytes`,
+  )
 }
 
 /** A committed block the extent file is too short to hold. */
@@ -470,6 +486,14 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
+   * Fail with `STORAGE_LOST` only when `meta` is known to be gone or another file. A read that
+   * fails for any other reason proves nothing, and the caller carries on.
+   */
+  private async loseIfMoved(): Promise<void> {
+    if (await this.storageMoved().catch(() => false)) throw this.loseStorage()
+  }
+
+  /**
    * Fail with `STORAGE_LOST` unless the open volume's `meta` is still the file it holds open.
    * Runs before every checkpoint and before any request resolves a name in the volume directory,
    * so nothing is written, created or removed under a directory that replaced it.
@@ -527,8 +551,11 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.RECLAIM_EXTENT:
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.CHECK:
+        await this.loseIfMoved()
+        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
+        return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -754,7 +781,7 @@ export class OpfsIoWorkerEngine {
     if (slot.handle.getSize() < BLOCK_SIZE) {
       const prefix = new Uint8Array(BLOCK_SIZE)
       const written = slot.handle.write(prefix, { at: 0 })
-      if (written !== BLOCK_SIZE) throw new Error(`Short extent prefix write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       if (slot.handle.getSize() < BLOCK_SIZE) throw new Error("Short extent size after init")
       try {
         slot.handle.flush()
@@ -837,7 +864,7 @@ export class OpfsIoWorkerEngine {
       const slot = await this.reserveAndAcquireExtent(run.extent, false)
       const view = new Uint8Array(run.bytes)
       const n = slot.handle.write(view, { at: run.startBlock * BLOCK_SIZE })
-      if (n !== view.byteLength) throw new Error(`Short block run write (${n}/${view.byteLength})`)
+      if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
     }
@@ -881,7 +908,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
       this.metaImage!.wrote(this.openToken, OPEN_INTENT_OFFSET, written)
-      if (written !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent write (${written})`)
+      if (written !== OPEN_INTENT_BYTES) throw shortWrite(written, OPEN_INTENT_BYTES)
       this.metaHandle!.flush()
     } catch (err) {
       this.faulted = true
@@ -891,12 +918,16 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Let go of the volume without ending it: stamp the token when asked, flush every touched
-   * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
-   * token `meta` holds.
+   * Let go of the volume without ending it: check that its storage is still its own, stamp the
+   * token when asked, flush every touched extent, then close every handle, meta last. The check
+   * comes first because in a Chromium profile on disk, closing a handle on cleared storage blocks
+   * this Worker for good; storage that is gone loses the volume, whose Worker is then terminated.
+   * A check that cannot read `meta` proves nothing, and the detach goes on as it did before the
+   * check. The port stays for a later `OPEN`. Answers the token `meta` holds.
    */
-  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
+  private async detachVolume(stamp: boolean): Promise<ArrayBuffer | undefined> {
     if (!this.metaHandle) throw new Error("Meta handle not open")
+    await this.loseIfMoved()
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()
@@ -949,7 +980,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle.write(bytes, { at: slot * BLOCK_SIZE })
       this.metaImage!.wrote(bytes, slot * BLOCK_SIZE, written)
-      if (written !== BLOCK_SIZE) throw new Error(`Short meta write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       this.metaHandle.flush()
     } catch (err) {
       this.faulted = true
@@ -991,9 +1022,7 @@ export class OpfsIoWorkerEngine {
     let closed = false
     try {
       const written = handle.write(bytes, { at: 0 })
-      if (written !== bytes.byteLength) {
-        throw new Error(`Short catalog slot write (${written}/${bytes.byteLength})`)
-      }
+      if (written !== bytes.byteLength) throw shortWrite(written, bytes.byteLength)
       handle.truncate(bytes.byteLength)
       handle.flush()
     } catch (error) {

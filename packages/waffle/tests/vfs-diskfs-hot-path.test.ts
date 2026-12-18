@@ -737,11 +737,7 @@ describe("nested-savepoint allocator rollback", () => {
     allocator.commitSavepoint()
 
     // Outer fails: both inner and outer mutations must roll back completely.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    allocator.rollbackSavepoint()
 
     expect(allocator.freeBlockCount).toBe(2n)
     expect(allocator.listFreeIntervals()).toEqual([
@@ -782,11 +778,7 @@ describe("nested-savepoint allocator rollback", () => {
       noOpProvision,
     )
     expect(unpackPbn(innerData as bigint).extent).toBe(1)
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    allocator.rollbackSavepoint()
 
     // Only innerFree is back in freeIntervals; outerFree stays allocated; extent 1 is gone.
     expect(allocator.freeBlockCount).toBe(1n)
@@ -800,86 +792,7 @@ describe("nested-savepoint allocator rollback", () => {
     expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
   })
 
-  test("inner rollback with preserveHighWater bubbles extent undo to outer rollback after pin drops", () => {
-    const allocator = new DiskfsAllocator()
-    allocator.registerExtent(0, EXTENT_GROUP_METADATA)
-    const metaPbn = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(metaPbn).toBe(0n)
-    expect(allocator.currentAllocatedBlocks).toBe(1n)
-    expect(allocator.currentHighWaterMark).toBe(1n)
-
-    allocator.beginSavepoint()
-    allocator.beginSavepoint()
-    const dataPbn = allocator.allocatePbn(
-      { group: EXTENT_GROUP_DATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(dataPbn).toBe(BigInt(BLOCKS_PER_EXTENT))
-
-    // Inner rollback runs while a pin forces preserveHighWater: extent 1 stays temporarily.
-    allocator.rollbackSavepoint({
-      preserveHighWater: true,
-      minAllocatedBlocks: 2n,
-      minHighWaterMark: BigInt(BLOCKS_PER_EXTENT + 1),
-    })
-    expect(allocator.currentAllocatedBlocks).toBe(2n)
-    expect(allocator.currentHighWaterMark).toBe(BigInt(BLOCKS_PER_EXTENT + 1))
-
-    // Pin drops before outer rollback: outer rollback must restore both counts and drop extent 1.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
-    expect(allocator.currentAllocatedBlocks).toBe(1n)
-    expect(allocator.currentHighWaterMark).toBe(1n)
-    expect(allocator.getExtent(1)).toBeUndefined()
-  })
-
-  test("inner rollback with pinned free PBN bubbles free-block undo to outer rollback after pin drops", () => {
-    const { allocator, freePbn1, freePbn2 } = seededAllocator()
-
-    allocator.beginSavepoint()
-    allocator.beginSavepoint()
-    const popped = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(popped).toBe(freePbn1)
-
-    // Inner rollback excludes freePbn1 while an active pin holds it.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-      pinnedPbns: [freePbn1],
-    })
-    expect(allocator.freeBlockCount).toBe(1n)
-    expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
-
-    // Pin drops before outer rollback: outer rollback must make freePbn1 available again.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
-    expect(allocator.freeBlockCount).toBe(2n)
-    expect(allocator.listFreeIntervals()).toEqual([
-      { startPbn: freePbn1, blockCount: 1n },
-      { startPbn: freePbn2, blockCount: 1n },
-    ])
-  })
-
-  test("nested rollback restores reservedBlocks in exact original order after pin drops", async () => {
+  test("nested rollback restores reservedBlocks in exact original order", async () => {
     const btree = makeMemoryBTree(validateDiskfsKey)
     const reservedRoot = await btree.put(
       NULL_PHYSICAL_REF,
@@ -913,21 +826,8 @@ describe("nested-savepoint allocator rollback", () => {
 
     savepointAlloc.beginSavepoint()
     savepointAlloc.beginSavepoint()
-    // Inner rollback runs while PBN 3 is pinned: PBN 3 is temporarily excluded.
-    savepointAlloc.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-      pinnedPbns: [3n],
-    })
-    expect(savepointAlloc.captureSnapshot().reservedBlocks).toEqual([2n, 4n, 5n, 6n, 7n])
-
-    // Pin 3 drops before outer rollback: exact original order must be restored.
-    savepointAlloc.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    savepointAlloc.rollbackSavepoint()
+    savepointAlloc.rollbackSavepoint()
     snapshotAlloc.restoreSnapshot(outerSnap, {
       preserveHighWater: false,
       minAllocatedBlocks: 0n,
@@ -1108,7 +1008,7 @@ describe("nested-savepoint allocator rollback", () => {
     }
   })
 
-  test("barrier-fail-during-provision preserves high-water on rollback and faults cleanly", async () => {
+  test("barrier-fail-during-provision keeps the barrier's blocks on rollback and faults cleanly", async () => {
     const rawDisk = new FaultingMemoryDisk()
     let holdNextPublish = false
     let publishEntered!: () => void
@@ -1165,6 +1065,7 @@ describe("nested-savepoint allocator rollback", () => {
         (err: unknown) => err,
       )
       await publishEnteredP
+      const hwmOfBarrier = internals(driver).allocator.currentHighWaterMark
 
       // While barrier #1 is in flight, start mutation #2 that provisions a new extent and suspends.
       holdProvision = true
@@ -1180,7 +1081,6 @@ describe("nested-savepoint allocator rollback", () => {
         (err: unknown) => err,
       )
       await provisionEnteredP
-      const hwmDuringProvision = internals(driver).allocator.currentHighWaterMark
 
       // Barrier #1 fails WHILE op #2 is suspended inside provisionExtent!
       failBarrier(new VfsErrnoError(Errno.EIO, "injected barrier failure"))
@@ -1194,10 +1094,8 @@ describe("nested-savepoint allocator rollback", () => {
       expect(await op2ErrorPromise).toBeInstanceOf(VfsErrnoError)
       expect(await syncErrorPromise).toBeInstanceOf(VfsErrnoError)
 
-      // High-water mark was preserved (not shrunk) on faulted rollback.
-      expect(internals(driver).allocator.currentHighWaterMark).toBeGreaterThanOrEqual(
-        hwmDuringProvision,
-      )
+      // Barrier #1 may have reached the disk, so its blocks stay below the high-water mark.
+      expect(internals(driver).allocator.currentHighWaterMark).toBeGreaterThanOrEqual(hwmOfBarrier)
       // Subsequent sync/apply see the fault cleanly without corrupting allocator state.
       await expect(driver.sync(0n)).rejects.toBeInstanceOf(VfsErrnoError)
       await expect(createFile(driver, driver.rootInode, "after-fault.bin")).rejects.toBeInstanceOf(

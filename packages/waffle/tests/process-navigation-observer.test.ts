@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   mkdtempSync,
   mkdirSync,
@@ -17,6 +17,7 @@ import {
   holdAtCheckpoint,
   wireText,
 } from "./fixtures/navigation-wire-child.ts"
+import { NavigationObservation } from "./process-navigation-observer.ts"
 
 const fixture = fileURLToPath(new URL("./fixtures/navigation-wire-child.ts", import.meta.url))
 const source = fileURLToPath(new URL("./process-navigation-observer.ts", import.meta.url))
@@ -385,6 +386,23 @@ async function strictAdmission(pauseMs = 0): Promise<void> {
     rmSync(root, { recursive: true, force: true })
   }
 }
+
+test("a shared page's transcript names the case that failed, not the page's first", () => {
+  const log = spyOn(console, "log").mockImplementation(() => {})
+  try {
+    const observation = NavigationObservation.begin("synthetic", "first case")
+    observation.startCase("second case")
+    observation.failed(new Error("second case failed"))
+    const transcript = JSON.parse(log.mock.calls.at(-1)![1])
+    const events = transcript.events as { event: string; caseLabel: string }[]
+    expect(events.map(({ event, caseLabel }) => [event, caseLabel])).toEqual([
+      ["context-create-begin", "first case"],
+      ["invocation-rejected", "second case"],
+    ])
+  } finally {
+    log.mockRestore()
+  }
+})
 
 test(
   "strict capture admission rejects a lost durable sink before any navigation",

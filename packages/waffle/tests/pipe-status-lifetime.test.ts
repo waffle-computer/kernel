@@ -122,7 +122,7 @@ test(
         const stale = a.fs.client.readSlot(read)!.slotIncarnation + 1
         for (const cmd of [FcntlFdCmd.F_GETFL, FcntlFdCmd.F_SETFL]) {
           expect(() => a.fs.client.fcntlFdSync(read, cmd, 0n, stale)).toThrow(
-            expect.objectContaining({ errno: Errno.EBADF }),
+            expect.objectContaining({ errno: Errno.ESTALE }),
           )
         }
         expect(cellRequests).toEqual([])

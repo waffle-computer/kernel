@@ -1,20 +1,18 @@
 // `runtime_proc.ppoll`: `poll_oneoff` under a temporary signal mask, for libc's `ppoll` and
 // `pselect`. See docs/host-abi.md#masked-poll.
 import { EFAULT, EINTR, SUCCESS } from "../../core/control/errno.js"
+import { forgetHandlerError } from "../../core/control/handler-error.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import type { WasiState } from "../../core/wasi/constants.js"
-import { importFailureErrno } from "../../core/wasi/import-failure.js"
 import {
   preparePollOneoff,
   waitPreparedPoll,
   type PreparedPoll,
 } from "../../core/wasi/poll-locks.js"
-import { dataViewGetBigUint64, isInstance } from "../intrinsics.ts"
-import { ProcessError } from "../types.js"
+import { dataViewGetBigUint64 } from "../intrinsics.ts"
+import { hostErrorErrno } from "./host-error.js"
 import type { SignalHandlerBackend } from "./signal-handlers.js"
 import { enterTemporaryMask, FORK_LANDING_PENDING, leaveTemporaryMask } from "./temporary-mask.js"
-
-const PPOLL_IMPORT = "runtime_proc.ppoll"
 
 /** The optional mask, read before any wait. `null` means the 8 bytes lie outside memory. */
 function readPollMask(state: WasiState, sigmaskPtr: number): bigint | undefined | null {
@@ -25,15 +23,17 @@ function readPollMask(state: WasiState, sigmaskPtr: number): bigint | undefined 
 }
 
 /**
- * The wait's positive WASI errno or result. A failed wait still returns through the caller's
- * mask restore; guest exit and a handler's `siglongjmp` rethrow and never restore it.
+ * The wait's positive WASI errno or result. A host error becomes its errno here, so it returns
+ * through the caller's mask restore. Every other throw propagates: nothing may write or wait
+ * while the mask is installed.
  */
 function waitMasked(state: WasiState, prepared: PreparedPoll, masked: boolean): number {
   try {
     return waitPreparedPoll(state, prepared, { postEffect: !masked, readyBeforeSignal: masked })
   } catch (error) {
-    if (isInstance(error, ProcessError)) return error.errno
-    return importFailureErrno(state.opts, PPOLL_IMPORT, error)
+    const errno = hostErrorErrno(error)
+    if (errno === undefined) throw error
+    return errno
   }
 }
 
@@ -51,6 +51,7 @@ export function runMaskedPoll(
   neventsPtr: number,
   sigmaskPtr: number,
 ): number {
+  forgetHandlerError()
   const prepared = preparePollOneoff(state, inPtr, outPtr, nsubs, neventsPtr)
   if (typeof prepared === "number") return -prepared
   const tempMask = readPollMask(state, sigmaskPtr)

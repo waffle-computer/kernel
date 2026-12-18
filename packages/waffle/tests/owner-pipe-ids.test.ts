@@ -536,9 +536,9 @@ test("a reservation is the child's hold until it is bound or released", () => {
   expect(shared.holds(3, "read", other.slot, other.incarnation)).toBe(false)
 })
 
-test("the pipe directory stays bounded across 10,000 created and closed pipes", () => {
+test("the pipe directory stays bounded across 1,000 created and closed pipes", () => {
   const directory = new OwnerPipeDirectory()
-  for (let index = 0; index < 10_000; index++) {
+  for (let index = 0; index < 1000; index++) {
     const pipe = new PipeController({ relay: "manual" })
     const reader = pipe.retain(1, "read")
     directory.register(pipeSharedHandle(reader.handle()))

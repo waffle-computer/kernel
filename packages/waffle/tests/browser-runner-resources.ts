@@ -7,8 +7,11 @@ import {
   type InterruptCleanupStep,
 } from "../testing/interrupt-browser-runner-control.js"
 
-const BROWSER_LAUNCH_MS = 10_000
-const BROWSER_CLOSE_GRACE_MS = 20_000
+/** A hang limit: a busy machine can take more than 10 s to start a browser. */
+const BROWSER_LAUNCH_MS = 45_000
+/** Teardown waits for a launch in progress, so this outlasts one. The browser supervisor ends a
+ * runner that has not finished 65 s after it was told to stop. */
+const BROWSER_CLOSE_GRACE_MS = BROWSER_LAUNCH_MS + 10_000
 
 /** The browser context, listener and scratch directory a browser runner owns until teardown. */
 export class BrowserRunnerResources {

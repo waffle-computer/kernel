@@ -40,7 +40,7 @@ export function execSeal(
   image: OwnerImage | undefined,
   spawns: OwnerThreadSpawns | undefined,
 ): Extract<OwnerPageMessage, { type: typeof OwnerPageType.EXEC_SEALED }> {
-  const { key, slot, pid, generation, id } = message
+  const { key, slot, pid, generation, id, threadCpuMicros } = message
   const type = OwnerPageType.EXEC_SEALED
   const threads = root?.threads
   try {
@@ -56,8 +56,14 @@ export function execSeal(
       throw new ProcessError(ProcessErrno.SRCH, "unknown exec caller")
     if (!isBootAdmissionOpen(root))
       throw new ProcessError(ProcessErrno.AGAIN, "booted system is shutting down")
-    threads.sealExec(image.handle, key, generation, root.timers?.threadPending(key))
-    if (image.threadSignals) dropMainDirected(root, image.handle)
+    threads.sealExec(
+      image.handle,
+      key,
+      generation,
+      root.pendingSignals?.threadPending(key),
+      threadCpuMicros,
+    )
+    if (image.threadSignals) dropMainSignals(root, image.handle)
     spawns?.seal(threads, pid, generation)
     return { type, id, ok: true }
   } catch (error) {
@@ -65,9 +71,9 @@ export function execSeal(
   }
 }
 
-function dropMainDirected(root: OwnerRoot, handle: DirectoryHandle): void {
+function dropMainSignals(root: OwnerRoot, handle: DirectoryHandle): void {
   const row = directoryState({ directory: root.directory, pid: handle.pid, slot: handle.slot })
-  root.timers?.dropMainDirected(row.processIdentity.pid, row)
+  root.pendingSignals?.dropMain(row)
 }
 
 export function execCommit(

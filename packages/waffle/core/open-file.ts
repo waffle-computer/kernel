@@ -48,6 +48,9 @@ export interface VirtualFileState {
   readonly data: Uint8Array
   offset: number
 }
+/** Runs the rest of a transfer, sleeps included, while something keeps its stream open. */
+export type HoldWhile = (wait: () => number) => number
+
 /** Pipe and terminal services supply I/O and level-triggered readiness, never guest pointers.
  * I/O returns a byte count or negative WASI errno. Preview1 adapters may block inside read/write.
  */
@@ -58,8 +61,9 @@ export interface Stream {
   readonly virtualFile?: VirtualFileState
   /** Supported fdflags share open-description state across duplication and endpoint transfer. */
   fdflags?: number
-  read(chunks: readonly Uint8Array[]): number
-  write(chunks: readonly Uint8Array[]): number
+  /** A call that sleeps for long does so inside `held`, which keeps the stream open meanwhile. */
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number
+  write(chunks: readonly Uint8Array[], held?: HoldWhile): number
   /** Explicit immediate operations for async guests; never fall back to blocking preview1 I/O. */
   tryRead?(chunks: readonly Uint8Array[]): number
   tryWrite?(chunks: readonly Uint8Array[]): number

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
-import { resolve } from "node:path"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { parseSync } from "oxc-parser"
 import { build, type Plugin } from "vite"
+import metadata from "../package.json" with { type: "json" }
 import { waffle } from "../vite.js"
 
 // Vite copies a file named by a bare `new URL("<path>", import.meta.url)` into the build verbatim,
@@ -11,18 +14,31 @@ const RAW_TYPESCRIPT_DATA_URL = "data:video/mp2t"
 // Each case bundles the runtime and its Workers. On a busy runner the build can exceed Bun's 5 s default.
 const BUILD_TIMEOUT_MS = 30_000
 
+interface EmittedWorkerChunk {
+  readonly fileName: string
+  readonly modules: readonly string[]
+  readonly imports: readonly string[]
+  readonly dynamicImports: readonly string[]
+  readonly isEntry: boolean
+}
+
 interface EmittedWorkerGraph {
-  readonly entry: string
-  readonly chunkCount: number
+  readonly worker: string
+  readonly chunks: readonly EmittedWorkerChunk[]
   readonly exports: readonly string[]
   readonly staticExports: number
   readonly dependents: readonly string[]
 }
 
+const DISPLAY_WORKER = "service-worker"
+const PUBLIC_DISPLAY_ENTRY = metadata.exports["./workers/display"].browser
+const PUBLIC_DISPLAY_WORKER = "worker-entry"
+const GPU_REPLAY_MODULE = /\/browser\/gpu\/service\.[jt]s$/
+
 const EXPECTED_SHARED_SPLIT_WORKERS: readonly string[] = [
   "fs-worker",
   "process-owner-worker",
-  "service-worker",
+  DISPLAY_WORKER,
 ]
 
 const EXPECTED_ALL_WORKERS: readonly string[] = EXPECTED_SHARED_SPLIT_WORKERS.concat([
@@ -44,14 +60,54 @@ function captureEmittedWorkerGraphs(graphs: EmittedWorkerGraph[]): Plugin {
         .map((chunk) => chunk.fileName)
       const parsed = parseSync(entry.fileName, entry.code)
       graphs.push({
-        entry: entry.fileName,
-        chunkCount: chunks.length,
+        worker: entry.name,
+        chunks: chunks.map(({ fileName, moduleIds, imports, dynamicImports, isEntry }) => ({
+          fileName,
+          modules: moduleIds,
+          imports,
+          dynamicImports,
+          isEntry,
+        })),
         exports: entry.exports,
         staticExports: parsed.module.staticExports.length,
         dependents,
       })
     },
   }
+}
+
+async function buildWorkers(entry: string, plugins: Plugin[]): Promise<EmittedWorkerGraph[]> {
+  const graphs: EmittedWorkerGraph[] = []
+  await build({
+    configFile: false,
+    logLevel: "silent",
+    root: resolve(import.meta.dir, ".."),
+    plugins,
+    worker: { format: "es", plugins: () => [captureEmittedWorkerGraphs(graphs)] },
+    build: {
+      write: false,
+      target: "esnext",
+      lib: { entry, formats: ["es"], fileName: "runtime" },
+    },
+  })
+  expect(graphs.map(({ worker }) => worker)).toEqual(
+    expect.arrayContaining(EXPECTED_ALL_WORKERS.slice()),
+  )
+  return graphs
+}
+
+/** Workers whose entry another chunk imports or could import: WebKit evaluates those twice. */
+function reenterable(graphs: readonly EmittedWorkerGraph[]) {
+  return graphs
+    .filter(
+      (graph) => graph.dependents.length > 0 || graph.exports.length > 0 || graph.staticExports > 0,
+    )
+    .map((graph) => ({
+      worker: graph.worker,
+      exports: graph.exports.length,
+      staticExports: graph.staticExports,
+      dependents: graph.dependents,
+    }))
 }
 
 for (const [kind, entry] of [
@@ -88,50 +144,71 @@ for (const [kind, entry] of [
   )
 
   test(
+    `waffle() ships every ${kind} Worker as one file except the display service's GPU replay`,
+    async () => {
+      const graphs = await buildWorkers(entry, [waffle({ isolationHeaders: false })])
+      const split = graphs.filter(({ chunks }) => chunks.length > 1)
+      expect(split.map(({ worker }) => worker)).toEqual([DISPLAY_WORKER])
+
+      const chunks = split.flatMap((graph) => graph.chunks)
+      const replay = chunks.filter(({ modules }) =>
+        modules.some((module) => GPU_REPLAY_MODULE.test(module)),
+      )
+      expect(replay.map(({ isEntry }) => isEntry)).toEqual([false])
+      // A static import would load the replay with the service.
+      const { fileName } = replay[0]!
+      expect(chunks.filter(({ imports }) => imports.includes(fileName))).toEqual([])
+      expect(chunks.some(({ dynamicImports }) => dynamicImports.includes(fileName))).toBe(true)
+      expect(reenterable(graphs)).toEqual([])
+    },
+    BUILD_TIMEOUT_MS,
+  )
+
+  // Other bundlers, and Vite without waffle(), still split every Worker.
+  test(
     `code-split ${kind} Vite workers never export symbols or get imported by their own chunks`,
     async () => {
-      const graphs: EmittedWorkerGraph[] = []
-      await build({
-        configFile: false,
-        logLevel: "silent",
-        root: resolve(import.meta.dir, ".."),
-        plugins: [waffle({ singleFileWorkers: false, isolationHeaders: false })],
-        worker: { format: "es", plugins: () => [captureEmittedWorkerGraphs(graphs)] },
-        build: {
-          write: false,
-          target: "esnext",
-          lib: { entry, formats: ["es"], fileName: "runtime" },
-        },
-      })
-      for (const workerName of EXPECTED_ALL_WORKERS) {
-        const pattern = new RegExp(`^assets/${workerName}-.*\\.js$`)
-        expect(
-          graphs.some((graph) => pattern.test(graph.entry)),
-          `missing emitted worker for ${workerName}`,
-        ).toBe(true)
-      }
+      const graphs = await buildWorkers(entry, [])
       const splitWorkers =
         kind === "source"
           ? EXPECTED_SHARED_SPLIT_WORKERS.concat(["preview1-worker"])
           : EXPECTED_SHARED_SPLIT_WORKERS
-      for (const workerName of splitWorkers) {
-        const pattern = new RegExp(`^assets/${workerName}-.*\\.js$`)
-        const graph = graphs.find((item) => pattern.test(item.entry))
-        expect(graph?.chunkCount, `${workerName} should stay code-split`).toBeGreaterThan(1)
+      for (const worker of splitWorkers) {
+        const graph = graphs.find((item) => item.worker === worker)
+        expect(graph?.chunks.length, `${worker} should stay code-split`).toBeGreaterThan(1)
       }
-      const violations = graphs
-        .filter(
-          (graph) =>
-            graph.dependents.length > 0 || graph.exports.length > 0 || graph.staticExports > 0,
-        )
-        .map((graph) => ({
-          entry: graph.entry,
-          exports: graph.exports.length,
-          staticExports: graph.staticExports,
-          dependents: graph.dependents,
-        }))
-      expect(violations).toEqual([])
+      expect(reenterable(graphs)).toEqual([])
     },
     BUILD_TIMEOUT_MS,
   )
 }
+
+test(
+  "an app can inline the display Worker while the runtime's own keeps its lazy GPU replay",
+  async () => {
+    const packageRoot = resolve(import.meta.dir, "..")
+    const root = await mkdtemp(join(tmpdir(), "waffle-vite-inline-"))
+    try {
+      const entry = join(root, "app.js")
+      const runtime = JSON.stringify(join(packageRoot, "index.ts"))
+      const display = JSON.stringify(`${join(packageRoot, PUBLIC_DISPLAY_ENTRY)}?worker&inline`)
+      await writeFile(
+        entry,
+        `export * from ${runtime}\nexport { default as Display } from ${display}\n`,
+      )
+      const graphs = await buildWorkers(entry, [waffle({ isolationHeaders: false })])
+      const chunksOf = (name: string) =>
+        graphs.filter(({ worker }) => worker === name).map(({ chunks }) => chunks)
+
+      // A Blob Worker cannot resolve a relative chunk, so everything has to be in its one file.
+      const [inlined] = chunksOf(PUBLIC_DISPLAY_WORKER)
+      expect(inlined).toHaveLength(1)
+      expect(inlined![0]!.modules.some((module) => GPU_REPLAY_MODULE.test(module))).toBe(true)
+      expect(inlined![0]!.dynamicImports).toEqual([])
+      expect(chunksOf(DISPLAY_WORKER)[0]!.length).toBeGreaterThan(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  BUILD_TIMEOUT_MS,
+)

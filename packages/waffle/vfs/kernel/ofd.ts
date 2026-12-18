@@ -568,7 +568,7 @@ export class ProcessFdTable {
     incarnation?: number,
   ): void {
     if (incarnation !== undefined && incarnation !== 0 && entry.slotIncarnation !== incarnation) {
-      throw new VfsErrnoError(Errno.EBADF, `Descriptor ${entry.fd} was replaced`)
+      throw new VfsErrnoError(Errno.ESTALE, `Descriptor ${entry.fd} was replaced`)
     }
     const held = entry.grant.base & right
     if (anyOf ? held === 0n : held !== right) {
@@ -1042,7 +1042,7 @@ export class ProcessFdTable {
     const src = this.require(oldFd)
     const expectedSrc = options?.expectedSrcIncarnation
     if (expectedSrc !== undefined && expectedSrc !== 0 && src.slotIncarnation !== expectedSrc) {
-      throw new VfsErrnoError(Errno.EBADF, `Source descriptor ${oldFd} slot incarnation mismatch`)
+      throw new VfsErrnoError(Errno.ESTALE, `Source descriptor ${oldFd} slot incarnation mismatch`)
     }
     if (oldFd === newFd) {
       if (options?.isDup3) {
@@ -1061,7 +1061,7 @@ export class ProcessFdTable {
       }
     }
     if (options?.move) return this.move(src, newFd)
-    // EMFILE, like Linux's expand_files: EBADF here means a stale source, which the guest's
+    // EMFILE, like Linux's expand_files: EBADF here means a closed source, which the guest's
     // table evicts. `dupTo` reports this one as dup2's EBADF.
     const limited = options?.limited ?? true
     if (limited && newFd >= this.openEnd && newFd < this.maxFds) {
@@ -1226,8 +1226,8 @@ export class ProcessFdTable {
     }
   }
 
-  getFdFlags(fd: number): number {
-    return this.require(fd).cloexec ? FD_FLAG_CLOEXEC : 0
+  getFdFlags(fd: number, expectedIncarnation?: number, call?: DescriptorBorrow): number {
+    return this.requireGrant(fd, undefined, expectedIncarnation, call).cloexec ? FD_FLAG_CLOEXEC : 0
   }
 
   /**

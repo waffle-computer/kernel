@@ -751,22 +751,31 @@ async function waitForOutputLine(
   }
 }
 
-async function verifySighupCleanup(phase: "evaluate" | "dispose"): Promise<void> {
-  const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
-  const markerPath = join(scratchRoot, "cleanup.marker")
-  const disposeMarkerPath = join(scratchRoot, "dispose.marker")
-  const scratchPathFile = join(scratchRoot, "scratch.path")
+interface ChildRun {
+  readonly scratchRoot: string
+  readonly label: string
+  readonly names?: readonly Engine[]
+  readonly deadlineMs?: number
+  readonly evalBody: string
+  readonly disposeBody?: string
+}
+
+const DISPOSED = 'writeFileSync(disposeMarkerPath, "disposed");'
+
+function childRunPaths(scratchRoot: string) {
+  return {
+    markerPath: join(scratchRoot, "cleanup.marker"),
+    disposeMarkerPath: join(scratchRoot, "dispose.marker"),
+    scratchPathFile: join(scratchRoot, "scratch.path"),
+  }
+}
+
+/** A program that runs the runner on a fake lifecycle: the runner ends its own process. */
+function childRunScript(run: ChildRun): string {
+  const { scratchRoot, label, names = ["chromium"], deadlineMs, evalBody } = run
+  const { markerPath, disposeMarkerPath, scratchPathFile } = childRunPaths(scratchRoot)
   const runnerModule = join(import.meta.dir, "isolated-page-runner.ts")
-  const readyToken = phase === "evaluate" ? "SIGHUP_EVAL_READY" : "SIGHUP_DISPOSE_READY"
-  const evalBody =
-    phase === "evaluate"
-      ? `console.log(${JSON.stringify(readyToken)}); return await new Promise(() => {});`
-      : 'return "done";'
-  const disposeBody =
-    phase === "dispose"
-      ? `console.log(${JSON.stringify(readyToken)}); await new Response(Bun.stdin.stream()).text(); writeFileSync(disposeMarkerPath, "disposed");`
-      : 'writeFileSync(disposeMarkerPath, "disposed");'
-  const script = [
+  return [
     'import { writeFileSync } from "node:fs";',
     'import { mkdir, mkdtemp, rm } from "node:fs/promises";',
     'import { join } from "node:path";',
@@ -803,16 +812,37 @@ async function verifySighupCleanup(phase: "evaluate" | "dispose"): Promise<void>
     "};",
     'process.once("SIGHUP", () => console.log("SIGHUP_RECEIVED"));',
     "await runIsolatedPages({",
-    `  label: ${JSON.stringify(`isolated-sighup-${phase}`)},`,
+    `  label: ${JSON.stringify(label)},`,
+    `  deadlineMs: ${deadlineMs},`,
     "  scratchRoot,",
     "  port: 0,",
     "  sources: {},",
-    '  names: ["chromium"],',
+    `  names: ${JSON.stringify(names)},`,
     "  lifecycle,",
-    `  async evaluate() { ${evalBody} },`,
-    `  async dispose() { ${disposeBody} },`,
+    `  async evaluate(page, { engine }) { ${evalBody} },`,
+    `  async dispose() { ${run.disposeBody ?? DISPOSED} },`,
     "});",
   ].join("\n")
+}
+
+async function verifySighupCleanup(phase: "evaluate" | "dispose"): Promise<void> {
+  const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
+  const { markerPath, disposeMarkerPath, scratchPathFile } = childRunPaths(scratchRoot)
+  const readyToken = phase === "evaluate" ? "SIGHUP_EVAL_READY" : "SIGHUP_DISPOSE_READY"
+  const evalBody =
+    phase === "evaluate"
+      ? `console.log(${JSON.stringify(readyToken)}); return await new Promise(() => {});`
+      : 'return "done";'
+  const disposeBody =
+    phase === "dispose"
+      ? `console.log(${JSON.stringify(readyToken)}); await new Response(Bun.stdin.stream()).text(); ${DISPOSED}`
+      : DISPOSED
+  const script = childRunScript({
+    scratchRoot,
+    label: `isolated-sighup-${phase}`,
+    evalBody,
+    disposeBody,
+  })
 
   const child = Bun.spawn([process.execPath, "-e", script], {
     stdin: "pipe",
@@ -847,6 +877,33 @@ async function verifySighupCleanup(phase: "evaluate" | "dispose"): Promise<void>
 test("SIGHUP triggers and completes isolated-page runner cleanup during evaluation and dispose", async () => {
   await verifySighupCleanup("evaluate")
   await verifySighupCleanup("dispose")
+}, 30_000)
+
+test("a run that passes its deadline says so, names the engine still running and cleans up", async () => {
+  const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
+  const { markerPath, scratchPathFile } = childRunPaths(scratchRoot)
+  const script = childRunScript({
+    scratchRoot,
+    label: "isolated-deadline",
+    names: ["chromium", "firefox", "webkit"],
+    deadlineMs: 3000,
+    evalBody: 'return engine === "firefox" ? await new Promise(() => {}) : "done";',
+  })
+  try {
+    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(stderr).toContain("isolated-deadline: deadline of 3 s passed while running firefox\n")
+    expect(stdout).toContain(JSON.stringify({ engine: "chromium", passed: "done" }))
+    expect(exitCode).toBe(1)
+    expect(readFileSync(markerPath, "utf8")).toBe("cleaned")
+    expect(existsSync(readFileSync(scratchPathFile, "utf8"))).toBe(false)
+  } finally {
+    await rm(scratchRoot, { recursive: true, force: true })
+  }
 }, 30_000)
 
 test("a scratch root too long for the browser TMPDIR fails before any browser starts", async () => {

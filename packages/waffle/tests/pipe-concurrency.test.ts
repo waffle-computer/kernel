@@ -113,13 +113,19 @@ test("a stopped non-writer cannot release an untracked producer or its waiters",
 for (const pollFirst of [true, false]) {
   test(`a failed 4 KiB write wakes the ${pollFirst ? "poller" : "10-byte writer"} that first marked contention`, async () => {
     const { writer, ring } = fixture()
-    // Leave one byte after the retry, so the poller still sees space if it wakes second.
+    // Room for the 10-byte retry, but not for the failed write.
     expect(writer.tryWrite([new Uint8Array(4085)])).toBe(4085)
     const realm = new PipeRealm()
     const remote = realm.pipes.attachPipeEndpoint(tracked(writer))
     const small = attachPipeEndpoint(tracked(writer))
     const bytes = new Uint8Array(10)
-    let poll: Promise<void> | undefined
+    /** A poll, then the wait until something changes the pipe. */
+    const pollAndWait = () => {
+      const observed = Atomics.load(writer.notification, 0)
+      expect(writer.readiness().writable).toBe(false)
+      return Promise.resolve(Atomics.waitAsync(writer.notification, 0, observed).value)
+    }
+    let poll: Promise<string> | undefined
     let retry: Promise<number> | undefined
     const cas = realm.atomics.compareExchange
     // Pause immediately after taking WRITING, before the producer discovers the short space.
@@ -137,7 +143,7 @@ for (const pollFirst of [true, false]) {
       )
         return previous
       if (pollFirst) {
-        poll = writer.waitWritable()
+        poll = pollAndWait()
         expect(Atomics.load(ring.epoch, 0) & BigInt(EPOCH_CONTENDED)).not.toBe(0n)
       }
       const observed = Atomics.load(writer.notification, 0)
@@ -146,15 +152,14 @@ for (const pollFirst of [true, false]) {
       const wait = Atomics.waitAsync(writer.notification, 0, observed)
       expect(wait.async).toBe(true)
       retry = Promise.resolve(wait.value).then(() => small.tryWrite([bytes]))
-      if (!pollFirst) poll = writer.waitWritable()
-      expect(writer.readiness().writable).toBe(false)
+      if (!pollFirst) poll = pollAndWait()
       return previous
     }) as typeof cas
     expect(remote.tryWrite([new Uint8Array(4096)])).toBe(-PipeErrno.AGAIN)
     expect(poll).toBeDefined()
     expect(retry).toBeDefined()
     expect(await retry).toBe(10)
-    await poll
+    expect(await poll).toBe("ok")
     expect(Atomics.load(ring.epoch, 0)).toBe(0n)
   })
 }
@@ -173,11 +178,11 @@ test("competing readers cannot use a stale pin to skip another writer's ticket",
   expect(first.tryWrite([input[0]!])).toBe(1024)
   expect(producer.settled).toBe(true)
   expect(second.tryWrite([input[2]!])).toBe(1024)
-  const selected = state.source(false)!
+  const selected = state.sources.pin(false)!
   const output = new Uint8Array(1024)
   expect(reader.tryRead([output])).toBe(1024)
   expect(output).toEqual(input[0]!)
-  expect(state.consume(selected, [output], false)).toBe(-PipeErrno.AGAIN)
+  expect(state.sources.takeFrom(selected, [output], 1024, false)).toBe(-PipeErrno.AGAIN)
   expect(output).toEqual(input[0]!)
   expect(reader.tryRead([output])).toBe(1024)
   expect(output).toEqual(input[1]!)

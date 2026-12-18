@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { EINTR, EINVAL, EIO, EPERM, EPIPE, SUCCESS } from "../core/control/errno.js"
+import { ContinuationFailure } from "../browser/worker/completion.js"
+import { EINTR, EINVAL, ENOMEM, EPERM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import {
   SignalDispatchKind,
   type SignalDispatchResult,
@@ -41,7 +42,6 @@ interface PollHarness {
   readonly wasi: Wasi
   readonly view: DataView
   readonly log: string[]
-  readonly diagnostics: string[]
 }
 
 interface HarnessOptions {
@@ -52,19 +52,17 @@ interface HarnessOptions {
   readonly wait?: WasiOptions["wait"]
 }
 
-const decoder = new TextDecoder()
-
 function harness(options: HarnessOptions): PollHarness {
   const memory = new WebAssembly.Memory({ initial: 1 })
   const log: string[] = []
-  const diagnostics: string[] = []
   const dispatch = options.dispatch
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
+    hasDispatcher: true,
     dispatchPendingSignals: () => {
       log.push("dispatch")
       return dispatch()
     },
-    dispatchAfterEffect: () => {},
+    dispatchAfterEffect: () => log.push("after effect"),
   }
   const wasi = new Wasi({
     fs: {} as never,
@@ -73,7 +71,7 @@ function harness(options: HarnessOptions): PollHarness {
     preopens: {},
     stdout: () => {},
     stderr: () => {},
-    diagnostic: (data) => diagnostics.push(decoder.decode(data)),
+    diagnostic: () => log.push("diagnostic"),
     sleep: () => {},
     interruptPending: options.interruptPending ?? (() => false),
     signalDispatcher,
@@ -82,7 +80,7 @@ function harness(options: HarnessOptions): PollHarness {
   wasi.bindMemory(memory)
   const view = new DataView(memory.buffer)
   view.setBigUint64(SIGMASK, MASK, true)
-  return { wasi, view, log, diagnostics }
+  return { wasi, view, log }
 }
 
 function writeClock(view: DataView, timeoutNs: bigint, at = SUBS, userdata = USERDATA) {
@@ -132,15 +130,13 @@ function maskedPoll(h: PollHarness, backend = maskBackend(h), count = 1) {
 const handlerRan = (): SignalDispatchResult => ({
   kind: SignalDispatchKind.dispatched,
   handlersRun: 1,
-  allRestart: false,
+  restart: false,
 })
 
 test("a handler's siglongjmp keeps the temporary mask but releases the wait's registrations", () => {
   const unwind = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
-  let checks = 0
   const h = harness({
-    // The signal arrives after the first scan has registered the stream's wake.
-    interruptPending: () => ++checks > 1,
+    interruptPending: () => true,
     dispatch: () => {
       throw unwind
     },
@@ -218,17 +214,44 @@ test("a process error in the wait restores the mask and returns its errno", () =
   expect(h.log).toEqual([`swap ${MASK}`, "dispatch", `restore ${PREVIOUS}`, "deliver"])
 })
 
-test("any other host failure in the wait restores the mask and returns EIO with a diagnostic", () => {
+test("a failed host allocation in the wait restores the mask, writes nothing and returns ENOMEM", () => {
   const h = harness({})
   writeStream(h, () => {
-    throw new TypeError("service went away")
+    throw new RangeError("Array buffer allocation failed")
   })
-  expect(maskedPoll(h)).toBe(-EIO)
+  const result = maskedPoll(h)
   expect(h.log).toEqual([`swap ${MASK}`, "unwatch", `restore ${PREVIOUS}`, "deliver"])
-  expect(h.diagnostics).toEqual([
-    "[wasi] runtime_proc.ppoll failed: TypeError: service went away\n",
-  ])
+  expect(result).toBe(-ENOMEM)
 })
+
+test("an error without an errno propagates out of the wait unreported", () => {
+  const bug = new TypeError("service went away")
+  const h = harness({})
+  writeStream(h, () => {
+    throw bug
+  })
+  expect(() => maskedPoll(h)).toThrow(bug)
+  expect(h.log).toEqual([`swap ${MASK}`, "unwatch"])
+})
+
+const brokenHandlers = [
+  ["a forbidden import during a fork landing", new Error("pending fork landing")],
+  ["a failed continuation", new ContinuationFailure("replay diverged")],
+] as const
+
+for (const [cause, failure] of brokenHandlers) {
+  test(`${cause} in a handler does not become an errno`, () => {
+    const h = harness({
+      interruptPending: () => true,
+      dispatch: () => {
+        throw failure
+      },
+    })
+    writeClock(h.view, NEVER_NS)
+    expect(() => maskedPoll(h)).toThrow(failure)
+    expect(h.log).toEqual([`swap ${MASK}`, "dispatch"])
+  })
+}
 
 test("a refused restore after a ready wait returns the restore's errno", () => {
   const h = harness({})
@@ -283,19 +306,66 @@ test("a signal that reaches a secondary during the readiness check ends the wait
   expect(secondaryPoll(true)).toEqual({ result: -EINTR, sleeps: 0, skipped: 0 })
 })
 
+const plainPoll = (h: PollHarness) => pollOneoff(h.wasi.state, SUBS, OUT, 1, NEVENTS)
+
+test("poll_oneoff returns a ready descriptor and delivers the pending signal after it", () => {
+  const h = harness({ interruptPending: () => true, dispatch: handlerRan })
+  writeStream(h, readable)
+  expect(plainPoll(h)).toBe(SUCCESS)
+  expect(h.view.getUint32(NEVENTS, true)).toBe(1)
+  expect(h.log).toEqual(["unwatch", "after effect"])
+})
+
+test("poll_oneoff of a guest without a dispatcher takes the signal before a ready descriptor", () => {
+  const h = harness({ interruptPending: () => true })
+  writeStream(h, readable)
+  expect(plainPoll(h)).toBe(EINTR)
+  expect(h.log).toEqual([])
+})
+
+test("a zero-timeout poll with a dispatcher looks for a signal once", () => {
+  let looks = 0
+  const h = harness({
+    interruptPending: () => {
+      looks++
+      return false
+    },
+    dispatch: handlerRan,
+  })
+  writeClock(h.view, 0n)
+  expect(plainPoll(h)).toBe(SUCCESS)
+  expect(looks).toBe(1)
+})
+
+// A guest without a dispatcher learns of the signal only from `EINTR`, so the timeout must not hide
+// one that arrives while the wait looks at an idle descriptor.
+test("a signal that arrives during an idle check wins over the timeout without a dispatcher", () => {
+  let pending = false
+  const h = harness({ interruptPending: () => pending })
+  writeStream(h, () => {
+    pending = true
+    return idle()
+  })
+  writeClock(h.view, 0n, SUBS + SubscriptionRecord.Bytes, CLOCK_USERDATA)
+  expect(pollOneoff(h.wasi.state, SUBS, OUT, 2, NEVENTS)).toBe(EINTR)
+})
+
 // Another thread claims the signal after the wait saw it pending. No handler runs here, so the
 // wait resumes instead of returning EINTR without one.
 const pollers = [
-  ["poll_oneoff", (h: PollHarness) => pollOneoff(h.wasi.state, SUBS, OUT, 1, NEVENTS)],
+  ["poll_oneoff", plainPoll],
   ["ppoll", (h: PollHarness) => maskedPoll(h)],
 ] as const
 
 for (const [name, poll] of pollers) {
   test(`${name} resumes its wait when another thread took the interrupting signal`, () => {
-    let checks = 0
+    let pending = true
     const h = harness({
-      interruptPending: () => ++checks === 1,
-      dispatch: () => ({ kind: SignalDispatchKind.dispatched, handlersRun: 0, allRestart: false }),
+      interruptPending: () => pending,
+      dispatch: () => {
+        pending = false
+        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: false }
+      },
     })
     writeClock(h.view, 0n)
     expect(poll(h)).toBe(SUCCESS)

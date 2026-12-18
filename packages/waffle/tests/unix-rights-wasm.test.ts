@@ -107,6 +107,40 @@ test("a real Wasm guest closes the queued writer, adopts its replacement, writes
   }
 }, 60000)
 
+const received = "(i32.load (i32.const 20))"
+const RESENDS = 20
+/** Send the pipe end in `slot` RESENDS times, moving one byte through each received copy. */
+const resend = (slot: number, writer: string, reader: string) => `
+ (call $check (call $pipe (i32.const 8)))
+ (loop $again
+  (call $check (call $send (i32.load (i32.const 0))(i32.const 128)(i32.const 1)(i32.const 0)
+   (i32.const 0)(i32.const 0)(i32.const ${slot})(i32.const 1)(i32.const 16)))
+  (call $check (call $recv (i32.load (i32.const 4))(i32.const 132)(i32.const 1)(i32.const 0)
+   (i32.const 0)(i32.const 0)(i32.const 20)(i32.const 1)(i32.const 24)(i32.const 28)(i32.const 32)))
+  (if (i32.ne (call $io ${writer}(i32.const 1)(i32.const 1))(i32.const 1))(then (call $exit (i32.const 96))))
+  (if (i32.ne (call $io ${reader}(i32.const 1)(i32.const 0))(i32.const 1))(then (call $exit (i32.const 97))))
+  (call $check (call $close ${received}))
+  (local.set $i (i32.add (local.get $i)(i32.const 1)))
+  (br_if $again (i32.lt_u (local.get $i)(i32.const ${RESENDS}))))
+ (call $check (call $close (i32.load (i32.const 12))))
+ (if (call $io (i32.load (i32.const 8))(i32.const 1)(i32.const 0))(then (call $exit (i32.const 98))))`
+
+test.each([
+  ["write", resend(12, received, "(i32.load (i32.const 8))")],
+  ["read", resend(8, "(i32.load (i32.const 12))", received)],
+])(
+  "a guest sends its pipe's %s end again after each received copy closed",
+  async (_end, body) => {
+    const runtime = createRuntime()
+    try {
+      await run(runtime, pair, body)
+    } finally {
+      await runtime.dispose()
+    }
+  },
+  60000,
+)
+
 test("a local service forwards a pipe end through its private port and releases its writer", async () => {
   const runtime = createRuntime()
   try {
@@ -223,7 +257,6 @@ async function exercise(
 
 const guestPipe = "(call $check (call $pipe2 (i32.const 8)(i32.const 0)))"
 const receiveFd = "(call $next (i32.const 1))"
-const received = "(i32.load (i32.const 20))"
 const waitByte = "(call $next (i32.const 0))"
 const totalBytes = 256 * 1024
 const writeAll = (fd: string) => `

@@ -175,6 +175,21 @@ page when the kernel worker stranded the workspace, finds it open elsewhere, so 
 `eraseCorrupt` there fail with `EBUSY`. The volume's share of the runtime OPFS handle budget stays
 reserved until the stranding realm ends.
 
+A stopping worker keeps its volume's share of that budget until its exit is proven. A volume or
+catalog write that needs handles meanwhile, for example one of two `workspaces.create` calls made at
+once, waits up to 20 seconds for handles to come free: from that worker, from a catalog write that
+ends, or from any other volume. It fails with `EMFILE` at once when no handle is on its way back, for
+example because the exit cannot be proven. Stopping its own runtime ends the wait, and so does
+aborting the `workspaces.open`, `import`, `export` or `remove` call that needs the handles.
+
+Such an abort ends only waits, such as those for OPFS handles, for another volume to give handles
+back, or for the workspace catalog's lock, and then rejects the call. A catalog write that has begun
+finishes first, so a `remove` that has marked the workspace deleted, or an `import` that has
+published it, completes as if it was not aborted. An `import` aborted before that deletes its
+unfinished workspace in the background, under the workspace's lock.
+The unfinished workspace is never listed, and if the page closes first, or the deletion fails, the
+next `list` or `create` deletes it.
+
 After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it
 is first used, waits for its file for up to `workspaceOwnership.handoffTimeoutMs` (default 20
@@ -323,8 +338,8 @@ references are the FIFO's reader and writer counts, and the node keeps how many 
 writers have ever arrived. A blocking `O_RDONLY` waits until a writer arrives and a blocking
 `O_WRONLY` until a reader does; a reader or writer already open counts, and so does one parked on
 the other side, so an opener that arrives and leaves again still releases it. A handled signal ends
-the wait with `EINTR`, or restarts it when every handler is `SA_RESTART`, unless the partner already
-arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
+the wait with `EINTR`, or restarts it when the first handler that runs is `SA_RESTART`, unless the
+partner already arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
 fails with `ENXIO` before any pipe is made, `O_RDONLY | O_NONBLOCK` opens alone and polls without a
 hangup until a writer arrives, and `O_RDWR` never waits. Every lane, the opener's included, reaches
 a FIFO end with `ENDPOINT_IO`. When the last end closes the pipe retires, and its unread bytes go

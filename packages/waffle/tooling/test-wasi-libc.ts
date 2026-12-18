@@ -6,6 +6,7 @@ import {
   cachedFixtureFiles,
   linkedInventoryFixtures,
   nativeComparedFixtures,
+  nativeOnlyFixtures,
   nativeOracles,
   rustSysrootBundle,
   s1bSignalFixture,
@@ -61,6 +62,7 @@ import {
   runOwned,
   startOwned,
 } from "../scripts/owned-command.ts"
+import { testProcessEnv } from "../scripts/test-unit.ts"
 import { buildSignalFixtures } from "../tests/signal-libc-tooling.ts"
 import { buildSocketFixtures } from "./libc/socket-fixtures.ts"
 import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts"
@@ -318,12 +320,13 @@ async function runOwnedToolOp(op: ToolOp): Promise<void> {
   assertCompleted(result)
 }
 
+/** Every `bun test` of this suite starts here, so each gets the environment of a unit test run. */
 async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
     await runOwned(command, {
       cwd: repo,
       signal: controller.signal,
-      env: { ...env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+      env: { ...testProcessEnv(env), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
@@ -350,7 +353,8 @@ function assertCompleted(result: OwnedResult): void {
   assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
   assert.equal(result.exitCode, 0, result.stderr)
 }
-// The native-compared fixtures that open sockets, so their Waffle build links the sockets object.
+// The native-compared fixtures whose Waffle build links the sockets object. All open sockets but
+// libc-ppoll, whose imports must match linux-parity-libc.test.ts's build, which always links it.
 const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-poll",
   "libc-socket-unconnected",
@@ -359,6 +363,7 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-memfd-seals",
   "libc-linux-events",
   "libc-statfs-parity",
+  "libc-ppoll",
 ])
 const preopenVariants = [
   ["patched", false],
@@ -1009,7 +1014,10 @@ async function buildNativeComparedFixtures(sysroot: string, processObject: strin
       ].concat(objects, ["-o", join(root, `${name}.wasm`)]),
     )
   }
-  for (const name of (nativeComparedFixtures as readonly string[]).concat(forkProcFixtures)) {
+  for (const name of (nativeComparedFixtures as readonly string[]).concat(
+    nativeOnlyFixtures,
+    forkProcFixtures,
+  )) {
     const source = join(repo, `tests/fixtures/${name}.c`)
     await run([
       process.env.CC ?? "cc",
@@ -1364,6 +1372,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/dns-relay-libc.test.ts",
           "./tests/lookup-parity-libc.test.ts",
           "./tests/linux-parity-libc.test.ts",
+          "./tests/popen-libc.test.ts",
         ],
         { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
       ),
@@ -1480,6 +1489,21 @@ async function runVerificationPhase(): Promise<void> {
             "bun",
             join(repo, "tests/linux-parity-libc-browser-runner.ts"),
             "--threaded-only",
+            "chromium",
+            "firefox",
+            "webkit",
+          ],
+          {
+            ...process.env,
+            WAFFLE_LIBC_FIXTURES: fixtures,
+            WASI_LIBC_SCRATCH_ROOT: scratch,
+          },
+        ),
+      () =>
+        run(
+          [
+            "bun",
+            join(repo, "tests/popen-libc-browser-runner.ts"),
             "chromium",
             "firefox",
             "webkit",

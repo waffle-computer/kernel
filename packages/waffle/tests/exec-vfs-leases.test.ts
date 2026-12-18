@@ -210,7 +210,7 @@ function buildHelloWasiWasm(message: string): Uint8Array {
   )
 }
 
-test("DiskfsDriver never reuses contentVersion/metadataVersion across freezeCommit rollback or reopen", async () => {
+test("DiskfsDriver never reuses contentVersion/metadataVersion across a failed commit or reopen", async () => {
   const disk = new FaultingMemoryDisk()
   const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, volumeId: "vol-exec" })
   const engine = new VfsEngine()
@@ -237,15 +237,15 @@ test("DiskfsDriver never reuses contentVersion/metadataVersion across freezeComm
   const committedMetaVer = committedLease!.metadataVersion
   await committedLease!.release()
 
-  // Uncommitted write v2 followed by a recoverable freezeCommit fault triggers rollbackToCommitted().
+  // Uncommitted write v2, then a commit that fails before its root: v2 stays, uncommitted.
   const f2 = await root.open("prog", { access: "readwrite", truncate: true })
   await f2.write(enc.encode("v2-uncommitted"))
   await f2.close()
   const uncommittedLease = await engine.acquireExecutableLease("/prog")
   expect(uncommittedLease).toBeDefined()
-  const rolledBackContentVer = uncommittedLease!.contentVersion
-  const rolledBackMetaVer = uncommittedLease!.metadataVersion
-  expect(rolledBackContentVer).not.toBe(committedContentVer)
+  const failedContentVer = uncommittedLease!.contentVersion
+  const failedMetaVer = uncommittedLease!.metadataVersion
+  expect(failedContentVer).not.toBe(committedContentVer)
   await uncommittedLease!.release()
 
   let rollbackNotified = 0
@@ -254,18 +254,22 @@ test("DiskfsDriver never reuses contentVersion/metadataVersion across freezeComm
   })
   disk.faults.shortWriteNext = true
   await expect(driver.sync(0n)).rejects.toThrow()
-  expect(rollbackNotified).toBeGreaterThanOrEqual(1)
+  expect(rollbackNotified).toBe(0)
   unsub()
+  const keptLease = await engine.acquireExecutableLease("/prog")
+  expect(keptLease!.contentVersion).toBe(failedContentVer)
+  expect(keptLease!.metadataVersion).toBe(failedMetaVer)
+  await keptLease!.release()
 
-  // Post-rollback write must NOT recycle the rolled-back contentVersion or metadataVersion.
+  // A write after the failure must NOT recycle an earlier contentVersion or metadataVersion.
   const f3 = await root.open("prog", { access: "readwrite", truncate: true })
-  await f3.write(enc.encode("v3-post-rollback"))
+  await f3.write(enc.encode("v3-post-failure"))
   await f3.close()
   const postRollbackLease = await engine.acquireExecutableLease("/prog")
   expect(postRollbackLease).toBeDefined()
-  expect(postRollbackLease!.contentVersion).not.toBe(rolledBackContentVer)
+  expect(postRollbackLease!.contentVersion).not.toBe(failedContentVer)
   expect(postRollbackLease!.contentVersion).not.toBe(committedContentVer)
-  expect(postRollbackLease!.metadataVersion).not.toBe(rolledBackMetaVer)
+  expect(postRollbackLease!.metadataVersion).not.toBe(failedMetaVer)
   expect(postRollbackLease!.metadataVersion).not.toBe(committedMetaVer)
   await postRollbackLease!.release()
   await root.close()
@@ -289,7 +293,7 @@ test("DiskfsDriver never reuses contentVersion/metadataVersion across freezeComm
   const reopenedLease = await engine2.acquireExecutableLease("/prog")
   expect(reopenedLease).toBeDefined()
   expect(reopenedLease!.contentVersion).not.toBe(postRollbackLease!.contentVersion)
-  expect(reopenedLease!.contentVersion).not.toBe(rolledBackContentVer)
+  expect(reopenedLease!.contentVersion).not.toBe(failedContentVer)
   expect(reopenedLease!.contentVersion).not.toBe(committedContentVer)
   await reopenedLease!.release()
   await root2.close()
@@ -375,9 +379,13 @@ test("DiskfsDriver issues distinct revision tokens across two crash reopens from
   expect(secondCrashOpen.contentVersion).not.toBe(untouchedStat.version.content)
 })
 
-test("cross-mount diskfs rollback during walk and path reconstruction retries cleanly, and concurrent chmod -x / write only linearizes legally", async () => {
+/**
+ * A diskfs root holding a symlink to an executable on a tmpfs at `/t`, with an unsaved write on
+ * the diskfs for a rollback to discard.
+ */
+async function crossMountVolumes(volumeId: string) {
   const disk = new FaultingMemoryDisk()
-  const diskDriver = await DiskfsDriver.open(disk, { formatIfEmpty: true, volumeId: "vol-xmount" })
+  const diskDriver = await DiskfsDriver.open(disk, { formatIfEmpty: true, volumeId })
   cleanups.push(() => diskDriver.release())
   const tmpDriver = new TmpfsDriver({ rootMode: 0o755 })
   cleanups.push(() => tmpDriver.release())
@@ -400,32 +408,39 @@ test("cross-mount diskfs rollback during walk and path reconstruction retries cl
   )
   await tf.write(enc.encode("\0asm-v1"))
   await tf.close()
-
-  // Write dirty files on diskfs BEFORE calling acquireExecutableLease so triggering diskDriver.sync(0n)
-  // inside the mid-walk hook exercises a real background diskfs rollback without re-entering runSerializedMutation!
-  const dirty1 = await engine.openPath(
+  const dirty = await engine.openPath(
     "/dir/dirty",
     { access: "write", create: true, exclusive: true, mode: 0o644 },
     ROOT_CALLER,
   )
-  await dirty1.write(enc.encode("roll-me-back"))
-  await dirty1.close()
+  await dirty.write(enc.encode("roll-me-back"))
+  await dirty.close()
+  // A commit whose flush fails faults the volume, and its next turn returns to the last commit.
+  const rollBack = async () => {
+    disk.faults.failDataFlush = true
+    await diskDriver.sync(0n).catch(() => {})
+    await diskDriver.sync(0n).catch(() => {})
+  }
+  return { engine, tmpDriver, rollBack }
+}
+
+test("cross-mount diskfs rollback during walk and path reconstruction retries cleanly, and concurrent chmod -x / write only linearizes legally", async () => {
+  const first = await crossMountVolumes("vol-xmount-walk")
 
   // 1. Mid-walk diskfs rollback during tmpfs captureRevision retries cleanly.
   let captureHookFired = false
   let injectMidWalkRollback = true
-  const origCapture = tmpDriver.captureRevision.bind(tmpDriver)
-  tmpDriver.captureRevision = async (caller, ino) => {
-    const rev = await origCapture(caller, ino)
+  const firstCapture = first.tmpDriver.captureRevision.bind(first.tmpDriver)
+  first.tmpDriver.captureRevision = async (caller, ino) => {
+    const rev = await firstCapture(caller, ino)
     if (injectMidWalkRollback) {
       injectMidWalkRollback = false
       captureHookFired = true
-      disk.faults.shortWriteNext = true
-      await diskDriver.sync(0n).catch(() => {})
+      await first.rollBack()
     }
     return rev
   }
-  const leaseAfterMidWalk = await engine.acquireExecutableLease("/dir/link")
+  const leaseAfterMidWalk = await first.engine.acquireExecutableLease("/dir/link")
   expect(captureHookFired).toBe(true)
   expect(leaseAfterMidWalk).toBeDefined()
   expect(leaseAfterMidWalk!.path).toBe("/t/sub/app.wasm")
@@ -433,14 +448,9 @@ test("cross-mount diskfs rollback during walk and path reconstruction retries cl
   await leaseAfterMidWalk!.release()
 
   // 2. Rollback + ENOENT throw inside `tmpDriver.getDirectoryParent` (reconstructing `/t/sub`):
-  //    epoch advanced -> retries cleanly and hook MUST actually fire!
-  const dirty2 = await engine.openPath(
-    "/dir/dirty2",
-    { access: "write", create: true, exclusive: true, mode: 0o644 },
-    ROOT_CALLER,
-  )
-  await dirty2.write(enc.encode("roll-me-back-2"))
-  await dirty2.close()
+  //    epoch advanced -> retries cleanly and hook MUST actually fire! A faulted volume rolls back
+  //    once, so this runs on a fresh pair of volumes.
+  const { engine, tmpDriver, rollBack } = await crossMountVolumes("vol-xmount-parent")
   let parentHookFired = false
   let injectParentRollback = true
   const { VfsErrnoError } = await import("../vfs/errno.js")
@@ -449,8 +459,7 @@ test("cross-mount diskfs rollback during walk and path reconstruction retries cl
     if (injectParentRollback) {
       injectParentRollback = false
       parentHookFired = true
-      disk.faults.shortWriteNext = true
-      await diskDriver.sync(0n).catch(() => {})
+      await rollBack()
       throw new VfsErrnoError(Errno.ENOENT, "rolled back ancestor")
     }
     return origParent(ino)
@@ -472,7 +481,7 @@ test("cross-mount diskfs rollback during walk and path reconstruction retries cl
   })
   expect(genuineErrFired).toBe(true)
   tmpDriver.getDirectoryParent = origParent
-  tmpDriver.captureRevision = origCapture
+  const origCapture = tmpDriver.captureRevision.bind(tmpDriver)
 
   // 4. Explicitly gated chmod -x / write interleave proving BOTH legal linearization orders:
   // Order A: acquire enters runSerializedMutation first (paused inside captureRevision),
@@ -887,6 +896,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   const badFds = new DescriptorTable()
   cleanups.push(() => badFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    threadCpuMicros: 0,
     caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {
@@ -921,6 +931,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   const okFds = new DescriptorTable()
   cleanups.push(() => okFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    threadCpuMicros: 0,
     caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {

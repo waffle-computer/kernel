@@ -9,6 +9,7 @@ import {
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
+import { hostWaitMs } from "../control/wait-timeout.js"
 import {
   RestartClass,
   RestartError,
@@ -665,7 +666,7 @@ function scanPollOneoff(
       })
       continue
     }
-    waitMs = Math.min(waitMs, Number(remaining) / 1e6)
+    waitMs = Math.min(waitMs, hostWaitMs(remaining))
   }
   for (let i = 0; i < subscriptions.length; i++) {
     const event = pollFdEvent(state, subscriptions[i]!, watched, watchedMap)
@@ -813,7 +814,10 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
 }
 
 export interface PreparedPollOptions extends InterruptibleImportOptions {
-  /** Ready descriptors win over a pending signal, as under `ppoll`'s temporary mask. */
+  /**
+   * Ready descriptors win over a pending signal though the guest has no dispatcher, as under
+   * `ppoll`'s temporary mask. With a dispatcher they always do.
+   */
   readonly readyBeforeSignal?: boolean
 }
 
@@ -827,6 +831,8 @@ export function waitPreparedPoll(
   prepared: PreparedPoll,
   options?: PreparedPollOptions,
 ): number {
+  const readyBeforeSignal =
+    options?.readyBeforeSignal === true || state.opts.signalDispatcher?.hasDispatcher === true
   return runInterruptibleImport(
     state.opts.signalDispatcher,
     () => {
@@ -839,7 +845,7 @@ export function waitPreparedPoll(
         prepared.clocks,
         prepared.subscriptions,
         attemptReady,
-        options?.readyBeforeSignal === true,
+        readyBeforeSignal,
       )
       // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
       // a handler (EINTR) and resuming the wait, even when another thread took the signal first.

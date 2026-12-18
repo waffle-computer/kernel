@@ -7,7 +7,8 @@ import {
   type DirectoryHandle,
 } from "../directory.js"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
-import { NO_THREAD } from "../directory/admission.js"
+import { directoryRow, NO_THREAD } from "../directory/admission.js"
+import { cpuAccount, handOverThreadCpuTime } from "../directory/cpu-time.js"
 import {
   ArbiterState,
   readArbiter,
@@ -28,7 +29,7 @@ import {
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
-import type { OwnerTimerStore } from "./timers.js"
+import type { PendingSignals } from "./thread-signals/store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -138,12 +139,12 @@ export function liveImage(image: ImageLife): boolean {
   return !image.retired && !image.exited
 }
 
-/** The owner record of an image announcing `thread_exit`, with its process's thread and timer stores. */
+/** The owner record of an image announcing `thread_exit`, with its process's thread and signal stores. */
 export interface ExitingImage extends ThreadCaller {
   exited: boolean
   readonly root: {
     readonly threads?: OwnerThreads
-    readonly timers?: Pick<OwnerTimerStore, "dropThreadSignals">
+    readonly pendingSignals?: Pick<PendingSignals, "dropThread">
   }
 }
 
@@ -157,7 +158,7 @@ export function announceThreadExit(image: ExitingImage, current: boolean): numbe
   if (!threads) return -ENOSYS
   if (!current || !threads.threadExit(image)) return -ProcessErrno.SRCH
   image.exited = true
-  image.root.timers?.dropThreadSignals(image.key)
+  image.root.pendingSignals?.dropThread(image.key)
   return 0
 }
 
@@ -362,9 +363,16 @@ export class OwnerThreads {
    * image of this exact incarnation can cross the boundary. The caller supplies no tid.
    * From this turn the process cells hold the caller's mask and pending signals, so a signal
    * sent before the commit meets the mask the new image starts with. `pending` is the set
-   * pending on a secondary caller itself.
+   * pending on a secondary caller itself. Only the exec that wins leaves its caller's
+   * `threadCpuMicros` to the new program, so a sibling that loses the race cannot overwrite it.
    */
-  sealExec(handle: DirectoryHandle, key: number, epoch: number, pending = 0n): void {
+  sealExec(
+    handle: DirectoryHandle,
+    key: number,
+    epoch: number,
+    pending = 0n,
+    threadCpuMicros: number,
+  ): void {
     const set = this.#processes.get(handle.pid)
     const caller = set?.images.get(key)
     const row = liveRow(handle)
@@ -381,15 +389,19 @@ export class OwnerThreads {
       !epochOpen(row, epoch)
     )
       throw new ProcessError(ProcessErrno.SRCH, "exec source is no longer running")
-    const admission = row.imageAdmission
-    if (controlCas(admission, 0, epoch, -epoch) !== epoch)
-      throw new ProcessError(ProcessErrno.SRCH, "exec admission is closed")
-    if (directoryHasProcessSibling(handle, row.processIdentity.pid)) {
-      controlCas(admission, 0, -epoch, epoch)
+    if (directoryHasProcessSibling(handle, row.processIdentity.pid))
       throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-    }
+    // The arbiter first: an image that finds its epoch closed ends, and leaves the process's
+    // outcome alone only when the arbiter says why.
     if (!claimArbiterExecing(row.signals.arbiter, caller.tid))
       throw new ProcessError(ProcessErrno.SRCH, "process is exiting")
+    // Only an exit followed by the row's collection can make this fail, so nothing is undone.
+    if (controlCas(row.imageAdmission, 0, epoch, -epoch) !== epoch)
+      throw new ProcessError(ProcessErrno.SRCH, "process has exited")
+    handOverThreadCpuTime(
+      cpuAccount(directoryRow(handle.directory, handle.slot), handle.pid),
+      threadCpuMicros,
+    )
     this.#copies.get(set)?.cancel()
     const { signals } = caller
     fenceSignalClaims(row.signals.signalState, signals && { mask: signals.mask, pending })

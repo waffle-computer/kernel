@@ -6,7 +6,9 @@ import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import { SyncCaller } from "../engine-helpers.js"
 import { VfsEngine } from "../engine.js"
+import { throwFailures, workspaceFailure } from "../shared/failures.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -140,13 +142,23 @@ import {
   isSocketScopeRequest,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
-import { closeDisks, type MountedDiskHandle } from "./mounted-disks.js"
+import {
+  checkDisks,
+  closeDisks,
+  closeUnmountedDisk,
+  releaseRejectedWith,
+  type MountedDiskHandle,
+} from "./mounted-disks.js"
 
 const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
   onmessage: ((event: MessageEvent) => void) | null
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
+
+/** How soon a failed background commit is tried again, and the longest wait it backs off to. */
+const FIRST_COMMIT_RETRY_MS = 1_000
+const MAX_COMMIT_RETRY_MS = 30_000
 
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
@@ -251,6 +263,11 @@ export class VfsKernelWorkerHost {
   private readonly mountedDisks: MountedDiskHandle[] = []
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
   private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
+  /**
+   * What failed as each unmounted volume closed. An unmount that tells its caller takes the
+   * volume's whole record; `dispose` reports those left.
+   */
+  private readonly closeFailures = new Map<MountedDiskHandle, readonly unknown[]>()
   private readonly lockDisk: typeof lockEligibleDisk
   private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
@@ -549,13 +566,38 @@ export class VfsKernelWorkerHost {
   }
 
   private scheduleBackgroundSync(): void {
-    if (this.disposed || !this.initialized || this.mountedDisks.length === 0) return
+    if (this.disposed || !this.initialized || this.ownedDisks().length === 0) return
     if (this.bgSyncTimer !== undefined) clearTimeout(this.bgSyncTimer)
     this.bgSyncTimer = setTimeout(() => {
       this.bgSyncTimer = undefined
-      if (this.disposed || this.mountedDisks.length === 0) return
-      void this.engine.syncAll().catch(() => {})
+      if (this.disposed || this.ownedDisks().length === 0) return
+      const retry = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
+      void this.engine.syncAll(SyncCaller.KERNEL).then(retry, retry)
     }, 40)
+  }
+
+  /**
+   * After `delayMs`, try again the commits that failed while their writes wait in memory, such as
+   * for space another workspace frees. Tries less and less often, until none waits.
+   */
+  private scheduleCommitRetry(delayMs: number): void {
+    if (this.disposed || this.bgSyncTimer !== undefined || this.unsavedDisks().length === 0) return
+    this.bgSyncTimer = setTimeout(() => {
+      this.bgSyncTimer = undefined
+      const next = Math.min(2 * delayMs, MAX_COMMIT_RETRY_MS)
+      void this.retryCommits().then(() => this.scheduleCommitRetry(next))
+    }, delayMs)
+  }
+
+  private unsavedDisks(): MountedDiskHandle[] {
+    return this.ownedDisks().filter((disk) => disk.driver.awaitsRetry)
+  }
+
+  private async retryCommits(): Promise<void> {
+    const commits = this.unsavedDisks().map(async ({ driver }) =>
+      this.engine.notifyDurableCommit(driver.volumeId, await driver.sync(0n)),
+    )
+    await Promise.allSettled(commits)
   }
 
   async handleRequest(
@@ -925,11 +967,14 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.SYNC:
-        return ok(req.id, await this.engine.syncAll())
+        return ok(req.id, await this.engine.syncAll(SyncCaller.PAGE))
       case KernelRequestType.PARK_STORAGE:
         return ok(req.id, await (await this.storageParkLoaded()).park())
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
+        return ok(req.id)
+      case KernelRequestType.CHECK_STORAGE:
+        await checkDisks(this.mountedDisks)
         return ok(req.id)
     }
     // Every known request has returned by now; a page speaking another protocol is refused.
@@ -1028,7 +1073,8 @@ export class VfsKernelWorkerHost {
    * visible write survives. A volume still held by a detached mount's open reference keeps its
    * disk until that reference retires the driver; only then do the disk and its I/O transport
    * close. Only an unmount that released the driver itself waits for the disk to close: one
-   * that left it to a detached reference returns at once, and `dispose` closes what remains.
+   * that left it to a detached reference returns at once, and `dispose` closes what remains and
+   * reports what failed, since the closer of that reference may have nobody to tell.
    */
   private async unmountById(mountId: string, detach: boolean): Promise<void> {
     const driver = this.engine.getDriverForMount(mountId)
@@ -1039,33 +1085,58 @@ export class VfsKernelWorkerHost {
       ...(commit ? { beforeDriverRelease: commit } : {}),
     })
     if (!mounted) return unmounting
-    return unmounting.then(
-      () => this.retireUnmountedDisk(mounted, !detach),
-      async (error: unknown) => {
-        // The mount can disappear before the driver's close reports its error.
-        await this.retireUnmountedDisk(mounted, true).catch(() => {})
-        throw error
-      },
-    )
+    try {
+      await unmounting
+    } catch (error) {
+      // The mount can disappear before the driver's close reports its error.
+      this.retireUnmountedDisk(mounted)
+      // `EBUSY`, `ENOENT` and the like say nothing of the volume: its record stays for `dispose`.
+      if (await releaseRejectedWith(mounted.driver, error)) await this.reportClose(mounted)
+      throw error
+    }
+    this.retireUnmountedDisk(mounted)
+    if (!detach) await this.reportClose(mounted)
   }
 
-  private async retireUnmountedDisk(
-    mounted: MountedDiskHandle,
-    waitForClose: boolean,
-  ): Promise<void> {
-    let retired = this.retiringDisks.get(mounted)
-    if (!retired) {
-      const index = this.mountedDisks.indexOf(mounted)
-      if (index === -1 || this.isMounted(mounted.driver)) return
-      this.mountedDisks.splice(index, 1)
-      retired = mounted.driver
-        .whenReleased()
-        .then(() => mounted.closeDisk())
-        .finally(() => this.retiringDisks.delete(mounted))
-      this.retiringDisks.set(mounted, retired)
-    }
-    if (waitForClose && mounted.driver.isReleased) return retired
-    void retired.catch(() => {})
+  /** Start closing a volume that just lost its last mount. */
+  private retireUnmountedDisk(mounted: MountedDiskHandle): void {
+    const index = this.mountedDisks.indexOf(mounted)
+    if (index === -1 || this.isMounted(mounted.driver)) return
+    this.mountedDisks.splice(index, 1)
+    this.startClosing(mounted)
+  }
+
+  /** The volume closes once its last reference releases the driver; what fails is recorded. */
+  private startClosing(mounted: MountedDiskHandle): void {
+    this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
+  }
+
+  /**
+   * Close every volume, mounted or held by a detached reference; what fails is recorded. Each
+   * release is the volume's final commit. A parked one committed at its park and writes no more.
+   */
+  private async closeOwnedDisks(): Promise<void> {
+    for (const mounted of this.mountedDisks.splice(0).toReversed()) this.startClosing(mounted)
+    await closeDisks(this.retiringDisks)
+  }
+
+  /** Never rejects. A disposal finds the failures recorded or the volume still retiring. */
+  private async closeUnmounted(mounted: MountedDiskHandle): Promise<void> {
+    const failures = await closeUnmountedDisk(mounted)
+    if (failures.length > 0) this.closeFailures.set(mounted, failures)
+    this.retiringDisks.delete(mounted)
+  }
+
+  /**
+   * Wait for an unmounted volume to close, and reject with what failed, taking its record. Returns
+   * at once while a reference still holds the volume: nobody may ever drop it.
+   */
+  private async reportClose(mounted: MountedDiskHandle): Promise<void> {
+    if (!mounted.driver.isReleased) return
+    await this.retiringDisks.get(mounted)
+    const failures = this.closeFailures.get(mounted) ?? []
+    this.closeFailures.delete(mounted)
+    throwFailures(failures, "Volume close failed")
   }
 
   private isMounted(driver: DiskfsDriver): boolean {
@@ -1165,7 +1236,11 @@ export class VfsKernelWorkerHost {
 
   /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
   private async retireFailedInit(failure: unknown): Promise<Error> {
-    if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+    if (this.startupLoss) {
+      await this.closeOwnedDisks()
+      // `failure` says why: no volume has taken a write yet that a later disposal could report.
+      this.closeFailures.clear()
+    }
     try {
       await this.retireHostMounts()
     } catch (cleanup) {
@@ -1302,6 +1377,7 @@ export class VfsKernelWorkerHost {
       const abortHandoff = opened.abortHandoff
       const parkable = opened.storage && { ...opened.storage, workspace, spec, driver }
       const mounted = {
+        workspace,
         driver,
         closeDisk: opened.close,
         abortHandoff: () => abortHandoff?.(),
@@ -1520,8 +1596,8 @@ export class VfsKernelWorkerHost {
 
   /**
    * Seal admission, interrupt guest requests still waiting, join every admitted host and guest
-   * request, then release descriptors, run the final persistence barrier and close the disks.
-   * Barrier and close failures reject.
+   * request, then release descriptors and close the disks, each after its final commit. Rejects
+   * naming every workspace whose commit or close failed, including those detached earlier.
    */
   async dispose(): Promise<void> {
     if (this.disposed) return
@@ -1559,12 +1635,11 @@ export class VfsKernelWorkerHost {
     await attempt(() => this.dispatcher.close())
     this.ttyTables.clear()
     this.procfs.clear()
-    // A parked runtime committed at its park, and its volumes write no more.
-    if (this.initialized && !this.storagePark?.parked) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
-    failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, "VFS kernel disposal failed")
+    await this.closeOwnedDisks()
+    for (const [{ workspace }, causes] of this.closeFailures)
+      failures.push(workspaceFailure(workspace, causes))
+    throwFailures(failures, "VFS kernel disposal failed")
   }
 }
 

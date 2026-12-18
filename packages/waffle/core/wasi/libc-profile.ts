@@ -61,6 +61,7 @@ import {
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { pathOpen, resolveMissedPath, withPathDir, type PathDir } from "./paths.js"
 import { isInterruptPending } from "./poll-locks.js"
+import { semAttach, semDetach, semGetvalue, semPost, semWait } from "./semaphores.js"
 import { fdStatfs, pathStatfs, sysinfo } from "./statistics.js"
 import { NodeKinds } from "../node-kinds.js"
 
@@ -492,6 +493,11 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
     fd_add_seals: runtimeFdAddSeals.bind(null, state),
     mmap_shared_attach: runtimeMmapSharedAttach.bind(null, state),
     mmap_shared_detach: runtimeMmapSharedDetach.bind(null, state),
+    sem_attach: semAttach.bind(null, state),
+    sem_detach: semDetach.bind(null, state),
+    sem_wait: semWait.bind(null, state),
+    sem_post: semPost.bind(null, state),
+    sem_getvalue: semGetvalue.bind(null, state),
     sync: () => (fs.syncAll ? fs.syncAll() : ENOSYS),
   })
 }

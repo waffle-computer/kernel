@@ -7,8 +7,9 @@ import { numberIsSafeInteger, objectFreeze, RangeErrorConstructor } from "../int
  *
  * `RUNNING` carries no payload: the running epoch is the image generation in the row's
  * `imageAdmission` word. `EXECING` carries the caller's thread id. `EXITING` carries the selected
- * terminal result (an outcome value, `outcome.ts`) and may replace `EXECING`; nothing replaces
- * `EXITING` within an incarnation (row reuse zeroes it).
+ * terminal result (an outcome value, `outcome.ts`) and may replace `EXECING`, except for the exit of
+ * another thread of the image the exec replaces (`execOutlives`); nothing replaces `EXITING` within
+ * an incarnation (row reuse zeroes it).
  */
 export const ArbiterState = objectFreeze({
   RUNNING: 0,
@@ -51,6 +52,22 @@ export function arbiterSelection(arbiter: ControlCells): number | undefined {
   return (word & ArbiterState.EXITING) === 0 ? undefined : word & PAYLOAD_MASK
 }
 
+/**
+ * Whether another thread's accepted exec replaces the image that permitted thread `tid` runs in.
+ *
+ * A thread is permitted once the owner let it start (`epochAdmits`), which takes a `RUNNING`
+ * arbiter that already names its image's generation. So any exec it sees was accepted later, in its
+ * own image. Before that, the exec can be the one that launched the thread's image. Never ask for
+ * such a thread: its failure is the new program's, and must count.
+ */
+export function execOutlives(arbiter: ControlCells, tid: number): boolean {
+  return sealedByAnother(controlLoad(arbiter, 0), tid)
+}
+
+function sealedByAnother(word: number, tid: number): boolean {
+  return (word & KIND_MASK) === ArbiterState.EXECING && (word & PAYLOAD_MASK) !== tid
+}
+
 export interface ArbiterSelection {
   /** The selected result: this caller's, or the earlier selection that won. */
   readonly selection: number
@@ -62,14 +79,29 @@ export interface ArbiterSelection {
  * Select the terminal result: move the arbiter to `EXITING(selection)`, which also refuses any
  * later exec seal and image start. The first selection wins in this one transition; later
  * callers get it back. Every process-terminal writer selects before any destructive step.
+ *
+ * The exit of permitted thread `tid` does not replace another thread's exec, as Linux's
+ * `do_group_exit` ends only the calling thread while `group_exec_task` is set. Undefined then: the
+ * process goes on without that thread.
  */
-export function selectArbiterExit(arbiter: ControlCells, selection: number): ArbiterSelection {
+export function selectArbiterExit(arbiter: ControlCells, selection: number): ArbiterSelection
+export function selectArbiterExit(
+  arbiter: ControlCells,
+  selection: number,
+  tid: number | undefined,
+): ArbiterSelection | undefined
+export function selectArbiterExit(
+  arbiter: ControlCells,
+  selection: number,
+  tid?: number,
+): ArbiterSelection | undefined {
   if (!numberIsSafeInteger(selection) || selection <= 0 || selection >= SELECTION_LIMIT)
     throw new RangeErrorConstructor(`terminal selection out of range: ${selection}`)
   for (;;) {
     const previous = controlLoad(arbiter, 0)
     if ((previous & ArbiterState.EXITING) !== 0)
       return { selection: previous & PAYLOAD_MASK, own: false }
+    if (tid !== undefined && sealedByAnother(previous, tid)) return undefined
     if (controlCas(arbiter, 0, previous, ArbiterState.EXITING | selection) === previous)
       return { selection, own: true }
   }

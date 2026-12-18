@@ -5,6 +5,30 @@ import { join } from "node:path"
 const defaultPackageRoot = join(import.meta.dir, "..")
 const MIN_DEFAULT_PARALLEL = 2
 const MAX_DEFAULT_PARALLEL = 12
+/**
+ * How long one test of the full suite may run before it counts as hung. Bun's default of 5 s also
+ * stops healthy tests: many files share each core, so a busy host can slow one test several times.
+ */
+const TEST_HANG_CAP_MS = 30_000
+/** `bun run test` and CI's `tooling/test-stall/reporter.ts` both pass this. */
+export const TEST_HANG_CAP_FLAG = `--timeout=${TEST_HANG_CAP_MS}`
+
+/**
+ * The threads of a Bun process share their garbage collection helpers. In the pinned Bun 1.4.4, a
+ * thread that goes to sleep in the middle of a collection keeps all of them, and every other
+ * thread's collection waits until it wakes: oven-sh/bun#49314. With one marker, a collection does
+ * its own marking and needs no helper. Remove this once the pinned Bun release has the fix.
+ */
+const TEST_GC_ENV = { BUN_JSC_numberOfGCMarkers: "1" } as const
+
+/**
+ * The environment of a test run, which the Bun processes its tests start inherit. `bun run test`,
+ * CI's `tooling/test-stall/reporter.ts` and the libc suite use this. A value that `env` already
+ * has wins.
+ */
+export function testProcessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...TEST_GC_ENV, ...env }
+}
 
 /**
  * Long flags accepted by pinned Bun 1.4.4 `bun test` that require a value and therefore consume
@@ -151,7 +175,8 @@ export function hasPositionalArg(args: readonly string[]): boolean {
 
 /**
  * Builds the `bun test` invocation for `bun run test`.
- * - Zero arguments: full `./tests` suite with host-aware `--parallel` and `.build/unit-test-timings.json`.
+ * - Zero arguments: full `./tests` suite with host-aware `--parallel`, a hang cap for each test and
+ *   `.build/unit-test-timings.json`.
  * - Options-only arguments: scoped to `./tests` without injecting `--parallel` or `--timings`.
  * - Positional arguments: forwarded verbatim so focused runs stay untouched.
  */
@@ -169,6 +194,7 @@ export function buildUnitTestArgs(
         "test",
         "./tests",
         `--parallel=${parallel}`,
+        TEST_HANG_CAP_FLAG,
         `--timings=${timingsFile}`,
         "--update-timings",
       ],
@@ -205,7 +231,7 @@ export async function runUnitTests(
   if (timingsDir !== undefined) mkdirSync(timingsDir, { recursive: true })
   const child = Bun.spawn([process.execPath].concat(bunArgs), {
     cwd: root,
-    env: parallelChildEnv(bunArgs, env),
+    env: testProcessEnv(parallelChildEnv(bunArgs, env)),
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

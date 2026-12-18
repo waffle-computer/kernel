@@ -4,6 +4,8 @@ import { validGraphicsOpen } from "../browser/display/open.js"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { createGraphicsGuest } from "../browser/gpu/guest.js"
 import { RuntimeWorkerSignal } from "../browser/worker.js"
+import { EBADF, ENODEV } from "../core/control/errno.js"
+import { GuestExit } from "../core/control/guest-exit.js"
 import { WasiExit } from "../core/index.js"
 import { ProcessSignalExit } from "../proc/abi.js"
 import { importUnwind } from "./fixtures/gpu/import-unwind.js"
@@ -119,11 +121,14 @@ test("bounded refusal happens without constructing unadmitted backing or posting
   expect(rig.opened()).toBeUndefined()
   expect(consumedControlBytes(rig.grant)).toBe(64)
 })
-test("output spans validate before allocation and surface-only grants expose no GPU", () => {
+test("output spans validate before allocation and surface-only grants have no GPU device", () => {
   const rig = guest()
   expect(rig.invoke("open", 0, 65535)).toBe(-28)
   expect(rig.receipts).toHaveLength(0)
-  expect(guest({ gpu: false }).imports.imports.runtime_gpu).toBeUndefined()
+  const surfaceOnly = guest({ gpu: false })
+  expect(surfaceOnly.invoke("open", 0, 0)).toBe(-ENODEV)
+  expect(surfaceOnly.invoke("close", 1)).toBe(-EBADF)
+  expect(surfaceOnly.receipts).toHaveLength(0)
 })
 test("desktop images receive no direct window list and refuse competing opens before allocation", () => {
   const rig = guest({ primary: true })
@@ -557,6 +562,10 @@ test("the import observer classifies only actual runtime unwind objects", () => 
   expect(importUnwind(new RuntimeWorkerSignal(9))).toEqual({ kind: "signal", code: 9 })
   expect(importUnwind(new ProcessSignalExit(9))).toEqual({ kind: "signal", code: 9 })
   expect(importUnwind(new WasiExit(1))).toEqual({ kind: "exit", code: 1 })
+  const trap = new GuestExit().leave(new RuntimeWorkerSignal(9))
+  expect(trap).toBeInstanceOf(WebAssembly.RuntimeError)
+  expect(importUnwind(trap)).toEqual({ kind: "signal", code: 9 })
+  expect(importUnwind(new WebAssembly.RuntimeError("unreachable"))).toBeUndefined()
   expect(importUnwind(new TypeError("unrelated native error"))).toBeUndefined()
   expect(importUnwind({ signal: 9 })).toBeUndefined()
 })

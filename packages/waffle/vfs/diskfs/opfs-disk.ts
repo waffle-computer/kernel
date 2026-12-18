@@ -146,9 +146,9 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._faulted
   }
 
-  /** The volume's storage is gone: every later request fails with this error. */
-  get storageLoss(): VfsOwnerLostError | undefined {
-    return this._storageLoss
+  /** The volume's storage, or else its I/O Worker, is gone: every later request fails with this. */
+  get loss(): Error | undefined {
+    return this._storageLoss ?? this.lost
   }
 
   /** True once close() or the page's retirement ended the disk. */
@@ -361,6 +361,15 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
+  /**
+   * Read whether the volume's storage is still its own, and report a loss as any request that
+   * finds the storage gone does. A disk that is closing, parked or about to be checks nothing.
+   */
+  async check(): Promise<void> {
+    if (this.closed || this.holding) return
+    await this.send({ kind: OpfsIoKind.CHECK })
+  }
+
   private notice(msg: OpfsNotice): void {
     if (msg.type === OpfsMessage.FAULTED) {
       this._faulted = true
@@ -391,7 +400,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     // disk had ended, has nothing left to fail.
     if (this.closed) return
     this.end("OPFS disk closed")
-    if (this.lost) throw this.lost
+    if (this.lost) throw this.loss
   }
 
   private end(message: string): void {
@@ -429,8 +438,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   private assertOpen(): void {
-    if (this._storageLoss) throw this._storageLoss
-    if (this.lost) throw this.lost
+    if (this.loss) throw this.loss
     if (this.closed) throw new VfsErrnoError(Errno.EIO, "OPFS disk is closed")
   }
 

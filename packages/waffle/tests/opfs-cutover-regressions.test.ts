@@ -26,6 +26,7 @@ import {
 } from "./fixtures/fake-browser-storage.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()
 /** A handoff budget short enough that a permanently held handle fails the test quickly. */
@@ -53,8 +54,8 @@ describe("PR 2 OPFS cutover regressions: STORAGE_UNAVAILABLE, storage mode valid
         .then(stop)
         .catch(() => {})
     }
-    storage.restore()
-  })
+    await storage.retire()
+  }, SUBPROCESS_TEST_MS)
 
   test("orphaned OPFS I/O worker holding meta SAH makes remove fail STORAGE_HANDOFF_TIMEOUT without tombstoning the catalog", async () => {
     const api = createOpfsWorkspacesApi({

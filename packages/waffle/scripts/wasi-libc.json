@@ -4,29 +4,29 @@
   "wasiSdkVersion": "35.0",
   "wasiSdkBuildVersion": "35.0+m",
   "wasiSdkLibcRevision": "1b72a152edb3",
-  "tag": "waffle-v0.4.28",
-  "commit": "181ccf73a49db6114074b711c67a7dd2c3fa6cef",
+  "tag": "waffle-v0.4.31",
+  "commit": "d3273b3a76b98a8981f7e6a0d2f520c13cd57092",
   "sysroots": {
     "wasm32-wasip1": {
-      "asset": "waffle-sysroot-waffle-v0.4.28-wasm32-wasip1.tar.gz",
-      "sha256": "20e764ddb2a88c4d1f8796828261e45454488bd605b97da1303b051e31d028b4"
+      "asset": "waffle-sysroot-waffle-v0.4.31-wasm32-wasip1.tar.gz",
+      "sha256": "c6e3dfc87b0d212d53ecda43410a437945638233d40442bbaa746f6710fd4612"
     },
     "wasm32-wasip1-threads": {
-      "asset": "waffle-sysroot-waffle-v0.4.28-wasm32-wasip1-threads.tar.gz",
-      "sha256": "20d7b312c609ec97ee3976fcbced08fe5534b1491f7dcf97cba5a3486465c99b"
+      "asset": "waffle-sysroot-waffle-v0.4.31-wasm32-wasip1-threads.tar.gz",
+      "sha256": "9cd8337d0aec100dc3a3ef7328fa1b9bcc6490a29f8c4556c2ee29a908e7c687"
     }
   },
   "cxxSysroots": {
     "wasm32-wasip1": {
-      "asset": "waffle-cxx-sysroot-waffle-v0.4.28-wasm32-wasip1.tar.gz",
+      "asset": "waffle-cxx-sysroot-waffle-v0.4.31-wasm32-wasip1.tar.gz",
       "sha256": "f3ea79dcb740e0a24b134d9f26f50096c6bef76c6f51426941f50ff90c19d958"
     },
     "wasm32-wasip1-threads": {
-      "asset": "waffle-cxx-sysroot-waffle-v0.4.28-wasm32-wasip1-threads.tar.gz",
+      "asset": "waffle-cxx-sysroot-waffle-v0.4.31-wasm32-wasip1-threads.tar.gz",
       "sha256": "023ee2b66e4921a09be3537e0a2b92af9c4bc241fc75b54ac1ce669422158b56"
     }
   },
   "llvmRevision": "5b10d2d74929eae78912771222c9855af97496f4",
-  "sourceAsset": "waffle-wasi-libc-source-waffle-v0.4.28.tar.gz",
-  "sourceSha256": "843e9a79eebf3c8aaff17e421dd0d4bd19c08bdf3832b1d0bc52c22e9b88fb57"
+  "sourceAsset": "waffle-wasi-libc-source-waffle-v0.4.31.tar.gz",
+  "sourceSha256": "0a05e34749c4f87bac6ecbc7e2e875043dfd794720764873670647caa081715c"
 }

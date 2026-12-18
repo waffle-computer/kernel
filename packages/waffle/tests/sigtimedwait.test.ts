@@ -22,6 +22,7 @@ import {
   TimerNotify,
   type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
+import { PendingSignals } from "../proc/owner/thread-signals/store.ts"
 import {
   createOwnerTimerStore,
   type TimerClockHooks,
@@ -77,7 +78,6 @@ function readRawSiginfo(view: DataView, ptr: number) {
     valLo: view.getUint32(ptr + RawSiginfoOffset.VAL_LO, true),
     valHi: view.getUint32(ptr + RawSiginfoOffset.VAL_HI, true),
     overrun: view.getInt32(ptr + RawSiginfoOffset.OVERRUN, true),
-    uid: view.getUint32(ptr + RawSiginfoOffset.UID, true),
   }
 }
 
@@ -326,7 +326,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
     expect(blockedPendingSignals(transport.signalState)).toBe(0n)
 
@@ -468,15 +467,15 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
     expect(readRawSiginfo(dataView, infoPtr)).toMatchObject({
       code: SiCode.SI_QUEUE,
       pid: 4,
-      uid: 1000,
       valLo: 9,
+      // The sender's uid shares the word of a timer value's high half.
+      valHi: 1000,
     })
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EAGAIN)
     // SIGKILL never reaches the owner's set.
@@ -629,7 +628,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
 
     writeTimespec(dataView, timeoutPtr, 1n, 0)
@@ -704,7 +702,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
 
     // 2. Blocked POSIX timer on SIGALRM via real OwnerTimerStore + allowBlocked flag.
@@ -730,7 +727,8 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
         scheduled.delete(handle as unknown as number)
       },
     }
-    const timers = createOwnerTimerStore(() => ownerRoot, {}, clock)
+    const pending = new PendingSignals()
+    const timers = createOwnerTimerStore(() => ownerRoot, pending, {}, clock)
     cleanups.push(() => timers.dispose())
 
     // Block SIGALRM (DEFAULT disposition) and observe blocked wakeup on ownerPark.
@@ -757,9 +755,9 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(Atomics.load(ownerPark, 0)).toBeGreaterThan(parkBeforeTimer)
     expect(controlLoad(ownerRow.signals.interrupt, 0)).toBe(0)
     // Regular claim_signal (allowBlocked = false) must NOT claim a blocked timer signal.
-    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
+    expect(pending.claim(ownerRow, Signal.SIGALRM)).toBeNull()
     // sigtimedwait (allowBlocked = true) DOES claim the blocked timer signal and clears the bit.
-    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+    expect(pending.claim(ownerRow, Signal.SIGALRM, true)).toEqual({
       code: SiCode.SI_TIMER,
       timerId: tid,
       sivalLo: 0xdead_beef,
@@ -781,7 +779,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0x1234_5678,
       valHi: 0x9abc_def0,
       overrun: 3,
-      uid: 0,
     })
   })
 

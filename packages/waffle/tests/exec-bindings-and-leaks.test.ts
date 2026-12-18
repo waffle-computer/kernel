@@ -952,6 +952,7 @@ test("zero lease leaks across caller abort during paused loader, abandoned acqui
   const stagedDescriptors = new DescriptorTable()
   cleanups.push(() => stagedDescriptors.dispose())
   replaceSupervisor.beginReplacement(replaceVictim, {
+    threadCpuMicros: 0,
     populate: async () => undefined,
     request: {
       executable: "/bin/slow",

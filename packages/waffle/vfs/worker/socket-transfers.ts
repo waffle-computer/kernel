@@ -149,7 +149,6 @@ function pipeTarget(held: Held, direction: PipeDirection): PipeRelayTarget {
       ring,
       direction,
       user: fifo.mappingUser,
-      writerOpen: () => fifo.node.present(PipeDirection.WRITE),
     }
   if (!held.ring || held.ring.direction !== direction)
     throw new VfsErrnoError(Errno.EBADF, "Invalid pipe end")

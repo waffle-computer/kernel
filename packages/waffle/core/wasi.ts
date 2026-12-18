@@ -1,16 +1,17 @@
-import { workerWrites } from "../proc/intrinsics/core.js"
+import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
-import {
-  CWD_ROUTE_IMPORT,
-  WasmForkImport,
-  WasmImportModule,
-  WasmJsKind,
-  WasmWaitImport,
-} from "../memory/wasm-format.js"
+import { CWD_ROUTE_IMPORT, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
 import { descriptorEndpointInode, isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
-import { openedDescriptor, withDescriptor, type OpenedResource } from "./wasi/descriptor-call.js"
+import {
+  isOpenedDescriptor,
+  openedDescriptor,
+  withDescriptor,
+  type OpenedDescriptor,
+  type OpenedResource,
+} from "./wasi/descriptor-call.js"
+import { withPipeHeld } from "./wasi/pipe-hold.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -47,11 +48,13 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
+import { microsToNs } from "./control/clock-ticks.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
+import { GuestExit } from "./control/guest-exit.js"
 import { ExecutionUnwind } from "./unwind.js"
-import { importFailureErrno } from "./wasi/import-failure.js"
+import { ImportBoundary } from "./wasi/import-boundary.js"
 import { releaseOriginOfd } from "./open-file.js"
 // WASI preview1 adapter over filesystem handles and shared open descriptions.
 // Runs synchronously in a guest worker; services supply blocking I/O and readiness.
@@ -70,6 +73,7 @@ import {
   OpenDescription,
   MAX_DESCRIPTOR,
   type Descriptor,
+  type HoldWhile,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -122,6 +126,8 @@ import {
   encoder,
   followsFinal,
   getRandomValues,
+  CLOCK_PROCESS_CPUTIME_ID,
+  CLOCK_THREAD_CPUTIME_ID,
   isSupportedClock,
   isSupportedFileSize,
   lookupFlags,
@@ -212,7 +218,8 @@ export class Wasi {
   readonly descriptors = new DescriptorTable()
   readonly state: WasiState
   private readonly filesystem: Readonly<FilesystemImports>
-  private inImport = false
+  private readonly exit = new GuestExit()
+  private readonly boundary: ImportBoundary
   /** How the guest's kernel waits end; the descriptor table takes it once the guest starts. */
   private readonly guestWait: LockWaitControl | undefined
   private importedMemory?: WebAssembly.Memory
@@ -248,6 +255,7 @@ export class Wasi {
   }
 
   constructor(private opts: WasiOptions) {
+    this.boundary = new ImportBoundary(opts, this.exit, this.descriptors)
     const explicitMachineId =
       opts.machineId !== undefined ? validateMachineId(opts.machineId) : undefined
     const preopens = Object.entries(opts.preopens)
@@ -421,7 +429,7 @@ export class Wasi {
     try {
       return reopenFd(this.state, fd >>> 0, oflags, fdflags, base, 0n, out)
     } catch (error) {
-      if (error instanceof FilesystemError) return error.errno
+      if (isInstance(error, FilesystemError)) return error.errno
       throw error
     }
   }
@@ -467,10 +475,13 @@ export class Wasi {
     this[resumeCommand]()
     try {
       run()
+      // A guest that left keeps its exit, even when JavaScript swallowed the trap and it returned.
+      this.exit.enter()
       return null
     } catch (err) {
-      if (err instanceof WasiExit) return err.code
-      throw err
+      const reason = this.exit.reason(err)
+      if (isInstance(reason, WasiExit)) return reason.code
+      throw reason
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
       this.opts.fs.supervisePathWaits?.(undefined)
@@ -496,8 +507,12 @@ export class Wasi {
 
   /** Preview1 `fd_write` over the bound memory, for a host program that owns no instance. */
   fdWrite(fd: number, iovs: number, count: number, nwritten: number): number {
-    this.hostWrite ??= this.wrap("fd_write", this.functions().fd_write) as FdWrite
-    return this.hostWrite(fd, iovs, count, nwritten)
+    this.hostWrite ??= this.boundary.wasi("fd_write", this.functions().fd_write) as FdWrite
+    try {
+      return this.hostWrite(fd, iovs, count, nwritten)
+    } catch (error) {
+      throw this.exit.reason(error)
+    }
   }
 
   /** Serve `runtime_fs` imports beyond core's, such as the libc profile (core/wasi/libc-profile.ts). */
@@ -547,20 +562,24 @@ export class Wasi {
     const extension = this.extension
     const resolveImport = (imp: WebAssembly.ModuleImportDescriptor) => {
       if (imp.module === WasmImportModule.RuntimeFs && imp.kind === "function") {
-        if (Object.hasOwn(filesystem, imp.name)) return this.wrap(imp.name, filesystem[imp.name]!)
+        if (Object.hasOwn(filesystem, imp.name))
+          return this.boundary.wasi(imp.name, filesystem[imp.name]!)
         if (imp.name === CWD_ROUTE_IMPORT && extension && Object.hasOwn(extension, imp.name))
-          return extension[imp.name]
+          return this.exit.boundary(extension[imp.name]!)
         return extension && Object.hasOwn(extension, imp.name)
-          ? this.wrap(imp.name, extension[imp.name]!)
+          ? this.boundary.wasi(imp.name, extension[imp.name]!)
           : undefined
       }
       if (imp.module === WasmImportModule.WasiPreview1 && imp.kind === "function") {
-        return Object.hasOwn(impl, imp.name) ? this.wrap(imp.name, impl[imp.name]!) : undefined
+        return Object.hasOwn(impl, imp.name)
+          ? this.boundary.wasi(imp.name, impl[imp.name]!)
+          : undefined
       }
       const supplied = resolveSuppliedNamespace(imp.module)
       const resolved =
         supplied && Object.hasOwn(supplied, imp.name) ? supplied[imp.name] : undefined
-      return this.guardSuppliedImport(imp, resolved)
+      const linked = bindings !== undefined && Object.hasOwn(bindings, imp.module)
+      return this.boundary.supplied(imp, resolved, linked)
     }
     const out: WebAssembly.Imports = Object.create(null)
     this.importedMemory = undefined
@@ -587,64 +606,6 @@ export class Wasi {
     const names = Object.keys(Wasi.prototype.functions())
     names.sort()
     return names
-  }
-
-  private guardSuppliedImport(
-    imp: WebAssembly.ModuleImportDescriptor,
-    resolved: WebAssembly.ImportValue | undefined,
-  ): WebAssembly.ImportValue | undefined {
-    const guard = this.opts.guardImport
-    if (!guard || imp.kind !== "function" || typeof resolved !== "function") return resolved
-    if (
-      imp.module === WasmImportModule.RuntimeProc &&
-      (imp.name === WasmForkImport.Restore ||
-        imp.name === "__waffle_fatal" ||
-        imp.name === "signal")
-    ) {
-      return resolved
-    }
-    const fn = resolved as (...args: unknown[]) => unknown
-    // Supervised waits own their resume gate. Their terminal sentinel must reach
-    // the Wasm trap instruction without another, guest-catchable host callback.
-    const supervisedWait =
-      imp.module === WasmImportModule.RuntimeProc &&
-      (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
-    return (...args: unknown[]) => {
-      guard(imp.name)
-      const result = fn(...args)
-      if (!supervisedWait) workerWrites?.checkpoint()
-      return result
-    }
-  }
-
-  private wrap(name: string, fn: (...args: never[]) => number | void) {
-    const trace = this.opts.trace
-    const call = (args: never[]) => {
-      const outer = this.inImport
-      this.inImport = true
-      try {
-        const result = fn(...args)
-        if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
-        return result
-      } catch (err) {
-        return importFailureErrno(this.opts, name, err)
-      } finally {
-        this.inImport = outer
-        workerWrites?.checkpoint()
-      }
-    }
-    return (...args: never[]) => {
-      if (this.opts.guardImport) this.opts.guardImport(name)
-      if (name === "proc_exit" && this.descriptors.inForkChild) {
-        throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
-      }
-      // A signal handler can enter another import before its caller returns. In particular
-      // an import with no descriptor must never inherit the interrupted operation's grants.
-      if (this.inImport && this.opts.fs.descriptorControl) {
-        return this.opts.fs.descriptorControl.withGrantRights([], () => call(args))
-      }
-      return call(args)
-    }
   }
 
   private view(): DataView {
@@ -714,6 +675,15 @@ export class Wasi {
   private interruptPending(): boolean {
     if (this.opts.interruptPending) return this.opts.interruptPending()
     return this.opts.interrupt !== undefined && controlLoad(this.opts.interrupt, 0) !== 0
+  }
+
+  private streamTransfer(
+    entry: Descriptor,
+    right: bigint,
+    transfer: (held?: HoldWhile) => number,
+  ): number {
+    const { fs, threaded = false } = this.opts
+    return withPipeHeld({ entry, right, table: this.descriptors, fs, threaded }, transfer)
   }
 
   private finishStreamWrite(
@@ -1043,9 +1013,16 @@ export class Wasi {
     right: bigint,
     operation: (resource: OpenedResource, ...args: Args) => number,
   ): (fd: number, ...args: Args) => number {
+    return this.entryCall(right, ({ resource }, ...args) => operation(resource, ...args))
+  }
+
+  private entryCall<Args extends unknown[]>(
+    right: bigint,
+    operation: (entry: OpenedDescriptor, ...args: Args) => number,
+  ): (fd: number, ...args: Args) => number {
     return (fd, ...args) =>
       withDescriptor(this.descriptors, fd, right, (entry) =>
-        entry.resource.kind === NodeKinds.PATH ? EBADF : operation(entry.resource, ...args),
+        isOpenedDescriptor(entry) ? operation(entry, ...args) : EBADF,
       )
   }
 
@@ -1079,6 +1056,21 @@ export class Wasi {
         ? (this.opts.fs.sync?.(resource.handle) ?? SUCCESS)
         : SUCCESS
 
+    /** Whether the guest can read clock `id`. Reads no clock, so it charges no time. */
+    const canReadClock = (id: number): boolean =>
+      isSupportedClock(id) ||
+      ((id === CLOCK_PROCESS_CPUTIME_ID || id === CLOCK_THREAD_CPUTIME_ID) &&
+        this.opts.cpuClock?.() !== undefined)
+    /** A clock the guest can read now, in nanoseconds. Undefined for any other id. */
+    const readClock = (id: number): bigint | undefined => {
+      if (isSupportedClock(id)) return nowNs(id)
+      const clock = this.opts.cpuClock?.()
+      if (!clock) return undefined
+      if (id === CLOCK_PROCESS_CPUTIME_ID) return microsToNs(clock.processTime())
+      if (id === CLOCK_THREAD_CPUTIME_ID) return microsToNs(clock.threadTime())
+      return undefined
+    }
+
     return {
       args_sizes_get: (countPtr: number, sizePtr: number) => sizes(this.args, countPtr, sizePtr),
       args_get: (argv: number, buf: number) => fill(this.args, argv, buf),
@@ -1086,17 +1078,18 @@ export class Wasi {
       environ_get: (environ: number, buf: number) => fill(this.env, environ, buf),
 
       clock_res_get: (id: number, ptr: number) => {
-        if (!isSupportedClock(id)) return EINVAL
+        if (!canReadClock(id)) return EINVAL
         ptr >>>= 0
         if (ptr + 8 > this.bytes().length) return EFAULT
         this.view().setBigUint64(ptr, 1000n, true)
         return SUCCESS
       },
       clock_time_get: (id: number, _precision: bigint, ptr: number) => {
-        if (!isSupportedClock(id)) return EINVAL
+        const time = readClock(id)
+        if (time === undefined) return EINVAL
         ptr >>>= 0
         if (ptr + 8 > this.bytes().length) return EFAULT
-        this.view().setBigUint64(ptr, nowNs(id), true)
+        this.view().setBigUint64(ptr, time, true)
         return SUCCESS
       },
 
@@ -1224,9 +1217,10 @@ export class Wasi {
         writePathBytes(entry.preopen, this.state.memory.range(ptr, len))
         return SUCCESS
       },
-      fd_read: this.descriptorCall(
+      fd_read: this.entryCall(
         RIGHT_FD_READ,
-        (resource, iovs: number, count: number, nreadPtr: number) => {
+        (entry, iovs: number, count: number, nreadPtr: number) => {
+          const { resource } = entry
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.SOCKET) {
             return this.runSocketIo(iovs, count, nreadPtr, (chunks) =>
@@ -1244,9 +1238,11 @@ export class Wasi {
           return this.runInterruptibleIo(() => {
             const chunks = this.checkedIovecs(iovs, count, nreadPtr)
             if (typeof chunks === "number") return -chunks
-            return liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-              ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
-              : resource.read(chunks)
+            return this.streamTransfer(entry, RIGHT_FD_READ, (held) =>
+              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
+                ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
+                : resource.read(chunks, held),
+            )
           }, nreadPtr)
         },
       ),
@@ -1322,9 +1318,10 @@ export class Wasi {
         this.view().setBigUint64(ptr, pos, true)
         return SUCCESS
       }),
-      fd_write: this.descriptorCall(
+      fd_write: this.entryCall(
         RIGHT_FD_WRITE,
-        (resource, iovs: number, count: number, nwrittenPtr: number) => {
+        (entry, iovs: number, count: number, nwrittenPtr: number) => {
+          const { resource } = entry
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.FILE) {
             return this.runInterruptibleIo(
@@ -1349,9 +1346,11 @@ export class Wasi {
             return this.finishStreamWrite(
               resource,
               chunks,
-              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-                ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
-                : resource.write(chunks),
+              this.streamTransfer(entry, RIGHT_FD_WRITE, (held) =>
+                liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
+                  ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
+                  : resource.write(chunks, held),
+              ),
             )
           }, nwrittenPtr)
         },

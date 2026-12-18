@@ -17,11 +17,42 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 const singleton = "exit-only"
 const explicitExit = "exit"
 const threadExec = "exec"
+const signalWait = "sigwait"
+const maskedWait = "maskwait"
 /** Programs that call `pthread_exit` link libc's unwinding. */
-const unwinding: readonly string[] = [explicitExit, threadExec]
+const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
 const cancelProbe = "cancel"
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
+const MIB = 1024 * 1024
+/** Programs that use a named semaphore, by the call they test. */
+const semaphoreTests: Readonly<Record<string, readonly string[]>> = {
+  close: ["1-1", "2-1", "3-1", "3-2"],
+  getvalue: ["1-1", "2-1", "4-1", "5-1"],
+  open: ["1-1", "1-2", "1-3", "1-4", "2-1", "2-2", "3-1", "4-1", "5-1", "6-1", "10-1", "15-1"],
+  post: ["1-1", "1-2", "2-1", "4-1", "5-1", "6-1"],
+  unlink: ["1-1", "2-1", "5-1", "6-1", "7-1", "9-1"],
+  wait: ["1-1", "1-2", "3-1", "5-1", "11-1", "12-1"],
+}
+const semaphorePrograms = Object.entries(semaphoreTests).flatMap(([call, tests]) =>
+  tests.map((test) => `posix-sem-${call}-${test}`),
+)
+const threadedSemaphorePrograms: readonly string[] = [
+  "posix-sem-unlink-7-1",
+  "posix-sem-unlink-9-1",
+]
+const unthreaded: ReadonlySet<string> = new Set(
+  [singleton, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
+    semaphorePrograms.filter((program) => !threadedSemaphorePrograms.includes(program)),
+  ),
+)
+/** What a program with threads declares; the runtime lowers it to its own limit for them. */
+const THREADED_MAX_MEMORY = 1024 * MIB
+/**
+ * The page charges a program's whole maximum until the engine collects its memory, and a program
+ * without threads gets no lower limit. Many short ones in a row must fit the page's budget.
+ */
+const UNTHREADED_MAX_MEMORY = 4 * MIB
 // Canceled threads end by unwinding, so these programs carry the exception tag.
 const cancelCases = {
   slots: { joined: 0, detached: 0, reaped: 0, pair: 0, canceled: 0 },
@@ -34,11 +65,12 @@ const cancelCases = {
     signal: 0,
     lifo: 0,
     disabled: 0,
-    committed: 0,
     exited: 0,
     main: 0,
     "main-sigwait": 0,
   },
+  nowait: { signal: 0, cancel: 0, stop: 0, answers: 0 },
+  "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
   // cancellation acts only at points.
@@ -72,12 +104,53 @@ const cases = {
     kill: 0,
     resume: 0,
     default: 0,
+    signaled: 0,
+    "exit-ppoll": 41,
+    "exit-read": 41,
+    "exit-sem_wait": 41,
+    caught: 0,
+    pending: 0,
+    canceled: 0,
+    worker: 0,
+    race: 0,
   },
-  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0 },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, refused: 0 },
+  [signalWait]: { wait: 0 },
+  [maskedWait]: { ppoll: 0 },
+  cpu: {
+    idle: 0,
+    busy: 0,
+    children: 0,
+    paused: 0,
+    killed: 0,
+    handler: 0,
+    exec: 0,
+    "exec-thread": 0,
+  },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
-  io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
+  io: { pipe: 0, nonblock: 0, pipe2: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
-  signals: { any: 0, unblock: 0, wait: 0, raise: 0 },
+  signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
+  restart: {
+    "read-usr1": 0,
+    "read-usr2": 0,
+    "write-usr1": 0,
+    "write-usr2": 0,
+    "ppoll-usr1": 0,
+    "ppoll-usr2": 0,
+  },
+  "interrupted-waits": {
+    interrupt: 0,
+    restart: 0,
+    ignored: 0,
+    post: 0,
+    nested: 0,
+    pending: 0,
+    inner: 0,
+    busy: 0,
+    objects: 0,
+    race: 0,
+  },
   kill: {
     self: 0,
     sibling: 0,
@@ -90,6 +163,16 @@ const cases = {
     mask: 0,
     wait: 0,
   },
+  pending: {
+    separate: 0,
+    shared: 0,
+    "exec-main": 0,
+    "exec-thread": 0,
+    "exec-process": 0,
+    timers: 0,
+    withdrawn: 0,
+    ignored: 0,
+  },
   "posix-kill-1-1": { run: 0 },
   "posix-kill-1-2": { run: 0 },
   "posix-kill-2-1": { run: 0 },
@@ -99,6 +182,7 @@ const cases = {
   // Only checks that an invalid state is rejected, so it never unwinds.
   "posix-setcancelstate-3-1": { run: 0 },
   ...cancelCases,
+  ...Object.fromEntries(semaphorePrograms.map((program) => [program, { run: 0 }])),
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }
@@ -125,9 +209,7 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
 
 function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   const module = new WebAssembly.Module(wasm)
-  const threaded =
-    program !== singleton &&
-    !["posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].includes(program)
+  const threaded = !unthreaded.has(program)
   const spawn = WebAssembly.Module.imports(module).some(
     (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
   )
@@ -165,6 +247,7 @@ async function compile(directory: string, signal: AbortSignal) {
           input,
         ]
     const wasmPath = program + ".wasm"
+    const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
     // The cancel probe waits in Unix socket calls too.
     const objects =
       program === cancelProbe
@@ -179,7 +262,7 @@ async function compile(directory: string, signal: AbortSignal) {
           "--no-wasm-opt",
           "-Wl,--import-memory",
           "-Wl,--shared-memory",
-          "-Wl,--max-memory=1073741824",
+          `-Wl,--max-memory=${maximum}`,
         ],
         objects,
         ["-o", wasmPath],
@@ -199,6 +282,22 @@ async function compile(directory: string, signal: AbortSignal) {
     }
     if (program === explicitExit)
       oracle.push({ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) })
+    // Before glibc fixed bug 12683, a read canceled on Linux could take the byte and lose it, so
+    // the native run can't say what is right here.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "committed",
+        code: 0,
+        stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
+    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
+    // mode never ends. musl, like the runtime's libc, cancels the read.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "restarting",
+        code: 0,
+        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
+      })
     fixtures.push({ program, wasm, oracle })
   }
   return fixtures

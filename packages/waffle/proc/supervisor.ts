@@ -1,6 +1,6 @@
 import { omittedOr } from "../core/control/omitted.js"
 import { admitProcessObservation } from "./observation.js"
-import { wakeDirectory, type DirectoryHandle } from "./directory.js"
+import { wakeDirectory, type DirectoryHandle, type WaitedProcess } from "./directory.js"
 import {
   canProbeJobTarget,
   canProbeTarget,
@@ -67,6 +67,7 @@ import {
 import {
   OutcomeCell,
   claimWaitEvent,
+  execOutlivesThread,
   hasWaitContEvent,
   hasWaitStopEvent,
   outcomeWord,
@@ -110,13 +111,19 @@ import { NodeKinds } from "../core/node-kinds.js"
 
 export type { RootProcessOptions, SupervisorOptions }
 
+/**
+ * Observe a child, or with `consume` claim its collection. Returns the CPU time that the claim
+ * credited to the parent, in microseconds, or null if the child was already collected.
+ */
+type ChildAccessCheck = (pid: number, consume: boolean) => number | null
+
 /** Responsive control plane. launch must hand execution to a worker, never run a guest inline. */
 export class ProcessSupervisor {
   readonly table: ProcessTable
   private readonly options: SupervisorOptions
   private readonly jobReadiness = new Set<(job: number) => boolean>()
   private readonly jobReapListeners = new Set<(job: number) => void>()
-  private readonly childAccess = new Set<(pid: number, consume: boolean) => boolean>()
+  private readonly childAccess = new Set<ChildAccessCheck>()
   private readonly jobReapClaims = new Set<(job: number) => boolean>()
   private readonly retirement: ProcessRetirement
   private readonly accesses: SupervisorExecAccess
@@ -302,7 +309,7 @@ export class ProcessSupervisor {
     }
   }
   /** Shared adapters observe retained child authority or atomically claim its collection. */
-  registerChildAccess(check: (pid: number, consume: boolean) => boolean): () => void {
+  registerChildAccess(check: ChildAccessCheck): () => void {
     this.childAccess.add(check)
     return () => {
       this.childAccess.delete(check)
@@ -626,7 +633,7 @@ export class ProcessSupervisor {
           record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
           image.request!.searchPath,
           image.request!.cwdContext,
-          { signal: abort.signal, graphicsEligible: record.commandGraphics?.active },
+          { signal: abort.signal },
         ))
       if (!prepared && executable.lease) leaseHolder = new ExecutableLeaseHolder(executable.lease)
       if (record.result || record.revoked || !this.imageActive(record, image)) return
@@ -676,7 +683,9 @@ export class ProcessSupervisor {
         return this.imageFailure(record, image, error)
       // A launcher refused to acquire the successor. Errors from a running program
       // still arrive through its ProcessContext and follow the normal image path.
-      this.options.replacementFailed(record.pid, error)
+      // A process that ended during the launch is no failure to report.
+      if (!record.revoked && !readOutcome(record.outcome))
+        this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
     }
   }
@@ -712,7 +721,7 @@ export class ProcessSupervisor {
         if (image.phase === ImagePhase.CURRENT && this.imageActive(record, image))
           this.exit(record.pid, code)
       },
-      fail: (error) => this.failImage(record, image, error),
+      fail: (error, tid) => this.failImage(record, image, error, tid),
       startFailed: (error) => {
         if (this.imageActive(record, image)) this.imageFailure(record, image, error)
       },
@@ -727,20 +736,36 @@ export class ProcessSupervisor {
       this.failStart(record.pid, error)
     else this.failImage(record, image, error)
   }
-  private failImage(record: ProcessRecord, image: ProcessImage, error: unknown): void {
+  private failImage(
+    record: ProcessRecord,
+    image: ProcessImage,
+    error: unknown,
+    tid?: number,
+  ): void {
     if (!this.imageActive(record, image) || record.revoked) return
     const selected = readOutcome(record.outcome)
     if (selected?.kind === ProcessExitKind.SIGNALED) {
       this.retirement.finish(record.pid, selected)
       return
     }
-    if (image.phase === ImagePhase.RETIRING) {
+    if (this.execCommitted(record, image)) {
+      // The exec stops this thread's Worker next, and kills the process if that fails.
+      if (tid !== undefined && execOutlivesThread(record.outcome, tid))
+        return this.options.onError(error)
       this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
       return
     }
     if (image.generation > FIRST_IMAGE_GENERATION) this.options.replacementFailed(record.pid, error)
-    this.retirement.finish(record.pid, { kind: ProcessExitKind.EXITED, code: 126 }, undefined, true)
+    const failed = { kind: ProcessExitKind.EXITED, code: 126 } as const
+    // The owner can commit an exec between the check above and this claim.
+    const outlived = () => this.options.onError(error)
+    this.retirement.finish(record.pid, failed, undefined, { tid, outlived })
+  }
+  /** Whether an exec of `image` can no longer be refused, though its acknowledgement may be late. */
+  private execCommitted({ replacement }: ProcessRecord, image: ProcessImage): boolean {
+    if (image.phase === ImagePhase.RETIRING) return true
+    return replacement?.image === image && replacement.admission?.sealed() === true
   }
   /**
    * Reserve the replacement of `pid`'s current image for one exec, before its staging first
@@ -763,6 +788,8 @@ export class ProcessSupervisor {
     pid: number,
     staged: {
       caller?: ExecCaller
+      /** The caller's CPU time; a caller without a CPU clock leaves none. */
+      threadCpuMicros: number
       request: ExecRequest
       bindsBeforeSeal?: boolean
       populate(): Promise<string | null | undefined>
@@ -814,6 +841,7 @@ export class ProcessSupervisor {
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
       caller: staged.caller,
+      threadCpuMicros: staged.threadCpuMicros,
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
         staged.install()
@@ -898,7 +926,7 @@ export class ProcessSupervisor {
         record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
         undefined,
         replacement.request.cwdContext,
-        { signal: abortSignal, graphicsEligible: record.commandGraphics?.active },
+        { signal: abortSignal },
       )
       adoptLease(resolved.lease)
       active()
@@ -914,6 +942,7 @@ export class ProcessSupervisor {
         replacement.image.generation,
         resolved,
         replacement.caller,
+        replacement.threadCpuMicros,
       )
       replacement.admission = admission
       if (this.retirement.hasProcessSibling(record.pid))
@@ -1254,7 +1283,7 @@ export class ProcessSupervisor {
             throw error
           }
         },
-        reap: (pid) => this.reap(parentPid, pid),
+        reap: (pid) => this.collect(parentPid, pid),
       },
       parentPid,
       idtype,
@@ -1321,11 +1350,14 @@ export class ProcessSupervisor {
     return new Promise((resolve) => record.waiters.add(resolve))
   }
   reap(parentPid: number, pid: number): ProcessExit {
+    return this.collect(parentPid, pid).exit
+  }
+  private collect(parentPid: number, pid: number): WaitedProcess {
     const record = this.child(parentPid, pid)
     if (!record.result) throw new ProcessError(ProcessErrno.AGAIN, "child has not exited")
-    this.checkChildAccess(pid, true)
+    const cpuMicros = this.checkChildAccess(pid, true)
     this.table.remove(pid)
-    return record.result
+    return { exit: record.result, cpuMicros }
   }
   private child(parentPid: number, pid: number): ProcessRecord {
     const record = this.table.get(pid)
@@ -1334,12 +1366,18 @@ export class ProcessSupervisor {
     this.checkChildAccess(pid, false)
     return record
   }
-  private checkChildAccess(pid: number, consume: boolean): void {
+  /** Returns the CPU time that a consuming check credited to the parent, in microseconds. */
+  private checkChildAccess(pid: number, consume: boolean): number {
+    let credited = 0
     for (const check of this.childAccess) {
-      if (check(pid, consume)) continue
-      this.table.remove(pid)
-      throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      const cpuMicros = check(pid, consume)
+      if (cpuMicros === null) {
+        this.table.remove(pid)
+        throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      }
+      credited += cpuMicros
     }
+    return credited
   }
   onChildExit(listener: (event: ChildExitEvent) => void): () => void {
     return this.retirement.onChildExit(listener)

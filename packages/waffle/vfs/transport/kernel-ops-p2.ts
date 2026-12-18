@@ -493,7 +493,8 @@ async function handleFcntlFd(
     return
   }
   if (cmd === FcntlFdCmd.F_GETFD) {
-    host.finishOk(BigInt(proc.fds.getFdFlags(fd)), 0)
+    const flags = proc.fds.getFdFlags(fd, expectedIncarnation, host.descriptors)
+    host.finishOk(BigInt(flags), 0)
     return
   }
   if (cmd === FcntlFdCmd.F_SETFD) {

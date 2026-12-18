@@ -240,6 +240,8 @@ export interface RelayLaneOptions {
    * makes is charged to its root, and lane A, in `LANES_ROOT`, opens it across roots.
    */
   readonly foreignRoot?: boolean
+  /** Whether lane A's process starts threads. True unless set. */
+  readonly threaded?: boolean
   /** Provenance of anonymous pipes served to the kernel, when different from A's. */
   readonly pipeRoot?: number | null
 }
@@ -419,6 +421,7 @@ export async function withRelayLanes(
       { client: sharedFs.connect(identity), dispose() {} },
       relayLanePreview1(),
       {
+        threaded: options.threaded ?? true,
         onRequest: (opcode) => aRequests.push(opcode),
         ...(options.fifos ? { profile: fifoProfile() } : {}),
       },

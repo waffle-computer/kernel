@@ -185,7 +185,7 @@
         "types"
       ],
       "packages/waffle/browser/net/module.ts": ["exports", "types"],
-      "packages/waffle/browser/display/service-worker.ts": ["exports", "types"],
+      "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
       "packages/waffle/tooling/program/program-build-tools.ts": ["exports", "types"],
       "packages/waffle/testing/page-runner/{consumer,consumer-page,playwright-driver,framework,framework-page}.ts": [
         "exports",
@@ -269,6 +269,7 @@
           "tests/fixtures/gpu/{async-native,integration-guest,measurement-runtime,measurement-desktop}.ts",
           "tests/{c-threads-packet-runner,gpu-browser-qualification,spawn-latency-benchmark}.ts",
           "tests/endpoint-relay-benchmark.ts",
+          "tests/pipe-benchmark.ts",
           "tests/threaded-exec-benchmark.ts",
           "tests/installer-symlinks-metadata-types.ts",
           // Page-runner control scripts bundled by path, and fixtures run in their own process.

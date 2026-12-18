@@ -62,21 +62,26 @@ async function execProcess() {
   }
   const seal = (key: number) => {
     const id = f.pages.length + 1
-    f.service.handle({ type: OwnerControlType.EXEC_SEAL, id, key, ...target })
+    f.service.handle({ type: OwnerControlType.EXEC_SEAL, id, key, threadCpuMicros: 0, ...target })
     expect(f.pages.at(-1)).toMatchObject({ type: OwnerPageType.EXEC_SEALED, id, ok: true })
   }
-  const commit = () => {
-    for (const key of [MAIN_IMAGE, secondary.key]) {
+  /** Ask for the new image after a proven stop of each of `stopped`. */
+  const requestCommit = (stopped: readonly number[]) => {
+    for (const key of stopped) {
       f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key })
       const { root, pid } = target
-      const stopped = { key, root, pid, logicalPid: pid, generation }
-      f.service.handle({ type: OwnerControlType.IMAGE_STOPPED, ...stopped })
+      const witness = { key, root, pid, logicalPid: pid, generation }
+      f.service.handle({ type: OwnerControlType.IMAGE_STOPPED, ...witness })
     }
     const id = f.pages.length + 1
     const request = { id, guest: true, contextKey: SUCCESSOR_CONTEXT, ...target }
     f.service.handle({ type: OwnerControlType.EXEC_COMMIT, ...request })
     const reply = f.pages.find((m) => m.type === OwnerPageType.EXEC_COMMITTED && m.id === id)
     if (reply?.type !== OwnerPageType.EXEC_COMMITTED) throw new Error("missing exec commit")
+    return reply
+  }
+  const commit = () => {
+    const reply = requestCommit([MAIN_IMAGE, secondary.key])
     expect(reply.ok).toBe(true)
     return reply.fatal
   }
@@ -105,6 +110,7 @@ async function execProcess() {
       ask(f.main, encodeOwnerSigqueue(f.child.pid, signal, QUEUED_VALUE)),
     setMask,
     seal,
+    requestCommit,
     commit,
   }
 }
@@ -124,6 +130,14 @@ test("a secondary's exec keeps its mask, both pending sets and only ignored disp
   expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGUSR1, Signal.SIGUSR2))
   expect(signalDisposition(f.signalState, Signal.SIGUSR1)).toBe(SignalDisposition.DEFAULT)
   expect(signalDisposition(f.signalState, Signal.SIGHUP)).toBe(SignalDisposition.IGNORE)
+})
+
+// An old image that could still wake would end the new program with a status of its own.
+test("an exec never commits while an old image has no proven stop", async () => {
+  const f = await execProcess()
+  f.seal(f.secondary.key)
+  expect(f.requestCommit([MAIN_IMAGE])).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(f.requestCommit([f.secondary.key])).toMatchObject({ ok: true, fatal: 0 })
 })
 
 test("a signal sent between the seal and the commit meets the caller's mask", async () => {
