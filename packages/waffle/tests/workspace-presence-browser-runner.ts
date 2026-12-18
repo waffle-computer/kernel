@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { BrowserRunnerLifecycle, engines } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
@@ -123,7 +124,7 @@ async function verifyFailover(context: BrowserContext, origin: string): Promise<
     await write(leader, "/after-reload.txt", "second")
 
     const closedAt = performance.now()
-    await leader.close()
+    await closeWithinLimit(leader)
     const took = await waitForSettled(follower, PresenceRole.Leader)
     const failoverMs = Math.round(performance.now() - closedAt)
     assert(took.starts === 1, `Follower started ${took.starts} runtimes to take over`)
@@ -135,8 +136,8 @@ async function verifyFailover(context: BrowserContext, origin: string): Promise<
     )
     return failoverMs
   } finally {
-    await leader.close()
-    await follower.close()
+    await closeWithinLimit(leader)
+    await closeWithinLimit(follower)
   }
 }
 
@@ -208,7 +209,7 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
       `A stall reset the follower ${after.resets - before.resets} times`,
     )
 
-    await leader.close()
+    await closeWithinLimit(leader)
     const followers = [watcher, stalled]
     let next: Page | undefined
     const deadline = performance.now() + ROLE_CAP_MS
@@ -229,7 +230,7 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
       "the follower views the new leader",
     )
   } finally {
-    await Promise.all(pages.map((page) => page.close()))
+    await Promise.all(pages.map((page) => closeWithinLimit(page)))
   }
 }
 
@@ -250,8 +251,8 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
     const followed = await waitForSettled(second, PresenceRole.Follower)
     assertFollows(followed, led, "second page")
     assert(followed.starts === 0, `Second page started ${followed.starts} runtimes`)
-    await second.close()
-    await lone.close()
+    await closeWithinLimit(second)
+    await closeWithinLimit(lone)
     const returning = await openReadyPage(context, origin)
     await returning.evaluate(
       (target) =>
@@ -259,10 +260,10 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
       id,
     )
     await waitForSettled(returning, PresenceRole.Leader)
-    await returning.close()
+    await closeWithinLimit(returning)
   } finally {
-    await lone.close()
-    await second.close()
+    await closeWithinLimit(lone)
+    await closeWithinLimit(second)
   }
 }
 
@@ -292,8 +293,8 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
       `The cold race disturbed its leader: ${JSON.stringify(after)}`,
     )
   } finally {
-    await first.close()
-    await second.close()
+    await closeWithinLimit(first)
+    await closeWithinLimit(second)
   }
 }
 
@@ -330,17 +331,17 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await write(elected, "/new.txt", "new")
   await assertOutdated(leader, 1, "The old leader")
   await assertOutdated(follower, 0, "The old follower")
-  for (const page of old) await page.close()
+  for (const page of old) await closeWithinLimit(page)
   await write(elected, "/after.txt", "after")
   assert((await read(elected, "/new.txt")) === "new", "The new leader lost its first file")
 
-  for (const page of fresh) await page.close()
+  for (const page of fresh) await closeWithinLimit(page)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
   assert(kept.join() === "new,after", `The new storage was not kept: ${kept.join()}`)
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Hide or show a page that parks whenever it is hidden. */
@@ -373,13 +374,13 @@ async function verifyClearedWhileParked(context: BrowserContext, origin: string)
   await write(next, "/new.txt", "new")
   await show(old, true)
   await assertOutdated(old, 1, "The parked leader")
-  await old.close()
-  await next.close()
+  await closeWithinLimit(old)
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   assert((await read(reopened, "/new.txt")) === "new", "The parked page cost the new one its file")
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Answers `GET /` from any origin only once `open` is called. */
@@ -437,7 +438,7 @@ async function verifyStalledWhileParked(
     await joinNamed(other, name)
     await waitForSettled(other, PresenceRole.Leader)
     await write(other, "/meanwhile.txt", "kept")
-    if (meanwhile === Meanwhile.Closed) await other.close()
+    if (meanwhile === Meanwhile.Closed) await closeWithinLimit(other)
     else {
       await show(other, false)
       await waitForSettled(other, PresenceRole.Parked)
@@ -457,8 +458,8 @@ async function verifyStalledWhileParked(
     assert((await read(parked, "/meanwhile.txt")) === "kept", "The stalled page misses a file")
   } finally {
     stall.open()
-    await parked.close()
-    await other.close()
+    await closeWithinLimit(parked)
+    await closeWithinLimit(other)
     await stall.stop()
   }
 }
@@ -492,9 +493,9 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await assertWaited(next, PresenceWait.OldPage, "The new page")
   await write(next, "/new.txt", "new")
   await assertOutdated(old, 1, "The busy old leader")
-  await old.close()
+  await closeWithinLimit(old)
   await write(next, "/after.txt", "after")
-  await next.close()
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
@@ -503,7 +504,7 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
     kept.join() === "new,after",
     `The busy old page cost the new one its files: ${kept.join()}`,
   )
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** One task longer than a new page waits for an old one to go silent. */
@@ -551,15 +552,15 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
     "the new page hears the old one again",
   )
   assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
-  await old.close()
+  await closeWithinLimit(old)
   await waitForSettled(next, PresenceRole.Leader)
   await write(next, "/new.txt", "new")
-  await next.close()
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   assert((await read(reopened, "/new.txt")) === "new", "The stalled page lost its file")
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */

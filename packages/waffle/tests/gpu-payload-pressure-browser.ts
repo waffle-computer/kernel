@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -205,7 +206,7 @@ export async function payloadPressureCases(source: Page, url: string, available:
     await navigateTestPage(page, url)
     return await payloadCase(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 

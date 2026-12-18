@@ -127,7 +127,6 @@ try {
   })
   checkMemoryGroupResult(report)
   console.log(JSON.stringify({ memoryGroups: report }, null, 1))
-  await context.close()
 } finally {
   await cleanup()
 }
