@@ -65,7 +65,7 @@ test("a shared memory keeps one growable buffer, and growth needs no new one", (
   memory.grow(1)
   expect(memoryViews(memory).bytes().buffer).toBe(buffer)
   expect(memoryViews(memory).range(PAGE, 1).buffer).toBe(buffer)
-  expect(memory.buffer).toBe(buffer)
+  expect(memory.buffer === buffer).toBe(true)
 })
 
 for (const shared of [false, true])
