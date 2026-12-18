@@ -31,6 +31,7 @@ import {
   validateResolvedSocketTarget,
   type SocketNodeIdentity,
   incrementCoveredCount,
+  lostWrites,
   reconstructCanonicalDirPath,
   reconstructCanonicalInodePath,
   rejectMagicSymlink,
@@ -39,6 +40,7 @@ import {
   revalidateEntryRootsForDriver,
   stepMountDotDot,
   traverseMountedChildren,
+  SyncCaller,
   walkVirtualDirectory,
   type DriverAttachment,
   type ExistingTarget,
@@ -96,7 +98,6 @@ import {
 } from "./rooted.js"
 import { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 import {
-  DriverKind,
   WatchChangeKind,
   MutationKind,
   ROOT_CALLER,
@@ -158,7 +159,10 @@ export class VfsEngine {
   private readonly detachedMounts = new Map<MountId, MountNode>()
   // Remember release for as long as a caller can supply the same driver again.
   private readonly driverAttachments = new WeakMap<FilesystemDriver, DriverAttachment>()
-  /** Every driver mounted or still open after its unmount, until its release has settled. */
+  /**
+   * Every driver mounted or still open after its unmount, until its release has settled. One whose
+   * last commit lost writes stays until the page has heard of it from a sync.
+   */
   private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
   private readonly entryBoundRoots = new Set<RootedRegistration>()
@@ -859,13 +863,13 @@ export class VfsEngine {
    * Sync every filesystem in use, also one unmounted while something still holds it open. One that
    * fails does not keep the others from being saved.
    */
-  async syncAll(): Promise<readonly SyncResult[]> {
+  async syncAll(caller: SyncCaller): Promise<readonly SyncResult[]> {
     const results: SyncResult[] = []
     const failures: unknown[] = []
     // Taken at once: a volume released while others sync may fail its last commit meanwhile.
     for (const attachment of Array.from(this.attachedDrivers)) {
       try {
-        const result = await this.syncAttached(attachment)
+        const result = await this.syncAttached(attachment, caller)
         if (result) results.push(result)
       } catch (error) {
         failures.push(error)
@@ -875,19 +879,29 @@ export class VfsEngine {
     return results
   }
 
-  /** A volume on its way out commits for the last time in its release, so that answers for it. */
-  private async syncAttached({
-    driver,
-    release,
-  }: DriverAttachment): Promise<SyncResult | undefined> {
-    if (release) {
-      // Nothing else keeps unsaved data, and a host directory's release may wait on the host.
-      if (driver.kind === DriverKind.DISKFS) await release
-      return undefined
-    }
+  private async syncAttached(
+    attachment: DriverAttachment,
+    caller: SyncCaller,
+  ): Promise<SyncResult | undefined> {
+    if (attachment.release) return this.hearLastCommit(attachment, caller)
+    const { driver } = attachment
     const result = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
     if (result.kind === "durable") await this.emitWatchDurable(driver, result)
     return result
+  }
+
+  /**
+   * A driver commits for the last time in its release. Whoever closed its last file may have nobody
+   * to tell what that lost, so a sync fails with it: one that runs meanwhile, or else the next one.
+   */
+  private async hearLastCommit(
+    attachment: DriverAttachment,
+    caller: SyncCaller,
+  ): Promise<undefined> {
+    if (caller === SyncCaller.KERNEL) return
+    const lost = await lostWrites(attachment.driver)
+    if (lost.length > 0 && caller === SyncCaller.PAGE) this.attachedDrivers.delete(attachment)
+    throwFailures(lost, "Last commit failed")
   }
 
   /** Notify durable commit receipt to watchers in strict publication order. */
@@ -1141,7 +1155,8 @@ export class VfsEngine {
     try {
       await attachment.release
     } finally {
-      this.attachedDrivers.delete(attachment)
+      const lost = await lostWrites(attachment.driver)
+      if (lost.length === 0) this.attachedDrivers.delete(attachment)
     }
   }
 

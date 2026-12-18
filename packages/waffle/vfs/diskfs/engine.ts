@@ -128,7 +128,14 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, fitsFullVolume, mayFreeSpace } from "./failed-commit.js"
+import {
+  COMMITTED,
+  FailedCommit,
+  fitsFullVolume,
+  lostWrites,
+  mayFreeSpace,
+  type FinalCommit,
+} from "./failed-commit.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenInodes } from "./open-inodes.js"
 import {
@@ -146,14 +153,6 @@ export type { FileStageHandle } from "./stages.js"
 const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Storage 1A
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
-
-/** How a release's final commit ended: why it failed, and why writes may be unsaved. */
-interface FinalCommit {
-  readonly failed: readonly unknown[]
-  readonly unsaved: readonly unknown[]
-}
-
-const COMMITTED: FinalCommit = { failed: [], unsaved: [] }
 
 interface CommitOptions {
   readonly pendingGcFree?: readonly FreeIntervalRecord[]
@@ -254,6 +253,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
   private readonly retirement = Promise.withResolvers<readonly unknown[]>()
+  private readonly lastCommit = Promise.withResolvers<readonly unknown[]>()
 
   private constructor(
     disk: ExtentDisk,
@@ -1031,6 +1031,10 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.retirement.promise
   }
 
+  whenLastCommitted(): Promise<readonly unknown[]> {
+    return this.lastCommit.promise
+  }
+
   /**
    * Retire the volume. Mutations still dirty are committed first, so an acknowledged visible
    * write survives its last unmount; a failed final commit still closes the disk, then rejects.
@@ -1044,7 +1048,9 @@ export class DiskfsDriver implements FilesystemDriver {
   private async retire(): Promise<void> {
     this.closing = true
     this.gcSchedule?.stop()
-    const { failed, unsaved } = await this.finalCommit()
+    const final = await this.finalCommit()
+    // A relinquished volume commits nothing, whatever it had not saved.
+    this.lastCommit.resolve(lostWrites(final, this.relinquished && this.hasUncommittedWork()))
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
@@ -1057,8 +1063,8 @@ export class DiskfsDriver implements FilesystemDriver {
       () => [],
       (error: unknown) => [error],
     )
-    this.retirement.resolve(unsaved.concat(unclosed))
-    throwFailures(failed.concat(unclosed), "Volume release failed")
+    this.retirement.resolve(final.unsaved.concat(unclosed))
+    throwFailures(final.failed.concat(unclosed), "Volume release failed")
   }
 
   private async finalCommit(): Promise<FinalCommit> {
