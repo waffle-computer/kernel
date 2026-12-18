@@ -93,7 +93,6 @@ export class OutboundSocket {
       writer = stream.writable.getWriter()
     } catch (error) {
       void reader.cancel(error).catch(ignore)
-      reader.releaseLock()
       throw error
     }
     const io: OpenStream = { reader, writer }
@@ -212,7 +211,6 @@ export class OutboundSocket {
     await Promise.allSettled([this.finishWrite(io), io.reader.cancel()])
     if (this.state.kind !== OutboundState.Closing) return
     this.state = { kind: SocketState.Closed }
-    releaseLocks(io)
     this.release()
   }
 
@@ -235,7 +233,7 @@ export class OutboundSocket {
     )
       return
     const { reader, writer } = state.io
-    void Promise.allSettled([writer.abort(), reader.cancel()]).then(() => releaseLocks(state.io))
+    void Promise.allSettled([writer.abort(), reader.cancel()])
   }
 
   private wakeReader(): void {
@@ -258,11 +256,6 @@ export class OutboundSocket {
     this.state = { kind: OutboundState.Failed }
     void this.sink.error(failure)
   }
-}
-
-function releaseLocks(io: OpenStream): void {
-  io.reader.releaseLock()
-  io.writer.releaseLock()
 }
 
 function resetStream(stream: NetOutboundStream): void {
