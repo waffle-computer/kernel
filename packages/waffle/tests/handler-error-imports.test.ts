@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { NO_WAIT_GENERATION, WaitCell, WAIT_REGISTRATION_WORDS } from "../core/control/park-lane.js"
-import { EINTR, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
+import { EINTR, EIO, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
@@ -91,6 +91,8 @@ interface Rig {
   inHandler: (() => void) | undefined
   /** Set to make the pipe answer with these bytes instead of `EINTR`. */
   received: Uint8Array | undefined
+  /** Set to make the pipe's reads and readiness checks throw `error`. */
+  broken: { readonly error: unknown } | undefined
   /** Set to make the owner refuse a spawn by throwing `error`. */
   refusal: { readonly error: unknown } | undefined
   readonly data: DataView
@@ -139,12 +141,16 @@ function makeRig(entry: Entry): Rig {
   const pipe: Stream = {
     kind: "pipe",
     read: (chunks) => {
+      if (rig.broken) throw rig.broken.error
       if (!rig.received) return -EINTR
       chunks[0]!.set(rig.received)
       return rig.received.length
     },
     write: () => 0,
-    readiness: () => ({ readable: false, writable: false, hangup: false }),
+    readiness: () => {
+      if (rig.broken) throw rig.broken.error
+      return { readable: false, writable: false, hangup: false }
+    },
     close() {},
   }
   const fd = wasi.descriptors.add(new OpenDescription(pipe), {
@@ -234,6 +240,7 @@ function makeRig(entry: Entry): Rig {
     failure: undefined,
     inHandler: undefined,
     received: undefined,
+    broken: undefined,
     refusal: undefined,
     data,
     enter,
@@ -312,6 +319,22 @@ for (const entry of entries) {
 
     rig.refusal = { error: FIREFOX_OUT_OF_MEMORY }
     expect(rig.enter[SPAWN]()).toBe(-ENOMEM)
+  })
+}
+
+for (const [entry, answer] of [
+  // A WASI import answers `EIO` for a value that is not an error object.
+  [HandlerWait.IMPORT, EIO],
+  [HandlerWait.MASKED, -ENOMEM],
+] as const) {
+  test(`a string a program caught does not hide a later failure inside ${entry}`, () => {
+    const rig = makeRig(SPAWN)
+    rig.failure = { error: FIREFOX_OUT_OF_MEMORY }
+    pend(rig, SPAWN)
+    expect(rig.guest.guarded()).toBe(CAUGHT)
+
+    rig.broken = { error: FIREFOX_OUT_OF_MEMORY }
+    expect(rig.enter[entry]()).toBe(answer)
   })
 }
 

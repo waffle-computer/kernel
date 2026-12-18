@@ -190,7 +190,7 @@ type ProcessTests = typeof import("./process-recycling-browser.js")
 
 async function inPage<T>(
   browser: Browser,
-  run: (page: Page) => Promise<T>,
+  run: (page: Page, observation: NavigationObservation) => Promise<T>,
   label?: string,
 ): Promise<T> {
   active()
@@ -223,7 +223,7 @@ async function inPage<T>(
     }
     active()
     observation.record("evaluate-entry")
-    return await run(page)
+    return await run(page, observation)
   } catch (error) {
     observation.failed(error)
     throw error
@@ -260,9 +260,10 @@ async function runSharedPage(
 ): Promise<number> {
   let next = 0
   let failed = 0
-  const runRemaining = async (page: Page) => {
+  const runRemaining = async (page: Page, observation: NavigationObservation) => {
     for (; next < labels.length; next++) {
       active()
+      observation.startCase(labels[next]!)
       await runCase(page, labels[next]!)
       console.log(`  PASS ${name}: ${labels[next]}`)
     }

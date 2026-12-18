@@ -111,8 +111,35 @@ export function reopenDescriptor(
   cloexec = false,
   authorityForRoot?: () => Descriptor | undefined,
 ): number {
-  const source = table.get(fd)
-  if (!source) return -EBADF
+  return table.withReplacements(fd, (source) =>
+    reopenSource(
+      table,
+      fs,
+      source,
+      oflags,
+      fdflags,
+      base,
+      inheriting,
+      intersectCapabilities,
+      cloexec,
+      authorityForRoot,
+    ),
+  )
+}
+
+/** Returns `-ESTALE` when another thread replaced `source` before the kernel duplicated it. */
+function reopenSource(
+  table: DescriptorTable,
+  fs: FileSystem,
+  source: Descriptor,
+  oflags: number,
+  fdflags: number,
+  base: bigint,
+  inheriting: bigint,
+  intersectCapabilities: boolean,
+  cloexec: boolean,
+  authorityForRoot?: () => Descriptor | undefined,
+): number {
   // Linux reopens what an `O_PATH` descriptor names; that upgrade needs the kernel to reopen by
   // descriptor, so until then the name opens nothing, as Linux answers for a socket's.
   if (source.resource.kind === NodeKinds.PATH) return -ENXIO

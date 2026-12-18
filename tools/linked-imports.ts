@@ -550,6 +550,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-pipe-writable"],
+    {
+      runtime_fs: "fd_add_seals fd_get_seals",
+      runtime_proc:
+        "clock_nanosleep epoll_create1 epoll_ctl epoll_pwait fd_cloexec fd_dup pipe2 signal",
+      wasi_snapshot_preview1:
+        "fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["libc-socket-poll"],
     {
       runtime_fs: "fd_add_seals fd_get_seals",

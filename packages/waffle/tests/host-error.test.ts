@@ -174,8 +174,8 @@ for (const [realm, run] of realms) {
   })
 }
 
-/** What a fork reservation throws when the owner's reply throws `failure`. */
-async function rethrownReservation(
+/** What a fork reservation returns or throws when the owner's reply throws `failure`. */
+async function reservationOutcome(
   failure: unknown,
   realm: (action: () => void) => void,
   beforeThrow: () => void = () => {},
@@ -206,28 +206,33 @@ async function rethrownReservation(
     checkActive: () => {},
   } as unknown as LiveBindings)
   const reserve = imports.runtime_proc![WasmForkImport.Reserve] as () => number
-  let caught: unknown
+  let outcome: unknown
   realm(() => {
     try {
-      callGuest(reserve)
+      outcome = callGuest(reserve)
     } catch (error) {
-      caught = error
+      outcome = error
     }
   })
-  return caught
+  return outcome
 }
 
 for (const [realm, run] of realms) {
   test(`a fork reservation rethrows a failed continuation in ${realm}`, async () => {
     const failure = new ContinuationFailure("replay diverged")
-    expect(await rethrownReservation(failure, run)).toBe(failure)
+    expect(await reservationOutcome(failure, run)).toBe(failure)
   })
 }
 
 test("a fork reservation rethrows what left a handler, even a failed allocation", async () => {
   const overflow = new RangeError("Maximum call stack size exceeded")
   const leaveHandler = () => recordHandlerError(overflow)
-  expect(await rethrownReservation(overflow, (action) => action(), leaveHandler)).toBe(overflow)
+  expect(await reservationOutcome(overflow, (action) => action(), leaveHandler)).toBe(overflow)
+})
+
+test("a string that left an earlier handler does not hide a fork's failed allocation", async () => {
+  recordHandlerError("out of memory")
+  expect(await reservationOutcome("out of memory", (action) => action())).toBe(-ENOMEM)
 })
 
 for (const [name, error] of [
