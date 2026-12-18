@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { CommandInput } from "../browser/command-input.js"
-import { PipeController } from "../proc/pipes.js"
+import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 
 test("command stdin yields to a task while the source produces only empty chunks", async () => {
   const pipe = new PipeController({ relay: "manual" })
@@ -37,4 +37,64 @@ test("command stdin yields to a task while the source produces only empty chunks
     reader.close()
     pipe.dispose()
   }
+})
+
+/** Longer than any of these takes, and shorter than the runner's own limit. */
+const HANG_CAP = 10_000
+const CAPACITY = 65_536
+
+test.each([CAPACITY, CAPACITY + 1, 69_622, 69_632, 69_633, 135_168, 200_000])(
+  "command stdin of %i bytes goes in while the reader pauses between sips",
+  async (size) => {
+    const pipe = new PipeController({ relay: "manual" })
+    const reader = pipe.retain(1, "read")
+    const errors: unknown[] = []
+    const bytes = Uint8Array.from({ length: size }, (_, index) => index % 251)
+    const input = new CommandInput(pipe.retain(2, "write"), bytes, (error) => errors.push(error))
+    const received: Uint8Array[] = []
+    try {
+      let total = 0
+      const deadline = performance.now() + HANG_CAP
+      // Ten bytes first, so the last piece meets a pipe with a few bytes free.
+      for (let want = 10; total < size; want = 4096) {
+        expect(performance.now()).toBeLessThan(deadline)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const sip = new Uint8Array(want)
+        const count = reader.tryRead([sip])
+        if (count <= 0) continue
+        received.push(sip.subarray(0, count))
+        total += count
+      }
+      expect(Buffer.concat(received).equals(bytes)).toBe(true)
+      expect(errors).toEqual([])
+    } finally {
+      await input.stop()
+      reader.close()
+      pipe.dispose()
+    }
+  },
+)
+
+test("command stdin lets timers run while a writable pipe keeps refusing it", async () => {
+  let refused = 0
+  let closed = false
+  const writer = {
+    tryWrite() {
+      // Past this many promise jobs no timer has run: give up instead of hanging the runner.
+      if (++refused > 1_000_000) throw new Error("no task ran between refused writes")
+      return -PipeErrno.AGAIN
+    },
+    waitWritable: () => Promise.resolve(),
+    waitReaderHangup: () => new Promise<void>(() => {}),
+    close: () => void (closed = true),
+  } satisfies Pick<PipeEndpoint, "tryWrite" | "waitWritable" | "waitReaderHangup" | "close">
+  const errors: unknown[] = []
+  const input = new CommandInput(writer as unknown as PipeEndpoint, Uint8Array.of(1), (error) =>
+    errors.push(error),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  void input.stop()
+  expect(closed).toBe(true)
+  expect(errors).toEqual([])
+  expect(refused).toBeGreaterThan(1)
 })

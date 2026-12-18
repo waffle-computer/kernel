@@ -253,6 +253,7 @@ export const enforcedModules = [
   "proc/abi/signal-handlers.ts",
   "proc/abi/temporary-mask.ts",
   "proc/abi/timers.ts",
+  "proc/abi/transfer.ts",
   "proc/abi/tty.ts",
   "proc/abi/waitid.ts",
   "proc/owner/spawn-action-parse.ts",

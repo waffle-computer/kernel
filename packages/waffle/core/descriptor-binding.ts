@@ -295,3 +295,51 @@ export function grantWithinBinding(binding: Binding, grant: SlotGrantView): bool
     (binding.preopen === undefined || grant.preopen === binding.preopen)
   )
 }
+
+/** Take the kernel's exact grant as this binding's rights, close-on-exec and preopen name. */
+export function applyGrant(binding: Binding, grant: SlotGrantView): void {
+  binding.slotGen = grant.generation
+  binding.rightsBase = grant.rightsBase
+  binding.rightsInheriting = grant.rightsInheriting
+  binding.preopen = grant.preopen
+  binding.cloexec = grant.cloexec
+  binding.slotAccess = grant.access
+  const resource = binding.resource
+  if (resource.kind === NodeKinds.FILE && isCharacterDevice(resource) !== grant.characterDevice)
+    binding.resource = { ...resource, characterDevice: grant.characterDevice }
+}
+
+/** Whether `status` describes a slot that no longer holds `entry`'s description. */
+export function isStaleSnapshot(entry: Binding, status: SlotCacheSnapshot): boolean {
+  if (entry.slotDescId !== undefined && status.descId !== entry.slotDescId) return true
+  if (
+    entry.slotKind !== undefined &&
+    status.slotKind !== undefined &&
+    status.slotKind !== entry.slotKind
+  ) {
+    return true
+  }
+  if (
+    entry.endpointId !== undefined &&
+    status.endpointId !== undefined &&
+    status.endpointId !== entry.endpointId
+  ) {
+    return true
+  }
+  return (
+    entry.slotIncarnation !== undefined &&
+    entry.slotIncarnation !== 0 &&
+    status.slotIncarnation !== entry.slotIncarnation
+  )
+}
+
+/** The kernel handle `entry` still holds, if it holds one. */
+export function liveHandle(entry: Binding): FileHandle | undefined {
+  if (entry.handleReleased || entry.kernelFd === undefined) return undefined
+  return bindingHandle(entry)
+}
+/** Mark `entry`'s handle gone: the kernel replaced its slot and the control forgot its record. */
+export function forgetHandle(entry: Binding): void {
+  entry.handleReleased = true
+  entry.ownsHandle = false
+}
