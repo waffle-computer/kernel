@@ -7,6 +7,7 @@ import {
   type SignalDispatcherHandle,
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
+import { exitReason } from "../../core/control/guest-exit.js"
 import { forgetHandlerError, recordHandlerError } from "../../core/control/handler-error.js"
 import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
@@ -262,8 +263,9 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       forgetHandlerError()
       return flags
     } catch (error) {
-      recordHandlerError(error)
-      throw error
+      const reason = exitReason(error)
+      recordHandlerError(reason)
+      throw reason
     } finally {
       this.hostDispatchDepth--
       this.criticalDepth = savedCritical

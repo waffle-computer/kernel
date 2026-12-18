@@ -30,7 +30,8 @@ try {
     if (!(error instanceof WasiExit)) throw error
     denied = true
   }
-  parentPort!.postMessage({ flags, errno, clear, cleared, denied, final: guest.flags(0) })
+  // The refused guest has left for good, so the flags come from the pipe itself.
+  parentPort!.postMessage({ flags, errno, clear, cleared, denied, final: stream.fdflags })
 } finally {
   guest.wasi.descriptors.dispose()
   parentPort!.close()

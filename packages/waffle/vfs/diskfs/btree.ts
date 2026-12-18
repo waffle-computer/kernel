@@ -1055,16 +1055,22 @@ export class CowBTree {
   async visitAllNodes(
     root: PhysicalRef,
     onNode: (ref: PhysicalRef, leafEntries?: readonly CachedBTreeEntry[]) => Promise<void> | void,
-    options?: { readonly bypassCache?: boolean; readonly visitedNodes?: Set<bigint> },
+    options?: {
+      readonly bypassCache?: boolean
+      readonly visitedNodes?: Set<bigint>
+      /** Skip a node, and everything below it, unless this answers true. */
+      readonly enter?: (ref: PhysicalRef) => boolean
+    },
   ): Promise<number> {
     if (root.pbn === NULL_PBN) return 0
+    const enter = options?.enter
     const bypassCache = Boolean(options?.bypassCache)
     const visitedNodes = options?.visitedNodes
     let visited = 0
     const stack: { readonly ref: PhysicalRef; readonly depth: number }[] = [{ ref: root, depth: 0 }]
     while (stack.length > 0) {
       const top = stack.pop()!
-      if (visitedNodes?.has(top.ref.pbn)) continue
+      if (visitedNodes?.has(top.ref.pbn) || enter?.(top.ref) === false) continue
       if (top.depth >= MAX_TREE_HEIGHT) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,

@@ -677,7 +677,9 @@ export class ProcessSupervisor {
         return this.imageFailure(record, image, error)
       // A launcher refused to acquire the successor. Errors from a running program
       // still arrive through its ProcessContext and follow the normal image path.
-      this.options.replacementFailed(record.pid, error)
+      // A process that ended during the launch is no failure to report.
+      if (!record.revoked && !readOutcome(record.outcome))
+        this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
     }
   }

@@ -7,6 +7,7 @@ import {
   objectGetPrototypeOf,
   Int32ArrayConstructor,
   BigInt64ArrayConstructor,
+  Uint8ArrayConstructor,
   typedArrayBuffer,
   typedArrayByteOffset,
   typedArrayLength,
@@ -85,7 +86,6 @@ export function tryAtomicsWaitAsync(
   return hasAtomicsWaitAsync ? atomicsWaitAsync(array, index, value, timeout) : null
 }
 
-export const Uint8ArrayConstructor = Uint8Array
 export const Uint32ArrayConstructor = Uint32Array
 export const objectCreate = Object.create
 export const objectEntries = Object.entries
@@ -329,33 +329,18 @@ export function cryptoRandomUUID(): string {
   return apply(randomUUID, nativeCrypto, noArguments)
 }
 // Relay scheduling passes a closure over private pipe state to the native timer.
+/** Host time in milliseconds. An executor may replace the global clock with a guest's. */
+export const performanceNow = performance.now.bind(performance)
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)
 export const scheduleInterval = globalThis.setInterval.bind(globalThis)
 export const cancelInterval = globalThis.clearInterval.bind(globalThis)
 
 export const SetConstructor = Set
-export const WeakMapConstructor = WeakMap
 const setHasMethod = Set.prototype.has,
   setAddMethod = Set.prototype.add
 const setDeleteMethod = Set.prototype.delete,
   setForEachMethod = Set.prototype.forEach
-const weakMapGetMethod = WeakMap.prototype.get,
-  weakMapSetMethod = WeakMap.prototype.set,
-  weakMapHasMethod = WeakMap.prototype.has,
-  weakMapDeleteMethod = WeakMap.prototype.delete
-export function weakMapGet<K extends object, V>(map: WeakMap<K, V>, key: K): V | undefined {
-  return apply(weakMapGetMethod, map, [key])
-}
-export function weakMapSet<K extends object, V>(map: WeakMap<K, V>, key: K, value: V): void {
-  apply(weakMapSetMethod, map, [key, value])
-}
-export function weakMapHas<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
-  return apply(weakMapHasMethod, map, [key])
-}
-export function weakMapDelete<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
-  return apply(weakMapDeleteMethod, map, [key])
-}
 export function setHas<T>(set: ReadonlySet<T>, value: T): boolean {
   return apply(setHasMethod, set, [value])
 }
