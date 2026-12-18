@@ -231,6 +231,8 @@ test("the libc cache includes only raw continuation links", () => {
     "continuation-fork-native",
     "continuation-threaded.wasm",
     "continuation-threaded-native",
+    "continuation-semaphores.wasm",
+    "continuation-semaphores-native",
   ])
 })
 
