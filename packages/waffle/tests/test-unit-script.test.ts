@@ -219,6 +219,7 @@ test("buildUnitTestArgs applies parallel + timings only on zero-arg invocations 
       "test",
       "./tests",
       "--parallel=12",
+      "--timeout=30000",
       "--timings=/tmp/fake-waffle/.build/unit-test-timings.json",
       "--update-timings",
     ],

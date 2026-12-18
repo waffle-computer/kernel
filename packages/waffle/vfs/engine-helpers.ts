@@ -64,7 +64,8 @@ export interface DriverAttachment {
   readonly driver: FilesystemDriver
   readonly coveredInodes: Map<InodeId, number>
   refCount: number
-  released: boolean
+  /** Set once the last mount and open file let go: the driver's one release. */
+  release?: Promise<void>
   unsubRollback?: () => void
 }
 

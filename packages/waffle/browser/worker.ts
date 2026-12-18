@@ -107,6 +107,7 @@ import {
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { type Wasi, WasiExit, type Stream } from "../core/index.js"
+import { exitReason } from "../core/control/guest-exit.js"
 import type { TerminalOutputWriter } from "./terminal-output.js"
 import {
   closeDiscardedStdio,
@@ -796,7 +797,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         : executor.terminalSignal?.(error)
     return signal === undefined ? null : { code: 128 + signal, signal }
   }
-  const finishError = (error: unknown): void => {
+  const finishError = (thrown: unknown): void => {
+    const error = exitReason(thrown)
     if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       finish({ code: 0 })
@@ -810,26 +812,28 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     } else finish(terminalResult(error) ?? { error })
   }
   const onError = (event: WorkerTerminalEvent) => {
-    if (observer && isProcessExecutionTerminated(event.error, observer)) {
+    const error = exitReason(event.error)
+    if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       event.preventDefault()
       finish({ code: 0 })
       return
     }
-    const result = terminalResult(event.error)
+    const result = terminalResult(error)
     if (result) {
       event.preventDefault()
       finish(result)
     }
   }
   const onRejection = (event: WorkerTerminalEvent) => {
-    if (observer && isProcessExecutionTerminated(event.reason, observer)) {
+    const error = exitReason(event.reason)
+    if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       event.preventDefault()
       finish({ code: 0 })
       return
     }
-    const result = terminalResult(event.reason)
+    const result = terminalResult(error)
     if (result) {
       event.preventDefault()
       finish(result)

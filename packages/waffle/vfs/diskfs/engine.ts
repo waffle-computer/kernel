@@ -1364,7 +1364,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
     const res = this.commitChain.then(fn, fn)
     const settle = () => this.gcSchedule?.runDue()
-    // Runs ahead of the caller's own handler, so it reads nothing a fault took back.
+    // Runs ahead of the caller's own handler, so it reads nothing a fault took back, unless a root
+    // is still being published: what it holds stays readable until that barrier settles.
     const settleFailure = () => this.settleFailedTurn().then(settle)
     this.commitChain = res.then(settle, settleFailure)
     return res

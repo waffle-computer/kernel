@@ -346,6 +346,11 @@ async function assertReachFixture(manifestPath: string): Promise<void> {
   expect(testOnlyNames).not.toContain("LiveService.liveMethod")
   expect(testOnlyNames).not.toContain("UsedType")
 
+  const untested = analyzeReachability({ manifestPath, tests: false })
+  expect(untested.testOnly).toEqual([])
+  expect(untested.unreferenced.map((item) => item.name)).toContain("testOnlyFn")
+  expect(untested.summary.liveDeclarations).toBe(full.summary.liveDeclarations)
+
   const directTestOnly = full.testOnly.find((item) => item.name === "testOnlyFn")
   expect(directTestOnly?.testFiles).toEqual(["tests/live.test.ts"])
 
@@ -609,13 +614,15 @@ describe("production reachability discovery reports", () => {
   test.concurrent(
     "report:reach runs cleanly on the real package and tracks inherited interface dispatch",
     async () => {
+      const filters = ["group/", "browser/preview1-socket.ts"]
       const ran = await startOwned(
-        [process.execPath, "run", "report:reach", "group/", "browser/preview1-socket.ts", "--json"],
+        // The tests take most of the memory, and no expectation here depends on them.
+        [process.execPath, "run", "report:reach", "--no-tests", "--json"].concat(filters),
         { cwd: packageRoot, output: "pipe", timeoutMs: SUBPROCESS_HANG_CAP_MS },
       ).result
       expect(ran.exitCode, ran.stderr).toBe(0)
       const report = JSON.parse(ran.stdout) as ReachReport
-      expect(report.filters).toEqual(["group/", "browser/preview1-socket.ts"])
+      expect(report.filters).toEqual(filters)
       expect(report.exportRoots).toContain("index.ts")
       expect(report.workerEntries).toContain("browser/opfs-io-worker.ts")
       expect(report.summary.productionFiles).toBeGreaterThan(0)

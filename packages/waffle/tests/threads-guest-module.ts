@@ -74,6 +74,10 @@ export function when(condition: number[], body: number[]) {
 export function whileTrue(condition: number[], body: number[]) {
   return LOOP_EMPTY.concat(when(condition, body.concat(BR_LOOP_FROM_IF)), [END])
 }
+/** Run `body` in a `try_table` whose `catch_all` catches everything; either way, go on after it. */
+export function swallow(body: number[]) {
+  return [0x02, 0x40, 0x1f, 0x40, 1, 2, 0].concat(body, [END, END])
+}
 /** The thread whose start argument is `argument` runs `body` and returns. */
 export function role(argument: number, body: number[]) {
   return when(local(1).concat(i32(argument), [I32_EQ]), body.concat([RETURN]))

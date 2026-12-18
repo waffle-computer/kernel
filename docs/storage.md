@@ -152,8 +152,9 @@ a file or root still uses the volume, and the close that ends that use may belon
 no way to hear of a failed commit. So `dispose()` rejects even if a page's own `close()` already
 rejected with the same failure. It does not repeat what `unmount()` reported as the volume closed.
 An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` still reports that
-one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`, which
-covers detached volumes too.
+one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
+covers detached volumes too: called while the last close is still saving one, it waits for that
+commit and fails if the commit does.
 
 ## When storage is full
 

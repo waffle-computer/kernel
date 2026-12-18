@@ -691,6 +691,13 @@ test.each([
 class BreakingDisk extends FaultingMemoryDisk {
   breaks = false
   faulted = false
+  /** Publishing a root waits for this. */
+  hold: Promise<void> | undefined
+
+  override async publishRoot(...args: Parameters<FaultingMemoryDisk["publishRoot"]>) {
+    await this.hold
+    return super.publishRoot(...args)
+  }
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
     if (!this.breaks) return super.writeBatch(items)
@@ -712,6 +719,29 @@ test("a disk that breaks during a stage append takes unsaved writes back at once
   const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
   await expect(append).rejects.toMatchObject({ errno: Errno.EIO })
   expect(await contents(root)).toEqual(saved)
+  await root.close()
+  await driver.release()
+})
+
+test("a disk that breaks while a root is being published keeps what that root holds", async () => {
+  const disk = new BreakingDisk()
+  const { driver, root } = await open(disk)
+  await write(root, "a", 1)
+  await root.sync()
+  const stage = await driver.openFileStage()
+  const rolledBack = new Promise<void>((resolve) => driver.onRollback(resolve))
+  const publishing = Promise.withResolvers<void>()
+  disk.hold = publishing.promise
+  await root.rename("a", "published")
+  const syncing = root.sync()
+  await root.rename("published", "unsaved")
+  disk.breaks = true
+  const append = driver.appendFileStage(stage, new Uint8Array(256 * BLOCK_SIZE))
+  await expect(append).rejects.toMatchObject({ errno: Errno.EIO })
+  publishing.resolve()
+  await syncing
+  await rolledBack
+  expect(await names(root)).toEqual(["published"])
   await root.close()
   await driver.release()
 })
