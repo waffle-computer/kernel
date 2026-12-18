@@ -56,6 +56,8 @@ export interface IsolatedPageContext {
   readonly inFreshBrowser: <T>(callback: (fresh: Page) => Promise<T>) => Promise<T>
 }
 
+const DEFAULT_DEADLINE_MS = 600_000
+
 export interface IsolatedPageRun {
   /** Logged as the JSON `resources` label and used in failure messages. */
   readonly label: string
@@ -81,6 +83,8 @@ export interface IsolatedPageRun {
   readonly persistentEngines?: readonly Engine[]
   /** Opt-in parallel engine execution for audited stateless-route runners only. */
   readonly parallelEngines?: boolean
+  /** Stops a run that hangs, 10 minutes by default. Leave it well above the slowest passing run. */
+  readonly deadlineMs?: number
   /** Optional caller abort signal (in addition to SIGINT/SIGTERM/SIGHUP). */
   readonly signal?: AbortSignal
   /** Optional lifecycle override for deterministic tests; production creates one caller-owned lifecycle. */
@@ -112,13 +116,20 @@ async function runEngines(
   scratch: string,
   lifecycle: IsolatedPageLifecycle,
   controller: AbortController,
+  running: Set<Engine>,
   onFailure: (error: unknown) => void,
 ): Promise<void> {
-  if (!run.parallelEngines || names.length <= 1) {
-    for (const name of names) {
-      controller.signal.throwIfAborted()
-      await inPage(run, name, url, scratch, lifecycle, controller.signal, onFailure)
+  const runEngine = async (name: Engine, onEngineFailure: (error: unknown) => void) => {
+    controller.signal.throwIfAborted()
+    running.add(name)
+    try {
+      await inPage(run, name, url, scratch, lifecycle, controller.signal, onEngineFailure)
+    } finally {
+      running.delete(name)
     }
+  }
+  if (!run.parallelEngines || names.length <= 1) {
+    for (const name of names) await runEngine(name, onFailure)
     controller.signal.throwIfAborted()
     return
   }
@@ -134,8 +145,7 @@ async function runEngines(
   await Promise.allSettled(
     names.map(async (name) => {
       try {
-        controller.signal.throwIfAborted()
-        await inPage(run, name, url, scratch, lifecycle, controller.signal, recordFailure)
+        await runEngine(name, recordFailure)
       } catch (error) {
         recordFailure(error)
         throw error
@@ -157,6 +167,7 @@ export async function runIsolatedPages(run: IsolatedPageRun): Promise<void> {
   const lifecycle: IsolatedPageLifecycle =
     run.lifecycle ?? new BrowserRunnerLifecycle(600_000, 10_000, undefined, "caller")
   const controller = new AbortController()
+  const running = new Set<Engine>()
   let server: ReturnType<typeof Bun.serve> | undefined
   let scratchCreated = false
   let cleaning: Promise<void> | undefined
@@ -213,7 +224,14 @@ export async function runIsolatedPages(run: IsolatedPageRun): Promise<void> {
   process.once("SIGHUP", stop)
   if (run.signal?.aborted) onExternalAbort()
   else run.signal?.addEventListener("abort", onExternalAbort, { once: true })
-  const deadline = setTimeout(stop, 600_000)
+  const deadlineMs = run.deadlineMs ?? DEFAULT_DEADLINE_MS
+  const deadline = setTimeout(() => {
+    const unfinished = Array.from(running).join(", ") || "no engine"
+    console.error(
+      `${run.label}: deadline of ${deadlineMs / 1000} s passed while running ${unfinished}`,
+    )
+    stop()
+  }, deadlineMs)
   try {
     controller.signal.throwIfAborted()
     const scratch = await lifecycle.directory(
@@ -259,6 +277,7 @@ export async function runIsolatedPages(run: IsolatedPageRun): Promise<void> {
       scratch,
       lifecycle,
       controller,
+      running,
       recordPrimaryFailure,
     )
     controller.signal.throwIfAborted()
