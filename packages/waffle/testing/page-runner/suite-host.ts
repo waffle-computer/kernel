@@ -309,6 +309,8 @@ export type SuiteHost = {
   readonly every: Every
   /** The wait between a document's state polls. */
   readonly pause: (ms: number) => Promise<void>
+  /** Deletes the run's scratch directory. */
+  readonly remove: (path: string) => Promise<void>
 }
 /** The process's own facilities. Tests spread it and replace the one they step. */
 export const processSuiteHost: SuiteHost = {
@@ -318,7 +320,10 @@ export const processSuiteHost: SuiteHost = {
     return () => clearInterval(interval)
   },
   pause: (ms) => Bun.sleep(ms),
+  remove: (path) => rm(path, { recursive: true, force: true }),
 }
+/** Hang cap for the host's own last steps. A busy disk can take seconds to delete a directory. */
+const HOST_CLEANUP_HANG_CAP_MS = 20_000
 type FirstCommandFailure = NativeCommandFailure & {
   readonly hostNow: number
   readonly lastHeartbeatAgeMs: number | null
@@ -417,7 +422,7 @@ async function stopCollector(
   stopped: boolean,
 ): Promise<CleanupStep> {
   try {
-    await bounded(server.stop(true), 2000, "collector stop")
+    await bounded(server.stop(true), HOST_CLEANUP_HANG_CAP_MS, "collector stop")
     return {
       status: stopped ? "confirmed" : "unconfirmed",
       detail: stopped
@@ -428,14 +433,18 @@ async function stopCollector(
     return { status: "unconfirmed", detail: String(error) }
   }
 }
-async function removeScratch(scratch: string, stopped: boolean): Promise<CleanupStep> {
+async function removeScratch(
+  scratch: string,
+  stopped: boolean,
+  remove: SuiteHost["remove"],
+): Promise<CleanupStep> {
   if (!stopped)
     return {
       status: "unconfirmed",
       detail: `Retained ${scratch}, consumers not confirmed stopped`,
     }
   try {
-    await bounded(rm(scratch, { recursive: true, force: true }), 2000, "scratch cleanup")
+    await bounded(remove(scratch), HOST_CLEANUP_HANG_CAP_MS, "scratch cleanup")
     return { status: "confirmed", detail: "Owned scratch removed after consumers stopped" }
   } catch (error) {
     return { status: "unconfirmed", detail: String(error) }
@@ -523,7 +532,7 @@ export async function runPageSuiteWith<R>(
   adapter: SuiteAdapter<R>,
   factory: DriverFactory,
   options: RunOptions,
-  { timeout, every, pause }: SuiteHost,
+  { timeout, every, pause, remove }: SuiteHost,
 ): Promise<SuiteResult> {
   const { started, port, page } = runConfiguration(adapter, options)
   const { required, selectedCases, selected, run, collector, budgets } = selectCases(
@@ -611,7 +620,7 @@ export async function runPageSuiteWith<R>(
         collector.fail("diagnostics-write", String(error))
       }
     }
-    if (scratch) scratchCleanup = await removeScratch(scratch, stopped && diagnosticsSaved)
+    if (scratch) scratchCleanup = await removeScratch(scratch, stopped && diagnosticsSaved, remove)
   }
   const signal = controller.signal
   const runDeadline = started + budgets.run

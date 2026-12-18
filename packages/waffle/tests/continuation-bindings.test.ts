@@ -200,6 +200,7 @@ async function installFork(lanes: RelayLanes, kernel: LaneKernel, childContextKe
       wake: lanes.wake,
       checkActive() {},
       interrupted: () => false,
+      threaded: true,
     })
     installWorkerBindings(transport, child, terminalSink(child, fs, chunks))
     checkInstalled(lanes.a.wasi.descriptors, child, chunks)

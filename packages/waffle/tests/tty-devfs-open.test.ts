@@ -46,6 +46,7 @@ import {
   createOwnerTtyTransport,
   encodeOwnerTtySetMode,
   type TtyEndpoint,
+  TtyWait,
 } from "../proc/tty/endpoint.js"
 import {
   allocateTtyTable,
@@ -126,13 +127,13 @@ function createDirectTtyDevices(
   })
   const transport = {
     table: view,
-    read: (endpointId: number, maxBytes: number, nonBlock: boolean) => {
-      const op = controller.read(caller, endpointId, maxBytes, nonBlock)
+    read: (endpointId: number, maxBytes: number, wait: TtyWait) => {
+      const op = controller.read(caller, endpointId, maxBytes, wait === TtyWait.NONBLOCK)
       if (op.kind !== "done") throw new Error("unexpected parked read")
       return { result: op.result, payload: op.payload ?? new Uint8Array(0) }
     },
-    write: (endpointId: number, bytes: Uint8Array, nonBlock: boolean) => {
-      const op = controller.write(caller, endpointId, bytes, nonBlock)
+    write: (endpointId: number, bytes: Uint8Array, wait: TtyWait) => {
+      const op = controller.write(caller, endpointId, bytes, wait === TtyWait.NONBLOCK)
       if (op.kind !== "done") throw new Error("unexpected parked write")
       return op.result
     },

@@ -125,6 +125,13 @@ With less room a nonblocking write of that size fails with `EAGAIN`, and only a 
 go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room. For an
 `EPOLLET` watch of the read end, a write refused with `EAGAIN` is no new event, while on Linux it is.
 
+A blocking write waits until every byte is in, on pipes, FIFOs, terminals and stream sockets, as on
+Linux. It returns a smaller count only when something ended it after some bytes went in: a signal
+handler that ran (also with `SA_RESTART`, since a restart would write those bytes twice), a canceled
+thread, a socket's send timeout, an error, or the last reader's close. On a pipe that close also
+raises `SIGPIPE`; on a socket or a terminal only the next write reports it. Another thread that
+replaces the descriptor meanwhile does not change where the rest goes.
+
 ## Guest PTYs and host terminals
 
 [Attach a command to a terminal](guides/terminals.md) shows how to handle

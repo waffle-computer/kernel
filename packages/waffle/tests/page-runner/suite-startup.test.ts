@@ -109,3 +109,29 @@ test("cleanup verification failure survives an unconfirmed driver stop", async (
     await rm(root, { recursive: true, force: true })
   }
 })
+
+/** Slow as on a busy disk, and far below the host's hang cap. */
+const SLOW_REMOVAL_MS = 2_500
+
+test("a slow scratch removal is waited for, not reported as unconfirmed", async () => {
+  const root = await mkdtemp(scratchTemplate("startup-", { layout: RUNNER_TMPDIR_LAYOUT }))
+  const driver = new FakeDriver("pass", { list: ["control"], result: true })
+  const options: RunOptions = {
+    scratchRoot: root,
+    resultPath: join(root, "result.json"),
+    port: "ephemeral",
+  }
+  try {
+    const result = await runPageSuiteWith(adapter, () => driver, options, {
+      ...processSuiteHost,
+      async remove(path) {
+        await Bun.sleep(SLOW_REMOVAL_MS)
+        await processSuiteHost.remove(path)
+      },
+    })
+    expect(result.exit).toBe(0)
+    expect(result.cleanup.scratch.status).toBe("confirmed")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

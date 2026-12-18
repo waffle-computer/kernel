@@ -1,5 +1,6 @@
 import { authorizeMutation } from "./mutation-authority.js"
 import {
+  bytesToKey,
   concatBytes,
   encodeBytePath,
   isDot,
@@ -22,7 +23,6 @@ import {
 } from "./permissions.js"
 import {
   compactLinkChainTag,
-  verifyAnchorChain,
   type EntryAnchor,
   type RootedRegistration,
   type VfsRootedFilesystem,
@@ -45,7 +45,7 @@ import {
   RootBinding,
 } from "./types.js"
 import { TmpfsDriver, type TmpfsBudget } from "./tmpfs.js"
-import type { MutationWatchEvent, VfsWatchManager } from "./watch.js"
+import type { MutationWatchEvent } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { TtyDeviceKind } from "../core/filesystem.js"
@@ -587,35 +587,99 @@ export function rejectMagicSymlink(
   throw new VfsErrnoError(Errno.ENOENT, "Magic link has no live kernel resource")
 }
 
-/** Revalidate all active entry-bound rooted handles for `driver`, expiring any whose anchor chain broke. */
-export async function revalidateEntryRootsForDriver(
-  entryBoundRoots: Set<RootedRegistration>,
-  mounts: ReadonlyMap<MountId, { readonly driver: FilesystemDriver; readonly detached: boolean }>,
-  watches: VfsWatchManager,
-  driver: FilesystemDriver,
-): Promise<void> {
-  if (entryBoundRoots.size === 0) return
-  for (const reg of Array.from(entryBoundRoots)) {
-    if (reg.isClosed()) {
-      entryBoundRoots.delete(reg)
-      continue
+/** The open entry-bound roots of one driver. */
+interface DriverRoots {
+  readonly open: Set<RootedRegistration>
+  /** Each root under every entry its path goes through, by `entryKey`. */
+  readonly byEntry: Map<string, Set<RootedRegistration>>
+  /** Roots whose path may have changed since it was last checked. */
+  readonly suspects: Set<RootedRegistration>
+}
+
+/**
+ * Open roots that end when the entry they were opened through, or one above it, is moved, removed
+ * or replaced. Each is filed under those entries, so a change leaves only the roots below the
+ * entries it names to check, and `check` then compares their paths with the driver.
+ */
+export class EntryBoundRoots {
+  private readonly drivers = new Map<FilesystemDriver, DriverRoots>()
+
+  add(root: RootedRegistration): void {
+    // The root of a mount has no entry to lose.
+    if (!root.anchors?.length) return
+    const roots = this.rootsOf(root.driver)
+    roots.open.add(root)
+    for (const { parent, name } of root.anchors) {
+      const key = entryKey(parent, name)
+      const beside = roots.byEntry.get(key)
+      if (beside) beside.add(root)
+      else roots.byEntry.set(key, new Set([root]))
     }
-    const mount = mounts.get(reg.mountId)
-    if (!mount || mount.detached) {
-      reg.markExpired()
-      watches.expireOwner(reg.ownerToken, "replaced")
-      entryBoundRoots.delete(reg)
-      continue
+    // Its path may have changed between the walk that found it and now.
+    roots.suspects.add(root)
+  }
+
+  delete(root: RootedRegistration): void {
+    const roots = this.drivers.get(root.driver)
+    if (!roots?.open.delete(root)) return
+    roots.suspects.delete(root)
+    for (const { parent, name } of root.anchors ?? []) {
+      const key = entryKey(parent, name)
+      const beside = roots.byEntry.get(key)
+      beside?.delete(root)
+      if (beside?.size === 0) roots.byEntry.delete(key)
     }
-    if (mount.driver !== driver || !reg.anchors) continue
-    try {
-      await verifyAnchorChain(mount.driver, reg.anchors, reg.caller)
-    } catch {
-      reg.markExpired()
-      watches.expireOwner(reg.ownerToken, "replaced")
-      entryBoundRoots.delete(reg)
+    if (roots.open.size === 0) this.drivers.delete(root.driver)
+  }
+
+  /** Suspect the roots below the entries a committed change names. */
+  noteChange(event: MutationWatchEvent): void {
+    const roots = this.drivers.get(event.driver)
+    if (!roots) return
+    suspectBelow(roots, event.parentInode, event.name)
+    suspectBelow(roots, event.fromParentInode, event.fromName)
+  }
+
+  /** Suspect every root of `driver`, after a change that names no entries. */
+  suspectAll(driver: FilesystemDriver): void {
+    const roots = this.drivers.get(driver)
+    if (!roots) return
+    for (const root of roots.open) roots.suspects.add(root)
+  }
+
+  /** End every suspect of `driver` whose path did change. */
+  async check(driver: FilesystemDriver): Promise<void> {
+    // Other host processes change a host directory without telling anyone here.
+    if (driver.kind === DriverKind.HOST) this.suspectAll(driver)
+    const suspects = this.drivers.get(driver)?.suspects
+    if (!suspects?.size) return
+    for (const root of Array.from(suspects)) {
+      // Before the lookups, so a change reported during them makes it a suspect again.
+      suspects.delete(root)
+      await root.assertLive().catch(() => undefined)
     }
   }
+
+  private rootsOf(driver: FilesystemDriver): DriverRoots {
+    const known = this.drivers.get(driver)
+    if (known) return known
+    const roots: DriverRoots = { open: new Set(), byEntry: new Map(), suspects: new Set() }
+    this.drivers.set(driver, roots)
+    return roots
+  }
+}
+
+function entryKey(parent: InodeId, name: Uint8Array): string {
+  return `${parent}/${bytesToKey(name)}`
+}
+
+function suspectBelow(
+  roots: DriverRoots,
+  parent: InodeId | undefined,
+  name: Uint8Array | undefined,
+): void {
+  if (parent === undefined || name === undefined) return
+  for (const root of roots.byEntry.get(entryKey(parent, name)) ?? []) roots.suspects.add(root)
 }
 
 /** Apply a regular symlink target onto `queue` and return the next directory anchor. */
