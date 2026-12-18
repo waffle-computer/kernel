@@ -163,18 +163,24 @@ then keeps the writes in memory and tries again:
 - Reads keep returning the new data.
 - Every `sync()` and `fsync` tries another commit, and fails with the cause, `ENOSPC` for a full
   quota, until one succeeds. No sync succeeds before the data is on disk.
-- A call that adds data, such as a write or a create, fails with the same cause. Deleting,
-  truncating and renaming still work, and a file deleted before it was saved needs no room anymore.
+- A call that adds data fails with the same cause: a write, a create, or a truncate that makes the
+  file longer. Deleting, shortening and renaming still work, and the data of a file deleted before
+  it was saved is not written anymore.
 - The kernel retries in the background, at first after a second and then less often, up to every 30
   seconds, so the data is also saved when space is freed elsewhere.
 - `unmount()` fails and leaves the volume mounted. The last close of a detached volume and
   `dispose()` try once more, and then report what they could not save. The data is then gone, as it
   is when the tab closes first.
 
-Deleting a file that was never saved makes room at once. Deleting a saved file frees its space only
-after a commit without it, about a second after the last commit, and not while other writes wait to
-be saved: the next commit has to fit those too. If it does not, delete some of the unsaved files, or
-free space elsewhere on the site.
+Each 4 KiB block of data gets its place in an extent file when it is written, and the browser counts
+how long those files are. Deleting a file that was never saved gives its places to the next data, so
+that needs no more room. The next commit itself needs less room only if those places were the last
+ones in an extent file; places with waiting data after them still count. Deleting the files written
+last therefore helps at once.
+
+Deleting a saved file frees its space only after a commit without it, about a second after the last
+commit, and not while other writes wait to be saved: the next commit has to fit those too. If it does
+not, delete the unsaved files written last, or free space elsewhere on the site.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.

@@ -506,20 +506,26 @@ export async function commitDiskFileStage(
   }
 }
 
+/** Delete what the volume records of a stage. Its handle stays open, in case the commit fails. */
+export async function deleteStageRecord(
+  host: DiskfsStageHost,
+  stage: FileStageHandle,
+): Promise<void> {
+  await host.deleteInodeAndBlocks(stage.inode)
+  host.roots.stages = await host.btree.delete(
+    host.roots.stages,
+    encodeU64Key(KeyTag.STAGE, stage.stageId),
+  )
+  host.onStageRemoved()
+  host.markDirty()
+}
+
 export async function cleanupFileStage(
   host: DiskfsStageHost,
   stage: FileStageHandle,
 ): Promise<void> {
   if (stage.closed) return
-  if (!host.readOnlyDriver && !host.released) {
-    await host.deleteInodeAndBlocks(stage.inode)
-    host.roots.stages = await host.btree.delete(
-      host.roots.stages,
-      encodeU64Key(KeyTag.STAGE, stage.stageId),
-    )
-    host.onStageRemoved()
-    host.markDirty()
-  }
+  if (!host.readOnlyDriver && !host.released) await deleteStageRecord(host, stage)
   // Only mark stage closed AFTER B+tree cleanup mutations succeed!
   stage.closed = true
   host.activeStages.delete(stage.stageId)

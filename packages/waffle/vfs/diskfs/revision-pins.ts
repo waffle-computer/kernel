@@ -402,11 +402,17 @@ export class DiskRevisions {
    * every block allocated in the uncommitted epoch, including blocks already flushed to disk.
    */
   private pinnedPbns(epochAllocated: readonly ReadonlySet<bigint>[]): Set<bigint> {
+    const out = this.pinnedPendingPbns()
+    if (!this.blockBacked) return out
+    for (const owned of epochAllocated) for (const pbn of owned) out.add(pbn)
+    return out
+  }
+
+  /** Blocks some revision kept a copy of while no commit held them. */
+  pinnedPendingPbns(): Set<bigint> {
     const out = new Set<bigint>()
     const pending = new Set(Array.from(this.revisions.values(), (one) => one.pinnedPending))
     for (const blocks of pending) for (const pbn of blocks.keys()) out.add(pbn)
-    if (!this.blockBacked) return out
-    for (const owned of epochAllocated) for (const pbn of owned) out.add(pbn)
     return out
   }
 

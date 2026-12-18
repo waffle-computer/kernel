@@ -1,12 +1,38 @@
+import { MutationKind, type InodeId, type PreparedMutation } from "../types.js"
+
+/** Operations a full volume still takes: they free space once a commit lands, or need next to none. */
+const FREEING_MUTATIONS: ReadonlySet<PreparedMutation["kind"]> = new Set([
+  MutationKind.UNLINK,
+  MutationKind.RMDIR,
+  MutationKind.RENAME,
+])
+
+/** Whether a full volume still takes `tx`. A truncate may also make a file longer, as a write does. */
+export async function mayFreeSpace(
+  tx: PreparedMutation,
+  sizeOf: (inode: InodeId) => Promise<bigint | undefined>,
+): Promise<boolean> {
+  if (tx.kind !== MutationKind.TRUNCATE) return FREEING_MUTATIONS.has(tx.kind)
+  const size = await sizeOf(tx.inode)
+  return size === undefined || tx.size <= size
+}
+
 /** How long a write refused for a failed commit leaves the disk alone, if nothing else changed. */
 const RETRY_FOR_WRITE_MS = 1_000
+
+/** Waiting blocks below which looking for ones nothing names is not worth a walk. */
+const DROP_MIN_BLOCKS = 64
 
 /** The last commit failed without faulting the volume, and its writes wait in memory. */
 export class FailedCommit {
   private readonly failedAt = performance.now()
   private changed = false
 
-  constructor(readonly cause: unknown) {}
+  /** `waiting` is how many blocks the commit left in memory. */
+  constructor(
+    readonly cause: unknown,
+    private waiting: number,
+  ) {}
 
   /** An operation was applied since, such as a delete: the next commit may need less room. */
   noteChange(): void {
@@ -19,5 +45,14 @@ export class FailedCommit {
    */
   retryDueForWrite(): boolean {
     return this.changed || performance.now() - this.failedAt >= RETRY_FOR_WRITE_MS
+  }
+
+  /** Whether the blocks in memory doubled since they were last looked through for useless ones. */
+  dropDue(pending: number): boolean {
+    return pending >= DROP_MIN_BLOCKS && pending >= 2 * this.waiting
+  }
+
+  noteDropped(waiting: number): void {
+    this.waiting = waiting
   }
 }

@@ -16,6 +16,7 @@ import {
   unpackPbn,
   type PhysicalRef,
 } from "./format.js"
+import type { DiskRevisions, PendingBlockStore } from "./revision-pins.js"
 import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
 
 const WORD_SHIFT = 5
@@ -214,7 +215,7 @@ async function traceSingleRootSet(
  * The blocks of `pending` that `roots` reach. An operation rewrites every page above the one it
  * changes, so only a pending page names a pending block, and the walk skips the rest.
  */
-export async function reachablePendingBlocks(
+async function reachablePendingBlocks(
   btree: CowBTree,
   roots: DiskfsRoots,
   pending: ReadonlyMap<bigint, Uint8Array>,
@@ -232,6 +233,23 @@ export async function reachablePendingBlocks(
       { enter },
     )
   return reachable
+}
+
+/**
+ * Forget the blocks of `pending` that `roots` do not reach, and list those that may be allocated
+ * again. A revision pinned while a block waited may still name it, and is traced by block number.
+ */
+export async function evictUnreachableBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: PendingBlockStore,
+  revisions: DiskRevisions,
+): Promise<readonly bigint[]> {
+  const reachable = await reachablePendingBlocks(btree, roots, pending)
+  const dropped = Array.from(pending.keys()).filter((pbn) => !reachable.has(pbn))
+  pending.evict(dropped, (pbn) => btree.evictCachedPage(pbn))
+  const pinned = revisions.pinnedPendingPbns()
+  return dropped.filter((pbn) => !pinned.has(pbn))
 }
 
 async function tracePinnedRevisions(

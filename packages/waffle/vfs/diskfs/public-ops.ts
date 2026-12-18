@@ -56,7 +56,7 @@ import {
   type RootRecord,
 } from "./root-record.js"
 import {
-  cleanupFileStage,
+  deleteStageRecord,
   encodeOpIdKey,
   recordOperationReceipt,
   type DiskfsStageHost,
@@ -398,8 +398,9 @@ export async function applyDiskfsReplaceContent(
         throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
       }
       const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-      // Idempotent retry: clean up the unused stage and replay the stored receipt without touching live inodes.
-      await cleanupFileStage(host, stage)
+      // Idempotent retry: delete the unused stage and replay the stored receipt without touching
+      // live inodes. The caller closes the stage once this is committed.
+      await deleteStageRecord(host, stage)
       return {
         mutationSeq: rec.mutationSeq,
         targetIno: rec.targetIno,
