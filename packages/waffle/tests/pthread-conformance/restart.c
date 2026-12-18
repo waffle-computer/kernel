@@ -49,38 +49,15 @@ static void fill(int fd) {
   REQUIRE(fcntl(fd, F_SETFL, 0) == 0);
 }
 
-static int child(char **argv) {
-  const char *call = argv[2];
-  int sig = restarting(argv[3]);
-  int data = atoi(argv[4]);
-  int ready = atoi(argv[5]);
-  note_fd = atoi(argv[6]);
-  install(SIGUSR1, sig == SIGUSR1 ? SA_RESTART : 0);
-  install(SIGUSR2, sig == SIGUSR2 ? SA_RESTART : 0);
-  if (!strcmp(call, "write")) fill(data);
-  char byte = ready_byte;
-  REQUIRE(write(ready, &byte, 1) == 1);
-  ssize_t result;
-  if (!strcmp(call, "read")) {
-    result = read(data, &byte, 1);
-  } else if (!strcmp(call, "write")) {
-    result = write(data, &byte, 1);
-  } else {
-    struct pollfd wait = {.fd = data, .events = POLLIN};
-    result = ppoll(&wait, 1, NULL, NULL);
-  }
-  if (result < 0) {
-    say("%s %s\n", call, errno == EINTR ? "EINTR" : strerror(errno));
-    return 0;
-  }
-  say("%s completed\n", call);
-  return 0;
-}
+// Set by the child's main thread just before the call. Once it is set, the only wait left in
+// that thread is the call itself.
+static atomic_int calling;
+static pid_t caller;
+static int ready_fd;
 
-// After "ready" the child's only wait is the call itself.
-static void wait_until_sleeping(pid_t pid) {
+static void wait_until_sleeping(pid_t tid) {
   char path[64];
-  snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+  snprintf(path, sizeof path, "/proc/self/task/%d/stat", (int)tid);
   for (;;) {
     char stat[512] = {0};
     int fd = open(path, O_RDONLY);
@@ -92,6 +69,53 @@ static void wait_until_sleeping(pid_t pid) {
     if (end[2] == 'S') return;
     usleep(1000);
   }
+}
+
+// Tells the parent once the main thread sleeps in the call. A sleep seen after `calling` is set
+// cannot be an earlier wait. This thread blocks both signals, so they reach the main thread.
+static void *announce(void *unused) {
+  sigset_t both;
+  sigemptyset(&both);
+  sigaddset(&both, SIGUSR1);
+  sigaddset(&both, SIGUSR2);
+  REQUIRE(pthread_sigmask(SIG_BLOCK, &both, NULL) == 0);
+  while (!atomic_load(&calling)) usleep(1000);
+  wait_until_sleeping(caller);
+  char byte = ready_byte;
+  REQUIRE(write(ready_fd, &byte, 1) == 1);
+  return unused;
+}
+
+static int child(char **argv) {
+  const char *call = argv[2];
+  int sig = restarting(argv[3]);
+  int data = atoi(argv[4]);
+  ready_fd = atoi(argv[5]);
+  note_fd = atoi(argv[6]);
+  install(SIGUSR1, sig == SIGUSR1 ? SA_RESTART : 0);
+  install(SIGUSR2, sig == SIGUSR2 ? SA_RESTART : 0);
+  if (!strcmp(call, "write")) fill(data);
+  caller = gettid();
+  pthread_t announcer = start(announce, NULL);
+  char byte = 0;
+  atomic_store(&calling, 1);
+  ssize_t result;
+  if (!strcmp(call, "read")) {
+    result = read(data, &byte, 1);
+  } else if (!strcmp(call, "write")) {
+    result = write(data, &byte, 1);
+  } else {
+    struct pollfd wait = {.fd = data, .events = POLLIN};
+    result = ppoll(&wait, 1, NULL, NULL);
+  }
+  int interrupted = result < 0 ? errno : 0;
+  join(announcer);
+  if (interrupted) {
+    say("%s %s\n", call, interrupted == EINTR ? "EINTR" : strerror(interrupted));
+    return 0;
+  }
+  say("%s completed\n", call);
+  return 0;
 }
 
 // Let the waiting call finish, so a restarted one returns.
@@ -123,7 +147,6 @@ static void *parent(void *unused) {
   REQUIRE(posix_spawn(&pid, self, NULL, NULL, args, env) == 0);
   char byte;
   REQUIRE(read(ready[0], &byte, 1) == 1);
-  wait_until_sleeping(pid);
   int status;
   REQUIRE(kill(pid, SIGSTOP) == 0);
   REQUIRE(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));

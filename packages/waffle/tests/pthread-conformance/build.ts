@@ -233,6 +233,14 @@ async function compile(directory: string, signal: AbortSignal) {
         code: 0,
         stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
       })
+    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
+    // mode never ends. musl, like the runtime's libc, cancels the read.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "restarting",
+        code: 0,
+        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
+      })
     fixtures.push({ program, wasm, oracle })
   }
   return fixtures

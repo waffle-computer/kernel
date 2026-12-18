@@ -1846,8 +1846,11 @@ timeout, including a zero timeout. A stop that interrupts wait entry or resume r
 spurious success after continue. A later stop inside a handler preserves the wait result.
 Memory waits never return `EINTR` or a signal number.
 
-`__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
-(`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
+`__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran, bit `2`
+(`SA_RESTART`) when that handler carried `SA_RESTART`, and bit `4` (`NO_RESTART`) with `RAN` when a
+`pthread_cancel` request can act at the interrupted call: libc claimed `SIGCANCEL` there, or a
+handler returned with one pending. `NO_RESTART` makes the call return `EINTR` even when the first
+handler set `SA_RESTART`, so the cancel acts. Restartable imports (`SYS`, including
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 `CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when the first handler that ran
 set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or

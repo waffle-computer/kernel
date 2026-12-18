@@ -233,6 +233,8 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined
         if (handlersRun === 0) restart = (flags & DispatchFlags.SA_RESTART) !== 0
+        // A cancel can come during any handler of the delivery, after the first chose to restart.
+        if ((flags & DispatchFlags.NO_RESTART) !== 0) restart = false
         handlersRun++
         emptyIterations = 0
         continue

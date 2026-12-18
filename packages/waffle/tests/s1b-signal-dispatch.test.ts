@@ -237,6 +237,25 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(firstInterrupts).toBe(-EINTR)
     expect(firstInterruptsAttempts).toBe(1)
 
+    // SYS + a cancel during a later handler: libc's NO_RESTART ends the call whatever the first
+    // handler chose, so the canceled thread leaves its cancellation point.
+    queue = [
+      DispatchFlags.RAN | DispatchFlags.SA_RESTART,
+      DispatchFlags.RAN | DispatchFlags.NO_RESTART,
+    ]
+    requestSignal(transport, Signal.SIGUSR1, true)
+    let canceledAttempts = 0
+    const canceled = runInterruptibleImport(
+      dispatcher,
+      () => {
+        canceledAttempts++
+        throw new RestartError(RestartClass.SYS)
+      },
+      () => -EINTR,
+    )
+    expect(canceled).toBe(-EINTR)
+    expect(canceledAttempts).toBe(1)
+
     // NOHAND + SA_RESTART -> still returns EINTR when any handler ran.
     queue = [DispatchFlags.RAN | DispatchFlags.SA_RESTART]
     requestSignal(transport, Signal.SIGUSR1, true)
