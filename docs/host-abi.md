@@ -1165,6 +1165,9 @@ won. Its status depends on how far the `exec` got:
 - **Once it launched, exit status 126** and a host diagnostic. Adapter setup or guest
   instantiation failed.
 
+A signal that ends the process at any point of an `exec` keeps its own status, as on Linux. Both
+images' descriptors, locks and lanes are then released with the process.
+
 The old main thread can no longer take catchable signals after commit.
 Signals can still arrive. Once all old Workers have stopped, the owner resets
 caught dispositions to default and preserves ignored dispositions, the signal
