@@ -34,6 +34,20 @@ interface DirectPipe {
   readonly fdflags: Int32Array | undefined
 }
 
+/**
+ * A blocking write that would go in parts moves none here. The kernel holds the descriptor from the
+ * first request on, so every part goes to the pipe the call started on.
+ */
+function transfer(
+  endpoint: PipeEndpoint,
+  op: Transfer,
+  chunks: readonly Uint8Array[],
+  blocking: boolean,
+): number | undefined {
+  if (op === EndpointIoOp.READ) return endpoint.tryRead(chunks)
+  return blocking ? endpoint.writeWhole(chunks) : endpoint.tryWrite(chunks)
+}
+
 /** Only the kernel sends on this port. Views borrow the table's hold and never close it. */
 export class DirectPipeCache {
   private readonly entries = new MapConstructor<number, DirectPipe>()
@@ -101,14 +115,11 @@ export class DirectPipeCache {
         const { readable, writable, hangup, nbytes } = entry.endpoint.readiness()
         return { readable, writable, hangup, nbytes }
       }
-      const result =
-        op === EndpointIoOp.READ
-          ? entry.endpoint.tryRead(chunks!)
-          : entry.endpoint.tryWrite(chunks!)
+      const blocking =
+        !immediate && !(entry.fdflags && atomicsLoad(entry.fdflags, 0) & FDFLAG_NONBLOCK)
+      const result = transfer(entry.endpoint, op, chunks!, blocking)
       if (result === -PipeErrno.BADF) return this.evict(slot, entry)
-      if (result !== -PipeErrno.AGAIN || immediate) return result
-      if (entry.fdflags && atomicsLoad(entry.fdflags, 0) & FDFLAG_NONBLOCK) return result
-      return undefined
+      return result === -PipeErrno.AGAIN && blocking ? undefined : result
     } finally {
       client.unpinSlot()
     }

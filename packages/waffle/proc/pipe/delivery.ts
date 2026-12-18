@@ -13,7 +13,7 @@ import {
 import type { PipeState } from "../pipes.js"
 import { NO_DEMAND, PipeControl, PipeErrno } from "./control.js"
 import { low, recordCounter, stopped } from "./cursor-word.js"
-import { Section, type HeldSection, type Ring } from "./ring.js"
+import { Section, WholeWrite, type HeldSection, type Ring } from "./ring.js"
 import { ringForEach, ringSome } from "./ring-list.js"
 
 const INFLIGHT = 1 << 30
@@ -214,7 +214,7 @@ export class PipeDelivery {
       this.pendingTicket,
       destination.incarnation,
       this.state.reservationOwner,
-      false,
+      WholeWrite.NONE,
     )
     // The outer section also fences demand and delivery bookkeeping after Ring.write leaves.
     // AGAIN means no shared page was free: keep the reader's demand and wait for a release.

@@ -170,6 +170,7 @@ import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { writeAll } from "../core/chunks.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
@@ -1033,7 +1034,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // Like preview1, an empty write neither appends nor moves the shared file cursor.
         if (!typedArrayLength(data)) return 0
         if (resource.kind !== NodeKinds.FILE)
-          return immediate ? (resource.tryWrite?.([data]) ?? -58) : resource.write([data])
+          return immediate
+            ? (resource.tryWrite?.([data]) ?? -58)
+            : writeAll([data], (rest) => resource.write(rest))
         return writeWorkerFile(fs, resource, data, immediate)
       }
       writeDiagnostic = (data) => {

@@ -76,6 +76,7 @@ import {
   type PipeRecord,
   checkPipeLayout,
   length,
+  WholeWrite,
   pipeLayout,
   pipeSpace,
   stampPipeLayout,
@@ -1206,6 +1207,7 @@ export class PipeState {
  */
 export class PipeEndpoint implements Stream {
   readonly kind = "pipe" as const
+  readonly endsWithSlot = true
   readonly notification: Int32Array
   /** The kernel allocates a pipe end's endpoint id when it installs the slot. */
   readonly kernelEndpoint: KernelEndpoint
@@ -1326,6 +1328,14 @@ export class PipeEndpoint implements Stream {
     this.state.releaseSlot(this.mode, this.slot, this.incarnation)
   }
   tryWrite(chunks: readonly Uint8Array[]): number {
+    return this.writeNow(chunks, WholeWrite.ATOMIC)
+  }
+  /** Every byte at once, or `undefined` when the write may go in parts. */
+  writeWhole(chunks: readonly Uint8Array[]): number | undefined {
+    const result = this.writeNow(chunks, WholeWrite.ALL)
+    return result === -PipeErrno.AGAIN && !this.ring.atomic(length(chunks)) ? undefined : result
+  }
+  private writeNow(chunks: readonly Uint8Array[], wholes: WholeWrite): number {
     if (this.mode !== PipeDirection.WRITE || !this.live) return -PipeErrno.BADF
     if (!length(chunks)) return 0
     if (!this.state.hasReaders())
@@ -1336,6 +1346,7 @@ export class PipeEndpoint implements Stream {
       this.state.sequence,
       this.incarnation,
       this.state.reservationOwner,
+      wholes,
     )
     if (result > 0) this.state.signal()
     return result

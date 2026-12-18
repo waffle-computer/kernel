@@ -5,6 +5,7 @@ import {
   EAGAIN,
   EBADF,
   ECANCELED,
+  ECONNRESET,
   EINVAL,
   EISCONN,
   ENOTCONN,
@@ -41,9 +42,11 @@ import {
   timeoutMsOf,
   type ReplySpec,
 } from "./socket-router-helpers.js"
+import type { ClaimedSocket } from "./socket-claim.js"
 import {
   contextRef,
   isOpCancelled,
+  takeHeldSend,
   waitForProgress,
   withClaim,
   type ActiveOpControl,
@@ -59,7 +62,10 @@ interface WaitAllTracker {
   stop(): void
 }
 
-/** `total` is the caller's whole send; `to` is the SENDTO destination's wire address. */
+/**
+ * One frame of a send. `total` counts the bytes from this frame's first to the caller's last, and
+ * `to` is the SENDTO destination's wire address.
+ */
 export async function opSend(
   services: SocketOpServices,
   lane: AttachedLane,
@@ -74,7 +80,8 @@ export async function opSend(
     Atomics.load(lane.words, NET_WORD_OP) === NetOp.SENDMSG ? requestSlots(lane.words) : NO_SLOTS
   if (!slots) return doneReply(EINVAL)
   if ((flags & ~NET_MSG_KNOWN_MASK) !== 0) return doneReply(ENOTSUP)
-  return withClaim(services, lane, SlotAccess.WRITE, async (claimed) => {
+  const held = takeHeldSend(lane, callId)
+  const send = async (claimed: ClaimedSocket): Promise<ReplySpec> => {
     const ep = claimed.endpoint
     const nonBlock = claimed.snapshot.nonBlock || (flags & NET_MSG_DONTWAIT) !== 0
     if (slots.length && ep.domain !== NET_DOMAIN_UNIX) return doneReply(ENOTSUP)
@@ -95,30 +102,67 @@ export async function opSend(
         wait: () => waitForProgress(lane, control, ep, timed, resolved.deadline),
       })
     }
-    return await sendLoop(
+    const frame: SendFrame = {
       lane,
       control,
+      claimed,
+      more: total > payload.byteLength,
       ep,
-      payload,
       nonBlock,
       timed,
-      resolved.deadline,
-      services.rights,
-      slots,
-    )
-  })
+      deadline: resolved.deadline,
+      ledger: services.rights,
+    }
+    const reply = await sendFrame(frame, payload, slots, held !== undefined)
+    if (frame.more && reply.val0 === payload.byteLength) lane.heldSend = { callId, claimed }
+    return reply
+  }
+  return withClaim(services, lane, SlotAccess.WRITE, send, held)
 }
 
-async function sendLoop(
-  lane: AttachedLane,
-  control: ActiveOpControl,
-  ep: KernelSocketEndpoint,
+interface SendFrame {
+  readonly lane: AttachedLane
+  readonly control: ActiveOpControl
+  readonly claimed: ClaimedSocket
+  /** The send has another frame after this one. */
+  readonly more: boolean
+  readonly ep: KernelSocketEndpoint
+  readonly nonBlock: boolean
+  readonly timed: boolean
+  readonly deadline: number
+  readonly ledger: TransferLedger
+}
+
+/**
+ * Send a frame. A blocking send waits for room until every byte is in, as Linux's
+ * unix_stream_sendmsg and tcp_sendmsg do. A signal, a timeout or an error after some bytes ends it
+ * with their count.
+ */
+async function sendFrame(
+  frame: SendFrame,
   payload: Uint8Array,
-  nonBlock: boolean,
-  timed: boolean,
-  deadline: number,
-  ledger: TransferLedger,
   slots: NonNullable<ReturnType<typeof requestSlots>>,
+  resumed: boolean,
+): Promise<ReplySpec> {
+  let sent = 0
+  for (;;) {
+    const rest = sent ? payload.subarray(sent) : payload
+    // The first bytes carry the descriptors.
+    const reply = await sendPart(frame, rest, sent ? NO_SLOTS : slots, resumed || sent > 0)
+    if (reply.kind !== NET_REPLY_DONE || reply.errno !== 0) return sent ? doneReply(0, sent) : reply
+    sent += reply.val0 ?? 0
+    if (frame.nonBlock) return doneReply(0, sent, NET_SEND_FLAG_NONBLOCK)
+    if (frame.more || sent < payload.byteLength) frame.claimed.holdForSend()
+    if (sent >= payload.byteLength) return doneReply(0, sent)
+  }
+}
+
+/** Wait for room and send what fits of `payload`. `moved`: the call already sent some bytes. */
+async function sendPart(
+  { lane, control, ep, nonBlock, timed, deadline, ledger }: SendFrame,
+  payload: Uint8Array,
+  slots: NonNullable<ReturnType<typeof requestSlots>>,
+  moved: boolean,
 ): Promise<ReplySpec> {
   const owner = slots.length ? await ledger.sender(lane.activeContext, contextRef(lane)) : undefined
   for (;;) {
@@ -126,7 +170,8 @@ async function sendLoop(
     if (lane.detached) return doneReply(ECANCELED)
     if (isOpCancelled(lane, control)) return restartReply(timed)
     if (timed && performance.now() >= deadline) return doneReply(EAGAIN)
-    const pendingErr = ep.takeSendError()
+    // A call that sent some bytes returns their count, and the next call gets the error.
+    const pendingErr = moved ? ep.peekSendError() : ep.takeSendError()
     if (pendingErr !== 0) return doneReply(pendingErr)
     if (ep.state === SocketState.Connecting) {
       if (nonBlock) return doneReply(EAGAIN)
@@ -151,10 +196,11 @@ async function sendLoop(
       : ep.writeBytes(payload)
     if (res.kind === SocketCallResult.Error && res.errno === ECANCELED && !lane.detached)
       return restartReply(timed)
-    if (res.kind === SocketCallResult.Sent) {
-      return doneReply(0, res.count, nonBlock ? NET_SEND_FLAG_NONBLOCK : 0)
+    if (res.kind === SocketCallResult.Sent) return doneReply(0, res.count)
+    if (res.kind === SocketCallResult.Error) {
+      if (moved && res.errno === ECONNRESET) ep.setSoError(ECONNRESET)
+      return doneReply(res.errno)
     }
-    if (res.kind === SocketCallResult.Error) return doneReply(res.errno)
     if (nonBlock) return doneReply(EAGAIN)
     if (slots.length && ep.readiness().writable) continue
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)

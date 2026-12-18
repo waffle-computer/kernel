@@ -1,5 +1,5 @@
 import { isInstance, workerWrites } from "../proc/intrinsics/core.js"
-import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
+import { setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
   WasmForkImport,
@@ -17,7 +17,7 @@ import {
   type OpenedDescriptor,
   type OpenedResource,
 } from "./wasi/descriptor-call.js"
-import { withPipeHeld } from "./wasi/pipe-hold.js"
+import { finishStreamWrite, readStream, writeStream } from "./wasi/stream-transfer.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -78,7 +78,6 @@ import {
   OpenDescription,
   MAX_DESCRIPTOR,
   type Descriptor,
-  type HoldWhile,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -118,7 +117,6 @@ import {
   ENOTDIR,
   ENOTSOCK,
   ENOTSUP,
-  EPIPE,
   ESPIPE,
   FT_CHAR,
   FT_DIR,
@@ -177,13 +175,6 @@ export type { WasiOptions } from "./wasi/constants.js"
 
 function isNullDevice(resource: Resource): boolean {
   return resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL
-}
-
-function hasNonEmptyChunks(chunks: readonly Uint8Array[]): boolean {
-  for (let i = 0; i < chunks.length; i++) {
-    if (chunks[i]!.length > 0) return true
-  }
-  return false
 }
 
 const SEEK_WHENCE = [SeekWhence.Set, SeekWhence.Current, SeekWhence.End] as const
@@ -729,30 +720,6 @@ export class Wasi {
     return this.opts.interrupt !== undefined && controlLoad(this.opts.interrupt, 0) !== 0
   }
 
-  private streamTransfer(
-    entry: Descriptor,
-    right: bigint,
-    transfer: (held?: HoldWhile) => number,
-  ): number {
-    const { fs, threaded = false } = this.opts
-    return withPipeHeld({ entry, right, table: this.descriptors, fs, threaded }, transfer)
-  }
-
-  private finishStreamWrite(
-    resource: Stream,
-    chunks: readonly Uint8Array[],
-    result: number,
-  ): number {
-    if (result !== -EPIPE || resource.suppressSigpipe) return result
-    // Linux's write on a socket reaches sendmsg, which signals even for no bytes, where
-    // pipe_write returns 0 for none before it looks for a reader.
-    const signals =
-      resource.kind === NodeKinds.SOCKET ||
-      (resource.kind === NodeKinds.PIPE && hasNonEmptyChunks(chunks))
-    if (signals) this.opts.raiseSigpipe?.()
-    return result
-  }
-
   private runInterruptibleIo(op: () => number, outPtr: number): number {
     const out = outPtr >>> 0
     return runInterruptibleImport(
@@ -1274,11 +1241,7 @@ export class Wasi {
           return this.runInterruptibleIo(() => {
             const chunks = this.checkedIovecs(iovs, count, nreadPtr)
             if (typeof chunks === "number") return -chunks
-            return this.streamTransfer(entry, RIGHT_FD_READ, (held) =>
-              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-                ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
-                : resource.read(chunks, held),
-            )
+            return readStream(this.opts, this.descriptors, entry, resource, chunks)
           }, nreadPtr)
         },
       ),
@@ -1367,7 +1330,8 @@ export class Wasi {
           }
           if (resource.kind === NodeKinds.SOCKET) {
             return this.runSocketIo(iovs, count, nwrittenPtr, (chunks) =>
-              this.finishStreamWrite(
+              finishStreamWrite(
+                this.opts,
                 resource,
                 chunks,
                 (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
@@ -1379,15 +1343,7 @@ export class Wasi {
           return this.runInterruptibleIo(() => {
             const chunks = this.checkedIovecs(iovs, count, nwrittenPtr)
             if (typeof chunks === "number") return -chunks
-            return this.finishStreamWrite(
-              resource,
-              chunks,
-              this.streamTransfer(entry, RIGHT_FD_WRITE, (held) =>
-                liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
-                  ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
-                  : resource.write(chunks, held),
-              ),
-            )
+            return writeStream(this.opts, this.descriptors, entry, resource, chunks)
           }, nwrittenPtr)
         },
       ),
@@ -1597,7 +1553,8 @@ export class Wasi {
           return this.socketCall(fd, RIGHT_FD_WRITE, (socket) => {
             if (_flags !== 0) return ENOTSUP
             return this.runSocketIo(siData, siLen, retPtr, (chunks) =>
-              this.finishStreamWrite(
+              finishStreamWrite(
+                this.opts,
                 socket,
                 chunks,
                 (socket.fdflags ?? 0) & FDFLAG_NONBLOCK

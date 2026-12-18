@@ -22,6 +22,9 @@ const maskedWait = "maskwait"
 /** Programs that call `pthread_exit` link libc's unwinding. */
 const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
 const cancelProbe = "cancel"
+const blockedWrites = "writes"
+/** Programs that use Unix sockets. */
+const sockets: readonly string[] = [cancelProbe, blockedWrites]
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
 // Canceled threads end by unwinding, so these programs carry the exception tag.
@@ -40,6 +43,7 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  [blockedWrites]: { pipe: 0, fifo: 0, unix: 0, pty: 0 },
   "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
@@ -200,11 +204,9 @@ async function compile(directory: string, signal: AbortSignal) {
           input,
         ]
     const wasmPath = program + ".wasm"
-    // The cancel probe waits in Unix socket calls too.
-    const objects =
-      program === cancelProbe
-        ? [config.processObject, config.socketsObject]
-        : [config.processObject]
+    const objects = sockets.includes(program)
+      ? [config.processObject, config.socketsObject]
+      : [config.processObject]
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
     // Keep the fixture raw even when Clang finds Binaryen on PATH.
     await invoke(

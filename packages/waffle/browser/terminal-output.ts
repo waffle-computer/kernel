@@ -4,6 +4,7 @@ import { allocateSharedControl } from "../memory/control.js"
 // reports the exact prefix it accepted, and each root holds at most one budget of bytes. Every
 // record carries the next value of one word all of the root's images map, so the page delivers
 // a write that happened before another one first, whichever buffers they went to.
+import { remaining, totalLength } from "../core/chunks.js"
 import { DeviceEndpoint, deviceEndpoint, type Readiness, type Stream } from "../core/descriptors.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { runtimeTerminalUnit } from "../core/slot-kind.js"
@@ -167,28 +168,6 @@ interface Head {
 /** A root's order word, which its budget and every image's writer map. */
 function createTerminalOrder(): SharedArrayBuffer {
   return allocateSharedControl(ORDER_BYTES)
-}
-
-function totalLength(chunks: readonly Uint8Array[]): number {
-  let total = 0
-  for (let index = 0; index < chunks.length; index++) total += typedArrayLength(chunks[index]!)
-  return total
-}
-
-/** The chunks after their first `skip` bytes, without copying guest memory. */
-function remaining(chunks: readonly Uint8Array[], skip: number): Uint8Array[] {
-  const rest: Uint8Array[] = []
-  for (let index = 0; index < chunks.length; index++) {
-    const chunk = chunks[index]!
-    const length = typedArrayLength(chunk)
-    if (skip >= length) {
-      skip -= length
-      continue
-    }
-    rest[rest.length] = skip ? typedArraySubarray(chunk, skip) : chunk
-    skip = 0
-  }
-  return rest
 }
 
 function notify(state: Int32Array): void {

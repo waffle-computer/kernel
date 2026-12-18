@@ -47,6 +47,7 @@ import { readRequestAddress, type LaneReply } from "./socket-router-datagram.js"
 import {
   contextRef,
   isOpCancelled,
+  takeHeldSend,
   writeReply,
   type ActiveOpControl,
   type ActiveProcessContext,
@@ -282,6 +283,7 @@ export class KernelSocketRouter {
       activeControl: undefined,
       peekState: undefined,
       sendCallDeadline: undefined,
+      heldSend: undefined,
       recvCallDeadline: undefined,
       externalPollWake: undefined,
       pollWatches: new Map(),
@@ -336,6 +338,7 @@ export class KernelSocketRouter {
       .catch(() => {})
     const pendingOp = lane.activeOp ?? Promise.resolve()
     lane.detachPromise = Promise.allSettled([pendingOp, cancelReservations]).then(() => {
+      takeHeldSend(lane)
       this.lanes.delete(laneId)
       if (lane.imageKey !== undefined) {
         const set = this.lanesByImageKey.get(lane.imageKey)

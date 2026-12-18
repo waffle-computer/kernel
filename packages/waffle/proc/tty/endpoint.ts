@@ -1,4 +1,4 @@
-import type { Readiness, Stream } from "../../core/descriptors.js"
+import type { HoldWhile, Readiness, Stream } from "../../core/descriptors.js"
 import {
   DeviceNumber,
   ptsDeviceNumber,
@@ -305,6 +305,7 @@ function scatterIntoChunks(src: Uint8Array, chunks: readonly Uint8Array[]): numb
  */
 export class TtyEndpoint implements Stream {
   readonly kind = "terminal" as const
+  readonly endsWithSlot = true
   readonly notification: Int32Array
   readonly fdflagsBuffer: SharedArrayBuffer
   kernelHandle?: FileHandle
@@ -426,9 +427,10 @@ export class TtyEndpoint implements Stream {
     this.ioctl(TtyIoctl.TIOCSCTTY, 0)
   }
 
-  read(chunks: readonly Uint8Array[]): number {
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number {
     const nonBlock =
       this.kernelHandle === undefined ? (this.fdflags & FDFLAG_NONBLOCK) !== 0 : false
+    if (held && !nonBlock) return held(() => this.performRead(chunks, false))
     return this.performRead(chunks, nonBlock)
   }
 

@@ -327,9 +327,9 @@ const randomUUID = nativeCrypto.randomUUID
 export function cryptoRandomUUID(): string {
   return apply(randomUUID, nativeCrypto, noArguments)
 }
-// Relay scheduling passes a closure over private pipe state to the native timer.
 /** Host time in milliseconds. An executor may replace the global clock with a guest's. */
 export const performanceNow = performance.now.bind(performance)
+// Relay scheduling passes a closure over private pipe state to the native timer.
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)
 export const scheduleInterval = globalThis.setInterval.bind(globalThis)

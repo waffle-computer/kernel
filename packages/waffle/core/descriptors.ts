@@ -113,9 +113,19 @@ export interface Stream {
   readonly virtualFile?: VirtualFileState
   /** Supported fdflags share open-description state across duplication and endpoint transfer. */
   fdflags?: number
+  /**
+   * The stream ends when its descriptor's slot goes, also while a call uses it: a pipe end or a
+   * terminal endpoint of this image, whose transfers do not tell the kernel about themselves.
+   */
+  readonly endsWithSlot?: boolean
   /** A call that sleeps for long does so inside `held`, which keeps the stream open meanwhile. */
   read(chunks: readonly Uint8Array[], held?: HoldWhile): number
   write(chunks: readonly Uint8Array[], held?: HoldWhile): number
+  /**
+   * A first attempt that moves every byte or none, or fails. `undefined` moved nothing because the
+   * write may go in parts, so its caller keeps the stream open first.
+   */
+  writeWhole?(chunks: readonly Uint8Array[]): number | undefined
   /** Explicit immediate operations for async guests; never fall back to blocking preview1 I/O. */
   tryRead?(chunks: readonly Uint8Array[]): number
   tryWrite?(chunks: readonly Uint8Array[]): number
