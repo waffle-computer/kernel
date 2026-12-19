@@ -7,13 +7,12 @@ import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
-import { WORKSPACE_CATALOG_DIR, workspaceCatalogSlotName } from "./opfs-layout.js"
+import { findStorageRoot, workspaceCatalogSlotName } from "./opfs-layout.js"
 import { abortError, raceAbort } from "./opfs-probe.js"
 import {
   classifySyncAccessHandleError,
   classifyWebLockError,
   isStorageUnavailableError,
-  requireOpfsRoot,
   requireWebLocks,
 } from "./storage-availability.js"
 
@@ -411,10 +410,11 @@ async function readSlotFile(
 export async function readOpfsCatalogSlots(): Promise<
   readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined
 > {
-  const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
+  const root = await findStorageRoot("OPFS workspace catalog is unavailable")
+  if (!root) return undefined
   let dir: FileSystemDirectoryHandle
   try {
-    dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create: false })
+    dir = await root.openCatalog(false)
   } catch (error) {
     if (error instanceof DOMException && error.name === "NotFoundError") return undefined
     throw error

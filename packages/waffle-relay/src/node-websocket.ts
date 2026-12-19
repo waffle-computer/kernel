@@ -1,4 +1,4 @@
-import { WebSocket } from "ws"
+import { WebSocket, type RawData } from "ws"
 import { canonicalOrigin } from "./tcp-destination.js"
 import { MAX_DATA_BYTES } from "./tcp-protocol.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
@@ -10,6 +10,12 @@ const TCP_MAX_MESSAGE_BYTES = MAX_DATA_BYTES + 1
 /** The message cap of the route `url` names: the UDP route's, or the TCP route's otherwise. */
 function maxPayload(url: string): number {
   return new URL(url).pathname === UDP_PATH ? UDP_MAX_MESSAGE_BYTES : TCP_MAX_MESSAGE_BYTES
+}
+
+function text(data: RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString()
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString()
+  return data.toString()
 }
 
 /** Node/Bun do not synthesize a page Origin. Keep it explicit in trusted host code. */
@@ -33,8 +39,8 @@ export function createNodeWebSocket(origin: string): (url: string) => ClientWebS
       close: (code) => ws.close(code),
       terminate: () => ws.terminate(),
       listen(events) {
-        const message = (data: import("ws").RawData, binary: boolean) =>
-          events.message(binary ? data : data.toString())
+        const message = (data: RawData, binary: boolean) =>
+          events.message(binary ? data : text(data))
         const close = (code: number) => events.close(code)
         ws.on("open", events.open)
         ws.on("message", message)

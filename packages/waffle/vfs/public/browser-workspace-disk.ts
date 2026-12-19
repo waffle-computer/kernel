@@ -8,13 +8,9 @@ import {
   type OpfsOwner,
   type OpfsSource,
 } from "../diskfs/opfs-io-host.js"
-import { DISKFS_OPFS_ROOT } from "../diskfs/opfs-layout.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
-import {
-  domErrorName,
-  requireOpfsRoot,
-  storageErrorDetail,
-} from "../diskfs/storage-availability.js"
+import { findStorageRoot } from "../diskfs/opfs-layout.js"
+import { domErrorName, storageErrorDetail } from "../diskfs/storage-availability.js"
 import {
   acquireWorkspaceLock,
   assertNotStranded,
@@ -342,24 +338,27 @@ function publicFormatError(error: unknown): unknown {
   return error
 }
 
-/** The directory holding every volume, looked up from a fresh OPFS root and never created. */
-async function currentDisksDirectory(): Promise<FileSystemDirectoryHandle> {
-  const root = await requireOpfsRoot("OPFS workspace storage is unavailable")
-  return root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
+/** The directory holding every volume and its path, looked up now from a fresh OPFS root. */
+async function currentDisks(): Promise<{
+  readonly path: string
+  readonly dir: FileSystemDirectoryHandle
+}> {
+  const root = await findStorageRoot("OPFS workspace storage is unavailable")
+  if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
+  return { path: root.disks, dir: await root.openDisks(false) }
 }
 
 /**
- * Idempotently delete `<OPFS root>/waffle-disks/<id>` (`NotFoundError` = ok). A handle still open
+ * Idempotently delete the volume directory of `id` (`NotFoundError` = ok). A handle still open
  * below it refuses the removal with `NoModificationAllowedError`: the removal waits it out for
  * `handoffMs`, as an open does, then fails `STORAGE_HANDOFF_TIMEOUT`.
  */
 export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: number): Promise<void> {
   assertNotStranded(id)
-  const path = `${DISKFS_OPFS_ROOT}/${id}`
   try {
-    let disksDir = await currentDisksDirectory()
+    let disks = await currentDisks()
     const remove = () =>
-      disksDir.removeEntry(id, { recursive: true }).then(
+      disks.dir.removeEntry(id, { recursive: true }).then(
         () => ({ value: undefined }),
         (error: unknown) => ({ error }),
       )
@@ -368,17 +367,19 @@ export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: numb
       retry: (error) => {
         if (domErrorName(error) !== "NoModificationAllowedError") throw error
       },
-      expired: (error) =>
-        new VfsError(
+      expired: (error) => {
+        const path = `${disks.path}/${id}`
+        return new VfsError(
           VfsErrorCode.StorageHandoffTimeout,
           OPFS_VFS,
           `OPFS directory ${path} is still held by another handle after the handoff budget`,
           { detail: storageErrorDetail(error, path) },
-        ),
+        )
+      },
       // Never retry through a handle Clear site data may have outdated. Cleared storage has no
       // such directory, which ends the removal as NotFoundError.
       beforeRetry: async () => {
-        disksDir = await currentDisksDirectory()
+        disks = await currentDisks()
       },
     })
   } catch (error) {

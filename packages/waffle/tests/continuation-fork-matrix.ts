@@ -1,3 +1,4 @@
+import { execWaitCases } from "./continuation-exec-waits.js"
 import { threadedRaces } from "./continuation-threaded-races.js"
 import { threadedCases } from "./continuation-threaded.js"
 import { accountingCases } from "./continuation-fork-accounting.js"
@@ -12,6 +13,7 @@ import { transcriptCases } from "./continuation-transcripts.js"
 export const continuationCases = portableCases.concat(
   threadedCases,
   threadedRaces,
+  execWaitCases,
   admissionCases,
   stopCases,
   protocolCases,

@@ -10,7 +10,7 @@ export function memoryDisks(
   return {
     lockDisk: async () => ({
       target: { backend: StorageBackend.MEMORY, create: true },
-      releaseLock: undefined,
+      unlockDisk: undefined,
     }),
     openDisk: async (workspace) => {
       onOpen?.(workspace)
