@@ -3489,10 +3489,11 @@ retired.
 
 A thread and its Worker end at two different moments. After `wasi_thread_start` returns, the
 bootstrap finishes what it started for the thread, closes the thread's last port and posts
-`thread-ended`. The page drains what the thread counted on its ports, then frees everything that
-was the thread's: its ids, its filesystem lane and that lane's pin, its sockets' lane, its park
-registration and its place in the process owner. The bytes its Worker maps stay charged, and the
-image keeps its place under the page limit, until the Worker's exit is proven.
+`thread-ended`. The page then frees everything that was the thread's: its ids, its filesystem lane
+and that lane's pin, its sockets' lane, its park registration and its place in the process owner.
+The bytes its Worker maps stay charged, and the image keeps its place under the page limit, until
+the Worker's exit is proven. Messages the thread counted on its attachment port may still arrive
+after that. Only the Worker's stop waits for them and gives up on those that never came.
 
 The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
 with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped
