@@ -188,7 +188,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly blocks: EpochBlocks
   /** At most one root barrier is in flight; roots publish strictly in sequence. */
   private barrier: CommitBarrier | undefined
-  /** A barrier failed after mutations ran on top of its prefix; the next chain turn rolls back. */
+  /** The disk was found broken, by a failed barrier or any other call; the next chain turn rolls back. */
   private faultRollbackPending = false
   private working = openEpoch()
   /** Set when release starts: new operations are refused so the final flush covers every ack. */
@@ -1312,8 +1312,8 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * After a failed barrier: return to the last durable state, as a failed in-chain commit always
-   * did. Stages written into the failed prefix can never commit on this faulted volume.
+   * After any fault: return to the last durable state, as a failed in-chain commit always did.
+   * Open stages can never commit on this faulted volume.
    */
   private rollbackIfFaulted(): void {
     if (!this.faultRollbackPending) return
