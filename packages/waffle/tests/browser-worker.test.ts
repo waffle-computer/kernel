@@ -1801,7 +1801,7 @@ for (const append of [false, true])
     ).toBe(false)
   })
 
-test("executor post uses blocking live pipe writes and reports partial-write backpressure", async () => {
+test("executor post writes on until a live pipe took every byte, and reports one that did not", async () => {
   let staleWrites = 0,
     writes = 0
   const result = await fixture({
@@ -1838,7 +1838,7 @@ test("executor post uses blocking live pipe writes and reports partial-write bac
     },
     run: () => 0,
   })
-  expect(writes).toBe(1)
+  expect(writes).toBe(2)
   expect(staleWrites).toBe(0)
   expect(result.messages.some((message) => message.type === "stdout")).toBe(false)
 })

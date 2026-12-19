@@ -159,6 +159,7 @@ test(
         wake,
         checkActive() {},
         interrupted: () => false,
+        threaded: true,
       })
       const text = syntheticFileText(SyntheticFile.SERVICES, a.fs.machineId)!
       const fd = openPath(a, etc(SyntheticFile.SERVICES), SYNTHETIC_RIGHTS)

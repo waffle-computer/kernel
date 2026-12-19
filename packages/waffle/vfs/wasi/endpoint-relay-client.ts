@@ -1,4 +1,4 @@
-import type { DirectPipeCache } from "./direct-pipe-cache.js"
+import { NEEDS_HOLD, NOT_READY, type DirectPipeCache } from "./direct-pipe-cache.js"
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
@@ -83,6 +83,15 @@ export function endpointRelayClient(
       throw new DescriptorSlotChanged()
     return reply
   }
+  /** The smallest request that names the slot. The call's grant scope makes the kernel hold it. */
+  const takeHold = (slot: RelaySlot) => {
+    const { fd, incarnation } = slot
+    const { F_GETFD } = FcntlFdCmd
+    return (
+      client.invokeSync(VfsOpcode.FCNTL_FD, F_GETFD, BigInt(fd), 0n, BigInt(incarnation)).errno ===
+      0
+    )
+  }
   return {
     slotOf(handle) {
       const binding = control.inspectHandle(handle)
@@ -96,7 +105,8 @@ export function endpointRelayClient(
     },
     read(slot, chunks, immediate) {
       const direct = directPipes?.tryIo(client, slot, EndpointIoOp.READ, chunks, immediate)
-      if (direct !== undefined) return direct
+      if (direct === NOT_READY) return undefined
+      if (typeof direct === "number") return direct
       const count = Math.min(totalLength(chunks), LANE_PAYLOAD_BYTES)
       const reply = invoke(EndpointIoOp.READ, slot, count, undefined, immediate)
       const countRead = transferResult(reply, immediate)
@@ -105,8 +115,12 @@ export function endpointRelayClient(
       return countRead
     },
     write(slot, chunks, immediate) {
-      const direct = directPipes?.tryIo(client, slot, EndpointIoOp.WRITE, chunks, immediate)
-      if (direct !== undefined) return direct
+      let direct = directPipes?.tryIo(client, slot, EndpointIoOp.WRITE, chunks, immediate)
+      // Without a hold the kernel serves the first part, or says why the slot is gone.
+      if (direct === NEEDS_HOLD && takeHold(slot))
+        direct = directPipes?.tryIo(client, slot, EndpointIoOp.WRITE, chunks, immediate)
+      if (direct === NOT_READY) return undefined
+      if (typeof direct === "number") return direct
       return transferResult(
         invoke(EndpointIoOp.WRITE, slot, 0, gather(chunks), immediate),
         immediate,

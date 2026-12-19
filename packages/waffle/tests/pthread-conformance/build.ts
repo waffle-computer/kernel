@@ -22,6 +22,10 @@ const maskedWait = "maskwait"
 /** Programs that call `pthread_exit` link libc's unwinding. */
 const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
 const cancelProbe = "cancel"
+const blockedWrites = "writes"
+const writeHandlers = "write-handlers"
+/** Programs that use Unix sockets. */
+const sockets: readonly string[] = [cancelProbe, blockedWrites, writeHandlers]
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
 const MIB = 1024 * 1024
@@ -42,7 +46,7 @@ const threadedSemaphorePrograms: readonly string[] = [
   "posix-sem-unlink-9-1",
 ]
 const unthreaded: ReadonlySet<string> = new Set(
-  [singleton, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
+  [singleton, writeHandlers, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
     semaphorePrograms.filter((program) => !threadedSemaphorePrograms.includes(program)),
   ),
 )
@@ -69,6 +73,7 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  [blockedWrites]: { pipe: 0, fifo: 0, unix: 0, pty: 0 },
   nowait: { signal: 0, cancel: 0, stop: 0, answers: 0 },
   "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
@@ -93,6 +98,7 @@ const cancelCases = {
 } as const
 const cases = {
   [singleton]: { cleanup: 0 },
+  [writeHandlers]: { own: 0, received: 0 },
   [explicitExit]: {
     values: 0,
     handlers: 0,
@@ -248,11 +254,9 @@ async function compile(directory: string, signal: AbortSignal) {
         ]
     const wasmPath = program + ".wasm"
     const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
-    // The cancel probe waits in Unix socket calls too.
-    const objects =
-      program === cancelProbe
-        ? [config.processObject, config.socketsObject]
-        : [config.processObject]
+    const objects = sockets.includes(program)
+      ? [config.processObject, config.socketsObject]
+      : [config.processObject]
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
     // Keep the fixture raw even when Clang finds Binaryen on PATH.
     await invoke(

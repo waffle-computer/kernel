@@ -488,7 +488,6 @@ async function main() {
           : await payloadPressureCases(page, url, available)
       logStagePass(engine, "payload-pressure", payloadPressure, available)
       if (payloadOnly) {
-        await context.close()
         await runner.closeBrowser(browser)
         continue
       }
@@ -498,7 +497,6 @@ async function main() {
           : await grantQuotaCases(page, url, available)
       logStagePass(engine, "grant-quota", grantQuota, available)
       if (quotaOnly) {
-        await context.close()
         await runner.closeBrowser(browser)
         continue
       }
@@ -508,21 +506,18 @@ async function main() {
           : await serviceFailureCases(page, url, available)
       logStagePass(engine, "service-failure", serviceFailure, available)
       if (serviceFailureOnly) {
-        await context.close()
         await runner.closeBrowser(browser)
         continue
       }
       const disposal = regrantOnly ? undefined : await disposalCases(page, url, available)
       logStagePass(engine, "disposal", disposal, available)
       if (disposalOnly) {
-        await context.close()
         await runner.closeBrowser(browser)
         continue
       }
       const regrant = await regrantCases(page, url, available)
       logStagePass(engine, "regrant", regrant, available)
       if (regrantOnly) {
-        await context.close()
         await runner.closeBrowser(browser)
         continue
       }
@@ -577,7 +572,6 @@ async function main() {
         },
         available,
       )
-      await context.close()
       await runner.closeBrowser(browser)
     }
   } finally {

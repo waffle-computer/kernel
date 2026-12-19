@@ -8,9 +8,11 @@ import {
   Uint8ArrayConstructor,
   atomicsLoad,
   atomicsCompareExchange,
+  isFailedAllocation,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
@@ -19,11 +21,23 @@ import { ContinuationFailure } from "./completion.js"
 import type { RestoreSource } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
-function install(
-  memory: WebAssembly.Memory,
-  source: RestoreSource,
-  poison: (error: unknown, errno: number) => void,
-): void {
+type Poison = (error: unknown, errno?: number) => void
+
+/** A private module's memory is made here, so here the engine can have none left for the child. */
+function instantiate(
+  module: WebAssembly.Module,
+  imports: WebAssembly.Imports,
+  poison: Poison,
+): WebAssembly.Instance {
+  try {
+    return new WebAssembly.Instance(module, imports)
+  } catch (error) {
+    if (isFailedAllocation(error)) poison(error, ENOMEM)
+    throw error
+  }
+}
+
+function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Poison): void {
   const { snapshot } = source
   if (!snapshot.memory) throw new ContinuationFailure(ForkError.Protocol)
   const delta = snapshot.memory.byteLength - wasmMemoryByteLength(memory)
@@ -36,10 +50,7 @@ function install(
       throw error
     }
   }
-  typedArraySet(
-    new Uint8ArrayConstructor(wasmMemoryBuffer(memory)),
-    new Uint8ArrayConstructor(snapshot.memory),
-  )
+  typedArraySet(wasmMemoryBytes(memory), new Uint8ArrayConstructor(snapshot.memory))
   // The bootstrap request lives for the whole command. Only the installed bytes remain.
   snapshot.memory = new ArrayBufferConstructor(0)
   readArena(memory, snapshot.arena, snapshot.generation)
@@ -68,7 +79,7 @@ export async function restoreCommand(
   let poisoned = false
   let granted = false
   let activated = false
-  const poison = (error: unknown, errno: number = EAGAIN) => {
+  const poison: Poison = (error, errno = EAGAIN) => {
     if (granted || poisoned) return
     poisoned = true
     const marked = readyPosted
@@ -120,7 +131,7 @@ export async function restoreCommand(
       if (!resume) return stopped() ? command.fail(ForkError.Lost) : SUCCESS
       return gate(instance, image.memory)
     }, poison)
-    const instance = new WebAssembly.Instance(request.module, command.imports(rooted))
+    const instance = instantiate(request.module, command.imports(rooted), poison)
     const image = command.restore(instance)
     if (!memory) install(image.memory, source, poison)
     command.replay(arena)

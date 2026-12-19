@@ -28,6 +28,7 @@ import {
 } from "../memory/reservations.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { runCommand } from "../proc/command-runner.js"
+import { EINTR } from "../core/control/errno.js"
 import { commandExecTransfer, commandTransferBytes } from "../proc/command-transfer.js"
 import type { HostCommand } from "../proc/command.js"
 import { EXEC_COMPLETION_BYTES, readExecCompletion } from "../proc/exec.js"
@@ -386,7 +387,19 @@ async function fixture(
         record.revoked,
       "exec admission",
     )
-    return { completion, admitted, message }
+    /** What the guest does when a signal it handles arrives. False once the page went ahead. */
+    const withdraw = () => {
+      const tellPage = cancel()
+      tellPage?.()
+      return tellPage !== undefined
+    }
+    /** The same, but the page learns of it only from the returned call. */
+    const cancel = () => {
+      if (!client.withdrawExec(completion)) return undefined
+      const notice = notices.shift()
+      return () => image.worker.emit(notice)
+    }
+    return { completion, admitted, message, withdraw, cancel }
   }
 
   /** Open `path` in the source's kernel table, as the guest's own open would. */
@@ -902,6 +915,98 @@ test("a failed exec reports its result only after the successor's kernel exit se
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
   expect(f.fs.hasPrimaryLanes).toBe(false)
+  expect(f.diagnostics).toEqual([])
+})
+
+/** Where a handled signal can withdraw an exec: anywhere before the owner is asked to commit. */
+const withdrawals = {
+  "while its context is reserved": { request: "reserveExec" },
+  "while its lane is attached": { request: "attachSpawnedLane" },
+  "while its program is looked up": { resolve: "before" },
+  "once its program is found": { resolve: "after" },
+} as const
+
+for (const [point, at] of Object.entries(withdrawals))
+  test(`an exec withdrawn ${point} leaves the process as it was`, async () => {
+    const f = await fixture()
+    const { image, descriptors } = await keptSource(f)
+    const successors: number[] = []
+    let armed = true
+    let attempt: ReturnType<Fixture["exec"]> | undefined
+    const withdraw = async () => {
+      if (!armed) return
+      armed = false
+      await until(() => attempt !== undefined, "exec request")
+      expect(attempt!.withdraw()).toBe(true)
+      expect(attempt!.withdraw()).toBe(false)
+    }
+    f.hooks.onRequest = (req) => {
+      if (req.type === "reserveExec") successors.push(req.childContextKey)
+      return "request" in at && req.type === at.request ? withdraw() : undefined
+    }
+    const resolve = f.registry.resolve.bind(f.registry)
+    f.registry.resolve = async (...args) => {
+      if ("resolve" in at && at.resolve === "before") await withdraw()
+      const resolved = await resolve(...args)
+      if ("resolve" in at && at.resolve === "after") await withdraw()
+      return resolved
+    }
+    const kept = request("cmd", [{ parent: 5, child: 1 }])
+    attempt = f.exec(image, descriptors, kept)
+    await until(() => readExecCompletion(attempt!.completion) !== null, "withdrawn exec")
+    expect(readExecCompletion(attempt.completion)!.result).toBe(-EINTR)
+    expect(successors.map((pid) => f.alive(pid))).toEqual(successors.map(() => false))
+    expect(image.worker.terminated).toBe(false)
+    expect(await f.readFile(`/proc/${image.pid}/cmdline`)).toBe("source\0")
+
+    // The same exec works afterwards, and can no longer be withdrawn once it committed.
+    const again = f.exec(image, descriptors, kept)
+    await until(() => image.worker.terminated, "predecessor stop")
+    expect(again.withdraw()).toBe(false)
+    expect(readExecCompletion(again.completion)).toBeNull()
+    f.hooks.onRequest = undefined
+    await image.exit
+    descriptors.dispose()
+    await f.fs.drain()
+    expect(f.lanes()).toBe(0)
+    expect(f.dispatcherLanes()).toBe(0)
+    expect(f.fs.hasPrimaryLanes).toBe(false)
+    expect(f.diagnostics).toEqual([])
+  })
+
+test("the page gives up a withdrawn exec at its commit when the notice is late", async () => {
+  const f = await fixture()
+  const { image, descriptors } = await keptSource(f)
+  const found = Promise.withResolvers<void>()
+  const goOn = Promise.withResolvers<void>()
+  const resolve = f.registry.resolve.bind(f.registry)
+  f.registry.resolve = async (...args) => {
+    const resolved = await resolve(...args)
+    found.resolve()
+    await goOn.promise
+    return resolved
+  }
+  const kept = request("cmd", [{ parent: 5, child: 1 }])
+  const attempt = f.exec(image, descriptors, kept)
+  await found.promise
+  const tellPage = attempt.cancel()
+  expect(tellPage).toBeDefined()
+  // The page still knows nothing, and its exec is ready to commit.
+  goOn.resolve()
+  await until(() => readExecCompletion(attempt.completion) !== null, "withdrawn exec")
+  expect(readExecCompletion(attempt.completion)!.result).toBe(-EINTR)
+  expect(image.worker.terminated).toBe(false)
+  expect(await f.readFile(`/proc/${image.pid}/cmdline`)).toBe("source\0")
+
+  // The late notice finds nothing to roll back, and must not touch the exec that follows.
+  const again = f.exec(image, descriptors, kept)
+  tellPage!()
+  await until(() => image.worker.terminated, "predecessor stop")
+  expect(readExecCompletion(again.completion)).toBeNull()
+  await image.exit
+  descriptors.dispose()
+  await f.fs.drain()
+  expect(f.lanes()).toBe(0)
   expect(f.diagnostics).toEqual([])
 })
 
@@ -2220,7 +2325,9 @@ test("a refused threaded successor can retry the same generation before collecti
 
 /** A real owner, lane and permit per Worker. The test controls when each Worker answers. */
 async function threadedSource(f: Fixture, siblings: number) {
-  const bytes = guestModule({ imports: [{ module: "wasi", name: "thread-spawn", params: [0x7f] }] })
+  const bytes = guestModule({
+    imports: [{ module: "wasi", name: "thread-spawn", params: [0x7f] }],
+  })
   const threaded = new WebAssembly.Module(bytes)
   declareThreadModule(threaded, inspectThreadSource(bytes)!)
   f.registry.register("parallel", {

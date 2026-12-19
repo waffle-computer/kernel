@@ -62,6 +62,7 @@ import {
   runOwned,
   startOwned,
 } from "../scripts/owned-command.ts"
+import { testProcessEnv } from "../scripts/test-unit.ts"
 import { buildSignalFixtures } from "../tests/signal-libc-tooling.ts"
 import { buildSocketFixtures } from "./libc/socket-fixtures.ts"
 import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts"
@@ -319,12 +320,13 @@ async function runOwnedToolOp(op: ToolOp): Promise<void> {
   assertCompleted(result)
 }
 
+/** Every `bun test` of this suite starts here, so each gets the environment of a unit test run. */
 async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
     await runOwned(command, {
       cwd: repo,
       signal: controller.signal,
-      env: { ...env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+      env: { ...testProcessEnv(env), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
