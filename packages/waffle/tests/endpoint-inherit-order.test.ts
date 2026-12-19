@@ -211,7 +211,7 @@ test("a fork child's exec reserves only the ends it keeps by slot", async () => 
   expect(endpointFds(await keeping)).toEqual([write])
 })
 
-// The page learns of a new pipe from the thread that made it. A thread that is stopped right after
+// The page learns of a new pipe from the thread that made it. A thread whose Worker dies right after
 // `pipe()` can take that message with it, and then nobody has the pipe's memory any more.
 
 /** More turns than any staging takes. */
