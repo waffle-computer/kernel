@@ -40,6 +40,18 @@ function running(name: string): number[] {
     .filter((entry) => readProc(entry, "cmdline").split("\0").includes(name))
     .map(Number)
 }
+/** A process's state letter from `/proc/<pid>/stat`, or "gone". */
+function stateOf(pid: number): string {
+  const stat = readProc(pid, "stat")
+  return stat ? stat.charAt(stat.lastIndexOf(")") + 2) : "gone"
+}
+async function untilExists(path: string): Promise<void> {
+  const end = Date.now() + 10_000
+  while (!existsSync(path)) {
+    if (Date.now() > end) throw new Error(`${path} did not appear`)
+    await Bun.sleep(10)
+  }
+}
 /** Room for one short command after the budget reserves its cleanup. */
 const probeBudget = (label: string, commandMs: number) =>
   new SubprocessBudget(label, OWNED_CLEANUP_MS + commandMs + 500)
@@ -109,6 +121,37 @@ test.skipIf(!linux)(
 )
 
 test.skipIf(!linux)(
+  "a killed descendant has finished exiting before its command settles",
+  async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "owned-slow-exit-"))
+    const ready = join(scratch, "pid")
+    // Linux frees a killed process's memory before the process counts as exited, and from then on
+    // its environment can't be read. Much memory keeps it in that state for tens of milliseconds.
+    const holder = `
+      const memory = Buffer.alloc(512 << 20, 1);
+      require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+      setInterval(() => memory.length, 60_000);
+    `
+    const budget = probeBudget("slow exit", 15_000)
+    try {
+      const result = await budget.start(
+        // In a session of its own, so that only its token shows whose it is. Holding no captured
+        // output either, whose end would otherwise be waited for.
+        ["sh", "-c", 'setsid "$0" -e "$1" >/dev/null 2>&1 & wait', process.execPath, holder],
+        { limitMs: 100, timeoutStartsAfter: untilExists(ready) },
+      ).result
+      // Read before anything else: an early return leaves only those milliseconds to see it.
+      const state = stateOf(Number(readFileSync(ready, "utf8")))
+      expect(state).toMatch(/^(gone|Z|X)$/)
+      expect(result.timedOut).toBe(true)
+    } finally {
+      await budget.removeScratch(scratch)
+    }
+  },
+  30_000,
+)
+
+test.skipIf(!linux)(
   "serial hangs cost one limit, not one per case",
   async () => {
     const file = new SubprocessBudget("serial discovery", 12_000)
@@ -148,13 +191,7 @@ test("a stopped command's leader receives one TERM, not one per way it is reache
       {
         env: { ...process.env, TERMS: terms, READY: ready },
         timeoutMs: 100,
-        timeoutStartsAfter: (async () => {
-          const end = Date.now() + 5000
-          while (!existsSync(ready)) {
-            if (Date.now() > end) throw new Error("leader did not start")
-            await Bun.sleep(10)
-          }
-        })(),
+        timeoutStartsAfter: untilExists(ready),
       },
     )
     const result = await command.result

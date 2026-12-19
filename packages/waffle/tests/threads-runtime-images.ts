@@ -70,6 +70,9 @@ export class ThreadImageWorkers {
   /** Keep a Worker's message from the page until the returned promise settles. */
   hold?: (data: unknown) => Promise<void> | undefined
 
+  /** Let an image run on after the page stopped it, until the returned promise settles. */
+  holdStop?: (image: Worker) => Promise<void>
+
   /** Interpose a message queue on a thread's attachment port. */
   interceptAttachments?: (port: MessagePort) => MessagePort
 
@@ -116,7 +119,11 @@ export class ThreadImageWorkers {
       const tid = this.tids.get(worker)
       if (tid !== undefined) this.onThreadBootstrap?.(tid)
     }
-    const stopped = (worker: Worker) => this.stopped.add(worker)
+    const stopped = (worker: Worker, stop: () => void) => {
+      this.stopped.add(worker)
+      if (!this.holdStop || !this.images.has(worker)) return stop()
+      void this.holdStop(worker).finally(stop)
+    }
     return swapGlobalWorker(
       class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
@@ -140,8 +147,7 @@ export class ThreadImageWorkers {
           afterPost(this)
         }
         override terminate(): void {
-          stopped(this)
-          super.terminate()
+          stopped(this, () => super.terminate())
         }
       },
     )

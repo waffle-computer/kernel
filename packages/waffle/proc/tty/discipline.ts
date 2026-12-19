@@ -127,6 +127,8 @@ export class TtyDiscipline {
   private outputCol = 0
   private canonStartCol = 0
   private _inputEpoch = 0
+  /** Output bytes the master read or a flush dropped. */
+  private outputTaken = 0
   private _inputResetEpoch = 0
   private _termiosEpoch = 0
   private termios: Termios = createDefaultTermios()
@@ -136,6 +138,7 @@ export class TtyDiscipline {
   hadSlave = false
   slaveHolds = 0
 
+  /** Moves each time the slave gets input to read, even when a read took as much meanwhile. */
   get inputEpoch(): number {
     return this._inputEpoch
   }
@@ -182,6 +185,10 @@ export class TtyDiscipline {
   get pendingOutputBytes(): number {
     return this.stopped?.visible ?? this.outputQueue.size
   }
+  /** Every output byte the master could read so far: a count that grows with each arrival. */
+  get outputArrived(): number {
+    return this.outputTaken + this.pendingOutputBytes
+  }
   get fionreadBytes(): number {
     return this.readableBytes
   }
@@ -220,6 +227,7 @@ export class TtyDiscipline {
     }
     if (selector === TtyFlushSelector.TCOFLUSH || selector === TtyFlushSelector.TCIOFLUSH) {
       const visible = this.pendingOutputBytes
+      this.outputTaken += visible
       this.outputQueue.discard(visible)
       this.consumeVisible(visible)
       if (!this.outputQueue.size) {
@@ -303,6 +311,7 @@ export class TtyDiscipline {
     const visible = this.pendingOutputBytes
     if (visible > 0) {
       const bytes = this.outputQueue.popBytes(Math.min(visible, maxBytes))
+      this.outputTaken += bytes.length
       this.consumeVisible(bytes.length)
       const signals = this.drainIngress()
       return { kind: "data", bytes, signals }
@@ -991,10 +1000,8 @@ export class TtyDiscipline {
 
   private pushRecord(rec: ReadableRecord): void {
     this.records.push(rec)
-    if (rec.kind === "line") {
-      this.readableBytes += rec.end - rec.offset
-      this._inputEpoch++
-    }
+    this._inputEpoch++
+    if (rec.kind === "line") this.readableBytes += rec.end - rec.offset
   }
 
   private popRecord(): void {
