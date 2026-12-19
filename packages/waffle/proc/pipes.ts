@@ -16,6 +16,7 @@ import {
   atomicsExchange,
   atomicsLoad,
   atomicsNotify,
+  atomicsOr,
   atomicsStore,
   atomicsWait,
   workerWrites,
@@ -40,6 +41,7 @@ import {
 } from "../core/control/bootstrap-claim.ts"
 import {
   ENDPOINT_CELL_BYTES,
+  HANDOFF_STEP,
   NO_DEMAND,
   NO_STAGED,
   PIPE_CLOSED_GENERATION,
@@ -47,6 +49,7 @@ import {
   PipeErrno,
   PipeFlag,
   PipeLifetime,
+  PipeMode,
   PipeReaders,
   RING_UNOWNED,
   RingRefs,
@@ -318,7 +321,10 @@ export class PipeState {
     return freed
   }
   get relay(): boolean {
-    return atomicsLoad(this.control, PipeControl.RELAY) !== PipeFlag.CLEAR
+    return (atomicsLoad(this.control, PipeControl.MODE) & PipeMode.RELAY) !== 0
+  }
+  private get watched(): boolean {
+    return (atomicsLoad(this.control, PipeControl.MODE) & PipeMode.WATCHED) !== 0
   }
   get disposed(): boolean {
     return atomicsLoad(this.control, PipeControl.DISPOSED) !== PipeFlag.CLEAR
@@ -465,7 +471,8 @@ export class PipeState {
    * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = published bytes +
    * relay moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
    * closed/hangup/gen bits`). After the last close a relay read can return EAGAIN while bytes wait
-   * for their delivery, so both a delivery and the relay becoming empty are edges.
+   * for their delivery, so both a delivery and the relay becoming empty are edges. So is a short read
+   * that left bytes behind: see `fellShort`.
    */
   epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
     const hideHangup = fifo?.hideHangup === true
@@ -485,6 +492,9 @@ export class PipeState {
 
     if (!canRead && this.eof()) bits |= PipeClosedBit.EOF
     if (canRead) {
+      // Before the count: a read that does not see the mark yet took its bytes before this scan
+      // counts the ones it left.
+      if (!this.watched) atomicsOr(this.control, PipeControl.MODE, PipeMode.WATCHED)
       const { nbytes, ended } = disposed ? DISPOSED_CONTENTS : this.contents(this)
       if (ended) bits |= PipeClosedBit.EOF
       if (ended && nbytes <= 0 && this.relay) bits |= PipeClosedBit.DRAINED
@@ -656,6 +666,20 @@ export class PipeState {
       if (!reader.live) return -1
     }
   }
+  /**
+   * `reader` took fewer bytes than it asked for. On Linux that means the pipe was empty, and a program
+   * with an `EPOLLET` watch may then wait for the next event (epoll(7), question 9). Here a read can
+   * also stop at the end of a relay delivery, at a byte another thread took or at the size of one
+   * kernel reply. So bytes it left behind count as having arrived after it: one more edge, as a
+   * finished handoff is, with nothing moved. Only a read that took bytes gets here, so watches
+   * cannot wake each other without progress.
+   */
+  fellShort(reader: { readonly live: boolean }): void {
+    if (!this.watched) return
+    // A relay that starts meanwhile may move bytes out of this sum, but each move is an edge too.
+    const left = this.relay ? this.relayAvailable(reader) : this.queued()
+    if (left > 0) atomicsAdd(this.handoff, 0, HANDOFF_STEP)
+  }
   /** A stopped reader can leave the selection bit set before publishing relay mode.
    * The next direct read or supervisor pump can finish the same one-way switch. */
   relayReady(): boolean {
@@ -670,7 +694,7 @@ export class PipeState {
     // Revoke the old direct consumer's lease BEFORE publishing relay mode. A delayed direct
     // read cannot advance a ring's cursor after the supervisor takes over consumption.
     ringForEach(this.writers, (ring) => ring.freezeForRelay())
-    atomicsStore(this.control, PipeControl.RELAY, PipeFlag.SET)
+    atomicsOr(this.control, PipeControl.MODE, PipeMode.RELAY)
     this.signal()
   }
   /** A reference for `pid`'s end with its lifetime cell: a reservation bound at once. */
@@ -1322,23 +1346,25 @@ export class PipeEndpoint implements Stream {
     if (result > 0) this.state.signal()
     return result
   }
-  tryRead(chunks: readonly Uint8Array[]): number {
+  /** `asked` is what the program asked for, when `chunks` holds only the part one reply can carry. */
+  tryRead(chunks: readonly Uint8Array[], asked = length(chunks)): number {
     if (this.mode !== PipeDirection.READ || !this.live) return -PipeErrno.BADF
     const wanted = length(chunks)
     if (!wanted) return 0
-    if (this.state.relay) return this.readDelivery(chunks)
+    if (this.state.relay) return this.readDelivery(chunks, asked)
     const taken = this.state.sources.take(chunks, wanted, false)
     if (taken > 0) {
+      if (taken < asked) this.state.fellShort(this)
       this.state.signal()
       return taken
     }
     const ended = this.state.eof() && this.state.queued() === 0
     // Checked last: a relay that started meanwhile may hold the bytes the writer rings lack.
-    if (this.state.relay) return this.readDelivery(chunks)
+    if (this.state.relay) return this.readDelivery(chunks, asked)
     return ended ? 0 : -PipeErrno.AGAIN
   }
 
-  private readDelivery(chunks: readonly Uint8Array[]): number {
+  private readDelivery(chunks: readonly Uint8Array[], asked: number): number {
     const section = this.ring.enter(this.incarnation, this.state.reservationOwner)
     if (section === Section.NONE) return -PipeErrno.BADF
     try {
@@ -1349,7 +1375,10 @@ export class PipeEndpoint implements Stream {
       const short = result === HELD_LESS && this.fallsShort(wanted)
       if (short) result = -PipeErrno.AGAIN
       else if (result === HELD_LESS) result = this.ring.read(chunks, false, undefined, 0, total)
-      if (result > 0) this.state.signal()
+      if (result > 0) {
+        if (result < asked) this.state.fellShort(this)
+        this.state.signal()
+      }
       if (result === -PipeErrno.AGAIN) {
         if (this.state.relayDrained(this)) return 0
         if (this.ring.request(wanted, short)) this.state.signal()
