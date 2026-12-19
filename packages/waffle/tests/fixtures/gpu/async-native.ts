@@ -514,8 +514,9 @@ async function surfaceCapabilities(rig: AsyncNativeRig, gpu: object) {
       "Capability formats differ from the presentable set",
     )
     check(
-      array(capabilities.present_modes).join() === String(cEnum("enum.present_mode", "fifo")),
-      "Capabilities claim a present mode other than FIFO",
+      array(capabilities.present_modes).join() ===
+        ["fifo", "mailbox"].map((mode) => cEnum("enum.present_mode", mode)).join(),
+      "Capabilities do not claim exactly FIFO and mailbox presentation",
     )
     rig.push()
     rig.call("surface.configure", {
