@@ -75,10 +75,32 @@
         {
           "property": "releaseLock",
           "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+        },
+        {
+          "object": "Atomics",
+          "property": "wait",
+          "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
         }
       ]
     },
     "overrides": [
+      // The one module that calls `Atomics.wait`, and code that measures or checks native waits.
+      {
+        "files": [
+          "packages/waffle/proc/intrinsics/core.ts",
+          "packages/*/testing/**",
+          "packages/*/tooling/**"
+        ],
+        "rules": {
+          "no-restricted-properties": [
+            "error",
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+            }
+          ]
+        }
+      },
       // Tests and Node-only tools never run in a page, or only in one they control.
       {
         "files": [
@@ -143,6 +165,11 @@
           ],
           "no-restricted-properties": [
             "error",
+            {
+              "object": "Atomics",
+              "property": "wait",
+              "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
+            },
             {
               "object": "globalThis",
               "property": "Bun",
@@ -247,7 +274,7 @@
           "tests/page-runner/process-recycling-{error,fs}-control-worker.ts",
           "tests/page-runner/{consumer-control-chunk,process-recycling-storage-control}.ts",
           "tests/fixtures/busy-exit-{fs,guest,opfs}-worker.ts",
-          "tests/fixtures/{fast-exit,kernel-node,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
+          "tests/fixtures/{fast-exit,heavy-heap,kernel-node,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
           "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
           "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
           "tests/fixtures/interrupt-browser-worker.ts",
