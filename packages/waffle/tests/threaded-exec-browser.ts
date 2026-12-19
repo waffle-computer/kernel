@@ -89,6 +89,7 @@ export async function runVariant(
   const restore = images.install()
   const errors: string[] = []
   let runtime: ReturnType<typeof createThreadRuntime> | undefined
+  let failure: unknown
   try {
     const start = performance.now()
     const host = createThreadRuntime(local, errors)
@@ -128,9 +129,16 @@ export async function runVariant(
     )
     check(errors.length === 0, errors.join("\n"))
     return { secondary, raw, code: exit.code, images: images.images.size }
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
     restore()
-    await runtime?.dispose()
+    await runtime?.dispose().catch((cleanup: unknown) => {
+      if (failure === undefined) throw cleanup
+      const failures = [failure, cleanup]
+      throw new AggregateError(failures, failures.map(String).join("\n"))
+    })
   }
 }
 
