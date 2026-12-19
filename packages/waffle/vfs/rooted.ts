@@ -9,6 +9,7 @@ import {
 } from "./bytes.js"
 import { Sha256Hasher } from "./diskfs/crc32.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
+import type { PublicationTurn } from "./shared/publication.js"
 import { isDirectoryAncestor } from "./parent-chain.js"
 import {
   createRevisionReader,
@@ -112,6 +113,7 @@ export interface RootedResolvedTarget {
 }
 
 export interface RootedPublishContext {
+  readonly turn: PublicationTurn
   readonly mountId: MountId
   readonly driver: FilesystemDriver
   readonly parent: InodeRecord

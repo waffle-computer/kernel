@@ -96,6 +96,7 @@ import {
   type RootedRegistration,
   type VfsRootedFilesystem,
 } from "./rooted.js"
+import { BusyPublication, runPublication, type PublicationTurn } from "./shared/publication.js"
 import { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 import {
   WatchChangeKind,
@@ -119,7 +120,6 @@ import {
   type SyncResult,
   type VfsExecutableLease,
   type VfsExecutableProbe,
-  type VolumeId,
   RootBinding,
 } from "./types.js"
 import { VfsWatchManager } from "./watch.js"
@@ -907,16 +907,6 @@ export class VfsEngine {
     throwFailures(lost, "Last commit failed")
   }
 
-  /** Notify durable commit receipt to watchers in strict publication order. */
-  async notifyDurableCommit(volumeId: VolumeId, receipt: CommitReceipt): Promise<void> {
-    const seen = new Set<FilesystemDriver>()
-    for (const mount of this.mounts.values()) {
-      if (mount.driver.volumeId !== volumeId || seen.has(mount.driver)) continue
-      seen.add(mount.driver)
-      await this.emitWatchDurable(mount.driver, receipt)
-    }
-  }
-
   /** Execute an atomic rooted publish/retire operation inside the serialized mutation queue. */
   async runRootedPublish<T>(
     rooted: VfsRootedFilesystem,
@@ -925,7 +915,7 @@ export class VfsEngine {
     fn: (ctx: RootedPublishContext) => Promise<T>,
   ): Promise<T> {
     const reg = this.resolveRegisteredRoot(rooted)
-    return this.runSerializedMutation(async () => {
+    const apply = async (turn: PublicationTurn) => {
       await reg.assertLive()
       const mount = this.requireActiveMount(reg.mountId)
       if (mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
@@ -957,6 +947,7 @@ export class VfsEngine {
         checkInodeAccess(reg.caller, target.parent, ACCESS_WRITE | ACCESS_EXEC, target.mount.flags)
       }
       const result = await fn({
+        turn,
         mountId: target.mount.id,
         driver: target.mount.driver,
         parent: target.parent,
@@ -976,6 +967,7 @@ export class VfsEngine {
             name,
           }),
       }).catch((error: unknown) => {
+        if (error instanceof BusyPublication) throw error
         // It may have changed its target before it failed, without reporting that. A volume that
         // took more than this back says so through `onRollback`.
         this.entryBoundRoots.noteChange({
@@ -987,10 +979,14 @@ export class VfsEngine {
       })
       await this.entryBoundRoots.check(mount.driver)
       return result
-    })
+    }
+    return runPublication(
+      (turn) => this.runSerializedMutation(() => apply(turn)),
+      (receipt) => this.emitWatchDurable(reg.driver, receipt),
+    )
   }
 
-  private emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void> {
+  emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void> {
     return this.runSerializedMutation(async () => {
       this.watches.emitDurableForDriver(driver, receipt)
     })
@@ -1143,6 +1139,7 @@ export class VfsEngine {
       const unsubRollback = driver.onRollback?.(() => {
         this.rollbackSeq++
         this.entryBoundRoots.suspectAll(driver)
+        this.notifyNamespaceChange()
       })
       attachment = {
         fsId: `fs-${this.nextFsSeq++}`,

@@ -197,9 +197,13 @@ async function publishDiskfs(
     async (ctx, stage) => {
       const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
       const committed = replace
-        ? await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, { durable })
+        ? await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
+            turn: ctx.turn,
+            durable,
+          })
         : await driver.commitFileStage(stage, ctx.parent.ino, ctx.leaf, {
             exclusive: true,
+            turn: ctx.turn,
             durable,
           })
       return {

@@ -12,7 +12,6 @@ import {
   DEFAULT_GUEST_UID,
   ROOT_CALLER,
   type CallerContext,
-  type CommitReceipt,
   type ContentVersion,
   type EntryVersion,
   type FileIdentity,
@@ -305,7 +304,7 @@ type DiskfsCommitResult =
 /**
  * Shared diskfs staged publish lifecycle for both ordinary host writes and conditional
  * in-place replacements: stages bytes, runs the caller's publish callback under
- * `runRootedPublish`, aborts the stage on failure, and emits durable commit notifications.
+ * `runRootedPublish` and aborts the stage on failure. A retry rechecks only the destination.
  */
 export async function runDiskfsStagedPublish<T>(
   engine: VfsEngine,
@@ -325,29 +324,19 @@ export async function runDiskfsStagedPublish<T>(
   }>,
 ): Promise<{ readonly durable: boolean; readonly value: T }> {
   const stage = await driver.openFileStage(stageMeta)
-  let durableCommitted = false
-  let watermark: CommitReceipt | undefined
-  let value!: T
   try {
     if (bytes.byteLength > 0) await driver.appendFileStage(stage, bytes)
-    await engine.runRootedPublish(root, leaf, HOST_PUBLISH, async (ctx) => {
+    const value = await engine.runRootedPublish(root, leaf, HOST_PUBLISH, async (ctx) => {
       if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
       const result = await commit(ctx, stage)
-      value = result.value
       await emitHostPublish(ctx, result.replace, result.committed.targetIno, result.committed)
-      durableCommitted =
-        "durableCommitted" in result.committed ? result.committed.durableCommitted : durable
-      watermark =
-        ("durableWatermark" in result.committed ? result.committed.durableWatermark : undefined) ??
-        result.committed.receipt
+      return result.value
     })
+    return { durable, value }
   } catch (err) {
     await driver.abortFileStage(stage).catch(() => {})
     throw err
   }
-  if (!durable || !watermark) return { durable: false, value }
-  await engine.notifyDurableCommit(driver.volumeId, watermark)
-  return { durable: durableCommitted && watermark.kind === "durable", value }
 }
 
 async function publishConditionalDiskfs(
@@ -475,6 +464,7 @@ async function replaceDiskfsWithExpected(
 ) {
   try {
     return await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
+      turn: ctx.turn,
       durable,
       expectEntry,
     })
