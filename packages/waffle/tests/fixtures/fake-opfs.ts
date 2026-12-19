@@ -423,10 +423,11 @@ export class FakeOpfsDirectory {
     }
     const dir = this.directories.get(name)
     if (!dir) throw notFound(name)
+    // An open file below comes first in every engine, also when the directory is not empty.
+    if (dir.hasLockedDescendant()) throw lockedError(name)
     if (!options?.recursive && (dir.files.size > 0 || dir.directories.size > 0)) {
       throw new DOMException(`${name} is not empty`, "InvalidModificationError")
     }
-    if (dir.hasLockedDescendant()) throw lockedError(name)
     this.directories.delete(name)
   }
 
