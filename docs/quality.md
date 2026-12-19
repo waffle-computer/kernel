@@ -17,6 +17,14 @@ by path. A site-only change can skip runtime checks. Browser matrices, libc
 tests and the site build have their own conditions. Check the selected jobs
 before interpreting a skipped result.
 
+[Main CI](../.github/workflows/ci-main.yml) lets one ordinary push finish and keeps the
+last push to enter the queue. A red run can cover several merges. Path filters and
+the complexity report compare the pushed commit with the nearest first parent that
+passed the full gate. CI looks back up to 100 first parents and 100 successful push
+runs, including successful reruns with matching gate evidence. Release smoke and
+manual runs cannot advance the base. If the lookup fails or finds no match, CI runs
+all checks and reports complexity for the current revision.
+
 The [complexity report](#cross-language-complexity-scorecard) and production
 reachability reports are advisory. The runtime artifact summary compares
 bundle bytes with the merge base. See [measurement methods](benchmarks/).

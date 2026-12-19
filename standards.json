@@ -21,8 +21,8 @@
     "patchOnly": true,
     "lockfile": "bun.lock",
     "ci": {
-      "workflow": ".github/workflows/ci.yml",
-      "requiredJob": "Complete CI gate",
+      "workflow": ".github/workflows/ci-main.yml",
+      "requiredJob": "checks / Complete CI gate",
       "fullRunStep": "Full CI verified"
     },
     "tags": { "format": "package" }

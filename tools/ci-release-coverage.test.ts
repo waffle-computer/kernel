@@ -184,17 +184,27 @@ test("indirect native and package downloads enter the shared transport", () => {
 
 const ci = record(workflows.find(({ path }) => path.endsWith("/ci.yml"))?.workflow.jobs)
 const classify = record(ci.classify)
-const [history, install, verify] = steps(classify.steps)
+const [history, install, verify, base] = steps(classify.steps)
 
 test("only main history and the pinned standalone CLI can classify a release", () => {
   expect(classify.permissions).toEqual({ contents: "read", actions: "read" })
   expect(classify.outputs).toEqual({
+    push_base: "${{ steps.base.outputs.push_base }}",
     fast_path:
       "${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}",
   })
-  expect(steps(classify.steps)).toHaveLength(3)
+  expect(steps(classify.steps)).toHaveLength(4)
+  expect(base).toMatchObject({
+    id: "base",
+    if: "github.event_name == 'push' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'",
+    "continue-on-error": true,
+    run: 'node tools/ci-main-base.ts >> "$GITHUB_OUTPUT"',
+  })
   expect(history?.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/)
-  expect(history?.with).toEqual({ "fetch-depth": 2, "persist-credentials": false })
+  expect(history?.with).toEqual({
+    "fetch-depth": "${{ github.event_name == 'push' && 101 || 2 }}",
+    "persist-credentials": false,
+  })
   expect(history?.if).toBe(
     "(github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)",
   )

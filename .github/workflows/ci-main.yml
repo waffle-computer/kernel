@@ -1,0 +1,55 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  route:
+    name: Check for a version change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ordinary: ${{ steps.versions.outputs.ordinary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: history
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Only a proven ordinary push can replace a pending run. Unknowns run independently.
+      - id: versions
+        if: steps.history.outcome == 'success' && !github.event.forced
+        continue-on-error: true
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD^1)" == "$BEFORE" ]] || exit 0
+          for manifest in packages/waffle/package.json packages/waffle-relay/package.json; do
+            version='.version | strings | select(length > 0)'
+            previous=$(git show "$BEFORE:$manifest" | jq -er "$version")
+            current=$(jq -er "$version" "$manifest")
+            [[ "$previous" == "$current" ]] || exit 0
+          done
+          echo 'ordinary=true' >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: route
+    concurrency:
+      group: ${{ needs.route.outputs.ordinary == 'true' && github.run_attempt == 1 && 'ci-main' || format('ci-push-{0}', github.run_id) }}
+      cancel-in-progress: false
+    # The called jobs narrow these permissions. Only publish-report gets writes.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/ci.yml
