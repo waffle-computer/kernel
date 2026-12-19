@@ -371,6 +371,7 @@ async function storm(page: LimitsPage) {
     ms: performance.now() - started,
     longestStallMs,
     threadImages: page.images.threadImages,
+    peakThreadImages: page.images.peakThreadImages,
     /** Threads whose wait SIGCANCEL ended; the rest saw their round canceled before waiting. */
     cancelClaims: processes.map((words) => words.word(stormLayout.claims)),
     ledger: ledger(page.runtime.sharedMemory.snapshot()),

@@ -29,7 +29,8 @@ const BUSY_MIN_GROWTH_BLOCKS = 8n * MIB_BLOCKS
 const BUSY_FLOOR_BLOCKS = 64n
 const DEFAULT_IDLE_MS = 1_000
 
-export type GcMode = "busy" | "quiet"
+export const GcMode = { BUSY: "busy", QUIET: "quiet" } as const
+export type GcMode = (typeof GcMode)[keyof typeof GcMode]
 
 export interface GcPacerHost {
   /** Blocks neither free nor reserved: live data plus garbage not yet collected. */
@@ -115,7 +116,7 @@ export class GcPacer {
 
   /** The working epoch was dirty when a quiet collection came due; the next commit re-arms it. */
   deferQuiet(): void {
-    if (this.due !== "quiet") return
+    if (this.due !== GcMode.QUIET) return
     this.due = undefined
     this.quietOwed = true
   }
@@ -132,7 +133,7 @@ export class GcPacer {
     this.liveBlocks = this.host.liveBlocksAtLastGc()
     this.baseline = this.host.usedBlocks()
     this.droppedBaseline = this.host.droppedBlocks()
-    this.quietOwed = mode === "busy"
+    this.quietOwed = mode === GcMode.BUSY
     if (this.running && this.quietOwed) this.armIdleTimer()
   }
 
@@ -145,7 +146,7 @@ export class GcPacer {
     const goals = gcGrowthGoals(this.liveBlocks, headroom)
     if (allowBusy && growth >= goals.busy) {
       this.clearIdleTimer()
-      this.due = "busy"
+      this.due = GcMode.BUSY
       return
     }
     // Deleting files makes garbage without growing the volume; let it start a quiet collection.
@@ -157,7 +158,7 @@ export class GcPacer {
     const timer = setTimeout(() => {
       this.idleTimer = undefined
       if (!this.running || this.collecting || this.due) return
-      this.due = "quiet"
+      this.due = GcMode.QUIET
       this.host.wake()
     }, this.idleMs)
     // Never keep a host process alive just to collect garbage.

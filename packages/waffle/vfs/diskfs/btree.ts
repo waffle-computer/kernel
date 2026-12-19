@@ -55,6 +55,15 @@ interface InternalNode {
 
 type BTreeNode = LeafNode | InternalNode
 
+/** Which nodes of a tree `rewriteNodes` places anew. */
+export interface NodeRewrite {
+  moves(pbn: bigint): boolean
+  /** Whether to look below a node. Left out, it walks the whole tree. */
+  enter?(pbn: bigint): boolean
+  /** A leaf's new entries, or undefined if they stay the same. */
+  updateLeaf?(entries: readonly BTreeEntry[]): Promise<BTreeEntry[] | undefined>
+}
+
 export interface BTreeStorage {
   readNode(ref: PhysicalRef): Promise<Uint8Array>
   readNodeDirect?(ref: PhysicalRef): Promise<Uint8Array>
@@ -1095,56 +1104,50 @@ export class CowBTree {
   }
 
   /**
-   * Relocate every B+tree metadata node located in `targetExtents` via CoW rewrite (for §7.4
-   * sparse-extent compaction). Unchanged subtrees outside `targetExtents` are preserved in place.
+   * Give every node that `moves` a new place, and rewrite the nodes above it. Subtrees in which
+   * nothing changes stay as they are.
    */
-  async rewriteNodesInExtents(
+  async rewriteNodes(
     root: PhysicalRef,
-    targetExtents: ReadonlySet<number>,
+    rewrite: NodeRewrite,
   ): Promise<{ readonly root: PhysicalRef; readonly relocatedNodes: number }> {
-    if (root.pbn === NULL_PBN || targetExtents.size === 0) {
-      return { root, relocatedNodes: 0 }
-    }
-    const res = await this.rewriteRecursive(root, targetExtents, 0)
+    if (root.pbn === NULL_PBN) return { root, relocatedNodes: 0 }
+    const res = await this.rewriteRecursive(root, rewrite, 0)
     return { root: res.ref, relocatedNodes: res.relocated }
   }
 
   private async rewriteRecursive(
     ref: PhysicalRef,
-    targetExtents: ReadonlySet<number>,
+    rewrite: NodeRewrite,
     depth: number,
-  ): Promise<{ readonly ref: PhysicalRef; readonly changed: boolean; readonly relocated: number }> {
+  ): Promise<{ readonly ref: PhysicalRef; readonly relocated: number }> {
     if (depth >= MAX_TREE_HEIGHT) {
       throw new CorruptDiskError(
         VfsErrorCode.CorruptDisk,
         "B+tree height limit exceeded during compaction",
       )
     }
+    if (rewrite.enter && !rewrite.enter(ref.pbn)) return { ref, relocated: 0 }
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
-    const inTarget = targetExtents.has(unpackPbn(ref.pbn).extent)
+    const reusePbn = rewrite.moves(ref.pbn) ? undefined : ref.pbn
     if (node.kind === "leaf") {
-      if (!inTarget) return { ref, changed: false, relocated: 0 }
-      const written = this.writeNode(node)
-      const rewritten = written instanceof Promise ? await written : written
-      return { ref: rewritten, changed: true, relocated: 1 }
+      const entries = await rewrite.updateLeaf?.(node.entries)
+      if (reusePbn !== undefined && !entries) return { ref, relocated: 0 }
+      const leaf = entries ? { ...node, entries } : node
+      return { ref: await this.writeNode(leaf, reusePbn), relocated: 1 }
     }
-    let anyChildChanged = false
+    let changed = reusePbn === undefined
     let relocated = 0
-    const nextChildren: InternalChild[] = []
+    const children: InternalChild[] = []
     for (const child of node.children) {
-      const childRes = await this.rewriteRecursive(child.ref, targetExtents, depth + 1)
-      relocated += childRes.relocated
-      if (childRes.changed) anyChildChanged = true
-      nextChildren.push({ key: child.key, ref: childRes.ref })
+      const next = await this.rewriteRecursive(child.ref, rewrite, depth + 1)
+      relocated += next.relocated
+      if (next.ref !== child.ref) changed = true
+      children.push({ key: child.key, ref: next.ref })
     }
-    if (!inTarget && !anyChildChanged) return { ref, changed: false, relocated: 0 }
-    const written = this.writeNode({
-      kind: "internal",
-      level: node.level,
-      children: nextChildren,
-    })
-    const rewritten = written instanceof Promise ? await written : written
-    return { ref: rewritten, changed: true, relocated: relocated + 1 }
+    if (!changed) return { ref, relocated: 0 }
+    const internal: BTreeNode = { kind: "internal", level: node.level, children }
+    return { ref: await this.writeNode(internal, reusePbn), relocated: relocated + 1 }
   }
 
   private cacheNode(ref: PhysicalRef, node: BTreeNode): void {

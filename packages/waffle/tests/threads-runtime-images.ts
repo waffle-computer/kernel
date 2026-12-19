@@ -191,6 +191,9 @@ export class ThreadImageWorkers {
     )
   }
 
+  /** The most thread Workers that were alive at once. Only Bun reports a Worker's exit. */
+  peakThreadImages = 0
+
   get threadImages(): number {
     return this.tids.size
   }
@@ -216,6 +219,8 @@ export class ThreadImageWorkers {
     const tid = request.threadEntry?.tid
     if (tid === undefined) return
     this.tids.set(worker, tid)
+    const alive = Array.from(this.tids.keys()).filter((image) => !this.closed.has(image))
+    this.peakThreadImages = Math.max(this.peakThreadImages, alive.length)
     this.#postedAt.set(worker, performance.now())
     const claim = request.filesystem?.bootstrapClaim
     if (!claim) return

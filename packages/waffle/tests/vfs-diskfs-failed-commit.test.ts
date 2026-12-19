@@ -1,11 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
-import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
+import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import { SyncCaller } from "../vfs/engine-helpers.js"
 import { Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRevisionReader } from "../vfs/ofd.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
+import { FULL, SiteDisk, accepted, noRoom, randomFrom } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 /**
@@ -16,10 +17,8 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const FULL = "storage is full"
 const enc = new TextEncoder()
 const dec = new TextDecoder()
-const noRoom = () => new VfsErrnoError(Errno.ENOSPC, FULL)
 
 /** Takes part of each batch and refuses the rest while full, as storage over its quota does. */
 class FullDisk extends FaultingMemoryDisk {
@@ -47,7 +46,7 @@ interface Volume {
   close(): Promise<void>
 }
 
-async function open(disk: FaultingMemoryDisk, maxBlocks?: bigint): Promise<Volume> {
+async function open(disk: ExtentDisk, maxBlocks?: bigint): Promise<Volume> {
   const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver })
@@ -70,28 +69,6 @@ async function contents(root: VfsRootedFilesystem): Promise<Files> {
       files.set(name, (await root.readFile(name)).bytes.slice())
     }
   return files
-}
-
-/** A repeatable generator (mulberry32), so a failing seed fails again. */
-function randomFrom(seed: number): (below: number) => number {
-  let state = seed
-  return (below) => {
-    state = (state + 0x6d2b79f5) | 0
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
-  }
-}
-
-/** Whether `step` succeeded. Only a lack of room may refuse it. */
-async function accepted(step: Promise<unknown>): Promise<boolean> {
-  try {
-    await step
-    return true
-  } catch (error) {
-    if (error instanceof VfsErrnoError && error.errno === Errno.ENOSPC) return false
-    throw error
-  }
 }
 
 const NAMES = ["a", "b", "c", "d", "e", "f"]
@@ -226,7 +203,10 @@ test.each(SEEDS)(
   },
 )
 
-async function expectReopened(disk: FaultingMemoryDisk, files: Files): Promise<void> {
+async function expectReopened(
+  disk: { cloneAfterCrash(): ExtentDisk },
+  files: Files,
+): Promise<void> {
   const again = await open(disk.cloneAfterCrash())
   expect(await contents(again.root)).toEqual(files)
   await again.close()
@@ -293,27 +273,6 @@ test("a write after something was deleted tries the commit at once", async () =>
   await close()
 })
 
-/** Storage with room for `blocks` blocks, counted as the length each extent file reaches. */
-class CappedDisk extends FaultingMemoryDisk {
-  blocks = Number.POSITIVE_INFINITY
-  private readonly lengths = new Map<number, number>()
-
-  get used(): number {
-    return Array.from(this.lengths.values()).reduce((total, length) => total + length, 0)
-  }
-
-  override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
-    const before = new Map(this.lengths)
-    for (const { address } of items) {
-      const length = this.lengths.get(address.extent) ?? 0
-      this.lengths.set(address.extent, Math.max(length, address.block + 1))
-    }
-    if (this.used <= this.blocks) return super.writeBatch(items)
-    for (const extent of this.lengths.keys()) this.lengths.set(extent, before.get(extent) ?? 0)
-    throw noRoom()
-  }
-}
-
 async function write(root: VfsRootedFilesystem, name: string, blocks: number): Promise<void> {
   const file = await root.open(name, { access: "readwrite", create: true })
   await file.write(new Uint8Array(blocks * BLOCK_SIZE).fill(7), { offset: 0n })
@@ -321,7 +280,7 @@ async function write(root: VfsRootedFilesystem, name: string, blocks: number): P
 }
 
 test("deleting what did not fit lets the rest be saved on a disk that stays as full", async () => {
-  const disk = new CappedDisk()
+  const disk = new SiteDisk(false)
   const { root, close } = await open(disk)
   await write(root, "saved", 4)
   await root.sync()
@@ -357,7 +316,7 @@ test.each([
   { held: "a revision", hold: holdRevision },
   { held: "an executable lease", hold: holdLease },
 ])("each delete of an unsaved file helps, though $held was open for it", async ({ hold }) => {
-  const disk = new CappedDisk()
+  const disk = new SiteDisk(false)
   const volume = await open(disk)
   const { root, close } = volume
   await write(root, "saved", 1)
@@ -555,7 +514,11 @@ test("stages and operations that need not land are refused like a write", async 
 })
 
 async function names(root: VfsRootedFilesystem): Promise<string[]> {
-  return Array.from((await contents(root)).keys()).toSorted()
+  const found: string[] = []
+  for await (const page of root.readdir(".")) {
+    for (const entry of page) found.push(dec.decode(entry.name))
+  }
+  return found.toSorted()
 }
 
 test("a durable operation that failed and was undone leaves nothing to try again", async () => {
