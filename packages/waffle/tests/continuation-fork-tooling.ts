@@ -33,6 +33,7 @@ import {
 import { portableInput, portableNames } from "./continuation-fork-portable.ts"
 import { startOwned } from "../scripts/owned-command.ts"
 import type { ForkToolRunner } from "./fork-libc-tooling.ts"
+import { expectedOnThisHost } from "./linux-parity-devpts.ts"
 
 const continuationWasm = "continuation-fork.wasm"
 const fixedWasm = "continuation-fork-fixed.wasm"
@@ -227,5 +228,5 @@ async function verifyNativeTranscript(
   }).result
   assert.equal(result.stopped, false, guest)
   assert.equal(result.exitCode, 0, `${guest}: ${result.stdout}${result.stderr}`)
-  assert.equal(result.stdout, transcriptOf(guest), guest)
+  assert.equal(result.stdout, expectedOnThisHost(transcriptOf(guest)), guest)
 }

@@ -26,6 +26,8 @@ import {
 import { outcomeWord, reviveOutcome, selectOutcome, type OutcomeWord } from "../../proc/outcome.js"
 import { directoryState, isCollectedProcess } from "../../proc/directory.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
+import { UNBUDGETED_PIPE_BUFFERS } from "../../proc/pipe/own-buffers.js"
+import type { SharedControlGrant } from "../../memory/control.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
@@ -80,6 +82,8 @@ interface ProcessBindingOptions {
   output(type: OutputStream, data: Uint8Array): number
   cancellation: AbortController
   allocateShared(length: number): SharedArrayBuffer
+  /** What the image's shared control memory is charged to. */
+  controlGrant: SharedControlGrant
   postMessage(message: WorkerProcessMessage): void
   checkActive(): void
   checkIoActive(): void
@@ -103,6 +107,11 @@ interface ProcessBindingModules {
   workerProcessPipeRegistry: typeof workerProcessPipeRegistry
   workerProcessTtyTable: typeof workerProcessTtyTable
   ownerAttachmentPort: typeof ownerAttachmentPort
+}
+
+/** A budget charges a buffer until the program ends, so letting one go there returns nothing. */
+function pipeReuseLimit(grant: SharedControlGrant): number {
+  return grant.kind === "bounded" ? Infinity : UNBUDGETED_PIPE_BUFFERS
 }
 
 export function processBindingOptions(
@@ -136,6 +145,8 @@ export function processBindingOptions(
     ...(options.interrupted ? { interrupted: options.interrupted } : {}),
     fallback: createFilesystemDescriptorCodec(fs, fsCodecOptions),
     registry: workerProcessPipeRegistry(transport),
+    // The page returns buffers of the pipes the attachment port announced.
+    ...(attachments ? { reuseLimit: pipeReuseLimit(options.controlGrant) } : {}),
   })
 
   // Exec describes its descriptors and holds nothing new: the page mints the successor's
@@ -195,9 +206,7 @@ export function processBindingOptions(
     allocateShared: options.allocateShared,
     createPipe: () => {
       checkActive()
-      const ends = pipes.createPipe()
-      attachments?.postPipePair(ends[0], ends[1])
-      return ends
+      return pipes.createPipe((reader, writer) => attachments?.postPipePair(reader, writer))
     },
     revokeProcess: (pid) => pipes.revokeProcess(pid),
     registerRevocation: (hook) => {

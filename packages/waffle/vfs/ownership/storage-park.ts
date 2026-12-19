@@ -59,6 +59,8 @@ const PARK_CANCELLED = "Storage park cancelled"
 const PARK_RETRY_MS = 250
 /** The same while a volume's commits fail, as on full storage: each attempt writes it all again. */
 const PARK_UNSAVED_RETRY_MS = 1_000
+/** How often a park that waits for a commit checks that the storage is still there. */
+const PARK_CHECK_MS = 1_000
 
 /** How one attempt to hold every volume ended. */
 const ParkAttempt = Object.freeze({
@@ -220,10 +222,20 @@ export class StoragePark {
     const delay = unsaved ? PARK_UNSAVED_RETRY_MS : PARK_RETRY_MS
     await pause(delay, cancelled)
     if (cancelled.aborted) return
-    await whenSettled(
-      this.parkable().map((volume) => volume.driver.sync(0n)),
-      cancelled,
-    )
+    // Firefox cannot finish clearing the site while a volume waits for a file. A check ends that.
+    const check = () => {
+      for (const { disk } of this.parkable()) void disk.check().catch(() => {})
+    }
+    check()
+    const checks = setInterval(check, PARK_CHECK_MS)
+    try {
+      await whenSettled(
+        this.parkable().map((volume) => volume.driver.sync(0n)),
+        cancelled,
+      )
+    } finally {
+      clearInterval(checks)
+    }
   }
 
   private parkable(): readonly ParkableVolume[] {

@@ -17,7 +17,7 @@ import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 import { collect } from "./fixtures/mirror-views.js"
 import {
-  follows,
+  followsIntact,
   leads,
   type PageLocks,
   type PageOptions,
@@ -326,6 +326,33 @@ test("a waiting page that is hidden and shown does not give the old page up soon
   expect(starts(next)).toBe(0)
 })
 
+/** The clears that leave old and new pages with the same locks. */
+const KEEPING_LOCKS = [
+  // Chromium, when it clears a site's files alone.
+  { clears: "only the files", led: true },
+  // Firefox and WebKit, and Chromium's developer tools.
+  { clears: "every kind of data", led: false },
+]
+
+for (const { clears, led } of KEEPING_LOCKS)
+  test(`a page opened after a clear of ${clears} that kept the locks starts once the old leader let go`, async () => {
+    const origin = world()
+    const old = origin.open("old")
+    await leads(old)
+    const follower = origin.open("follower")
+    await followsIntact(follower, old)
+    origin.clearKeepingLocks()
+    origin.led = led
+    const next = origin.open("next")
+    await outdated(old)
+    await outdated(follower)
+    await leads(next)
+    expect(next.lifecycle.outdated).toBe(false)
+    expect(starts(next)).toBe(1)
+    const later = origin.open("later")
+    await followsIntact(later, next)
+  })
+
 test("old followers end with their leader and start nothing, their views with them", async () => {
   const origin = world()
   const old = origin.open("old")
@@ -336,7 +363,7 @@ test("old followers end with their leader and start nothing, their views with th
   old.presence.lease!.serve(() => ({ terminals: [{ terminal: shared, writable: true }] }))
   const followers = ["b", "c"].map((name) => origin.open(name))
   for (const page of followers) {
-    await follows(page, old)
+    await followsIntact(page, old)
     await until(() => page.presence.view?.terminals.length === 1, `${page.name} views the terminal`)
   }
   origin.clearSiteData()
@@ -357,7 +384,7 @@ test("an old follower granted its leader's lock before it hears the loss still e
   const old = origin.open("old")
   await leads(old)
   const follower = origin.open("follower")
-  await follows(follower, old)
+  await followsIntact(follower, old)
   origin.clearSiteData()
   origin.channels.hold(follower)
   const next = origin.open("next")
@@ -374,12 +401,12 @@ test("a page still ends with a leader it followed before it followed another", a
   const first = origin.open("first", { park: StorageParkPolicy.Hidden })
   await leads(first)
   const follower = origin.open("follower")
-  await follows(follower, first)
+  await followsIntact(follower, first)
   follower.page.emit(PageSignal.Hidden)
   await park(first)
   const second = origin.open("second", { park: StorageParkPolicy.Hidden })
   await leads(second)
-  await follows(follower, second)
+  await followsIntact(follower, second)
   await park(second)
   await until(() => follower.role === PresenceRole.Joining, "follower joins again")
   origin.clearSiteData()
@@ -393,7 +420,7 @@ test("a page that is closing its runtime still ends with a leader it followed", 
   const first = origin.open("first", { park: StorageParkPolicy.Hidden })
   await leads(first)
   const second = origin.open("second")
-  await follows(second, first)
+  await followsIntact(second, first)
   await park(first)
   await leads(second)
   const disposing = Promise.withResolvers<void>()
@@ -436,7 +463,7 @@ test("a parked page that once hears a leader its locks do not show is not outdat
   await doubts(origin, parked, leader, () => leader.suspend())
   leader.resume()
   reattach.resolve()
-  await follows(parked, leader)
+  await followsIntact(parked, leader)
   expect(parked.lifecycle.outdated).toBe(false)
 })
 
@@ -539,13 +566,13 @@ test("the follower of a frozen old leader follows the new one, and ends once the
   const old = origin.open("old")
   await leads(old)
   const follower = origin.open("follower")
-  await follows(follower, old)
+  await followsIntact(follower, old)
   origin.clearSiteData()
   old.freeze()
   const next = origin.open("next")
   await leads(next)
   // The old leader still holds the lock this page sees, which cannot tell whose it is.
-  await follows(follower, next)
+  await followsIntact(follower, next)
   old.thaw()
   await until(() => follower.role === PresenceRole.Ended, "the follower ends")
   expect(follower.presence.state.error?.message).toContain("Reload the page")
@@ -629,7 +656,7 @@ test("a parked page shown to a leader of another version asks it once", async ()
   await hearsAll(origin, parked)
   expect(parked.probes).toBe(asked + 1)
   reattach.resolve()
-  await follows(parked, leader)
+  await followsIntact(parked, leader)
 })
 
 test("a leader parked before the clear comes back to nothing, and ends", async () => {
@@ -733,7 +760,7 @@ test("two pages on a first visit elect one leader without waiting for an old pag
   await until(() => pages.some((page) => page.live?.holdsStorage), "one leads")
   const leader = pages.find((page) => page.live?.holdsStorage)!
   await leads(leader)
-  for (const page of pages) if (page !== leader) await follows(page, leader)
+  for (const page of pages) if (page !== leader) await followsIntact(page, leader)
   expect(pages.some(waitedForOldPage)).toBe(false)
   expect(origin.led).toBe(true)
 })

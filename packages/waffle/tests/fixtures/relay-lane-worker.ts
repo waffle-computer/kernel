@@ -298,6 +298,7 @@ function installBindings(
       cancellation: new AbortController(),
       signalClaim: SignalClaim.MAIN,
       allocateShared: (length) => new SharedArrayBuffer(length),
+      controlGrant: { kind: "unbounded" },
       postMessage() {},
       checkActive() {},
       checkIoActive() {},

@@ -1,12 +1,61 @@
 import { bytesEqual } from "../bytes.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "./format.js"
-import { domErrorName } from "./storage-availability.js"
+import { domErrorName, requireOpfsRoot } from "./storage-availability.js"
 
 /** The DOM errors reading a file through its handle raises once nothing is at its path. */
 const MISSING_ENTRY: ReadonlySet<string | undefined> = new Set([
   "NotFoundError",
   "TypeMismatchError",
 ])
+
+/**
+ * Whether nothing is at `path` any more, where `file` was found earlier. After WebKit clears a
+ * site's data, every handle from before fails with `UnknownError`, which says nothing about the
+ * path, so when `file` fails with anything but a missing entry the path is looked up again from a
+ * fresh OPFS root. A lookup that fails for another reason does not show the file gone.
+ */
+export async function fileGone(
+  file: { getFile(): Promise<unknown> },
+  path: string,
+): Promise<boolean> {
+  try {
+    await file.getFile()
+    return false
+  } catch (error) {
+    return isMissing(error) || pathGone(path)
+  }
+}
+
+async function pathGone(path: string): Promise<boolean> {
+  try {
+    const names = path.split("/")
+    const name = names.pop()!
+    let dir = await requireOpfsRoot()
+    for (const parent of names) dir = await dir.getDirectoryHandle(parent, { create: false })
+    await dir.getFileHandle(name, { create: false })
+    return false
+  } catch (error) {
+    return isMissing(error)
+  }
+}
+
+function isMissing(error: unknown): boolean {
+  return MISSING_ENTRY.has(domErrorName(error))
+}
+
+/**
+ * Whether the browser closed `handle`, a sync handle nobody here closed. Firefox and WebKit do that
+ * when they clear the site's data, Firefox before it deletes the files. Whoever holds an open
+ * volume's `meta` handle owns the volume, so closing it ends that.
+ */
+export function closedByBrowser(handle: Pick<MetaReader, "getSize">): boolean {
+  try {
+    handle.getSize()
+    return false
+  } catch (error) {
+    return domErrorName(error) === "InvalidStateError"
+  }
+}
 
 /** Every byte a volume's `meta` holds: two superblock slots and the open-intent token. */
 const META_BYTES = OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES
@@ -64,7 +113,7 @@ export class MetaImage {
       const bytes = await found.slice(0, this.bytes.byteLength).arrayBuffer()
       return !bytesEqual(new Uint8Array(bytes), this.bytes)
     } catch (error) {
-      if (MISSING_ENTRY.has(domErrorName(error))) return true
+      if (isMissing(error)) return true
       throw error
     }
   }

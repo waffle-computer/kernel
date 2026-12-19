@@ -21,13 +21,17 @@ const ROUNDS = 3
 const NEST = Signal.SIGUSR1
 const TRY_MISSING = Signal.SIGUSR2
 const EXIT = Signal.SIGURG
-const HANDLED = [Signal.SIGCHLD, NEST, TRY_MISSING, EXIT]
+const RETARGET = Signal.SIGALRM
+const HANDLED = [Signal.SIGCHLD, NEST, TRY_MISSING, EXIT, RETARGET]
 
 const request = (executable: string) =>
   JSON.stringify({ executable, argv: [executable], env: {}, cwd: "/", fds: [] })
 const REQUESTS = { [OUTER]: 1024, [INNER]: 2048, [MISSING]: 3072 } as const
 const exec = (path: keyof typeof REQUESTS) =>
   `(call $exec (i32.const ${REQUESTS[path]}) (i32.const ${request(path).length}))`
+/** The waiting call reads its request again after the handler. Both paths have the same length. */
+const askForInner = `(memory.copy (i32.const ${REQUESTS[OUTER]}) (i32.const ${REQUESTS[INNER]})
+        (i32.const ${request(INNER).length}))`
 const data = Object.entries(REQUESTS).map(
   ([path, at]) => `(data (i32.const ${at}) "${request(path).replaceAll('"', '\\"')}")`,
 )
@@ -60,6 +64,7 @@ const guest = compileWat(
       ${when(NEST, `(drop ${exec(INNER)})`)}
       ${when(TRY_MISSING, `(drop ${exec(MISSING)})`)}
       ${when(EXIT, `(call $proc_exit (i32.const ${HANDLER_EXIT}))`)}
+      ${when(RETARGET, askForInner)}
       (i32.const ${DispatchFlags.RAN}))
     (func (export "_start")
       ${HANDLED.map(
@@ -143,7 +148,7 @@ test("a program that a handler starts does not keep the outer call's download", 
 test("an exec that fails in a handler leaves the outer download alone", async () => {
   const { outer, deliver, exit } = await waitingGuest()
   for (let round = 0; round < ROUNDS; round++) await deliver(TRY_MISSING)
-  // This handler runs only once the one before it is done.
+  // Handlers nest, so this one can also run while the last `exec` of MISSING still waits.
   await deliver(Signal.SIGCHLD)
   expect(aborted(outer)).toEqual([false])
   outer.finish()
@@ -172,6 +177,27 @@ test("an exit in a handler lets every download go", async () => {
   expect(await exit()).toMatchObject({ kind: "exited", code: HANDLER_EXIT })
   await until(() => aborted(outer)[0]! && aborted(inner)[0]!, "both downloads to stop")
   expect([outer.downloads.length, inner.downloads.length]).toEqual([1, 1])
+}, 30_000)
+
+test("a kill stops the downloads of every nested exec", async () => {
+  const { outer, inner, deliver, kill, exit } = await waitingGuest()
+  await deliver(NEST)
+  await inner.requested
+  await deliver(Signal.SIGCHLD)
+  expect([aborted(outer), aborted(inner)]).toEqual([[false], [false]])
+  await kill()
+  expect(await exit()).toMatchObject({ kind: "signaled", code: Signal.SIGKILL })
+  await until(() => aborted(outer)[0]! && aborted(inner)[0]!, "both downloads to stop")
+}, 30_000)
+
+test("a handler that asks for another program drops the download of the old one", async () => {
+  const { outer, inner, deliver, exit } = await waitingGuest()
+  await deliver(RETARGET)
+  await inner.requested
+  await until(() => aborted(outer)[0]!, "the outer download to stop")
+  expect(aborted(inner)).toEqual([false])
+  inner.finish()
+  expect(await exit()).toMatchObject({ kind: "exited", code: ARRIVED_EXIT })
 }, 30_000)
 
 test("a call that a handler leaves by an exception lets its own download go", () => {

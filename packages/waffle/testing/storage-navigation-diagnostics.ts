@@ -111,13 +111,20 @@ export function formatNavigationServerEvent(event: NavigationServerEvent): strin
   }
 }
 
+/**
+ * Any page that fetches this path clears its site's data, in every engine, with the site's pages
+ * still open.
+ */
+export const CLEAR_SITE_DATA_PATH = "/clear-site-data"
+
 export function storageNavigationResponse(
   request: Request,
   routes: Record<string, Blob | string>,
   observe: (event: NavigationServerEvent) => void,
 ): Response {
   const path = new URL(request.url).pathname
-  const body = routes[path]
+  const clears = path === CLEAR_SITE_DATA_PATH
+  const body = clears ? "" : routes[path]
   emitNavigationEvent(observe, { kind: "request", method: request.method, path })
   const aborted = () => emitNavigationEvent(observe, { kind: "request-aborted", path })
   if (request.signal.aborted) aborted()
@@ -132,6 +139,7 @@ export function storageNavigationResponse(
       "Cross-Origin-Embedder-Policy": "require-corp",
       "cache-control": "no-store",
       "content-type": contentType,
+      ...(clears ? { "Clear-Site-Data": '"storage"' } : {}),
     },
   })
   emitNavigationEvent(observe, { kind: "response-constructed", path, status: response.status })

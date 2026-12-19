@@ -5,7 +5,7 @@
  */
 
 /** This build's presence protocol revision. It also covers the view messages a leader serves. */
-export const PRESENCE_REVISION = 2
+export const PRESENCE_REVISION = 3
 
 export const PresenceMessageKind = Object.freeze({
   /** Asks whether a page leads the workspace. */
@@ -17,9 +17,11 @@ export const PresenceMessageKind = Object.freeze({
    * liveness lock, so the leader it names may serve it.
    */
   Ready: "ready",
+  /** The leader has just read that its storage is still its own, after a `here`. */
+  Intact: "intact",
   /**
-   * A leader's storage is gone, so the site's data was cleared under it. Every page that shares
-   * its locks is from before that clear.
+   * A leader's storage is gone, so the site's data was cleared under it. Every page that heard
+   * this leader say `intact` is from before that clear.
    */
   Lost: "lost",
 } as const)
@@ -63,13 +65,24 @@ interface ReadyMessage {
   readonly viewerId: string
 }
 
+interface IntactMessage {
+  readonly kind: typeof PresenceMessageKind.Intact
+  readonly rev: number
+  readonly leaderId: string
+}
+
 interface LostMessage {
   readonly kind: typeof PresenceMessageKind.Lost
   readonly rev: number
   readonly leaderId: string
 }
 
-export type PresenceMessage = ProbeMessage | HereMessage | ReadyMessage | LostMessage
+export type PresenceMessage =
+  | ProbeMessage
+  | HereMessage
+  | ReadyMessage
+  | IntactMessage
+  | LostMessage
 
 /** The channel every page of the origin uses for `workspace`. */
 export const presenceChannelName = (workspace: string): string => `waffle-presence:${workspace}`
@@ -105,6 +118,7 @@ export function decodePresenceMessage(
     case PresenceMessageKind.Ready:
       if (typeof viewerId !== "string" || viewerId === "") return undefined
       return { kind, rev, leaderId, viewerId }
+    case PresenceMessageKind.Intact:
     case PresenceMessageKind.Lost:
       return { kind, rev, leaderId }
     default:
