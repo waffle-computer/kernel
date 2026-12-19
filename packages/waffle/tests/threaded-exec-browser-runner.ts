@@ -17,11 +17,6 @@ await runIsolatedPages({
       const { runThreadedExec } = (await import(
         "/exec.js" as string
       )) as typeof import("./threaded-exec-browser.js")
-      const results = []
-      for (const secondary of [false, true]) {
-        results.push(await runThreadedExec(secondary, false))
-        results.push(await runThreadedExec(secondary, true))
-      }
-      return results
+      return runThreadedExec()
     }),
 })

@@ -10,6 +10,7 @@ import {
   notify,
   role,
   signal,
+  spawn,
   store,
   swallow,
   wait32,
@@ -67,15 +68,29 @@ function replacement() {
   return { write, invoke: i32(REQUEST).concat(i32(request.length), call(EXEC), call(EXIT)) }
 }
 
+export const execProgress = {
+  mainEntered: 72,
+  spawnResult: 76,
+  siblingEntered: 80,
+  requesting: 84,
+} as const
+
 export function threadExec(secondary: boolean) {
   const { write, invoke } = replacement()
-  const replace = write.concat(invoke)
-  const spawn = i32(0).concat(call(SPAWN), [DROP])
+  const p = execProgress
+  const replace = wait32(READY).concat(write, store(p.requesting, i32(1)), invoke)
+  const answer = atomicLoad(p.spawnResult)
+  const start = store(p.mainEntered, i32(1)).concat(
+    store(p.spawnResult, spawn(0)),
+    when(answer.concat(i32(0), I32_LT_S), i32(0).concat(answer, I32_SUB, call(EXIT))),
+  )
   const ready = store(READY, i32(1)).concat(notify(READY))
   return guestModule({
     imports,
-    initial: spawn.concat(secondary ? ready.concat(wait64(PARKED)) : wait32(READY).concat(replace)),
-    secondary: secondary ? wait32(READY).concat(replace) : ready.concat(wait32(PARKED)),
+    initial: start.concat(secondary ? ready.concat(wait64(PARKED)) : replace),
+    secondary: store(p.siblingEntered, i32(1)).concat(
+      secondary ? replace : ready.concat(wait32(PARKED)),
+    ),
   })
 }
 

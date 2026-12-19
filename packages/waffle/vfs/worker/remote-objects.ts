@@ -1,5 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
+  consumesFileStage,
   KernelRequestType,
   RemoteMethod,
   RemoteValueKind,
@@ -27,8 +28,8 @@ const REMOTE_METHODS = new Set([
   RemoteMethod.FILL_PENDING,
   "stageFile",
   "stageTree",
-  "replaceFile",
-  "replaceContent",
+  RemoteMethod.REPLACE_FILE,
+  RemoteMethod.REPLACE_CONTENT,
   "replaceSymlink",
   "publishTree",
   "unpublishTree",
@@ -48,19 +49,19 @@ const REMOTE_METHODS = new Set([
   "duplicate",
   "finish",
   "seal",
-  "abort",
+  RemoteMethod.ABORT,
   "release",
   "next",
   "return",
 ])
 const REMOTE_PROPS = ["volume", "version", "size", "identity", "root"] as const
-const RELEASING_METHODS = new Set(["close", "release", "abort", "return"])
+const RELEASING_METHODS = new Set(["close", "release", RemoteMethod.ABORT, "return"])
 
 function isRemotable(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false
   const record = value as Record<string, unknown>
   if (typeof record[Symbol.asyncIterator as unknown as string] === "function") return true
-  return ["close", "release", "abort"].some((name) => typeof record[name] === "function")
+  return ["close", "release", RemoteMethod.ABORT].some((name) => typeof record[name] === "function")
 }
 
 /**
@@ -165,8 +166,7 @@ export class RemoteObjectTable {
       throw error
     }
     if (RELEASING_METHODS.has(method) || isFinishedStep(method, result)) this.release(handle)
-    // A successful fill consumes the stage argument. A failed fill leaves it available for retry.
-    if (method === RemoteMethod.FILL_PENDING) {
+    if (consumesFileStage(method)) {
       const [, stage] = args
       this.release((stage as RemoteHandleArg).remoteHandle)
     }
@@ -216,7 +216,7 @@ function isFinishedStep(method: string, result: unknown): boolean {
 
 async function closeRemote(value: object): Promise<void> {
   const record = value as Record<string, unknown>
-  for (const name of ["close", "abort", "return", "release"]) {
+  for (const name of ["close", RemoteMethod.ABORT, "return", "release"]) {
     const fn = record[name]
     if (typeof fn !== "function") continue
     await (fn as () => unknown).call(value)

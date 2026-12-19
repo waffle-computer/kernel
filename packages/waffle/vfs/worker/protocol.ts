@@ -195,10 +195,22 @@ export interface RemoteObjectRef {
 /** Members of a kernel object whose results the page and the kernel Worker treat specially. */
 export const RemoteMethod = objectFreeze({
   FILL_PENDING: "fillPending",
+  REPLACE_FILE: "replaceFile",
+  REPLACE_CONTENT: "replaceContent",
+  ABORT: "abort",
   WATCH: "watch",
   READDIR: "readdir",
   READ: "read",
 } as const)
+
+/** These methods take ownership of their second argument on success. */
+export function consumesFileStage(method: string): boolean {
+  return (
+    method === RemoteMethod.REPLACE_FILE ||
+    method === RemoteMethod.REPLACE_CONTENT ||
+    method === RemoteMethod.FILL_PENDING
+  )
+}
 
 /** The `kind` of a value crossing the kernel boundary. */
 export const RemoteValueKind = objectFreeze({

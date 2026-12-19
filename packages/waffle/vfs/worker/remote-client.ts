@@ -1,5 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
+  consumesFileStage,
   RemoteMethod,
   RemoteValueKind,
   type RemoteObjectRef,
@@ -21,6 +22,8 @@ export function definedOptions<T extends object>(options: T): Partial<T> {
  */
 export class RemoteObjectClient {
   private readonly handles = new WeakMap<object, number>()
+  // A caller may still run abort() in finally after the kernel consumed the stage.
+  private readonly consumed = new WeakSet<object>()
 
   constructor(
     private readonly invokeObjectCall: (
@@ -56,7 +59,7 @@ export class RemoteObjectClient {
         if (key === "then") return undefined
         let method = methods.get(key)
         if (!method) {
-          method = this.remoteMethod(ref.handle, key)
+          method = this.remoteMethod(ref.handle, key, proxy)
           methods.set(key, method)
         }
         return method
@@ -66,7 +69,16 @@ export class RemoteObjectClient {
     return proxy
   }
 
-  private remoteMethod(handle: number, methodName: string): (...args: unknown[]) => unknown {
+  private remoteMethod(
+    handle: number,
+    methodName: string,
+    proxy: object,
+  ): (...args: unknown[]) => unknown {
+    if (methodName === RemoteMethod.ABORT) {
+      return async () => {
+        if (!this.consumed.has(proxy)) await this.callRemote(handle, methodName, [])
+      }
+    }
     if (methodName === RemoteMethod.WATCH || methodName === RemoteMethod.READDIR) {
       return (...args: unknown[]) => this.remoteIterable(handle, methodName, args)
     }
@@ -146,6 +158,10 @@ export class RemoteObjectClient {
       return remote === undefined ? arg : { remoteHandle: remote }
     })
     const value = await this.invokeObjectCall(handle, method, wire)
+    if (consumesFileStage(method)) {
+      const [, stage] = args
+      this.consumed.add(stage as object)
+    }
     return this.revive(value)
   }
 }

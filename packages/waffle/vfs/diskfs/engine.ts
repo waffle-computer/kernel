@@ -189,7 +189,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly blocks: EpochBlocks
   /** At most one root barrier is in flight; roots publish strictly in sequence. */
   private barrier: CommitBarrier | undefined
-  /** A barrier failed after mutations ran on top of its prefix; the next chain turn rolls back. */
+  /** The disk was found broken, by a failed barrier or any other call; the next chain turn rolls back. */
   private faultRollbackPending = false
   private working = openEpoch()
   /** Set when release starts: new operations are refused so the final flush covers every ack. */
@@ -653,7 +653,7 @@ export class DiskfsDriver implements FilesystemDriver {
       faultRollbackPending: () => this.faultRollbackPending,
       assertSyncable: () => this.assertSyncable(),
       durableReceipt: () => this.durableReceipt(),
-      rollbackIfFaulted: () => this.rollbackIfFaulted(),
+      settleFault: () => this.settleFault(),
       startCommit: () => this.startCommit(),
       runSerializedCommit: (fn) => this.runSerializedCommit(fn),
     }
@@ -1113,8 +1113,19 @@ export class DiskfsDriver implements FilesystemDriver {
     this.btree.clearCache()
   }
 
+  /** Take note of a fault the disk latched. */
   private syncDiskFault(): void {
-    if (this.disk.faulted) this.publicationFaulted = true
+    if (this.disk.faulted && !this.publicationFaulted) this.noteFault()
+  }
+
+  /**
+   * Nothing can be saved anymore. A read, an entry check or a landing root may find that with no turn
+   * of the chain around it, so ask for one to take back what did not land.
+   */
+  private noteFault(): void {
+    this.publicationFaulted = true
+    this.faultRollbackPending = true
+    void this.runSerializedCommit(() => this.settleFault())
   }
 
   /** Entry check for a new operation: also refuses operations once release has begun. */
@@ -1325,8 +1336,8 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * After a failed barrier: return to the last durable state, as a failed in-chain commit always
-   * did. Stages written into the failed prefix can never commit on this faulted volume.
+   * After any fault: return to the last durable state, as a failed in-chain commit always did.
+   * Open stages can never commit on this faulted volume.
    */
   private rollbackIfFaulted(): void {
     if (!this.faultRollbackPending) return
@@ -1337,8 +1348,10 @@ export class DiskfsDriver implements FilesystemDriver {
     this.activeStages.clear()
   }
 
-  /** After a turn that met a fault, such as a lost disk: nothing that did not land stays readable. */
-  private async settleFailedTurn(): Promise<void> {
+  /** On the chain, after a fault such as a lost disk: nothing that did not land stays readable. */
+  private async settleFault(): Promise<void> {
+    // A reserve query can break the disk before the operation's savepoint exists.
+    this.syncDiskFault()
     if (!this.faultRollbackPending) return
     if (this.barrier) await this.whenBarrierSettled()
     this.rollbackIfFaulted()
@@ -1390,7 +1403,6 @@ export class DiskfsDriver implements FilesystemDriver {
       return result
     } catch (err) {
       this.syncDiskFault()
-      if (this.publicationFaulted) this.faultRollbackPending = true
       this.roots = savedRoots
       this.nextIno = savedNextIno
       this.nextIncarnation = savedNextInc
@@ -1428,7 +1440,7 @@ export class DiskfsDriver implements FilesystemDriver {
     const settle = () => this.gcSchedule?.runDue()
     // Runs ahead of the caller's own handler, so it reads nothing a fault took back, unless a root
     // is still being published: what it holds stays readable until that barrier settles.
-    const settleFailure = () => this.settleFailedTurn().then(settle)
+    const settleFailure = () => this.settleFault().then(settle)
     this.commitChain = res.then(settle, settleFailure)
     return res
   }
@@ -1634,8 +1646,7 @@ export class DiskfsDriver implements FilesystemDriver {
     try {
       await publishDiskfsCommitRootBarrier(this.disk, this.commitSequence, root)
     } catch (err) {
-      this.publicationFaulted = true
-      this.faultRollbackPending = true
+      this.noteFault()
       this.lostWork = true
       this.barrier = undefined
       barrier.epoch.reject(err)
