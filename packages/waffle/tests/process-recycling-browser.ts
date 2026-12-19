@@ -599,6 +599,12 @@ async function bootstrapCheckActive(
   }
 }
 
+/** What a case of many steps logs after each. The runner limits the time of a step, not of the case. */
+export const CASE_STEP_DONE = "process browser case: step done"
+function stepDone(): void {
+  console.debug(CASE_STEP_DONE)
+}
+
 function spawnRequest(job: number): SpawnRequest {
   return { executable: "fixture", argv: ["fixture"], env: {}, cwd: "/", job, fds: [] }
 }
@@ -1226,6 +1232,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
           equal(f.workers.size, 1, "remaining test-owned Workers")
           equal(directorySlots(f.root.directory), [f.root.slot], "remaining shared process slots")
           equal(directoryJobs(f.root.directory).length, 1, "remaining shared job slots")
+          stepDone()
         }
         equal(
           Array.from(f.supervisor.table.values(), (record) => record.pid),
@@ -1260,6 +1267,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
             "only the still-live shell occupies a slot",
           )
           equal(directoryJobs(f.root.directory).length, 1, "the shell's job remains live")
+          stepDone()
         }
       },
     },
