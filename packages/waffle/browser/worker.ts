@@ -21,8 +21,7 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import { prepareGraphics } from "./display/program-graphics.js"
-import type { GraphicsGuest } from "./gpu/guest.js"
+import { prepareGraphics } from "./worker/graphics.js"
 import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
@@ -512,7 +511,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const releaseGraphicsPort = captureNetworkPort(req.graphics)
   // Import/capture before executor hooks or guest entry can poison builtins.
   let boundMemory: WebAssembly.Memory | undefined
-  let graphics: GraphicsGuest | undefined
+  let graphics: Awaited<ReturnType<typeof prepareGraphics>>
   let writeDiagnostic: ((data: Uint8Array) => number) | undefined
   let pendingFinish: Promise<void> | undefined
   const finish = (result: WorkerResult): void => {
