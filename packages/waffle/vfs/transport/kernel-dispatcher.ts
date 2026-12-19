@@ -107,7 +107,7 @@ import {
 import type { LaneSupervisor } from "./supervisor.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
-import { ReleaseHandover } from "./release-handover.js"
+import { ReleaseHandover, releasesSettled } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
@@ -1035,7 +1035,7 @@ export class VfsKernelDispatcher {
     }
     switch (req.opcode) {
       case VfsOpcode.CLOSE:
-        return this.handleClose(state, req)
+        return this.handleClose(state, req, signal)
       case VfsOpcode.DUP:
         return this.handleDup(state, req)
       // I/O binds its slot at entry, as `fdget` does: a sibling that closes and reuses the number
@@ -1099,14 +1099,19 @@ export class VfsKernelDispatcher {
     }
   }
 
-  private handleClose(state: AttachedLaneState, req: RequestSnapshot): void {
+  private async handleClose(
+    state: AttachedLaneState,
+    req: RequestSnapshot,
+    signal: AbortSignal,
+  ): Promise<void> {
     const fd = Number(req.arg0)
     const expectedIncarnation = req.arg1 !== 0n ? Number(req.arg1) : undefined
     const proc = this.processTable.requireProcess(state.activeContextKey)
-    const release = proc.fds.releasing((req.flags & CloseFlag.HELD) !== 0, () =>
+    const { lane, started } = proc.fds.releasing((req.flags & CloseFlag.HELD) !== 0, () =>
       proc.fds.close(fd, expectedIncarnation),
     )
-    this.finishReleasing(state, 0n, 0, release ? [release] : [])
+    if (started.length > 0) await releasesSettled(started, signal)
+    this.finishReleasing(state, 0n, 0, lane ? [lane] : [])
   }
 
   /** Resolve the final staged slots while the page still owns the unposted doorbell. */

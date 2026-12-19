@@ -759,6 +759,12 @@ export interface DescriptorControl {
    * table never bound. Negative = -WASI errno.
    */
   adoptSlot(fd: number): AdoptedSlot | number
+  /**
+   * How this lane gives back the process's hold of a terminal endpoint another lane installed.
+   * From now on its closes and replacements of terminal slots release the hold here, before they
+   * return, when the kernel says so.
+   */
+  releaseTerminalsWith?(release: (endpointId: number) => void): void
   /** Close kernel slot `fd`, which no handle here names. False when no slot is open there. */
   closeSlot(fd: number, expectedSlotIncarnation?: number): boolean
   /**

@@ -57,7 +57,7 @@ function holdingTerminal(id: bigint, endpointId: number, installer: number) {
 
 function close(holds: EndpointHolds<FakeDescription>, description: FakeDescription): void {
   description.bound = 0
-  holds.unbound(description)
+  void holds.unbound(description)
 }
 
 describe("pipe ring holds", () => {
@@ -114,6 +114,29 @@ describe("pipe ring holds", () => {
   })
 })
 
+describe("the kernel's release of a closed end", () => {
+  test("is reported to the close that caused it", () => {
+    const { holds, hooks, description } = holding(7n)
+    description.bound = 0
+    expect(holds.unbound(description)).toBeInstanceOf(Promise)
+    expect(hooks.retired.map((r) => r.holdId)).toEqual([7n])
+  })
+
+  test("is not reported while an operation pins the end, so no close waits for that operation", () => {
+    const { holds, hooks, description } = holding(8n)
+    description.pinned = true
+    description.bound = 0
+    expect(holds.unbound(description)).toBeUndefined()
+    expect(hooks.retired.map((r) => r.holdId)).toEqual([8n])
+  })
+
+  test("is not reported for a close that leaves another slot of the end open", () => {
+    const { holds, hooks, description } = holding(9n)
+    expect(holds.unbound(description)).toBeUndefined()
+    expect(hooks.retired).toEqual([])
+  })
+})
+
 describe("terminal endpoint holds", () => {
   test("a holding lane's last close releases the terminal on that lane, and only there", () => {
     const { holds, hooks, description } = holdingTerminal(11n, 40, 1000)
@@ -136,7 +159,7 @@ describe("terminal endpoint holds", () => {
   test("a close that leaves another slot of the terminal releases nothing", () => {
     const { holds, hooks, description } = holdingTerminal(13n, 42, 1002)
     description.bound = 2
-    holds.unbound(description)
+    void holds.unbound(description)
     expect(hooks.retired).toEqual([])
     expect(hooks.ended).toEqual([])
     expect(holds.holds(description)).toBe(true)

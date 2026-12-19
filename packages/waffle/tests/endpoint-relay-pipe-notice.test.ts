@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
-import { ENOTSUP } from "../core/control/errno.js"
+import { EBADF, EIO, ENOTSUP, SUCCESS } from "../core/control/errno.js"
+import { PipeDirection } from "../core/slot-kind.js"
 import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
 import {
   blockedWindow,
   eventually,
+  PIPE_PID,
   readText,
   TEST_CAP_MS,
   tryReadA,
@@ -40,19 +42,26 @@ test(
 )
 
 test(
-  "B's last close of an end whose pipe's notice is in flight releases it once the notice arrives",
+  "B's last close of an end whose pipe's notice is in flight returns once the end is released",
   async () => {
-    await withRelayLanes(async ({ sharedFs, a, b, pipe, holdNotices, mapped, faults }) => {
+    await withRelayLanes(async (lanes) => {
+      const { sharedFs, a, b, pipe, holdNotices, releasedEnds, mapped, faults } = lanes
       const { deliver } = holdNotices()
       const { read, write, controller } = pipe()
-      // B never held the write end's ring, so the kernel maps the pipe to release A's reference.
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).errno).toBe(0)
-      await eventually(() => mapped.includes(controller.sharedHandle().id), true)
+      let answered = false
+      // B never held the write end's ring, so the kernel has the page release A's reference.
+      const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write).finally(() => {
+        answered = true
+      })
+      await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
       await blockedWindow()
+      expect(answered).toBe(false)
       expect(tryReadA(a, read)).not.toBe(0)
       deliver()
-      await eventually(() => tryReadA(a, read), 0)
-      await eventually(() => sharedFs.kernelPipeCount, 0)
+      expect((await reply).errno).toBe(0)
+      expect(tryReadA(a, read)).toBe(0)
+      expect(sharedFs.kernelPipeCount).toBe(0)
+      expect(mapped).toEqual([])
       expect(faults).toEqual([])
     })
   },
@@ -117,18 +126,25 @@ test(
 )
 
 test(
-  "a map that waits past the kernel's stop lets the pipe go",
+  "a release that waits past the kernel's stop still happens",
   async () => {
-    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, mapped, unmapped }) => {
+    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, releasedEnds, laneOfA }) => {
+      const { lane: c } = await laneOfA()
       const { deliver } = holdNotices()
       const { write, controller } = pipe()
-      const id = controller.sharedHandle().id
-      // A retirement's map is the kernel's own request, which the kernel's stop does not wait for.
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).errno).toBe(0)
-      await eventually(() => mapped.includes(id), true)
+      const reader = controller.retain(PIPE_PID, PipeDirection.READ)
+      // The kernel's stop does not wait for the page, and ends the close that does.
+      const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)
+      await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
+      // The descriptor is gone while the close still waits, whatever that close will answer.
+      expect(await c.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).toEqual({ errno: EBADF })
       await sharedFs.dispose()
+      // The stop retires the lane right after that close's reply. A thread that wakes later finds
+      // the lane gone instead of the reply.
+      expect([SUCCESS, EIO]).toContain((await reply).errno)
+      expect(reader.tryRead([new Uint8Array(1)])).not.toBe(0)
       deliver()
-      await eventually(() => unmapped.includes(id), true)
+      await eventually(() => reader.tryRead([new Uint8Array(1)]), 0)
       expect(sharedFs.kernelPipeCount).toBe(0)
     })
   },

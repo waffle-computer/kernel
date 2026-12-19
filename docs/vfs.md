@@ -275,16 +275,39 @@ uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice
 attachment port, which the image counts before the lane installs an end, so the kernel's request
 can arrive first. The request names the fs context that installed the end, and the page waits for
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
-installer of the root it was attached for. It checks each map the kernel asks for, and the
-kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
+installer of the root it was attached for. It checks each map and direct release request.
+The kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
 the next end that names the pipe asks again. While a process runs on after one of its threads
 returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
-seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
-fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
-any lane, releases the reference: the closing lane releases it itself when it installed the end and
-no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+seconds. If the notice can no longer arrive, a transfer fails with `ENOTSUP` and the page has
+no reference to release. A refused release or a lost page is reported as a fault.
+
+The last close of an end releases the process's reference. The closing lane does this itself
+when it installed the end and no operation is using it. Otherwise the kernel releases the
+reference once those operations finish.
 A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
 with one lane makes no extra request, and the kernel never maps its pipes.
+
+A close, or a `dup2` that replaces an end, returns once the end it closed is released, so every
+thread then sees the end of file, the `EPIPE` or the hangup. For an end the kernel releases, its
+reply waits for that release and for no other: a request that closes several ends starts every
+release and waits once. An end another thread is still using is the exception, as on Linux: that
+call keeps it open, and the close returns at once. The kernel releases the end shortly after that
+call returns, so for a moment a thread can still see it open. A release that fails is reported and
+the close still succeeds. A signal does not end the wait, so a close never fails with `EINTR`. The
+descriptor number is free before the close returns, so a program must never close it twice.
+
+When the page releases an end itself, the kernel acquires no mapping of the pipe. An existing kernel
+mapping keeps the pipe's buffer from [being used again](shared-memory.md) until the kernel drops it.
+
+An embedder that uses the filesystem client directly must not run a lane on the thread that answers
+the kernel's requests, which is the page's. A close there would wait for an answer that only its own
+thread can give.
+
+A terminal's hold belongs to the process, and the closing thread gives it back to the process
+owner itself, whichever thread opened the terminal. When the kernel gives it back instead, for
+example because that thread went away, it sends the release and does not wait for the process
+owner.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues
