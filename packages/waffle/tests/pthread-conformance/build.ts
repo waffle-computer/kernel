@@ -4,7 +4,7 @@ import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/de
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
@@ -15,7 +15,7 @@ import {
 import { readWasiLibcSource } from "../../../../tools/wasi-libc-install.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
-import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
+import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
 import { busyPage, signalLocks } from "./page.js"
 
 const singleton = "exit-only"
@@ -225,9 +225,32 @@ const cases = {
 type Oracle = { mode: string; code: number; stdout: number[] }
 export type Fixture = { program: string; wasm: Uint8Array<ArrayBuffer>; oracle: Oracle[] }
 
+// These five Linux oracles name their semaphore after the test and the native process ID.
+const namedOracles = new Set([
+  "posix-sem-close-3-2",
+  "posix-sem-open-15-1",
+  "posix-sem-unlink-6-1",
+  "posix-sem-unlink-7-1",
+  "posix-sem-unlink-9-1",
+])
+
+export async function oracleResult(program: string, child: OwnedCommand) {
+  // Only a settled command proves retirement. A failed cleanup must leave live resources alone.
+  const result = await child.result
+  if (
+    process.platform === "linux" &&
+    namedOracles.has(program) &&
+    (result.stopped || result.exitCode !== 0)
+  ) {
+    const name = program.slice("posix-".length).replaceAll("-", "_")
+    rmSync(`/dev/shm/sem.${name}_${child.pid}`, { force: true })
+  }
+  return result
+}
+
 async function invoke(command: string[], cwd: string, code: number, signal: AbortSignal) {
   const stdout: number[] = []
-  const result = await startOwned(command, {
+  const child = startOwned(command, {
     cwd,
     env: cThreadCompilerEnvironment(process.env),
     signal,
@@ -236,7 +259,8 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
       for (const byte of chunk) stdout.push(byte)
     },
     timeoutMs: 60_000,
-  }).result
+  })
+  const result = await oracleResult(basename(command[0]!), child)
   if (result.stopped || result.exitCode !== code)
     throw new Error(
       `${command.join(" ")} expected ${code}, got ${result.exitCode}\n${new TextDecoder().decode(Uint8Array.from(stdout))}${result.stderr}`,

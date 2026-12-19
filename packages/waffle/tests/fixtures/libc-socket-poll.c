@@ -436,9 +436,10 @@ static void listener_rows(void) {
   close(client);
 
   struct sockaddr_un name = {.sun_family = AF_UNIX};
-  static const char abstract[] = "\0libc-socket-poll-listener";
-  memcpy(name.sun_path, abstract, sizeof abstract - 1);
-  socklen_t length = offsetof(struct sockaddr_un, sun_path) + sizeof abstract - 1;
+  // An abstract name belongs to the whole machine, so it carries the process id.
+  int written =
+      snprintf(name.sun_path + 1, sizeof name.sun_path - 1, "libc-socket-poll-%d", (int)getpid());
+  socklen_t length = offsetof(struct sockaddr_un, sun_path) + 1 + written;
   server = socket(AF_UNIX, SOCK_STREAM, 0);
   if (server < 0) fail("unix socket");
   if (bind(server, (struct sockaddr *)&name, length) != 0) fail("unix bind");
