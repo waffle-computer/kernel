@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ENOTSUP } from "../core/control/errno.js"
+import { EIO, ENOTSUP, SUCCESS } from "../core/control/errno.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
 import {
@@ -136,7 +136,10 @@ test(
       const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)
       await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
       await sharedFs.dispose()
-      expect((await reply).errno).toBe(0)
+      // The stop retires the lane right after that close's reply. A thread that wakes later finds
+      // the lane gone instead of the reply.
+      expect([SUCCESS, EIO]).toContain((await reply).errno)
+      expect(reader.tryRead([new Uint8Array(1)])).not.toBe(0)
       deliver()
       await eventually(() => reader.tryRead([new Uint8Array(1)]), 0)
       expect(sharedFs.kernelPipeCount).toBe(0)
