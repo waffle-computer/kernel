@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
-import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerMessage } from "../browser/worker/contracts.js"
@@ -129,27 +128,6 @@ describe("a thread that returned", () => {
       expect(written(buffers)).toEqual([])
       await finish(command)
       expect(written(buffers)).toEqual([])
-    },
-    TEST_CAP_MS,
-  )
-
-  test(
-    "no longer holds a closed pipe's buffer, though its Worker still runs",
-    async () => {
-      const stopped = spyOn(PipeReturns.prototype, "imageStopped")
-      try {
-        const { command, worker } = await waitingThread()
-        const termination = holdTermination(worker)
-        expect(stopped).not.toHaveBeenCalled()
-        launch.images.signal(NEVER)
-        await eventually(termination.asked, true)
-        expect(stopped).toHaveBeenCalledTimes(1)
-        expect(launch.images.closed.has(worker)).toBe(false)
-        termination.release()
-        await finish(command)
-      } finally {
-        stopped.mockRestore()
-      }
     },
     TEST_CAP_MS,
   )

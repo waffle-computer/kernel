@@ -42,6 +42,7 @@ const runners = [
   "tests/threads-runtime-browser-runner.ts",
   "tests/thread-limits-browser-runner.ts",
   "tests/idle-thread-worker-browser-runner.ts",
+  "tests/thread-last-notice-browser-runner.ts",
   "tests/link-browser-runner.ts",
   "tests/display-shm-browser-runner.ts",
   "tests/guest-watch-browser-runner.ts",
