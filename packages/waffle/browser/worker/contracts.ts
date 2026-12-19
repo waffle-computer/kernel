@@ -196,10 +196,16 @@ export type RuntimeWorkerMessage =
   /** A secondary thread returned or stopped during bootstrap and released its own resources. */
   | {
       type: typeof WorkerMessageType.THREAD_RETURNED
+      launch: number
       /** The image failed before guest entry. The process goes on. */
       error?: string
       cleanupErrors?: string[]
     }
+  /**
+   * The thread's bootstrap finished its background work: nothing of that thread runs in this
+   * Worker any more, or touches what the page gave it.
+   */
+  | { type: typeof WorkerMessageType.THREAD_ENDED; launch: number }
 
 export interface RuntimeWorkerHost {
   readonly crossOriginIsolated: boolean
@@ -223,6 +229,8 @@ export interface ThreadEntry {
   readonly rooted: boolean
   readonly tid: number
   readonly startArg: number
+  /** Which of its Worker's launches this is. The Worker names it when the thread ends. */
+  readonly launch: number
 }
 
 export type WorkerResult =

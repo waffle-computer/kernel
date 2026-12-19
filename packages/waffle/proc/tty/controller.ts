@@ -11,6 +11,7 @@ import {
   EPERM,
 } from "../../core/control/errno.ts"
 import {
+  TtyReplies,
   TtyWaiterKind,
   type DrainWaiter,
   type ReadWaiter,
@@ -51,17 +52,9 @@ import {
 import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
 import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
-import { TtyRoleWord } from "./endpoint.js"
+import { encodeTtyDescriptorReply, type DecodedTtyEndpoint } from "./endpoint.js"
 
-export interface TtyEndpointDescriptor {
-  readonly slot: number
-  readonly generation: number
-  readonly endpointId: number
-  readonly role: TtyRole
-  readonly viaCtty?: boolean
-}
-
-export interface TtyTransferRecord extends TtyEndpointDescriptor {
+export interface TtyTransferRecord extends DecodedTtyEndpoint {
   readonly transferId: number
 }
 
@@ -118,13 +111,6 @@ export type TtyOpResult =
 
 const MAX_TTY_ENDPOINT_ID = 0xffff_ffff
 
-/** Byte offsets of the little-endian u32 fields of an endpoint descriptor reply. */
-const TTY_DESCRIPTOR_SLOT_OFFSET = 0
-const TTY_DESCRIPTOR_GENERATION_OFFSET = 4
-export const TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET = 8
-const TTY_DESCRIPTOR_ROLE_OFFSET = 12
-const TTY_DESCRIPTOR_BYTES = 16
-
 interface TtyPair {
   readonly slot: number
   readonly generation: number
@@ -142,9 +128,11 @@ interface TtyPair {
   masterHolds: number
   slaveHolds: number
   transferHolds: number
+  closingMaster: boolean
   termiosApplied: boolean
   wakingWaiters: boolean
   readonly waiters: TtyWaiter[]
+  readonly replies: TtyReplies
 }
 
 interface EndpointLookup {
@@ -166,22 +154,6 @@ function fail(errno: number, message: string): ProcessError {
 function encodeU32(value: number): Uint8Array {
   const out = new Uint8Array(Uint32Array.BYTES_PER_ELEMENT)
   new DataView(out.buffer).setUint32(0, value >>> 0, true)
-  return out
-}
-
-function endpointRoleWord(info: TtyEndpointDescriptor): number {
-  if (info.role === TtyRole.MASTER) return TtyRoleWord.MASTER
-  return info.viaCtty ? TtyRoleWord.CONTROLLING : TtyRoleWord.SLAVE
-}
-
-/** Encode a TTY endpoint descriptor reply payload. */
-export function encodeTtyDescriptorReply(info: TtyEndpointDescriptor): Uint8Array {
-  const out = new Uint8Array(TTY_DESCRIPTOR_BYTES)
-  const view = new DataView(out.buffer)
-  view.setUint32(TTY_DESCRIPTOR_SLOT_OFFSET, info.slot >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_GENERATION_OFFSET, info.generation >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET, info.endpointId >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_ROLE_OFFSET, endpointRoleWord(info), true)
   return out
 }
 
@@ -282,7 +254,7 @@ export class TtyController {
   }
 
   /** Allocate a new PTY master/slave slot and grant one master hold to `caller.holder`. */
-  openPtmx(caller: TtyCaller, flags: number): TtyEndpointDescriptor {
+  openPtmx(caller: TtyCaller, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty_openpt flags")
     if (this.nextEndpointId > MAX_TTY_ENDPOINT_ID - 1) {
       throw fail(ENOSPC, "TTY endpoint IDs exhausted")
@@ -308,9 +280,11 @@ export class TtyController {
       masterHolds: 0,
       slaveHolds: 0,
       transferHolds: 0,
+      closingMaster: false,
       termiosApplied: false,
       wakingWaiters: false,
       waiters: [],
+      replies: new TtyReplies(),
     }
     this.slots[slot] = pair
     this.endpoints.set(masterEndpointId, { pair, role: TtyRole.MASTER })
@@ -328,7 +302,7 @@ export class TtyController {
       readonly owner?: { readonly uid: number; readonly gid: number }
       readonly console?: boolean
     },
-  ): TtyEndpointDescriptor {
+  ): DecodedTtyEndpoint {
     const caller = options?.owner
       ? { ...HOST_TTY_CALLER, uid: options.owner.uid, gid: options.owner.gid }
       : HOST_TTY_CALLER
@@ -421,11 +395,7 @@ export class TtyController {
   }
 
   /** Open the slave peer of an already-held master endpoint (`tty_open_peer` / `TIOCGPTPEER`). */
-  openPeerByMaster(
-    caller: TtyCaller,
-    masterEndpointId: number,
-    flags: number,
-  ): TtyEndpointDescriptor {
+  openPeerByMaster(caller: TtyCaller, masterEndpointId: number, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty_open_peer flags")
     const entry = this.requireHeldEndpoint(caller.holder, masterEndpointId)
     if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "descriptor is not a PTY master")
@@ -438,7 +408,7 @@ export class TtyController {
     slot: number,
     expectedGeneration: number,
     flags: number,
-  ): TtyEndpointDescriptor {
+  ): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty open flags")
     const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
     if (!pair || pair.generation !== expectedGeneration || !pair.openable) {
@@ -462,7 +432,7 @@ export class TtyController {
   }
 
   /** Open the caller's controlling terminal (`/dev/tty`). */
-  openControllingTty(caller: TtyCaller, flags: number): TtyEndpointDescriptor {
+  openControllingTty(caller: TtyCaller, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid /dev/tty open flags")
     const pair = this.controllingPairFor(caller)
     if (!pair || !pair.openable) throw fail(ENXIO, "process has no controlling terminal")
@@ -479,7 +449,7 @@ export class TtyController {
    * another lane: `EBADF` unless the process epoch holds it. It adds no hold; the adopting lane
    * uses the epoch's.
    */
-  describeHeld(caller: TtyCaller, endpointId: number): TtyEndpointDescriptor {
+  describeHeld(caller: TtyCaller, endpointId: number): DecodedTtyEndpoint {
     const entry = this.requireHeldEndpoint(caller.holder, endpointId)
     return {
       slot: entry.pair.slot,
@@ -514,7 +484,7 @@ export class TtyController {
   }
 
   /** Adopt a transfer hold exactly once into holder `target` on admission. */
-  adoptTransfer(target: number, transferId: number): TtyEndpointDescriptor {
+  adoptTransfer(target: number, transferId: number): DecodedTtyEndpoint {
     const record = this.transfers.get(transferId)
     if (!record) throw fail(EBADF, "unknown or already-adopted TTY transfer")
     this.transfers.delete(transferId)
@@ -676,11 +646,11 @@ export class TtyController {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
       if (!this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) continue
-      if (pair.wakingWaiters) continue
+      // Last master close drives the waiters after SIGCONT and publishes after
+      // discarding unread input. A later continue must publish its own replies.
+      if (pair.wakingWaiters || pair.closingMaster) continue
       this.wakeWaiters(pair)
-      // Last master close sends SIGCONT before discarding unread input.
-      // That close publishes the final hangup state after the discard.
-      if (pair.discipline.masterOpen) this.publish(pair)
+      this.publish(pair)
     }
   }
 
@@ -1047,7 +1017,7 @@ export class TtyController {
       this.detachSessionFromPair(pair)
       pair.discipline.clearAll()
       this.slots[i] = undefined
-      this.publishCleared(i, pair.generation)
+      this.publishCleared(pair)
     }
     this.endpoints.clear()
     this.holds.clear()
@@ -1173,7 +1143,7 @@ export class TtyController {
     return { kind: "done", result: 0 }
   }
 
-  private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): TtyEndpointDescriptor {
+  private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): DecodedTtyEndpoint {
     if (!pair.openable || !pair.discipline.masterOpen)
       throw fail(ENOENT, "PTY is no longer openable")
     if (pair.locked) throw fail(EIO, "PTY slave is locked")
@@ -1442,7 +1412,7 @@ export class TtyController {
       const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
       this.deliverDisciplineSignals(pair, signals)
     }
-    waiter.park.complete(0)
+    pair.replies.add(waiter.park, 0)
     return "removed"
   }
 
@@ -1469,7 +1439,7 @@ export class TtyController {
       return "removed"
     }
     this.deliverDisciplineSignals(pair, outcome.signals)
-    waiter.park.complete(outcome.consumed)
+    pair.replies.add(waiter.park, outcome.consumed)
     return "removed"
   }
 
@@ -1497,7 +1467,7 @@ export class TtyController {
     }
     if (outcome.kind === "data") {
       this.deliverDisciplineSignals(pair, outcome.signals)
-      waiter.park.complete(outcome.bytes.byteLength, outcome.bytes)
+      pair.replies.add(waiter.park, outcome.bytes.byteLength, outcome.bytes)
       return "removed"
     }
     waiter.park.complete(-EAGAIN)
@@ -1630,6 +1600,7 @@ export class TtyController {
   private handleMasterLastClose(pair: TtyPair): void {
     pair.openable = false
     pair.pendingHostAttach = false
+    pair.closingMaster = true
     pair.discipline.onMasterClose()
     const prevSid = pair.sid
     const prevFg = pair.foregroundPgid
@@ -1641,6 +1612,7 @@ export class TtyController {
     }
     this.wakeWaiters(pair)
     pair.discipline.discardSlaveInput()
+    pair.closingMaster = false
     this.publish(pair)
   }
 
@@ -1661,7 +1633,7 @@ export class TtyController {
     this.endpoints.delete(pair.masterEndpointId)
     this.endpoints.delete(pair.slaveEndpointId)
     this.slots[pair.slot] = undefined
-    this.publishCleared(pair.slot, pair.generation)
+    this.publishCleared(pair)
   }
 
   private requireHeldEndpoint(holder: number, endpointId: number): EndpointLookup {
@@ -1680,7 +1652,7 @@ export class TtyController {
   }
 
   private publish(pair: TtyPair): void {
-    if (this.slots[pair.slot] !== pair) return
+    if (this.slots[pair.slot] !== pair) return pair.replies.complete()
     const termiosApplied = pair.termiosApplied
     pair.termiosApplied = false
     this.writer.publish(pair.slot, {
@@ -1701,12 +1673,13 @@ export class TtyController {
       masterEndpointId: pair.masterEndpointId,
       slaveEndpointId: pair.slaveEndpointId,
     })
+    pair.replies.complete()
   }
 
-  private publishCleared(slot: number, generation: number): void {
+  private publishCleared(pair: TtyPair): void {
     const dead = { readable: true, writable: false, hangup: true, nbytes: 0 }
-    this.writer.publish(slot, {
-      generation,
+    this.writer.publish(pair.slot, {
+      generation: pair.generation,
       live: false,
       openable: false,
       locked: true,
@@ -1718,5 +1691,6 @@ export class TtyController {
       masterEndpointId: 0,
       slaveEndpointId: 0,
     })
+    pair.replies.complete()
   }
 }

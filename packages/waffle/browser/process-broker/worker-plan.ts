@@ -3,6 +3,7 @@ import {
   sharedMemoryModuleDeclaration,
   type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
+import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { GroupMemoryShape } from "../../memory/charges.js"
 import {
   GroupPlan,
@@ -10,6 +11,8 @@ import {
   type ProcessPlan,
   type Ticket,
 } from "../../memory/reservations.js"
+import { preview1Launch } from "../../programs/preview1.js"
+import type { RuntimeWorkerRequest } from "../worker.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
 import type { SharedGuestImages } from "./image-records.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
@@ -157,4 +160,48 @@ function workerGroupPlan(
 ): ProcessPlan["group"] {
   if (options.memoryGroup !== "new") return options.memoryGroup ? GroupPlan.JOIN : GroupPlan.NONE
   return { create: groupShape() }
+}
+
+/**
+ * The shared memory a launch's module declares, for an image Waffle gives one. Refuses a module
+ * whose threads or shared memory its launch cannot serve.
+ */
+export function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
+  options: WorkerLaunchOptions<T>,
+): ReturnType<typeof sharedMemoryModuleDeclaration> {
+  const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
+  if (sharedMemory && options.memoryGroup) {
+    throw new Error("A shared-memory guest takes no memory group")
+  }
+  if (
+    sharedMemory &&
+    !sharedMemory.threaded &&
+    options[preview1Launch] !== true &&
+    "sharedMemory" in options.request &&
+    options.request.sharedMemory !== undefined
+  ) {
+    return undefined
+  }
+  if (sharedMemory) return sharedMemory
+  const moduleImports = WebAssembly.Module.imports(options.request.module)
+  if (
+    moduleImports.some(
+      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+    )
+  ) {
+    throw new Error("Threaded Preview 1 requires validated source bytes")
+  }
+  if (
+    options[preview1Launch] === true &&
+    !options.memoryGroup &&
+    moduleImports.some(
+      (entry) =>
+        entry.kind === "memory" &&
+        entry.module === WasmImportModule.Env &&
+        entry.name === WASM_MEMORY_NAME,
+    )
+  ) {
+    throw new Error("Shared-memory Preview 1 requires validated source bytes")
+  }
+  return undefined
 }

@@ -58,6 +58,11 @@ export interface IsolatedPageContext {
 
 const DEFAULT_DEADLINE_MS = 600_000
 
+function startTimer(expire: () => void, ms: number): () => void {
+  const timer = setTimeout(expire, ms)
+  return () => clearTimeout(timer)
+}
+
 export interface IsolatedPageRun {
   /** Logged as the JSON `resources` label and used in failure messages. */
   readonly label: string
@@ -85,6 +90,8 @@ export interface IsolatedPageRun {
   readonly parallelEngines?: boolean
   /** Stops a run that hangs, 10 minutes by default. Leave it well above the slowest passing run. */
   readonly deadlineMs?: number
+  /** Calls `expire` after `ms` and returns what cancels that: a timer, unless a test picks the moment. */
+  readonly startDeadline?: (expire: () => void, ms: number) => () => void
   /** Optional caller abort signal (in addition to SIGINT/SIGTERM/SIGHUP). */
   readonly signal?: AbortSignal
   /** Optional lifecycle override for deterministic tests; production creates one caller-owned lifecycle. */
@@ -225,7 +232,7 @@ export async function runIsolatedPages(run: IsolatedPageRun): Promise<void> {
   if (run.signal?.aborted) onExternalAbort()
   else run.signal?.addEventListener("abort", onExternalAbort, { once: true })
   const deadlineMs = run.deadlineMs ?? DEFAULT_DEADLINE_MS
-  const deadline = setTimeout(() => {
+  const cancelDeadline = (run.startDeadline ?? startTimer)(() => {
     const unfinished = Array.from(running).join(", ") || "no engine"
     console.error(
       `${run.label}: deadline of ${deadlineMs / 1000} s passed while running ${unfinished}`,
@@ -292,7 +299,7 @@ export async function runIsolatedPages(run: IsolatedPageRun): Promise<void> {
     hasCleanupError = true
     cleanupError = error
   } finally {
-    clearTimeout(deadline)
+    cancelDeadline()
     process.removeListener("SIGINT", stop)
     process.removeListener("SIGTERM", stop)
     process.removeListener("SIGHUP", stop)
