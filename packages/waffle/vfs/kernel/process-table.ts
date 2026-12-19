@@ -24,7 +24,12 @@ import {
 import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
-import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
+import {
+  ExecReservation,
+  placeSurvivors,
+  type ExecSelection,
+  type ExecSnapshot,
+} from "./exec-successor.js"
 import { requireServed } from "./endpoint-holds.js"
 import type { ProcessSemaphores } from "../shared/process-semaphores.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
@@ -450,8 +455,9 @@ export class FsContextTable {
       this.releaseCwdSnapshot(previous),
     ])
     const stagedCwd = await this.reconstructCwd(contextKey)
+    if (!child.alive) throw new VfsErrnoError(Errno.ESRCH, "Exec reservation retired")
     child.exec = { source }
-    return { slots: slots.filter((slot) => !left.has(slot.fd)), stagedCwd }
+    return { slots: placeSurvivors(child.fds, slots, left), stagedCwd }
   }
 
   /**

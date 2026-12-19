@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import type { PipeRing } from "../core/filesystem.js"
-import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
+import { RIGHT_FD_READ, RIGHT_FD_READDIR, RIGHT_FD_WRITE, RIGHT_PATH_OPEN } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { encodeBytePath } from "../vfs/bytes.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
 import {
@@ -12,7 +13,9 @@ import {
 } from "../vfs/kernel/endpoint-holds.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
 import { FsContextTable, SharedSlotTableWriter, slotTableByteLength } from "../vfs/kernel/index.js"
+import { CanonicalOfd, OfdResourceKind, type ProcessFdTable } from "../vfs/kernel/ofd.js"
 import type { StageContextResult } from "../vfs/kernel/process-table.js"
+import { FD_RIGHT_READ } from "../vfs/kernel/slot-table.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 
@@ -103,7 +106,7 @@ async function parentWithPipe(hooks: EndpointHoldHooks) {
     writeBase: RIGHT_FD_WRITE,
     rings: [ring("p", 0), ring("p", 1)],
   })
-  return { table, parent, read, write }
+  return { engine, table, parent, read, write }
 }
 
 /** Let the kernel's awaits run. */
@@ -282,6 +285,63 @@ test("exec leaves out a pipe that nothing serves", async () => {
     await table.retireContext(successor)
   }
   await expectSourceReleases(source, retired)
+})
+
+/** What a number holds: its description, grant and kernel rights. */
+function slotsOf(table: ProcessFdTable) {
+  return table
+    .listEntries()
+    .map(({ fd, ofd, grant, rights }) => ({ fd, description: ofd.id, grant, rights }))
+}
+
+// libc looks for preopens from 3 up and stops at the first free number.
+test("exec closes the gap below a preopen that an unserved pipe leaves", async () => {
+  const { hooks, reservations } = recordingHooks([])
+  const { engine, table, parent, read, write } = await parentWithPipe(hooks)
+  const directory = async (path: string) =>
+    new CanonicalOfd({
+      kind: OfdResourceKind.VFS,
+      file: await engine.openPath(
+        encodeBytePath(path),
+        { access: "read", directory: true },
+        ROOT_CALLER,
+      ),
+    })
+  const [root, other] = [await directory("/"), await directory("/")]
+  const preopen = (name: string, inheriting: bigint) => ({
+    rights: FD_RIGHT_READ,
+    grant: { base: RIGHT_PATH_OPEN, inheriting, preopen: name },
+  })
+  const plain = { rights: FD_RIGHT_READ, grant: { base: RIGHT_FD_READDIR, inheriting: 0n } }
+  parent.fds.dup2(write, 2)
+  parent.fds.dup2(read, 3)
+  parent.fds.installAt(4, root, preopen("/", RIGHT_FD_READ))
+  parent.fds.dup2(write, 5)
+  parent.fds.installAt(6, other, preopen("/other", RIGHT_FD_WRITE))
+  // Both descriptions have an ordinary alias, with a grant of its own.
+  parent.fds.installAt(7, root, { ...plain, retain: true })
+  parent.fds.dup2(read, 8)
+  parent.fds.installAt(9, other, { ...plain, retain: true })
+  const before = slotsOf(parent.fds)
+  const at = (fd: number) => before.find((slot) => slot.fd === fd)!
+
+  const listed = before.map((slot) => slot.fd)
+  const reserving = table.reserveExec(PARENT, SUCCESSOR, { fds: listed, streams: [] }, 0)
+  await withoutServer(reservations, reserving)
+  const child = table.getProcess(SUCCESSOR)!
+  child.pendingPort = undefined
+  const snapshot = await withoutServer(reservations, table.populateExec(SUCCESSOR))
+
+  expect(slotsOf(child.fds)).toEqual([{ ...at(4), fd: 3 }, { ...at(6), fd: 4 }, at(7), at(9)])
+  // The new program's Worker binds what the snapshot lists.
+  const numbers = child.fds.listEntries().map(({ fd, grant }) => ({ fd, grant }))
+  expect(snapshot?.slots.map(({ fd, grant }) => ({ fd, grant }))).toEqual(numbers)
+  expect(slotsOf(parent.fds)).toEqual(before)
+  await table.retireContext(SUCCESSOR)
+  expect([root.isClosed, other.isClosed]).toEqual([false, false])
+  for (const { fd } of before) parent.fds.close(fd)
+  await parent.fds.reclaimed()
+  expect([root.isClosed, other.isClosed]).toEqual([true, true])
 })
 
 test("a child that names a pipe that nothing serves is refused", async () => {
