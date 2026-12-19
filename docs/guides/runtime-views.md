@@ -18,12 +18,12 @@ Suppose `/reports` contains `latest.txt` and `viewer` is a Worker you started.
 The page chooses the root and the access mode before handing over the port.
 
 ```ts
-import type { RuntimeViewGrants } from "@waffle-os/runtime"
+import type { RuntimeViewGrants } from "@waffle-os/runtime";
 
-const root = await runtime.filesystem.root("/reports")
-const grants: RuntimeViewGrants = { filesystem: { root, writable: false } }
-const port = runtime.createViewPort(grants)
-viewer.postMessage({ port }, [port])
+const root = await runtime.filesystem.root("/reports");
+const grants: RuntimeViewGrants = { filesystem: { root, writable: false } };
+const port = runtime.createViewPort(grants);
+viewer.postMessage({ port }, [port]);
 ```
 
 For an iframe, send the same message and transfer list with
@@ -36,18 +36,18 @@ accepting a port in a frame. Treat the port itself as access to the grant.
 In the Worker, connect once and use paths relative to the granted directory.
 
 ```ts
-import { connectRuntimeView } from "@waffle-os/runtime"
+import { connectRuntimeView } from "@waffle-os/runtime";
 
 self.onmessage = async ({ data }) => {
-  const view = await connectRuntimeView(data.port)
+  const view = await connectRuntimeView(data.port);
   try {
-    if (!view.filesystem) throw new Error("Missing reports directory")
-    const file = await view.filesystem.readFile("latest.txt")
-    console.log(new TextDecoder().decode(file.bytes))
+    if (!view.filesystem) throw new Error("Missing reports directory");
+    const file = await view.filesystem.readFile("latest.txt");
+    console.log(new TextDecoder().decode(file.bytes));
   } finally {
-    view.disconnect()
+    view.disconnect();
   }
-}
+};
 ```
 
 The page closes its own root with `await root.close()` when the viewer
@@ -62,11 +62,11 @@ A terminal has one output reader. `shareTerminal` from `@waffle-os/runtime/works
 the page's own UI attaches to `local` instead of the terminal:
 
 ```ts
-import { shareTerminal } from "@waffle-os/runtime/workspaces"
+import { shareTerminal } from "@waffle-os/runtime/workspaces";
 
-const shell = shareTerminal(boot.console, { title: "console" })
-terminalUi.attach(shell.local)
-const port = runtime.createViewPort({ terminals: [{ terminal: shell, writable: true }] })
+const shell = shareTerminal(boot.console, { title: "console" });
+terminalUi.attach(shell.local);
+const port = runtime.createViewPort({ terminals: [{ terminal: shell, writable: true }] });
 ```
 
 - Reads of `local.output` pace the terminal, as reads of the terminal itself did. If the page
@@ -117,14 +117,15 @@ view anew: terminals it no longer grants are removed, new ones are added, and a 
 `writable` changed is removed and added again, starting over with a reset. Input, credit and
 resizes in flight for an old copy are dropped. When a view detaches, loses its grant or gets
 replaced, the PTY keeps bytes it already accepted. The share discards any unwritten suffix and
-all later input queued for that copy. `publish` sends a small
-JSON state to every follower view now and to each later one.
+all later input queued for that copy.
+
+`publish` sends a small JSON state to every follower view now and to each later one.
 
 ```ts
 presence.onChange = () => {
-  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }))
-  presence.lease?.publish({ windows: openWindows() })
-}
+  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }));
+  presence.lease?.publish({ windows: openWindows() });
+};
 ```
 
 A follower reads `presence.view`. It is defined while the page follows a leader of its own Waffle
