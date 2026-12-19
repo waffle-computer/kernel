@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.31](https://github.com/waffle-computer/wasi-libc/tree/d3273b3a76b98a8981f7e6a0d2f520c13cd57092)
+[Waffle libc 0.4.32](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -60,7 +60,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/d3273b3a76b98a8981f7e6a0d2f520c13cd57092#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -137,7 +137,8 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
 `SIGRTMIN` is 35 and `SIGRTMAX` is 64, as in musl. Signals 32 to 34 belong to libc's thread code (`SIGCANCEL` is 34): `sigaddset`, `sigdelset`, `sigaction`, `raise` and `pthread_kill` refuse them with `EINVAL`, `sigfillset` leaves them out, and libc clears them from every application signal set it passes to the kernel or returns. glibc's `SIGRTMIN` is 34, so print `SIGRTMIN` rather than compare it with a Linux value. `syscall` is declared for `_GNU_SOURCE` and `_BSD_SOURCE` and fails every number with `ENOSYS`; `<sys/syscall.h>` defines no `SYS_*` numbers.
 
 - The kernel keeps each signal's disposition, pending delivery and blocked bit (see [the host ABI](host-abi.md#signal-mask)), while `waffle-signal.c` keeps the linearizable `actions[]` table protected by `sigaction_lock` and host critical-section deferral (`RP_SIGNAL_CRITICAL_ENTER`/`EXIT`). Linking `sigaction()` or `signal()` pulls `waffle-signal-dispatch.o`, which exports `__waffle_signal_dispatch() -> i32`; stock WASI, `raise()`-only, and `abort()`-only binaries never pull that export or `runtime_proc.claim_signal`.
-- The host invokes `__waffle_signal_dispatch()` across all four delivery points (interrupted blocking imports and post-effect epilogues, `__waffle_fatal` rewriter checkpoints in CPU-bound loops, synchronous `sigprocmask`/`raise`/`kill`/`killpg`, and `sigsuspend`/`pause`). `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.
+- The host invokes `__waffle_signal_dispatch()` at [five delivery points](host-abi.md#host-driven-signal-dispatch-and-syscall-restart), including the final check as a system call returns. If libc defers an attempt while updating preopens, the local working directory, thread state or the default allocator, it retries after the outermost unlock. A signal arriving after the check may wait until the next delivery point. A threaded continuation `fork` in a handler returns `ENOSYS` before prepare callbacks run.
+- `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.
 - Handlers run with `sa_mask` and, unless `SA_NODEFER`, the signal itself blocked, after `sigaction_lock` and `criticalDepth` are released so `longjmp`/`siglongjmp` unwinds cleanly. `SA_RESETHAND` restores the default under `sigaction_lock` (preserving `SA_NOCLDSTOP`/`SA_NOCLDWAIT` on `SIGCHLD`) before calling the handler. `SA_SIGINFO` handlers receive `si_signo`, `si_code` (`SI_USER`, `CLD_*` for `SIGCHLD`, `SI_QUEUE` with the sender's `si_pid`, `si_uid` and `si_value` for `sigqueue`, `SI_TKILL` with the sender's `si_pid` and `si_uid` for `pthread_kill`, or `SI_TIMER` with `si_timerid`, `si_overrun`, and `si_value.sival_int` for POSIX timers), with no `ucontext`. `sigtimedwait` and `sigwaitinfo` report the same fields.
 - Each thread has its own mask, and the main thread's mask is the process mask. A spawned thread starts with the mask of the thread that called `pthread_create`, and its `pthread_sigmask` changes only its own mask. `pthread_create` blocks nothing around `thread-spawn`, so the new thread starts with its creator's application mask. A thread of an own-memory member keeps the member's fixed mask instead. `pthread_kill` sends to one thread, which takes the signal at its next delivery point unless its mask blocks it (see [Signal mask](host-abi.md#signal-mask)).
 - `ppoll` and `pselect` wait under their signal mask, which the kernel swaps in and out as one step with
@@ -235,3 +236,9 @@ signals, groups, fork, descriptor passing and shared mappings. Compare
 [guest imports](host-abi.md#libc-profile-imports) when rebuilding a program
 against a different sysroot. See [program staging](contributor/program-builds.md)
 for the checks on optimized output.
+
+On Linux, run `bun packages/waffle/tests/pthread-conformance/runner.ts` to compare
+pthreads in Bun, Chromium, Firefox and WebKit with native Linux. The runner builds
+`scripts/signal-locks.c` from the pinned libc source archive. On both the main
+thread and a worker it checks nested handlers, `close`, `dup2`, `dup3`, `errno`
+and a jump out of a handler. The worker also checks cancellation after `close`.

@@ -2,26 +2,29 @@ import assert from "node:assert/strict"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
+  wasiSjljCompileFlags,
+  wasiSjljLinkFlags,
   WASI_THREADS_TARGET,
 } from "../../../../tools/program-build-tools.ts"
+import { readWasiLibcSource } from "../../../../tools/wasi-libc-install.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
-import { busyPage } from "./page.js"
+import { busyPage, signalLocks } from "./page.js"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
 const threadExec = "exec"
 const signalWait = "sigwait"
 const maskedWait = "maskwait"
-/** Programs that call `pthread_exit` link libc's unwinding. */
-const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
+/** Programs that call `pthread_exit` or `siglongjmp` link libc's unwinding. */
+const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait, signalLocks]
 const cancelProbe = "cancel"
 const blockedWrites = "writes"
 const writeHandlers = "write-handlers"
@@ -29,6 +32,13 @@ const writeHandlers = "write-handlers"
 const sockets: readonly string[] = [cancelProbe, blockedWrites, writeHandlers]
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
+/** The pinned libc's own program for signals that arrive while it holds a lock. */
+const signalLocksSource = `scripts/${signalLocks}.c`
+/** It jumps out of a handler, and wraps the host call to place a signal inside `close`. */
+const signalLocksFlags: readonly string[] = Array.from<string>(wasiSjljCompileFlags).concat(
+  wasiSjljLinkFlags,
+  "-Wl,--wrap=__wasi_fd_close",
+)
 const MIB = 1024 * 1024
 /** Programs that use a named semaphore, by the call they test. */
 const semaphoreTests: Readonly<Record<string, readonly string[]>> = {
@@ -124,6 +134,7 @@ const cases = {
   [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, refused: 0 },
   [signalWait]: { wait: 0 },
   [maskedWait]: { ppoll: 0 },
+  [signalLocks]: { main: 0, worker: 0 },
   cpu: {
     idle: 0,
     busy: 0,
@@ -252,16 +263,25 @@ function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
     )
 }
 
+function sourceDirectory(program: string, scratch: string) {
+  if (program === signalLocks) return scratch
+  return program.startsWith("posix-") ? openPosix : import.meta.dir
+}
+
 async function compile(directory: string, signal: AbortSignal) {
   const target = WASI_THREADS_TARGET
   const waffle = resolve(import.meta.dir, "../..")
   const { path: sysroot } =
     developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
   const config = wasiBuildConfiguration({ root: resolve(waffle, "../.."), waffle, target, sysroot })
+  writeFileSync(
+    join(directory, signalLocks + ".c"),
+    await readWasiLibcSource(waffle, signalLocksSource),
+  )
   const fixtures: Fixture[] = []
   for (const [program, modes] of Object.entries(cases)) {
     const posix = program.startsWith("posix-")
-    const input = join(posix ? openPosix : import.meta.dir, program + ".c")
+    const input = join(sourceDirectory(program, directory), program + ".c")
     const flags = posix
       ? ["-O2", "-pthread", "-std=gnu99", "-w", "-DVERBOSE=0", input]
       : [
@@ -289,6 +309,7 @@ async function compile(directory: string, signal: AbortSignal) {
           `-Wl,--max-memory=${maximum}`,
         ],
         objects,
+        program === signalLocks ? signalLocksFlags : [],
         ["-o", wasmPath],
       ),
       directory,
