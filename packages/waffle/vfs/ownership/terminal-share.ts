@@ -4,7 +4,11 @@
  * that never holds that reader up. It is also the one place the terminal's size is decided. See
  * docs/guides/runtime-views.md.
  */
-import type { BootedTerminal, BootedTerminalReady } from "../../core/terminal-handle.js"
+import {
+  validateTerminalDimension,
+  type BootedTerminal,
+  type BootedTerminalReady,
+} from "../../core/terminal-handle.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { SharedTerminal, SharedTerminalLocal } from "../public/types.js"
 
@@ -335,7 +339,11 @@ export class TerminalShare {
       },
       reply: (bytes) => terminal.write(bytes),
       writable: () => terminal.writable(),
-      resize: (cols, rows) => this.policy.resize(leader, { cols, rows }),
+      resize: (cols, rows) =>
+        this.policy.resize(leader, {
+          cols: validateTerminalDimension(cols, "cols"),
+          rows: validateTerminalDimension(rows, "rows"),
+        }),
       close: () => terminal.close(),
       closeAndDrain: () => terminal.closeAndDrain(),
     }

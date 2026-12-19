@@ -161,6 +161,34 @@ async function fillAndWait(remote: ReturnType<typeof only>): Promise<void> {
   await remote.writable()
 }
 
+test("a rejected local resize cannot interrupt typing or teardown while a view controls size", async () => {
+  const backend = new DrivenBackend()
+  const shared = shareTerminal(boot(() => Promise.resolve(backend)))
+  const { local } = shared
+  await local.ready
+  local.resize(100, 36)
+  const join = () => portView(cleanup, { terminals: [{ terminal: shared, writable: true }] })
+  const views = await Promise.all([join(), join(), join()])
+  const active = only(views[0])
+  const other = only(views[1])
+  active.resize(78, 25)
+  active.write(enc.encode("a"))
+  await until(() => backend.typed === "a", "the follower takes size control")
+  expect(() => local.resize(0, 24)).toThrow(RangeError)
+  expect(local.write(enc.encode("X"))).toBe(1)
+  expect(backend.resizes.at(-1)).toEqual([100, 36])
+
+  active.write(enc.encode("b"))
+  await until(() => backend.typed === "aXb", "the follower takes control again")
+  expect(() => local.resize(80, 0)).toThrow(RangeError)
+  const failure = new Error("pull failed during shared use")
+  backend.fail(failure)
+  await expect(local.output.getReader().read()).rejects.toBe(failure)
+  await until(() => views.every((view) => view.terminals.length === 0), "all mirrors retire")
+  expect(other.write(enc.encode("late"))).toBe(0)
+  expect(backend.typed).toBe("aXb")
+})
+
 test("a view's input while its booted terminal closes settles quietly, and the share ends", async () => {
   const backend = new DrivenBackend()
   const terminal = boot(() => Promise.resolve(backend))
