@@ -597,6 +597,7 @@ test("a successful remote fill releases its stage and a refused fill leaves it u
   expect((await root.readFile("tool")).bytes).toEqual(bytes)
   await root.close()
   expect(() => table.get(handle)).toThrow("Unknown or released kernel object")
+  await content.abort()
 })
 
 test("a prefix materializer cannot inherit the download for an unlinked file", async () => {
