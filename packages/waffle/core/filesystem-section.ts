@@ -18,7 +18,7 @@ import {
 // Must match vfs/transport/lane-layout.ts. Core imports only vfs types, never vfs runtime code.
 const LANE_WORD_STATE = 0
 const LANE_WORD_OWNER_EPOCH = 3
-const LANE_STATE_OWNER_LOST = 4
+const LANE_STATE_OWNER_LOST = 6
 
 export function isRevoked(connection: VfsIdentity): boolean {
   const ctrl = new Int32ArrayConstructor(connection.sab, 0, 64)

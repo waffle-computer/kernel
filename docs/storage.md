@@ -15,8 +15,8 @@ root with `filesystem.storage`, `filesystem.name` and `filesystem.onBusy` (see
 ```ts
 const runtime = createRuntime({
   filesystem: { storage: "opfs", name: "project", onBusy: "wait" },
-});
-await runtime.filesystem.ready();
+})
+await runtime.filesystem.ready()
 ```
 
 `ready()` resolves once the kernel worker has mounted the root, and rejects with the startup error,
@@ -24,14 +24,14 @@ such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/ru
 codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
 `runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
-| Error                                             | Meaning                                                                                                                                                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                             |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry. |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page still used OPFS, until the browser restarts. `detail` names the path and carries the browser's error. Retrying does not help: close every tab of the site and restart the browser. |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.        |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                            |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                       |
+| Error                                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                                                                                                                                                                                 |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                                                                                                                                                                             |
+| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page was opening or creating files. `detail` names the path and carries the browser's error. Retrying does not help: clear the site's data again, which an app can do with a `Clear-Site-Data: "storage"` response from its server, and reload. |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                                                                                                                                                                                            |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                                                                                                                                                                                |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                                                                                                                                                                                           |
 
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
@@ -52,9 +52,9 @@ owner can open the workspace.
 Use the browser API to list saved projects without starting the runtime.
 
 ```ts
-import { workspaces } from "@waffle-os/runtime/workspaces";
+import { workspaces } from "@waffle-os/runtime/workspaces"
 
-const listing = await workspaces.list();
+const listing = await workspaces.list()
 ```
 
 Use `createBrowserWorkspacesApi()` to create a separate browser API.
@@ -76,7 +76,7 @@ the catalog store and the volume lease provider, plus an optional removal backen
 removal finishes on the next attempt.
 
 A removal can stop before it finishes, for example when the page closes mid-removal. The two-slot
-OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`) keeps the removed id hidden from
+OPFS workspace catalog (see [Where the files are](#where-the-files-are)) keeps the removed id hidden from
 `list()` and `open`, and its `listRecords()` read reports it as `pendingRemovals` beside the
 records. The next `list()` or `create()` finishes those removals and any abandoned drafts in the
 background, without delaying the call, under the same exclusive lock `remove` takes. A workspace
@@ -93,7 +93,7 @@ changes. For an active or deleting workspace, empty or malformed `meta` bytes fa
 permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
 fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget, again before anything
 changes. Once authorized across both catalog slots, `remove` closes
-`meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
+`meta`, deletes the volume's OPFS directory recursively, and records the
 terminal `deleted` tombstone in both slots.
 
 ## Erase a corrupt named root
@@ -104,14 +104,14 @@ reach it. When its `ready()` fails with `VfsError` code `CORRUPT_DISK`, dispose 
 in the volume is lost, so export what still matters first if you can.
 
 ```ts
-await runtime.dispose();
-await workspaces.eraseCorrupt("project");
-const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } });
+await runtime.dispose()
+await workspaces.eraseCorrupt("project")
+const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } })
 ```
 
 `eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
 Holding the lock, it opens the volume the way a boot does and deletes
-`<OPFS root>/waffle-disks/<name>` only if that open fails `CORRUPT_DISK`. That verdict comes only
+the volume's OPFS directory only if that open fails `CORRUPT_DISK`. That verdict comes only
 from what the volume holds: a superblock, record or page that fails its checks, an extent file
 that is missing or too short for a committed block, or extent files with no `meta`. A failed read
 keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
@@ -255,10 +255,10 @@ workspace since the park. Otherwise the runtime has lost its workspaces: pending
 reject with `OWNER_LOST`, the status becomes `"failed"`, and `filesystem.onOwnershipLost` receives
 an `OwnerLoss` with one of these reasons:
 
-| `reason`         | Meaning                                                                                      |
-| ---------------- | -------------------------------------------------------------------------------------------- |
-| `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked. |
-| `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.     |
+| `reason`         | Meaning                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked.                              |
+| `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.                                  |
 | `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
@@ -280,8 +280,8 @@ page compares that token on return.
 const runtime = createRuntime({
   filesystem: { storage: "opfs", name: "project" },
   workspaceOwnership: { park: "hidden" },
-});
-runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason);
+})
+runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason)
 ```
 
 A page hidden while its filesystem is still opening abandons the startup when its policy parks,
@@ -302,8 +302,8 @@ follow and start nothing until the leader goes. Join with the function that star
 runtime:
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { joinWorkspace } from "@waffle-os/runtime/workspaces";
+import { createRuntime } from "@waffle-os/runtime"
+import { joinWorkspace } from "@waffle-os/runtime/workspaces"
 
 const presence = joinWorkspace("notes", {
   async start({ signal, onStartupStage }) {
@@ -311,17 +311,17 @@ const presence = joinWorkspace("notes", {
       filesystem: { storage: "opfs", name: "notes" },
       workspaceOwnership: { onBusy: "wait", signal },
       onStartupStage,
-    });
+    })
     try {
-      await runtime.filesystem.ready();
+      await runtime.filesystem.ready()
     } catch (error) {
-      await runtime.dispose();
-      throw error;
+      await runtime.dispose()
+      throw error
     }
-    return runtime;
+    return runtime
   },
-});
-presence.onChange = (state) => render(state);
+})
+presence.onChange = (state) => render(state)
 ```
 
 Pass `signal` and `onStartupStage` through: presence aborts a start another page made moot, and
@@ -330,14 +330,14 @@ what it created before it rejects. Every page passes the same workspace name to 
 
 `presence.state.role` is one of:
 
-| `role`       | Meaning                                                                                                                                                    |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `role`       | Meaning                                                                                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, after 1 second on its first start here, else within 250 ms. `wait: "old-page"`: see below. |
-| `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
-| `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
-| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
-| `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |
-| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                       |
+| `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence.                     |
+| `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.                               |
+| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views.                 |
+| `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                                              |
+| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                                       |
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's
@@ -347,7 +347,8 @@ that runtime and joins again, following whoever replaced it.
 
 When the site's data is cleared while pages are open, presence ends on all of them with an
 `OWNER_LOST` error that asks for a reload, and calling `joinWorkspace` again in such a page ends the
-same way. Show a reload button when `presence.state.error` has that code. In Chromium, a page opened
+same way. Show a reload button when `presence.state.error` has that code. A page opened after the clear
+is not affected: it starts once the old pages have let go. In Chromium, a page opened
 after the clear waits in `"joining"` with `wait: "old-page"` while a page from before it still holds
 the workspace's files, since the browser deletes every file written since the clear when that page
 closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once
@@ -380,16 +381,16 @@ A follower can watch and type into the leader's terminals. The leader shares eac
 with `shareTerminal` and attaches its own UI to `local`. On each new lease it serves its followers:
 
 ```ts
-import { joinWorkspace, shareTerminal } from "@waffle-os/runtime/workspaces";
+import { joinWorkspace, shareTerminal } from "@waffle-os/runtime/workspaces"
 
-const shell = shareTerminal(boot.console, { title: "console" });
-terminalUi.attach(shell.local);
+const shell = shareTerminal(boot.console, { title: "console" })
+terminalUi.attach(shell.local)
 
 presence.onChange = () => {
-  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }));
-  presence.lease?.publish({ windows: openWindows() });
-  if (presence.view) showFollowerTerminals(presence.view);
-};
+  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }))
+  presence.lease?.publish({ windows: openWindows() })
+  if (presence.view) showFollowerTerminals(presence.view)
+}
 ```
 
 A follower's `presence.view` lists the leader's terminals in `terminals` and reports changes to
@@ -401,6 +402,25 @@ again with a fresh reset once the leader is back and the page is shown. A lease'
 lease. Call `serve` again on the new lease after the leader resumes from a park. See
 [runtime views](guides/runtime-views.md) for flow control and the size policy.
 
+## Where the files are
+
+A site's volumes are in the OPFS directory `waffle-disks-<suffix>`, one directory per workspace, and
+the two catalog slots are in `waffle-workspace-catalog-<suffix>`. The suffix is random. The first
+page that needs storage chooses it, and every page finds it by listing the OPFS root. Storage made
+by an earlier Waffle has no suffix and stays where it is, until a clear. Error details name the full
+path, such as `waffle-disks-<suffix>/<workspace>/meta`.
+
+Once the site's data is cleared there is nothing to find, so the next page chooses a new suffix and
+opens no path that was used before the clear. In Chromium, a sync access handle that was open during
+a clear of the site's files can leave its path locked until the browser restarts, even after every
+page has closed. No later file has that path.
+
+Once there is storage with a suffix, every page of this version uses only that. If the site goes back
+to an earlier Waffle, or a page still runs one, that page saves under the names without a suffix, and
+its work is hidden once the site updates again. The files stay until the site's data is cleared. So
+does a directory with a suffix that a page left behind with files in it. See
+[ADR 011](adr/011-opfs-workspaces.md#storage-root).
+
 ## Storage cleared under a live runtime
 
 Clearing the site's data deletes a workspace's OPFS files while its runtime still holds them open.
@@ -411,7 +431,9 @@ a file in the volume directory, and when a request fails.
 
 The check reads `meta` through the handle the volume opened it with. Chromium, Firefox and WebKit
 locate a file handle by its path, so that read fails with `NotFoundError` once nothing is at the
-path, and otherwise reads whatever file is there now. The worker keeps every byte `meta` holds in
+path, and otherwise reads whatever file is there now. Firefox and WebKit also close the volume's
+sync handles when they clear the site's data, and a `meta` handle the browser closed counts as gone
+storage at once. The worker keeps every byte `meta` holds in
 memory, as it read it at open and wrote it since, and the file is the volume's own only while it
 holds exactly those bytes. A `meta` removed and created again, restored from a backup, or left
 empty therefore counts as another file, even though `isSameEntry` compares paths and calls it the
@@ -425,19 +447,25 @@ error. The volume stops its OPFS I/O Worker, whose exit frees its handles, and r
 lock. Writes since the last
 checkpoint are lost. Reload the page and create a new runtime, which formats a fresh workspace.
 
+A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
+storage each time the window gets the focus, as it does when the user comes back from the browser's
+settings, its site information or the developer tools.
+
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
 Chromium profile on disk keeps the deleted files open, and writes and flushes through the old
 handles still succeed. The check at the next checkpoint, or at the next file the volume opens,
 reports `storage-lost`. In an off-the-record Chromium profile, writes through the old handles fail
-with `InvalidStateError`, and the failed write reports `storage-lost`. Firefox and WebKit offer no
-way to automate Clear site data, so their behavior there is untested. The check runs on every
-engine.
+with `InvalidStateError`, and the failed write reports `storage-lost`. The check runs on every
+engine. Tests clear the site under open pages in all three engines with a `Clear-Site-Data` response
+header, and in Chromium also the way the developer tools do. Nothing automates the clearing dialogs
+of Firefox and Safari, so those are untested.
 
 After Chromium clears every storage type, a create, a sync handle open or a removal through a
 handle from before the clear fails with `NotFoundError`, and it also breaks OPFS for the whole
-site until the browser restarts: every directory create after it waits about 12 seconds and then
-fails with `InvalidStateError`. The volume therefore checks its storage before each of these
+site: every directory create after it waits about 12 seconds and then fails with
+`InvalidStateError`. Reloading or removing the files does not end that. Clearing the site's data once
+more does, in any of the ways above, and so does restarting the browser. The volume therefore checks its storage before each of these
 calls, including each retry while it waits for a file another handle holds, and the open waiting
 for `meta` stops once `meta` is gone. `workspaces.remove` and `eraseCorrupt`, while they wait for a
 volume's files, look its directory up again from a fresh OPFS root before each retry, and a volume
@@ -445,8 +473,15 @@ the clear took counts as removed. A workspace catalog operation that waits for a
 slot stops the same way once the slot is gone and rejects with `OWNER_LOST`, and
 `STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose
 own code keeps such a handle across the clear, or a clear that lands between a check and its call,
-can still break the site. A runtime that opens in a broken site fails with `VfsError` code
+can still break the site. With a page that created, wrote and removed files without a pause, 16 of 60
+clears did. A runtime that opens in a broken site fails with `VfsError` code
 `STORAGE_RESTART_REQUIRED`.
+
+Firefox does not finish a clear while a Worker of the site waits for a file to open, and that open
+never returns. Until the Worker stops, pages cannot reach the site's OPFS. A check that finds the
+`meta` handle closed does not wait for the volume's other requests, so the page that blocks the
+clear lets go once its window gets the focus or another tab asks who leads. A page that is parking
+checks every second while it waits for a commit. Reloading or closing the page also ends it.
 
 Chromium also splits Web Locks when it clears every storage type: code that ran before the clear
 and Workers started after it see different locks. A runtime the same page creates after such a
@@ -481,8 +516,8 @@ carry the disk, not the catalog row: `import` starts the new workspace at `{}`, 
 data you need separately.
 
 ```ts
-const info = await workspaces.create({ name: "notes", metadata: { title: "Notes" } });
-await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVersion: 1 });
+const info = await workspaces.create({ name: "notes", metadata: { title: "Notes" } })
+await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVersion: 1 })
 ```
 
 ## Mounting catalog workspaces
@@ -503,9 +538,9 @@ or storage unavailability to the kernel.
 filesystem worker failure, `list()` throws the same error that mount operations reject with.
 
 ```ts
-const { id } = await workspaces.create({ name: "project" });
-const runtime = createRuntime({ mounts: [{ at: "/", type: "diskfs", workspace: id }] });
-await runtime.filesystem.ready();
+const { id } = await workspaces.create({ name: "project" })
+const runtime = createRuntime({ mounts: [{ at: "/", type: "diskfs", workspace: id }] })
+await runtime.filesystem.ready()
 ```
 
 ## Archives
