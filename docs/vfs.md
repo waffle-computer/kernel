@@ -84,16 +84,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -275,15 +275,15 @@ can arrive first. The request names the fs context that installed the end, and t
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
 installer of the root it was attached for. It checks each map the kernel asks for, and the
 kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. While a process runs on without one of its images, after a
-thread returned or during an exec, the page ends that image's Worker only once its counted notices
-arrived, or after 60 seconds. A pipe whose notice can no longer arrive
-is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
-reported. The process's last close of an end, from any lane, releases the reference: the
-closing lane releases it itself when it installed the end and no operation is still using it, and
-the kernel releases it otherwise, once those operations finish. A closing lane that goes away before
-it reads the reply leaves the release to the kernel. A process with one lane makes no extra
-request, and the kernel never maps its pipes.
+the next end that names the pipe asks again. While a process runs on without one of its images,
+after a thread returned or during an exec, the page ends that image's Worker only once its counted
+notices arrived, or after 60 seconds. A pipe whose notice can no longer arrive is answered with
+nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is reported. The
+process's last close of an end, from any lane, releases the reference: the closing lane releases
+it itself when it installed the end and no operation is still using it, and the kernel releases it
+otherwise, once those operations finish. A closing lane that goes away before it reads the reply
+leaves the release to the kernel. A process with one lane makes no extra request, and the kernel
+never maps its pipes.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues
@@ -411,14 +411,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts
