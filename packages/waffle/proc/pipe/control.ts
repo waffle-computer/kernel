@@ -30,6 +30,7 @@ export const PipeControl = objectFreeze({
 })
 /** Which owner can release this particular reference, shared by every imported proxy. */
 export const PipeLifetime = objectFreeze({ OPEN: 0, CLOSED: 1, KERNEL: 2 } as const)
+export type PipeLifetimeState = (typeof PipeLifetime)[keyof typeof PipeLifetime]
 /** Whether a writer has a reader: one that is live, one whose slot is still being set up, or none. */
 export const PipeReaders = objectFreeze({ LIVE: 0, PENDING: 1, GONE: 2 } as const)
 export type PipeReaders = (typeof PipeReaders)[keyof typeof PipeReaders]

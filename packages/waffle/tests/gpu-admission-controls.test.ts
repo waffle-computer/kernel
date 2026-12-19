@@ -430,6 +430,9 @@ test("selected holders and every owned resource must physically retire with exac
     value.phases[6]!.before.heapBytes++
   }, /service heap credit/)
   rejects((value) => {
+    value.phases[6]!.before.owners[1]!.replayBusy = true
+  }, /credit compared while a connection held a command/)
+  rejects((value) => {
     value.peerExit.snapshot.holders[0]!.shape.length = 0
   }, /monotonic debt/)
   rejects((value) => {
@@ -507,6 +510,19 @@ test("no unowned native producer or extra final open can hide outside the cohort
   rejects((value) => {
     value.phases[2]!.service.attempts.at(-1)!.beforeHeap++
   }, /service cap or refusal/)
+})
+test("a refused open must leave no charge, whatever another connection holds at the time", () => {
+  rejects((value) => {
+    value.phases[2]!.service.attempts.at(-1)!.afterHeap++
+  }, /service cap or refusal/)
+  const value = proof()
+  const services = value.phases.flatMap((phase) => [phase.before, phase.service])
+  for (const refused of services.concat([value.final]).flatMap((service) => service.attempts)) {
+    if (refused.status !== -48) continue
+    refused.beforeHeap += 24
+    refused.afterHeap += 24
+  }
+  expect(validateAdmissionResult(value)).toMatchObject({ hardwareQualified: false })
 })
 test("recovery must retain its actual new compiled guest pixels", () => {
   rejects((value) => {

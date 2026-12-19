@@ -122,6 +122,28 @@ test("a directory a cleared page brought back is neither used nor in the way", a
   expect((await findStorageRoot(CONTEXT))?.disks).toBe(root.disks)
 })
 
+test.each([
+  ["no storage", []],
+  ["volumes without a suffix", [DISKFS_OPFS_ROOT]],
+  ["a catalog without a suffix", [WORKSPACE_CATALOG_DIR]],
+] as const)(
+  "beside %s, an open file in a directory a cleared page brought back blocks nobody",
+  async (_, plain) => {
+    const left = `${DISKFS_OPFS_ROOT}-left`
+    for (const name of [...plain, left]) storage.opfs.addDirectory(name)
+    storage.opfs.peekDirectory(left)!.addDirectory("volume")
+    const volume = storage.opfs.peekDirectory(left)!.peekDirectory("volume")!
+    const file = await volume.getFileHandle("meta", { create: true })
+    const held = await file.createSyncAccessHandle()
+    const { disks } = await ensureStorageRoot(CONTEXT)
+    expect(disks).toMatch(plain.length > 0 ? DISKFS_OPFS_ROOT : SUFFIXED)
+    expect(disks).not.toBe(left)
+    expect((await findStorageRoot(CONTEXT))?.disks).toBe(disks)
+    expect(volume.hasFile("meta")).toBe(true)
+    held.close()
+  },
+)
+
 test("an election that never succeeds ends with the browser's error", async () => {
   storage.hooks.onGetFile = () => {
     throw new DOMException("no luck", "UnknownError")
