@@ -167,10 +167,13 @@ test("a follower that attaches before the leader serves waits, and hears the lea
 test("parking the leader revokes its followers' views", async () => {
   const origin = world()
   const leader = origin.open("a", { park: StorageParkPolicy.Hidden })
-  await serving(leader)
+  const { terminal } = await serving(leader)
   const follower = origin.open("b")
   await follows(follower, leader)
   const remote = await attached(follower)
+  terminal.open(1)
+  remote.write(enc.encode("AB"))
+  await until(() => terminal.waitingWriters === 1, "the follower blocks after A")
   const lists: number[] = []
   viewOf(follower).onTerminalsChange = (list) => lists.push(list.length)
 
@@ -180,11 +183,13 @@ test("parking the leader revokes its followers' views", async () => {
     "the leader revokes for park",
   )
   await until(() => lists.includes(0), "the follower's view loses the terminal")
+  terminal.open()
   // The output it had queued is still read, then the output ends.
   const reader = remote.output.getReader()
   let next = await reader.read()
   while (!next.done) next = await reader.read()
   expect(next.done).toBe(true)
+  expect(terminal.typed).toBe("A")
 })
 
 test("a leader superseded while it serves revokes its followers' views", async () => {

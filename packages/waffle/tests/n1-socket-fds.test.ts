@@ -1677,7 +1677,14 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
         preopen?: string
       }[] = []
       const execResources: unknown[] = []
-      exportExactExecBindings(execPlan.entries, codec, 1, execBindings, execResources)
+      exportExactExecBindings(
+        parentWasi.descriptors,
+        execPlan.entries,
+        codec,
+        1,
+        execBindings,
+        execResources,
+      )
 
       const sourceTransport = {
         ...createWorkerProcessTransport({ identity: allocator.buffer, capacity: 8 }),
@@ -1704,7 +1711,8 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
       expect(await publishAndAwait(exactPlan.request)).toBe(-ProcessErrno.BADF)
       expect(launches.length).toBe(1)
 
-      // 5. Same-OFD dup2 substitution after capture: both exact posix_spawn and exact ExecStaging refuse!
+      // 5. Same-OFD dup2 substitution after capture: exact posix_spawn refuses. An exact exec takes
+      // what each slot holds at its snapshot, so the replaced slots reach the successor.
       const exactPlan2 = ownerClient.ownerRequest(ownerRoot.pid, {
         executable: "/bin/child",
         argv: ["/bin/child"],
@@ -1718,14 +1726,25 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
       const peer2 = parentFs.client.dupSync(s2!.fd)
       parentFs.client.dup2Sync(peer2, s2!.fd)
       expect(await publishAndAwait(exactPlan2.request)).toBe(-ProcessErrno.BADF)
-      const badExecTransport = {
+      const replacedTransport = {
         ...createWorkerProcessTransport({ identity: allocator.buffer, capacity: 8 }),
-        bindings: execBindings,
+        bindings: execBindings.map((binding) => ({ ...binding })),
         exactDescriptors: true,
       }
-      await expect(
-        staging.reserve(badExecTransport, sourceTransport, execResources, () => true),
-      ).rejects.toThrow()
+      const stagedReplaced = await staging.reserve(
+        replacedTransport,
+        sourceTransport,
+        execResources,
+        () => true,
+      )
+      await stagedReplaced.populate()
+      for (const fd of [fd1, fd2]) {
+        const slot = replacedTransport.bindings.find((binding) => binding.fd === fd)
+        expect(slot && isSocketKernelFdToken(replacedTransport.resources[slot.reference])).toBe(
+          true,
+        )
+      }
+      await staging.discard(replacedTransport)
 
       parentFs.client.closeFdSync(peer2)
       parentFs.client.closeFdSync(sSub!.fd)

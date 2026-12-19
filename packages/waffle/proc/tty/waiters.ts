@@ -52,3 +52,27 @@ export interface DrainWaiter {
 }
 
 export type TtyWaiter = ReadWaiter | WriteWaiter | DrainWaiter
+
+interface TtyReply {
+  readonly park: TtyParkContext
+  readonly result: number
+  readonly payload: Uint8Array | undefined
+}
+
+/** Keep successful calls claimed until the terminal publishes their effects.
+ * A guest can poll from another thread as soon as its reply is visible. */
+export class TtyReplies {
+  private pending: TtyReply[] = []
+
+  add(park: TtyParkContext, result: number, payload?: Uint8Array): void {
+    this.pending.push({ park, result, payload })
+  }
+
+  complete(): void {
+    if (this.pending.length === 0) return
+    // A callback can close the terminal and publish again.
+    const replies = this.pending
+    this.pending = []
+    for (const reply of replies) reply.park.complete(reply.result, reply.payload)
+  }
+}

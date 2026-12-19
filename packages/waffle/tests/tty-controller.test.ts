@@ -1,3 +1,6 @@
+import { EpollCtlOp, EpollEventFlag } from "../core/wasi/event-fd-constants.js"
+import { createEpollState, EpollRegistry } from "../vfs/kernel/epoll.js"
+import { CanonicalOfd, OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { describe, expect, test } from "bun:test"
 import {
@@ -20,7 +23,12 @@ import { describeResource, DescriptorTable } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { ProcessABI } from "../proc/abi.js"
-import { allocateOwnerRequestArea, OwnerLaneView, OwnerRequestLane } from "../proc/owner/lane.js"
+import {
+  allocateOwnerRequestArea,
+  OWNER_DOORBELL_BYTES,
+  OwnerLaneView,
+  OwnerRequestLane,
+} from "../proc/owner/lane.js"
 import {
   encodeOwnerTtyClose,
   encodeOwnerTtyIoctl,
@@ -340,6 +348,145 @@ function flowPair(hooks?: ControllerHooks) {
   }
   return { controller, table, c, m, s, t, apply, input, parkWrite }
 }
+
+test("a delayed setter publishes a newly readable line before returning", async () => {
+  await checkFirstPoll(false)
+})
+
+test("a delayed setter repeats an already collected input edge before returning", async () => {
+  await checkFirstPoll(true)
+})
+
+async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
+  const { controller, table, c, m, s, t, input } = flowPair()
+  const caller = { contextKey: 1, pid: c.pid, isMainClaim: true }
+  const registry = new EpollRegistry({ ttyTables: new Map([[caller.contextKey, table]]) })
+  const state = createEpollState(0)
+  const epOfd = new CanonicalOfd({ kind: OfdResourceKind.EPOLL, state })
+  registry.bindEpollOfd(epOfd)
+  const targetOfd = new CanonicalOfd({
+    kind: OfdResourceKind.TTY,
+    endpointId: s.endpointId,
+    role: s.role,
+  })
+  const poll = () => registry.evaluate(state, caller, 1, true).events.length
+  try {
+    await registry.ctl({
+      epOfd,
+      targetOfd,
+      targetFd: 3,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLET,
+      data: 1n,
+      caller,
+      fds: new ProcessFdTable(undefined, { lockOwnerPid: c.pid }),
+    })
+    // Consume the first edge for a complete line but leave the bytes unread.
+    input(alreadyReadable ? "x\n" : "x")
+    expect(poll()).toBe(Number(alreadyReadable))
+    expect(poll()).toBe(0)
+    t.lflag &= ~TermiosLFlag.ICANON
+    const payload = new Uint8Array(TERMIOS_BYTES)
+    encodeTermios(t, payload)
+    const area = allocateOwnerRequestArea()
+    const guest = new OwnerRequestLane(area, new SharedArrayBuffer(OWNER_DOORBELL_BYTES))
+    const owner = new OwnerLaneView(area)
+    const id = guest.publish(encodeOwnerTtyIoctl(s.endpointId, TtyIoctl.TCSETSW, 0, payload))
+    expect(owner.claim()).toBeDefined()
+    let events: number | undefined
+    const park: TtyParkContext = {
+      onPark: () => owner.park(id),
+      tryClaim: () => owner.claimParked(id),
+      complete(result) {
+        owner.complete(id, result)
+        // Run the guest and filesystem before the owner gets another instruction.
+        expect(guest.result(id)).toBe(0)
+        events = poll()
+      },
+    }
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, payload, park)).toEqual({
+      kind: "parked",
+    })
+    const echo = alreadyReadable ? "x\r\n" : "x"
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode(echo) })
+    expect([events, poll()]).toEqual([1, 0])
+  } finally {
+    registry.releaseOfd(targetOfd)
+    registry.releaseOfd(epOfd)
+    controller.dispose()
+  }
+}
+
+test("a setter resumed after master close still gets its reply", () => {
+  let stopped = false
+  const { controller, c, m, input, apply } = flowPair({ isCallerStopped: () => stopped })
+  input("x")
+  const setter = makeParkHarness()
+  expect(apply(TtyIoctl.TCSETSW, setter.park)).toEqual({ kind: "parked" })
+  stopped = true
+  controller.closeHold(c.holder, m.endpointId)
+  expect(setter.completed).toBeUndefined()
+  stopped = false
+  controller.onProcessContinued(c.logicalPid, new Set())
+  expect(setter.completed?.result).toBe(0)
+  expect(controller.parkedWaiterCount).toBe(0)
+  controller.dispose()
+})
+
+test("freeing the terminal during a waiter pass answers each claimed setter once", () => {
+  const { controller, c, m, input, apply } = flowPair()
+  input("x")
+  const replies: number[] = []
+  const first = makeParkHarness()
+  const second = makeParkHarness()
+  const park: TtyParkContext = {
+    ...second.park,
+    tryClaim() {
+      if (!second.park.tryClaim()) return false
+      controller.dispose()
+      return true
+    },
+    complete(result) {
+      replies.push(result)
+    },
+  }
+  expect(apply(TtyIoctl.TCSETSW, first.park).kind).toBe("parked")
+  expect(apply(TtyIoctl.TCSETSW, park).kind).toBe("parked")
+  expect(controller.read(c, m.endpointId, 1, true)).toMatchObject({ result: 1 })
+  expect(first.completed?.result).toBe(0)
+  expect(replies).toEqual([0])
+  expect(controller.liveCount).toBe(0)
+})
+
+test("a parked read sees the remaining line and a parked write sees its output at completion", () => {
+  const { controller, table, c, s, t, apply, input } = flowPair()
+  t.lflag &= ~TermiosLFlag.ECHO
+  apply(TtyIoctl.TCSETS)
+  const replies: number[] = []
+  const park: TtyParkContext = {
+    onPark() {},
+    tryClaim: () => true,
+    complete(result, payload) {
+      replies.push(result)
+      const slot = table.readSlot(s.slot)
+      if (payload) {
+        expect(payload).toEqual(enc.encode("a\n"))
+        expect(slot.slave.nbytes).toBe(2)
+        return
+      }
+      expect(slot.master.nbytes).toBe(1)
+    },
+  }
+  expect(controller.read(c, s.endpointId, 8, false, park)).toEqual({ kind: "parked" })
+  input("a\nb\n")
+  input("\x13")
+  expect(controller.write(c, s.endpointId, enc.encode("x"), false, park)).toEqual({
+    kind: "parked",
+  })
+  input("\x11")
+  expect(replies).toEqual([2, 1])
+  controller.dispose()
+})
 
 describe("IXON writer admission and master visibility", () => {
   test.each(["start", "clear", "close"])(
