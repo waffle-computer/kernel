@@ -7,10 +7,13 @@ interface ExecProgram {
   readonly cwd: string
 }
 
-/** The search for a program that goes on after its exec was withdrawn. */
-interface KeptDownload {
-  readonly program: ExecProgram
-  release(): void
+/** One exec's search for its program, which can go on after the exec was withdrawn. */
+interface ProgramSearch {
+  readonly request: ExecProgram
+  /** False if the search has already ended. */
+  keepDownload(): boolean
+  /** Ends a search that was kept. */
+  releaseDownload(): void
 }
 
 const { isSafeInteger } = Number
@@ -31,7 +34,7 @@ function sameProgram(left: ExecProgram, right: ExecProgram): boolean {
  * call lets go of its download when it returns, also when its handler leaves by an exception.
  */
 export class KeptDownloads {
-  private readonly downloads = new Map<string, KeptDownload>()
+  private readonly downloads = new Map<string, ProgramSearch>()
 
   /**
    * `call` asks again. A handler may have changed what it asks for, and then nobody wants the old
@@ -39,33 +42,40 @@ export class KeptDownloads {
    */
   attempt(call: string, program: ExecProgram): void {
     const kept = this.downloads.get(call)
-    if (kept && !sameProgram(kept.program, program)) this.release(call)
+    if (kept && !sameProgram(kept.request, program)) this.release(call)
   }
 
   /**
-   * Keep the search of `call` running, if `keepDownload` can. It returns what ends that search. A
-   * download from an earlier attempt covers this one.
+   * Keep the search of `call` running, unless it has ended. A download from an earlier attempt covers
+   * this one.
    */
-  keep(call: string, program: ExecProgram, keepDownload: () => (() => void) | undefined): void {
+  keep(call: string, search: ProgramSearch): void {
     // Handlers nest only so deep. A guest that never lets go must not collect downloads here.
     if (this.downloads.has(call) || this.downloads.size > MAX_SIGNAL_NESTING) return
-    const release = keepDownload()
-    if (release) this.downloads.set(call, { program, release })
+    if (search.keepDownload()) this.downloads.set(call, search)
   }
 
   /**
-   * The search for the program of `call` has ended. The file can arrive before the page is done with
-   * the download, for example while it installs more files, so the download ends by itself.
+   * `call` found its program. The file can arrive before the page is done with the download, for
+   * example while it installs more files, so the download ends by itself.
    */
-  settle(call: string): void {
+  found(call: string): void {
     this.downloads.delete(call)
+  }
+
+  /**
+   * A search that was kept for `call` has ended. The call may have found its program since, asked for
+   * another one and kept the download of that one, which must stay within its reach.
+   */
+  ended(call: string, search: ProgramSearch): void {
+    if (this.downloads.get(call) === search) this.downloads.delete(call)
   }
 
   /** `call` returned, so it no longer waits for its program. */
   release(call: string): void {
     const kept = this.downloads.get(call)
     this.downloads.delete(call)
-    kept?.release()
+    kept?.releaseDownload()
   }
 
   /** No call of the process returns any more. `committed` is the program that replaces it, if any. */
@@ -73,7 +83,7 @@ export class KeptDownloads {
     const ended = Array.from(this.downloads.values())
     this.downloads.clear()
     for (const kept of ended)
-      if (!committed || !sameProgram(kept.program, committed)) kept.release()
+      if (!committed || !sameProgram(kept.request, committed)) kept.releaseDownload()
   }
 }
 
