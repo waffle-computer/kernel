@@ -5,9 +5,11 @@ import {
   parseSource,
   reportOverflowCatches,
 } from "./overflow-catches/scan.ts"
-import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 
 // No `catch` in a guest Worker may keep a stack overflow, or the guest would run on after it.
+
+/** Only a hang gets here: the test reads the whole guest Worker once for each lost line. */
+const REMOVAL_TEST_CAP_MS = 180_000
 
 const sources = await guestWorkerSources()
 
@@ -44,11 +46,14 @@ const ALSO_LEAVES: readonly (readonly [string, string, string])[] = [
   ["vfs/transport/lane-use.ts", "if (isStackExhaustion(error)) return true", "keeps the lane shut"],
 ]
 
+const RETHROW =
+  "function rethrowStackExhaustion(error) { if (isStackExhaustion(error)) throw error }"
+
 const keeps = (body: string, helpers = "") =>
   catchesKeepingOverflow([
     parseSource(
       "fixture.ts",
-      `${helpers}\nfunction call() { try { run() } catch (error) { ${body} } }`,
+      `class ProcessError extends Error {}\n${helpers}\nfunction call() { try { run() } catch (error) { ${body} } }`,
     ),
   ]).length > 0
 
@@ -70,7 +75,7 @@ test(
     )
     expect(rethrows.length).toBeGreaterThan(ALSO_LEAVES.length)
   },
-  TEST_CAP_MS,
+  REMOVAL_TEST_CAP_MS,
 )
 
 for (const body of [
@@ -87,6 +92,12 @@ for (const body of [
   "if (error instanceof RangeError) return -EMFILE; throw error",
   "if (error instanceof Error) return -EIO; throw error",
   "if (error instanceof type) return -EIO; throw error",
+  "if (error instanceof InternalError) return -1; throw error",
+  "const Failure = RangeError; if (error instanceof Failure) return -1; throw error",
+  "enabled && rethrowStackExhaustion(error); return -1",
+  "enabled || rethrowStackExhaustion(error); return -1",
+  "enabled ?? rethrowStackExhaustion(error); return -1",
+  "host?.rethrowStackExhaustion(error); return -1",
   "for (const entry of entries) { return 1 } throw error",
   "while (ready()) { if (done) return 1 } throw error",
   "for (const entry of entries) throw error",
@@ -94,8 +105,12 @@ for (const body of [
   "out: { break out } throw error",
   "error = other; throw error",
   "{ const error = other; throw error }",
+  "{ const { error } = other; throw error }",
+  "[error] = [other]; throw error",
+  "({ reason: error } = other); throw error",
+  "for (error of errors) cleanup(); throw error",
 ])
-  test(`notices: ${body}`, () => expect(keeps(body)).toBe(true))
+  test(`notices: ${body}`, () => expect(keeps(body, RETHROW)).toBe(true))
 
 for (const body of [
   "throw error",
@@ -107,11 +122,13 @@ for (const body of [
   "throw exit.leave(error)",
   "for (const entry of entries) entry.close(); throw error",
   "return passes(error)",
+  "rethrowStackExhaustion(error) || cleanup(); return -EIO",
+  "[last] = [error]; throw error",
 ])
   test(`accepts: ${body}`, () => {
     const passes =
       "function passes(reason) { if (isStackExhaustion(reason)) throw reason; return 1 }"
-    expect(keeps(body, passes)).toBe(false)
+    expect(keeps(body, `${RETHROW}\n${passes}`)).toBe(false)
   })
 
 test("a catch without a variable is noticed, and a renamed import is followed", () => {

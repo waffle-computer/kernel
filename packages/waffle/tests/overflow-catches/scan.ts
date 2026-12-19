@@ -28,19 +28,12 @@ const given: ReadonlyMap<string, (typeof Given)[keyof typeof Given]> = new Map([
 /** Functions that ask whether their first argument is an instance of their second one. */
 const instanceChecks: ReadonlySet<string> = new Set(["isInstance", "errorInstance"])
 /**
- * Classes that a stack overflow can be an instance of: a `RangeError` in JavaScriptCore and V8, an
- * `InternalError` in SpiderMonkey. It also looks like a failed allocation, so nothing is taken for
- * granted about `isFailedAllocation` either.
+ * The engines' own classes that a stack overflow is never an instance of. The runtime's own classes
+ * count too. Nothing is taken for granted about any other name: it can be a `RangeError`, which
+ * JavaScriptCore and V8 throw, or an `InternalError`, which SpiderMonkey throws. An overflow also
+ * looks like a failed allocation, so nothing is taken for granted about `isFailedAllocation` either.
  */
-const overflowClasses: ReadonlySet<string> = new Set([
-  "RangeError",
-  "RangeErrorConstructor",
-  "Error",
-  "ErrorConstructor",
-  "Object",
-])
-/** A class by its name. Anything else, such as a parameter, could be one of `overflowClasses`. */
-const CLASS_NAME = /^(?:WebAssembly\.)?[A-Z]\w*$/
+const otherClasses: ReadonlySet<string> = new Set(["DOMException", "TypeError"])
 
 /** What a piece of code does with a stack overflow. */
 const Path = { LEAVES: "leaves", STAYS: "stays", GOES_ON: "goes on" } as const
@@ -56,6 +49,7 @@ class Functions {
   readonly throwing = new Set<string>()
   /** What a function that only returns a condition answers for such an argument. */
   readonly answers = new Map<string, boolean>()
+  readonly #classes = new Set<string>()
   readonly #declared = new Map<string, ast.FunctionLikeDeclaration[]>()
   readonly #renamed = new Map<string, string>()
 
@@ -65,7 +59,8 @@ class Functions {
   }
 
   #collect(source: ast.SourceFile): void {
-    const { declared, renamedExports } = factsOf(source)
+    const { classes, declared, renamedExports } = factsOf(source)
+    for (const name of classes) this.#classes.add(name)
     for (const [name, original] of renamedExports) this.#renamed.set(name, original)
     for (const { name, run } of declared)
       this.#declared.set(name, (this.#declared.get(name) ?? []).concat(run))
@@ -73,6 +68,11 @@ class Functions {
 
   declaredName(name: string): string {
     return this.#renamed.get(name) ?? name
+  }
+
+  /** Whether `name` is a class that a stack overflow is never an instance of. */
+  isOtherClass(name: string): boolean {
+    return otherClasses.has(name) || this.#classes.has(name)
   }
 
   /** One round over every function. A function can call another one that an earlier round learned. */
@@ -119,6 +119,7 @@ function namedFunction(
 
 /** What the scan needs to know of one file. */
 interface FileFacts {
+  readonly classes: string[]
   readonly declared: { readonly name: string; readonly run: ast.FunctionLikeDeclaration }[]
   /** The declared name behind each `export { name as other } from "…"`. */
   readonly renamedExports: Map<string, string>
@@ -131,6 +132,7 @@ function factsOf(source: ast.SourceFile): FileFacts {
   const known = knownFacts.get(source)
   if (known) return known
   const facts: FileFacts = {
+    classes: [],
     declared: [],
     renamedExports: new Map(),
     renamedImports: new Map(),
@@ -143,6 +145,7 @@ function factsOf(source: ast.SourceFile): FileFacts {
 
 function collectFacts(node: ast.Node, facts: FileFacts): void {
   if (ast.isCatchClause(node)) facts.catches.push(node)
+  if (ast.isClassDeclaration(node) && node.name) facts.classes.push(node.name.text)
   if (ast.isExportSpecifier(node) && node.propertyName)
     facts.renamedExports.set(node.name.text, node.propertyName.text)
   if (ast.isImportSpecifier(node) && node.propertyName)
@@ -175,6 +178,34 @@ const isAssignment = ({ operatorToken }: ast.BinaryExpression): boolean =>
   operatorToken.kind >= ast.SyntaxKind.FirstAssignment &&
   operatorToken.kind <= ast.SyntaxKind.LastAssignment
 
+/** Operators that run their right side only for some values of the left one. */
+const shortCircuits: ReadonlySet<ast.SyntaxKind> = new Set([
+  ast.SyntaxKind.AmpersandAmpersandToken,
+  ast.SyntaxKind.BarBarToken,
+  ast.SyntaxKind.QuestionQuestionToken,
+  ast.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ast.SyntaxKind.BarBarEqualsToken,
+  ast.SyntaxKind.QuestionQuestionEqualsToken,
+])
+
+/** What `node` gives a value to, if it is a declaration, an assignment or a loop over values. */
+function assignmentTarget(node: ast.Node): ast.Node | undefined {
+  if (ast.isVariableDeclaration(node) || ast.isBindingElement(node)) return node.name
+  if (ast.isForOfStatement(node) || ast.isForInStatement(node)) return node.initializer
+  return ast.isBinaryExpression(node) && isAssignment(node) ? node.left : undefined
+}
+
+/** Whether giving a value to `node` gives one to `name`, which can be part of a pattern. */
+function assigns(node: ast.Node, name: string): boolean {
+  if (node.getText() === name) return true
+  if (!ast.isArrayLiteralExpression(node) && !ast.isObjectLiteralExpression(node)) return false
+  return mentions(node, name)
+}
+
+const mentions = (node: ast.Node, name: string): boolean =>
+  (ast.isIdentifier(node) && node.text === name) ||
+  (ast.forEachChild(node, (child) => mentions(child, name) || undefined) ?? false)
+
 /** Reads code as if the variable `error` held a stack overflow. */
 class ErrorReader {
   readonly #errors = new Set<string>()
@@ -190,16 +221,16 @@ class ErrorReader {
   /** The whole body that has the error. */
   read(statements: readonly ast.Statement[]): Path {
     const path = this.block(statements)
-    if (path !== Path.LEAVES) return path
-    return statements.some((statement) => this.#replaces(statement)) ? Path.STAYS : path
+    const { error } = this
+    if (path !== Path.LEAVES || error === undefined) return path
+    return statements.some((statement) => this.#replaces(statement, error)) ? Path.STAYS : path
   }
 
-  /** Whether `node` gives the error's name to something else. */
-  #replaces(node: ast.Node): boolean {
-    if (ast.isVariableDeclaration(node) && node.name.getText() === this.error) return true
-    if (ast.isBinaryExpression(node) && isAssignment(node) && node.left.getText() === this.error)
-      return true
-    return ast.forEachChild(node, (child) => this.#replaces(child) || undefined) ?? false
+  /** Whether `node` gives the name `error` to something else. */
+  #replaces(node: ast.Node, error: string): boolean {
+    const target = assignmentTarget(node)
+    if (target && assigns(target, error)) return true
+    return ast.forEachChild(node, (child) => this.#replaces(child, error) || undefined) ?? false
   }
 
   block(statements: readonly ast.Statement[]): Path {
@@ -279,6 +310,10 @@ class ErrorReader {
     if (ast.isFunctionLike(node)) return false
     if (ast.isConditionalExpression(node))
       return this.#choose(node, (branch) => this.#passes(branch))
+    if (ast.isBinaryExpression(node) && shortCircuits.has(node.operatorToken.kind))
+      return this.#passes(node.left)
+    // `a?.b(error)` calls nothing when there is no `a`.
+    if (ast.isCallChain(node)) return this.#passes(node.expression)
     if (
       ast.isCallExpression(node) &&
       this.#argumentKeys(node).some((at) => this.functions.throwing.has(at))
@@ -324,9 +359,7 @@ class ErrorReader {
 
   /** Whether `value` is an instance of `type`: never when it holds the error and `type` cannot. */
   #instance(value: ast.Expression, type: ast.Expression): boolean | undefined {
-    const name = type.getText()
-    const other = CLASS_NAME.test(name) && !overflowClasses.has(name)
-    return other && this.#isSame(value) ? false : undefined
+    return this.functions.isOtherClass(type.getText()) && this.#isSame(value) ? false : undefined
   }
 
   #binary(node: ast.BinaryExpression): boolean | undefined {

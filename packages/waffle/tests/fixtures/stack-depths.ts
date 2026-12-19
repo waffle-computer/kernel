@@ -5,6 +5,16 @@ import { isStackExhaustion } from "../../proc/intrinsics/core.js"
 /** How many frames are free when the call starts: from none to more than any of them needs. */
 export const MOST_FREE_FRAMES = 400
 
+/** What this engine really throws when its stack runs out. */
+export function engineOverflow(): unknown {
+  const recurse = (): number => 1 + recurse()
+  try {
+    return recurse()
+  } catch (error) {
+    return error
+  }
+}
+
 /** Call `run` below `frames` frames. */
 function below(frames: number, run: () => void): number {
   if (frames === 0) {

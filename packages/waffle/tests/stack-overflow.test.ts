@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { noInline } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
 import { EIO } from "../core/control/errno.js"
@@ -16,7 +18,7 @@ import { Signal } from "../proc/types.js"
 import { wasiErrnoFromError } from "../vfs/wasi/errno-map.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { CallEnd, inSmallSteps } from "./fixtures/stack-depths.js"
+import { CallEnd, engineOverflow, inSmallSteps } from "./fixtures/stack-depths.js"
 import {
   overflowingGuests,
   overflowOutcome,
@@ -26,6 +28,7 @@ import { SweepCall } from "./fixtures/stack-overflow-sweep-layout.js"
 import { FrameLocals, SWEEP_OFFSETS, sweepSources } from "./fixtures/stack-overflow-sweep.js"
 import { runSweep, sweepFailure } from "./fixtures/stack-overflow-sweep-run.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 // A guest that runs out of stack ends by SIGSEGV, wherever the stack ran out. No import answers
@@ -45,16 +48,6 @@ afterEach(async () => {
 const EXIT_CODE = 7
 /** Above the sweep's own hang cap, so a hang fails there and the run still disposes its runtime. */
 const SWEEP_TEST_CAP_MS = 100_000
-
-/** What this engine really throws when its stack runs out. */
-function engineOverflow(): unknown {
-  const recurse = (): number => 1 + recurse()
-  try {
-    return recurse()
-  } catch (error) {
-    return error
-  }
-}
 
 const thrownBy = (run: () => unknown): unknown => {
   try {
@@ -86,6 +79,31 @@ test("recognises each engine's stack error and nothing else", () => {
   for (const other of others) expect(isStackExhaustion(other)).toBe(false)
 })
 
+test("a failed allocation's check lets out an overflow of the read inside it", () => {
+  const overflow = engineOverflow()
+  const error = new Proxy(new RangeError(), {
+    getPrototypeOf() {
+      throw overflow
+    },
+  })
+  expect(thrownBy(() => isFailedAllocation(error))).toBe(overflow)
+})
+
+test(
+  "the buffer checks let out an overflow of the native call inside them",
+  () => {
+    const run = fileURLToPath(new URL("./fixtures/forced-overflow-run.ts", import.meta.url))
+    const output = execFileSync(process.execPath, [run], {
+      encoding: "utf8",
+      timeout: CHILD_LIMIT_MS,
+    })
+    expect(JSON.parse(output)).toEqual({ isSharedArrayBuffer: true, arrayBufferLength: true })
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+// Only the answers: the stack can also end before a check's own `try`, so this cannot tell whether
+// the check lets an overflow out. The two tests above do.
 const brandChecks: readonly (readonly [(value: unknown) => unknown, unknown])[] = [
   [isSharedArrayBuffer, new SharedArrayBuffer(4)],
   [arrayBufferLength, new ArrayBuffer(4)],
@@ -94,7 +112,7 @@ const brandChecks: readonly (readonly [(value: unknown) => unknown, unknown])[] 
 ]
 for (const [check, value] of brandChecks)
   test(
-    `${check.name} never answers wrongly when the stack ends inside it`,
+    `${check.name} gives only right answers near the end of the stack`,
     () => {
       // Compiled into its caller, a check needs no stack of its own, and the stack cannot end in it.
       noInline(check)
