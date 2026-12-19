@@ -45,12 +45,7 @@ import {
   registerOwnerWithThreadPark,
   type ThreadParkManager,
 } from "./park.js"
-import {
-  lostImageReleases,
-  processRuns,
-  revokeMainAttachments,
-  settleExecLane,
-} from "./main-revocation.js"
+import { lostImageReleases, revokeMainAttachments, settleExecLane } from "./main-revocation.js"
 import { WorkerImage } from "../worker-image.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { preview1Launch } from "../../../programs/preview1.js"
@@ -502,7 +497,7 @@ async function stopThreadImageNow(
       : host.images.processOwnerImageDrain(
           record.ownerImage,
           () => retired,
-          () => processRuns(main),
+          () => readOutcome(main.context.outcome) === null,
         )
   let proven = false
   try {

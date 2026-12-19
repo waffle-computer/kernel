@@ -219,7 +219,7 @@ export interface ImageHost {
   processOwnerImageStopped(key: number, unmapped: boolean): void
   notifyExecutionStopped(key: number): void
   /** What its Worker's terminate waits for on the image's attachment port. */
-  processOwnerImageDrain(key: number, fenced: () => boolean, processRuns: () => boolean): StopDrain
+  processOwnerImageDrain(key: number, fenced: () => boolean, processRuns?: () => boolean): StopDrain
   launchState(context: ProcessContext): ImageLaunch
   nativeReturn(pid: number): (() => void) | undefined
   takeController(pid: number): ImageControllerBindings

@@ -72,8 +72,6 @@ export class ThreadImageWorkers {
 
   /** Interpose a message queue on a thread's attachment port. */
   interceptAttachments?: (port: MessagePort) => MessagePort
-  /** The same for the process's main image. Set it before the main image starts. */
-  interceptMainAttachments?: (port: MessagePort) => MessagePort
 
   /** Replace `globalThis.Worker` with an observed one; the result restores it. */
   install(): () => void {
@@ -106,14 +104,11 @@ export class ThreadImageWorkers {
     }
     const posted = (worker: Worker, message: unknown) => this.#posted(worker, message)
     const intercept = (message: unknown, transfer: Transferable[]) => {
+      if (!this.interceptAttachments) return transfer
       const request = bootstrapRequest(message)
       const owner = request?.processOwner
-      if (!owner) return transfer
-      const replace = request.threadEntry
-        ? this.interceptAttachments
-        : this.interceptMainAttachments
-      if (!replace) return transfer
-      const attachments = replace(owner.attachments)
+      if (!request?.threadEntry || !owner) return transfer
+      const attachments = this.interceptAttachments(owner.attachments)
       request.processOwner = { ...owner, attachments }
       return transfer.map((port) => (port === owner.attachments ? attachments : port))
     }
