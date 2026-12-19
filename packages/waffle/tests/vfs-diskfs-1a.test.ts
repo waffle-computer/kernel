@@ -1,3 +1,4 @@
+import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
@@ -930,6 +931,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             files.delete(fileName)
           },
           async *entries() {
+            yield [DISKFS_OPFS_ROOT, { kind: "directory" }] as const
             for (const name of files.keys()) yield [name, { kind: "file" }] as const
           },
         }
@@ -1397,6 +1399,9 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     }
     const dirMock = {
       getDirectoryHandle: async () => dirMock,
+      async *entries() {
+        yield [DISKFS_OPFS_ROOT, { kind: "directory" }] as const
+      },
       getFileHandle: async (fileName: string) => ({
         name: fileName,
         isSameEntry: async (other: { name?: string }) => other.name === fileName,
