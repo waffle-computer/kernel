@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EAGAIN, EIO } from "../core/control/errno.js"
+import { E2BIG, EAGAIN, EIO } from "../core/control/errno.js"
 import { CopyWord, NO_COPY } from "../core/control/park-lane.js"
 import { RUNTIME_FD_BASE } from "../core/fd-numbering.js"
 import { RIGHT_FD_WRITE } from "../core/rights.js"
@@ -14,6 +14,7 @@ import { Errno } from "../vfs/errno.js"
 import {
   AuthorityOpcode,
   LANE_CONTROL_BYTES,
+  LANE_PAYLOAD_BYTES,
   LaneState,
   WORD_ARG0_LO,
   WORD_ARG1_LO,
@@ -275,7 +276,7 @@ async function attempt(fault: Fault, cut: number) {
 }
 
 type Attempt = Awaited<ReturnType<typeof attempt>>
-function hidden(f: Attempt) {
+function hidden(f: Pick<Attempt, "owner" | "ticket" | "pid" | "lane" | "reply">) {
   expect(f.owner.lookup(f.pid)).toBeUndefined()
   expect(f.ticket.adoptions).toEqual([])
   expect(f.lane.result(f.reply)).toBeUndefined()
@@ -395,6 +396,71 @@ async function verifyLoss(fault: Fault, cut: number) {
 
 test("an invalid first fork reply and failed release keep both causes", () =>
   verifyFailure(Fault.RELEASE, FIRST_REPLY))
+
+test("an oversized first fork slot retains E2BIG when both pipe releases fail", async () => {
+  const pipe = await pipeFixture(cleanup, { inheritReader: true, rejectRelease: true })
+  const fd = await pipe.parent.open("/", { access: "read", directory: true })
+  expect(fd).toBe(0)
+  const fds = pipe.table.requireProcess(PARENT).fds
+  const { base, inheriting } = fds.require(fd).grant
+  // The name fits a u16, but the first part with its cwd and directory slot is one byte too long.
+  fds.narrowGrant(fd, base, inheriting, {
+    preopen: "x".repeat(LANE_PAYLOAD_BYTES - 10 - 34 - 2 + 1),
+  })
+  const released: number[] = []
+  const unsubscribe = pipe.table.onContextRelease((key) => released.push(key))
+  cleanup.push(async () => unsubscribe())
+  const replies: [opcode: number, arg0: number, arg1: number, errno: number][] = []
+  const owner = await continuationOwner(cleanup, {
+    env: pipe.env,
+    contextKey: PARENT,
+    threaded: true,
+    async kernelBarrier(step, sab) {
+      if (step !== "waiting") return
+      const ctrl = new Int32Array(sab)
+      await eventually(() => Atomics.load(ctrl, WORD_STATE), LaneState.DONE)
+      replies.push([
+        Atomics.load(ctrl, WORD_OPCODE),
+        Atomics.load(ctrl, WORD_ARG0_LO),
+        Atomics.load(ctrl, WORD_ARG1_LO),
+        Atomics.load(ctrl, WORD_ERRNO),
+      ])
+    },
+  })
+  const { lane } = owner.main
+  const id = lane.publish(encodeThreadedReserve(continuationBody))
+  expect(await result(lane, id)).toBe(0)
+  const ticket = owner.tickets[0]!
+  const { contextKey, pid } = ticket.reservation
+  const reply = finish(lane, id)
+  const child = { owner, ticket, pid, lane, reply }
+  await pipe.retiring
+  hidden(child)
+  expect(ticket.rollbacks).toEqual([])
+  expect(replies).toEqual([])
+  expect(new Set(pipe.acquired).size).toBe(2)
+  await pipe.afterHold()
+  pipe.release()
+  await eventually(() => owner.diagnostics().length, 1)
+  hidden(child)
+  expect(owner.procfs.getProcess(pid)).toBeUndefined()
+  expect(pipe.table.getProcess(contextKey)).toBeUndefined()
+  expect(released).toEqual([contextKey])
+  expect(pipe.acquired).toHaveLength(2)
+  expect(pipe.retired.toSorted()).toEqual(pipe.acquired.toSorted())
+  // The authority retires inside STAGE_CONTEXT. Only the allocation fence crosses the lane next.
+  expect(pipe.env.spawns.calls.lane).toBe(3)
+  expect(replies).toEqual([
+    [AuthorityOpcode.STAGE_CONTEXT, PARENT, contextKey, Errno.E2BIG],
+    [AuthorityOpcode.RETIRE_CONTEXT, contextKey, 0, Errno.EIO],
+  ])
+  expect(ticket.rollbacks).toHaveLength(1)
+  expect(ticket.rollbacks[0]).toMatchObject({ errno: E2BIG, message: "STAGE_CONTEXT failed" })
+  expect(owner.diagnostics()[0]).toMatchObject({
+    primary: expect.stringContaining("STAGE_CONTEXT failed"),
+    cleanup: expect.stringContaining("RETIRE_CONTEXT failed"),
+  })
+})
 
 for (const cut of [1, 2]) {
   for (const fault of Object.values(Fault)) {

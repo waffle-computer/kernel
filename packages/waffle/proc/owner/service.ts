@@ -62,7 +62,7 @@ import { OwnerLaneView, type OwnerRequestCopy } from "./lane.js"
 import {
   decodeOwnerRequestFrame,
   OwnerRequestKind,
-  type OwnerRequestBody,
+  type DecodedOwnerRequest,
 } from "./request-codec.js"
 import { OwnerPipeDirectory } from "./pipes/directory.js"
 import { NamedPipeFence, OwnerFaulted, namedPipeIds } from "./pipes/fence.js"
@@ -1186,17 +1186,9 @@ export class ProcessOwnerService {
         case OwnerRequestKind.CONTINUATION_RESERVE:
         case OwnerRequestKind.CONTINUATION_FINISH: {
           const reserving = frame.kind !== OwnerRequestKind.CONTINUATION_FINISH
-          if (
-            reserving &&
-            (frame.kind === OwnerRequestKind.THREADED_RESERVE) !==
-              (image.continuation === ContinuationKind.THREADED)
-          ) {
-            result = -ENOSYS
-            break
-          }
           emitRefused = reserving
           const reply = reserving
-            ? await this.reserveContinuation(image, id, frame.body, () => {
+            ? await this.reserveContinuation(image, id, frame, () => {
                 emitRefused = false
               })
             : await (this.continuations?.finish(image, frame.reserveId, frame.errno, (pid) => {
@@ -1417,9 +1409,20 @@ export class ProcessOwnerService {
   private async reserveContinuation(
     image: OwnerImage,
     id: number,
-    body: OwnerRequestBody,
+    frame: Extract<
+      DecodedOwnerRequest,
+      {
+        kind:
+          | typeof OwnerRequestKind.THREADED_RESERVE
+          | typeof OwnerRequestKind.CONTINUATION_RESERVE
+      }
+    >,
     claimed: () => void,
   ) {
+    const threaded = frame.kind === OwnerRequestKind.THREADED_RESERVE
+    if (threaded !== (image.continuation === ContinuationKind.THREADED))
+      throw new ProcessError(ENOSYS, "reserve request does not match the image")
+    const { body } = frame
     const kernel = this.kernel
     if (
       !kernel ||

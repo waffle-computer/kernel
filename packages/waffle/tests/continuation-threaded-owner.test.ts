@@ -16,12 +16,18 @@ import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { PipeController } from "../proc/pipes.js"
 import { committedReservations, type CommittedResource } from "../proc/owner/attachment.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { ContinuationKind } from "../proc/owner/spawn.js"
 import { MAIN_THREAD_ID, claimArbiterExecing } from "../proc/directory/arbiter.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import { encodeThreadedReserve, writeOwnerForkReserveFixed } from "../proc/owner/request-codec.js"
+import {
+  encodeOwnerRequest,
+  encodeThreadedReserve,
+  OwnerRequestKind,
+  writeOwnerForkReserveFixed,
+} from "../proc/owner/request-codec.js"
 import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
 import {
   requestSignal,
@@ -48,6 +54,26 @@ afterEach(async () => {
 function reserve(lane: OwnerRequestLane) {
   return lane.publish(encodeThreadedReserve(continuationBody))
 }
+
+test.each([ContinuationKind.PRIVATE, ContinuationKind.THREADED])(
+  "a mismatched reserve refuses its attachment once on a %s image",
+  async (kind) => {
+    const threaded = kind === ContinuationKind.THREADED
+    const { main, pages, tickets, leader } = await continuationOwner(cleanup, { threaded })
+    const before = Array.from(new Int32Array(leader.identity))
+    const body = { ...continuationBody, launchData: true }
+    const request = threaded
+      ? encodeOwnerRequest(body, OwnerRequestKind.CONTINUATION_RESERVE)
+      : encodeThreadedReserve(body)
+    const id = main.lane.publish(request, () => {})
+    expect(await result(main.lane, id)).toBe(-ENOSYS)
+    expect(pages.filter((message) => message.type === OwnerPageType.REFUSED)).toEqual([
+      { type: OwnerPageType.REFUSED, key: main.registration.key, id },
+    ])
+    expect(tickets).toEqual([])
+    expect(Array.from(new Int32Array(leader.identity))).toEqual(before)
+  },
+)
 
 const startArg = 0x6754
 const secondaryKey = 9

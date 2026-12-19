@@ -1291,6 +1291,7 @@ async function serveStageContextFrame(
     replyPayload,
     mayPend ? stages : undefined,
     stages,
+    forkSnapshot,
   )
 }
 
@@ -1324,6 +1325,7 @@ async function stageReply(
   payload: Uint8Array,
   stages?: StageCompletions,
   forkStages?: StageCompletions,
+  forkSnapshot?: boolean,
 ): Promise<AuthorityFrameResult> {
   try {
     if (!isStageResult(staged, contextKey))
@@ -1346,7 +1348,12 @@ async function stageReply(
     return { res, replyBytes }
   } catch (err) {
     stages?.cancel(contextKey)
-    await serve({ type: "retireStagedContext", contextKey })
+    try {
+      await serve({ type: "retireStagedContext", contextKey })
+    } catch (cleanup) {
+      // The fork allocation fence joins the failed retirement by key and reports it separately.
+      throw forkSnapshot ? err : cleanup
+    }
     throw err
   }
 }

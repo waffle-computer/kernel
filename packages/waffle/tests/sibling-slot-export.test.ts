@@ -231,8 +231,11 @@ for (const [name, change] of Object.entries(CHANGES)) {
       expect(fds).not.toContain(SIBLING_FD)
     })
   })
+}
 
-  test(`a fork from lane B leaves out a directory that lane A ${name} during export`, async () => {
+test.each(Object.keys(CHANGES))(
+  "a fork from lane B leaves out a directory that lane A %s during export",
+  async (name) => {
     await withSiblingLanes(async (a, b) => {
       const root = 3
       let attempted = false
@@ -256,8 +259,8 @@ for (const [name, change] of Object.entries(CHANGES)) {
       expect(plan.request.bindings).toEqual([])
       expect(plan.request.resources).toEqual([])
     })
-  })
-}
+  },
+)
 
 test("lane B's inheritable descriptors include one only lane A opened", async () => {
   await withSiblingLanes(async (_a, b) => {
