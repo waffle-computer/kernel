@@ -275,13 +275,14 @@ can arrive first. The request names the fs context that installed the end, and t
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
 installer of the root it was attached for. It checks each map the kernel asks for, and the
 kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. A pipe whose notice can no longer arrive
-is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
-reported. The process's last close of an end, from any lane, releases the reference: the
-closing lane releases it itself when it installed the end and no operation is still using it, and
-the kernel releases it otherwise, once those operations finish. A closing lane that goes away before
-it reads the reply leaves the release to the kernel. A process with one lane makes no extra
-request, and the kernel never maps its pipes.
+the next end that names the pipe asks again. While a process runs on after one of its threads
+returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
+seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
+fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
+any lane, releases the reference: the closing lane releases it itself when it installed the end and
+no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
+with one lane makes no extra request, and the kernel never maps its pipes.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues
