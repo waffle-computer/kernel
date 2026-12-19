@@ -83,7 +83,8 @@ const flip = (offset: number) => (bytes: Uint8Array) => {
   bytes[offset] = bytes[offset]! ^ 0xff
 }
 const futureMajor = (_bytes: Uint8Array, view: DataView) => view.setUint32(MAJOR, 2, true)
-const unknownIncompat = (_bytes: Uint8Array, view: DataView) => view.setUint32(INCOMPAT, 1, true)
+const unknownIncompat = (_bytes: Uint8Array, view: DataView) =>
+  view.setUint32(INCOMPAT, 1 << 1, true)
 
 /** Open the image the way a mount does and report the outcome. */
 async function classify(image: Image): Promise<string> {
@@ -128,6 +129,14 @@ describe("volume format classification", () => {
     expect(await classify(intact)).toBe("accepted")
   })
 
+  test("new commits require pending-file support and old volumes still open", async () => {
+    const slot = activeSlot === 0 ? intact.slot0 : intact.slot1
+    expect(decodeSuperblockSlot(slot)?.incompatFeatures).toBe(1)
+    expect(await classify(withSlot((_, view) => view.setUint32(INCOMPAT, 0, true)))).toBe(
+      "accepted",
+    )
+  })
+
   test("a newer major version over an intact volume is UNSUPPORTED_FORMAT", async () => {
     expect(await classify(withSlot(futureMajor))).toBe(
       "UNSUPPORTED_FORMAT: Unsupported diskfs major version: 2",
@@ -136,7 +145,7 @@ describe("volume format classification", () => {
 
   test("an unknown incompatible feature over an intact volume is UNSUPPORTED_FORMAT", async () => {
     expect(await classify(withSlot(unknownIncompat))).toBe(
-      "UNSUPPORTED_FORMAT: Unsupported incompatible feature mask: 0x1",
+      "UNSUPPORTED_FORMAT: Unsupported incompatible feature mask: 0x2",
     )
   })
 

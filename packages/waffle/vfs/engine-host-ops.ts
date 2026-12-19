@@ -1,3 +1,4 @@
+import { ContentPending, requireContent } from "./shared/pending.js"
 import { decodePathBytes } from "../core/path-bytes.js"
 import { bytesEqual, encodeBytePath } from "./bytes.js"
 import {
@@ -99,6 +100,12 @@ export interface EngineHostOpsBridge {
   releaseMountRef(mountId: MountId): Promise<void>
 }
 
+interface PendingExecutableTarget {
+  readonly unavailable: ContentPending
+  readonly path: string
+  readonly entryVersion: NamespaceVersion
+}
+
 interface PinnedExecutableTarget {
   readonly driver: FilesystemDriver
   readonly mountId: MountId
@@ -121,6 +128,7 @@ export async function acquireExecutableLeaseOp(
 ): Promise<VfsExecutableLease | undefined> {
   const pinned = await resolveAndPinExecutable(bridge, path, caller, options)
   if (!pinned) return undefined
+  if ("unavailable" in pinned) throw pinned.unavailable
   let prefix: Uint8Array
   try {
     prefix = await readExecutablePrefix(pinned.driver, pinned.rev)
@@ -145,6 +153,19 @@ export async function probeExecutableOp(
 ): Promise<VfsExecutableProbe | undefined> {
   const pinned = await resolveAndPinExecutable(bridge, path, caller, options)
   if (!pinned) return undefined
+  if ("unavailable" in pinned) {
+    const { inode } = pinned.unavailable
+    return {
+      pending: true,
+      path: pinned.path,
+      entryVersion: pinned.entryVersion,
+      fileIdentity: inode.fileIdentity,
+      contentVersion: inode.contentVersion,
+      metadataVersion: inode.metadataVersion,
+      size: inode.size,
+      prefix: new Uint8Array(0),
+    }
+  }
   try {
     const prefix = await readExecutablePrefix(pinned.driver, pinned.rev)
     return toExecutableProbe(pinned, prefix)
@@ -198,7 +219,7 @@ async function resolveAndPinExecutable(
   path: BytePath,
   caller: CallerContext,
   options?: AcquireExecutableOptions,
-): Promise<PinnedExecutableTarget | undefined> {
+): Promise<PinnedExecutableTarget | PendingExecutableTarget | undefined> {
   const raw = encodeBytePath(path)
   const allowRelative = options?.allowRelative === true || options?.cwd !== undefined
   if (raw.byteLength === 0 || (!allowRelative && raw[0] !== 0x2f)) {
@@ -220,7 +241,10 @@ async function attemptPinExecutable(
   caller: CallerContext,
   cwd: RetainedDirRef | undefined,
 ): Promise<
-  | { readonly kind: "done"; readonly target: PinnedExecutableTarget | undefined }
+  | {
+      readonly kind: "done"
+      readonly target: PinnedExecutableTarget | PendingExecutableTarget | undefined
+    }
   | { readonly kind: "retry" }
 > {
   const epochBefore = bridge.rollbackEpoch()
@@ -261,6 +285,16 @@ async function attemptPinExecutable(
   }
   if (bridge.rollbackEpoch() !== epochBefore) return { kind: "retry" }
   const driver = target.mount.driver
+  if (target.inode.pendingDigest !== undefined) {
+    return {
+      kind: "done",
+      target: {
+        unavailable: new ContentPending(target.inode, driver.kind),
+        path: canonicalPath,
+        entryVersion: target.entryVersion,
+      },
+    }
+  }
   bridge.retainMountRef(target.mount.id)
   let rev: ContentRoot
   try {
@@ -471,6 +505,7 @@ async function attemptPinNoFollowFile(
   if (!target) return { kind: "done", target: undefined }
   const driver = target.mount.driver
   assertProgramMount(driver)
+  requireContent(target.inode, driver.kind)
   if (target.inode.kind !== NodeKinds.FILE) return { kind: "done", target: undefined }
   bridge.retainMountRef(target.mount.id)
   let rev: ContentRoot

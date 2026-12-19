@@ -230,6 +230,14 @@ Worker that stopped, or storage the browser took away. The kernel cannot tell th
 disk, so it does not try again. Reads return the last saved data, and every later write and sync on
 the volume fails until it is mounted again.
 
+Each volume has its own 2 GiB limit, including filesystem records. Waffle keeps up to 1 MiB
+within that limit for deletes, overwrites and changes to file attributes. This space comes out of
+the volume's block budget and takes no extra site quota.
+
+If a write still fails with `ENOSPC` after a collection, repeating it skips the scan of the
+volume's trees. Waffle checks again for a smaller write, when deletes or shorter files free
+space, when a snapshot releases blocks, or after a delay based on the cost of the last scan.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So

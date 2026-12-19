@@ -1,3 +1,4 @@
+import { withPendingContent } from "../transport/pending-wait.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { VfsEngine } from "../engine.js"
@@ -23,6 +24,7 @@ function serializeExecutableProbe(probe: VfsExecutableProbe) {
     size: Number(probe.size),
     ...(probe.verifiedDigest !== undefined ? { verifiedDigest: probe.verifiedDigest } : {}),
     ...(probe.reusable === false ? { reusable: false } : {}),
+    ...(probe.pending ? { pending: true as const } : {}),
     prefix: probe.prefix,
   }
 }
@@ -102,7 +104,11 @@ export class ExecutableLeaseTable {
       return await this.withBoundCwd(cwdContext, async (cwd) => {
         const lazyEpochBefore = this.lazyPaths?.epoch ?? 0
         const allowRelative = cwdContext !== undefined
-        let lease = await this.acquireWithDir(path, allowRelative, cwd)
+        const acquire = () =>
+          withPendingContent(this.engine, this.lazyPaths, signal, Errno.ECANCELED, () =>
+            this.acquireWithDir(path, allowRelative, cwd),
+          )
+        let lease = await acquire()
         if (
           !lease &&
           (await this.materializeOrShouldRetry(path, allowRelative, cwd, lazyEpochBefore, signal))
@@ -110,7 +116,7 @@ export class ExecutableLeaseTable {
           if (signal?.aborted) {
             throw new VfsErrnoError(Errno.ECANCELED, "Executable lease cancelled")
           }
-          lease = await this.acquireWithDir(path, allowRelative, cwd)
+          lease = await acquire()
         }
         acquired = lease
         return lease

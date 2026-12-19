@@ -76,6 +76,58 @@ one, never `ENOENT`. `replaceSymlink` and file stage commits replace their desti
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
 
+## Files awaiting content
+
+When you know a file's size, permissions and SHA-256, you can put it in a directory
+before you have its bytes. Both memory and disk roots support this. The example uses
+a lowercase hexadecimal SHA-256 and a size in bytes.
+
+```ts
+const root = await runtime.filesystem.root("/")
+const serving = runtime.filesystem.servePending(async (file, signal) => {
+  const stage = await root.stageFile()
+  try {
+    const bytes = await download(file.sha256, signal)
+    await stage.write(bytes)
+    await stage.finish()
+    await root.fillPending(file, stage, { durability: "visible" })
+  } catch (error) {
+    await stage.abort()
+    throw error
+  }
+})
+await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
+```
+
+Register one handler per filesystem. Route each request to the root that holds the file.
+Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
+before a guest requests it, pass the result of `await root.stat("tool")` as the first
+argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+
+Creation fails if the name already exists. The file appears immediately in directory
+listings. Its links, mode and times work as usual. Host stat reports `pending: true`
+until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
+handler can inspect the filesystem without waiting for itself.
+
+A guest can check permissions or open a path-only descriptor without fetching the
+file. An ordinary open, an executable launch or truncation to a nonzero size waits
+for content. Concurrent callers share one request across hard links and symlinks.
+The handler gets an abort signal when the last waiter leaves. Append keeps the
+downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
+content immediately.
+
+Filling verifies the size, digest and file identity. It preserves the inode, timestamps
+and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+download leaves the file pending for the next open. Without a handler, or if the
+handler returns without filling the file, the guest gets `EIO`. A handler can throw
+`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+
+For a directory whose entries you don't yet know, use
+`runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
+lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
+on the returned registration. Use pending files for names you already know.
+
 ## Watches
 
 `runtime.filesystem.watch()` returns a handle immediately. The kernel registers
@@ -230,8 +282,13 @@ disposes its runtime first or parks its hidden page (see
 ## Formats
 
 Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
-`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Delete the directory or open a
-different workspace name.
+`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Open it with a runtime
+that understands its format.
+
+This version can open earlier volumes. Its first commit sets the required feature bit
+for pending files, even on a volume with no pending files. Earlier runtimes then refuse
+the volume because they would read missing blocks as zeros. After a crash during a
+fill, reopening finds either the pending file or its complete contents.
 
 The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
 open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an
@@ -275,16 +332,39 @@ uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice
 attachment port, which the image counts before the lane installs an end, so the kernel's request
 can arrive first. The request names the fs context that installed the end, and the page waits for
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
-installer of the root it was attached for. It checks each map the kernel asks for, and the
-kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
+installer of the root it was attached for. It checks each map and direct release request.
+The kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
 the next end that names the pipe asks again. While a process runs on after one of its threads
 returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
-seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
-fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
-any lane, releases the reference: the closing lane releases it itself when it installed the end and
-no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+seconds. If the notice can no longer arrive, a transfer fails with `ENOTSUP` and the page has
+no reference to release. A refused release or a lost page is reported as a fault.
+
+The last close of an end releases the process's reference. The closing lane does this itself
+when it installed the end and no operation is using it. Otherwise the kernel releases the
+reference once those operations finish.
 A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
 with one lane makes no extra request, and the kernel never maps its pipes.
+
+A close, or a `dup2` that replaces an end, returns once the end it closed is released, so every
+thread then sees the end of file, the `EPIPE` or the hangup. For an end the kernel releases, its
+reply waits for that release and for no other: a request that closes several ends starts every
+release and waits once. An end another thread is still using is the exception, as on Linux: that
+call keeps it open, and the close returns at once. The kernel releases the end shortly after that
+call returns, so for a moment a thread can still see it open. A release that fails is reported and
+the close still succeeds. A signal does not end the wait, so a close never fails with `EINTR`. The
+descriptor number is free before the close returns, so a program must never close it twice.
+
+When the page releases an end itself, the kernel acquires no mapping of the pipe. An existing kernel
+mapping keeps the pipe's buffer from [being used again](shared-memory.md) until the kernel drops it.
+
+An embedder that uses the filesystem client directly must not run a lane on the thread that answers
+the kernel's requests, which is the page's. A close there would wait for an answer that only its own
+thread can give.
+
+A terminal's hold belongs to the process, and the closing thread gives it back to the process
+owner itself, whichever thread opened the terminal. When the kernel gives it back instead, for
+example because that thread went away, it sends the release and does not wait for the process
+owner.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues

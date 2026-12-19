@@ -7,22 +7,24 @@ import { isInstance } from "../intrinsics.ts"
 import type { DecodedTtyEndpoint, OwnerTtyTransport, TtyEndpoint } from "./endpoint.js"
 
 /** What adopting a terminal needs of a lane's owner transport. */
-type RelayedTerminalTransport = Pick<OwnerTtyTransport, "describe" | "wrapEndpoint">
+type RelayedTerminalTransport = Pick<OwnerTtyTransport, "close" | "describe" | "wrapEndpoint">
 
 /**
  * Install the terminal materializer of a lane that adopts its process's descriptors from another
  * realm (a thread): an adopted terminal slot whose hold the kernel keeps for the process is served
  * through this lane's own owner request area (`tty`), as a view that holds nothing itself. The
- * owner checks the process holds the endpoint before it describes it.
+ * owner checks the process holds the endpoint before it describes it. The owner keeps the hold per
+ * process, so the lane that closes the last slot gives it back, whichever lane installed it.
  */
 export function installRelayedTerminals(
   table: DescriptorTable,
   tty: RelayedTerminalTransport | (() => RelayedTerminalTransport),
 ): void {
-  table.setSlotMaterializer(SlotKind.TTY, (slot) => {
-    if (!slot.relay) return undefined
-    return relayedTerminal(slot, typeof tty === "function" ? tty() : tty)
-  })
+  const transport = typeof tty === "function" ? tty : () => tty
+  table.releaseTerminalsWith((endpointId) => transport().close(endpointId))
+  table.setSlotMaterializer(SlotKind.TTY, (slot) =>
+    slot.relay ? relayedTerminal(slot, transport()) : undefined,
+  )
 }
 
 function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stream | undefined {

@@ -33,6 +33,8 @@ function createRemoteViewRootedFilesystem(client: RuntimeViewClient): RootedFile
     readlink: () => unsupported("readlink"),
     chmod: () => unsupported("chmod"),
     setTimes: () => unsupported("setTimes"),
+    createPending: () => unsupported("createPending"),
+    fillPending: () => unsupported("fillPending"),
     stageFile: () => unsupported("stageFile"),
     stageTree: () => unsupported("stageTree"),
     replaceFile: () => unsupported("replaceFile"),

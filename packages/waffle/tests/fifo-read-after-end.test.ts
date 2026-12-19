@@ -25,7 +25,11 @@ afterEach(() => {
 async function fifoAtItsEnd() {
   const pipe = new PipeController({ relay: "manual", capacity: 64, reopenable: true })
   pipes.push(pipe)
-  const kernel = new PipeRingRelay({ map: async () => pipe.sharedHandle(), unmap() {} })
+  const kernel = new PipeRingRelay({
+    map: async () => pipe.sharedHandle(),
+    release: async () => undefined,
+    unmap() {},
+  })
   const fifo = kernel.adoptFifo(pipe.sharedHandle(), USER)
   const shared = new SharedPipe(pipe.sharedHandle())
   const reserve = async (direction: PipeDirection) =>

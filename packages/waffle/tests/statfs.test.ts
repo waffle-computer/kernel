@@ -624,7 +624,7 @@ async function lazyStatfsReplies(paths: readonly (readonly [string, number])[]) 
   try {
     await fs.ready()
     const lazy = paths.map(([path]) => path)
-    fs.registerLazyPaths({ paths: lazy }, async (path) => {
+    fs.registerLazyPaths({ prefixes: lazy }, async (path) => {
       materialized.push(path)
       await fs.mkdirp(path.slice(0, path.lastIndexOf("/")))
       await fs.writeFile(path, "lazy")

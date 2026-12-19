@@ -479,6 +479,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["close-visibility"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_mkfifo path_open_mode",
+      runtime_proc:
+        "claim_signal clock_nanosleep epoll_create1 epoll_ctl epoll_pwait fd_cloexec fd_dup pipe2 signal signal_mask thread_exit thread_id tty_ioctl tty_openpt",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit sched_yield",
+    },
+  ],
+  [
     ["pipe-reads"],
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
@@ -598,6 +609,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup pipe2 signal",
       wasi_snapshot_preview1:
         "fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_create_directory path_open poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["libc-pipe-handoff"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
+      runtime_proc:
+        "clock_nanosleep fd_cloexec fd_dup job_of pipe2 poll release_start_status signal spawn start_status tty_ioctl waitid",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_write poll_oneoff proc_exit",
     },
   ],
   [

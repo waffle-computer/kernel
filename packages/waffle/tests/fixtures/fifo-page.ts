@@ -22,6 +22,8 @@ export class FifoPage implements FifoPipes {
   gate: Promise<void> | undefined
   /** Holds each write-side reservation until it settles. */
   writerReserveGate: Promise<void> | undefined
+  /** Holds each kernel release until it settles. */
+  releaseGate: Promise<void> | undefined
   failRelease = false
 
   constructor() {
@@ -62,6 +64,7 @@ export class FifoPage implements FifoPipes {
     const pipe = this.pipes.get(user)
     if (!pipe || this.failRelease) throw new Error(`pipe ${reservation.ring.pipeId} is not mapped`)
     await unpinned
+    await this.releaseGate
     pipe.shared.release(pipeReservation(reservation))
     this.released++
   }

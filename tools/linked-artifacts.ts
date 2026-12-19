@@ -41,6 +41,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-fifo-reopen",
       "libc-descriptor-io",
       "libc-pipe-writable",
+      "libc-pipe-handoff",
       "libc-socket-poll",
       "libc-socket-unconnected",
       "libc-socket-refused-connect",
@@ -198,6 +199,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     id: "waffle-thread-kill-signals",
     packageName: "waffle",
     commands: ["thread-kill-signals"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
+    id: "waffle-close-visibility",
+    packageName: "waffle",
+    commands: ["close-visibility"],
     target: "wasm32-wasip1-threads",
   },
   {

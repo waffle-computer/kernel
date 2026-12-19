@@ -920,7 +920,7 @@ export class VfsEngine {
   /** Execute an atomic rooted publish/retire operation inside the serialized mutation queue. */
   async runRootedPublish<T>(
     rooted: VfsRootedFilesystem,
-    path: BytePath,
+    path: BytePath | (() => Promise<Uint8Array>),
     options: { readonly followFinalSymlink: boolean; readonly requireParentWrite?: boolean },
     fn: (ctx: RootedPublishContext) => Promise<T>,
   ): Promise<T> {
@@ -936,7 +936,8 @@ export class VfsEngine {
         true,
         reg.absoluteSymlinks,
       )
-      const initial = await this.resolveParentAndLeaf(encodeBytePath(path), policy)
+      const raw = typeof path === "function" ? await path() : encodeBytePath(path)
+      const initial = await this.resolveParentAndLeaf(raw, policy)
       const target = options.followFinalSymlink
         ? await followPublishFinalSymlinks(
             { ...initial, driver: initial.mount.driver },

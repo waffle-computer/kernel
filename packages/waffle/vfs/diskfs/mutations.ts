@@ -1,3 +1,4 @@
+import { pendingBlocks, refusePending } from "../shared/pending.js"
 import { bytesEqual, validateEntryName } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { isDirectoryAncestor } from "../parent-chain.js"
@@ -157,6 +158,15 @@ async function applyCreate(
     inodeSealed: false,
     treeSealed: false,
     ...(tx.nodeKind === NodeKinds.FILE ? { inlineData: new Uint8Array(0) } : {}),
+  }
+  if (tx.pending) {
+    delete node.inlineData
+    node.pending = true
+    node.size = tx.pending.size
+    node.blocks = pendingBlocks(node.size)
+    node.verifiedDigest = Uint8Array.from(tx.pending.sha256.match(/../g)!, (hex) =>
+      Number.parseInt(hex, 16),
+    )
   }
   await host.putInode(node)
   const entrySeq = await host.attachEntry(parent, tx.name, node)
@@ -594,6 +604,7 @@ async function applyWrite(
   const node = await host.requireInode(tx.inode)
   if (node.kind === NodeKinds.DIRECTORY) throw new VfsErrnoError(Errno.EISDIR, "Is a directory")
   assertUnsealedForContent(host.toRecord(node))
+  if (node.pending) refusePending()
   const startOffset = tx.append ? node.size : tx.offset
   const len = tx.bytes.byteLength
   const endOffset = assertValidRange(startOffset, BigInt(len))
@@ -725,6 +736,12 @@ async function applyTruncate(
   if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EINVAL, "Not a regular file")
   assertUnsealedForContent(host.toRecord(node))
   assertValidRange(tx.size, 0n)
+  if (node.pending) {
+    if (tx.size !== 0n) refusePending()
+    delete node.pending
+    node.blocks = 0n
+    node.inlineData = new Uint8Array(0)
+  }
 
   if (node.inlineData !== undefined) {
     if (tx.size <= BigInt(INLINE_DATA_MAX_BYTES)) {

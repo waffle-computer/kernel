@@ -53,6 +53,8 @@ export type HeldEndpoint =
 
 /** An endpoint the kernel releases: the process's last slot of it is gone. */
 export type EndpointRetirement = HeldEndpoint & {
+  /** Whether an operation still pins the endpoint. */
+  readonly pinned: boolean
   /** Settles once no operation pins the endpoint, the moment its reference may go (T-I8). */
   readonly unpinned: Promise<void>
 }
@@ -165,6 +167,14 @@ export interface EndpointRelease {
   reclaim(): void
 }
 
+/** What one request's closes leave to release. */
+export interface CloseReleases {
+  /** The endpoint the closing lane releases itself, if any. */
+  readonly lane: EndpointRelease | undefined
+  /** The releases the kernel started. None waits for an operation in flight. */
+  readonly started: readonly Promise<void>[]
+}
+
 interface Verdict {
   readonly held: boolean
   release: EndpointRelease | undefined
@@ -236,23 +246,28 @@ export class EndpointHolds<D extends HeldDescription> {
     return verdict.release
   }
 
-  /** One slot of `description` left the table. */
-  unbound(description: D): void {
+  /**
+   * One slot of `description` left the table. Returns the kernel's release of its endpoint when
+   * that runs now: a pinned endpoint's release waits for the operation in flight, and no close does.
+   */
+  unbound(description: D): Promise<void> | undefined {
     const endpoint = this.held.get(description)
-    if (endpoint === undefined || this.slotsOf(description) > 0) return
+    if (endpoint === undefined || this.slotsOf(description) > 0) return undefined
     this.held.delete(description)
     const verdict = this.verdict
-    if (verdict?.held && !verdict.release && !description.pinned) {
+    const { pinned } = description
+    if (verdict?.held && !verdict.release && !pinned) {
       verdict.release = { reclaim: () => this.reclaim(description, endpoint) }
       this.hooks.ended(endpoint.holdId)
-      return
+      return undefined
     }
-    void this.retire(description, endpoint)
+    const release = this.retire(description, endpoint)
+    return pinned ? undefined : release
   }
 
   /** Drop reservations that no slot in the final exec snapshot uses. */
   releaseUnused(): void {
-    for (const description of this.held.keys()) this.unbound(description)
+    for (const description of this.held.keys()) void this.unbound(description)
   }
 
   /**
@@ -288,6 +303,7 @@ export class EndpointHolds<D extends HeldDescription> {
   }
 
   private retire(description: HeldDescription, endpoint: HeldEndpoint): Promise<void> {
-    return this.hooks.retire({ ...endpoint, unpinned: description.whenUnpinned() })
+    const { pinned } = description
+    return this.hooks.retire({ ...endpoint, pinned, unpinned: description.whenUnpinned() })
   }
 }

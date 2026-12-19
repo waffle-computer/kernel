@@ -1,12 +1,12 @@
 import type { BTreeEntry, CowBTree } from "../btree.js"
 import { decodeFileBlock, encodeFileBlock } from "../codec.js"
-import { CONTENT_TREE_KEYS } from "../gc.js"
+import { CONTENT_TREE_KEYS, evictUnreachableBlocks } from "../gc.js"
 import type { ReadEpochs } from "../gc-pacer.js"
 import type { DiskReadView } from "../read-view.js"
 import type { DiskRevisions, PendingBlockStore } from "../revision-pins.js"
 import type { DiskfsRoots } from "../root-record.js"
 import type { EpochBlocks } from "./epoch-blocks.js"
-import { isNoSpace } from "./failed-commit.js"
+import { type FailedCommit, isNoSpace } from "./failed-commit.js"
 
 interface MoveHost {
   readonly btree: CowBTree
@@ -19,11 +19,27 @@ interface MoveHost {
   withRollback(move: () => Promise<void>): Promise<void>
 }
 
+/** Only pending blocks are candidates. Saved roots and revision pins still own their blocks. */
+export async function dropWaitingBlocks(
+  host: MoveHost,
+  failure: FailedCommit | undefined,
+  siteIsFull: boolean | undefined,
+): Promise<number> {
+  const { btree, roots, pendingBlocks, revisions, blocks, reads } = host
+  // A read in flight may still walk older roots.
+  await reads.drain()
+  const freed = await evictUnreachableBlocks(btree, roots, pendingBlocks, revisions)
+  blocks.release(freed)
+  if (failure && siteIsFull) await moveWaitingBlocks(host)
+  failure?.noteDropped(pendingBlocks.size)
+  return freed.length
+}
+
 /**
  * On a full site, a write that once needed a longer file may fit in a gap now. Do the rewrite
  * as one operation. Keep the old locations until it succeeds and all revisions let them go.
  */
-export async function moveWaitingBlocks(host: MoveHost): Promise<void> {
+async function moveWaitingBlocks(host: MoveHost): Promise<void> {
   const { blocks, btree, pendingBlocks, revisions } = host
   const moves = blocks.blocksToMove()
   if (moves.size === 0) return

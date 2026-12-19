@@ -11,6 +11,11 @@ export interface KernelLane {
   call(name: string, ...args: (number | bigint)[]): number
   /** Call a `runtime_fs` import of the lane's libc-profile module (`KernelLaneOptions.profile`). */
   profileCall(name: string, ...args: (number | bigint)[]): number
+  /**
+   * End the lane: the process's first lane closes its descriptors, and a sibling only forgets them,
+   * as a secondary thread's image does. Where the page runs on the caller's thread, a close here of
+   * a pipe end that only the page maps never returns: it waits for the page to release the end.
+   */
   dispose(): void
 }
 
@@ -85,7 +90,8 @@ export function createKernelLane(
     },
     dispose() {
       try {
-        wasi.descriptors.dispose()
+        if (options.sibling) wasi.descriptors.forget()
+        else wasi.descriptors.dispose()
       } finally {
         fs.dispose()
         connection.dispose()

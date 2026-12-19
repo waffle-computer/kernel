@@ -31,6 +31,7 @@ const CODE_TO_KIND: Record<number, NodeKind> = {
   6: NodeKinds.DEVICE,
 }
 
+const FLAG_PENDING = 1 << 4
 const FLAG_INLINE = 1 << 0
 const FLAG_INODE_SEALED = 1 << 1
 const FLAG_TREE_SEALED = 1 << 2
@@ -73,6 +74,7 @@ export interface DiskInode {
   /** Inline payload for small files (<= 256 B) or symlink target bytes. */
   inlineData?: Uint8Array
   /** Optional 32-byte SHA-256 content digest persisted by streamed publication for `contentVersion`. */
+  pending?: true
   verifiedDigest?: Uint8Array
 }
 
@@ -148,6 +150,7 @@ export function encodeInode(inode: DiskInode): Uint8Array {
   if (inlineBytes !== undefined) flags |= FLAG_INLINE
   if (inode.inodeSealed) flags |= FLAG_INODE_SEALED
   if (inode.treeSealed) flags |= FLAG_TREE_SEALED
+  if (inode.pending) flags |= FLAG_PENDING
   if (digest) flags |= FLAG_VERIFIED_DIGEST
 
   view.setBigUint64(0, inode.ino, true)
@@ -193,6 +196,10 @@ export function decodeInode(bytes: ReadonlyBytes): DiskInode {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Inode inline payload length mismatch")
   }
   const hasInline = (flags & FLAG_INLINE) !== 0
+  const pending = (flags & FLAG_PENDING) !== 0
+  if (pending && (!hasDigest || hasInline || kind !== NodeKinds.FILE)) {
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid pending file")
+  }
   const digestStart = INODE_FIXED_BYTES + inlineLen
   return {
     ino: view.getBigUint64(0, true),
@@ -212,6 +219,7 @@ export function decodeInode(bytes: ReadonlyBytes): DiskInode {
     dirRevision: view.getBigUint64(96, true),
     inodeSealed: (flags & FLAG_INODE_SEALED) !== 0,
     treeSealed: (flags & FLAG_TREE_SEALED) !== 0,
+    ...(pending ? { pending: true as const } : {}),
     ...(hasInline
       ? { inlineData: copyBytes(bytes, INODE_FIXED_BYTES, INODE_FIXED_BYTES + inlineLen) }
       : {}),
@@ -511,6 +519,7 @@ export function diskVersionTokens(prefix: string, devId: bigint): DiskVersionTok
         nlink: node.nlink,
         size: node.size,
         blocks: node.blocks,
+        ...(node.pending ? { pendingDigest: digestToHex(node.verifiedDigest!) } : {}),
         atimeNs: node.atimeNs,
         mtimeNs: node.mtimeNs,
         ctimeNs: node.ctimeNs,

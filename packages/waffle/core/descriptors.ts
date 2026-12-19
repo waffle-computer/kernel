@@ -249,6 +249,10 @@ export class DescriptorTable {
     const errno = this.#control?.reserveFd(fd) ?? 0
     if (errno !== 0) throw new FilesystemError(errno, `descriptor ${fd} cannot be reserved`)
   }
+  /** Let this table's closes release terminals other lanes of the process installed. */
+  releaseTerminalsWith(release: (endpointId: number) => void): void {
+    this.#control?.releaseTerminalsWith?.(release)
+  }
   /** Build the stream of an adopted slot of kind `slotKind` (the fs kernel's `SlotKind`). */
   setSlotMaterializer(slotKind: number, materialize: SlotMaterializer): void {
     mapSet(this.#materializers, slotKind, materialize)

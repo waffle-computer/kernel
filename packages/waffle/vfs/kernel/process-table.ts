@@ -16,6 +16,7 @@ import {
   allocateDescriptionId,
   type AnonPipeOfdRegistry,
   type DescriptorBorrow,
+  dropEntries,
   ProcessFdTable,
   type ProcessFdEntry,
   type LastRefDrop,
@@ -266,6 +267,7 @@ export class FsContextTable {
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
     this.stageOpen = {
+      openWithContent: options?.openWithContent,
       table: this,
       engine,
       ofdOwner: {
@@ -1530,9 +1532,7 @@ export class FsContextTable {
     proc.cwdRef = undefined
     if (cwdRef) await this.engine.releaseRetainedDirectory(cwdRef).catch(() => {})
     await semaphoresReleased?.catch(() => {})
-    for (const entry of detachedFds) {
-      await entry.ofd.drop()
-    }
+    await dropEntries(detachedFds)
     // Descriptors closed before the release still reclaim their descriptions; the tombstone
     // resolves only after those finish, and their failures fail the release.
     let reclaimFailure: { readonly error: unknown } | undefined

@@ -46,7 +46,26 @@ export interface EntryVersion extends InodeVersion {
   readonly entry: NamespaceVersion
 }
 
+export interface PendingIdentity {
+  readonly ino: InodeId
+  readonly version: Pick<InodeVersion, "file" | "content">
+}
+
+export interface PendingFile extends PendingIdentity {
+  readonly sha256: string
+  readonly size: bigint
+}
+
+export type PendingHandler = (file: PendingFile, signal: AbortSignal) => Promise<void>
+
+export interface PendingOptions {
+  readonly mode: number
+  readonly size: bigint
+  readonly sha256: string
+}
+
 export interface InodeStat {
+  readonly pending?: true
   readonly kind: NodeKind
   readonly dev: bigint
   readonly ino: InodeId
@@ -309,6 +328,8 @@ export interface ContentRoot {
 }
 
 export interface VfsExecutableProbe {
+  /** Permission was checked, but the file has no bytes to inspect yet. */
+  readonly pending?: true
   /** The file lives on a host directory, whose writes can bypass the binding store. */
   readonly hostMount?: boolean
   readonly path: string
@@ -342,6 +363,7 @@ export interface ParentLink {
 }
 
 export interface InodeRecord {
+  readonly pendingDigest?: string
   readonly ino: InodeId
   readonly dev: bigint
   readonly kind: NodeKind
@@ -383,6 +405,7 @@ export type PreparedMutation =
       readonly kind: "create"
       readonly parent: InodeId
       readonly name: Uint8Array
+      readonly pending?: PendingOptions
       readonly nodeKind: "file" | "directory" | "fifo" | "socket"
       readonly mode: number
       readonly uid: number

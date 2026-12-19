@@ -14,7 +14,10 @@ export class ServedAttachments {
   readonly cells: ServedCells
 
   constructor(
-    private readonly broker: Pick<WorkerPipeBroker, "attach" | "sharedHandle" | "rootOf">,
+    private readonly broker: Pick<
+      WorkerPipeBroker,
+      "attach" | "sharedHandle" | "rootOf" | "release"
+    >,
     host: NoticeWaitsHost,
   ) {
     this.pipes = new ServedPipes(broker, host)
