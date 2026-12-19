@@ -1,28 +1,21 @@
-import { closePort, scheduleImmediate, scheduleTimeout } from "../../proc/intrinsics/host.ts"
+import { scheduleImmediate, scheduleTimeout } from "../../proc/intrinsics/host.ts"
 import type { RuntimeWorkerMessage, ThreadEntry } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
 // What a secondary thread's bootstrap does after the thread returned, so that its Worker can
 // prove to the page that nothing of the thread is left running.
 
-/** What of a Worker's request says whether it runs a thread, and names the thread's last port. */
-export interface ThreadSettleRequest {
-  readonly threadEntry?: ThreadEntry
-  readonly processOwner?: { readonly attachments?: MessagePort }
-}
-
 /**
- * Join what the bootstrap started and did not wait for, then close the attachment port. It is the
- * thread's last port: everything counted on it was posted by now.
+ * Join what the bootstrap started for a thread and did not wait for: everything it counted on its
+ * attachment port is posted then. The port stays open here, because Firefox drops a message that
+ * carries shared memory if its sender closes the port before the page has read it. The page closes
+ * the channel once every counted message has arrived.
  */
 export async function settleThread(
-  request: ThreadSettleRequest,
+  { threadEntry }: { readonly threadEntry?: ThreadEntry },
   background: readonly (Promise<unknown> | undefined)[],
 ): Promise<void> {
-  if (!request.threadEntry) return
-  await Promise.allSettled(background)
-  const attachments = request.processOwner?.attachments
-  if (attachments) closePort(attachments)
+  if (threadEntry) await Promise.allSettled(background)
 }
 
 /**

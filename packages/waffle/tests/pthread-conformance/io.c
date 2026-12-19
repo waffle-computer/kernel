@@ -249,7 +249,7 @@ static void concurrent_files(int appending) {
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   if (!strcmp(argv[1], "pipe")) pipeline();
-  else if (!strcmp(argv[1], "leave")) leave();
+  else if (!strcmp(argv[1], "leave") || !strcmp(argv[1], "busy-page")) leave();
   else if (!strcmp(argv[1], "nonblock")) pipe_nonblock();
   else if (!strcmp(argv[1], "pipe2")) pipe_flags();
   else if (!strcmp(argv[1], "replace")) replace_during_reads();

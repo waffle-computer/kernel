@@ -138,6 +138,7 @@ const cases = {
   io: {
     pipe: 0,
     leave: 0,
+    [busyPage]: 0,
     nonblock: 0,
     pipe2: 0,
     replace: 0,
