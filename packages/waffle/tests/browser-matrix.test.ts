@@ -33,6 +33,7 @@ const runners = [
   "n1-runtime-net",
   "threads-runtime",
   "thread-limits",
+  "thread-last-notice",
   "link",
   "display-shm",
   "guest-watch",
