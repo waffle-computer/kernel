@@ -283,7 +283,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       }
       const view = this.options.signalView()
       if (!view || !this.pending(view)) break
-      const { flags, signal } = this.invokeOnce(dispatch)
+      const { flags, signal } = this.invokeOnce(dispatch, view)
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined
         if (handlersRun === 0) restart = (flags & DispatchFlags.SA_RESTART) !== 0
@@ -307,7 +307,12 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     return { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
   }
 
-  private invokeOnce(dispatch: () => number): { flags: number; signal: number } {
+  private invokeOnce(
+    dispatch: () => number,
+    view: SignalView,
+  ): { flags: number; signal: number } {
+    // The interrupted code may not have read it yet, and the handler can spawn a program itself.
+    const { spawnDiagnostic } = view
     const savedCritical = this.criticalDepth
     const savedSignal = this.claimedSignal
     // Libc's __waffle_signal_dispatch calls CRITICAL_EXIT right before invoking the user handler,
@@ -320,6 +325,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       workerWrites?.checkpoint()
       const flags = dispatch() | 0
       forgetHandlerError()
+      view.spawnDiagnostic = spawnDiagnostic
       return { flags, signal: this.claimedSignal }
     } catch (error) {
       const reason = exitReason(error)

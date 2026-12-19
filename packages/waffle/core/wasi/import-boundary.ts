@@ -28,6 +28,7 @@ const OWN_DELIVERY: ReadonlySet<string> = new Set([
   "claim_signal",
   "default_signal",
   "interrupted",
+  // It delivers unless the call asks it not to.
   "signal_mask",
   // libc holds its thread locks around both.
   "thread_exit",

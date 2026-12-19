@@ -13,6 +13,7 @@ import {
   compileCallCases,
   compileCallInHandler,
   compileJumpedOpen,
+  compileQuietMaskRead,
   compileRestartingOpen,
   decodeCallCases,
   JUMPED_RESULT,
@@ -127,6 +128,11 @@ test("a signal that arrives during a successful stat runs its handler before sta
 test("a blocked signal's handler waits until the signal is unblocked", async () => {
   const [result, runs, unblocked] = await runWords(await compileBlockedCall())
   expect({ result, runs, unblocked }).toEqual({ result: SUCCESS, runs: 0, unblocked: 1 })
+})
+
+test("signal_mask with NO_DISPATCH leaves the handler to the next call", async () => {
+  const [result, quiet, later] = await runWords(await compileQuietMaskRead())
+  expect({ result, quiet, later }).toEqual({ result: SUCCESS, quiet: 0, later: 1 })
 })
 
 test("a call made in a handler runs another signal's handler before it returns", async () => {

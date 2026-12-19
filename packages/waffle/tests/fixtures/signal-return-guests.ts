@@ -1,5 +1,9 @@
 import { EBADF, EFAULT, EINTR, EINVAL, ENOENT, ESRCH, SUCCESS } from "../../core/control/errno.js"
-import { DispatchFlags, RuntimeSignalMode } from "../../core/control/signal-restart.js"
+import {
+  DispatchFlags,
+  RuntimeSigmaskFlags,
+  RuntimeSignalMode,
+} from "../../core/control/signal-restart.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ } from "../../core/rights.js"
 import { CLOCK_MONOTONIC } from "../../core/wasi/constants.js"
 import { SignalMaskHow } from "../../proc/signals.js"
@@ -19,6 +23,7 @@ const CLOSED_FD = 999
 const UNKNOWN_JOB = 99_999
 const UNKNOWN_FLAGS = 7
 const POLL_JOB = 1
+const UNKNOWN_HOW = 7
 const FILE = "file"
 const MISSING = "missing"
 const PROBE_FILE = 1
@@ -120,6 +125,21 @@ export const CALL_CASES: readonly CallCase[] = [
     name: "wait_job of an unknown job",
     call: `(call $wait_job (i32.const ${UNKNOWN_JOB}) (i32.const ${POLL_JOB}) ${at(Mem.OUT)})`,
     result: -ESRCH,
+  },
+  {
+    name: "signal_mask that only reads",
+    call: `(call $signal_mask (i32.const ${SignalMaskHow.BLOCK}) (i32.const 0) ${at(Mem.OUT)})`,
+    result: SUCCESS,
+  },
+  {
+    name: "signal_mask with an unknown change",
+    call: `(call $signal_mask (i32.const ${UNKNOWN_HOW}) ${at(Mem.SET)} (i32.const 0))`,
+    result: -EINVAL,
+  },
+  {
+    name: "signal_mask with a bad address",
+    call: `(call $signal_mask (i32.const ${SignalMaskHow.BLOCK}) (i32.const 0) (i32.const -4))`,
+    result: -EFAULT,
   },
   { name: "signal_pending", call: `(call $signal_pending ${at(Mem.OUT)})`, result: SUCCESS },
 ]
@@ -253,6 +273,21 @@ export const compileBlockedCall = () =>
         ${store(0, stat)}
         ${store(1, runs)}
         ${setUsr1Mask(SignalMaskHow.UNBLOCK)}
+        ${store(2, runs)}
+        ${emit(Mem.RESULTS, 12)}`,
+    }),
+  )
+
+/** A mask read under `NO_DISPATCH`, which libc's dispatch makes: the runs after it, then later. */
+export const compileQuietMaskRead = () =>
+  compileWat(
+    "signal-return-quiet.wat",
+    guestWat({
+      start: `
+        ${pend(MAIN_SELECTOR)}
+        ${store(0, `(call $signal_mask (i32.const ${SignalMaskHow.BLOCK | RuntimeSigmaskFlags.NO_DISPATCH}) (i32.const 0) ${at(Mem.OUT)})`)}
+        ${store(1, runs)}
+        (drop ${stat})
         ${store(2, runs)}
         ${emit(Mem.RESULTS, 12)}`,
     }),

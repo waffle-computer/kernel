@@ -1393,7 +1393,8 @@ runtime_proc.spawn_error(pid: i32, buf: u32, capacity: u32) -> i32
 This nonblocking, non-consuming query returns the UTF-8 byte count of copied diagnostic
 text, without a NUL terminator. PID `0` reads this caller's latest synchronous `spawn`
 failure. Every `spawn` attempt clears that value first; a successful reservation leaves
-it empty. Other imports do not overwrite it. A positive PID reads a retained direct
+it empty. A failed `exec` writes it too, and other imports do not. A signal handler that spawns or
+fails to exec leaves the interrupted code's value in place when it returns. A positive PID reads a retained direct
 child's startup diagnostic, with the same child authorization as `start_status`.
 Read it before consuming `wait` or `wait_job`. Collection discards the diagnostic along
 with the process row; it never retains a process or job just for error reporting.
@@ -1723,9 +1724,9 @@ to the host's iterative drain loop). `set` and
 mask is stored at `old` when it is not `0`. A `set` of `0` only reads the mask, whatever
 `how` is; otherwise an unknown `how` returns `-28` (`EINVAL`). Bits for invalid signal
 numbers are ignored. `SIGKILL` and `SIGSTOP` can never be blocked, and asking for them is
-not an error. When `set` is non-zero and `NO_DISPATCH` is clear, unblocking a deliverable
-handled signal dispatches it synchronously via `__waffle_signal_dispatch` before returning
-(unless a Phase 1 fork landing is pending). `runtime_proc.signal_pending(set: u32) -> i32` stores the signals that are
+not an error. Unless `NO_DISPATCH` is set or a Phase 1 fork landing is pending, a handled signal
+that is due runs its handler via `__waffle_signal_dispatch` before the call returns, also when the
+call only read the mask or was refused. `runtime_proc.signal_pending(set: u32) -> i32` stores the signals that are
 blocked and pending. Both return `0` or a negative WASI errno. Only the main image changes
 the process mask.
 
@@ -1930,7 +1931,7 @@ delivery points:
    call](#handlers-run-before-a-call-returns).
 2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) on the main image whenever
    `criticalDepth === 0` and no fork landing is pending.
-3. Synchronous unmasking via `signal_mask` (without `NO_DISPATCH`) and self-targeting
+3. Every return from `signal_mask` (without `NO_DISPATCH`) and self-targeting
    `signal(..., RAISE)`, `kill`, `kill_job`, and `kill_group`.
 4. `runtime_proc.sigsuspend` / `pause`.
 5. Return from a supervised `memory.atomic.wait32` or `memory.atomic.wait64` on any image of a
@@ -1954,7 +1955,10 @@ signal that arrived during the `stat`. The call keeps its result: nothing is rep
 handler jumps out with `siglongjmp`, what the call did stays done, so a descriptor it opened stays open.
 
 This holds for the `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
-`runtime_shm` imports, on the main image and on secondaries. The check is one shared load when no signal
+`runtime_shm` imports, on the main image and on secondaries. Handlers run until none is due, so a
+program that keeps sending itself signals can run many before one call returns, as on Linux. A call
+that was refused because the process died or another thread's `exec` replaced it ends the image
+without running a handler. The check is one shared load when no signal
 is waiting. Nothing is delivered inside a critical section or while a Phase 1 fork landing is pending.
 These imports do not deliver as they return:
 
