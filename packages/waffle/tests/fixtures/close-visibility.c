@@ -22,6 +22,7 @@
 #define SETTLE_ROUNDS 5000
 // More than a pipe holds, so the write waits for the reader.
 #define LARGE_WRITE 300000
+#define MAX_TRIES 100
 
 #define CHECK(expression)                                                        \
   do {                                                                           \
@@ -179,30 +180,44 @@ static struct ends open_blocking_ends(enum kind kind) {
 struct blocked {
   int fd;
   atomic_int tid;
+  ssize_t moved;
 };
 
 static void *blocked_read(void *argument) {
   struct blocked *blocked = argument;
   char byte;
   atomic_store(&blocked->tid, gettid());
-  CHECK(read(blocked->fd, &byte, 1) == 1);
+  ssize_t moved = read(blocked->fd, &byte, 1);
+  CHECK(moved == 1 || moved == 0 || errno == EBADF);
+  blocked->moved = moved;
   return NULL;
 }
 
 // A running read keeps its end: the close returns at once, later closes do not wait for that read
-// either, and the end goes shortly after the read returns.
-static void close_under_read(enum kind kind) {
+// either, and the end goes shortly after the read returns. Nothing a program can see tells that the
+// read holds its end yet, so the close can come first. Then this returns 0, and the caller tries
+// again. Meanwhile /dev/null has the freed number, so a late read reaches no other pipe.
+static int closed_under_read(enum kind kind) {
   struct ends ends = open_blocking_ends(kind);
   struct blocked blocked = {.fd = ends.reader};
   pthread_t thread;
   CHECK(pthread_create(&thread, NULL, blocked_read, &blocked) == 0);
   wait_until_asleep(&blocked.tid);
   CHECK(close(ends.reader) == 0);
+  CHECK(dup2(null_fd, ends.reader) == ends.reader);
   struct ends other = open_ends(kind);
   CHECK(close(other.writer) == 0);
   CHECK(close(other.reader) == 0);
-  CHECK(write(ends.writer, "x", 1) == 1);
+  int held = write(ends.writer, "x", 1) == 1;
+  CHECK(held || errno == EPIPE);
   CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(close(ends.reader) == 0);
+  if (!held) {
+    CHECK(blocked.moved <= 0);
+    CHECK(close(ends.writer) == 0);
+    return 0;
+  }
+  CHECK(blocked.moved == 1);
   // The kernel releases the end once it learns that the read returned, so a write may still be
   // accepted for a moment. On Linux the first one is refused.
   int refused = 0;
@@ -212,6 +227,12 @@ static void close_under_read(enum kind kind) {
   }
   CHECK(close(ends.writer) == 0);
   printf("%s closed under a read: %s\n", kind_names[kind], refused ? "released after it" : "kept");
+  return 1;
+}
+
+static void close_under_read(enum kind kind) {
+  int tries = 1;
+  while (!closed_under_read(kind)) CHECK(++tries <= MAX_TRIES);
 }
 
 static char large[LARGE_WRITE];
@@ -230,7 +251,9 @@ static void close_under_write(enum kind kind) {
   struct blocked blocked = {.fd = ends.writer};
   pthread_t thread;
   CHECK(pthread_create(&thread, NULL, blocked_write, &blocked) == 0);
-  wait_until_asleep(&blocked.tid);
+  // Once the first part has arrived, the write holds its end.
+  struct pollfd first = {.fd = ends.reader, .events = POLLIN};
+  CHECK(poll(&first, 1, -1) == 1);
   CHECK(close(ends.writer) == 0);
   static char into[4096];
   ssize_t moved, total = 0;

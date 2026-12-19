@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { EIO, ENOTSUP, SUCCESS } from "../core/control/errno.js"
+import { EBADF, EIO, ENOTSUP, SUCCESS } from "../core/control/errno.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
 import {
@@ -128,13 +128,16 @@ test(
 test(
   "a release that waits past the kernel's stop still happens",
   async () => {
-    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, releasedEnds }) => {
+    await withRelayLanes(async ({ sharedFs, b, pipe, holdNotices, releasedEnds, laneOfA }) => {
+      const { lane: c } = await laneOfA()
       const { deliver } = holdNotices()
       const { write, controller } = pipe()
       const reader = controller.retain(PIPE_PID, PipeDirection.READ)
       // The kernel's stop does not wait for the page, and ends the close that does.
       const reply = b.run<{ errno: number }>(RelayLaneOp.CLOSE, write)
       await eventually(() => releasedEnds.includes(controller.sharedHandle().id), true)
+      // The descriptor is gone while the close still waits, whatever that close will answer.
+      expect(await c.run<{ errno: number }>(RelayLaneOp.CLOSE, write)).toEqual({ errno: EBADF })
       await sharedFs.dispose()
       // The stop retires the lane right after that close's reply. A thread that wakes later finds
       // the lane gone instead of the reply.

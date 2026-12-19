@@ -1,4 +1,6 @@
 // Wait until another thread of this process sleeps in a call. Include it after `CHECK` is defined.
+// Asleep does not prove that the call holds its descriptor: a thread also sleeps during a short
+// request to the filesystem kernel before that. So never close the descriptor on this alone.
 #pragma once
 #include <sched.h>
 #include <stdatomic.h>
