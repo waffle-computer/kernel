@@ -35,7 +35,7 @@ import {
   type StorageAllocationHooks,
 } from "./storage-allocation.js"
 import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
-import { clearAtEveryLookup } from "./storage-cleared-lookup.js"
+import { clearAtEveryLookup, clearUnderNewPage } from "./storage-cleared-lookup.js"
 import {
   clearWhileExtentReclaimWaits,
   clearWhileVolumeRemovalWaits,
@@ -943,6 +943,12 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     profileOnDisk: true,
     run: (_open, _physical, workspace) => clearAtEveryLookup(workspace(0)),
+  },
+  {
+    label: "a clear that a new page followed asks for no second clear",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) => clearUnderNewPage(workspace(0)),
   },
 ]
 

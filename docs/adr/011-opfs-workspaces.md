@@ -78,11 +78,18 @@ back.
 
 In Chromium, after a clear of every storage type, a create or a removal through a handle from before
 it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
-through a fresh OPFS root, and each removal and each mark follows a lookup or a listing, through
-that root, that fails if a clear came first. Then the election starts again from a fresh root, and
-nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
-call after it can still break the site, because no call checks and acts at once. Clearing the data
-once more repairs that.
+through a fresh OPFS root, and each removal and each mark follows a call through that root that fails
+if a clear came first: a lookup, a listing, or, for a mark, the removal of another candidate. Then
+the election starts again from a fresh root, and nothing is cleaned up: the clear already did that.
+A clear that lands between two such calls can still break the site, because no call checks and acts
+at once. Clearing the data once more repairs that.
+
+That second clear deletes whatever was saved since the first one, so `STORAGE_RESTART_REQUIRED` asks
+for it only when the site is broken. `InvalidStateError` alone does not say so. Once a new page used
+OPFS after the clear, Chromium also answers a listing through an old root with that error, in a site
+that works. So a page that meets it lists the site's OPFS through a fresh root. In Chromium 159 that
+fails with the same error in a broken site, whichever call broke it, and succeeds in one that works.
+If it succeeds, the search or the election starts again.
 
 Opening a root never creates a directory that existed when the page found the root. If a clear
 removed it meanwhile, the open fails. Creating it again would save files where no later page looks,
@@ -91,6 +98,10 @@ is created, and it is removed again if the other half has gone by then and it is
 In WebKit, creating a volume's directory also creates a missing parent, so a volume open that a
 clear overtakes could still bring the parent back without its mark. Only the page that opened it
 would then use it. This did not happen in 250 rounds of clearing WebKit and Firefox during an open.
+In WebKit 27.2 a create through an old handle brought the parent back after `removeEntry`, but after a
+`Clear-Site-Data` response it failed with `UnknownError` and left nothing. Waffle never removes a
+marked root with `removeEntry`, so no way to get here is known. Safari's own dialog for clearing data
+was not tested, so pages still allow for such a directory.
 
 An election removes only empty directories. One that holds something but no mark lost its mark to a
 clear, and a page from before the clear wrote there since. Nothing is saved in a root before its

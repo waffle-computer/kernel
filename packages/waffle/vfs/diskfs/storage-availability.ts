@@ -71,25 +71,62 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
+/** What Chromium raises for a site whose OPFS is broken, and for some old handles after a clear. */
+const INVALID_STATE = "InvalidStateError"
+
+export function isInvalidState(error: unknown): boolean {
+  return domErrorName(error) === INVALID_STATE
+}
+
+interface ListedDirectory {
+  entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
+}
+
+/** Every entry of `dir`, with its name. */
+export function listed(dir: FileSystemDirectoryHandle): ReturnType<ListedDirectory["entries"]> {
+  return (dir as unknown as ListedDirectory).entries()
+}
+
 /**
  * Resolve the directory or file at `path`, or fail `STORAGE_RESTART_REQUIRED` when the browser
- * answers `InvalidStateError`. Chromium does that for the whole site once a handle from before a
- * clear created, opened or removed something, until the site is cleared again. No handle contention
- * looks like this, so no wait or retry ends it.
+ * answers `InvalidStateError` because the site's OPFS is broken. Chromium does that once a handle
+ * from before a clear created, opened or removed something, until the site is cleared again. No
+ * handle contention looks like this, so no wait or retry ends it.
+ *
+ * Clearing the site again deletes everything, so a site that works is never reported. One that
+ * does fails with the browser's `InvalidStateError`: a clear overtook this call, or another page's
+ * clear repaired the site meanwhile.
  */
 export async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
   try {
     return await resolve()
   } catch (error) {
-    if (domErrorName(error) !== "InvalidStateError") throw error
+    if (!isInvalidState(error)) throw error
     const detail = storageErrorDetail(error, path)
+    const failure = `OPFS ${path} could not be opened (${detail.name}: ${detail.message})`
+    if (!(await opfsBroken())) throw new DOMException(failure, INVALID_STATE)
     throw new VfsError(
       VfsErrorCode.StorageRestartRequired,
       OPFS_VFS,
-      `OPFS ${path} could not be opened (${detail.name}: ${detail.message}); ` +
-        "the browser's storage for this site fails until the site's data is cleared again",
+      `${failure}; the browser's storage for this site fails until the site's data is cleared again`,
       { detail },
     )
+  }
+}
+
+/**
+ * Whether the site's OPFS is broken now. A listing through a fresh root fails with
+ * `InvalidStateError` exactly then. One through an older root can fail so in a site that works,
+ * once a new page opened OPFS after a clear. A listing changes nothing, whatever it meets.
+ */
+async function opfsBroken(): Promise<boolean> {
+  try {
+    await listed(await requireOpfsRoot())
+      [Symbol.asyncIterator]()
+      .next()
+    return false
+  } catch (error) {
+    return isInvalidState(error)
   }
 }
 

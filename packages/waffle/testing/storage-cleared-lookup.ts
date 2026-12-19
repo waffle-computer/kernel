@@ -9,6 +9,9 @@ import {
   STORAGE_ROOT_MARK,
 } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import { VfsError } from "../vfs/runtime-error.js"
+import { VfsErrorCode } from "../vfs/shared/error-code.js"
+import { opfsIoError } from "../vfs/diskfs/opfs-io-errors.js"
 import { ClearStorageTypes } from "./page-runner/storage-worker.js"
 import { clearSiteData, freshPageOpfsError, within } from "./storage-runner-request.js"
 
@@ -166,26 +169,61 @@ async function openNewVolume(volume: string): Promise<unknown> {
     openToken: new Uint8Array(OPEN_INTENT_BYTES).fill(1).buffer,
   } as OpfsIoRequest)
   if (response.ok) throw new Error("A volume opened in cleared storage")
-  return undefined
+  throw opfsIoError(response)
 }
 
-/** Clear every storage type while `step` waits for its lookup; the browser's error if OPFS broke. */
-async function clearAtLookup(step: ClearedLookup, volume: string): Promise<string | undefined> {
+interface ClearedOutcome {
+  /** What the step failed with, if it did. */
+  readonly failure: unknown
+  /** The browser's error if a page opened afterwards cannot use OPFS. */
+  readonly siteError: string | undefined
+}
+
+/**
+ * Clear every storage type while `step` waits for its lookup. With `newPage`, a page opened after
+ * the clear uses OPFS before the step goes on.
+ */
+async function clearAtLookup(
+  step: ClearedLookup,
+  volume: string,
+  newPage: boolean,
+): Promise<ClearedOutcome> {
   const { what, nth, matches, prepare, run } = step
   await clearSiteData(ClearStorageTypes.All)
   await prepare?.(await navigator.storage.getDirectory())
   const held = holdLookup(nth, matches)
   try {
-    const running = run(volume).catch((error: unknown) => error)
+    const running = run(volume).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
     await within(held.reached, STEP_CAP_MS, `Reaching ${what}`)
     await clearSiteData(ClearStorageTypes.All)
+    if (newPage) await freshPageOpfsError("waffle-new-page")
     held.release()
-    await within(running, STEP_CAP_MS, `Going on after ${what}`)
-    return await freshPageOpfsError("waffle-probe")
+    const failure = await within(running, STEP_CAP_MS, `Going on after ${what}`)
+    return { failure, siteError: await freshPageOpfsError("waffle-probe") }
   } finally {
     held.release()
     held.stop()
   }
+}
+
+/** Clear at every lookup in turn, and fail with each step `fault` finds something wrong with. */
+async function clearAtEach(
+  volume: string,
+  newPage: boolean,
+  fault: (outcome: ClearedOutcome) => string | undefined,
+): Promise<void> {
+  // Engines whose runner cannot clear have nothing to check.
+  if (!(await clearSiteData(ClearStorageTypes.All))) return
+  const faults: string[] = []
+  for (const step of STEPS) {
+    const found = fault(await clearAtLookup(step, volume, newPage))
+    if (found !== undefined) faults.push(`${step.what}: ${found}`)
+  }
+  await clearSiteData(ClearStorageTypes.All)
+  if (faults.length > 0) throw new Error(`A clear did harm at ${faults.join("; ")}`)
 }
 
 /**
@@ -193,14 +231,19 @@ async function clearAtLookup(step: ClearedLookup, volume: string): Promise<strin
  * every storage type was cleared; a lookup or listing only fails. So after each lookup a clear can
  * overtake, a page opened next must still be able to use OPFS.
  */
-export async function clearAtEveryLookup(volume: string): Promise<void> {
-  // Engines whose runner cannot clear have nothing to check.
-  if (!(await clearSiteData(ClearStorageTypes.All))) return
-  const broken: string[] = []
-  for (const step of STEPS) {
-    const error = await clearAtLookup(step, volume)
-    if (error !== undefined) broken.push(`${step.what}: ${error}`)
-  }
-  await clearSiteData(ClearStorageTypes.All)
-  if (broken.length > 0) throw new Error(`A clear broke the site's OPFS at ${broken.join("; ")}`)
+export function clearAtEveryLookup(volume: string): Promise<void> {
+  return clearAtEach(volume, false, ({ siteError }) => siteError)
+}
+
+/**
+ * Once a new page used OPFS after the clear, Chromium answers a listing through an old root with
+ * `InvalidStateError`, as it does in a broken site. The site works, and clearing it again would
+ * delete what the new page saved, so nothing may ask for that.
+ */
+export function clearUnderNewPage(volume: string): Promise<void> {
+  return clearAtEach(volume, true, ({ failure, siteError }) => {
+    const asksToClear =
+      failure instanceof VfsError && failure.code === VfsErrorCode.StorageRestartRequired
+    return asksToClear ? String(failure) : siteError
+  })
 }

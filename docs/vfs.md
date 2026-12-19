@@ -217,8 +217,10 @@ When the budget runs out and every failure was contention, startup fails with `V
 file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
 error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
-fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
-for a site whose OPFS stays broken until its data is cleared again.
+fails with `STORAGE_RESTART_REQUIRED` if a listing of the site's OPFS through a fresh root fails with
+it too: no handle contention raises it there, and Chromium raises both for a site whose OPFS stays
+broken until its data is cleared again. If the listing succeeds, the site works. A search for the
+site's storage then starts again, and any other open fails with `EIO` and can be retried.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first or parks its hidden page (see

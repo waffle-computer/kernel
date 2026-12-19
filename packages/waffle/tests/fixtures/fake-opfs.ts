@@ -192,6 +192,8 @@ export class FakeOpfsDirectory {
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
   private broken = false
+  /** On the root: OPFS was used again since the last clear. */
+  private reopened = false
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
   /** On the root: a clear has started and cannot end. */
@@ -214,10 +216,13 @@ export class FakeOpfsDirectory {
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
    * `InvalidStateError` until the site is cleared again. Lookups and reads through such a handle only
    * fail. Calls on the root itself always reach the new bucket; `handle()` is what a page gets.
+   * Clearing the site again repairs it.
    */
   clearBucket(): void {
     this.clearFiles()
     this.bucket++
+    this.reopened = false
+    this.broken = false
   }
 
   /** Clear only the site's files, as Chromium can: handles from before keep working. */
@@ -364,6 +369,7 @@ export class FakeOpfsDirectory {
     this.reach(name, Boolean(options?.create))
     this.requireAttached()
     if (options?.create && this.root.broken) throw brokenOriginError()
+    this.root.reopened ||= options?.create === true
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
@@ -431,10 +437,18 @@ export class FakeOpfsDirectory {
     this.directories.delete(name)
   }
 
+  /**
+   * A listing. Through a root from before a clear, Chromium answers `InvalidStateError` instead of
+   * `NotFoundError` once a page used OPFS again, and the site works all the same.
+   */
   async *entries(): AsyncIterableIterator<[string, { readonly kind: "file" | "directory" }]> {
     this.hooks.onList?.(this.prefix)
+    const stale = this !== this.root && this.bucket !== this.root.bucket
+    if (stale && this.prefix === "" && this.root.reopened && !this.root.severs)
+      throw brokenOriginError()
     this.reach(this.prefix, false)
     if (this.root.broken) throw brokenOriginError()
+    this.root.reopened = true
     for (const name of this.directories.keys()) {
       yield [name, { kind: "directory" }]
     }

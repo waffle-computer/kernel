@@ -1,5 +1,11 @@
 import { MAX_EXTENT_ID } from "./format.js"
-import { domErrorName, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
+import {
+  domErrorName,
+  isInvalidState,
+  listed,
+  requireOpfsRoot,
+  resolveForOpen,
+} from "./storage-availability.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -72,6 +78,8 @@ export function isDiskfsOpfsExtentName(name: string): boolean {
 /** Attempts before a page gives up. Pages that get in each other's way try again at random times. */
 const MAX_ATTEMPTS = 100
 const ATTEMPT_RETRY_MS = 20
+/** Attempts that may meet `InvalidStateError` in a site that works. Chromium takes 3 s for each. */
+const MAX_OVERTAKEN = 3
 
 /**
  * What a call fails with when another page removes, or is busy with, the same candidate: Chromium
@@ -175,11 +183,15 @@ export function ensureStorageRoot(context: string): Promise<StorageRoot> {
 /** Run `attempt` until no other page gets in its way, then answer its value. */
 async function pastRaces<T>(attempt: () => Promise<{ readonly value: T }>): Promise<T> {
   let failure: unknown
+  let overtaken = 0
   for (let count = 0; count < MAX_ATTEMPTS; count++) {
     try {
       return (await resolveForOpen(DISKFS_OPFS_ROOT, attempt)).value
     } catch (error) {
-      if (!RACE_ERRORS.has(domErrorName(error))) throw error
+      // The site works, so a clear overtook this attempt's root. The next one gets a fresh root.
+      if (isInvalidState(error)) overtaken += 1
+      else if (!RACE_ERRORS.has(domErrorName(error))) throw error
+      if (overtaken === MAX_OVERTAKEN) throw error
       failure = error
     }
     await new Promise((resolve) => setTimeout(resolve, Math.random() * ATTEMPT_RETRY_MS))
@@ -197,14 +209,6 @@ interface FoundRoots {
   readonly unsuffixed: boolean
   /** Suffix of every candidate and elected root, in name order. */
   readonly suffixes: readonly string[]
-}
-
-interface ListedDirectory {
-  entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
-}
-
-function listed(dir: FileSystemDirectoryHandle): ReturnType<ListedDirectory["entries"]> {
-  return (dir as unknown as ListedDirectory).entries()
 }
 
 async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {

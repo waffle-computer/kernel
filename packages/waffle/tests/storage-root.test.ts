@@ -7,6 +7,7 @@ import {
   type StorageRoot,
   WORKSPACE_CATALOG_DIR,
 } from "../vfs/diskfs/opfs-layout.js"
+import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { createBrowserWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import {
   installFakeBrowserStorage,
@@ -143,6 +144,91 @@ test.each([
     held.close()
   },
 )
+
+/** Run `change` right before the OPFS listing number `nth` from now. */
+function beforeListing(nth: number, change: () => void): void {
+  let lists = 0
+  storage.hooks.onList = () => {
+    lists += 1
+    if (lists === nth) change()
+  }
+}
+
+/** Clear every storage type, after which a page opened now uses OPFS. */
+function clearUnderNewPage(): void {
+  storage.opfs.clearBucket()
+  void storage.opfs.getDirectoryHandle("new-page", { create: true })
+}
+
+test.each([
+  ["looking for a root", 1, findStorageRoot],
+  ["an election's first listing", 1, ensureStorageRoot],
+  ["an election's second listing", 2, ensureStorageRoot],
+] as const)("a clear a new page followed does not fail %s", async (_, nth, find) => {
+  beforeListing(nth, clearUnderNewPage)
+  const root = await find(CONTEXT)
+  expect(root?.disks).toEqual(
+    find === ensureStorageRoot ? expect.stringMatching(SUFFIXED) : undefined,
+  )
+  expect(await directories()).toEqual(["new-page"].concat(root?.disks ?? []))
+})
+
+test("a broken site is reported, until another page clears it", async () => {
+  const old = storage.opfs.handle()
+  const breakSite = async () => {
+    storage.opfs.clearBucket()
+    await old.getDirectoryHandle("stale", { create: true }).catch(() => {})
+    expect(storage.opfs.originBroken).toBe(true)
+  }
+  await breakSite()
+  for (const find of [findStorageRoot, ensureStorageRoot])
+    expect(await find(CONTEXT).catch((error: unknown) => error)).toMatchObject({
+      code: VfsErrorCode.StorageRestartRequired,
+      detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
+    })
+
+  // The first listing finds it broken. Before the next one, another page cleared the site.
+  beforeListing(2, () => storage.opfs.clearBucket())
+  expect((await ensureStorageRoot(CONTEXT)).disks).toMatch(SUFFIXED)
+})
+
+test("InvalidStateError in a site that works ends with that error, not a call to clear it", async () => {
+  let refused = 0
+  storage.hooks.onGetDirectory = (path, create) => {
+    if (!create) return
+    refused += 1
+    throw new DOMException("the disk failed", "InvalidStateError")
+  }
+  const error = await ensureStorageRoot(CONTEXT).catch((reason: unknown) => reason)
+  expect(error).toMatchObject({ name: "InvalidStateError" })
+  expect((error as Error).message).toContain("the disk failed")
+  expect(refused).toBe(3)
+})
+
+test("a candidate its page marks while another page removes it is the root", async () => {
+  const other = `${DISKFS_OPFS_ROOT}-other`
+  storage.opfs.addDirectory(other)
+  storage.hooks.onRemoveEntry = (path) => {
+    if (path === other)
+      storage.opfs.peekDirectory(other)!.setFile(STORAGE_ROOT_MARK, new Uint8Array())
+  }
+  expect((await ensureStorageRoot(CONTEXT)).disks).toBe(other)
+  expect(await directories()).toEqual([other])
+})
+
+test("an empty candidate the browser would not remove is removed by the next attempt", async () => {
+  const other = `${DISKFS_OPFS_ROOT}-other`
+  storage.opfs.addDirectory(other)
+  let refused = false
+  storage.hooks.onRemoveEntry = (path) => {
+    if (path !== other || refused) return
+    refused = true
+    throw new DOMException("its page is busy with it", "NoModificationAllowedError")
+  }
+  const root = await ensureStorageRoot(CONTEXT)
+  expect(refused).toBe(true)
+  expect(await directories()).toEqual([root.disks])
+})
 
 test("an election that never succeeds ends with the browser's error", async () => {
   storage.hooks.onGetFile = () => {
