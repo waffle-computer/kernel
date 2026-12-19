@@ -1387,8 +1387,11 @@ export function snapshotSpawnDescriptors(
   )
   const taken = new Set(snapshot.bindings.map((binding) => binding.fd))
   for (const binding of described) {
-    if (binding.sourceSlot !== undefined || taken.has(binding.fd)) continue
-    snapshot.resources[binding.reference] = resources[binding.reference]!
+    const resource = resources[binding.reference]!
+    // The spawner may not know the slot of one that changed while it made the list.
+    const inKernel = binding.sourceSlot !== undefined || isKernelSlotResource(resource)
+    if (inKernel || taken.has(binding.fd)) continue
+    snapshot.resources[binding.reference] = resource
     snapshot.bindings.push(binding)
   }
   return snapshot

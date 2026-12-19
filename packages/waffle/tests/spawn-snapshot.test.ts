@@ -62,6 +62,8 @@ async function spawn(
   { harness, root, kept, raced }: Spawner,
   change: () => Promise<unknown>,
   stageActions?: readonly StageFileAction[],
+  /** Descriptors whose slot the list does not name. */
+  unnamed: readonly number[] = [],
 ): Promise<number> {
   const table = slots(harness, PARENT)
   const listed = [root, kept, raced]
@@ -72,7 +74,7 @@ async function spawn(
       reference,
       rightsBase: RIGHTS_ALL,
       rightsInheriting: RIGHTS_ALL,
-      sourceSlot: { fd, incarnation },
+      ...(unnamed.includes(fd) ? {} : { sourceSlot: { fd, incarnation } }),
       ...(fd === root ? { preopen: "/" } : {}),
     }
   })
@@ -134,6 +136,16 @@ test("a spawn leaves out a descriptor that another thread closed after the list"
     expect(await spawn(spawner, () => harness.parentVfs.closeFd(raced))).toBeGreaterThan(0)
     expect(childFds(harness)).toEqual([root, kept])
     expect(liveChildren(harness)).toEqual([harness.payloads.at(-1)!.contextKey])
+  }))
+
+// The spawner asks for the slot of each number as it lists them. It can miss one that closes and
+// opens again meanwhile, and then names the file without its slot.
+test("it leaves out one it listed without its slot, too", () =>
+  withSpawner(async (spawner) => {
+    const { harness, root, kept, raced } = spawner
+    const close = () => harness.parentVfs.closeFd(raced)
+    expect(await spawn(spawner, close, undefined, [raced])).toBeGreaterThan(0)
+    expect(childFds(harness)).toEqual([root, kept])
   }))
 
 test("a descriptor that was replaced reaches the child as the new file with the new flags", () =>
