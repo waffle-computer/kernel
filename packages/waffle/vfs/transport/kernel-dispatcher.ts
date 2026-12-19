@@ -1,3 +1,4 @@
+import { createWriteFramePuller, requireDiagnosticWrite } from "./write-frame-puller.js"
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { StageCompletions } from "../kernel/stage-completions.js"
@@ -18,7 +19,7 @@ import {
   type ProcessFdTable,
 } from "../kernel/index.js"
 import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-table.js"
-import { FrameDelivery, type VfsOpenFile } from "../ofd.js"
+import { DiagnosticBusy, FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
   ScratchByteBudget,
@@ -67,6 +68,7 @@ import {
   LANE_PAYLOAD_BYTES,
   LaneCancel,
   LaneState,
+  WriteFlag,
   MAX_FRAMED_WRITE_BYTES,
   MAX_FUSED_READ_BYTES,
   NAMESPACE_EPOCH_DISABLED,
@@ -989,6 +991,10 @@ export class VfsKernelDispatcher {
       // A lost owner answers no request again: the guest sees the lane retired, as it would once
       // the page stops admitting, and never an errno a retry could get past.
       if (this.canAdmit(state) && !(err instanceof VfsOwnerLostError)) {
+        if (err instanceof DiagnosticBusy) {
+          this.finishError(state, Errno.EAGAIN, ReplyFlagBit.WRITE_REFUSED)
+          return
+        }
         const errno = isVfsErrnoError(err) ? err.errno : Errno.EIO
         const held = state.downloads.withdraw(state, err)
         this.finishError(
@@ -1247,44 +1253,6 @@ export class VfsKernelDispatcher {
     }
   }
 
-  private createWriteFramePuller(
-    state: AttachedLaneState,
-    firstSlice: Uint8Array,
-    fallbackScratch: Uint8Array,
-    totalExpected: number,
-    signal: AbortSignal,
-  ): {
-    readonly pull: (dst?: Uint8Array) => Promise<Uint8Array | undefined>
-    readonly acceptedCount: () => number
-  } {
-    let remaining = totalExpected
-    let firstChunk: Uint8Array | undefined = firstSlice
-    let frameSeq = 2
-    let acceptedFrames = 0
-
-    const pull = async (dst?: Uint8Array): Promise<Uint8Array | undefined> => {
-      if (firstChunk !== undefined) {
-        const chunk = firstChunk
-        firstChunk = undefined
-        // Only a declared empty write can deliver an empty first frame.
-        if (signal.aborted || (remaining > 0 && chunk.byteLength === 0)) return undefined
-        remaining -= chunk.byteLength
-        acceptedFrames++
-        return chunk
-      }
-      if (remaining <= 0 || signal.aborted) return undefined
-      const target = dst && dst.byteLength > 0 ? dst : fallbackScratch
-      const next = await this.requestNextFrameFromGuest(state, frameSeq++, signal, target)
-      if (!next || next.byteLength === 0) return undefined
-      const take = Math.min(next.byteLength, remaining)
-      remaining -= take
-      acceptedFrames++
-      return take === next.byteLength ? next : next.subarray(0, take)
-    }
-
-    return { pull, acceptedCount: () => acceptedFrames }
-  }
-
   /**
    * Multi-frame regular write / pwrite (Spec §10.2–§10.3):
    * - Synchronously snapshots frame 1 directly into one reserved scratch buffer before any `await`,
@@ -1301,6 +1269,8 @@ export class VfsKernelDispatcher {
     entry: ProcessFdEntry,
   ): Promise<void> {
     const ofd = entry.ofd
+    if (req.opcode === VfsOpcode.WRITE && req.flags === WriteFlag.DIAGNOSTIC)
+      requireDiagnosticWrite(req, ofd.resource.kind === OfdResourceKind.VFS)
     const totalExpected = decodeWriteCount(req, ofd.resource)
     if (totalExpected === undefined) {
       this.finishOk(state, 0n, 0)
@@ -1339,6 +1309,8 @@ export class VfsKernelDispatcher {
       return
     }
     const canStage = totalExpected <= this.scratchBudget.available()
+    const diagnostic = req.opcode === VfsOpcode.WRITE && req.flags === WriteFlag.DIAGNOSTIC
+    if (diagnostic && !canStage) throw new DiagnosticBusy()
     const scratchCharge = canStage ? totalExpected : Math.min(totalExpected, LANE_PAYLOAD_BYTES)
 
     this.scratchBudget.reserve(scratchCharge)
@@ -1346,8 +1318,8 @@ export class VfsKernelDispatcher {
       const buf = new Uint8Array(scratchCharge)
       const firstLen = Math.min(totalExpected, req.frameLen, buf.byteLength)
       if (firstLen > 0) buf.set(state.view.payload.subarray(0, firstLen), 0)
-      const puller = this.createWriteFramePuller(
-        state,
+      const puller = createWriteFramePuller(
+        (seq, target) => this.requestNextFrameFromGuest(state, seq, signal, target),
         buf.subarray(0, firstLen),
         buf,
         totalExpected,
@@ -1358,6 +1330,7 @@ export class VfsKernelDispatcher {
         writer: file.control ? { ...req.caller, signal } : req.caller,
         ...(isPwrite ? { offset: req.arg1 } : {}),
         ...(canStage ? { stageBuffer: buf } : {}),
+        diagnostic,
         // O_APPEND-style append: EOF placement and the resulting offset chosen under one lock.
         ...(append ? { append, placed: (offset: bigint) => (end = offset) } : {}),
         nonBlock,

@@ -1,3 +1,4 @@
+import { typedArrayByteLength, typedArrayCopy } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { DirectoryEntry, EntryVersion, NodeKind, PathStat } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -254,7 +255,7 @@ export interface IovecCursor {
 
 export function totalIovecBytes(iovecs: readonly Uint8Array[]): number {
   let total = 0
-  for (const buf of iovecs) total += buf.byteLength
+  for (let i = 0; i < iovecs.length; i++) total += typedArrayByteLength(iovecs[i]!)
   return total
 }
 
@@ -268,21 +269,22 @@ function transferIovecs(
   let moved = 0
   while (moved < limit && cursor.index < iovecs.length) {
     const vec = iovecs[cursor.index]!
-    const avail = vec.byteLength - cursor.offset
+    const size = typedArrayByteLength(vec)
+    const avail = size - cursor.offset
     if (avail <= 0) {
       cursor.index++
       cursor.offset = 0
       continue
     }
-    const take = Math.min(avail, limit - moved)
+    const take = avail < limit - moved ? avail : limit - moved
     if (direction === "gather") {
-      buf.set(vec.subarray(cursor.offset, cursor.offset + take), moved)
+      typedArrayCopy(buf, moved, vec, cursor.offset, cursor.offset + take)
     } else {
-      vec.set(buf.subarray(moved, moved + take), cursor.offset)
+      typedArrayCopy(vec, cursor.offset, buf, moved, moved + take)
     }
     moved += take
     cursor.offset += take
-    if (cursor.offset >= vec.byteLength) {
+    if (cursor.offset >= size) {
       cursor.index++
       cursor.offset = 0
     }

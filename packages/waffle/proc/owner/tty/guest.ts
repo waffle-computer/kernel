@@ -1,7 +1,15 @@
-import { controlLoad } from "../../control.js"
-import type { directoryState } from "../../directory.js"
+import { stopAdmissionClosed } from "../../../core/control/bootstrap-claim.js"
+import { RevocationState, REVOCATION_WORD } from "../../../core/shared-fs-cells.js"
+import { readSharedSlot, SlotKind } from "../../../vfs/kernel/slot-table.js"
+import { isBootAdmissionOpen } from "../../directory/boot-state.js"
+import { ThreadImagePhase, liveImage } from "../threads.js"
+import { MAIN_THREAD_ID } from "../../directory/arbiter.js"
+
+import { controlLoad, isOwnerFaulted } from "../../control.js"
+import { directoryState, isCollectedProcess } from "../../directory.js"
 import { readOutcome } from "../../outcome.js"
 import {
+  isJobStopped,
   claimedSignalPending,
   SIGNAL_BLOCKED,
   SignalClaim,
@@ -16,7 +24,7 @@ import {
   TtyWait,
 } from "../../tty/endpoint.js"
 import { TtyIoctl, TtyOpenFlag } from "../../tty/table.js"
-import { ProcessErrno, ProcessError } from "../../types.js"
+import { ProcessExitKind, Signal, ProcessErrno, ProcessError } from "../../types.js"
 import { readOwnerCallerMembership } from "../groups.js"
 import { OwnerRequestKind, type DecodedOwnerRequest } from "../request-codec.js"
 import type { OwnerImage } from "../spawn.js"
@@ -85,6 +93,14 @@ export function buildOwnerTtyCaller(
   if (readOutcome(member.row.signals.outcome)) {
     throw new ProcessError(ProcessErrno.SRCH, "process has exited")
   }
+  return ttyCaller(image, member, childSignals)
+}
+
+function ttyCaller(
+  image: OwnerImage,
+  member: ReturnType<typeof readOwnerCallerMembership>,
+  childSignals?: ChildTtySignalFlags,
+): TtyCaller {
   const forkChild = image.forkReservation !== undefined || image.activeChildContext !== undefined
   return {
     imageKey: image.key,
@@ -259,4 +275,92 @@ export function isTtyCallerSignalPending(
   } catch {
     return false
   }
+}
+
+function diagnosticImage(image: OwnerImage): boolean {
+  const evidence = image.diagnostic
+  const thread = image.root.threads?.image(image.key)
+  if (
+    !evidence ||
+    !thread ||
+    !liveImage(image) ||
+    !liveImage(thread) ||
+    image.hostCommand ||
+    image.activeChildContext ||
+    image.forkReservation ||
+    thread.phase !== ThreadImagePhase.GRANTED ||
+    thread.epoch !== image.generation ||
+    !isBootAdmissionOpen(image.root)
+  )
+    return false
+  if (thread.tid !== MAIN_THREAD_ID && (!image.claim || stopAdmissionClosed(image.claim)))
+    return false
+  if (evidence.claimant === undefined) return false
+  if (evidence.claimant === null) return thread.tid === MAIN_THREAD_ID
+  return Atomics.load(evidence.claimant, 0) === thread.tid
+}
+
+function suppressesOutputStop(caller: TtyCaller, row: LiveImageRow): boolean {
+  return isTtyCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTOU, () => row)
+}
+
+/** Session reconciliation can remove the controlling association before the last request. */
+export function preserveBackgroundDenial(
+  image: OwnerImage,
+  sid: number | undefined,
+  pid?: number,
+): void {
+  if (!image.diagnostic || image.retired || image.deniedSlave !== undefined) return
+  try {
+    const row = directoryState(image.handle)
+    if (readOutcome(row.signals.outcome)?.kind !== ProcessExitKind.EXITED) return
+    const member = readOwnerCallerMembership(image.handle)
+    if (member.sid !== sid && member.logicalPid !== pid) return
+    const caller = ttyCaller(image, member)
+    if (!suppressesOutputStop(caller, row))
+      image.deniedSlave = image.root.ttys.backgroundSlave(caller)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+export function serveTtyDiagnostic(
+  image: OwnerImage,
+  frame: Extract<DecodedOwnerRequest, { kind: typeof OwnerRequestKind.TTY_DIAGNOSTIC }>,
+): number {
+  if (!diagnosticImage(image) || image.deniedSlave === frame.endpointId) return -ProcessErrno.SRCH
+  const member = readOwnerCallerMembership(image.handle)
+  const row = member.row
+  if (
+    image.generation <= 0 ||
+    controlLoad(row.imageAdmission) !== image.generation ||
+    readOutcome(row.signals.outcome)?.kind !== ProcessExitKind.EXITED ||
+    isJobStopped(row.signals)
+  )
+    return -ProcessErrno.SRCH
+  const caller = ttyCaller(image, member)
+  const evidence = image.diagnostic!
+  const slot = readSharedSlot(evidence.slots, 2)
+  if (
+    !slot ||
+    slot.kind !== SlotKind.TTY ||
+    slot.endpointId !== frame.endpointId ||
+    slot.slotIncarnation !== frame.slotIncarnation ||
+    slot.generation !== frame.generation ||
+    slot.descId !== frame.descId
+  )
+    return -ProcessErrno.BADF
+  if (
+    isOwnerFaulted(evidence.fault) ||
+    evidence.revocations.some(
+      (cell) => Atomics.load(new Int32Array(cell), REVOCATION_WORD) !== RevocationState.LIVE,
+    )
+  )
+    return -ProcessErrno.CANCELED
+  return image.root.ttys.diagnostic(
+    caller,
+    frame.endpointId,
+    frame.bytes,
+    suppressesOutputStop(caller, row),
+  )
 }

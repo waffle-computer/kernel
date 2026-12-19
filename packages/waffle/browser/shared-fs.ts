@@ -1,3 +1,4 @@
+import { retainOwnerSlots } from "../core/control/owner-slots.js"
 import type { CreatorLane } from "../vfs/transport/lane-layout.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
 import type { TaskBinding } from "../vfs/kernel/task-binding.js"
@@ -857,6 +858,14 @@ export class SharedFilesystem {
     const exited = () => this.kernelRetirement.promise.then(refund)
     if (charged.kernel) void charged.kernel.then(refund, exited)
     else void exited()
+  }
+
+  [retainOwnerSlots](context: ContextKey) {
+    const settle = this.charges.retainSlots(context)
+    return (proven: boolean) => {
+      if (!proven) this.filesystemBuffers.unproven()
+      settle(proven)
+    }
   }
 
   /**

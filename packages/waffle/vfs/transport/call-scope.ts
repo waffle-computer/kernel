@@ -33,6 +33,11 @@ export class CallScope {
     }
   }
 
+  /** An active request outlived this client. Detach joins it and releases the kernel borrow. */
+  abandon(): void {
+    this.#published = false
+  }
+
   requirementsFor(opcode: number): readonly GrantRequirement[] {
     if (!carriesGrantRequirements(opcode)) return NO_GRANT_REQUIREMENTS
     if (this.#requirements.length !== 0) this.#published = true

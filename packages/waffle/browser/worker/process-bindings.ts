@@ -84,7 +84,6 @@ interface ProcessBindingOptions {
   controlGrant: SharedControlGrant
   postMessage(message: WorkerProcessMessage): void
   checkActive(): void
-  checkIoActive(): void
   interrupted?(): boolean
   park?: Int32Array
   parkIfStopped?(): void
@@ -115,8 +114,7 @@ export function processBindingOptions(
   options: ProcessBindingOptions,
   modules: ProcessBindingModules,
 ): WorkerProcessClientOptions {
-  const { fs, transport, wasi, executor, checkActive, checkIoActive, cancellation, postMessage } =
-    options
+  const { fs, transport, wasi, executor, checkActive, cancellation, postMessage } = options
   const {
     WorkerPipeHost,
     createFilesystemDescriptorCodec,
@@ -197,7 +195,7 @@ export function processBindingOptions(
         deliveredTerminalOutput((target, data) =>
           options.output(target === 2 ? OutputStream.STDERR : OutputStream.STDOUT, data),
         ),
-      checkActive: checkIoActive,
+      checkActive,
     }),
     postMessage,
     allocateShared: options.allocateShared,
@@ -460,7 +458,6 @@ export async function attachWorkerSockets(
   network: Preview1NetworkConnection | undefined,
   wasi: Wasi,
   checkActive: () => void,
-  checkIoActive: () => void,
 ) {
   if (!network?.sockets.length) return undefined
   const { attachPreview1Sockets } = await import("../preview1-socket.js")
@@ -470,7 +467,7 @@ export async function attachWorkerSockets(
     controlWait(word, 0, expected, 10)
     checkActive()
   })
-  attached.install(wasi.descriptors, checkIoActive)
+  attached.install(wasi.descriptors, checkActive)
   return attached
 }
 

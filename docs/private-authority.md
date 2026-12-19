@@ -193,6 +193,25 @@ known calls, and check that real process lifecycles expose zero private values.
 
 Delegated command signals are broker-created closures bound to the actual admitted holder, its root record, the root controller's captured package grant, and the target found at delivery. No command field supplies an anchor or a caller PID. Installation alone grants nothing. Root-local copied queries and a `send` method are the only process operations in the command context. The existing guest authority checks are unchanged.
 
+## Error delivery at guest exit
+
+The callback that wins this failure's outcome grants one private drain. An exit code
+or an earlier successful claim does not grant it. The Worker snapshots fd 2 before
+formatting guest-controlled text. Ordinary stream guards remain in force during
+formatting, delivery and reentry.
+
+For each attempt the filesystem kernel checks the exact base write right and the
+original slot incarnation together. A file write uses that borrowed description.
+A terminal write releases the borrow before waiting. The process owner matches the
+request against its own view of fd 2, the live epoch, the winning thread and the
+held slave. A private request carries only the slot identity and payload. It cannot
+select a process, fd, signal policy or waiting mode.
+
+The Worker uses captured conversions, typed-array views, copies, atomics and timers
+for private transport data. A pending request can be withdrawn only by its publisher.
+Once claimed, an unconfirmed request keeps its borrow until kernel settlement.
+A timeout ends this Worker's authority to publish further requests.
+
 ## Operation diagnostics
 
 The broker gives the built-in Preview 1 Worker a private recorder binding in

@@ -34,6 +34,7 @@ export type RuntimeFilesystem = Omit<
   | "openSpawnLane"
   | "fenceSpawnLane"
   | "releaseSpawnLane"
+  | typeof import("../core/control/owner-slots.js").retainOwnerSlots
   | "releaseLanes"
   | "reapProcess"
   | "createPrivateIdentity"

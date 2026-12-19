@@ -1,20 +1,25 @@
+import { GuestReplyWait } from "./guest-async-wait.js"
+import { terminalReply, ackReadFrame, assertFrameMatch } from "./guest-reply.js"
+import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
+import { waitDiagnosticReply } from "./diagnostic-wait.js"
+import { EAGAIN } from "../../core/control/errno.js"
 import { writeRequestHeader, ringGuestDoorbell } from "./guest-request.js"
 import {
+  BigIntConstructor,
+  NumberConstructor,
+  atomicsWait,
   atomicsCompareExchange,
   atomicsLoad,
   atomicsStore,
   workerWrites,
 } from "../../proc/intrinsics/core.js"
 import {
-  afterNativePromise,
-  cancelTimeout,
-  hasAtomicsWaitAsync,
+  typedArraySet,
+  typedArrayByteLength,
   messageEventData,
-  KickFlag,
   closePort,
   createDeferredVoid,
   raceNativePromises,
-  scheduleTimeout,
   setPortMessageHandler,
 } from "../../proc/intrinsics/host.js"
 import { ReadScatter } from "./read-scatter.js"
@@ -72,13 +77,13 @@ import {
 } from "./codec.js"
 import {
   ATTACH_GENERATION_UNSET,
-  ERRNO_OWNER_LOST,
   FcntlFdCmd,
   FtruncateFlagBit,
   DOWNLOAD_SHIFT,
   ReplyFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneState,
+  WriteFlag,
   MAX_FUSED_READ_BYTES,
   OpenFlagBit,
   openAccessFlags,
@@ -87,29 +92,18 @@ import {
   VfsOpcode,
   WORD_ATTACH_GENERATION,
   WORD_CANCEL,
-  WORD_ERRNO,
   WORD_FRAME_LEN,
-  WORD_FRAME_SEQ,
   LanePortMessage,
   WORD_GUEST_FRAME_SEQ,
   WORD_NAMESPACE_EPOCH,
   WORD_OWNER_EPOCH,
   WORD_PIN_DESC_ID,
-  WORD_REPLY_EPOCH,
-  WORD_REPLY_FLAGS,
-  WORD_REPLY_INCARNATION,
-  WORD_REPLY_KICK_ARMED,
-  WORD_RES_HI,
-  WORD_RES_LO,
   WORD_STATE,
   WORD_TARGET_GENERATION,
   WORD_WAIT_SEQ,
   compareAttachGeneration,
   createLaneView,
-  loadI64,
-  nativeLaneWordWait,
   type LaneView,
-  type LaneWordWait,
   LaneCancel,
   PIN_DESC_NONE,
   READDIR_HAS_MORE_BIT,
@@ -120,9 +114,6 @@ import { SLOT_CLOSED, type SlotClosed } from "../../core/slot-closed.js"
 import { CallScope } from "./call-scope.js"
 import { GuestEventNotify } from "./guest-client-events.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
-
-/** Longest async park before a reply wait rechecks its lane, should a wake be lost. */
-const REPLY_RECHECK_MS = 50
 
 const ignoreEvent = (): void => {}
 
@@ -141,9 +132,7 @@ export class VfsGuestClient {
 
   private readonly port: MessagePort
   private readonly park: Int32Array | undefined
-  private readonly replyRecheckMs: number | null
-  /** Undefined where the engine has no `Atomics.waitAsync`. */
-  private readonly replyWait: LaneWordWait | undefined
+  private readonly replies: GuestReplyWait
   private readonly onAttachReady: () => void
   private readonly beforeWriteFrame: (frameSeq: number) => void
   private readonly onRequest: (opcode: number) => void
@@ -153,7 +142,6 @@ export class VfsGuestClient {
   private attachReady: boolean
   private cancelAttachWait: (() => void) | undefined
   private attachCancelled = false
-  private replyWake: (() => void) | undefined
   private portListening = false
   private onPipeMap: ((data: unknown) => void) | undefined
   private clearPipeMaps: (() => void) | undefined
@@ -166,6 +154,7 @@ export class VfsGuestClient {
   private readonly calls: CallScope
   private activePinDescId = 0
   private inFlight = false
+  private finishing?: DiagnosticDeadline
   private readonly statCache: GuestStatCache
 
   constructor(options: GuestClientOptions) {
@@ -176,11 +165,7 @@ export class VfsGuestClient {
     this.port = options.doorbellPort
     this.park = options.park
     this.eventNotify = new GuestEventNotify(options.eventNotify, options.eventNotifySlot)
-    this.replyRecheckMs =
-      options.replyRecheckMs === undefined ? REPLY_RECHECK_MS : options.replyRecheckMs
-    this.replyWait =
-      options.replyWait ??
-      (hasAtomicsWaitAsync ? nativeLaneWordWait(this.replyRecheckMs) : undefined)
+    this.replies = new GuestReplyWait(options)
     this.onAttachReady = options.onAttachReady ?? ignoreEvent
     this.beforeWriteFrame = options.beforeWriteFrame ?? ignoreEvent
     this.onRequest = options.onRequest ?? ignoreEvent
@@ -228,6 +213,27 @@ export class VfsGuestClient {
   readSlot(fd: number): SharedSlotSnapshot | undefined {
     const status = this.readSlotStatus(fd)
     return status === SLOT_CLOSED ? undefined : status
+  }
+
+  /** Installed only after guest execution has ended. Covers subsequent synchronous cleanup too. */
+  finishWithin(deadline: DiagnosticDeadline): void {
+    this.finishing = deadline
+  }
+
+  diagnosticAdmitted() {
+    return !this.ownerLost && this.isLaneAdmitted()
+  }
+
+  diagnosticSlot(fd: number) {
+    try {
+      this.waitForAttachSync()
+    } catch (error) {
+      if (error instanceof VfsOwnerLostError)
+        this.finishing!.quarantine("diagnostic attachment lost")
+      throw error
+    }
+    if (!this.diagnosticAdmitted()) this.finishing!.quarantine("diagnostic attachment lost")
+    return this.readSlotStatus(fd)
   }
 
   /** Slot `fd`'s current seqlock generation, or `undefined` without a slot table. */
@@ -339,7 +345,7 @@ export class VfsGuestClient {
   notifyOwnerLost(): void {
     this.ownerLost = true
     this.statCache.clear()
-    this.replyWake?.()
+    this.replies.wake?.()
   }
 
   /**
@@ -355,7 +361,7 @@ export class VfsGuestClient {
     this.unpinSlot()
     this.statCache.clear()
     this.ownerLost = true
-    this.replyWake?.()
+    this.replies.wake?.()
     this.clearPipeMaps?.()
     this.clearPipeMaps = undefined
     this.onPipeMap = undefined
@@ -414,8 +420,8 @@ export class VfsGuestClient {
       this.runSimpleSync(
         VfsOpcode.CLOSE,
         0,
-        BigInt(fd),
-        BigInt(expectedSlotIncarnation ?? 0),
+        BigIntConstructor(fd),
+        BigIntConstructor(expectedSlotIncarnation ?? 0),
         0n,
         EMPTY,
       ),
@@ -591,8 +597,8 @@ export class VfsGuestClient {
       await this.runSimpleAsync(
         VfsOpcode.CLOSE,
         0,
-        BigInt(fd),
-        BigInt(expectedSlotIncarnation ?? 0),
+        BigIntConstructor(fd),
+        BigIntConstructor(expectedSlotIncarnation ?? 0),
         0n,
         EMPTY,
       ),
@@ -900,9 +906,9 @@ export class VfsGuestClient {
       await this.runSimpleAsync(
         VfsOpcode.FCNTL_FD,
         cmd,
-        BigInt(fd),
+        BigIntConstructor(fd),
         arg,
-        BigInt(expectedIncarnation),
+        BigIntConstructor(expectedIncarnation),
         EMPTY,
       ),
     )
@@ -1000,9 +1006,9 @@ export class VfsGuestClient {
       this.runSimpleSync(
         VfsOpcode.FCNTL_FD,
         cmd,
-        BigInt(fd),
+        BigIntConstructor(fd),
         arg,
-        BigInt(expectedIncarnation),
+        BigIntConstructor(expectedIncarnation),
         EMPTY,
       ),
     ).res
@@ -1066,6 +1072,7 @@ export class VfsGuestClient {
   // ---- Exclusive Lane Lock & Protocol Helpers ----
 
   private acquireLane(): number {
+    this.finishing?.check()
     // Releases a caller left unrun are gone by the next request; never hold a stop on them.
     this.releasesRan()
     this.assertOwnerLive()
@@ -1083,6 +1090,10 @@ export class VfsGuestClient {
     try {
       this.waitForAttachSync(control)
       return fn(inc)
+    } catch (error) {
+      if (this.finishing && error instanceof VfsOwnerLostError)
+        this.finishing.quarantine("diagnostic attachment lost")
+      throw error
     } finally {
       this.inFlight = false
       // Framed transfers can drain their lane while a copy is in progress.
@@ -1110,6 +1121,16 @@ export class VfsGuestClient {
     ends: LaneWaitEnd = LaneWaitEnd.INTERRUPTIBLE,
   ): void {
     if (this.attachReady) return
+    if (this.finishing) {
+      const word = this.park ?? this.view.ctrl
+      const index = this.park ? 0 : WORD_WAIT_SEQ
+      for (;;) {
+        const sequence = atomicsLoad(word, index)
+        if (this.checkAttachReady()) return
+        this.finishing.check()
+        atomicsWait(word, index, sequence, this.finishing.remaining())
+      }
+    }
     waitUntilSync(this.view.ctrl, this.park, () => this.checkAttachReady(), control, ends)
   }
 
@@ -1144,7 +1165,7 @@ export class VfsGuestClient {
       try {
         await raceNativePromises(this.waitForSeqChangeAsync(seq), cancelled)
       } finally {
-        this.replyWake?.()
+        this.replies.wake?.()
       }
     }
   }
@@ -1197,8 +1218,8 @@ export class VfsGuestClient {
       this.writeSingleRequest(inc, opcode, flags, arg0, arg1, wireArg2, payload)
       // A replay consumes its key. Only another withdrawal can supply a new one.
       download = undefined
-      if (!control) {
-        const st = waitForNonActiveSync(this, this.park)
+      if (!control || this.finishing) {
+        const st = this.waitReply(inc)
         if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
         return this.collectTerminalReply(inc)
       }
@@ -1291,11 +1312,11 @@ export class VfsGuestClient {
     arg2: bigint,
     payload: Uint8Array,
   ): void {
-    if (payload.byteLength > LANE_PAYLOAD_BYTES) {
+    const length = typedArrayByteLength(payload)
+    if (length > LANE_PAYLOAD_BYTES)
       throw new VfsErrnoError(Errno.ERANGE, "Request payload exceeds 64 KiB lane")
-    }
-    if (payload.byteLength > 0) this.view.payload.set(payload, 0)
-    this.publishHeader(inc, opcode, flags, arg0, arg1, arg2, payload.byteLength, 0)
+    if (length) typedArraySet(this.view.payload, payload)
+    this.publishHeader(inc, opcode, flags, arg0, arg1, arg2, length, 0)
   }
 
   private publishHeader(
@@ -1308,6 +1329,10 @@ export class VfsGuestClient {
     frameLen: number,
     auxLen: number,
   ): void {
+    if (this.finishing) {
+      this.finishing.check()
+      if (!this.diagnosticAdmitted()) this.finishing.quarantine("diagnostic attachment lost")
+    }
     writeRequestHeader(
       this.view.ctrl,
       inc,
@@ -1320,6 +1345,8 @@ export class VfsGuestClient {
       auxLen,
       this.calls.requirementsFor(opcode),
     )
+    if (this.finishing && opcode === VfsOpcode.WRITE && flags === WriteFlag.DIAGNOSTIC)
+      this.finishing.submitting(NumberConstructor(arg2))
     this.ringDoorbell()
     this.onRequest(opcode)
   }
@@ -1355,78 +1382,32 @@ export class VfsGuestClient {
     this.portListening = true
     setPortMessageHandler(this.port, (event) => {
       const data = messageEventData(event)
-      if (data === LanePortMessage.KICK) this.replyWake?.()
+      if (data === LanePortMessage.KICK) this.replies.wake?.()
       else this.onPipeMap?.(data)
     })
   }
 
-  /**
-   * Park until the kernel bumps the wait sequence, sends a coalesced reply port kick
-   * (`WORD_REPLY_KICK_ARMED`), or the Page reports owner loss.
-   */
-  private async waitForSeqChangeAsync(seq: number): Promise<void> {
-    if (this.ownerLost) return
-    const ctrl = this.view.ctrl
+  private waitForSeqChangeAsync(seq: number) {
     this.ensurePortListener()
-    const waiter = createDeferredVoid()
-    let settled = false
-    let timer: ReturnType<typeof scheduleTimeout> | undefined
-    const finish = () => {
-      if (settled) return
-      settled = true
-      if (timer !== undefined) {
-        cancelTimeout(timer)
-        timer = undefined
-      }
-      if (this.replyWake === finish) {
-        this.replyWake = undefined
-        atomicsStore(ctrl, WORD_REPLY_KICK_ARMED, KickFlag.DISARMED)
-      }
-      waiter.resolve()
-    }
-    this.replyWake = finish
-    atomicsStore(ctrl, WORD_REPLY_KICK_ARMED, KickFlag.ARMED)
-    if (this.ownerLost || atomicsLoad(ctrl, WORD_WAIT_SEQ) !== seq) {
-      finish()
-      return
-    }
-    if (this.replyWait) {
-      const res = this.replyWait(ctrl, WORD_WAIT_SEQ, seq)
-      if (!res.async) {
-        finish()
-        return
-      }
-      afterNativePromise(res.value, finish, finish)
-    } else if (this.replyRecheckMs !== null) {
-      timer = scheduleTimeout(finish, this.replyRecheckMs)
-    }
-    await waiter.promise
+    return this.replies.wait(this.view.ctrl, seq, () => this.ownerLost)
   }
 
-  private assertFrameMatch(inc: number, expectedFrameSeq: number): void {
-    const ctrl = this.view.ctrl
-    const replyInc = atomicsLoad(ctrl, WORD_REPLY_INCARNATION)
-    const frameSeq = atomicsLoad(ctrl, WORD_FRAME_SEQ)
-    if (replyInc !== inc || frameSeq !== expectedFrameSeq) {
-      throw new VfsErrnoError(Errno.EIO, "VFS transport frame sequence/incarnation mismatch")
-    }
+  private waitReply(inc: number): number {
+    if (!this.finishing) return waitForNonActiveSync(this, this.park)
+    return waitDiagnosticReply(
+      this.view.ctrl,
+      this.park,
+      inc,
+      this.finishing,
+      () => this.diagnosticAdmitted(),
+      () => this.requestCancel(),
+      () => this.calls.abandon(),
+    )
   }
 
   private collectTerminalReply(inc: number): TerminalReply {
     this.assertOwnerLive()
-    const ctrl = this.view.ctrl
-    const errno = atomicsLoad(ctrl, WORD_ERRNO)
-    if (errno === ERRNO_OWNER_LOST) throw new VfsOwnerLostError()
-    if (atomicsLoad(ctrl, WORD_REPLY_INCARNATION) !== inc) {
-      throw new VfsErrnoError(Errno.EIO, "VFS transport terminal reply incarnation mismatch")
-    }
-    const res = loadI64(ctrl, WORD_RES_LO, WORD_RES_HI)
-    const len = Math.max(0, Math.min(LANE_PAYLOAD_BYTES, atomicsLoad(ctrl, WORD_FRAME_LEN)))
-    const payload = this.view.payload.slice(0, len)
-    const replyFlags = this.releases.claim(ctrl, atomicsLoad(ctrl, WORD_REPLY_FLAGS))
-    const replyEpoch = atomicsLoad(ctrl, WORD_REPLY_EPOCH)
-    atomicsStore(ctrl, WORD_STATE, LaneState.IDLE)
-    return { errno, res, payload, replyFlags, replyEpoch }
+    return terminalReply(this.view, inc, this.releases, this.finishing)
   }
 
   private unwrapSimple(reply: TerminalReply): {
@@ -1439,32 +1420,10 @@ export class VfsGuestClient {
     return reply
   }
 
-  private ackReadFrame(
-    inc: number,
-    expectedSeq: number,
-    onChunk: (chunk: Uint8Array) => void,
-  ): boolean {
+  private ackReadFrame(inc: number, seq: number, onChunk: (chunk: Uint8Array) => void) {
     this.assertOwnerLive()
-    this.assertFrameMatch(inc, expectedSeq)
-    const len = Math.max(
-      0,
-      Math.min(LANE_PAYLOAD_BYTES, atomicsLoad(this.view.ctrl, WORD_FRAME_LEN)),
-    )
-    const copy = this.view.payload.slice(0, len)
-    atomicsStore(this.view.ctrl, WORD_GUEST_FRAME_SEQ, expectedSeq)
-    // Mutually exclusive CAS so guest ACK can never overwrite a concurrent terminal DONE/OWNER_LOST!
-    const prev = atomicsCompareExchange(
-      this.view.ctrl,
-      WORD_STATE,
-      LaneState.FRAME_TO_GUEST,
-      LaneState.IN_PROGRESS,
-    )
-    if (prev !== LaneState.FRAME_TO_GUEST) return false
-    this.ringDoorbell()
-    onChunk(copy)
-    return true
+    return ackReadFrame(this.view, this.port, inc, seq, onChunk)
   }
-
   private collectReadChunksSync(inc: number): Uint8Array[] {
     workerWrites?.park()
     const chunks: Uint8Array[] = []
@@ -1549,8 +1508,17 @@ export class VfsGuestClient {
     cursor: IovecCursor,
   ): boolean {
     this.beforeWriteFrame(expectedSeq)
+    if (this.finishing && (!this.diagnosticAdmitted() || !this.finishing.remaining())) {
+      this.waitReply(inc)
+      return false
+    }
     this.assertOwnerLive()
-    this.assertFrameMatch(inc, expectedSeq)
+    try {
+      assertFrameMatch(this.view.ctrl, this.finishing, inc, expectedSeq)
+    } catch (error) {
+      if (this.finishing) this.calls.abandon()
+      throw error
+    }
     const nextLen = gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
     atomicsStore(this.view.ctrl, WORD_FRAME_LEN, nextLen)
     atomicsStore(this.view.ctrl, WORD_GUEST_FRAME_SEQ, expectedSeq)
@@ -1573,10 +1541,20 @@ export class VfsGuestClient {
     offset: bigint,
     iovecs: readonly Uint8Array[],
     total: number,
+    flags = 0,
   ): IovecCursor {
     const cursor: IovecCursor = { index: 0, offset: 0 }
     const firstLen = gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
-    this.publishHeader(inc, opcode, 0, BigInt(fd), offset, BigInt(total), firstLen, 0)
+    this.publishHeader(
+      inc,
+      opcode,
+      flags,
+      BigIntConstructor(fd),
+      offset,
+      BigIntConstructor(total),
+      firstLen,
+      0,
+    )
     return cursor
   }
 
@@ -1587,17 +1565,45 @@ export class VfsGuestClient {
     offset: bigint,
     iovecs: readonly Uint8Array[],
     total: number,
-  ): { readonly res: bigint; readonly payload: Uint8Array } {
-    const cursor = this.beginWriteStream(inc, opcode, fd, offset, iovecs, total)
+    flags = 0,
+  ): TerminalReply {
+    const cursor = this.beginWriteStream(inc, opcode, fd, offset, iovecs, total, flags)
     let seq = 2
     workerWrites?.park()
     while (true) {
-      const st = waitForNonActiveSync(this, this.park)
+      const st = this.waitReply(inc)
       if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
       if (st !== LaneState.FRAME_TO_GUEST) break
       if (!this.sendNextWriteFrame(inc, seq++, iovecs, cursor)) continue
     }
-    return this.unwrapSimple(this.collectTerminalReply(inc))
+    const reply = this.collectTerminalReply(inc)
+    if (!flags) this.unwrapSimple(reply)
+    return reply
+  }
+
+  writeDiagnostic(fd: number, bytes: Uint8Array): number {
+    const total = typedArrayByteLength(bytes)
+    return this.withLaneSync((inc) => {
+      const reply = this.streamWriteSync(
+        inc,
+        VfsOpcode.WRITE,
+        fd,
+        0n,
+        [bytes],
+        total,
+        WriteFlag.DIAGNOSTIC,
+      )
+      if (typedArrayByteLength(reply.payload))
+        this.finishing!.quarantine("invalid diagnostic file payload")
+      if (reply.errno === Errno.EAGAIN && reply.replyFlags === ReplyFlagBit.WRITE_REFUSED) {
+        this.finishing!.refused()
+        return -EAGAIN
+      }
+      const count = NumberConstructor(this.unwrapSimple(reply).res)
+      if (count <= 0 || count > total || reply.replyFlags)
+        this.finishing!.quarantine("invalid diagnostic file count")
+      return count
+    })
   }
 
   private async streamWriteAsync(

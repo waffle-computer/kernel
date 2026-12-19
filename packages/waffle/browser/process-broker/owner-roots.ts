@@ -1,3 +1,4 @@
+import { retainOwnerSlots } from "../../core/control/owner-slots.js"
 import type { TtySourceImage } from "./exec/staging.js"
 import { bytes } from "../../memory/reservations.js"
 import { controlLoad } from "../../proc/control.js"
@@ -824,13 +825,24 @@ export class OwnerRoots {
     if (rootData?.ttyTable?.buffer) {
       this.broker.options.filesystem.setTtyTable?.(filesystem.contextKey, rootData.ttyTable.buffer)
     }
+    let settleSlots: ((proven: boolean) => void) | undefined
     const registered = this.host.registerImage(
       root.key,
       transport,
       filesystem,
       ImageHolder.GUEST,
       undefined,
-      extra,
+      {
+        ...extra,
+        onAccepted: () => {
+          extra?.onAccepted?.()
+          settleSlots = this.broker.options.filesystem[retainOwnerSlots]?.(filesystem.contextKey)
+        },
+        onSettled: (proven) => {
+          settleSlots?.(proven)
+          extra?.onSettled?.(proven)
+        },
+      },
     )
     for (const resource of transport.resources) {
       if (isWorkerTtyDescriptorToken(resource) && resource.transferId !== undefined) {

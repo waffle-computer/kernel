@@ -301,7 +301,6 @@ function installBindings(
       controlGrant: { kind: "unbounded" },
       postMessage() {},
       checkActive() {},
-      checkIoActive() {},
       onThreadSpawn() {},
     },
     {

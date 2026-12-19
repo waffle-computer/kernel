@@ -1,4 +1,7 @@
 import {
+  WeakMapConstructor,
+  weakMapSet,
+  weakMapGet,
   objectCreate,
   objectGetPrototypeOf,
   reflectGet,
@@ -76,6 +79,11 @@ function wrapStreamMethod(
   return (...args: unknown[]) => reflectApply(value, stream, args)
 }
 
+const originals = new WeakMapConstructor<Stream, Stream>()
+export function diagnosticStream(stream: Stream): Stream {
+  return weakMapGet(originals, stream) ?? stream
+}
+
 /** Preserve endpoint prototypes, private receivers and optional immediate I/O while guarding
  * every admission operation. Cleanup remains available after logical death. */
 export function guardedStream(
@@ -104,6 +112,7 @@ export function guardedStream(
     },
   }
   const guarded = new ProxyConstructor(target, handler)
+  weakMapSet(originals, guarded, stream)
   owned?.(guarded)
   return guarded
 }

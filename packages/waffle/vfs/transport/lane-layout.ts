@@ -1,4 +1,7 @@
 import {
+  BigIntConstructor,
+  bigIntAsIntN,
+  NumberConstructor,
   atomicsAdd,
   atomicsLoad,
   atomicsNotify,
@@ -769,6 +772,8 @@ export const FtruncateFlagBit = objectFreeze({
   EMPTY_PATH: 1 << 2,
 } as const)
 
+export const WriteFlag = objectFreeze({ DIAGNOSTIC: 1 } as const)
+
 export const ReplyFlagBit = objectFreeze({
   CACHEABLE: 1 << 0,
   /** Returned on ENOENT from STAT_AT when the immediate parent directory exists and is searchable. */
@@ -793,6 +798,8 @@ export const ReplyFlagBit = objectFreeze({
   MAGIC_LINK: 1 << 6,
   /** EINTR left a download under replyEpoch. Resume in OPENAT/TRUNCATE_AT arg2's high word. */
   DOWNLOAD: 1 << 7,
+  /** No diagnostic data was accepted. A driver errno alone cannot establish this. */
+  WRITE_REFUSED: 1 << 8,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({
@@ -846,21 +853,21 @@ export function laneWatchCells(sab: SharedArrayBuffer): Int32Array {
 }
 
 export function storeI64(ctrl: Int32Array, loWord: number, hiWord: number, value: bigint): void {
-  const lo = Number(BigInt.asIntN(32, value & 0xffff_ffffn))
-  const hi = Number(BigInt.asIntN(32, (value >> 32n) & 0xffff_ffffn))
+  const lo = NumberConstructor(bigIntAsIntN(32, value & 0xffff_ffffn))
+  const hi = NumberConstructor(bigIntAsIntN(32, (value >> 32n) & 0xffff_ffffn))
   atomicsStore(ctrl, loWord, lo)
   atomicsStore(ctrl, hiWord, hi)
 }
 
 export function loadI64(ctrl: Int32Array, loWord: number, hiWord: number): bigint {
-  const lo = BigInt(atomicsLoad(ctrl, loWord) >>> 0)
-  const hi = BigInt(atomicsLoad(ctrl, hiWord))
+  const lo = BigIntConstructor(atomicsLoad(ctrl, loWord) >>> 0)
+  const hi = BigIntConstructor(atomicsLoad(ctrl, hiWord))
   return (hi << 32n) | lo
 }
 
 export function loadU64(ctrl: Int32Array, loWord: number, hiWord: number): bigint {
-  const lo = BigInt(atomicsLoad(ctrl, loWord) >>> 0)
-  const hi = BigInt(atomicsLoad(ctrl, hiWord) >>> 0)
+  const lo = BigIntConstructor(atomicsLoad(ctrl, loWord) >>> 0)
+  const hi = BigIntConstructor(atomicsLoad(ctrl, hiWord) >>> 0)
   return (hi << 32n) | lo
 }
 

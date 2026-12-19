@@ -1,14 +1,13 @@
-import { drainDiagnostic } from "../diagnostic.js"
 import { fatalInterrupt } from "../../interrupt/check.js"
 import type { ProcessObserver } from "../../proc/observation.js"
-import { type Wasi, WasiExit } from "../../core/index.js"
+import { WasiExit } from "../../core/index.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
-import { isInstance } from "../../proc/intrinsics/core.js"
+import { arrayAppend, isInstance } from "../../proc/intrinsics/core.js"
 import { type OutcomeWord, readOutcome, waitStatus } from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
 import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
-import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
+
 import type { RuntimeWorkerMessage, SleepMode, WorkerResult } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
@@ -116,16 +115,6 @@ function workerErrorText(err: unknown): string {
   return frames.length ? `${head}\n${frames.map((frame) => `    ${frame}`).join("\n")}` : head
 }
 
-export function writeRuntimeDiagnostic(
-  error: unknown,
-  _wasi: Wasi | null,
-  _fs: FilesystemClient,
-  write: (data: Uint8Array) => number,
-): void | Promise<void> {
-  const bytes = new TextEncoder().encode(`${describeWorkerError(error)}\n`)
-  return drainDiagnostic(bytes, write)
-}
-
 /**
  * The interrupt poll's answer for a running image: a fatal signal's code, or the exit another thread
  * or the owner already settled, thrown as the guest's exit; zero while the process runs.
@@ -150,4 +139,43 @@ export function pollWasmFatal(
   if (settled) throw new WasiExit(waitStatus(settled))
   checkRetired()
   return 0
+}
+
+/** Preserve the first transport failure across dependent close attempts, including
+ * closes that consume an owner-loss exception. Keep independent cleanup errors. */
+const CleanupAggregate = AggregateError
+export function cleanupReport(failure: () => unknown) {
+  const cleanupErrors: string[] = []
+  let reportedTransportFailure = false
+  const collect = (error: unknown): void => {
+    const transportFailure = failure()
+    if (transportFailure && error === transportFailure) {
+      if (reportedTransportFailure) return
+      reportedTransportFailure = true
+    }
+    if (isInstance(error, CleanupAggregate) && error.errors.length) {
+      for (let index = 0; index < error.errors.length; index++) collect(error.errors[index])
+      return
+    }
+    arrayAppend(cleanupErrors, describeWorkerError(error))
+  }
+  const attempt = (cleanup: () => void): boolean => {
+    try {
+      cleanup()
+      return true
+    } catch (error) {
+      collect(error)
+      return false
+    }
+  }
+
+  return {
+    cleanupErrors,
+    attempt,
+    collect,
+    diagnostic(error: unknown) {
+      collect(error)
+      if (failure()) reportedTransportFailure = true
+    },
+  }
 }

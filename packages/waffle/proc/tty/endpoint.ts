@@ -41,7 +41,7 @@ import {
 } from "./table.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
-const TTY_FRAME_VERSION = 1
+export const TTY_FRAME_VERSION = 1
 const TTY_FRAME_MAX_BYTES = 65_536
 const TTY_WRITE_HEADER_BYTES = 11
 /** Maximum payload bytes per single owner-lane TTY write frame (frame cap minus 11-byte header). */
@@ -84,6 +84,7 @@ export const TtyOwnerRequestKind = objectFreeze({
   TTY_DESCRIBE: 15,
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
   TTY_SET_MODE: 40,
+  TTY_DIAGNOSTIC: 46,
 } as const)
 
 /** The flag bits after a read's or write's `TtyWait`: the job-control signal of its direction. */

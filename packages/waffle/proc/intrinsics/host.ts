@@ -102,6 +102,10 @@ export function stringIncludes(value: string, search: string): boolean {
   return apply(stringIncludesMethod, value, [search])
 }
 const utf8Encoder = new TextEncoder()
+const utf8Encode = TextEncoder.prototype.encode
+export function encodeUtf8Text(value: string): Uint8Array {
+  return apply(utf8Encode, utf8Encoder, [value])
+}
 const utf8EncodeInto = TextEncoder.prototype.encodeInto
 const utf8Decoder = new TextDecoder()
 const utf8DecodeMethod = TextDecoder.prototype.decode

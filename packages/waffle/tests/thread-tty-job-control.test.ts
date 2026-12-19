@@ -2,7 +2,23 @@ import { afterEach, expect, test } from "bun:test"
 import { controlLoad } from "../core/control/cells.ts"
 import { EINTR, EIO } from "../core/control/errno.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
-import { controlStore } from "../proc/control.ts"
+import { diagnosticFrame } from "../proc/owner/tty/codec.js"
+import {
+  closeStopAdmission,
+  initializeBootstrapClaim,
+  claimBootstrap,
+  enterClaimedReleases,
+  leaveClaimedReleases,
+} from "../core/control/bootstrap-claim.js"
+import {
+  SharedSlotTableWriter,
+  slotTableByteLength,
+  readSharedSlot,
+  SlotKind,
+} from "../vfs/kernel/slot-table.js"
+import { claimOutcome } from "../proc/outcome.js"
+import { BootState } from "../proc/directory/boot-state.js"
+import { markOwnerFaulted, controlStore } from "../proc/control.ts"
 import { directoryState } from "../proc/directory.ts"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.ts"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
@@ -85,6 +101,16 @@ async function mountOwner() {
     { key: ROOT_KEY, contextKey: 0 },
     cleanup,
   )
+  const writer = new SharedSlotTableWriter(new SharedArrayBuffer(slotTableByteLength(4)))
+  const claim = new Int32Array(new SharedArrayBuffer(4))
+  initializeBootstrapClaim(claim)
+  claimBootstrap({ bootstrapClaim: claim.buffer })
+  const diagnostic = {
+    slots: writer.cells,
+    claimant: new Int32Array(new SharedArrayBuffer(4)),
+    fault: new SharedArrayBuffer(4),
+    revocations: [new SharedArrayBuffer(4)],
+  }
   const register = (key: number, process: typeof leader, parkLane?: SharedArrayBuffer) => {
     const area = allocateOwnerRequestArea()
     service.handle({
@@ -99,7 +125,7 @@ async function mountOwner() {
       caller: CALLER,
       lane: area.lane,
       body: area.body,
-      ...(parkLane ? { parkLane } : {}),
+      ...(parkLane ? { parkLane, diagnostic } : {}),
     })
     return new OwnerRequestLane(area, doorbell)
   }
@@ -117,6 +143,7 @@ async function mountOwner() {
     type: OwnerControlType.ADMIT_THREAD,
     key: THREAD_IMAGE,
     mainImage: MAIN_IMAGE,
+    claim,
     ticket: launched.payload.ticket,
     lane: threadArea.lane,
     body: threadArea.body,
@@ -127,7 +154,18 @@ async function mountOwner() {
   expect(main.result(spawn)).toBeGreaterThan(0)
   const thread = new OwnerRequestLane(threadArea, doorbell)
   const root = (service as unknown as { roots: Map<number, OwnerRoot> }).roots.get(ROOT_KEY)!
-  return { leader, leaderLane, child, main, thread, root }
+  return {
+    leader,
+    leaderLane,
+    child,
+    main,
+    thread,
+    root,
+    diagnostic,
+    writer,
+    claim,
+    tid: main.result(spawn)!,
+  }
 }
 
 /**
@@ -233,4 +271,105 @@ test("SIGCONT interrupts the terminal read only of the thread whose handler take
   ).toBe(2)
   await waitUntil(() => !waiting(second))
   expect(second.lane.result(second.id)).toBe(2)
+})
+
+async function exitingJob(secondary: boolean, ignored = false) {
+  const owner = await mountOwner()
+  const endpointId = await backgroundChildCtty(owner)
+  owner.writer.writeSlot(2, {
+    descId: 17,
+    slotIncarnation: 5,
+    endpointId,
+    kind: SlotKind.TTY,
+    access: 2,
+    cloexec: false,
+    datagram: false,
+    append: false,
+    nonBlock: false,
+  })
+  const slot = readSharedSlot(owner.writer.cells, 2)!
+  const signals = directoryState(owner.child).signals
+  controlStore(
+    signals.signalState,
+    Signal.SIGTTOU,
+    ignored ? SignalDisposition.IGNORE : SignalDisposition.HANDLE,
+  )
+  Atomics.store(owner.diagnostic.claimant, 0, secondary ? owner.tid : 1)
+  claimOutcome(signals.outcome, { kind: "exited", code: 1 })
+  const data = Uint8Array.of(65)
+  return { ...owner, slot, signals, frame: diagnosticFrame(slot, data), data }
+}
+
+test("a selected background main cannot bypass TOSTOP or signal its group", async () => {
+  const { main, thread, frame, signals, root } = await exitingJob(false)
+  expect((await send(main, frame)).res).toBeLessThan(0)
+  expect((await send(thread, frame)).res).toBeLessThan(0)
+  expect(takeSignal(signals.signalState, signals.interrupt)).toBe(0)
+  expect(root.ttys.parkedWaiterCount).toBe(0)
+})
+
+test("a suppressed background write requires the exact winning lane, slot and live endpoint", async () => {
+  const { main, thread, frame, slot, data, writer, root } = await exitingJob(false, true)
+  expect(
+    (await send(main, encodeOwnerTtyWrite(slot.endpointId, data, TtyWait.BLOCK))).res,
+  ).toBeLessThan(0)
+  expect((await send(thread, frame)).res).toBeLessThan(0)
+  for (const changed of [
+    { endpointId: slot.endpointId + 1 },
+    { descId: 8 },
+    { generation: 0 },
+    { slotIncarnation: 7 },
+  ]) {
+    expect((await send(main, diagnosticFrame({ ...slot, ...changed }, data))).res).toBeLessThan(0)
+  }
+  expect((await send(main, frame)).res).toBe(1)
+  writer.writeSlot(2, slot)
+  expect((await send(main, frame)).res).toBeLessThan(0)
+  expect(root.ttys.parkedWaiterCount).toBe(0)
+})
+
+for (const loss of ["thread", "context", "owner", "epoch"]) {
+  test("a secondary diagnostic stops on loss of " + loss, async () => {
+    const { main, thread, frame, child, diagnostic, claim, root } = await exitingJob(true)
+    expect((await send(main, frame)).res).toBeLessThan(0)
+    expect((await send(thread, frame)).res).toBe(1)
+    if (loss === "thread") {
+      expect(enterClaimedReleases(claim)).toBe(true)
+      closeStopAdmission(claim)
+      leaveClaimedReleases(claim)
+      expect(enterClaimedReleases(claim)).toBe(false)
+    }
+    if (loss === "context") Atomics.store(new Int32Array(diagnostic.revocations[0]!), 0, 1)
+    if (loss === "owner") markOwnerFaulted(diagnostic.fault)
+    if (loss === "epoch") controlStore(directoryState(child).imageAdmission, 0, 0)
+    expect((await send(thread, frame)).res).toBeLessThan(0)
+    expect(root.ttys.parkedWaiterCount).toBe(0)
+  })
+}
+
+test("a full boot console refuses without parking and stops admitting on init exit", async () => {
+  const { main, root, slot } = await exitingJob(false, true)
+  root.bootState = BootState.RUNNING
+  const bytes = new Uint8Array(16384).fill(65)
+  const frame = diagnosticFrame(slot, bytes)
+  let accepted = 0
+  let result = 0
+  for (let n = 0; n < 64; n++) {
+    result = (await send(main, frame)).res
+    if (result <= 0) break
+    accepted += result
+  }
+  expect(accepted).toBeGreaterThan(0)
+  expect(result).toBe(-6)
+  root.bootState = BootState.INIT_EXITED
+  const stopped = await send(main, frame)
+  expect(stopped.res).toBe(-71)
+  expect(root.ttys.parkedWaiterCount).toBe(0)
+})
+
+test("the row job stop still denies a selected writer after logical reconciliation", async () => {
+  const { main, frame, signals, root } = await exitingJob(false, true)
+  controlStore(signals.jobStop!, 0, Signal.SIGSTOP)
+  expect((await send(main, frame)).res).toBeLessThan(0)
+  expect(root.ttys.parkedWaiterCount).toBe(0)
 })

@@ -1,59 +1,65 @@
-import { scheduleTimeout } from "../proc/intrinsics.ts"
+import { DiagnosticDeadline } from "../core/control/diagnostic.js"
+import {
+  numberIsInteger,
+  PromiseConstructor,
+  scheduleTimeout,
+  typedArrayLength,
+  typedArraySubarray,
+} from "../proc/intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../proc/types.js"
 
-/** Diagnostic delivery must not retain a dead/stalled process indefinitely. */
-export const DIAGNOSTIC_STALL_TIMEOUT_MS = 5_000
+export { DIAGNOSTIC_STALL_TIMEOUT_MS } from "../core/control/diagnostic.js"
 
-// Guest code can replace globals after entry; diagnostics retain host timing and math authority.
-const now = performance.now.bind(performance)
-const delay = scheduleTimeout
-
-/** Drain partial writes without blocking the page/Worker event loop. Positive writes reset
- * the no-progress deadline; a draining reader always gets every byte. The synchronous fast
- * path preserves ordered completion for sinks that never backpressure. Delivery errors carry
- * the unwritten span and never select the process outcome themselves.
- */
 export function drainDiagnostic(
   bytes: Uint8Array,
   write: (bytes: Uint8Array) => number,
   active: () => boolean = () => true,
 ): void | Promise<void> {
+  return drainWithin(bytes, write, new DiagnosticDeadline(active))
+}
+
+/** A positive count is the only proof of progress. Never replay an unconfirmed prefix. */
+export function drainWithin(
+  bytes: Uint8Array,
+  write: (bytes: Uint8Array) => number,
+  deadline: DiagnosticDeadline,
+): void | Promise<void> {
   let offset = 0
-  let deadline = now() + DIAGNOSTIC_STALL_TIMEOUT_MS
+  const size = typedArrayLength(bytes)
+  const fail = (errno: number, reason: string): never => {
+    const remaining = size - offset
+    const uncertain = deadline.uncertain
+    const detail = uncertain
+      ? `${offset} confirmed, ${uncertain} unconfirmed, ${remaining - uncertain} never submitted`
+      : `${remaining} of ${size} diagnostic bytes unwritten`
+    throw new ProcessError(errno, `${reason}; ${detail}`)
+  }
+
   const step = (): boolean => {
-    for (; offset < bytes.length;) {
-      const remaining = bytes.length - offset
-      const fail = (errno: number, reason: string): never => {
-        throw new ProcessError(
-          errno,
-          `${reason}; ${remaining} of ${bytes.length} diagnostic bytes unwritten`,
+    while (offset < size) {
+      let written: number
+      try {
+        deadline.checkProgress()
+        written = write(typedArraySubarray(bytes, offset))
+      } catch (error) {
+        if (error instanceof ProcessError) return fail(error.errno, error.message)
+        return fail(
+          ProcessErrno.IO,
+          `diagnostic write threw (${error instanceof Error ? error.message : String(error)})`,
         )
       }
-      if (!active()) fail(ProcessErrno.CANCELED, "diagnostic delivery cancelled")
-      let written = 0
-      try {
-        written = write(bytes.subarray(offset))
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        fail(29 /* WASI EIO */, `diagnostic write threw (${reason})`)
-      }
-      if (written === -ProcessErrno.AGAIN) {
-        if (now() >= deadline)
-          fail(ProcessErrno.AGAIN, "diagnostic reader made no progress for five seconds")
-        return false
-      }
-      if (!Number.isInteger(written) || written <= 0 || written > remaining) {
-        fail(written < 0 ? -written : 29 /* WASI EIO */, `diagnostic write failed (${written})`)
-      }
+      if (written === -ProcessErrno.AGAIN && !deadline.uncertain) return false
+      if (!numberIsInteger(written) || written <= 0 || written > size - offset)
+        fail(written < 0 ? -written : ProcessErrno.IO, `diagnostic write failed (${written})`)
       offset += written
-      deadline = now() + DIAGNOSTIC_STALL_TIMEOUT_MS
+      deadline.progress()
     }
     return true
   }
   if (step()) return
   return (async () => {
     do {
-      await new Promise((resolve) => delay(resolve, 1))
+      await new PromiseConstructor<void>((resolve) => scheduleTimeout(resolve, 1))
     } while (!step())
   })()
 }

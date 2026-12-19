@@ -124,6 +124,7 @@ export interface VfsOpenFile {
       /** Control files check the current writer. Stored files keep the opener's credentials. */
       readonly writer?: CallerContext
       readonly stageBuffer?: Uint8Array
+      readonly diagnostic?: boolean
       readonly nonBlock?: boolean
       readonly signal?: AbortSignal
       /** Place this write at EOF even when the description lacks `O_APPEND`. */
@@ -188,13 +189,18 @@ export interface SharedOfdState {
   rendered: Promise<Uint8Array> | undefined
 }
 
+/** Only an admission refusal, never an error from a driver. */
+export class DiagnosticBusy extends Error {}
+
 /** Per-inode write serializer so multi-frame writes/appends never interleave on the same inode. */
 export class InodeWriteSerializer {
   private readonly chains = new Map<string, Promise<void>>()
 
-  run<T>(fsId: string, inode: InodeId, fn: () => Promise<T>): Promise<T> {
+  run<T>(fsId: string, inode: InodeId, fn: () => Promise<T>, immediate = false): Promise<T> {
     const key = `${fsId}:${inode.toString(16)}`
-    const prev = this.chains.get(key) ?? Promise.resolve()
+    const tailBefore = this.chains.get(key)
+    if (immediate && tailBefore) throw new DiagnosticBusy()
+    const prev = tailBefore ?? Promise.resolve()
     const next = prev.then(fn, fn)
     const tail = next.then(
       () => undefined,
@@ -429,6 +435,20 @@ export function createOpenFileHandle(
       }
       const writer = shared.mount.driver.writeControl ? (opts?.writer ?? caller) : caller
       const stageBuf = opts?.stageBuffer
+      if (opts?.diagnostic) {
+        if (
+          !stageBuf ||
+          !opts.signal ||
+          opts.offset !== undefined ||
+          opts.append ||
+          shared.device ||
+          shared.mount.driver.writeControl ||
+          shared.fifo ||
+          shared.directory
+        )
+          throw new VfsErrnoError(Errno.EINVAL, "diagnostic requires a staged regular file")
+        if (shared.inFlightOps) throw new DiagnosticBusy()
+      }
       if (opts?.offset !== undefined) {
         return withInFlight(() =>
           host.inodeWrites.run(shared.mount.fsId, shared.inode, () =>
@@ -439,19 +459,25 @@ export function createOpenFileHandle(
       const append = opts?.append === true
       return withInFlight(() =>
         runOnCursorQueue(shared, () =>
-          host.inodeWrites.run(shared.mount.fsId, shared.inode, async () => {
-            const written = await streamWriteToOfd(
-              host,
-              shared,
-              writer,
-              pullFrame,
-              undefined,
-              stageBuf,
-              append,
-            )
-            opts?.placed?.(shared.offset)
-            return written
-          }),
+          host.inodeWrites.run(
+            shared.mount.fsId,
+            shared.inode,
+            async () => {
+              const written = await streamWriteToOfd(
+                host,
+                shared,
+                writer,
+                pullFrame,
+                undefined,
+                stageBuf,
+                append,
+                opts?.diagnostic ? opts.signal : undefined,
+              )
+              opts?.placed?.(shared.offset)
+              return written
+            },
+            opts?.diagnostic,
+          ),
         ),
       )
     },
@@ -840,6 +866,7 @@ async function streamWriteToOfd(
   explicitOffset: bigint | undefined,
   stageBuffer: Uint8Array | undefined,
   forceAppend = false,
+  diagnostic?: AbortSignal,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice) {
     return writeDeviceFramed(
@@ -864,6 +891,7 @@ async function streamWriteToOfd(
       explicitOffset,
       stageBuffer,
       forceAppend,
+      diagnostic,
     )
   }
   const useAppend = explicitOffset === undefined && (shared.append || forceAppend)
@@ -984,6 +1012,7 @@ async function stageAndPublishRegularWrite(
   explicitOffset: bigint | undefined,
   staged: Uint8Array,
   forceAppend: boolean,
+  diagnostic?: AbortSignal,
 ): Promise<number> {
   const cap = staged.byteLength
   let stagedLen = 0
@@ -998,6 +1027,8 @@ async function stageAndPublishRegularWrite(
     }
     stagedLen += take
   }
+  if (diagnostic && (diagnostic.aborted || stagedLen !== cap))
+    throw new VfsErrnoError(Errno.EINTR, "incomplete diagnostic write")
   if (stagedLen === 0) return 0
   return writeToOfd(
     host,

@@ -1,3 +1,5 @@
+import { writeRequestHeader } from "../vfs/transport/guest-request.js"
+import { RIGHT_FD_WRITE } from "../core/rights.js"
 import { PROCFS_OPTIONS } from "./fixtures/ephemeral-mounts.js"
 import {
   activeScratchBytes,
@@ -63,6 +65,9 @@ import {
   WORD_RES_HI,
   WORD_RES_LO,
   StatFlagBit,
+  WriteFlag,
+  ReplyFlagBit,
+  WORD_REPLY_FLAGS,
   loadI64,
   storeI64,
 } from "../vfs/transport/lane-layout.js"
@@ -1732,4 +1737,58 @@ describe("VFS Phase 1 Transport & Ownership", () => {
       await disp.close()
     }
   })
+})
+
+test("a diagnostic must reserve the entire prefix before it can mutate, and detach settles its staging", async () => {
+  const engine = new VfsEngine()
+  const mount = await engine.mount({
+    at: "/",
+    driver: new TmpfsDriver({ budget: engine.tmpfsBudget }),
+  })
+  const sup = new LaneSupervisor({ ownerEpoch: 7 })
+  const disp = new VfsKernelDispatcher(engine, sup, { maxFramedWriteBytes: LANE_PAYLOAD_BYTES })
+  const { guest, laneId } = attachGuest(sup, disp, ROOT_CALLER)
+  const raw = sup.admitLane()
+  const ch = new MessageChannel()
+  disp.attachLane(raw.view, ch.port1, { caller: ROOT_CALLER })
+  const { ctrl, payload } = raw.view
+  try {
+    const fd = await guest.open("/diagnostic", { access: "readwrite", create: true, minFd: 4 })
+    await guest.dup2(fd, 2)
+    const publish = (inc: number, total: number) => {
+      payload[0] = 65
+      writeRequestHeader(
+        ctrl,
+        inc,
+        VfsOpcode.WRITE,
+        WriteFlag.DIAGNOSTIC,
+        2n,
+        0n,
+        BigInt(total),
+        1,
+        0,
+        [{ fd: 2, right: RIGHT_FD_WRITE, anyOf: false }],
+      )
+      ringRawDoorbell(ctrl, ch.port2)
+    }
+    publish(1, LANE_PAYLOAD_BYTES + 1)
+    await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.DONE)
+    expect(Atomics.load(ctrl, WORD_ERRNO)).toBe(Errno.EAGAIN)
+    expect(Atomics.load(ctrl, WORD_REPLY_FLAGS)).toBe(ReplyFlagBit.WRITE_REFUSED)
+    expect((await guest.stat("/diagnostic")).size).toBe(0n)
+    expect(activeScratchBytes(disp)).toBe(0)
+    publish(2, LANE_PAYLOAD_BYTES)
+    await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.FRAME_TO_GUEST)
+    expect(activeScratchBytes(disp)).toBe(LANE_PAYLOAD_BYTES)
+    await disp.detachLaneSettled(raw.view.laneId)
+    expect(activeScratchBytes(disp)).toBe(0)
+    expect((await guest.stat("/diagnostic")).size).toBe(0n)
+  } finally {
+    ch.port2.close()
+    guest.close()
+    disp.detachLane(raw.view.laneId)
+    disp.detachLane(laneId)
+    await closeProcess(disp, ROOT_CALLER.contextKey)
+    await engine.unmount(mount.id)
+  }
 })

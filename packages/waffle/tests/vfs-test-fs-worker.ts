@@ -93,6 +93,10 @@ type WorkerMsg =
       readonly port: MessagePort
     }
   | {
+      readonly type: "hold"
+      readonly gate: Int32Array
+    }
+  | {
       readonly type: "stall"
       readonly ms: number
     }
@@ -323,6 +327,14 @@ scope.onmessage = (event: MessageEvent<WorkerMsg>) => {
   if (msg.type === "ping") {
     msg.port.postMessage(null)
     msg.port.close()
+    return
+  }
+  if (msg.type === "hold") {
+    Atomics.store(msg.gate, 0, 1)
+    Atomics.notify(msg.gate, 0)
+    Atomics.wait(msg.gate, 0, 1, 30000)
+    Atomics.store(msg.gate, 0, 3)
+    Atomics.notify(msg.gate, 0)
     return
   }
   if (msg.type === "stall") {

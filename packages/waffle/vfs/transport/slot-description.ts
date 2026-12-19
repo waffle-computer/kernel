@@ -1,3 +1,15 @@
+import {
+  typedArrayBuffer,
+  BigIntConstructor,
+  Uint8ArrayConstructor,
+} from "../../proc/intrinsics/core.js"
+import {
+  mathFloor,
+  mathMin,
+  DataViewConstructor,
+  typedArrayByteLength,
+  dataViewSetUint32,
+} from "../../proc/intrinsics/host.js"
 import type { WasiGrantRequest } from "../../core/filesystem.js"
 import type { PathTargetValue } from "../../core/node-kinds.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
@@ -557,8 +569,8 @@ export function closeHeldSlot(
   const reply = client.invokeSync(
     VfsOpcode.CLOSE,
     CloseFlag.HELD,
-    BigInt(fd),
-    BigInt(incarnation >>> 0),
+    BigIntConstructor(fd),
+    BigIntConstructor(incarnation >>> 0),
     0n,
   )
   try {
@@ -585,12 +597,19 @@ export function closeSlots(
   capacity: number,
   released?: (slot: SlotClose) => void,
 ): void {
-  const perRequest = Math.floor(capacity / CLOSE_ENTRY_BYTES)
+  const perRequest = mathFloor(capacity / CLOSE_ENTRY_BYTES)
   let errno = 0
   for (let start = 0; start < slots.length; start += perRequest) {
-    const count = Math.min(perRequest, slots.length - start)
+    const count = mathMin(perRequest, slots.length - start)
     const payload = encodeSlotCloses(slots, start, count)
-    const reply = client.invokeSync(VfsOpcode.CLOSE_MANY, 0, BigInt(count), 0n, 0n, payload)
+    const reply = client.invokeSync(
+      VfsOpcode.CLOSE_MANY,
+      0,
+      BigIntConstructor(count),
+      0n,
+      0n,
+      payload,
+    )
     if (errno === 0) errno = reply.errno
     // The verdicts are this lane's to act on only while the reply flag says the lane claimed them.
     try {
@@ -608,13 +627,18 @@ export function encodeSlotCloses(
   start: number,
   count: number,
 ): Uint8Array {
-  const payload = new Uint8Array(count * CLOSE_ENTRY_BYTES)
-  const view = new DataView(payload.buffer)
+  const payload = new Uint8ArrayConstructor(count * CLOSE_ENTRY_BYTES)
+  const view = new DataViewConstructor(typedArrayBuffer(payload))
   for (let index = 0; index < count; index++) {
     const slot = slots[start + index]!
     const word = slot.held ? (slot.fd | CLOSE_ENTRY_HELD) >>> 0 : slot.fd
-    view.setUint32(index * CLOSE_ENTRY_BYTES, word, true)
-    view.setUint32(index * CLOSE_ENTRY_BYTES + CLOSE_ENTRY_INCARNATION, slot.incarnation, true)
+    dataViewSetUint32(view, index * CLOSE_ENTRY_BYTES, word, true)
+    dataViewSetUint32(
+      view,
+      index * CLOSE_ENTRY_BYTES + CLOSE_ENTRY_INCARNATION,
+      slot.incarnation,
+      true,
+    )
   }
   return payload
 }
@@ -626,7 +650,7 @@ function reportReleases(
   verdicts: Uint8Array,
   released: (slot: SlotClose) => void,
 ): void {
-  for (let index = 0; index < verdicts.byteLength; index++) {
+  for (let index = 0; index < typedArrayByteLength(verdicts); index++) {
     if ((verdicts[index]! & ReplyFlagBit.RELEASE_HERE) !== 0) released(slots[start + index]!)
   }
 }

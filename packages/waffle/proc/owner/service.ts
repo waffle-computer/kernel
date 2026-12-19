@@ -1,3 +1,4 @@
+import { mainImage } from "./continuation/main-image.js"
 import { installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
@@ -99,6 +100,8 @@ import {
   isTtyCallerSignalIgnoredOrBlocked,
   isTtyCallerSignalPending,
   serveGuestTtyRequest,
+  serveTtyDiagnostic,
+  preserveBackgroundDenial,
 } from "./tty/guest.js"
 import {
   ContinuationKind,
@@ -698,7 +701,7 @@ export class ProcessOwnerService {
     const root = this.roots.get(message.root)
     if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root)))
       return this.refuseBeforeAdoption(message, root)
-    const image = this.mainImage(root, message)
+    const image = mainImage(root, message)
     const row = this.liveRow(image)
     if (message.parkLane && !admitsMainImage(image, row))
       return this.refuseBeforeAdoption(message, root)
@@ -715,35 +718,6 @@ export class ProcessOwnerService {
     if (root && message.ttyTransfers)
       for (const id of message.ttyTransfers) root.ttys.releaseTransfer(id)
     this.refuseImage(message)
-  }
-
-  private mainImage(root: OwnerRoot, message: MainRegistration, restored = false): OwnerImage {
-    const threaded = restored ? ContinuationKind.PRE_EXEC : ContinuationKind.THREADED
-    const profile = message.copyControl ? threaded : ContinuationKind.PRIVATE
-    const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
-    const park =
-      message.parkLane && message.parkLane.byteLength >= 4
-        ? new Int32Array(message.parkLane, 0, 1)
-        : undefined
-    return {
-      key: message.key,
-      holder: message.key,
-      root,
-      handle: { directory: message.directory, slot: message.slot, pid: message.pid },
-      generation: message.generation,
-      contextKey: message.contextKey,
-      ...(message.vfsLaneId === undefined ? {} : { vfsLaneId: message.vfsLaneId }),
-      caller: message.caller,
-      ...(message.cgroup === undefined ? {} : { cgroup: message.cgroup }),
-      ...(message.hostPrograms === undefined ? {} : { hostPrograms: message.hostPrograms }),
-      ...(message.commandTransfer ? { commandTransfer: message.commandTransfer } : {}),
-      ...(message.hostCommand ? { hostCommand: true } : {}),
-      ...(message.continuation ? { continuation: profile } : {}),
-      lane,
-      ...(park ? { park } : {}),
-      retired: false,
-      exited: false,
-    }
   }
 
   private installMain(
@@ -824,6 +798,7 @@ export class ProcessOwnerService {
     const park = new Int32Array(message.parkLane, 0, 1)
     const image: OwnerImage = {
       ...threadImageBase(main),
+      claim: message.claim,
       key: message.key,
       lane,
       park,
@@ -872,7 +847,14 @@ export class ProcessOwnerService {
   }
 
   private reconcileRootLifecycles(root: OwnerRoot): void {
-    reconcileOwnerGroupLifecycles(root, (outcome) => this.postSignalNotice(root.key, outcome))
+    reconcileOwnerGroupLifecycles(
+      root,
+      (outcome) => this.postSignalNotice(root.key, outcome),
+      (sid, pid) => {
+        for (const image of this.images.values())
+          if (image.root === root) preserveBackgroundDenial(image, sid, pid)
+      },
+    )
     root.threads?.reconcileCopies()
     this.continuations?.reconcile(root)
     if (!this.kernel?.hasPendingStages) return
@@ -1147,6 +1129,11 @@ export class ProcessOwnerService {
         case OwnerRequestKind.PRLIMIT:
           emitRefused = false
           ;({ result, replyPayload } = serveLimitOwnerRequest(image, frame))
+          break
+        case OwnerRequestKind.TTY_DIAGNOSTIC:
+          emitRefused = false
+          isTtyOp = true
+          result = serveTtyDiagnostic(image, frame)
           break
         case OwnerRequestKind.TTY_OPENPT:
         case OwnerRequestKind.TTY_OPEN_PEER:
@@ -1432,7 +1419,7 @@ export class ProcessOwnerService {
         prepareMain: (root, message) => {
           if (!this.live(root) || this.images.has(message.key) || root.threads?.image(message.key))
             throw new ProcessError(ProcessErrno.AGAIN, "restore image key is not available")
-          const child = this.mainImage(root, message, true)
+          const child = mainImage(root, message, true)
           return () => this.installMain(child, message)
         },
         refuse: (registration) => this.refuseImage(registration),

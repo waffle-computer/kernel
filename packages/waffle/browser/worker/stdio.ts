@@ -25,14 +25,15 @@ export function ownedStreams(stdio: WorkerExecutor["stdio"]): Stream[] {
 export function hostOutputWriter(
   connection: TerminalOutputConnection | undefined,
   options: TerminalOutputWriterOptions,
+  bindDiagnostic?: (offer: TerminalOutputWriter["tryWrite"]) => void,
 ): TerminalOutputWriter | undefined {
-  return connection ? attachTerminalOutput(connection, options) : undefined
+  return connection ? attachTerminalOutput(connection, options, bindDiagnostic) : undefined
 }
 
 export function initialStdio(
   runtimeState: RuntimeWorkerState | null,
   ownedStdio: Partial<Record<0 | 1 | 2, Stream>> | undefined,
-  checkIoActive: () => void,
+  checkActive: () => void,
   hostOutput: TerminalOutputWriter | undefined,
   transport?: WorkerProcessTransport,
   /** A secondary thread image: its process's descriptors are already in the kernel table. */
@@ -58,18 +59,18 @@ export function initialStdio(
   if (!ownedStdio && hostOutput)
     return {
       stdio: {
-        0: hostTerminalStream(0, hostOutput, checkIoActive),
-        1: hostTerminalStream(1, hostOutput, checkIoActive),
-        2: hostTerminalStream(2, hostOutput, checkIoActive),
+        0: hostTerminalStream(0, hostOutput, checkActive),
+        1: hostTerminalStream(1, hostOutput, checkActive),
+        2: hostTerminalStream(2, hostOutput, checkActive),
       },
       discarded: [],
     }
   if (!ownedStdio) return { stdio: undefined, discarded: [] }
   return {
     stdio: {
-      ...(ownedStdio[0] ? { 0: guardedStream(ownedStdio[0], checkIoActive) } : {}),
-      ...(ownedStdio[1] ? { 1: guardedStream(ownedStdio[1], checkIoActive) } : {}),
-      ...(ownedStdio[2] ? { 2: guardedStream(ownedStdio[2], checkIoActive) } : {}),
+      ...(ownedStdio[0] ? { 0: guardedStream(ownedStdio[0], checkActive) } : {}),
+      ...(ownedStdio[1] ? { 1: guardedStream(ownedStdio[1], checkActive) } : {}),
+      ...(ownedStdio[2] ? { 2: guardedStream(ownedStdio[2], checkActive) } : {}),
     },
     discarded: [],
   }

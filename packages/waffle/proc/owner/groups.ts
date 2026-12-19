@@ -309,11 +309,13 @@ function liveLogicalPidsInGroup(
 export function reconcileOwnerGroupLifecycles(
   root: OwnerRoot,
   onSignalNotice?: (outcome: GuestSignalOutcome) => void,
+  beforeDetach?: (sid: number | undefined, pid?: number) => void,
 ): void {
   const liveLogicalPids = collectLiveLogicalPids(root.directory)
   const hungUpGroups = new Set<string>()
   for (const sid of root.ttys.trackedSessionIds()) {
     if (liveLogicalPids.has(sid)) continue
+    beforeDetach?.(sid)
     const detached = root.ttys.onSessionLeaderExit(sid)
     if (detached && detached.pgid > 0) {
       hungUpGroups.add(`${detached.sid}:${detached.pgid}`)
@@ -323,6 +325,7 @@ export function reconcileOwnerGroupLifecycles(
     if (liveLogicalPids.has(logicalPid)) continue
     const row = peekDirectoryProcess(root.directory, logicalPid)
     const zombie = row !== undefined && directoryMembershipEligible(row)
+    if (!zombie) beforeDetach?.(undefined, logicalPid)
     root.ttys.onProcessExit(logicalPid, zombie)
   }
   reconcileDeadLogicalProcesses(root, liveLogicalPids)

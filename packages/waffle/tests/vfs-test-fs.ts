@@ -528,3 +528,15 @@ export async function reserveTestVfsSuccessor(
   }
   return { staged, connection: { client: { ...identity, port: channel.port2 }, dispose } }
 }
+
+/** Stop dispatch between requests until the calling test releases the barrier. */
+export function holdTestVfsWorker() {
+  const gate = new Int32Array(new SharedArrayBuffer(4))
+  getSharedWorker().postMessage({ type: "hold", gate })
+  if (Atomics.wait(gate, 0, 0, 10000) === "timed-out") throw new Error("no kernel barrier")
+  return () => {
+    if (Atomics.compareExchange(gate, 0, 1, 2) !== 1) throw new Error("kernel barrier lost")
+    Atomics.notify(gate, 0)
+    if (Atomics.wait(gate, 0, 2, 10000) === "timed-out") throw new Error("no kernel resume")
+  }
+}

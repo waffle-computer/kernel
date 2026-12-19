@@ -1,3 +1,4 @@
+import type { retainOwnerSlots } from "../../core/control/owner-slots.js"
 import type { ContextKey } from "../../vfs/types.js"
 import type { CreatorLane } from "../../vfs/transport/lane-layout.js"
 import type { ExecSelection, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
@@ -213,6 +214,7 @@ export interface ProcessFilesystem {
    * memory group member whose stop is no exit proof) the lanes are only forgotten, and keep their
    * charges until their receipts.
    */
+  [retainOwnerSlots]?(context: ContextKey): (proven: boolean) => void
   releaseLanes?(identity: Pick<FilesystemIdentity, "contextKey">, unmapped: boolean): void
   /**
    * Register a shared-memory guest's `WebAssembly.Memory` and `SharedGuestBacking` so `waffle-fs`

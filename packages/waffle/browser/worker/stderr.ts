@@ -1,0 +1,191 @@
+import { WasiExit } from "../../core/index.js"
+import type { Descriptor, DescriptorTable } from "../../core/descriptors.js"
+import { descriptorSlotIncarnation, descriptorSlotDescId } from "../../core/descriptor-binding.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { RIGHT_FD_WRITE } from "../../core/rights.js"
+import {
+  DeviceEndpoint,
+  deviceKindOf,
+  deviceUnitOf,
+  runtimeTerminalOf,
+  SlotKind,
+} from "../../core/slot-kind.js"
+import { SLOT_CLOSED } from "../../core/slot-closed.js"
+import { EBADF, EAGAIN, ENOTSUP } from "../../core/control/errno.js"
+import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
+import {
+  typedArrayLength,
+  reflectApply,
+  typedArraySubarray,
+  encodeUtf8Text,
+  BigIntConstructor,
+  NumberConstructor,
+  PromiseConstructor,
+  scheduleTimeout,
+} from "../../proc/intrinsics.ts"
+import type { SharedSlotSnapshot } from "../../vfs/kernel/slot-table.js"
+import {
+  ENDPOINT_TRY,
+  EndpointIoOp,
+  FcntlFdCmd,
+  MAX_FRAMED_WRITE_BYTES,
+  LANE_PAYLOAD_BYTES,
+  VfsOpcode,
+} from "../../vfs/transport/lane-layout.js"
+import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
+import type { VfsRuntimeClient } from "../../vfs/runtime-bridge.js"
+import { drainWithin } from "../diagnostic.js"
+import { diagnosticStream } from "../guarded-stream.js"
+import type { RuntimeTerminalOutput } from "../terminal-output.js"
+import { describeWorkerError } from "./completion.js"
+import { writeWorkerFile } from "./job-stop.js"
+
+const STDERR = 2
+const writeGrant = [
+  { __proto__: null, fd: STDERR, right: RIGHT_FD_WRITE, anyOf: false, inheriting: false },
+]
+
+interface DiagnosticSink {
+  table: DescriptorTable
+  fs: VfsRuntimeClient
+  deadline: DiagnosticDeadline
+  terminal?: (slot: SharedSlotSnapshot, data: Uint8Array) => number
+  output?: RuntimeTerminalOutput["tryWrite"]
+}
+
+function localWriter({ table, fs, deadline }: DiagnosticSink, entry: Descriptor | undefined) {
+  const resource = entry?.resource
+  const stream =
+    resource &&
+    resource.kind !== NodeKinds.FILE &&
+    resource.kind !== NodeKinds.DIRECTORY &&
+    resource.kind !== NodeKinds.PATH
+      ? diagnosticStream(resource)
+      : undefined
+  const offer = stream?.tryWrite
+  return (data: Uint8Array) => {
+    if (fs.revoked) throw new WasiExit(1)
+    if (
+      !entry ||
+      !resource ||
+      table.peek(STDERR) !== entry ||
+      entry.resource !== resource ||
+      !(entry.rightsBase & RIGHT_FD_WRITE)
+    )
+      return -EBADF
+    if (resource.kind === NodeKinds.FILE) return writeWorkerFile(fs, resource, data, true)
+    if (resource.kind === NodeKinds.PATH || resource.kind === NodeKinds.DIRECTORY) return -EBADF
+    deadline.writingStream = true
+    try {
+      return offer ? reflectApply(offer, stream, [[data]]) : -ENOTSUP
+    } finally {
+      deadline.writingStream = false
+    }
+  }
+}
+
+function boundStream(
+  sink: DiagnosticSink,
+  slot: SharedSlotSnapshot,
+  entry: Descriptor | undefined,
+) {
+  if (
+    slot.kind === SlotKind.DEVICE &&
+    deviceKindOf(slot.endpointId) === DeviceEndpoint.HOST_STREAM
+  ) {
+    const dest = runtimeTerminalOf(deviceUnitOf(slot.endpointId))
+    if (!dest || !dest.target) return () => -EBADF
+    const target = dest.target
+    return (data: Uint8Array) => sink.output?.(target, [data]) ?? -ENOTSUP
+  }
+  if (
+    entry &&
+    descriptorSlotIncarnation(entry) === slot.slotIncarnation &&
+    descriptorSlotDescId(entry) === slot.descId
+  )
+    return localWriter(sink, entry)
+  if (slot.kind !== SlotKind.PIPE) return () => -EBADF
+  return (data: Uint8Array) => {
+    const part = typedArraySubarray(data, 0, LANE_PAYLOAD_BYTES)
+    sink.deadline.submitting(typedArrayLength(part))
+    const reply = sink.fs.client.invokeSync(
+      VfsOpcode.ENDPOINT_IO,
+      EndpointIoOp.WRITE,
+      BigIntConstructor(STDERR),
+      0n,
+      BigIntConstructor(slot.slotIncarnation) | ENDPOINT_TRY,
+      part,
+    )
+    if (reply.errno) {
+      sink.deadline.refused()
+      return -posixToWasiErrno(reply.errno)
+    }
+    const count = NumberConstructor(reply.res)
+    if (count <= 0 || count > typedArrayLength(part))
+      sink.deadline.quarantine("invalid diagnostic endpoint count")
+    return count
+  }
+}
+
+function sameSlot(before: SharedSlotSnapshot, after: SharedSlotSnapshot): boolean {
+  return (
+    before.kind === after.kind &&
+    before.slotIncarnation === after.slotIncarnation &&
+    before.descId === after.descId &&
+    before.generation === after.generation &&
+    before.endpointId === after.endpointId
+  )
+}
+
+function kernelWriter(sink: DiagnosticSink, slot: SharedSlotSnapshot) {
+  const { fs, deadline, table } = sink
+  const client = fs.client
+  const stream =
+    slot.kind === SlotKind.TTY || slot.kind === SlotKind.VFS
+      ? undefined
+      : boundStream(sink, slot, table.peek(STDERR))
+  const check = () => {
+    const live = client.diagnosticSlot(STDERR)
+    if (!live) return -EAGAIN
+    if (live === SLOT_CLOSED || !sameSlot(slot, live)) return -EBADF
+    return 0
+  }
+  return (data: Uint8Array) => {
+    const stale = check()
+    if (stale) return stale
+    const result = client.withGrantRights(writeGrant, () => {
+      client.fcntlFdSync(STDERR, FcntlFdCmd.F_GETFD, 0n, slot.slotIncarnation)
+      deadline.check()
+      if (slot.kind === SlotKind.TTY) return check()
+      if (stream) return stream(data)
+      const part = typedArraySubarray(data, 0, MAX_FRAMED_WRITE_BYTES)
+      return client.writeDiagnostic(STDERR, part)
+    })
+    if (slot.kind !== SlotKind.TTY || result) return result
+    return sink.terminal?.(slot, data) ?? -ENOTSUP
+  }
+}
+
+export async function writeRuntimeDiagnostic(error: unknown, sink: DiagnosticSink): Promise<void> {
+  const { table, deadline } = sink
+  let writer
+  if (!table.kernelAttached || table.inForkChild) {
+    writer = localWriter(sink, table.inForkChild ? undefined : table.peek(STDERR))
+  } else {
+    for (;;) {
+      deadline.check()
+      const slot = sink.fs.client.diagnosticSlot(STDERR)
+      if (slot === SLOT_CLOSED) {
+        writer = () => -EBADF
+        break
+      }
+      if (slot && slot.slotIncarnation) {
+        writer = kernelWriter(sink, slot)
+        break
+      }
+      await new PromiseConstructor<void>((resolve) => scheduleTimeout(resolve, 1))
+    }
+  }
+  const bytes = encodeUtf8Text(`${describeWorkerError(error)}\n`)
+  await drainWithin(bytes, writer, deadline)
+}
