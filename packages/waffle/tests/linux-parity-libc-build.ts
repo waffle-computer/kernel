@@ -80,7 +80,7 @@ interface CompileOptions {
   readonly outputName: string
 }
 
-async function compileWaffleC(options: CompileOptions): Promise<Uint8Array<ArrayBuffer>> {
+export async function compileWaffleC(options: CompileOptions): Promise<Uint8Array<ArrayBuffer>> {
   const { sdk } = resolveWasiSdk(readWasiLibcPin(PACKAGE_ROOT), process.env)
   const sysroot =
     developmentSysroot(options.target) ?? (await pinnedFixtureSysroot(options.target, undefined))

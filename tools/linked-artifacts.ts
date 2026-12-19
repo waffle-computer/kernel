@@ -41,6 +41,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-fifo-reopen",
       "libc-descriptor-io",
       "libc-pipe-writable",
+      "libc-pipe-handoff",
       "libc-socket-poll",
       "libc-socket-unconnected",
       "libc-socket-refused-connect",
