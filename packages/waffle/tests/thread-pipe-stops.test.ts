@@ -186,7 +186,8 @@ test(
   "a start the page could not post ends once, also when its Worker's exit is not proven",
   async () => {
     const { reports, reported, restore } = watchReports()
-    const refused = () => Array.from(reports.keys()).slice(0, 1)
+    // The second thread. After an exit without a proof the process gets no new one.
+    const refused = () => Array.from(reports.keys()).slice(1)
     const terminations = spyOn(WorkerImage.prototype, "terminate")
     const unhandled: unknown[] = []
     const note = (reason: unknown) => void unhandled.push(reason)
@@ -196,14 +197,13 @@ test(
     cleanups.push(() => void process.off("unhandledRejection", note))
     const command = launch.start(await threaded(awaitWord(GO) + spawnThread() + spawnThread(), ""))
     await eventually(() => launch.images.memories.size, 1)
-    launch.images.refusedThreadPosts = 1
+    launch.images.onThreadBootstrap = () => (launch.images.refusedThreadPosts = 1)
     launch.images.signal(GO)
     expect((await (await command).result).exit).toMatchObject({ code: 0 })
     const phases = () => launch.program.backings().map(({ phase }) => phase)
     await eventually(() => phases().join(), ChargeState.Debt)
     const [image] = refused().map(({ worker }) => worker.image)
     expect(terminations.mock.contexts.filter((each) => each === image)).toHaveLength(1)
-    // The second thread starts.
     expect(reported()).toBe([Report.STOPPED, Report.STOPPED].join())
     expect(unhandled).toEqual([])
   },
