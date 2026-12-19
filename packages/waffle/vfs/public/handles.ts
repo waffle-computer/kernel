@@ -1,3 +1,5 @@
+import { openExternalRevisionReader, readExternalLinkedFile } from "./external-links.js"
+import { createPendingFile, pendingPath } from "./pending.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { encodeBytePath } from "../bytes.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
@@ -5,13 +7,12 @@ import type { SealedExternalLinkRef } from "../diskfs/public-ops.js"
 import type { FileStageHandle } from "../diskfs/stages.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { VfsEngine } from "../engine.js"
-import type { VfsOpenFile, VfsRevisionReader } from "../ofd.js"
-import { readBoundedBytes, validateReadFileMaxBytes, type VfsRootedFilesystem } from "../rooted.js"
+import { toPathStat, type VfsOpenFile, type VfsRevisionReader } from "../ofd.js"
+import type { RootedPublishContext, VfsRootedFilesystem } from "../rooted.js"
 import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import {
   WatchChangeKind,
   MutationKind,
-  BLOCK_SIZE,
   ROOT_CALLER,
   type BytePath,
   type CommitReceipt,
@@ -22,14 +23,16 @@ import {
   type MountId,
   type OpenOptions,
   type PathStat,
+  type PendingIdentity,
+  type PendingOptions,
   type SyncResult,
   type UnlinkOptions,
   type VolumeId,
   type WatchBatch,
   DriverKind,
 } from "../types.js"
+import { Durability } from "./types.js"
 import type {
-  Durability,
   DurableReceipt,
   FileStage,
   OpenFile,
@@ -72,6 +75,28 @@ interface FileStageInternals {
   readonly diskfsDriver: DiskfsDriver | undefined
   readonly chunks: Uint8Array[]
   totalBytes: number
+}
+
+async function fillFromStage(
+  state: FileStageInternals,
+  ctx: RootedPublishContext,
+  fill: string,
+  durable: boolean,
+) {
+  if (state.diskfsDriver && state.diskfsHandle) {
+    const result = await state.diskfsDriver.replaceContentFromStage(
+      state.diskfsHandle,
+      ctx.parent.ino,
+      ctx.leaf,
+      { fill, durable },
+    )
+    const commit = result.durableCommitted ? (result.durableWatermark ?? result.receipt) : undefined
+    return { mutationSeq: result.mutationSeq, commit }
+  }
+  if (!(ctx.driver instanceof TmpfsDriver)) throw new VfsErrnoError(Errno.ENOTSUP)
+  const payload = concatChunks(state.chunks, state.totalBytes)
+  const result = ctx.driver.replaceFileContent(ctx.parent.ino, ctx.leaf, payload, { fill })
+  return { mutationSeq: result.mutationSeq, commit: undefined }
 }
 
 interface TreeStageLinkContext {
@@ -171,7 +196,7 @@ function assertValidOperationId(operation: OperationId): void {
 }
 
 function assertDurabilitySupported(driver: FilesystemDriver, durability: Durability): void {
-  if (durability === "durable" && driver.kind !== DriverKind.DISKFS) {
+  if (durability === Durability.DURABLE && driver.kind !== DriverKind.DISKFS) {
     throw new VfsErrnoError(
       Errno.ENOTSUP,
       `Durability 'durable' is not supported on ${driver.kind} mounts`,
@@ -244,7 +269,7 @@ export class PublicRootedHandle implements RootedFilesystem {
     inner: VfsRootedFilesystem,
     driver: FilesystemDriver,
     receipts: Map<OperationId, OperationReceipt>,
-    _rootPath?: BytePath,
+    private readonly contentReady?: (file: string) => void,
     trackedOpenFiles?: Set<VfsOpenFile>,
     treeStageLinkContext?: TreeStageLinkContext,
   ) {
@@ -293,7 +318,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       const { st, ext } = await this.resolveExternalLink(path, options?.follow ?? true)
       if (!ext || !this.treeStageLinkContext) return st
       const live = await this.treeStageLinkContext.parentDriver.getattr(ROOT_CALLER, ext.targetIno)
-      return buildExternalPathStat(live, st.version.entry)
+      return toPathStat(live, st.version.entry)
     })
   }
 
@@ -457,6 +482,63 @@ export class PublicRootedHandle implements RootedFilesystem {
     return this.runInStageIfActive(() => this.internals.inner.setTimes(path, times, options))
   }
 
+  async createPending(path: BytePath, options: PendingOptions): Promise<void> {
+    if (this.treeStageLinkContext)
+      throw new VfsErrnoError(Errno.ENOTSUP, "A sealed tree requires complete files")
+    await createPendingFile(this.internals, path, options)
+  }
+
+  async fillPending(
+    file: PendingIdentity,
+    stage: FileStage,
+    { durability }: { readonly durability: Durability },
+  ): Promise<void> {
+    const root = this.internals
+    assertDurabilitySupported(root.driver, durability)
+    const state = this.assertOwnedFileStage(stage)
+    const identity = { ino: file?.ino, version: { file: file?.version?.file } }
+    if (
+      typeof identity.ino !== "bigint" ||
+      typeof identity.version.file !== "string" ||
+      !identity.version.file
+    ) {
+      throw new VfsErrnoError(
+        Errno.EINVAL,
+        "fillPending requires the inode and file identity from stat",
+      )
+    }
+    if (durability !== Durability.DURABLE && durability !== Durability.VISIBLE)
+      throw new VfsErrnoError(Errno.EINVAL, "Unknown durability")
+    const durable = durability === Durability.DURABLE
+    const commit = await root.engine.runRootedPublish(
+      root.inner,
+      () => pendingPath(root, identity),
+      { followFinalSymlink: false, requireParentWrite: false },
+      async (ctx) => {
+        if (state.state !== StageState.FINISHED)
+          throw new VfsErrnoError(Errno.EINVAL, "fillPending requires a finished FileStage")
+        if (ctx.driver !== root.driver)
+          throw new VfsErrnoError(Errno.EXDEV, "Pending file changed mounts")
+        const updated = await fillFromStage(state, ctx, identity.version.file, durable)
+        state.state = StageState.CONSUMED
+        state.chunks.length = 0
+        // The page must hear success before the namespace change releases the last waiter.
+        this.contentReady?.(identity.version.file)
+        await ctx.emitMutation(
+          WatchChangeKind.MODIFY,
+          NodeKinds.FILE,
+          identity.ino,
+          identity.version.file,
+          updated.mutationSeq,
+          ctx.parent.ino,
+          ctx.leaf,
+        )
+        return updated.commit
+      },
+    )
+    if (commit) await root.engine.notifyDurableCommit(this.volume, commit)
+  }
+
   async stageFile(options?: { readonly mode?: number }): Promise<FileStage> {
     const mode = options?.mode ?? 0o644
     let diskfsHandle: FileStageHandle | undefined
@@ -577,7 +659,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       innerRoot,
       stagingDriver,
       new Map(),
-      "/",
+      undefined,
       openFiles,
       {
         parentOwnerId: this.internals.ownerId,
@@ -709,7 +791,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(sealedStage ? { sealed: true } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
-              durable: options.durability === "durable",
+              durable: options.durability === Durability.DURABLE,
             },
           )
           stageState.state = StageState.CONSUMED
@@ -724,14 +806,14 @@ export class PublicRootedHandle implements RootedFilesystem {
               ctx.parent.ino,
               ctx.leaf,
             )
-            if (options.durability === "durable") durableCommit = committed.receipt
+            if (options.durability === Durability.DURABLE) durableCommit = committed.receipt
           }
           return this.buildPublication(
             options.operation,
             options.durability,
             version,
             committed.mutationSeq,
-            options.durability === "durable" ? committed.receipt : undefined,
+            options.durability === Durability.DURABLE ? committed.receipt : undefined,
             committed.replayed,
           )
         }
@@ -834,7 +916,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
-              durable: options.durability === "durable",
+              durable: options.durability === Durability.DURABLE,
             },
           )
           stageState.state = StageState.CONSUMED
@@ -850,7 +932,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               ctx.leaf,
             )
           }
-          if (options.durability === "durable" && updated.durableCommitted) {
+          if (options.durability === Durability.DURABLE && updated.durableCommitted) {
             durableCommit = updated.durableWatermark ?? updated.receipt
           }
           return this.buildPublication(
@@ -858,7 +940,7 @@ export class PublicRootedHandle implements RootedFilesystem {
             options.durability,
             version,
             updated.mutationSeq,
-            options.durability === "durable" ? updated.receipt : undefined,
+            options.durability === Durability.DURABLE ? updated.receipt : undefined,
             updated.replayed,
           )
         }
@@ -941,7 +1023,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(expectEntry !== undefined ? { expectEntry } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
-              durable: options.durability === "durable",
+              durable: options.durability === Durability.DURABLE,
             },
           )
           const version = updated.entryVersion
@@ -956,7 +1038,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               ctx.leaf,
             )
           }
-          if (options.durability === "durable" && updated.durableCommitted) {
+          if (options.durability === Durability.DURABLE && updated.durableCommitted) {
             durableCommit = updated.durableWatermark ?? updated.receipt
           }
           return this.buildPublication(
@@ -964,7 +1046,7 @@ export class PublicRootedHandle implements RootedFilesystem {
             options.durability,
             version,
             updated.mutationSeq,
-            options.durability === "durable" ? updated.receipt : undefined,
+            options.durability === Durability.DURABLE ? updated.receipt : undefined,
             updated.replayed,
           )
         }
@@ -1082,7 +1164,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         exclusive: true,
         ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
         opId: options.operation,
-        durable: options.durability === "durable",
+        durable: options.durability === Durability.DURABLE,
         ...(sealed.externalLinks.size > 0 ? { externalLinks: sealed.externalLinks } : {}),
       })
       sealed.state = StageState.CONSUMED
@@ -1095,7 +1177,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         ctx.parent.ino,
         ctx.leaf,
       )
-      const durableCommit = options.durability === "durable" ? pub.receipt : undefined
+      const durableCommit = options.durability === Durability.DURABLE ? pub.receipt : undefined
       onDurableCommit(durableCommit)
       return this.buildPublication(
         options.operation,
@@ -1155,10 +1237,10 @@ export class PublicRootedHandle implements RootedFilesystem {
     },
   ): Promise<RetirementReceipt> {
     assertValidOperationId(options.operation)
-    if (options.durability !== "durable") {
+    if (options.durability !== Durability.DURABLE) {
       throw new VfsErrnoError(Errno.EINVAL, "unpublishTree requires durability: 'durable'")
     }
-    assertDurabilitySupported(this.internals.driver, "durable")
+    assertDurabilitySupported(this.internals.driver, Durability.DURABLE)
 
     let durableCommit: CommitReceipt | undefined
     const receipt = await this.internals.engine.runRootedPublish(
@@ -1290,7 +1372,7 @@ export class PublicRootedHandle implements RootedFilesystem {
     commitReceipt: CommitReceipt | undefined,
     replayed = false,
   ): Publication<D> {
-    if (durability === "visible") {
+    if (durability === Durability.VISIBLE) {
       return {
         durability: "visible",
         version,
@@ -1452,117 +1534,6 @@ export async function reconcileOperationOnDriver(
     version: diskRec.entryVersion,
   }
   return { status: "committed", receipt: published }
-}
-
-function buildExternalPathStat(
-  live: Awaited<ReturnType<FilesystemDriver["getattr"]>>,
-  entryVersion: string,
-): PathStat {
-  return {
-    ino: live.ino,
-    dev: live.dev,
-    kind: live.kind,
-    mode: live.mode,
-    uid: live.uid,
-    gid: live.gid,
-    nlink: live.nlink,
-    size: live.size,
-    blocks: live.blocks,
-    atimeNs: live.atimeNs,
-    mtimeNs: live.mtimeNs,
-    ctimeNs: live.ctimeNs,
-    ...(live.rdev === undefined ? {} : { rdev: live.rdev }),
-    inodeSealed: live.inodeSealed,
-    treeSealed: live.treeSealed,
-    version: {
-      file: live.fileIdentity,
-      entry: entryVersion,
-      content: live.contentVersion,
-      metadata: live.metadataVersion,
-    },
-  }
-}
-
-async function openExternalRevisionReader(
-  driver: FilesystemDriver,
-  targetIno: InodeId,
-): Promise<RevisionReader> {
-  // Retain an independent open pin for this reader so TreeStage abort/release cannot reclaim targetIno early.
-  driver.retainOpen(targetIno)
-  let rev: Awaited<ReturnType<FilesystemDriver["captureRevision"]>>
-  let live: Awaited<ReturnType<FilesystemDriver["getattr"]>>
-  try {
-    live = await driver.getattr(ROOT_CALLER, targetIno)
-    rev = await driver.captureRevision(ROOT_CALLER, targetIno)
-  } catch (err) {
-    driver.releaseOpen(targetIno)
-    throw err
-  }
-  let closed = false
-  return {
-    version: {
-      file: live.fileIdentity,
-      content: rev.contentVersion,
-      metadata: rev.metadataVersion,
-    },
-    size: rev.size,
-    async read(into: Uint8Array, offset: bigint): Promise<number> {
-      if (closed) throw new VfsErrnoError(Errno.EBADF, "RevisionReader is closed")
-      if (offset < 0n) throw new VfsErrnoError(Errno.EINVAL, "Negative read offset")
-      if (offset >= rev.size || into.byteLength === 0) return 0
-      const rem = rev.size - offset
-      const avail = Number(rem < BigInt(into.byteLength) ? rem : BigInt(into.byteLength))
-      const blockBig = BigInt(BLOCK_SIZE)
-      const startPage = offset / blockBig
-      const pageOff = Number(offset % blockBig)
-      const pageCount = Math.ceil((pageOff + avail) / BLOCK_SIZE)
-      const pages = await driver.readPages(rev, startPage, pageCount)
-      let written = 0
-      for (let i = 0; i < pages.length && written < avail; i++) {
-        const page = pages[i]!
-        const sliceStart = i === 0 ? pageOff : 0
-        const take = Math.min(avail - written, page.byteLength - sliceStart)
-        into.set(page.subarray(sliceStart, sliceStart + take), written)
-        written += take
-      }
-      return written
-    },
-    async close(): Promise<void> {
-      if (closed) return
-      closed = true
-      driver.releaseRevision(rev)
-      driver.releaseOpen(targetIno)
-    },
-  }
-}
-
-async function readExternalLinkedFile(
-  driver: FilesystemDriver,
-  targetIno: InodeId,
-  entryVersion: string,
-  requestedMaxBytes?: number,
-): Promise<{ readonly bytes: Uint8Array; readonly version: EntryVersion }> {
-  const maxBytes = validateReadFileMaxBytes(requestedMaxBytes)
-  const reader = await openExternalRevisionReader(driver, targetIno)
-  try {
-    const bytes = await readBoundedBytes(
-      reader.size,
-      maxBytes,
-      (buf) => reader.read(buf, 0n),
-      "Linked file exceeds maxBytes",
-    )
-    return {
-      bytes,
-      version: {
-        file: reader.version.file,
-        entry: entryVersion,
-        content: reader.version.content,
-        metadata: reader.version.metadata,
-      },
-    }
-  } finally {
-    await reader.close()
-  }
 }
 
 function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array {

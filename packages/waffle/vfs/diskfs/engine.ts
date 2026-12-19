@@ -1,3 +1,4 @@
+import { refusePending } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { TmpfsDriver } from "../tmpfs.js"
@@ -536,6 +537,7 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.reads.run(async () => {
       const { inodes, fileBlocks } = this.view.roots
       const node = await this.view.inode(inode, inodes)
+      if (node.pending) refusePending()
       return readDiskFileRange(this.readHelperHost(), node, fileBlocks, offset, into)
     })
   }
@@ -681,6 +683,7 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.runSerializedCommit(async () => {
       const node = await this.requireInode(inode)
       if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
+      if (node.pending) refusePending()
       const fileIdentity = this.versions.fileIdentity(node)
       const contentVersion = this.versions.contentVersion(node.contentVersion)
       const metadataVersion = this.versions.metadataVersion(node.metadataVersion)

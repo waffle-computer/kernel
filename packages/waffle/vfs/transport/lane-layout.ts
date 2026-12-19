@@ -141,10 +141,14 @@ export const LaneState = objectFreeze({
   OWNER_LOST: 6,
 } as const)
 
+export const DOWNLOAD_SHIFT = 32n
+
 /** Cancel-request word: set by the guest, cleared when a request is published or a lane attaches. */
 export const LaneCancel = objectFreeze({
   NONE: 0,
   REQUESTED: 1,
+  /** A handler may restart this download after the lane is idle. */
+  WITHDRAW: 2,
 } as const)
 
 /**
@@ -414,6 +418,8 @@ export const VfsOpcode = {
   SEM_POST: 108,
   /** Read the count of semaphore `arg0` into `res`. */
   SEM_VALUE: 109,
+  /** Drop the interrupted download identified by arg0 when a handler ends the wait. */
+  DROP_DOWNLOAD: 110,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -785,6 +791,8 @@ export const ReplyFlagBit = objectFreeze({
   FORK_SNAPSHOT: 1 << 5,
   /** READLINK_AT's link is a descriptor magic link: its text names an open file, never a path. */
   MAGIC_LINK: 1 << 6,
+  /** EINTR left a download under replyEpoch. Resume in OPENAT/TRUNCATE_AT arg2's high word. */
+  DOWNLOAD: 1 << 7,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

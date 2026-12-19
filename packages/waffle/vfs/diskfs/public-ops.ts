@@ -1,3 +1,4 @@
+import { verifyFill } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { bytesEqual, validateEntryName } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
@@ -26,6 +27,7 @@ import {
   decodeReceipt,
   encodeFileBlock,
   type DiskInode,
+  digestToHex,
 } from "./codec.js"
 import { Sha256Hasher } from "./crc32.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
@@ -284,6 +286,7 @@ export async function restoreDiskfsArchiveMetadata(
 }
 
 export interface DiskfsReplaceContentOptions {
+  readonly fill?: string
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
@@ -433,9 +436,14 @@ export async function applyDiskfsReplaceContent(
     throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
   }
 
+  const filling = options.fill !== undefined
+  if (filling)
+    verifyFill(host.toRecord(target), options.fill, stage.size, digestToHex(contentDigest))
+  // Give even a short pending file a real block. Its advertised st_blocks survives the fill.
+  const inline = stage.size <= BigInt(INLINE_DATA_MAX_BYTES) && (!filling || !stage.size)
   // Finalize stage tail into stage's own fileBlocks first when paged
   const stageNode = await host.requireInode(stage.inode)
-  if (stage.tailUsed > 0 && stage.size > BigInt(INLINE_DATA_MAX_BYTES)) {
+  if (stage.tailUsed > 0 && !inline) {
     const pageIdx = (stage.size - BigInt(stage.tailUsed)) / BLOCK_SIZE_BIG
     const block = new Uint8Array(BLOCK_SIZE)
     block.set(stage.tail.subarray(0, stage.tailUsed), 0)
@@ -452,7 +460,7 @@ export async function applyDiskfsReplaceContent(
     host.roots.fileBlocks,
     encodeFileBlockPrefix(target.ino),
   )
-  if (stage.size <= BigInt(INLINE_DATA_MAX_BYTES)) {
+  if (inline) {
     target.inlineData = stage.tailUsed > 0 ? stage.tail.slice(0, stage.tailUsed) : new Uint8Array(0)
     target.blocks = 0n
   } else {
@@ -462,11 +470,14 @@ export async function applyDiskfsReplaceContent(
 
   target.size = stage.size
   target.verifiedDigest = new Uint8Array(contentDigest)
-  const now = nowNs()
-  target.mtimeNs = now
-  target.ctimeNs = now
-  target.contentVersion = host.nextContentVersion(target.contentVersion)
-  target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
+  delete target.pending
+  if (!filling) {
+    const now = nowNs()
+    target.mtimeNs = now
+    target.ctimeNs = now
+    target.contentVersion = host.nextContentVersion(target.contentVersion)
+    target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
+  }
   await host.putInode(target)
 
   // Remove stage inode & stage registry entry (its data blocks are now owned by target.ino)

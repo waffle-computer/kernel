@@ -8,6 +8,8 @@ import type {
   LockRequest,
   MountInfo,
   OpenOptions,
+  PendingIdentity,
+  PendingOptions,
   RootedCommonOperations,
   SyncResult,
   VolumeId,
@@ -19,7 +21,8 @@ export type { EntryVersion }
 
 export type WorkspaceId = string
 export type OperationId = string
-export type Durability = "visible" | "durable"
+export const Durability = { VISIBLE: "visible", DURABLE: "durable" } as const
+export type Durability = (typeof Durability)[keyof typeof Durability]
 
 export interface DurableReceipt extends CommitReceipt {
   readonly effect: "published"
@@ -206,6 +209,12 @@ export interface RootedFilesystem extends RootedCommonOperations {
   open(path: BytePath, options: OpenOptions): Promise<OpenFile>
   openRevision(path: BytePath): Promise<RevisionReader>
   linkFrom(source: RootedFilesystem, existing: BytePath, destination: BytePath): Promise<void>
+  createPending(path: BytePath, options: PendingOptions): Promise<void>
+  fillPending(
+    file: PendingIdentity,
+    stage: FileStage,
+    options: { readonly durability: Durability },
+  ): Promise<void>
   stageFile(options?: { readonly mode?: number }): Promise<FileStage>
   stageTree(): Promise<TreeStage>
   replaceFile<D extends Durability>(

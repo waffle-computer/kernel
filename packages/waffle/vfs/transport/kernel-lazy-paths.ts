@@ -2,21 +2,20 @@ import { decodePathBytes } from "../../core/path-bytes.js"
 import type { VfsEngine } from "../engine.js"
 import type { RetainedDirRef } from "../engine-helpers.js"
 import type { ErrnoCode } from "../errno.js"
-import type { CallerContext } from "../types.js"
+import type { CallerContext, PendingFile } from "../types.js"
 
 const SLASH = 0x2f
 
-/** Exact normalized paths and optional directory prefixes materialized lazily on ENOENT. */
+/** Directory prefixes materialized lazily on ENOENT. */
 export interface LazyPathSpec {
-  readonly paths: readonly string[]
-  readonly prefixes?: readonly string[]
+  readonly prefixes: readonly string[]
 }
 
 /** Registration handle returned by `runtime.filesystem.registerLazyPaths`. */
 export interface LazyPathRegistration {
-  /** Remove materialized paths/prefixes and bump epoch so concurrent misses retry once. */
+  /** Remove materialized prefixes and bump epoch so concurrent misses retry once. */
   markMaterialized(spec: Partial<LazyPathSpec>): void
-  /** Unregister all remaining paths/prefixes and stop intercepting ENOENT. */
+  /** Unregister all remaining prefixes and stop intercepting ENOENT. */
   dispose(): void
 }
 
@@ -33,6 +32,7 @@ export interface LazyPathMatch {
 export interface LazyPathLookup {
   readonly isEmpty: boolean
   readonly epoch: number
+  servePending?(file: PendingFile, signal: AbortSignal): Promise<void>
   match(normalizedPath: string): LazyPathMatch | undefined
   materialize(
     matched: LazyPathMatch,
@@ -98,7 +98,7 @@ export async function resolveLogicalPathForDir(
 
 /**
  * Handle an `ENOENT` miss outside `runSerializedMutation`: if `logicalPath` matches a registered
- * lazy path/prefix, await per-waiter materialization and signal retry; otherwise signal retry once
+ * prefix, await per-waiter materialization and signal retry; otherwise signal retry once
  * if a concurrent `markMaterialized`/`dispose` bumped the registry epoch mid-lookup.
  */
 export async function tryMaterializeOrShouldRetry(

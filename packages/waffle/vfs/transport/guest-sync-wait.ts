@@ -14,7 +14,7 @@ import {
 export interface CancellableLane {
   readonly view: LaneView
   readonly ownerEpoch: number
-  requestCancel(): void
+  requestCancel(withdraw?: boolean): void
 }
 
 /**
@@ -71,7 +71,8 @@ function pollCancelTrigger(
   const stopped = control.isJobStopped?.() === true
   const interrupted = control.interruptPending?.() === true
   const cancelled = unwind !== undefined || stopped || interrupted
-  if (cancelled) lane.requestCancel()
+  if (cancelled)
+    lane.requestCancel(interrupted && !unwind && !stopped && Boolean(control.signalsEndDownload))
   return {
     unwind,
     cancelled,

@@ -76,6 +76,58 @@ one, never `ENOENT`. `replaceSymlink` and file stage commits replace their desti
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
 
+## Files awaiting content
+
+When you know a file's size, permissions and SHA-256, you can put it in a directory
+before you have its bytes. Both memory and disk roots support this. The example uses
+a lowercase hexadecimal SHA-256 and a size in bytes.
+
+```ts
+const root = await runtime.filesystem.root("/")
+const serving = runtime.filesystem.servePending(async (file, signal) => {
+  const stage = await root.stageFile()
+  try {
+    const bytes = await download(file.sha256, signal)
+    await stage.write(bytes)
+    await stage.finish()
+    await root.fillPending(file, stage, { durability: "visible" })
+  } catch (error) {
+    await stage.abort()
+    throw error
+  }
+})
+await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
+```
+
+Register one handler per filesystem. Route each request to the root that holds the file.
+Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
+before a guest requests it, pass the result of `await root.stat("tool")` as the first
+argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+
+Creation fails if the name already exists. The file appears immediately in directory
+listings. Its links, mode and times work as usual. Host stat reports `pending: true`
+until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
+handler can inspect the filesystem without waiting for itself.
+
+A guest can check permissions or open a path-only descriptor without fetching the
+file. An ordinary open, an executable launch or truncation to a nonzero size waits
+for content. Concurrent callers share one request across hard links and symlinks.
+The handler gets an abort signal when the last waiter leaves. Append keeps the
+downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
+content immediately.
+
+Filling verifies the size, digest and file identity. It preserves the inode, timestamps
+and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+download leaves the file pending for the next open. Without a handler, or if the
+handler returns without filling the file, the guest gets `EIO`. A handler can throw
+`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+
+For a directory whose entries you don't yet know, use
+`runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
+lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
+on the returned registration. Use pending files for names you already know.
+
 ## Watches
 
 `runtime.filesystem.watch()` returns a handle immediately. The kernel registers
@@ -230,8 +282,13 @@ disposes its runtime first or parks its hidden page (see
 ## Formats
 
 Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
-`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Delete the directory or open a
-different workspace name.
+`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Open it with a runtime
+that understands its format.
+
+This version can open earlier volumes. Its first commit sets the required feature bit
+for pending files, even on a volume with no pending files. Earlier runtimes then refuse
+the volume because they would read missing blocks as zeros. After a crash during a
+fill, reopening finds either the pending file or its complete contents.
 
 The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
 open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an

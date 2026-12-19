@@ -1157,6 +1157,7 @@ export class VfsWasiFileSystem implements FileSystem {
       size,
       0n,
       encodePathBytes(rel),
+      this.pathWaitControl,
     )
     return posixToWasiErrno(reply.errno)
   }
@@ -1171,6 +1172,7 @@ export class VfsWasiFileSystem implements FileSystem {
       size,
       0n,
       new Uint8Array(0),
+      this.pathWaitControl,
     )
     return posixToWasiErrno(reply.errno)
   }

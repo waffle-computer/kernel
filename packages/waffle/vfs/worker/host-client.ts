@@ -35,6 +35,7 @@ import type {
   RootOptions,
   SyncResult,
   VolumeId,
+  PendingHandler,
 } from "../types.js"
 import {
   REPLY_SEND_FAILED,
@@ -251,19 +252,17 @@ export class VfsWorkerHostClient extends HostPathRequests {
     this.worker = worker
     this.ownedLocks = ownsWorker ? (locks ?? (bunWorkers ? undefined : lifetimeLocks())) : undefined
     this.lazyPaths = new LazyPathsHost({
-      register: (registrationId, paths, prefixes) => {
+      register: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.REGISTER_LAZY_PATHS,
           registrationId,
-          paths,
-          ...(prefixes !== undefined ? { prefixes } : {}),
+          prefixes,
         }).catch(() => {})
       },
-      markMaterialized: (registrationId, paths, prefixes) => {
+      markMaterialized: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED,
           registrationId,
-          ...(paths !== undefined ? { paths } : {}),
           ...(prefixes !== undefined ? { prefixes } : {}),
         }).catch(() => {})
       },
@@ -1237,6 +1236,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
 
   sync(): Promise<readonly SyncResult[]> {
     return this.callPaged<SyncResult[]>({ type: KernelRequestType.SYNC }, appendPage)
+  }
+
+  servePending(handler: PendingHandler): { dispose(): void } {
+    return this.lazyPaths.servePending(handler)
   }
 
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {

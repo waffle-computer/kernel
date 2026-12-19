@@ -1,3 +1,12 @@
+import type {
+  TmpDirEntry,
+  TmpInode,
+  SharedRevisionPages,
+  PinnedRevision,
+} from "./shared/tmpfs-inode.js"
+import { refusePending, verifyFill } from "./shared/pending.js"
+import { Sha256Hasher } from "./diskfs/crc32.js"
+import { digestToHex } from "./diskfs/codec.js"
 import { RetainedDirCursorTable, bytesToKey, validateEntryName } from "./bytes.js"
 import { Errno, VfsErrnoError } from "./errno.js"
 import {
@@ -67,7 +76,7 @@ import {
   writeSparsePages,
   zeroShrunkMappedRange,
 } from "./shared/tmpfs-shared.js"
-import { TmpfsSemaphores, type InodeSemaphore } from "./shared/tmpfs-semaphore.js"
+import { TmpfsSemaphores } from "./shared/tmpfs-semaphore.js"
 export type { TmpfsActiveMapping } from "./shared/tmpfs-shared.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
@@ -84,68 +93,6 @@ function initialMemfdSeals(allowSealing: boolean, noexecSeal: boolean): number {
 }
 
 export { TmpfsBudget }
-
-interface TmpDirEntry {
-  readonly name: Uint8Array
-  readonly key: string
-  readonly inode: TmpInode
-  readonly entryVersion: bigint
-}
-
-interface CowDirSnapshot {
-  readonly entries: readonly DirectoryEntry[]
-  refs: number
-  chargedBytes: number
-}
-
-interface SharedRevisionPages {
-  readonly pages: Map<number, CowPage>
-  refs: number
-}
-
-interface TmpInode {
-  readonly ino: InodeId
-  readonly kind: NodeKind
-  readonly fileIdentity: string
-  mode: number
-  uid: number
-  gid: number
-  nlink: bigint
-  size: bigint
-  atimeNs: bigint
-  mtimeNs: bigint
-  ctimeNs: bigint
-  contentSeq: bigint
-  metadataSeq: bigint
-  dirRevision: bigint
-  inodeSealed: boolean
-  treeSealed: boolean
-  readonly sealable: boolean
-  fileSeals: number
-  readonly memfdName: Uint8Array | undefined
-  activeMapping: TmpfsActiveMapping | undefined
-  semaphore?: InodeSemaphore | undefined
-  openRefs: number
-  revisionRefs: number
-  pages: Map<number, CowPage>
-  sharedRevisionPages: SharedRevisionPages | undefined
-  readonly entries: Map<string, TmpDirEntry>
-  readonly sortedEntries: TmpDirEntry[]
-  sharedSnapshot: CowDirSnapshot | undefined
-  dirParent: ParentLink | undefined
-  /** The parent a removed directory had; the inode keeps it until reclaimed. */
-  removedFrom?: InodeId
-  readonly parentLinks: Map<string, ParentLink>
-  symlinkTarget: Uint8Array | undefined
-}
-
-interface PinnedRevision {
-  readonly inode: InodeId
-  readonly contentVersion: string
-  readonly size: bigint
-  readonly shared: SharedRevisionPages
-  readonly pages: Map<number, CowPage>
-}
 
 export interface TmpfsDriverOptions {
   readonly volumeId?: VolumeId
@@ -292,6 +239,7 @@ export class TmpfsDriver implements FilesystemDriver {
     into: Uint8Array,
   ): Promise<number> {
     const node = this.requireInode(inode)
+    if (node.pendingDigest) refusePending()
     if (node.kind === NodeKinds.DIRECTORY) throw new VfsErrnoError(Errno.EISDIR, "Is a directory")
     if (offset < 0n) throw new VfsErrnoError(Errno.EINVAL, "Negative read offset")
     if (into.byteLength === 0 || offset >= node.size) return 0
@@ -396,6 +344,7 @@ export class TmpfsDriver implements FilesystemDriver {
 
   async captureRevision(_context: CallerContext, inode: InodeId): Promise<ContentRoot> {
     const node = this.requireInode(inode)
+    if (node.pendingDigest) refusePending()
     if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
     if (node.activeMapping) {
       throw new VfsErrnoError(Errno.ENOTSUP, "Active shared mapping cannot use revision reads")
@@ -594,6 +543,7 @@ export class TmpfsDriver implements FilesystemDriver {
     zeroDest: (offset: number, len: number) => void,
   ): bigint {
     const node = this.requireInode(inode)
+    if (node.pendingDigest) refusePending()
     const copyLen = node.size < BigInt(length) ? Number(node.size) : length
     if (copyLen > 0) copyPagesRangeToMapping(node, 0n, copyLen, writeDest)
     if (copyLen < length) zeroDest(copyLen, length - copyLen)
@@ -606,7 +556,9 @@ export class TmpfsDriver implements FilesystemDriver {
     length: number,
     writeDest: (destOffset: number, src: Uint8Array) => void,
   ): void {
-    copyPagesRangeToMapping(this.requireInode(inode), startOffset, length, writeDest)
+    const node = this.requireInode(inode)
+    if (node.pendingDigest) refusePending()
+    copyPagesRangeToMapping(node, startOffset, length, writeDest)
   }
 
   setActiveMapping(inode: InodeId, mapping: TmpfsActiveMapping | undefined): void {
@@ -752,6 +704,7 @@ export class TmpfsDriver implements FilesystemDriver {
     name: Uint8Array,
     bytes: Uint8Array,
     options: {
+      readonly fill?: string
       readonly expectEntry?: EntryVersion
       readonly ifSize?: bigint
       readonly ifSingleLink?: boolean
@@ -778,13 +731,19 @@ export class TmpfsDriver implements FilesystemDriver {
       )
     }
 
-    const freshPages = this.buildFreshPages(bytes)
     const target = existing.inode
+    if (options.fill !== undefined) {
+      const digest = new Sha256Hasher().update(bytes).digest()
+      verifyFill(this.toRecord(target), options.fill, BigInt(bytes.byteLength), digestToHex(digest))
+    }
+    const freshPages = this.buildFreshPages(bytes)
     this.invalidateSharedRevisionPages(target)
     const oldPages = target.pages
     target.pages = freshPages
     target.size = BigInt(bytes.byteLength)
-    this.contentChanged(target)
+    delete target.pendingDigest
+    if (options.fill === undefined) this.contentChanged(target)
+    else this.mutationSeq++
     for (const cow of oldPages.values()) this.releaseCowPage(cow)
     const rec = this.toRecord(target)
     return {
@@ -1010,6 +969,10 @@ export class TmpfsDriver implements FilesystemDriver {
     const charge = INODE_OVERHEAD_BYTES + ENTRY_OVERHEAD_BYTES + nameCopy.byteLength
     this.budget.reserve(charge)
     const node = this.createInode(tx.nodeKind, tx.mode, tx.uid, tx.gid)
+    if (tx.pending) {
+      node.pendingDigest = tx.pending.sha256
+      node.size = tx.pending.size
+    }
     const entrySeq = this.attachEntry(parent, key, nameCopy, node)
     this.mutationSeq++
     return {
@@ -1412,6 +1375,7 @@ export class TmpfsDriver implements FilesystemDriver {
     tx: Extract<PreparedMutation, { kind: typeof MutationKind.WRITE }>,
   ): AppliedMutation {
     const node = this.requireInode(tx.inode)
+    if (node.pendingDigest) refusePending()
     if (node.kind === NodeKinds.DIRECTORY) throw new VfsErrnoError(Errno.EISDIR, "Is a directory")
     assertUnsealedForContent(this.toRecord(node))
     assertWriteAllowedBySeals(node)
@@ -1456,6 +1420,7 @@ export class TmpfsDriver implements FilesystemDriver {
     assertUnsealedForContent(this.toRecord(node))
     assertWriteAllowedBySeals(node)
     assertValidRange(tx.size, 0n)
+    if (node.pendingDigest && tx.size !== 0n) refusePending()
     assertTruncateAllowedBySeals(node, tx.size)
     while (tx.size < node.size && node.activeMapping?.pinned) {
       await node.activeMapping.waitUnpinned()
@@ -1468,6 +1433,7 @@ export class TmpfsDriver implements FilesystemDriver {
       zeroShrunkMappedRange(node, tx.size)
       this.shrinkSparsePages(node, tx.size)
     }
+    delete node.pendingDigest
     node.size = tx.size
     this.contentChanged(node)
     return { mutationSeq: this.mutationSeq, inode: this.toRecord(node) }

@@ -1,3 +1,4 @@
+import { requireContent } from "./shared/pending.js"
 import { authorizeMutation } from "./mutation-authority.js"
 import {
   clampDirPageLimit,
@@ -366,6 +367,7 @@ export function createRootedHandle(
           throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
         }
         checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+        requireContent(target.inode, mount.driver.kind)
         host.retainMountRef(mount.id)
         try {
           const rev = await useWalkedInode(mount.driver.captureRevision(caller, target.inode.ino))
@@ -754,6 +756,7 @@ export async function openFusedRevisionStream(
   }
   try {
     checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+    requireContent(target.inode, mount.driver.kind)
     const rev = await tryCaptureRevisionOrUndefined(mount, caller, target.inode.ino)
     if (rev) {
       if (rev.size > BigInt(maxBytes)) {
@@ -803,6 +806,7 @@ async function readFileAtomically(
   if (target.inode.kind !== NodeKinds.FILE)
     throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
   checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+  requireContent(target.inode, mount.driver.kind)
   try {
     return await readFileFromRevision(mount, target, maxBytes, caller)
   } catch (err) {

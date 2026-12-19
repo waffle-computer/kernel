@@ -55,6 +55,7 @@ interface StageOfdOwner {
 
 /** What staged opens use of the process table that runs them. */
 export interface StageOpenHost {
+  readonly openWithContent: import("./process-table-options.js").FsContextTableOptions["openWithContent"]
   readonly table: FsContextTable
   readonly engine: VfsEngine
   readonly ofdOwner: StageOfdOwner
@@ -106,6 +107,10 @@ export async function applyStageOpen(
   runState.wasiRightsByKfd.delete(action.targetFd)
   const requestedRights = action.rights ?? openRightsForAccess(action.options.access)
   const allowFifo = runState.suspend !== undefined
+  const suspend = () =>
+    staged.continuation?.cancel.signal ?? runState.suspend?.(staged, runState.parent)
+  const open = <T>(attempt: () => Promise<T>) =>
+    host.openWithContent ? host.openWithContent(attempt, suspend) : attempt()
   const defaultWasi = openRequestedWasiRights(action.options.access, RIGHTS_ALL | RIGHTS_SET_MODE)
   const wasiRightsBase = action.wasiRightsBase ?? defaultWasi.base
   const wasiRightsInheriting = action.wasiRightsInheriting ?? defaultWasi.inheriting
@@ -123,26 +128,28 @@ export async function applyStageOpen(
     finalWasiRights = { base: opened.wasiRightsBase, inheriting: opened.wasiRightsInheriting }
   } else if (action.rootFd !== undefined) {
     const opened = await host.table.withCwdRef(staged.contextKey, (cwd) =>
-      openInStagedNamespace(
-        {
-          engine: host.engine,
-          caller: staged.caller,
-          cwd,
-          fds: staged.fds,
-          guestFds: runState.guestFds,
-          virtualOfds: runState.virtualOfds,
-          hasMachineId: runState.hasMachineId,
-          ...host.ofdOwner,
-        },
-        {
-          path: action.path,
-          options: action.options,
-          nonBlock: action.nonBlock,
-          rights: requestedRights,
-          wasiRightsBase,
-          wasiRightsInheriting,
-        },
-        allowFifo,
+      open(() =>
+        openInStagedNamespace(
+          {
+            engine: host.engine,
+            caller: staged.caller,
+            cwd,
+            fds: staged.fds,
+            guestFds: runState.guestFds,
+            virtualOfds: runState.virtualOfds,
+            hasMachineId: runState.hasMachineId,
+            ...host.ofdOwner,
+          },
+          {
+            path: action.path,
+            options: action.options,
+            nonBlock: action.nonBlock,
+            rights: requestedRights,
+            wasiRightsBase,
+            wasiRightsInheriting,
+          },
+          allowFifo,
+        ),
       ),
     )
     if ("fifo" in opened)
@@ -153,11 +160,13 @@ export async function applyStageOpen(
     finalWasiRights = { base: opened.wasiRightsBase, inheriting: opened.wasiRightsInheriting }
   } else {
     const file = await host.table.withCwdRef(staged.contextKey, (cwd) =>
-      host.engine.openPath(
-        encodeBytePath(action.path),
-        allowFifo ? { ...action.options, fifo: true } : action.options,
-        staged.caller,
-        cwd,
+      open(() =>
+        host.engine.openPath(
+          encodeBytePath(action.path),
+          allowFifo ? { ...action.options, fifo: true } : action.options,
+          staged.caller,
+          cwd,
+        ),
       ),
     )
     if (file.fifo) return installStageFifo(host, staged, runState, action, file, rootCap)

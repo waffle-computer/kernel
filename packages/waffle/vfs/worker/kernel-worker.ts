@@ -1,3 +1,4 @@
+import { withPendingContent } from "../transport/pending-wait.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath, type ParsedBytePath } from "../bytes.js"
 import { admitAfterExitLock } from "./exit-lock.js"
@@ -102,6 +103,7 @@ import {
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
+  LazyPathEventType,
   ViewPortMessageKind,
   type ViewPortRevoke,
   type ViewPortReply,
@@ -360,7 +362,10 @@ export class VfsKernelWorkerHost {
       if (drop.kind !== OfdResourceKind.SOCKET_END) return
       this.postSocketDrop("last-ref-drop", drop)
     }
+    this.lazyPaths = new LazyPathRegistry(this.page)
     this.processTable = new FsContextTable(this.engine, {
+      openWithContent: (attempt, suspend) =>
+        withPendingContent(this.engine, this.lazyPaths, suspend, Errno.EINTR, attempt),
       // `/proc` reads the same clock: start times, `uptime` and `btime` share one boot.
       clock: bootClock,
       systemLoad: () =>
@@ -398,7 +403,6 @@ export class VfsKernelWorkerHost {
         this.ttyTables.delete(contextKey)
       },
     })
-    this.lazyPaths = new LazyPathRegistry(this.page)
     this.executableLeases = new ExecutableLeaseTable(
       this.engine,
       (ctx, fn) => this.processTable.withCwdRefForContext(ctx, fn),
@@ -931,16 +935,12 @@ export class VfsKernelWorkerHost {
         return ok(req.id)
       case KernelRequestType.REGISTER_LAZY_PATHS:
         this.lazyPaths.register(req.registrationId, {
-          paths: req.paths,
-          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
+          prefixes: req.prefixes,
         })
         this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED:
-        this.lazyPaths.markMaterialized(req.registrationId, {
-          ...(req.paths !== undefined ? { paths: req.paths } : {}),
-          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
-        })
+        this.lazyPaths.markMaterialized(req.registrationId, req)
         this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.UNREGISTER_LAZY_PATHS:
@@ -999,7 +999,9 @@ export class VfsKernelWorkerHost {
       receipts = new Map()
       this.receipts.set(inner.volume, receipts)
     }
-    return new PublicRootedHandle(this.ownerId, this.engine, inner, driver, receipts)
+    return new PublicRootedHandle(this.ownerId, this.engine, inner, driver, receipts, (file) => {
+      this.emitEvent?.({ type: LazyPathEventType.FILLED, file })
+    })
   }
 
   private async reconcile(volume: VolumeId, operation: OperationId): Promise<ReconcileResult> {

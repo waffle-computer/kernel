@@ -170,6 +170,7 @@ const filesystemCapabilities = {
   stat: CapabilityKind.async,
   watch: CapabilityKind.method,
   registerLazyPaths: CapabilityKind.method,
+  servePending: CapabilityKind.method,
   lookup: CapabilityKind.async,
   readFile: CapabilityKind.async,
   readText: CapabilityKind.async,

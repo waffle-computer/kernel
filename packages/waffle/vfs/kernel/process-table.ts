@@ -260,6 +260,7 @@ export class FsContextTable {
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
     this.stageOpen = {
+      openWithContent: options?.openWithContent,
       table: this,
       engine,
       ofdOwner: {

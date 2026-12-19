@@ -1,8 +1,7 @@
+import { writeRequestHeader, ringGuestDoorbell } from "./guest-request.js"
 import {
-  atomicsAdd,
   atomicsCompareExchange,
   atomicsLoad,
-  atomicsNotify,
   atomicsStore,
   workerWrites,
 } from "../../proc/intrinsics/core.js"
@@ -14,7 +13,6 @@ import {
   KickFlag,
   closePort,
   createDeferredVoid,
-  postPortMessage,
   raceNativePromises,
   scheduleTimeout,
   setPortMessageHandler,
@@ -23,7 +21,7 @@ import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
 import { dupSlot } from "./slot-description.js"
-import { storeGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
+import type { GrantRequirement } from "./grant-requirements.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import {
   listSharedSlots,
@@ -74,10 +72,11 @@ import {
 } from "./codec.js"
 import {
   ATTACH_GENERATION_UNSET,
-  DoorbellState,
   ERRNO_OWNER_LOST,
   FcntlFdCmd,
   FtruncateFlagBit,
+  DOWNLOAD_SHIFT,
+  ReplyFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneState,
   MAX_FUSED_READ_BYTES,
@@ -86,33 +85,20 @@ import {
   RenameFlagBit,
   StatFlagBit,
   VfsOpcode,
-  WORD_ARG0_HI,
-  WORD_ARG0_LO,
-  WORD_ARG1_HI,
-  WORD_ARG1_LO,
-  WORD_ARG2_HI,
-  WORD_ARG2_LO,
   WORD_ATTACH_GENERATION,
-  WORD_AUX_LEN,
   WORD_CANCEL,
-  WORD_DOORBELL_SEQ,
-  WORD_DOORBELL_STATE,
   WORD_ERRNO,
-  WORD_FLAGS,
   WORD_FRAME_LEN,
   WORD_FRAME_SEQ,
   LanePortMessage,
   WORD_GUEST_FRAME_SEQ,
-  WORD_KICK_ARMED,
   WORD_NAMESPACE_EPOCH,
-  WORD_OPCODE,
   WORD_OWNER_EPOCH,
   WORD_PIN_DESC_ID,
   WORD_REPLY_EPOCH,
   WORD_REPLY_FLAGS,
   WORD_REPLY_INCARNATION,
   WORD_REPLY_KICK_ARMED,
-  WORD_REQUEST_INCARNATION,
   WORD_RES_HI,
   WORD_RES_LO,
   WORD_STATE,
@@ -121,13 +107,11 @@ import {
   compareAttachGeneration,
   createLaneView,
   loadI64,
-  storeI64,
   nativeLaneWordWait,
   type LaneView,
   type LaneWordWait,
   LaneCancel,
   PIN_DESC_NONE,
-  GUEST_FRAME_SEQ_START,
   READDIR_HAS_MORE_BIT,
 } from "./lane-layout.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -229,14 +213,14 @@ export class VfsGuestClient {
   }
 
   /** Request signal cancellation on the currently active syscall and wake the kernel. */
-  requestCancel(): void {
+  requestCancel(withdraw = false): void {
     if (this.cancelAttachWait) {
       this.attachCancelled = true
       this.cancelAttachWait()
       return
     }
     if (!this.attachReady) return
-    atomicsStore(this.view.ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
+    atomicsStore(this.view.ctrl, WORD_CANCEL, withdraw ? LaneCancel.WITHDRAW : LaneCancel.REQUESTED)
     this.ringDoorbell()
   }
 
@@ -1310,39 +1294,24 @@ export class VfsGuestClient {
     frameLen: number,
     auxLen: number,
   ): void {
-    const ctrl = this.view.ctrl
-    atomicsStore(ctrl, WORD_OPCODE, opcode)
-    atomicsStore(ctrl, WORD_FLAGS, flags)
-    storeI64(ctrl, WORD_ARG0_LO, WORD_ARG0_HI, arg0)
-    storeI64(ctrl, WORD_ARG1_LO, WORD_ARG1_HI, arg1)
-    storeI64(ctrl, WORD_ARG2_LO, WORD_ARG2_HI, arg2)
-    atomicsStore(ctrl, WORD_FRAME_LEN, frameLen)
-    atomicsStore(ctrl, WORD_AUX_LEN, auxLen)
-    atomicsStore(ctrl, WORD_CANCEL, LaneCancel.NONE)
-    atomicsStore(ctrl, WORD_GUEST_FRAME_SEQ, GUEST_FRAME_SEQ_START)
-    storeGrantRequirements(ctrl, this.calls.requirementsFor(opcode))
-    atomicsStore(ctrl, WORD_REQUEST_INCARNATION, inc)
-    atomicsStore(ctrl, WORD_STATE, LaneState.REQUEST_READY)
+    writeRequestHeader(
+      this.view.ctrl,
+      inc,
+      opcode,
+      flags,
+      arg0,
+      arg1,
+      arg2,
+      frameLen,
+      auxLen,
+      this.calls.requirementsFor(opcode),
+    )
     this.ringDoorbell()
     this.onRequest(opcode)
   }
 
   private ringDoorbell(): void {
-    const ctrl = this.view.ctrl
-    atomicsAdd(ctrl, WORD_DOORBELL_SEQ, 1)
-    const prev = atomicsCompareExchange(
-      ctrl,
-      WORD_DOORBELL_STATE,
-      DoorbellState.IDLE,
-      DoorbellState.SCHEDULED,
-    )
-    if (prev === DoorbellState.IDLE) atomicsNotify(ctrl, WORD_DOORBELL_STATE, 1)
-    if (
-      atomicsCompareExchange(ctrl, WORD_KICK_ARMED, KickFlag.ARMED, KickFlag.DISARMED) ===
-      KickFlag.ARMED
-    ) {
-      postPortMessage(this.port, 0)
-    }
+    ringGuestDoorbell(this.view.ctrl, this.port)
   }
 
   private async waitForNonActiveAsync(): Promise<number> {
@@ -1684,7 +1653,29 @@ export class VfsGuestClient {
     payload: Uint8Array = EMPTY,
     control?: SyncWaitControl,
   ): TerminalReply {
-    return this.runSimpleSync(opcode, flags, arg0, arg1, arg2, payload, control)
+    const first = this.runSimpleSync(opcode, flags, arg0, arg1, arg2, payload, control)
+    if (!(first.replyFlags & ReplyFlagBit.DOWNLOAD)) return first
+    let reply = first
+    while (reply.replyFlags & ReplyFlagBit.DOWNLOAD) {
+      const key = BigInt(reply.replyEpoch)
+      let resumed = false
+      try {
+        if (control?.interruptPending?.() && control.signalsEndDownload?.()) return reply
+        reply = this.runSimpleSync(
+          opcode,
+          flags,
+          arg0,
+          arg1,
+          arg2 | (key << DOWNLOAD_SHIFT),
+          payload,
+          control,
+        )
+        resumed = true
+      } finally {
+        if (!resumed) this.runSimpleSync(VfsOpcode.DROP_DOWNLOAD, 0, key, 0n, 0n, EMPTY)
+      }
+    }
+    return reply
   }
 }
 

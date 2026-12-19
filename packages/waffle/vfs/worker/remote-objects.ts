@@ -23,6 +23,8 @@ const REMOTE_METHODS = new Set([
   "readlink",
   "chmod",
   "setTimes",
+  "createPending",
+  "fillPending",
   "stageFile",
   "stageTree",
   "replaceFile",

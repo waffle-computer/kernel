@@ -36,7 +36,7 @@ export async function lazySigintBrowserCase(): Promise<LazySigintBrowserReport> 
     await runtime.filesystem.writeFile("/bin/lazy-sigint", wasm, { mode: 0o755 })
 
     const reg = runtime.filesystem.registerLazyPaths(
-      { paths: ["/lazy/sigint-target"] },
+      { prefixes: ["/lazy/sigint-target"] },
       async (_path, signal) => {
         signal.addEventListener(
           "abort",
