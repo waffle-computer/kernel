@@ -553,6 +553,7 @@ jobs:
               - "packages/waffle/tests/libc-guest-runner.ts"
               - "packages/waffle/tests/libc-fixture-browser.ts"
               - "packages/waffle/tests/libc-fixture-browser-runner.ts"
+              - "packages/waffle/tests/linux-parity-devpts.ts"
               - "packages/waffle/tests/linux-parity-libc-build.ts"
               - "packages/waffle/tests/linux-parity-libc.test.ts"
               - "packages/waffle/tests/linux-parity-libc-browser-runner.ts"
