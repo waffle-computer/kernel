@@ -1,6 +1,6 @@
 /**
  * Records every `Atomics.wait` call in this Worker: the timeout it asked for and the clock when it
- * returned. Import it before any runtime module: the runtime captures `Atomics.wait` when it
+ * began and returned. Import it before any runtime module: the runtime captures `Atomics.wait` when it
  * loads, so its own waits then pass through this wrapper and a test can check the timeout each
  * wait asked for, not how late the OS woke it.
  */
@@ -25,9 +25,10 @@ function recordedWait(
   value: number | bigint,
   timeout?: number,
 ): WaitResult {
+  const enteredAt = clock()
   const result: WaitResult = Reflect.apply(wait, Atomics, [array, index, value, timeout])
   // An omitted timeout waits forever; record it as such so the deadline check rejects it.
-  recordedWaits.push({ timeout: timeout ?? Infinity, returnedAt: clock() })
+  recordedWaits.push({ timeout: timeout ?? Infinity, enteredAt, returnedAt: clock() })
   return result
 }
 Atomics.wait = recordedWait

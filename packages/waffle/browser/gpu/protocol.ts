@@ -23,6 +23,10 @@ export type ConnectionState =
 
 export const NO_PRESENT_TICKET = 0
 
+/** Whether a frame waits for the one before it, or may replace it. */
+export const PresentMode = Object.freeze({ fifo: "fifo", mailbox: "mailbox" })
+export type PresentMode = (typeof PresentMode)[keyof typeof PresentMode]
+
 export class GpuProtocolError extends Error {}
 export class GpuResourceError extends Error {}
 export class GpuCallError extends Error {}

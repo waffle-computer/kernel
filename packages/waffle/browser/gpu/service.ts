@@ -62,6 +62,7 @@ export interface GpuServiceOptions {
 
 const emptyPresentation: DisplayPresentationTarget = Object.freeze({
   isLive: () => false,
+  visibleBytes: () => 0,
   stage(_id: number, bitmap: ImageBitmap) {
     bitmap.close()
     throw new Error("Display presentation target unavailable")

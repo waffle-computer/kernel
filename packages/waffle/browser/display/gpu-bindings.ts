@@ -11,7 +11,11 @@ export interface DisplayGpuBinding {
   /** SurfaceSourceWaffle id valid only on this image's primary connection. */
   readonly id: number
   readonly resizeGeneration: number
-  /** Resolves after visible publication. */
+  /**
+   * Resolves once the compositor is done with the frame's buffer: after it was published, or on a
+   * mailbox surface once the frame was replaced or is valid with a newer one staged after it.
+   * Rejects for a frame that failed, was abandoned or was cancelled.
+   */
   commit(ticket: number): Promise<void>
   abandon(ticket: number): Promise<void>
   dispose(): Promise<void>
