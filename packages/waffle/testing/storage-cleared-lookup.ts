@@ -74,6 +74,15 @@ interface ClearedLookup {
 
 const isListingOfRoot = (directory: string, name?: string) => directory === "" && name === undefined
 
+const isListingOfCandidate = (directory: string, name?: string) =>
+  directory === CANDIDATE && name === undefined
+
+/** Leave a candidate that holds something but no mark. */
+async function leaveDirectory(opfs: FileSystemDirectoryHandle): Promise<void> {
+  const left = await opfs.getDirectoryHandle(CANDIDATE, { create: true })
+  await left.getDirectoryHandle("volume", { create: true })
+}
+
 const STEPS: readonly ClearedLookup[] = [
   {
     what: "the first listing of an election",
@@ -95,14 +104,28 @@ const STEPS: readonly ClearedLookup[] = [
     run: () => ensureStorageRoot(CONTEXT),
   },
   {
-    what: "the mark of a candidate that could not be removed",
-    prepare: async (opfs) => {
-      const left = await opfs.getDirectoryHandle(CANDIDATE, { create: true })
-      await left.getDirectoryHandle("volume", { create: true })
-    },
+    what: "the lookup of a candidate that could not be removed",
+    prepare: leaveDirectory,
     nth: 2,
     matches: (_, name) => name === CANDIDATE,
     run: () => ensureStorageRoot(CONTEXT),
+  },
+  {
+    what: "the listing of a candidate that could not be removed",
+    prepare: leaveDirectory,
+    nth: 1,
+    matches: isListingOfCandidate,
+    run: () => ensureStorageRoot(CONTEXT),
+  },
+  {
+    what: "the listing of such a candidate beside storage without a suffix",
+    prepare: async (opfs) => {
+      await opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+      await leaveDirectory(opfs)
+    },
+    nth: 1,
+    matches: isListingOfCandidate,
+    run: async () => (await ensureStorageRoot(CONTEXT)).openCatalog(true),
   },
   {
     what: "the mark of a candidate beside storage without a suffix",

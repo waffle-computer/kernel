@@ -46,3 +46,15 @@ export function commandRootReleased(root: WorkerProcessTransport): Promise<void>
 export function releaseCommandRoot(root: WorkerProcessTransport): void {
   hold(root).resolve()
 }
+/** The shared buffers `runtime.run` minted for `root`, each with its ledger label. */
+export function* commandRootBuffers(
+  root: WorkerProcessTransport,
+): Iterable<{ readonly label: "control" | "pipe-registry"; readonly buffer: SharedArrayBuffer }> {
+  yield { label: "control", buffer: root.directory }
+  if (root.commandTransfer) yield { label: "control", buffer: root.commandTransfer }
+  const data = root.data as
+    | { pipeRegistry?: { buffer: SharedArrayBuffer }; ttyTable?: { buffer: SharedArrayBuffer } }
+    | undefined
+  if (data?.pipeRegistry) yield { label: "pipe-registry", buffer: data.pipeRegistry.buffer }
+  if (data?.ttyTable) yield { label: "control", buffer: data.ttyTable.buffer }
+}
