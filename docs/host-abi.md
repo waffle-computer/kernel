@@ -1660,8 +1660,11 @@ in the row's `jobStopAck`.
   logical stop, advances `jobStop` to the next even token, wakes all parked workers, and publishes
   an unconsumed `CONTINUED` event if the process had completed a stop (while also delivering
   `SIGCONT` to a registered handler if caught and unblocked).
-- `SIGKILL` (and fatal unblocked signals on continue or teardown) always wins over a parked stop:
-  workers exit the stop park immediately once a fatal outcome is selected.
+- During a logical stop, `SIGKILL` ends the process immediately. Other fatal defaults stay pending,
+  including signals sent to the process group and timer expiries. The owner applies pending
+  defaults before releasing the parked workers on `SIGCONT`. A signal every thread blocks stays
+  pending. Ignored signals are discarded at send unless blocked. A stop signal discards pending
+  `SIGCONT`, and even a blocked or ignored `SIGCONT` resumes the process.
 
 `runtime_proc.kill(pid, 0)` and `runtime_proc.kill_job(job, 0)` perform the POSIX
 null-signal probe on execution handles and job IDs: they validate the signal number

@@ -1,7 +1,17 @@
+import { controlCasCommitted, controlLoad } from "../../control.js"
+import { readOutcome } from "../../outcome.js"
 import { unpackSigchldInfo } from "../../directory/admission.js"
 import { isProtectedInit } from "../../directory/boot-state.js"
 import { type directoryState, isCollectedProcess, wakeDirectory } from "../../directory.js"
 import {
+  defaultSignalTerminates,
+  SIGNAL_BLOCKED,
+  SIGNAL_PENDING,
+  type SIGNAL_QUEUED_PENDING,
+  SIGNAL_SEALED,
+  signalDisposition,
+  SignalDisposition,
+  stopsByDefault,
   pendingDeliveries,
   PendingSource,
   signalBit,
@@ -23,6 +33,34 @@ import {
 import type { PendingSignals } from "./store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
+
+/**
+ * While the logical process is parking or stopped, a default that would normally act
+ * in the publication CAS stays pending instead. Dispositions and the stop are serialized
+ * by the owner. A racing local block or exit still has to match the CAS. Blocked, caught
+ * and ignored signals keep their ordinary publication rules. KILL never waits.
+ */
+export function holdStoppedDefault(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  signal: number,
+  bit: typeof SIGNAL_PENDING | typeof SIGNAL_QUEUED_PENDING = SIGNAL_PENDING,
+): boolean {
+  if (!root.jobControl.logicalStops.has(row.processIdentity.pid) || signal === Signal.SIGKILL)
+    return false
+  // During the quorum a STOP upgrades an in-progress catchable stop to an unconditional one.
+  if (signal === Signal.SIGSTOP && root.jobControl.pendingStops.has(row.processIdentity.pid))
+    return false
+  if (!defaultSignalTerminates(signal) && !stopsByDefault(signal)) return false
+  const { signalState, outcome, requestedSignal } = row.signals
+  if (readOutcome(outcome) || controlLoad(requestedSignal, 0) === Signal.SIGKILL) return false
+  if (signalDisposition(signalState, signal) !== SignalDisposition.DEFAULT) return false
+  for (;;) {
+    const cell = controlLoad(signalState, signal)
+    if (cell & (SIGNAL_SEALED | SIGNAL_BLOCKED)) return false
+    if (controlCasCommitted(signalState, signal, cell, cell | bit)) return true
+  }
+}
 
 /**
  * The process's shared pending signals, whatever their dispositions or the main thread's mask:
@@ -75,11 +113,16 @@ export function takeSharedSignal(
  * that ran no handler sleeps on with its hint set. A publication the process blocks already
  * wakes every image of the process, so a secondary in `sigtimedwait` sees it.
  */
-export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, published = 0): void {
+export function routeProcessSignals(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  published = 0,
+  resuming = false,
+): void {
   const store = root.pendingSignals
-  const threads = root.threads?.signalThreads(row.pid)
-  if (!store || !threads || threads.length === 0) return
-  if (actOnSharedDefaults(root, row, store, threads)) return
+  const threads = root.threads?.signalThreads(row.pid) ?? []
+  if (!store || (!resuming && threads.length === 0)) return
+  if (actOnSharedDefaults(root, row, store, threads, resuming) || threads.length === 0) return
   const shared = sharedPendingSignals(row, store)
   const woken: SignalThread[] = routeSharedSignals(store, threads, row.signals.signalState, shared)
   const receiver = published === 0 ? undefined : receiverOf(threads, published)
@@ -91,7 +134,8 @@ export function routeProcessSignals(root: OwnerRoot, row: DirectoryProcess, publ
 }
 
 /**
- * Act on the shared signals the main image blocks but a secondary does not, when no handler
+ * On resume include the main image, even if it has no secondaries. Otherwise act only on
+ * the signals the main image blocks but a secondary does not. When no handler
  * catches them (`sharedDefaultActions`), as Linux's `get_signal` does on the thread that takes
  * them: an ignored one is dropped, and a default ends or stops the process. Each is taken through
  * the CAS the main image's claim uses, so a racing `sigtimedwait` on the main image wins or loses
@@ -103,12 +147,19 @@ function actOnSharedDefaults(
   row: DirectoryProcess,
   store: PendingSignals,
   threads: readonly SignalThread[],
+  resuming: boolean,
 ): boolean {
   if (!root.runSharedDefault) return false
   const { pid } = row.processIdentity
   const shared = sharedPendingSignals(row, store)
   const protectedInit = isProtectedInit(root, pid)
-  const actions = sharedDefaultActions(threads, row.signals.signalState, shared, protectedInit)
+  const actions = sharedDefaultActions(
+    threads,
+    row.signals.signalState,
+    shared,
+    protectedInit,
+    resuming,
+  )
   for (const action of actions) {
     if (root.jobControl.logicalStops.has(pid)) return false
     if (!takeSharedSignal(store, row, action.signal)) continue

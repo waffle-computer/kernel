@@ -94,7 +94,12 @@ function attachRoot(
     ...(root.acknowledgeSignals ? { acknowledgeSignals: true } : {}),
   })
   /** Register `process`'s launched main image as `key` and return the image's request lane. */
-  const register = (key: number, process: WorkerProcessTransport, caller: CallerContext) => {
+  const register = (
+    key: number,
+    process: WorkerProcessTransport,
+    caller: CallerContext,
+    parkLane = new SharedArrayBuffer(PARK_LANE_BYTES),
+  ) => {
     const area = allocateOwnerRequestArea()
     service.handle({
       type: OwnerControlType.IMAGE,
@@ -108,7 +113,7 @@ function attachRoot(
       caller,
       lane: area.lane,
       body: area.body,
-      parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+      parkLane,
     })
     return new OwnerRequestLane(area, doorbell)
   }

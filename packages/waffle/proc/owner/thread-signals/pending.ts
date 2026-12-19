@@ -144,7 +144,7 @@ export interface SharedDefaultAction {
 }
 
 /**
- * The shared signals the main image blocks but some secondary leaves unblocked and no handler
+ * Shared signals a secondary (or, on resume, the main image) leaves unblocked and no handler
  * catches, lowest first, the order Linux's `next_signal` takes them in. Any thread that would
  * take one acts for the whole process, whatever the main thread's mask.
  */
@@ -153,11 +153,14 @@ export function sharedDefaultActions(
   cells: ControlCells,
   shared: bigint,
   protectedInit: boolean,
+  resuming = false,
 ): SharedDefaultAction[] {
   let open = 0n
   for (const thread of threads) open |= CATCHABLE_SIGNALS_MASK & ~thread.signals.mask
   const actions: SharedDefaultAction[] = []
-  for (let rest = shared & open & signalMask(cells); rest !== 0n;) {
+  const blocked = signalMask(cells)
+  const eligible = resuming ? open | ~blocked : open & blocked
+  for (let rest = shared & eligible; rest !== 0n;) {
     const signal = lowestSignal(rest)
     rest &= ~signalBit(signal)
     const fate = fateOf(cells, signal, protectedInit)

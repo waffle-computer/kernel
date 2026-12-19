@@ -2,3 +2,4 @@
 2:waitid_matrix=ok
 3:sigchld_siginfo_nocldstop=ok
 4:auto_reap_and_posix_spawn=ok
+5:stopped_delivery=ok
