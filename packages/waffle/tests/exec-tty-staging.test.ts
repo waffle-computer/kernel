@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { ProcessErrno } from "../proc/types.js"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { exportExactExecBindings } from "../proc/owner/exact-bindings.js"
 import { PipeController } from "../proc/pipes.js"
 import { OwnerControlType } from "../proc/owner/message-types.js"

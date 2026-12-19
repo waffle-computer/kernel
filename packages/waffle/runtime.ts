@@ -7,7 +7,7 @@ import {
   type CommandOwner,
 } from "./browser/command-owner.js"
 import { programFsOwners } from "./programs/fs-owner.js"
-import type { WorkerSource } from "./browser/worker/source.js"
+import { RuntimeService, serviceWorkerSource, type WorkerSource } from "./browser/worker/source.js"
 import {
   createRuntimeTerminalShell,
   isRuntimeTerminal,
@@ -687,6 +687,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
         onProcessAdmission: options.onProcessAdmission,
         observeOperations,
         notificationWorker: options.workers?.notification,
+        preview1Worker: () => serviceWorkerSource(RuntimeService.Preview1, preview1Worker),
         processOwnerWorker,
         memoryGroups: options.memoryGroups,
         assertProgramsCoherent: () => programCollection.assertCoherent(),

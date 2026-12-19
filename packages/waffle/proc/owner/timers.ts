@@ -8,7 +8,7 @@ import {
   US_PER_SEC,
   validateTimespecNs,
 } from "../../core/wasi/timer-math.js"
-import { controlCas, controlLoad, controlNotify, controlStore } from "../control.js"
+import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   directoryLogicalMembers,
   directoryState,
@@ -22,6 +22,7 @@ import {
   publishSignal,
   STOP_SIGNALS,
   stopsByDefault,
+  armSignalHint,
   wakeParkWord,
   SignalAction,
 } from "../signals.js"
@@ -140,7 +141,7 @@ function wakeProcessParks(root: OwnerRoot, pid: number): void {
 function notifyHandledRow(root: OwnerRoot, row: DirectoryProcess, signal: number): void {
   try {
     if (readOutcome(row.signals.outcome) !== null) return
-    controlCas(row.signals.interrupt, 0, 0, signal)
+    armSignalHint(row.signals.interrupt, signal)
     controlNotify(row.signals.interrupt, 0)
     wakeProcessParks(root, row.pid)
   } catch (error) {

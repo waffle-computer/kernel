@@ -168,6 +168,8 @@ export type RuntimeWorkerMessage =
     }
   | WorkerProcessMessage
   | WorkerLifetimeReply
+  /** The Worker of an `exec` has the program's memory, or `errno` says why not. */
+  | { type: typeof WorkerMessageType.IMAGE_PRELOADED; errno: number }
   | { type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION; buffer: SharedArrayBuffer }
   | { type: typeof WorkerMessageType.PHASE; name: string; duration: number }
   | { type: OutputStream; data: Uint8Array }

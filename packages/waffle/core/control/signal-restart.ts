@@ -126,13 +126,18 @@ export interface SignalDispatcherHandle {
   readonly hasDispatcher: boolean
   /** A pending handled signal asks the program to end. */
   readonly endRequestPending: boolean
+  /**
+   * A handler may be due. Every import asks as it returns, so it is one load of a word bound with
+   * the image. It can be true for nothing; `dispatchAfterEffect` looks at the signals themselves.
+   */
+  readonly deliveryHinted: boolean
   dispatchPendingSignals(): SignalDispatchResult
   dispatchAfterEffect(): void
   recordDeferredRestartClass?(cls: RestartClassValue): void
 }
 
 export interface InterruptibleImportOptions {
-  /** When false, caller invokes `dispatcher.dispatchAfterEffect()` after writing guest outputs. */
+  /** When false, the handlers run later: in the caller, or as the import returns to the guest. */
   readonly postEffect?: boolean
 }
 

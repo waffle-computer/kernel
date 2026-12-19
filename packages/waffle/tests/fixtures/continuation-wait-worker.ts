@@ -81,6 +81,7 @@ const describe = () => {
 const dispatcher = {
   hasDispatcher: true,
   endRequestPending: false,
+  deliveryHinted: false,
   dispatchAfterEffect() {
     dispatches++
   },

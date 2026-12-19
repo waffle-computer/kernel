@@ -1,21 +1,25 @@
 // When poll(2) and epoll(7) call a pipe writable, a write of PIPE_BUF bytes goes in, and a reader
 // that empties a full pipe a few bytes at a time makes one edge for EPOLLET.
 // The same program runs on Linux; both print libc-pipe-writable.expected.
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include "libc-fixture.h"
+#include "pipe-bytes.h"
 
-enum { PIPE_BYTES = 65536, SIP = 100 };
+enum { SIP = 100 };
 
 static char buffer[PIPE_BYTES];
 static int ends[2];
+static int capacity;
 
 static void open_pipe(void) {
   check(pipe(ends) == 0, "pipe");
   for (int end = 0; end < 2; end++)
     check(fcntl(ends[end], F_SETFL, O_NONBLOCK) == 0, "set O_NONBLOCK");
+  capacity = checked_pipe_bytes(ends[1]);
 }
 
 static void close_pipe(void) {
@@ -36,26 +40,42 @@ static void report(const char *what, int bytes) {
   say("%s %d: writable %d, write %s\n", what, bytes, ready, count < 0 ? "EAGAIN" : "PIPE_BUF");
 }
 
+static void fill(int bytes) {
+  if (bytes)
+    check(write(ends[1], buffer, bytes) == bytes, "fill");
+}
+
 static void test_filled(void) {
-  static const int levels[] = {0, 1, 4096, 61439, 61440, 61441, 65535, 65536};
+  static const int levels[] = {0, 1, 4096};
+  static const int rooms[] = {4097, 4096, 4095, 1, 0};
   for (size_t at = 0; at < sizeof levels / sizeof *levels; at++) {
     open_pipe();
-    if (levels[at])
-      check(write(ends[1], buffer, levels[at]) == levels[at], "fill");
+    fill(levels[at]);
     report("filled", levels[at]);
+    close_pipe();
+  }
+  for (size_t at = 0; at < sizeof rooms / sizeof *rooms; at++) {
+    open_pipe();
+    fill(capacity - rooms[at]);
+    report("left free", rooms[at]);
     close_pipe();
   }
 }
 
 static void test_drained(void) {
-  static const int levels[] = {1, 10, 4095, 4096, 4097, 65536};
+  static const int levels[] = {1, 10, 4095, 4096, 4097};
   for (size_t at = 0; at < sizeof levels / sizeof *levels; at++) {
     open_pipe();
-    check(write(ends[1], buffer, PIPE_BYTES) == PIPE_BYTES, "fill");
+    fill(capacity);
     check(read(ends[0], buffer, levels[at]) == levels[at], "drain");
     report("drained", levels[at]);
     close_pipe();
   }
+  open_pipe();
+  fill(capacity);
+  check(read(ends[0], buffer, capacity) == capacity, "drain");
+  report("drained, left", 0);
+  close_pipe();
 }
 
 static void test_edges(void) {
@@ -64,11 +84,11 @@ static void test_edges(void) {
   struct epoll_event event = {.events = EPOLLOUT | EPOLLET};
   check(watch >= 0 && epoll_ctl(watch, EPOLL_CTL_ADD, ends[1], &event) == 0, "watch");
   say("empty pipe: %d event\n", epoll_wait(watch, &event, 1, 0));
-  check(write(ends[1], buffer, PIPE_BYTES) == PIPE_BYTES, "fill");
+  fill(capacity);
   check(write(ends[1], buffer, 1) == -1 && errno == EAGAIN, "full");
   say("full pipe: %d events\n", epoll_wait(watch, &event, 1, 0));
   int edges = 0, first = 0;
-  for (int freed = 0; freed < PIPE_BYTES;) {
+  for (int freed = 0; freed < capacity;) {
     ssize_t count = read(ends[0], buffer, SIP);
     check(count > 0, "sip");
     freed += count;

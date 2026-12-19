@@ -317,19 +317,24 @@ int main(int argc, char **argv) {
   int64_t rem_ms = (int64_t)rem_ns.tv_sec * 1000 + rem_ns.tv_nsec / 1000000;
   int rem_pre_dispatch = (rem_ms >= 700) ? 1 : 0;
 
-  /* TIMER_ABSTIME leaves rem sentinel untouched on EINTR */
+  /* A one-shot can be caught as setitimer returns. Consume one tick deliberately,
+   * then require another to interrupt the absolute sleep with SA_RESTART. */
+  block_signal(SIGALRM, &oldmask);
   alrm_count = 0;
+  if (setitimer(ITIMER_REAL, &periodic, NULL) != 0) _exit(52);
+  wait_blocked_until(SIGALRM, &oldmask, &alrm_count, 1);
   struct timespec abs_req;
   if (clock_gettime(CLOCK_MONOTONIC, &abs_req) != 0) _exit(51);
-  abs_req.tv_nsec += 250000000;
-  if (abs_req.tv_nsec >= 1000000000) {
-    abs_req.tv_sec += 1;
-    abs_req.tv_nsec -= 1000000000;
-  }
+  abs_req.tv_sec += 5;
   struct timespec abs_rem = {123, 456};
-  if (setitimer(ITIMER_REAL, &arm_sleep, NULL) != 0) _exit(52);
+  sig_atomic_t before_sleep = alrm_count;
   int abs_rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &abs_req, &abs_rem);
+  int abs_interrupted = abs_rc == EINTR && alrm_count > before_sleep;
   int abs_rem_untouched = (abs_rem.tv_sec == 123 && abs_rem.tv_nsec == 456) ? 1 : 0;
+  block_signal(SIGALRM, &oldmask);
+  if (setitimer(ITIMER_REAL, &zero_it, NULL) != 0) _exit(54);
+  drain_pending_blocked(SIGALRM, &oldmask);
+  if (sigprocmask(SIG_SETMASK, &oldmask, NULL) != 0) _exit(55);
 
   /* sleep(2) interrupted after 25ms returns whole seconds rem.tv_sec == 1 (never 2). */
   alrm_count = 0;
@@ -341,7 +346,7 @@ int main(int argc, char **argv) {
       "sleep: ns_eintr=%d rem_pre=%d abs_eintr=%d abs_rem_kept=%d sleep_rem=%u usleep_ok=%d\n",
       (ns_rc == -1 && ns_err == EINTR) ? 1 : 0,
       rem_pre_dispatch,
-      abs_rc == EINTR ? 1 : 0,
+      abs_interrupted,
       abs_rem_untouched,
       sleep_rem,
       usleep_rc == 0 ? 1 : 0);

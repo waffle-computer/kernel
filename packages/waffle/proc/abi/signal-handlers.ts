@@ -739,36 +739,39 @@ export function createManagedSignalBackend(
       return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
-  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>
-    host.runResult(() => {
-      host.checkFatal()
-      const noDispatch = (how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0
-      const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
-      if (
-        setPtr !== 0 &&
-        (!Number.isInteger(how) ||
-          (baseHow !== SignalMaskHow.BLOCK &&
-            baseHow !== SignalMaskHow.UNBLOCK &&
-            baseHow !== SignalMaskHow.SETMASK))
-      ) {
-        return -ProcessErrno.INVAL
-      }
-      // Validate both guest spans before mutating the signal mask.
-      const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
-      const set =
-        setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
-      if (member) return memberMask(baseHow, set, old)
-      if (thread) {
-        const previous = threadOwnMask(host, baseHow, set)
-        if (old) dataViewSetBigUint64(old, 0, previous, true)
-        if (set !== undefined && !noDispatch) dispatchIfDeliverable()
-        return 0
-      }
-      const { result } = applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal)
-      if (result !== 0) return result
-      if (set !== undefined && !noDispatch) dispatchIfDeliverable()
+  const changeMask = (how: number, setPtr: number, oldPtr: number): number => {
+    host.checkFatal()
+    const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
+    if (
+      setPtr !== 0 &&
+      (!Number.isInteger(how) ||
+        (baseHow !== SignalMaskHow.BLOCK &&
+          baseHow !== SignalMaskHow.UNBLOCK &&
+          baseHow !== SignalMaskHow.SETMASK))
+    ) {
+      return -ProcessErrno.INVAL
+    }
+    // Validate both guest spans before mutating the signal mask.
+    const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
+    const set =
+      setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
+    if (member) return memberMask(baseHow, set, old)
+    if (thread) {
+      const previous = threadOwnMask(host, baseHow, set)
+      if (old) dataViewSetBigUint64(old, 0, previous, true)
       return 0
-    })
+    }
+    return applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal).result
+  }
+
+  /** A due handler runs before any return without `NO_DISPATCH`, also when the call only reads the
+   * mask or is refused. A call that sends a mask looks at the cells, the others at the hint. */
+  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number => {
+    const result = host.runResult(() => changeMask(how, setPtr, oldPtr))
+    if ((how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0) return result
+    if (setPtr !== 0 || host.dispatcher?.deliveryHinted) dispatchIfDeliverable()
+    return result
+  }
 
   const claimThreadSignal = (infoPtr: number): number => {
     if (!host.service.claimQueuedSignal) return -ENOSYS

@@ -1208,11 +1208,22 @@ image keeps the same PID, parent, job, children, waiters and cancellation
 authority. The parent observes one result for the whole process.
 
 The runtime resolves the executable and reserves the new filesystem context
-before it stops any thread. The built-in Preview 1 launcher also reserves the
-new image's memory and Worker ticket at this point. Both images count against
-the page budget until the old Workers stop. Near the limit, `exec` can return
-`-ENOMEM` even if the new program would fit on its own. The old program can
-keep running and try again.
+before it stops any thread. The built-in Preview 1 launcher also gets the new
+image's memory at this point. A shared memory is made by the page. A private one
+is made in the new program's Worker, which starts before the commit and receives
+only the compiled module. The new program runs no code until the old one has stopped.
+A program with a Wasm start section is the exception: its memory is tried at this point, then given
+back and made again when the program starts.
+
+Both images count against the page budget, and both hold their memory, until the old
+Workers stop. Near the limit, `exec` can return `-ENOMEM` even if the new program would
+fit on its own. The old program, with all its threads, can keep running and try again.
+`exec` returns `-EIO` if the new Worker fails to start, or if it does not answer
+within 60 seconds.
+
+A child of the [Phase 1 interface](#fork-phase-1) is the exception. It has no process of
+its own to go back to, so its program starts as a spawned one does. Without memory the
+child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 #### Signals during a download
 
@@ -1243,7 +1254,11 @@ signal, so there one of the four can wait for the handler of a lower one, up to 
 the same, and the `exec` goes on after `SIGCONT`. After `-EINTR` the program is as it was before the
 call, and the download stops unless something else waits for it.
 
-This ends once the program is there and the owner is about to commit. From then on only a fatal
+The same rules hold while the new program's Worker gets its memory. The Worker belongs to the `exec`
+call, as the download does: it goes on while a handler runs, and the call takes it over when it goes
+on, unless the file has changed. So the new program's memory stays in use during the handler.
+
+This ends once the program has its memory and the owner is about to commit. From then on only a fatal
 signal ends the wait.
 
 A Phase 1 `fork()` child is not a process of its own until its `exec` commits, so no signal can reach
@@ -1450,7 +1465,8 @@ runtime_proc.spawn_error(pid: i32, buf: u32, capacity: u32) -> i32
 This nonblocking, non-consuming query returns the UTF-8 byte count of copied diagnostic
 text, without a NUL terminator. PID `0` reads this caller's latest synchronous `spawn`
 failure. Every `spawn` attempt clears that value first; a successful reservation leaves
-it empty. Other imports do not overwrite it. A positive PID reads a retained direct
+it empty. A failed `exec` writes it too, and other imports do not. A signal handler that spawns or
+fails to exec leaves the interrupted code's value in place when it returns. A positive PID reads a retained direct
 child's startup diagnostic, with the same child authorization as `start_status`.
 Read it before consuming `wait` or `wait_job`. Collection discards the diagnostic along
 with the process row; it never retains a process or job just for error reporting.
@@ -1787,9 +1803,9 @@ to the host's iterative drain loop). `set` and
 mask is stored at `old` when it is not `0`. A `set` of `0` only reads the mask, whatever
 `how` is; otherwise an unknown `how` returns `-28` (`EINVAL`). Bits for invalid signal
 numbers are ignored. `SIGKILL` and `SIGSTOP` can never be blocked, and asking for them is
-not an error. When `set` is non-zero and `NO_DISPATCH` is clear, unblocking a deliverable
-handled signal dispatches it synchronously via `__waffle_signal_dispatch` before returning
-(unless a Phase 1 fork landing is pending). `runtime_proc.signal_pending(set: u32) -> i32` stores the signals that are
+not an error. Unless `NO_DISPATCH` is set or a Phase 1 fork landing is pending, a handled signal
+that is due runs its handler via `__waffle_signal_dispatch` before the call returns, also when the
+call only read the mask or was refused. `runtime_proc.signal_pending(set: u32) -> i32` stores the signals that are
 blocked and pending. Both return `0` or a negative WASI errno. Only the main image changes
 the process mask.
 
@@ -1994,11 +2010,11 @@ delivery points:
    `runtime_fs.fd_flock`/`fd_lock`/`sem_wait`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
    owner-backed `runtime_proc.exec_access`, `runtime_proc.exec` before its commit,
    `runtime_proc.spawn` unclaimed cancellation, and
-   `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
-   results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
+   `runtime_net.connect`/`accept4`/`recv`/`send`), and the [return of every system
+   call](#handlers-run-before-a-call-returns).
 2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) on the main image whenever
    `criticalDepth === 0` and no fork landing is pending.
-3. Synchronous unmasking via `signal_mask` (without `NO_DISPATCH`) and self-targeting
+3. Every return from `signal_mask` (without `NO_DISPATCH`) and self-targeting
    `signal(..., RAISE)`, `kill`, `kill_job`, and `kill_group`.
 4. `runtime_proc.sigsuspend` / `pause`.
 5. Return from a supervised `memory.atomic.wait32` or `memory.atomic.wait64` on any image of a
@@ -2012,6 +2028,42 @@ delivery points:
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
 and `ppoll`.
+
+#### Handlers run before a call returns
+
+On the main image and on secondaries, the kernel checks for a due handler as a system call
+returns, whether it succeeded or failed. For example, a signal pending at the final check in
+`path_filestat_get` can set a handler's flag before the program tests it after `stat`.
+The kernel attempts delivery after writing the result. It neither repeats the call nor changes
+the result to `EINTR`, with or without `SA_RESTART`. If a handler leaves with `siglongjmp`,
+a descriptor the call opened stays open.
+
+The check belongs to the import. A signal that arrives after it may wait until another
+delivery point, even if libc has yet to return to the caller. That can be another import,
+a wait or, on the main image, a checkpoint in guest code.
+
+[Waffle libc](wasi-libc.md) can defer a delivery attempt while it holds a lock. For example,
+`close` can hold the preopen lock across `fd_close`. Libc leaves the signal pending and retries
+delivery after the outermost protected section releases its lock. The handler can then call
+`close` itself or jump out without stranding the lock.
+
+This check covers `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
+`runtime_shm`. When no signal is waiting it costs one shared load. Handlers run until none
+is due, so a program that keeps sending itself signals can run many before one call returns.
+A refusal because the process died or another thread's `exec` replaced it ends the image
+without running a handler. Critical sections and pending Phase 1 fork landings defer delivery.
+These imports do not deliver as they return:
+
+- `signal` (except as point 3 says), `signal_mask` with `NO_DISPATCH`, `claim_signal`,
+  `default_signal` and `interrupted`, which a guest's own dispatch calls around its handlers.
+- `thread_kill` and `thread_exit`, which libc calls while it holds its thread locks.
+- `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
+  `wait_job` in every mode but `CLEANUP`.
+- The fork imports, while the guest's stack is being copied or restored.
+- `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
+  leave a drawing sequence half done.
+- `wasi.thread-spawn`, which libc calls while it holds a lock.
+- `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 
 A supervised memory wait can return a spurious success. The guest rechecks its condition and
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
@@ -2271,8 +2323,10 @@ therefore asks guests to stop through the process outcome, which they poll:
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
   block (`SignalTransport.interrupt` in `proc/signals.ts`, outside guest memory), so Wasm guest
-  code cannot read it. A publisher stores the signal number there and notifies it, and a
-  dequeue may clear it. Nonzero means only "something was published, look again": waits
+  code cannot read it. Positive values name a signal. While a thread scans for a replacement
+  hint, the word stays negative. A concurrent publication marks the scan stale even if it
+  publishes the same signal number. Other threads can still dispatch from the pending cells.
+  A nonzero value asks the reader to check again. Waits
   use it to wake, and an executor's JavaScript may read it, or `WorkerExecutor.interruptPending()`,
   to decide when to poll sooner. Only `signal(0, 4)` decides whether to stop.
 - What the guest must do: nothing in Wasm, where the throw is a trap that no `catch_all` catches
