@@ -816,7 +816,8 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
 
         // Failed append crossing into extent 1 -> rollback -> retry smaller append + sync MUST record extent 1!
         const extDisk = new FaultingMemoryDisk()
-        const extCap = BigInt(BLOCKS_PER_EXTENT + 96)
+        // Leave the same 96 blocks past the boundary after the 34 held back from growth.
+        const extCap = BigInt(BLOCKS_PER_EXTENT + 96 + 34)
         const extDrv = await DiskfsDriver.open(extDisk, {
           formatIfEmpty: true,
           autoGc: false,

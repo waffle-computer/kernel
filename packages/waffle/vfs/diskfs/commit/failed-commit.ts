@@ -22,14 +22,17 @@ export function mayFreeSpace(tx: PreparedMutation): boolean {
   return !INODE_MUTATIONS.has(tx.kind)
 }
 
+/** A write or truncate may need the inode to tell whether it adds data. */
+export function mayGrow(tx: PreparedMutation): boolean {
+  return !FREEING_MUTATIONS.has(tx.kind) && !INODE_MUTATIONS.has(tx.kind)
+}
+
 /** Whether a full volume still takes `tx`. A truncate may also make a file longer, as a write does. */
 export async function fitsFullVolume(
   tx: PreparedMutation,
   sizeOf: (inode: InodeId) => Promise<bigint | undefined>,
 ): Promise<boolean> {
-  if (tx.kind !== MutationKind.TRUNCATE) {
-    return FREEING_MUTATIONS.has(tx.kind) || INODE_MUTATIONS.has(tx.kind)
-  }
+  if (tx.kind !== MutationKind.TRUNCATE) return !mayGrow(tx)
   const size = await sizeOf(tx.inode)
   return size === undefined || tx.size <= size
 }
