@@ -86,7 +86,8 @@ Waffle captures the first 64 KiB of stdout and stderr by default. Set `limitByte
 output to change its cap. A zero cap discards capture. Each output reports `truncated` separately
 from the exit result. An optional synchronous `onChunk` callback receives owned chunks as they
 arrive, including bytes past the capture cap. For stdin streams, Waffle pulls one chunk at a
-time and cancels the stream if stdin closes before it finishes.
+time and cancels the stream if stdin closes before it finishes. The stream stays locked after the
+command ends, so pass a new one to each command.
 
 The result preserves the leader's `exited`, `signaled`, or `start-failed` outcome.
 `command.signal(n)` dispatches to the initial job. `command.kill()` and signal 9 stop the

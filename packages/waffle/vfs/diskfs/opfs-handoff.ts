@@ -17,7 +17,7 @@ export interface HandoffWait {
   /**
    * Runs after each retry interval, before the next attempt; a throw ends the wait. In Chromium, a
    * create, a sync handle open or a removal through a handle from before Clear site data breaks the
-   * site's OPFS until the browser restarts. So every wait checks here that its storage is still
+   * site's OPFS until it is cleared again. So every wait checks here that its storage is still
    * there, or looks its handles up again from a fresh root. A clear that lands between this check
    * and the attempt can still break the site: no call checks and acts at once.
    */

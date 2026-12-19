@@ -1,0 +1,186 @@
+import { CommandLeaderExit } from "../proc/types.js"
+import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { createRuntime, type Runtime } from "../runtime.js"
+import type { WafflifyResult } from "../interrupt/wafflify.js"
+import {
+  DONE,
+  FORK_AT_PROGRAM_LIMIT,
+  MemoryGuest,
+  MemoryRequest,
+  REFUSED_FORK,
+  REFUSED_START,
+} from "./fixtures/memory-limit-protocol.js"
+import { runtimeHostEntries } from "./runtime-host-entries.js"
+
+/** A hang cap only. */
+const HANG_CAP_MS = 60_000
+const RETRY_MS = 20
+
+interface MemoryHog {
+  readonly held: number
+  release(): void
+}
+
+/** A Worker that holds every WebAssembly memory the page has left until it is released. */
+async function takeMemories(): Promise<MemoryHog> {
+  const worker = new Worker("/memory-hog.js", { type: "module" })
+  const release = () => worker.terminate()
+  try {
+    const report = Promise.withResolvers<{ limited: boolean; held: number }>()
+    worker.onmessage = ({ data }) => report.resolve(data)
+    worker.onerror = (event) => report.reject(new Error(`memory Worker failed: ${event.message}`))
+    const { limited, held } = await report.promise
+    if (!limited) throw new Error(`This engine still had room after ${held} memories`)
+    return { held, release }
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+/** One guest that answers each request on its stdin with an i32 on its stdout. */
+class GuestSession {
+  private readonly input = new TransformStream<Uint8Array, Uint8Array>()
+  private readonly writer = this.input.writable.getWriter()
+  private readonly output: number[] = []
+  private answered = Promise.withResolvers<void>()
+  private readonly command
+  private readonly ended: Promise<never>
+
+  constructor(
+    runtime: Runtime,
+    private readonly path: MemoryGuest,
+  ) {
+    this.command = runtime.spawn(path, [], {
+      stdin: this.input.readable,
+      stdout: {
+        limitBytes: 1 << 16,
+        onChunk: (chunk) => {
+          this.output.push(...chunk)
+          this.answered.resolve()
+        },
+      },
+      deadlineMs: HANG_CAP_MS,
+      onLeaderExit: CommandLeaderExit.STOP,
+    })
+    this.ended = this.command.result.then(({ exit, stderr }) => {
+      const output = new TextDecoder().decode(stderr.bytes)
+      throw new Error(`${path} ended before its answer: ${JSON.stringify(exit)} ${output}`)
+    })
+    // Only a request in progress cares.
+    this.ended.catch(() => {})
+  }
+
+  async ask(request: MemoryRequest): Promise<number> {
+    await this.writer.write(new TextEncoder().encode(request))
+    while (this.output.length < Int32Array.BYTES_PER_ELEMENT) {
+      await Promise.race([this.answered.promise, this.ended])
+      this.answered = Promise.withResolvers<void>()
+    }
+    const answer = new Uint8Array(this.output.splice(0, Int32Array.BYTES_PER_ELEMENT))
+    return new DataView(answer.buffer).getInt32(0, true)
+  }
+
+  async expect(request: MemoryRequest, wanted: number, when: string) {
+    const answer = await this.ask(request)
+    if (answer !== wanted)
+      throw new Error(`${this.path} "${request}" ${when}: got ${answer}, wanted ${wanted}`)
+  }
+
+  /** The engine gives a stopped Worker's memories back in its own time, so ask until it has. */
+  async recovers(request: MemoryRequest, refused: number) {
+    let answer = await this.ask(request)
+    while (answer === refused) {
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+      answer = await this.ask(request)
+    }
+    if (answer !== DONE)
+      throw new Error(`${this.path} "${request}" with room again: got ${answer}, wanted ${DONE}`)
+  }
+
+  async finish() {
+    await this.writer.close()
+    const { exit } = await this.command.result
+    if (exit?.kind !== "exited" || exit.code !== 0)
+      throw new Error(`${this.path} ended with ${JSON.stringify(exit)}`)
+  }
+}
+
+/** What each request answers while the page has no memory left. */
+const refusals: readonly (readonly [MemoryGuest, MemoryRequest, number])[] = [
+  [MemoryGuest.PRIVATE, MemoryRequest.FORK, REFUSED_FORK],
+  [MemoryGuest.PRIVATE, MemoryRequest.SPAWN, REFUSED_START],
+  [MemoryGuest.THREADED, MemoryRequest.FORK, REFUSED_FORK],
+]
+
+async function exercise(
+  runtime: Runtime,
+  [path, request, refused]: (typeof refusals)[number],
+): Promise<number> {
+  const guest = new GuestSession(runtime, path)
+  await guest.expect(request, DONE, "with room")
+  const hog = await takeMemories()
+  try {
+    // The second answer also shows that the first refusal left the caller running.
+    await guest.expect(request, refused, "with no memory left")
+    await guest.expect(request, refused, "a second time")
+  } finally {
+    hog.release()
+  }
+  await guest.recovers(request, refused)
+  await guest.finish()
+  return hog.held
+}
+
+/** Starts programs until the kernel refuses one, then lets the first of them `fork`. */
+async function atProgramLimit(runtime: Runtime): Promise<number> {
+  const running: GuestSession[] = []
+  try {
+    while (await answers(new GuestSession(runtime, MemoryGuest.PRIVATE), running));
+    await running[0]!.expect(MemoryRequest.FORK, FORK_AT_PROGRAM_LIMIT, "at the program limit")
+    await running.pop()!.finish()
+    await running[0]!.recovers(MemoryRequest.FORK, FORK_AT_PROGRAM_LIMIT)
+    return running.length + 1
+  } finally {
+    await Promise.allSettled(running.map((guest) => guest.finish()))
+  }
+}
+
+/** Whether the kernel started `guest`, which then joins `running`. */
+async function answers(guest: GuestSession, running: GuestSession[]): Promise<boolean> {
+  try {
+    await guest.expect(MemoryRequest.ANSWER, DONE, "on its start")
+    running.push(guest)
+    return true
+  } catch (error) {
+    if (running.length) return false
+    throw error
+  }
+}
+
+/** @browserEntry `fork` and `spawn` in a page whose WebAssembly memories are all taken. */
+export async function memoryLimitCases(guests: Readonly<Record<string, WafflifyResult>>) {
+  const runtime = createRuntime({
+    filesystem: { storage: "memory" },
+    workers: {
+      fs: `/${runtimeHostEntries.fs}`,
+      notification: `/${runtimeHostEntries.notification}`,
+      preview1: `/${runtimeHostEntries.preview1}`,
+      processOwner: `/${runtimeHostEntries.processOwner}`,
+    },
+  })
+  try {
+    const programs = Object.entries(guests).map(([path, { bytes, receipt }]) => ({
+      path,
+      source: async () => bytes,
+      prepared: receipt,
+    }))
+    await installPrograms(runtime, [defineProgramPackage({ name: "memory-limit", programs })])
+    const held: Record<string, number> = {}
+    for (const refusal of refusals)
+      held[`${refusal[0]} ${refusal[1]}`] = await exercise(runtime, refusal)
+    return { held, programs: await atProgramLimit(runtime) }
+  } finally {
+    await runtime.dispose()
+  }
+}

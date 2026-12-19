@@ -75,7 +75,7 @@ The runtime holds the workspace lock, but an OPFS file stayed held by another ha
 
 ## `VfsError` with code `STORAGE_RESTART_REQUIRED`
 
-The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page still used OPFS, and keeps doing it until the browser restarts. `error.detail` names the path and carries the browser's error. Retrying, reloading and opening a new tab do not help: close every tab of the site and restart the browser. See [Storage cleared under a live runtime](storage.md#storage-cleared-under-a-live-runtime).
+The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page was opening, creating or removing files in OPFS. `error.detail` names the path and carries the browser's error. Retrying, reloading and opening a new tab do not help. Clear the site's data again, or restart the browser. An app can clear the data itself: fetch a URL of its own server that answers with the header `Clear-Site-Data: "storage"`, then reload the page. Nothing is lost by it, since the first clear already deleted the workspaces. See [Storage cleared under a live runtime](storage.md#storage-cleared-under-a-live-runtime).
 
 ## `VfsError` with code `CORRUPT_DISK`
 

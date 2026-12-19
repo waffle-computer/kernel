@@ -5,7 +5,6 @@ use crate::sys::{check, errno, error_name, flag, read_link};
 use libc::c_int;
 use std::ffi::CStr;
 
-const TTY_GROUP: libc::gid_t = 5;
 const ROWS: u16 = 31;
 const COLUMNS: u16 = 97;
 const PTS_PREFIX: &str = "/dev/pts/";
@@ -95,11 +94,11 @@ fn check_multiplexer() {
         check(libc::fstat(slave, &mut info) == 0, "fstat slave");
         let tty = libc::ttyname(slave);
         println!(
-            "slave: chr={} mode={:o} owner={} tty-group={} isatty={} ttyname={}",
+            "slave: chr={} mode={:o} group={} owner={} isatty={} ttyname={}",
             flag(info.st_mode & libc::S_IFMT == libc::S_IFCHR),
             info.st_mode & 0o7777,
+            info.st_gid,
             flag(info.st_uid == libc::getuid()),
-            flag(info.st_gid == TTY_GROUP),
             libc::isatty(slave),
             flag(!tty.is_null() && CStr::from_ptr(tty) == slave_path.as_c_str())
         );

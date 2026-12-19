@@ -989,4 +989,21 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(true)
     expect(d.writeSlave(enc.encode("x"))).toBe(-1)
   })
+
+  test("a slave read never waits only in raw mode with VMIN and VTIME 0", () => {
+    const d = openDiscipline()
+    const neverWaits = (canonical: boolean, vmin: number, vtime: number) => {
+      const termios = d.getTermios()
+      if (canonical) termios.lflag |= TermiosLFlag.ICANON
+      else termios.lflag &= ~TermiosLFlag.ICANON
+      termios.cc[TermiosCC.VMIN] = vmin
+      termios.cc[TermiosCC.VTIME] = vtime
+      d.setTermiosNow(termios)
+      return d.slaveReadsNeverWait
+    }
+    expect(neverWaits(false, 0, 0)).toBe(true)
+    expect(neverWaits(false, 0, 1)).toBe(false)
+    expect(neverWaits(false, 1, 0)).toBe(false)
+    expect(neverWaits(true, 0, 0)).toBe(false)
+  })
 })

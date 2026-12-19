@@ -30,6 +30,74 @@ catalog lock. Readers check the checksums and select the newest valid
 sequence. A valid newer format stops an older reader from overwriting it.
 Imports stay in draft until the new volume has synced.
 
+### Storage root
+
+The volumes and the catalog live in two sibling directories, `waffle-disks-<suffix>` and
+`waffle-workspace-catalog-<suffix>`, that share one random suffix. The
+[storage root](../../packages/waffle/vfs/diskfs/opfs-layout.ts) is the only code that turns the suffix
+into a path.
+
+The suffix exists because of a clear. Chromium can keep the lock of a sync access handle that was
+open while the site's data was cleared, on the file's path, until the browser restarts. No page or
+Worker holds the lock and nothing can ask for its release. With fixed names, every later page waited
+for `meta` and failed with `STORAGE_HANDOFF_TIMEOUT`. A longer wait cannot help, and a fallback name
+after a failed open would have to guess whether the holder is a live page. With a random name there
+is nothing to wait for: a clear deletes the directories, so the next page finds none and makes new
+ones. One suffix covers both directories, so pages agree on one thing only.
+
+Storage from before the suffix has the plain names. It counts as a root with an empty suffix, so
+those workspaces open where they are. A root with a suffix always wins over it. Both exist only when
+a page that still runs an earlier version makes the plain one after the election. What that page
+saves there is hidden once the site runs a version with suffixes again. Letting the plain root win
+instead would hide the work saved under the suffix, so one of the two has to lose.
+
+Two pages can need a root at the same moment, and after a clear of every storage type Chromium gives
+old and new pages separate Web Locks, so no lock can decide. Listing again and taking the first name
+does not decide either: a page that lists before the second directory exists has already started
+writing to its own. Instead each page creates a candidate, removes every other candidate, and then
+marks its own with a file in it. The browser decides between the last two steps: it refuses to
+remove a directory that holds a file, and to create a file in a directory that is gone. Of two
+candidates, the page that made the later one sees the earlier one when it lists, so it can mark its
+own only once the earlier one is gone unmarked. Two candidates are therefore never both marked. The
+mark is a file because WebKit creates missing parents along with a directory, which would bring a
+removed candidate back. Pages that get in each other's way try again after a random delay of at most
+20 ms. A candidate whose page closed before marking it holds nothing, and the next election removes
+it.
+
+An election also gives way to an earlier version. If the plain directories appear by the time a page
+lists the other candidates, it drops its own and uses them. A page of this version that settles on
+the plain directories first removes every candidate. One it lists can then no longer be marked, and
+the page of one made later lists the plain directories and drops it. So from the first page of this
+version that uses the plain directories on, no election can hide them.
+
+One case is left. A page lists, finds no plain directories and stops before its mark. A page of an
+earlier version then makes them, and no page of this version opens storage before the mark lands.
+What that earlier page saves is hidden, not deleted. The electing page could list once more after
+its mark, but by then another page may have saved work under the suffix, so it cannot take the mark
+back.
+
+In Chromium, after a clear of every storage type, a create or a removal through a handle from before
+it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
+through a fresh OPFS root, and each removal and each mark follows a lookup or a listing, through
+that root, that fails if a clear came first. Then the election starts again from a fresh root, and
+nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
+call after it can still break the site, because no call checks and acts at once. Clearing the data
+once more repairs that.
+
+Opening a root never creates a directory that existed when the page found the root. If a clear
+removed it meanwhile, the open fails. Creating it again would save files where no later page looks,
+or, without a suffix, use the paths that may be locked. Only the half of the pair that was missing
+is created, and it is removed again if the other half has gone by then and it is itself still there.
+In WebKit, creating a volume's directory also creates a missing parent, so a volume open that a
+clear overtakes could still bring the parent back without its mark. Only the page that opened it
+would then use it. This did not happen in 250 rounds of clearing WebKit and Firefox during an open.
+
+An election removes only empty directories. One that holds something but no mark lost its mark to a
+clear, and a page from before the clear wrote there since. Nothing is saved in a root before its
+mark is made, and a root is marked once, so this directory can never be marked again. A page
+therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
+stays until the next clear.
+
 ## Consequences
 
 There is no automatic IndexedDB migration. Open old data in the original

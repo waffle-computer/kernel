@@ -28,7 +28,7 @@ test("command stdin yields to a task while the source produces only empty chunks
     expect(pulls).toBeGreaterThan(1)
     await input.stop()
     expect(cancelled).toBe(true)
-    expect(source.locked).toBe(false)
+    expect(source.locked).toBe(true)
     expect(writer.live).toBe(false)
     expect(errors).toEqual([])
   } finally {
@@ -37,6 +37,57 @@ test("command stdin yields to a task while the source produces only empty chunks
     reader.close()
     pipe.dispose()
   }
+})
+
+function scriptedSource(chunks: readonly unknown[], close: boolean) {
+  const pending = Array.from(chunks)
+  let cancellations = 0
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pending.length) controller.enqueue(pending.shift())
+      else if (close) controller.close()
+    },
+    cancel() {
+      cancellations++
+    },
+  })
+  return { stream, cancellations: () => cancellations }
+}
+
+/** Feeds `source` to a command's stdin until it closes; answers what arrived and what failed. */
+async function fedInput(source: ReadableStream<Uint8Array>) {
+  const pipe = new PipeController({ relay: "manual" })
+  const reader = pipe.retain(1, "read")
+  const writer = pipe.retain(2, "write")
+  const errors: unknown[] = []
+  const input = new CommandInput(writer, source, (error) => errors.push(error))
+  const bytes = new Uint8Array(16)
+  try {
+    const deadline = performance.now() + HANG_CAP
+    while (writer.live && performance.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(writer.live).toBe(false)
+    const count = reader.tryRead([bytes])
+    return { errors, text: new TextDecoder().decode(bytes.subarray(0, Math.max(count, 0))) }
+  } finally {
+    await input.stop()
+    reader.close()
+    pipe.dispose()
+  }
+}
+
+test("command stdin reads a stream to its end, keeps it locked and never cancels it", async () => {
+  const source = scriptedSource([Uint8Array.of(104, 105)], true)
+  expect(await fedInput(source.stream)).toEqual({ errors: [], text: "hi" })
+  expect(source.cancellations()).toBe(0)
+  expect(source.stream.locked).toBe(true)
+})
+
+test("command stdin cancels a stream that gives it something other than bytes", async () => {
+  const source = scriptedSource(["text"], false)
+  const { errors } = await fedInput(source.stream)
+  expect(errors).toEqual([new TypeError("Command stdin requires byte chunks")])
+  expect(source.cancellations()).toBe(1)
 })
 
 /** Longer than any of these takes, and shorter than the runner's own limit. */

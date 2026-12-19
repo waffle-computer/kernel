@@ -1179,7 +1179,6 @@ export class NetHelper {
     } finally {
       job.controller.signal.removeEventListener("abort", cancel)
       await reader?.cancel().catch(() => {})
-      reader?.releaseLock()
     }
     if (!this.fetches.has(id)) return
     this.fetches.delete(id)

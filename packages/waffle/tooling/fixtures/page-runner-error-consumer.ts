@@ -36,6 +36,7 @@ function failingClose(reason: unknown, label: string, closed: string[]) {
 function failingContext(context: Error, browser: Error, closed: string[]): BrowserContext {
   const page = { on: () => page }
   const fake = {
+    cookies: async () => [],
     pages: () => [page],
     browser: () => ({ close: failingClose(browser, "browser", closed) }),
     close: failingClose(context, "context", closed),
