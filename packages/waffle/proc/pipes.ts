@@ -1359,6 +1359,7 @@ export class PipeEndpoint implements Stream {
     return { readable: nbytes > 0 || ended, writable: false, hangup: ended, nbytes }
   }
   unreadBytes(): number {
+    if (!this.live) return -PipeErrno.BADF
     const { nbytes } = this.state.contents(this)
     return nbytes < 0 ? -PipeErrno.BADF : nbytes
   }
