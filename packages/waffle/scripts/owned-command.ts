@@ -23,6 +23,8 @@ export const OWNED_CLEANUP_MS = TERM_GRACE_MS + RETIRE_MS + DRAIN_MS + 1000
  * those, so build and test launches must not start them; `owned-subprocess.test.ts` audits that
  * compilers, linkers, the formatter, python3 and nested Bun stay inside.
  *
+ * Nor can it see a process outside the group that was already dying when teardown first looked.
+ *
  * A nested owner reaches only its own leader and the processes carrying its token, never the
  * whole group, so it leaves scratch to the outermost owner: see `confirmsRetirement`.
  */
@@ -62,13 +64,24 @@ function ownerTokens(pid: string, variable: string): string[] {
   return entry ? entry.slice(prefix.length).split(":") : []
 }
 
-/** Linux only: elsewhere an owned command's reach is its process group. */
+/**
+ * The processes that carry the command's token, or did when an earlier call saw them, and are still
+ * running. A dying process gives up its environment before its files, locks and sockets, so one
+ * without a token is gone only once it has exited.
+ *
+ * Linux only: elsewhere an owned command's reach is its process group.
+ */
 function tokenHolders(owned: Owned): number[] {
-  const { token, variable } = owned
+  const { token, variable, seen } = owned
   if (!token || process.platform !== "linux") return []
-  return readdirSync("/proc")
-    .filter((entry) => /^\d+$/.test(entry) && ownerTokens(entry, variable).includes(token))
-    .map(Number)
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry) || !ownerTokens(entry, variable).includes(token)) continue
+    const started = processStat(Number(entry))?.started
+    if (started) seen.set(Number(entry), started)
+  }
+  return Array.from(seen)
+    .filter(([pid, started]) => stillRunning(pid, started))
+    .map(([pid]) => pid)
 }
 
 /** What signals and retirement reach: the command's own group, or its leader inside an owner's group. */
@@ -78,25 +91,51 @@ interface Owned {
   /** The environment variable that carries the token. */
   readonly variable: string
   readonly group: boolean
+  /** Every process found carrying the token, with its start time: a reused pid has another one. */
+  readonly seen: Map<number, string>
 }
 
-/** The process group of a live process, or `undefined` once it has exited. */
-function processGroup(pid: number): number | undefined {
+interface ProcessStat {
+  readonly state: string
+  readonly group: number
+  readonly threads: number
+  /** In clock ticks since boot. */
+  readonly started: string
+}
+
+/** A process's `/proc/<pid>/stat`, or `undefined` once it has been reaped. */
+function processStat(pid: number): ProcessStat | undefined {
   let stat: string
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "latin1")
   } catch {
     return undefined
   }
-  // The command name in parentheses may contain spaces; state, ppid and pgrp follow it.
-  const [, , pgrp] = stat.slice(stat.lastIndexOf(") ") + 2).split(" ")
-  return Number(pgrp)
+  // The command name in parentheses may contain spaces; the state, field 3, follows it.
+  const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ")
+  return {
+    state: fields[0]!,
+    group: Number(fields[2]),
+    threads: Number(fields[17]),
+    started: fields[19]!,
+  }
+}
+
+/** States of a process that has exited and waits for its parent, or is being reaped. */
+const EXITED_STATES = new Set(["Z", "X"])
+
+/** Whether the process that started at `started` has yet to finish exiting. */
+function stillRunning(pid: number, started: string): boolean {
+  const stat = processStat(pid)
+  if (!stat || stat.started !== started) return false
+  // The first thread is a zombie while the others still run.
+  return !EXITED_STATES.has(stat.state) || stat.threads > 1
 }
 
 /** Whether the command's first signal (its group, or its leader alone) already reached `pid`. */
 function reachedByFirst(owned: Owned, pid: number): boolean {
   if (!owned.group) return pid === owned.pid
-  return processGroup(pid) === owned.pid
+  return processStat(pid)?.group === owned.pid
 }
 
 /**
@@ -136,7 +175,7 @@ async function retireOwned(owned: Owned, deadline: number) {
 /** Retire descendants even when their command leader has already exited. */
 export async function retireCommandGroup(pid: number): Promise<void> {
   await retireOwned(
-    { pid, token: undefined, variable: OWNER_VARIABLE, group: true },
+    { pid, token: undefined, variable: OWNER_VARIABLE, group: true, seen: new Map() },
     Date.now() + RETIRE_MS,
   )
 }
@@ -247,7 +286,12 @@ export function startOwned(command: readonly string[], options: OwnedOptions): O
   return {
     pid: child.pid,
     exited: child.exited,
-    result: settle(child, { pid: child.pid, token, variable, group }, options, pipe),
+    result: settle(
+      child,
+      { pid: child.pid, token, variable, group, seen: new Map() },
+      options,
+      pipe,
+    ),
   }
 }
 

@@ -82,8 +82,8 @@ describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
     await first.fs.writeFile("/kept.txt", "kept")
     await first.fs.sync()
     const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
-    const [[dir] = []] = disks ? await Array.fromAsync(disks.entries()) : []
-    if (!dir) throw new Error("No volume was created")
+    const [volume] = disks ? await Array.fromAsync(disks.values()) : []
+    if (!volume) throw new Error("No volume was created")
     clear(storage.opfs)
 
     await first.fs.writeFile("/after.txt", "after").catch(() => {})
@@ -94,7 +94,7 @@ describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
     expect(storage.opfs.originBroken).toBe(false)
     await first.fs.dispose()
     // The lost volume closes its handles on the old files, then lets the lock go, on its own.
-    await lockReleased(storage, workspaceLockName(dir))
+    await lockReleased(storage, workspaceLockName(volume.name))
 
     const next = open("cleared-live")
     await next.fs.ready()

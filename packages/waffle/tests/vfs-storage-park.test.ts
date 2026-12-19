@@ -199,8 +199,7 @@ async function volumeDirectories(storage: FakeBrowserStorage): Promise<string[]>
   const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
   const names: string[] = []
   if (!disks) return names
-  for await (const [name, entry] of disks.entries())
-    if (entry.kind === "directory") names.push(name)
+  for await (const { name, kind } of disks.values()) if (kind === "directory") names.push(name)
   return names
 }
 
