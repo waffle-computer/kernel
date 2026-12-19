@@ -77,7 +77,7 @@
 #define VERBOSE 1
 #endif
 
-#define SEM_NAME  "/sem_unlink_6_1"
+static char SEM_NAME[ 50 ];
 
 /******************************************************************************/
 /***************************    Test case   ***********************************/
@@ -92,6 +92,8 @@ int main( int argc, char * argv[] )
 
 	/* Initialize output */
 	output_init();
+
+	sprintf( SEM_NAME, "/sem_unlink_6_1_%d", getpid() );
 
 	/* Create the semaphore */
 	sem1 = sem_open( SEM_NAME, O_CREAT | O_EXCL, 0777, 1 );

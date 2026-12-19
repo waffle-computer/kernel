@@ -972,7 +972,7 @@ The kernel half (`runtime_fs.sem_*`, [contract](host-abi.md#named-semaphores)) a
 
 ## Open POSIX tests
 
-`packages/waffle/tests/pthread-conformance/vendor/open-posix/` copies programs from the Open POSIX Test Suite's `conformance/interfaces/pthread_*` and `sem_*` directories, with `include/posixtest.h` and the `pthread_kill` copies of `testfrmw.c` and `testfrmw.h`. The pthread conformance runner builds each one natively as the Linux oracle and for Wasm. Two local changes: thread start routines, cleanup handlers and signal handlers defined with an empty parameter list get their real parameters, because Wasm traps on an indirect call whose signature does not match; and the 22 semaphore programs that build a name in 20 bytes get 50, because a long test name or process id overflows 20.
+`packages/waffle/tests/pthread-conformance/vendor/open-posix/` copies programs from the Open POSIX Test Suite's `conformance/interfaces/pthread_*` and `sem_*` directories, with `include/posixtest.h` and the `pthread_kill` copies of `testfrmw.c` and `testfrmw.h`. The pthread conformance runner builds each one natively as the Linux oracle and for Wasm. Three local changes: thread start routines, cleanup handlers and signal handlers defined with an empty parameter list get their real parameters, because Wasm traps on an indirect call whose signature does not match; the 22 semaphore programs that build a name in 20 bytes get 50, because a long test name or process id overflows 20; and the five semaphore programs with a fixed name add their process id to it, because native runs on one machine would share it.
 
 The directory's `README.md` maps each file to its upstream path, and its `COPYING` is the suite's licence, GPL-2.0, from the same revision.
 
