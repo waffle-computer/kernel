@@ -37,6 +37,8 @@ export interface RootRecord {
   readonly allocatedBlocks: bigint
   readonly highWaterMark: bigint
   readonly roots: DiskfsRoots
+  /** What commits that used the reserve took and no collection gave back yet; see `CommitRoom`. */
+  readonly borrowedBlocks: number
 }
 
 export function createEmptyRoots(): DiskfsRoots {
@@ -104,7 +106,8 @@ export function encodeRootRecordWithCrc(record: RootRecord): {
   pos = writeRef(view, pos, record.roots.retiringTrees)
   pos = writeRef(view, pos, record.roots.extents)
   pos = writeRef(view, pos, record.roots.freeIntervals)
-  writeRef(view, pos, record.roots.reservedIntervals)
+  pos = writeRef(view, pos, record.roots.reservedIntervals)
+  view.setUint32(pos, record.borrowedBlocks, true)
 
   const checksum = crc32(page, 0, ROOT_CRC_OFFSET)
   view.setUint32(ROOT_CRC_OFFSET, checksum, true)
@@ -190,6 +193,8 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
   const freeIntervals = readRef(view, pos)
   pos = freeIntervals.next
   const reservedIntervals = readRef(view, pos)
+  pos = reservedIntervals.next
+  const borrowedBlocks = view.getUint32(pos, true)
 
   const nextIno = view.getBigUint64(16, true)
   const nextIncarnation = view.getBigUint64(24, true)
@@ -246,5 +251,6 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
     allocatedBlocks,
     highWaterMark,
     roots,
+    borrowedBlocks,
   }
 }

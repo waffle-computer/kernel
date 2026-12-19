@@ -1,5 +1,6 @@
 import type { PipeSharedHandle } from "../../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../../proc/worker-pipes.js"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
 import { NoticeWaits, type NoticeWaitsHost } from "../notice-waits.js"
 
 /**
@@ -21,13 +22,15 @@ export class ServedPipes {
 
   /**
    * Pipe `pipeId`'s shared state, once a lane of fs context `installer` installed an end of it.
-   * `undefined` when the notice can no longer arrive, when every reference closed, or when the
-   * pipe was attached for another root than the installer's.
+   * `undefined` when the notice can no longer arrive or every reference closed, so that nobody has
+   * the pipe. Rejects with `ENOTSUP` for a pipe attached for another root than the installer's,
+   * which still exists.
    */
   async sharedHandle(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined> {
     const rootPid = this.host.rootOf(installer)
     if (!this.pipes.sharedHandle(pipeId)) await this.#notices.until(pipeId, rootPid)
-    if (this.#foreign(pipeId, rootPid)) return undefined
+    if (this.#foreign(pipeId, rootPid))
+      throw new VfsErrnoError(Errno.ENOTSUP, "The pipe belongs to another root")
     return this.pipes.sharedHandle(pipeId)
   }
 

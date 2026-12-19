@@ -86,7 +86,7 @@ interface DiskfsInternals {
     put(root: Ref, key: Uint8Array, value: Uint8Array): Promise<Ref>
     delete(root: Ref, key: Uint8Array): Promise<Ref>
   }
-  updatePendingNodeInPlace(...args: unknown[]): Ref
+  blocks: { rewriteNode(...args: unknown[]): Ref }
   deleteInodeAndBlocks(ino: bigint): Promise<void>
 }
 
@@ -177,8 +177,8 @@ describe("diskfs reads racing a replacement", () => {
 
         const inner = internals(driver)
         let rewrites = 0
-        const rewrite = inner.updatePendingNodeInPlace.bind(driver)
-        inner.updatePendingNodeInPlace = (...args) => {
+        const rewrite = inner.blocks.rewriteNode.bind(inner.blocks)
+        inner.blocks.rewriteNode = (...args) => {
           rewrites++
           return rewrite(...args)
         }

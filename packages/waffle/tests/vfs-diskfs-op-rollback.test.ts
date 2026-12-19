@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { NodeKinds } from "../core/node-kinds.js"
 import { BLOCK_SIZE, Errno, ROOT_CALLER, VfsEngine } from "../vfs/index.js"
 import { MutationKind } from "../vfs/types.js"
+import type { EpochBlocks } from "../vfs/diskfs/commit/epoch-blocks.js"
 import type { DiskInode } from "../vfs/diskfs/codec.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { PhysicalRef } from "../vfs/diskfs/format.js"
@@ -11,13 +12,7 @@ interface RollbackInternals {
   readonly pendingBlocks: PendingBlockStore
   readonly roots: { readonly inodes: PhysicalRef; readonly fileBlocks: PhysicalRef }
   withOpRollback<T>(fn: () => Promise<T>): Promise<T>
-  allocateBlock(bytes: Uint8Array, incarnation: bigint): PhysicalRef | Promise<PhysicalRef>
-  updatePendingNodeInPlace(
-    pbn: bigint,
-    bytes: Uint8Array,
-    incarnation: bigint,
-    crc: number,
-  ): PhysicalRef
+  readonly blocks: EpochBlocks
   requireInode(ino: bigint): Promise<DiskInode>
   putInode(node: DiskInode): Promise<void>
 }
@@ -64,7 +59,7 @@ function rewriteBlockAndFailInNestedOp(
   bytes: Uint8Array,
 ): Promise<never> {
   return ops.withOpRollback(async () => {
-    ops.updatePendingNodeInPlace(pbn, bytes, 301n, 0)
+    ops.blocks.rewriteNode(pbn, bytes, 301n, 0)
     throw new Error("inner fails")
   })
 }
@@ -84,15 +79,15 @@ describe("diskfs withOpRollback double-write handling", () => {
 
       await expect(
         ops.withOpRollback(async () => {
-          const ref = await ops.allocateBlock(page(0x11), 100n)
+          const ref = await ops.blocks.addNode(page(0x11), 100n)
           allocatedPbn = ref.pbn
           expect(ops.pendingBlocks.get(ref.pbn)).toEqual(page(0x11))
 
           // Rewrite the op-allocated block in place twice before failing.
-          ops.updatePendingNodeInPlace(ref.pbn, page(0x22), 101n, 0)
+          ops.blocks.rewriteNode(ref.pbn, page(0x22), 101n, 0)
           expect(ops.pendingBlocks.get(ref.pbn)).toEqual(page(0x22))
 
-          ops.updatePendingNodeInPlace(ref.pbn, page(0x33), 102n, 0)
+          ops.blocks.rewriteNode(ref.pbn, page(0x33), 102n, 0)
           expect(ops.pendingBlocks.get(ref.pbn)).toEqual(page(0x33))
 
           throw new Error("boom after double rewrite")
@@ -117,15 +112,15 @@ describe("diskfs withOpRollback double-write handling", () => {
     try {
       await driver.sync(0n)
       const origBytes = page(0xa1)
-      const ref = await ops.withOpRollback(async () => ops.allocateBlock(origBytes, 200n))
+      const ref = await ops.withOpRollback(async () => ops.blocks.addNode(origBytes, 200n))
       expect(ops.pendingBlocks.get(ref.pbn)).toEqual(origBytes)
 
       await expect(
         ops.withOpRollback(async () => {
-          ops.updatePendingNodeInPlace(ref.pbn, page(0xb2), 201n, 0)
+          ops.blocks.rewriteNode(ref.pbn, page(0xb2), 201n, 0)
           expect(ops.pendingBlocks.get(ref.pbn)).toEqual(page(0xb2))
 
-          ops.updatePendingNodeInPlace(ref.pbn, page(0xc3), 202n, 0)
+          ops.blocks.rewriteNode(ref.pbn, page(0xc3), 202n, 0)
           expect(ops.pendingBlocks.get(ref.pbn)).toEqual(page(0xc3))
 
           throw new Error("boom after double overwrite")
@@ -229,7 +224,7 @@ describe("diskfs withOpRollback double-write handling", () => {
 
       await expect(
         ops.withOpRollback(async () => {
-          const ref = await ops.allocateBlock(firstBytes, 300n)
+          const ref = await ops.blocks.addNode(firstBytes, 300n)
           outerPbn = ref.pbn
 
           await expect(rewriteBlockAndFailInNestedOp(ops, ref.pbn, page(0x42))).rejects.toThrow(

@@ -285,6 +285,36 @@ async function verifySaved(disks: string, volume: string): Promise<void> {
   if (found.disks !== disks) throw new Error(`The root changed from ${disks} to ${found.disks}`)
 }
 
+/** A clear takes both directories while the opener checks that the first one still exists. */
+export async function clearBeforeCleanup(volume: string): Promise<void> {
+  const root = await ensureStorageRoot(CONTEXT)
+  const prototype = FileSystemDirectoryHandle.prototype
+  const { getDirectoryHandle } = prototype
+  let saved: string | undefined
+  prototype.getDirectoryHandle = async function (name, options) {
+    if (options?.create || name !== root.disks) return getDirectoryHandle.call(this, name, options)
+    prototype.getDirectoryHandle = getDirectoryHandle
+    await clearAll()
+    try {
+      return await getDirectoryHandle.call(this, name, options)
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error
+      // Delay the failed reply until a new page has written and closed its file.
+      saved = await saveInFreshPage(volume)
+      throw error
+    }
+  }
+  try {
+    const failure = await root.openCatalog(true).catch((error: unknown) => error)
+    if (!(failure instanceof DOMException && failure.name === "NotFoundError"))
+      throw new Error(`Expected the other directory to be missing, got ${String(failure)}`)
+    if (!saved) throw new Error("The new page never saved its workspace")
+    await verifySaved(saved, volume)
+  } finally {
+    prototype.getDirectoryHandle = getDirectoryHandle
+  }
+}
+
 /** Let the real listing fail in the broken bucket, but deliver that failure after a repair. */
 function holdFailedListing(): HeldCall {
   const prototype = FileSystemDirectoryHandle.prototype
