@@ -93,6 +93,23 @@ export async function resolveForOpen<T>(path: string, resolve: () => Promise<T>)
   }
 }
 
+/** An entry of an OPFS directory. */
+export type OpfsEntry = Pick<FileSystemHandle, "kind" | "name">
+
+/**
+ * The listing part of an OPFS directory handle. Not `entries()`, nor the handle's own iterator,
+ * which is the same: WebKit 27.2 crashes the whole page when a Worker stops while it waits for one
+ * of their results, also when the page is reloaded or closed.
+ */
+export interface ListedDirectory {
+  values(): AsyncIterable<OpfsEntry>
+}
+
+/** Every entry of `dir`. */
+export function listed(dir: FileSystemDirectoryHandle): AsyncIterable<OpfsEntry> {
+  return (dir as unknown as ListedDirectory).values()
+}
+
 /** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */
 export function classifySyncAccessHandleError(
   error: unknown,

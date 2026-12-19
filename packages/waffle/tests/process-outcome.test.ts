@@ -4,8 +4,15 @@ import { isolatedProcess } from "./fixtures/isolated-process.js"
 
 const isolated = await isolatedProcess()
 const Atomics = isolated.atomics
-const { claimOutcome, outcomeWord, readOutcome } =
-  isolated.load<typeof import("../proc/outcome.js")>("outcome")
+const {
+  claimOutcome,
+  markStarted,
+  outcomeWord,
+  publishWaitContEvent,
+  publishWaitStopEvent,
+  readOutcome,
+  settledCheck,
+} = isolated.load<typeof import("../proc/outcome.js")>("outcome")
 
 for (const code of [
   0,
@@ -219,3 +226,31 @@ test("startup failure prevents entry, while entry forbids a later startup-failur
   expect(readOutcome(started)).toBeNull()
   expect(startStatus(started)).toBe(0)
 })
+
+test("a running process is not settled, whatever its word records", () => {
+  const word = outcomeWord()
+  const isSettled = settledCheck(word)
+  expect(isSettled()).toBe(false)
+  for (const record of [
+    () => markStarted(word),
+    () => publishWaitStopEvent(word, 19),
+    () => publishWaitContEvent(word),
+  ]) {
+    expect(record()).toBe(true)
+    expect(isSettled()).toBe(false)
+  }
+})
+
+for (const result of [
+  { kind: "exited", code: 0 },
+  { kind: "exited", code: -1 },
+  { kind: "exited", code: 2 ** 32 },
+  { kind: "signaled", code: 9 },
+  { kind: "start-failed", code: 2 },
+] as const)
+  test(`a check made before the process ended sees ${result.kind} ${result.code}`, () => {
+    const word = outcomeWord()
+    const isSettled = settledCheck(word)
+    claimOutcome(word, result)
+    expect(isSettled()).toBe(true)
+  })

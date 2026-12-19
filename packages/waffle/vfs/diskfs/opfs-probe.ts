@@ -1,16 +1,7 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import { isDiskfsOpfsExtentName } from "./opfs-layout.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-
-/** The kind of an OPFS directory entry, as `FileSystemHandle.kind` reports it. */
-export interface ProbeEntry {
-  readonly kind: "file" | "directory"
-}
-
-/** The part of an OPFS directory handle the probe reads; it never creates or writes. */
-export interface ProbeDirectory {
-  entries(): AsyncIterable<readonly [string, ProbeEntry]>
-}
+import type { ListedDirectory, OpfsEntry } from "./storage-availability.js"
 
 export function abortError(signal: AbortSignal, fallback = "OPFS operation cancelled"): Error {
   if (signal.reason instanceof Error) return signal.reason
@@ -44,12 +35,12 @@ export function raceAbort<T>(
 }
 
 /** Whether an entry is an extent file the diskfs OPFS I/O worker writes (`e<id>`). */
-function isExtentFile([name, entry]: readonly [string, ProbeEntry]): boolean {
-  return entry.kind === NodeKinds.FILE && isDiskfsOpfsExtentName(name)
+function isExtentFile({ name, kind }: OpfsEntry): boolean {
+  return kind === NodeKinds.FILE && isDiskfsOpfsExtentName(name)
 }
 
 async function scanForExtentFile(
-  entries: AsyncIterator<readonly [string, ProbeEntry]>,
+  entries: AsyncIterator<OpfsEntry>,
   signal?: AbortSignal,
 ): Promise<boolean> {
   for (;;) {
@@ -65,12 +56,12 @@ async function scanForExtentFile(
  * before each further read, so a cancelled probe starts no read, and a read in flight races it.
  */
 export async function hasExtentFile(
-  volume: ProbeDirectory,
+  volume: ListedDirectory,
   signal?: AbortSignal,
 ): Promise<boolean> {
   // Chromium starts reading the directory as soon as the iterator is created.
   if (signal?.aborted) throw abortError(signal)
-  const entries = volume.entries()[Symbol.asyncIterator]()
+  const entries = volume.values()[Symbol.asyncIterator]()
   try {
     return await scanForExtentFile(entries, signal)
   } catch (err) {

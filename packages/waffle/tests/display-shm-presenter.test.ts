@@ -9,6 +9,7 @@ import {
 } from "../browser/display/protocol.js"
 import { DisplayService, type DisplayGpuModule } from "../browser/display/service.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
+import { PresentMode } from "../browser/gpu/protocol.js"
 import { GpuSurfaces } from "../browser/gpu/surfaces.js"
 import * as gpuServiceModule from "../browser/gpu/service.js"
 import { graphicsOpen, rig as coreRig } from "./fixtures/gpu/core-fixture.js"
@@ -205,6 +206,7 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
       usage: 2,
       alphaMode: "opaque",
       viewFormats: [],
+      presentMode: PresentMode.fifo,
     })
     refs.push(ref)
   }
@@ -222,6 +224,7 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
       usage: 2,
       alphaMode: "opaque",
       viewFormats: [],
+      presentMode: PresentMode.fifo,
     }),
   ).toThrow("GPU surface binding limit")
 
@@ -236,6 +239,7 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
     usage: 2,
     alphaMode: "opaque",
     viewFormats: [],
+    presentMode: PresentMode.fifo,
   })
   expect(gpuSurfaces.bindingCount).toBe(16)
   surfaceConn.dispose()
