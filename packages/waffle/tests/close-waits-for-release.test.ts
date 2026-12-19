@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import { EAGAIN, EPIPE } from "../core/control/errno.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
 import { PipeDirection } from "../core/slot-kind.js"
+import { PipeController } from "../proc/pipes.js"
+import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import {
   LANE_CONTROL_WORDS,
   LANE_PAYLOAD_BYTES,
@@ -14,6 +16,7 @@ import { spawnKeeping } from "./fixtures/endpoint-export-harness.js"
 import { RelayLaneOp, type PipeFds } from "./fixtures/relay-lane-ops.js"
 import {
   blockedWindow,
+  B_ROOT,
   eventually,
   PIPE_PID,
   TEST_CAP_MS,
@@ -38,7 +41,7 @@ interface WaitingClose {
   returned(): boolean
   /** The pipe's notice reaches the page, so the release can finish. */
   deliver(): void
-  /** The pipe's notice is lost, so the release fails. */
+  /** The pipe's notice is lost, so the page has no reference to release. */
   lose(): void
 }
 
@@ -119,14 +122,38 @@ test(
 )
 
 test(
-  "a close whose release fails still succeeds, and the failure is reported once",
+  "a close whose notice is lost has no page reference to release",
   async () => {
     await withRelayLanes(async (lanes) => {
       const close = await waitingClose(lanes)
       close.lose()
       expect(await close.closed).toEqual({ errno: 0 })
-      await eventually(() => lanes.faults.length, 1)
+      expect(lanes.faults).toEqual([])
     })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a close succeeds and reports one fault when the page refuses another root's release",
+  async () => {
+    const broker = new WorkerPipeBroker({ relay: "manual" })
+    const controller = new PipeController({ capacity: 64, relay: "manual" })
+    try {
+      await withRelayLanes(
+        async (lanes) => {
+          const close = await waitingClose(lanes)
+          close.deliver()
+          expect(await close.closed).toEqual({ errno: 0 })
+          await eventually(() => lanes.faults.length, 1)
+          expect(lanes.faults[0]?.message).toContain("leaked: The pipe belongs to another root")
+        },
+        { pipeRoot: B_ROOT, program: { broker, open: () => controller } },
+      )
+    } finally {
+      broker.dispose()
+      controller.dispose()
+    }
   },
   TEST_CAP_MS,
 )

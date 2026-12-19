@@ -6,7 +6,7 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { PipeController, type PipeReservation, type PipeSharedHandle } from "../proc/pipes.js"
 import { HeldEndpointKind, type PipeEndRetirement } from "../vfs/kernel/endpoint-holds.js"
-import { Errno } from "../vfs/errno.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { EndpointIoOp, EndpointReadiness } from "../vfs/transport/lane-layout.js"
 import {
   PipeRingRelay,
@@ -36,8 +36,10 @@ function rootCheckingSource(
         const served = pipeId === handle.id && installer === OWN_INSTALLER
         return Promise.resolve(served ? handle : undefined)
       },
-      async release(reservation: PipeReservation, installer: number) {
-        if (reservation.pipeId !== handle.id || installer !== OWN_INSTALLER) return false
+      async release(reservation: PipeReservation, installer: number): Promise<true | undefined> {
+        if (reservation.pipeId !== handle.id) return undefined
+        if (installer !== OWN_INSTALLER)
+          throw new VfsErrnoError(Errno.ENOTSUP, "The pipe belongs to another root")
         releaseEnd(reservation)
         return true
       },
@@ -107,7 +109,7 @@ function lateSource(handle: PipeSharedHandle) {
   const answer = Promise.withResolvers<void>()
   const source = {
     map: () => answer.promise.then(() => handle),
-    release: async () => false,
+    release: async () => undefined,
     unmap() {},
   }
   return { source, answer: () => answer.resolve() }
@@ -213,7 +215,11 @@ test("an end of a pipe the page does not serve leaks, which the caller reports",
   try {
     const relay = new PipeRingRelay(rootCheckingSource(controller.sharedHandle()).source)
     const foreign = retirement(controller, 1n, UNPINNED, FOREIGN_INSTALLER)
-    await expect(relay.retire(foreign)).rejects.toThrow("leaked")
+    await expect(relay.retire(foreign)).rejects.toMatchObject({
+      name: "PipeRingFault",
+      cause: { errno: Errno.ENOTSUP },
+      message: expect.stringContaining("leaked: The pipe belongs to another root"),
+    })
   } finally {
     controller.dispose()
   }
@@ -228,7 +234,7 @@ test("an end in use maps its pipe at once, so its release outlives the page's se
     const { promise: unpinned, resolve } = Promise.withResolvers<void>()
     const released = relay.retire(retirement(controller, 1n, { pinned: true, unpinned }))
     expect(page.maps).toEqual([OWN_INSTALLER])
-    page.source.release = () => Promise.resolve(false)
+    page.source.release = () => Promise.reject(new Error("the page stopped serving"))
     expect(reader.tryRead([new Uint8Array(1)])).toBeLessThan(0)
     resolve()
     await released
@@ -440,7 +446,7 @@ test("shared WakePump does not sleep through a concurrent write arriving during 
   ])
   const relay = new PipeRingRelay({
     map: async (pipeId) => handles.get(pipeId),
-    release: () => Promise.resolve(false),
+    release: () => Promise.resolve(undefined),
     unmap: () => {},
   })
   const readerA = ctrlA.retain(PID, PipeDirection.READ)

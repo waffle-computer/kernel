@@ -275,14 +275,16 @@ uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice
 attachment port, which the image counts before the lane installs an end, so the kernel's request
 can arrive first. The request names the fs context that installed the end, and the page waits for
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
-installer of the root it was attached for. It checks each map the kernel asks for, and the
-kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
+installer of the root it was attached for. It checks each map and direct release request.
+The kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
 the next end that names the pipe asks again. While a process runs on after one of its threads
 returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
-seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
-fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
-any lane, releases the reference: the closing lane releases it itself when it installed the end and
-no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+seconds. If the notice can no longer arrive, a transfer fails with `ENOTSUP` and the page has
+no reference to release. A refused release or a lost page is reported as a fault.
+
+The last close of an end releases the process's reference. The closing lane does this itself
+when it installed the end and no operation is using it. Otherwise the kernel releases the
+reference once those operations finish.
 A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
 with one lane makes no extra request, and the kernel never maps its pipes.
 

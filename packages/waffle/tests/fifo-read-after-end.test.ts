@@ -27,7 +27,7 @@ async function fifoAtItsEnd() {
   pipes.push(pipe)
   const kernel = new PipeRingRelay({
     map: async () => pipe.sharedHandle(),
-    release: async () => false,
+    release: async () => undefined,
     unmap() {},
   })
   const fifo = kernel.adoptFifo(pipe.sharedHandle(), USER)

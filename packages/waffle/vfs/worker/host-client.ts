@@ -694,7 +694,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (data.type === PipeRingEventType.RELEASE_END) {
       const { reservation, installer, request } = data
       // The page waits for the pipe's notice itself, and the kernel maps nothing to order it with.
-      void this.answerPage(request, () => this.endpointServer?.release(reservation, installer))
+      void this.answerPage(request, () => {
+        if (!this.endpointServer) throw new VfsErrnoError(Errno.EIO, "No pipe server is available")
+        return this.endpointServer.release(reservation, installer)
+      })
       return
     }
     if (data.type === PipeRingEventType.CREATE) {

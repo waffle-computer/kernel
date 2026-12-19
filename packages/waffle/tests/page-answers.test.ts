@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { PipeDirection } from "../core/slot-kind.js"
+import { Errno } from "../vfs/errno.js"
+import { KernelEndpointLedger } from "../vfs/worker/kernel-endpoint-ledger.js"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 import {
   CellEventType,
@@ -153,3 +156,50 @@ test(
   },
   HANG_CAP_MS * 2,
 )
+
+test("a missing endpoint server and a stopped ledger both reject a release", async () => {
+  const { worker, answers } = answerRecordingKernel()
+  const client = await VfsWorkerHostClient.open(
+    { mounts: [{ at: "/", type: "tmpfs" }] },
+    { worker: worker as unknown as Worker },
+  )
+  const release = (request: number) =>
+    worker.deliver({
+      type: PipeRingEventType.RELEASE_END,
+      reservation: { pipeId: "p", pid: 1, slot: 0, mode: PipeDirection.WRITE, incarnation: 1 },
+      installer: 1,
+      request,
+    })
+  let calls = 0
+  const ledger = new KernelEndpointLedger({
+    map: async () => undefined,
+    create: () => undefined,
+    async release() {
+      calls++
+      return undefined
+    },
+    unmap() {},
+    fault() {},
+    cell: async () => undefined,
+    cellReleased() {},
+    terminalReleased() {},
+  })
+  try {
+    release(1)
+    await eventuallyLength(answers, 1)
+    await client.serveKernelEndpoints(ledger.serving())
+    release(2)
+    await eventuallyLength(answers, 2)
+    ledger.stop()
+    release(3)
+    await eventuallyLength(answers, 3)
+    const failed = { ok: false, error: { errno: Errno.EIO } }
+    expect(answers[0]?.value).toMatchObject(failed)
+    expect(answers[1]?.value).toEqual({ ok: true, value: undefined })
+    expect(answers[2]?.value).toMatchObject(failed)
+    expect(calls).toBe(1)
+  } finally {
+    ledger.stop()
+    await client.dispose()
+  }
+})

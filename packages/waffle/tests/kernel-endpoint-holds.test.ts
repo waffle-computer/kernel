@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../proc/identity.js"
+import { Errno } from "../vfs/errno.js"
 import { HeldEndpointKind } from "../vfs/kernel/endpoint-holds.js"
 import { KernelEndpointHolds } from "../vfs/worker/kernel-endpoint-holds.js"
 import { PageRequests } from "../vfs/worker/page-request.js"
@@ -72,4 +73,20 @@ test.each([
   expect(events).toHaveLength(1)
   expect(events[0]).toMatchObject({ type: PipeRingEventType.FAULT })
   expect(events[0]).toHaveProperty("pid", pid)
+})
+
+test("stopping the page with a release in flight rejects it with the original error", async () => {
+  const faults: string[] = []
+  const emit = () => (event: KernelWorkerNotification) => {
+    if (event.type === PipeRingEventType.RELEASE_END) page.stop()
+    if (event.type === PipeRingEventType.FAULT) faults.push(event.message)
+  }
+  const page = new PageRequests(emit)
+  const holds = new KernelEndpointHolds(emit, () => true, page)
+  await expect(holds.retire(pipeRetirement(4_000))).rejects.toMatchObject({
+    name: "PipeRingFault",
+    cause: { errno: Errno.EIO, message: "The page stopped before it answered" },
+  })
+  expect(faults).toHaveLength(1)
+  expect(faults[0]).toContain("leaked: The page stopped before it answered")
 })
