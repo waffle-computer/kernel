@@ -157,6 +157,11 @@
               "object": "globalThis",
               "property": "require",
               "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
+            },
+            // This list replaces the one above, so it repeats the entry.
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
             }
           ]
         }
