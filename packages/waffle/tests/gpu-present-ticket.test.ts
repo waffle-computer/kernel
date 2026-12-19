@@ -4,7 +4,7 @@ import type { DisplaySurface } from "../browser/display/owner.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
 import { ServiceMessageType, type GpuBindingRequest } from "../browser/display/service-protocol.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
-import { FrameSlot, UNFINISHED_FRAME_LIMIT } from "../browser/gpu/frame-slot.js"
+import { FRAME_LIMIT, FrameSlot } from "../browser/gpu/frame-slot.js"
 import { GpuSurfaces, type SurfaceConnection } from "../browser/gpu/surfaces.js"
 import { GpuConnection } from "../browser/gpu/scheduler.js"
 import {
@@ -378,7 +378,51 @@ test("late direct-frame validation error still reports after a second direct fra
   expect(failures).toEqual(["first frame failed"])
 })
 
-const FAR_OVER_LIMIT = 3 * UNFINISHED_FRAME_LIMIT
+function directFifo() {
+  const failures: string[] = []
+  let credits = 0
+  const slot = new FrameSlot(
+    PresentMode.fifo,
+    () => true,
+    () => credits++,
+    (message) => failures.push(message),
+  )
+  const stage = () => {
+    const validation = Promise.withResolvers<readonly (GPUError | null)[]>()
+    slot.stage(NO_PRESENT_TICKET, { publish() {}, discard() {} }, validation.promise)
+    return (message: string) => validation.resolve([{ message } as GPUError])
+  }
+  return { slot, stage, failures, credits: () => credits }
+}
+
+test("fifo reports the late error of a shown frame after the next one failed", async () => {
+  const f = directFifo()
+  const failShown = f.stage()
+  f.slot.onFrameTick()
+  const failWaiting = f.stage()
+  failWaiting("second frame failed")
+  await settle()
+  failShown("first frame failed")
+  await settle()
+  expect(f.failures).toEqual(["second frame failed", "first frame failed"])
+  expect(f.credits()).toBe(2)
+})
+
+test("cancelling ends the reports about earlier frames", async () => {
+  const f = directFifo()
+  const failShown = f.stage()
+  f.slot.onFrameTick()
+  f.slot.cancel()
+  f.stage()
+  failShown("first frame failed")
+  await settle()
+  expect(f.failures).toEqual([])
+  expect(f.credits()).toBe(1)
+  expect(f.slot.available).toBe(false)
+})
+
+const MAILBOX_LIMIT = FRAME_LIMIT[PresentMode.mailbox]
+const FAR_OVER_LIMIT = 3 * MAILBOX_LIMIT
 const credited = { name: "frame-credit", surface: handle(4) }
 
 function mailbox() {
@@ -505,7 +549,7 @@ test("mailbox remembers every ticket and refuses frames until their commits arri
     await settle()
     expect(f.read()).toEqual([])
   }
-  expect(tickets).toHaveLength(UNFINISHED_FRAME_LIMIT + 2)
+  expect(tickets).toHaveLength(MAILBOX_LIMIT)
   expect(f.surfaces.acquire(f.main)).toMatchObject({ status: 3, texture: null })
   expect(f.commit(tickets[0]!)).toEqual([true])
   expect(f.surfaces.acquire(f.main)).toMatchObject({ status: 3, texture: null })
@@ -529,7 +573,7 @@ test("mailbox bounds the validations it waits for, and says when there is room a
   let frames = 0
   for (; frames < FAR_OVER_LIMIT && f.surfaces.acquire(f.main).status === 1; frames++)
     f.commit(f.surfaces.present(f.main).ticket)
-  expect(frames).toBe(UNFINISHED_FRAME_LIMIT + 2)
+  expect(frames).toBe(MAILBOX_LIMIT)
   expect(f.read()).toEqual([])
   validation.resolve(null)
   await settle()
@@ -537,16 +581,86 @@ test("mailbox bounds the validations it waits for, and says when there is room a
   expect(f.surfaces.acquire(f.main).status).toBe(1)
 })
 
-test("a frame acquired below the limit can still be presented at it", async () => {
+const abandoned = (f: ReturnType<typeof fixture>, ticket: number) =>
+  f.call({ ...key, type: ServiceMessageType.gpuAbandon, ticket })
+
+/** Fills a surface whose compositor commits nothing, and takes every frame that is let in. */
+async function full(f: ReturnType<typeof fixture>) {
+  const tickets: number[] = []
+  while (tickets.length < MAILBOX_LIMIT) tickets.push(f.submit())
+  await settle()
+  expect(f.surfaces.acquire(f.main).status).toBe(3)
+  expect(f.read()).toEqual([])
+  return tickets
+}
+
+const orders: Readonly<Record<string, (tickets: number[]) => number[]>> = {
+  "oldest first": (tickets) => tickets,
+  "newest first": (tickets) => tickets.toReversed(),
+  "the held frames first": (tickets) => [tickets.at(-1)!].concat(tickets.slice(0, -1)),
+}
+for (const [order, sorted] of Object.entries(orders))
+  for (const [act, finish] of Object.entries({
+    commit: (f: ReturnType<typeof fixture>, ticket: number) => f.commit(ticket),
+    abandon: abandoned,
+  }))
+    test(`each credit makes room for exactly one frame: ${act}, ${order}`, async () => {
+      const f = mailbox()
+      let owed = MAILBOX_LIMIT
+      for (const ticket of sorted(await full(f))) {
+        finish(f, ticket)
+        f.display.tick()
+        owed -= f.read().length
+        for (; owed < MAILBOX_LIMIT; owed++) f.submit()
+        expect(f.surfaces.acquire(f.main).status).toBe(3)
+        await settle()
+        expect(f.read()).toEqual([])
+      }
+    })
+
+for (const newest of ["is abandoned", "fails validation"]) {
+  test(`paused commits catch up one at a time without a tick after the newest frame ${newest}`, async () => {
+    const f = mailbox()
+    const tickets: number[] = []
+    while (tickets.length < MAILBOX_LIMIT - 1) tickets.push(f.submit())
+    if (newest === "fails validation")
+      f.device.validation = Promise.reject(new Error("device refused the copy"))
+    const last = f.submit()
+    await settle()
+    if (newest === "is abandoned") expect(abandoned(f, last)).toEqual([true])
+    expect(f.read().at(-1)).toEqual(credited)
+    f.device.validation = Promise.resolve(null)
+    // The compositor commits the next frame only after this one's answer.
+    for (const ticket of tickets) expect(f.commit(ticket)).toEqual([true])
+    expect(f.read()).toHaveLength(tickets.length - 1)
+    const next = f.commit(f.submit())
+    await settle()
+    f.display.tick()
+    expect(next).toEqual([true])
+    expect(f.visible.transfers).toEqual([f.bitmaps.at(-1)!])
+  })
+}
+
+test("a validation that never settles ends with the next configuration", async () => {
   const f = mailbox()
   f.device.validation = new Promise<null>(() => {})
-  const first = f.submit()
-  for (let frame = 0; frame < UNFINISHED_FRAME_LIMIT; frame++) f.submit()
-  expect(f.surfaces.acquire(f.main).status).toBe(1)
-  expect(f.call({ ...key, type: ServiceMessageType.gpuAbandon, ticket: first })).toEqual([true])
-  expect(f.surfaces.acquire(f.main).status).toBe(1)
-  f.surfaces.present(f.main)
+  const stuck = f.submit()
+  const waiting = f.commit(stuck)
+  f.device.validation = Promise.resolve(null)
+  const tickets: number[] = []
+  while (tickets.length < MAILBOX_LIMIT - 1) tickets.push(f.submit())
+  await settle()
+  f.display.tick()
+  expect(waiting).toEqual([])
   expect(f.surfaces.acquire(f.main).status).toBe(3)
+  f.configure(f.main, 16, PresentMode.mailbox)
+  expect(waiting).toEqual([false])
+  expect(f.read()).toHaveLength(MAILBOX_LIMIT)
+  for (const ticket of tickets) expect(f.commit(ticket)).toEqual([false])
+  const ack = f.commit(f.submit())
+  await settle()
+  f.display.tick()
+  expect(ack).toEqual([true])
 })
 
 test("an abandoned frame is done once its validation is through", async () => {

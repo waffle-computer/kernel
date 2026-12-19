@@ -325,9 +325,9 @@ export class SurfaceConnection implements SurfaceTarget {
   acquire(surface: object): ReturnType<SurfaceTarget["acquire"]> {
     const presenter = this.#presenter(surface)
     if (presenter.loss.lost) return { kind: "ready", texture: null, status: AcquireStatus.lost }
+    if (!presenter.slot.available)
+      return { kind: "ready", texture: null, status: AcquireStatus.timeout }
     if (!presenter.frame) {
-      if (!presenter.slot.available)
-        return { kind: "ready", texture: null, status: AcquireStatus.timeout }
       const texture = presenter.device.createTexture(presenter.configuration)
       this.counts.frameTexturesCreated++
       presenter.frame = { texture }
@@ -350,7 +350,8 @@ export class SurfaceConnection implements SurfaceTarget {
   present(surface: object): ReturnType<SurfaceTarget["present"]> {
     const presenter = this.#presenter(surface)
     const reference = presenter.reference
-    if (!presenter.frame || presenter.loss.lost) throw new GpuCallError("No live frame")
+    if (!presenter.slot.available || !presenter.frame || presenter.loss.lost)
+      throw new GpuCallError("No live frame")
     const binding = reference.binding
     if (binding.lastTicket === MAX_TICKET) throw new GpuCallError("Surface tickets exhausted")
     const ticket = binding.resizeGeneration === undefined ? NO_PRESENT_TICKET : ++binding.lastTicket

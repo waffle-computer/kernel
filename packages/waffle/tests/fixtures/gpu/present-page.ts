@@ -2,7 +2,7 @@ import { createRuntime, type Runtime } from "../../../runtime.js"
 import type { DisplayGpuBinding, DisplayGpuClient } from "../../../browser/display/gpu-bindings.js"
 import type { DisplaySurface, RuntimeDisplay } from "../../../browser/display/owner.js"
 import type { GraphicsSession } from "../../../browser/display/eligibility.js"
-import { UNFINISHED_FRAME_LIMIT } from "../../../browser/gpu/frame-slot.js"
+import { FRAME_LIMIT } from "../../../browser/gpu/frame-slot.js"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/reservations.js"
 import { Signal } from "../../../proc/types.js"
 import { runtimeHostEntries } from "../../runtime-host-entries.js"
@@ -273,11 +273,16 @@ async function showsTheLastFrame(fixture: Fixture, colours: readonly Colour[]): 
   await guest.finish()
 }
 
-/** While the compositor commits nothing, frames are refused in time and none that was taken is lost. */
+/**
+ * While the compositor commits nothing, frames are refused in time. Then it catches up one commit
+ * at a time, on a hidden page and with the newest frame gone.
+ */
 async function floodStaysBounded(fixture: Fixture): Promise<void> {
   const { guest, binding } = await fixture.guest("mailbox")
   const before = (await fixture.snapshot()).pixelMemoryBytes
-  const accepted = UNFINISHED_FRAME_LIMIT + 2
+  fixture.visibility.hide()
+  await sleep(SETTLE_MS)
+  const accepted = FRAME_LIMIT.mailbox
   expectEqual(
     await guest.ask(`flood ${FLOOD_FRAMES}`),
     `FLOODED last=${accepted} refused=${FLOOD_FRAMES - accepted}`,
@@ -290,11 +295,10 @@ async function floodStaysBounded(fixture: Fixture): Promise<void> {
     "flood",
   )
   await guest.events("credits=0 lost=0 failed=0")
-  let committed = Promise.resolve()
-  for (let ticket = 1; ticket <= accepted; ticket++)
-    committed = committed.then(() => binding.commit(ticket))
-  await committed
-  await guest.events(`credits=${accepted} lost=0 failed=0`)
+  await binding.abandon(accepted)
+  for (let ticket = 1; ticket < accepted; ticket++) await binding.commit(ticket)
+  await guest.events(`credits=${accepted - 1} lost=0 failed=0`)
+  fixture.visibility.show()
   await new Commit(binding, await guest.present("blue")).becomes(Outcome.shown, "after the flood")
   await fixture.shows("blue")
   await guest.finish()
