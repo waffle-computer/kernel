@@ -21,3 +21,14 @@ export async function preview1BootstrapExecutor(
     }
   }
 }
+
+/** Whether a `fork` of this command can go on in a Worker of its own. */
+export function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
+  return Boolean(
+    req.continuation &&
+    executor === preview1Executor &&
+    req.runtimeProcess &&
+    req.processOwner &&
+    req.parkLane,
+  )
+}

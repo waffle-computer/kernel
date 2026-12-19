@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import { canResumeCommand, preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -103,8 +103,6 @@ import {
 import { defaultSignalTerminates, SignalClaim, stopsByDefault } from "../proc/signals.js"
 import {
   VfsRuntimeClient as FilesystemClient,
-  type RelayedEndpointsLoader,
-  type RelayedSyntheticFilesLoader,
   isVfsIdentityRevoked as isRevoked,
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
@@ -173,6 +171,7 @@ import {
   type RuntimeWorkerState,
   type SleepMode,
   type WorkerBindingsContext,
+  type WorkerBootstrapLoads,
   type WorkerExecutionContext,
   type WorkerExecutor,
   type WorkerResult,
@@ -188,6 +187,7 @@ export {
   type RuntimeWorkerRequest,
   type RuntimeWorkerState,
   type WorkerBindingsContext,
+  type WorkerBootstrapLoads,
   type WorkerExecutionContext,
   type WorkerExecutor,
   type WorkerResult,
@@ -202,15 +202,6 @@ function logicalProcessIdentity(state: RuntimeWorkerState | null) {
 const perfNow = performance.now.bind(performance)
 function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
-}
-
-/** What a bootstrap loads, replaceable where it runs in-process. */
-export interface WorkerBootstrapLoads {
-  readonly loadProcessClient?: () => Promise<typeof import("../proc/worker-client.js")>
-  /** The pipe-end relay's chunk; the production import by default. */
-  readonly loadRelay?: RelayedEndpointsLoader
-  /** The synthetic-file relay's chunk, which a process Worker never loads by default. */
-  readonly loadSyntheticRelay?: RelayedSyntheticFilesLoader
 }
 
 /** Instantiate one process using explicit capabilities; never creates a page runtime. */
@@ -273,16 +264,6 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     restoreAllocator()
   }
 }
-function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
-  return Boolean(
-    req.continuation &&
-    executor === preview1Executor &&
-    req.runtimeProcess &&
-    req.processOwner &&
-    req.parkLane,
-  )
-}
-
 async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   req: R,
   executor: WorkerExecutor<R> | HostProgramExecutor<R>,

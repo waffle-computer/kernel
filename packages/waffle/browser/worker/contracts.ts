@@ -25,6 +25,8 @@ import type {
 } from "../../proc/worker-client.js"
 import type {
   VfsRuntimeClient as FilesystemClient,
+  RelayedEndpointsLoader,
+  RelayedSyntheticFilesLoader,
   VfsConnection as FilesystemConnection,
 } from "../../vfs/runtime-bridge.js"
 import type { HostProgramContext } from "./host-program.js"
@@ -334,4 +336,13 @@ export class RuntimeWorkerSignal extends ExecutionUnwind {
   constructor(readonly signal: number) {
     super(`Process stopped by signal ${signal}`)
   }
+}
+
+/** What a bootstrap loads, replaceable where it runs in-process. */
+export interface WorkerBootstrapLoads {
+  readonly loadProcessClient?: () => Promise<typeof import("../../proc/worker-client.js")>
+  /** The pipe-end relay's chunk; the production import by default. */
+  readonly loadRelay?: RelayedEndpointsLoader
+  /** The synthetic-file relay's chunk, which a process Worker never loads by default. */
+  readonly loadSyntheticRelay?: RelayedSyntheticFilesLoader
 }
