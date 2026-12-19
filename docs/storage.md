@@ -192,7 +192,8 @@ commit that finds no room may use it in two cases:
 - After freeing everything that was deleted, also in earlier sessions, the volume and the site have
   room for a whole reserve again.
 
-The volume then frees what the deletes left and takes the reserve back at once. So on a full site,
+The volume then frees what the deletes left and takes the reserve back at once. If the page ends
+before that, the next session does it before its first write. So on a full site,
 delete at least as much saved data as waits to be saved, and a little more for the volume's own
 records, and the next sync succeeds. This holds as long as what waits, with those records, fits in
 the reserve and the free space together. If more waits than that, some of it has to be deleted as
@@ -204,10 +205,14 @@ a commit that adds data has to leave 16 MiB in the reserve and in free blocks in
 files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
 a delete, unless those records grow.
 
+An open snapshot of any file keeps everything the volume had saved or waiting when it was opened.
+All of that counts as in use until it closes, so a delete frees nothing before then.
+
 The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
 counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new
 room, or about a second after another one, and keeps it between sessions. On a site with less room
-it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. A
+it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. If
+the file cannot be opened, the volume saves without a reserve and asks again in the same way. A
 delete that empties no whole extent file makes room inside the volume but gives none back to the
 site, so after many small ones the reserve can stay smaller.
 

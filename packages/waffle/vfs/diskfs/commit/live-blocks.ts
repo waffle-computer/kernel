@@ -10,22 +10,47 @@ const COMPARED_TREES = ALL_TREE_KEYS.filter((key) => key !== "openOrphans")
 
 /** How a tree differs from the saved one, in blocks of file data and of tree pages together. */
 export interface TreeChange {
+  /** What the working tree has beyond the saved one, and what else an open revision holds of it. */
   readonly added: number
   /** What the saved tree has beyond it, less what an open revision still holds. */
   readonly dropped: number
 }
 
-/** How many blocks the trees at `roots` hold. Reads all their pages. */
-export async function countLiveBlocks(btree: CowBTree, roots: DiskfsRoots): Promise<number> {
+/** Blocks that are in use, and how many. */
+export interface LiveBlocks {
+  readonly marks: PagedMarkSet
+  readonly count: number
+}
+
+/** The blocks that the trees at `roots` hold. Reads all their pages. */
+export async function findLiveBlocks(btree: CowBTree, roots: DiskfsRoots): Promise<LiveBlocks> {
   const marks = new PagedMarkSet()
-  let live = 0
+  let count = 0
   for (const key of ALL_TREE_KEYS) {
     await visitTree(btree, roots, key, (pbn) => {
-      if (marks.mark(pbn)) live++
+      if (marks.mark(pbn)) count++
       return true
     })
   }
-  return live
+  return { marks, count }
+}
+
+/**
+ * How many blocks only open revisions keep from being collected: neither `saved`, nor written since.
+ * Reads no page that the saved trees have too.
+ */
+export async function countHeldBlocks(
+  revisions: Iterable<GcPinnedRevision>,
+  saved: PagedMarkSet,
+  isNew: (pbn: bigint) => boolean,
+): Promise<number> {
+  const held = new Set<bigint>()
+  await visitRevisions(revisions, (pbn) => {
+    if (saved.has(pbn) || isNew(pbn) || held.has(pbn)) return false
+    held.add(pbn)
+    return true
+  })
+  return held.size
 }
 
 /**
@@ -56,24 +81,26 @@ export async function compareTrees(
     return true
   }
   for (const key of COMPARED_TREES) await visitTree(btree, saved, key, dropUnshared)
-  await keepPinned(revisions, dropped, shared)
+  // Blocks of an open revision stay allocated until it closes.
+  await visitRevisions(revisions, (pbn) => {
+    if (shared.has(pbn) || added.has(pbn)) return false
+    dropped.delete(pbn)
+    if (isNew(pbn)) added.add(pbn)
+    return true
+  })
   return { added: added.size, dropped: dropped.size }
 }
 
-/** Blocks of an open revision stay allocated until it closes. */
-async function keepPinned(
+/** A revision holds the tree of all files as it was, and every block that waited then. */
+async function visitRevisions(
   revisions: Iterable<GcPinnedRevision>,
-  dropped: Set<bigint>,
-  shared: ReadonlySet<bigint>,
+  visit: (pbn: bigint) => boolean,
 ): Promise<void> {
   const visitedNodes = new Set<bigint>()
-  for (const { btree, fileBlocksRoot } of revisions) {
-    if (dropped.size === 0) return
+  for (const { btree, fileBlocksRoot, pinnedPending } of revisions) {
     if (!btree) continue
-    await visitRefs(btree, fileBlocksRoot, true, visitedNodes, (pbn) => {
-      dropped.delete(pbn)
-      return !shared.has(pbn)
-    })
+    await visitRefs(btree, fileBlocksRoot, true, visitedNodes, visit)
+    for (const pbn of pinnedPending.keys()) visit(pbn)
   }
 }
 

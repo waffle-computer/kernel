@@ -16,8 +16,10 @@ type Hold = NonNullable<ExtentDisk["holdReserve"]>
  * the ballast file that CockroachDB keeps.
  */
 export class SpaceReserve {
-  /** Bytes held. Undefined until asked: an earlier mount may have left the file. */
+  /** Bytes held. Undefined until asked, since an earlier mount may have left some, or if unavailable. */
   private held: number | undefined
+  /** The disk failed to answer for another reason than a lack of room. `take` asks it again. */
+  private failed = false
 
   private constructor(private readonly resize: Hold) {}
 
@@ -31,22 +33,28 @@ export class SpaceReserve {
     return this.held === undefined || this.short
   }
 
+  /** Whether the disk failed to answer, and nobody asked again since. */
+  get unavailable(): boolean {
+    return this.failed
+  }
+
   /** The site had no room for all of it, or it was given back. */
   get short(): boolean {
     return this.held !== undefined && this.held < RESERVE_BYTES
   }
 
-  async blocks(): Promise<number> {
-    if (this.held === undefined) await this.take()
-    return (this.held ?? 0) / BLOCK_SIZE
+  /** How much is held. Undefined while the disk does not say. */
+  async blocks(): Promise<number | undefined> {
+    if (this.held === undefined && !this.failed) await this.take()
+    return this.held === undefined ? undefined : this.held / BLOCK_SIZE
   }
 
   /** Hold as much as there is room for, up to the whole reserve. Answers whether that is more. */
   async take(): Promise<boolean> {
-    this.held ??= await this.resize()
-    if (!this.short) return false
-    if (await this.hold(RESERVE_BYTES)) return true
+    if (this.held === undefined) await this.request()
+    if (this.held === undefined || !this.short) return false
     let held = this.held + SMALLEST_STEP_BYTES
+    if (await this.hold(RESERVE_BYTES)) return true
     // A site that stays full hears no more than these two requests.
     if (held > RESERVE_BYTES || !(await this.hold(held))) return false
     for (let step = RESERVE_BYTES / 2; step >= SMALLEST_STEP_BYTES; step /= 2) {
@@ -57,7 +65,7 @@ export class SpaceReserve {
 
   /** Hold `blocks` again after `keepOnly`. Answers whether there was room for all of them. */
   async restore(blocks: number): Promise<boolean> {
-    return (await this.blocks()) >= blocks || this.hold(blocks * BLOCK_SIZE)
+    return ((await this.blocks()) ?? 0) >= blocks || this.hold(blocks * BLOCK_SIZE)
   }
 
   /** Whether the site has room for `blocks` more. They are then held as well, until `keepOnly`. */
@@ -71,14 +79,28 @@ export class SpaceReserve {
     if ((this.held ?? 0) > bytes) await this.hold(bytes)
   }
 
-  /** Whether the disk now holds `bytes`. No room is an answer; any other failure ends the attempt. */
+  /** Whether the disk now holds `bytes`. */
   private async hold(bytes: number): Promise<boolean> {
+    return this.held !== undefined && this.request(bytes)
+  }
+
+  /**
+   * Whether the disk answered. A volume whose own files work goes on saving without its reserve; a
+   * disk that broke tells the commit itself.
+   */
+  private async request(bytes?: number): Promise<boolean> {
     try {
       this.held = await this.resize(bytes)
+      this.failed = false
+      return true
     } catch (error) {
-      if (isNoSpace(error)) return false
-      throw error
+      if (isNoSpace(error)) {
+        this.held ??= 0
+        return false
+      }
+      this.held = undefined
+      this.failed = true
+      return false
     }
-    return true
   }
 }

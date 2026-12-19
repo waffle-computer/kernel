@@ -44,6 +44,10 @@ export class SiteDisk implements ExtentDisk {
   refused = 0
   /** Set only where the volume can hold room back. */
   readonly holdReserve: ExtentDisk["holdReserve"]
+  /** Each is called before such a request, and may throw what the request then fails with. */
+  onReserve: (() => void) | undefined
+  onReclaim: (() => void) | undefined
+  onWrite: (() => void) | undefined
   onRead: (() => void) | undefined
   /** Called when a root is about to be published, which waits for the answer. */
   beforePublish: (() => Promise<void>) | undefined
@@ -56,6 +60,7 @@ export class SiteDisk implements ExtentDisk {
   ) {
     if (!reserving) return
     this.holdReserve = async (bytes) => {
+      this.onReserve?.()
       if (bytes !== undefined) this.resizeReserve(bytes / BLOCK_SIZE)
       return this.reserved * BLOCK_SIZE
     }
@@ -90,6 +95,7 @@ export class SiteDisk implements ExtentDisk {
   }
 
   async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+    this.onWrite?.()
     const reached = new Map(this.lengths)
     let added = 0
     for (const { address } of items) {
@@ -112,6 +118,7 @@ export class SiteDisk implements ExtentDisk {
   }
 
   async reclaimExtent(extent: number): Promise<void> {
+    this.onReclaim?.()
     await this.memory.reclaimExtent(extent)
     this.lengths.delete(extent)
   }

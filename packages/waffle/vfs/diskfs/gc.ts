@@ -101,6 +101,12 @@ export class PagedMarkSet {
     return !wasSet
   }
 
+  has(pbn: bigint): boolean {
+    const { extent, block } = unpackPbn(pbn)
+    const word = this.pages.get(extent)?.[block >>> WORD_SHIFT] ?? 0
+    return (word & (1 << (block & BIT_MASK))) !== 0
+  }
+
   /** Append maximal runs below limit that are neither live nor already free or reserved. */
   collectUnreachableIntervals(
     extent: number,
@@ -455,9 +461,11 @@ export async function runBoundedTracingGc(
   }
 
   // Step 7 (§7.4): Reclaim completely empty non-zero extents via exclusive `RECLAIMING` state!
+  // An earlier cycle that failed may have left some half removed.
   let extentsReclaimed = 0
-  if (reclaimEmpty && emptyActiveExtents.length > 0) {
-    extentsReclaimed = await reclaimEmptyExtentsList(host, emptyActiveExtents)
+  if (reclaimEmpty) {
+    const empty = Array.from(host.allocator.getReclaimingExtents()).concat(emptyActiveExtents)
+    extentsReclaimed = await reclaimEmptyExtentsList(host, empty)
   }
 
   const durationMs = performance.now() - startedAt

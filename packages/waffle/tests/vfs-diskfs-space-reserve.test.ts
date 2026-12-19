@@ -1,11 +1,11 @@
 import { expect, jest, setDefaultTimeout, test } from "bun:test"
-import { DiskfsDriver } from "../vfs/diskfs/index.js"
+import { DiskfsDriver, EXTENT_STATE_RECLAIMING } from "../vfs/diskfs/index.js"
 import { BLOCKS_PER_EXTENT } from "../vfs/diskfs/format.js"
 import { RESERVE_BYTES, SpaceReserve } from "../vfs/diskfs/commit/space-reserve.js"
-import { Errno, VfsEngine } from "../vfs/index.js"
+import { Errno, VfsEngine, VfsErrnoError } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
-import { SiteDisk, accepted } from "./fixtures/site-disk.ts"
+import { SiteDisk, accepted, noRoom } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 /**
@@ -283,6 +283,132 @@ test.each([
   await close()
 })
 
+/** The volume after a delete used the reserve for what waits, and nothing was collected yet. */
+async function openUncollected(end: "a crash" | "a failed collection"): Promise<Volume> {
+  const volume = await openReserving(Number.POSITIVE_INFINITY)
+  const { root, disk } = volume
+  await write(root, "also saved", SAVED)
+  await root.sync()
+  disk.blocks = disk.used
+  await write(root, "waiting", FULL_RESERVE - WAITING - WAITING / 2)
+  await root.unlink("saved")
+  let image: SiteDisk | undefined
+  disk.onPublished = () => {
+    disk.onPublished = undefined
+    image = disk.cloneAfterCrash()
+    disk.onWrite = () => {
+      throw noRoom()
+    }
+  }
+  await root.sync()
+  disk.onWrite = undefined
+  if (end === "a failed collection") return volume
+  volume.driver.relinquish()
+  return open(image!)
+}
+
+test.each(["a crash", "a failed collection"] as const)(
+  "after %s, what a commit left is collected before the next write",
+  async (end) => {
+    const { root, disk, close } = await openUncollected(end)
+    expect(disk.reserved).toBeLessThan(2 * WAITING)
+    await write(root, "more", 2 * WAITING)
+    await root.sync()
+    expect(await savedNames(disk)).toEqual(["also saved", "more", "waiting"])
+    expect(disk.reserved).toBe(FULL_RESERVE)
+    await close()
+  },
+)
+
+test("a volume opens and takes writes also when it cannot be collected", async () => {
+  const { root, disk, driver } = await openUncollected("a crash")
+  disk.onWrite = () => {
+    throw noRoom()
+  }
+  await write(root, "more", 1)
+  expect(await names(root)).toEqual(["also saved", "more", "waiting"])
+  disk.onWrite = undefined
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["also saved", "more", "waiting"])
+  driver.relinquish()
+})
+
+test("a volume that holds its reserve does nothing more when it is opened again", async () => {
+  const { root, disk, close } = await openReserving(WAITING, "small")
+  await root.unlink("small")
+  await root.sync()
+  await close()
+  const again = disk.cloneAfterCrash()
+  let requests = 0
+  let published = 0
+  again.onReserve = () => void requests++
+  again.onPublished = () => void published++
+  const volume = await open(again)
+  expect(requests).toBe(0)
+  await write(volume.root, "more", 1)
+  // How long the reserve is, which the first commit has to know too.
+  expect(requests).toBe(1)
+  await volume.root.sync()
+  expect({ requests, published }).toEqual({ requests: 1, published: 1 })
+  await volume.close()
+})
+
+test("an empty extent that could not be removed is no room, and the next collection removes it", async () => {
+  const { root, disk, driver, close } = await openReserving(WAITING, "small")
+  disk.onReclaim = () => {
+    throw new VfsErrnoError(Errno.EIO, "busy")
+  }
+  await root.unlink("saved")
+  await root.sync()
+  await driver.rotateFallbackSlot()
+  await expect(driver.collectGarbage()).rejects.toThrow("busy")
+  const halfRemoved = () =>
+    driver.listExtentStates().filter(({ state }) => state === EXTENT_STATE_RECLAIMING).length
+  expect(halfRemoved()).toBeGreaterThan(0)
+
+  let landed = 0
+  do await write(root, `new${landed}`, WAITING / 2)
+  while ((await accepted(root.sync())) && ++landed < WAITING)
+  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+
+  await root.unlink(`new${landed}`)
+  await root.sync()
+  disk.onReclaim = undefined
+  await driver.collectGarbage()
+  expect(halfRemoved()).toBe(0)
+  expect(disk.free).toBeGreaterThan(BLOCKS_PER_EXTENT)
+  await close()
+})
+
+test("a volume whose reserve cannot be opened goes on saving, and asks again later", async () => {
+  jest.useFakeTimers()
+  try {
+    const before = await openReserving(Number.POSITIVE_INFINITY, "small")
+    const { root, disk, close } = await crash(before)
+    let requests = 0
+    disk.onReserve = () => {
+      requests++
+      throw new VfsErrnoError(Errno.EIO, "unreadable")
+    }
+    for (let file = 0; file < WAITING; file++) {
+      await write(root, `new${file}`, 1)
+      await root.sync()
+    }
+    expect(requests).toBeLessThan(WAITING / 10)
+    expect((await savedNames(disk)).length).toBe(WAITING + 2)
+    disk.onReserve = undefined
+    disk.reserved = 0
+    jest.advanceTimersByTime(1_000)
+    await root.sync()
+    await root.chmod("small", 0o600)
+    await root.sync()
+    expect(disk.reserved).toBe(FULL_RESERVE)
+    await close()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 test("closing a volume while writes wait frees what was deleted", async () => {
   const before = await openReserving(0, "small")
   await write(before.root, "waiting", MOST_WAITING)
@@ -386,6 +512,26 @@ test("a delete finds room on every nearly full site where it would without a res
   expect(freed).toBeGreaterThan(40)
 })
 
+test("saves that borrow the reserve and return it leave the room of it", async () => {
+  const { root, disk, driver, close } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  await root.unlink("saved")
+  await root.sync()
+  await driver.rotateFallbackSlot()
+  await driver.collectGarbage()
+  // The reserve came back smaller, and the rest of the room is inside the files.
+  disk.reserved = FULL_RESERVE / 4
+  disk.blocks = disk.used
+  const volume = await crash({ root, disk, driver, close })
+  const room = () => volume.disk.reserved + Number(volume.driver.freeBlockCount)
+  const before = room()
+  for (let step = 0; step < WAITING; step++) {
+    await volume.root.chmod("small", step % 2 === 0 ? 0o600 : 0o644)
+    await volume.root.sync()
+    expect(room()).toBeGreaterThan(Math.min(before, FULL_RESERVE) - FEW_RECORDS)
+  }
+  await volume.close()
+})
+
 test("cutting a saved file block by block never uses the reserve up", async () => {
   const volume = await openReserving(0, "small")
   const { root, disk, close } = volume
@@ -431,6 +577,44 @@ test("a delete frees nothing while a revision of any file is open", async () => 
   await root.sync()
   expect(await savedNames(disk)).toEqual(["small", "waiting"])
   expect(disk.reserved).toBe(FULL_RESERVE)
+  await close()
+})
+
+test("writes beside an open revision do not use up the room of the reserve", async () => {
+  const { root, disk, close } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  await write(root, "also saved", SAVED)
+  await root.sync()
+  disk.blocks = disk.used + WAITING
+  const revision = await root.openRevision("small")
+  await root.unlink("saved")
+  await root.sync()
+
+  let landed = 0
+  do await write(root, `new${landed}`, WAITING / 2)
+  while ((await accepted(root.sync())) && ++landed < WAITING)
+  expect(landed).toBeLessThan(5)
+  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+
+  await revision.close()
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(await names(root))
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  await close()
+})
+
+test("what only a revision holds of unsaved files counts as added", async () => {
+  const { root, disk, close } = await openReserving(0, "small")
+  await write(root, "waiting", SAVED)
+  const revision = await root.openRevision("waiting")
+  await root.unlink("waiting")
+  await root.unlink("small")
+  disk.held.length = 0
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.held).toEqual([])
+  await revision.close()
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["saved"])
+  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
   await close()
 })
 

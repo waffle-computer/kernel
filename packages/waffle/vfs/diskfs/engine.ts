@@ -123,7 +123,7 @@ import {
 import { FailedCommit, fitsFullVolume, isNoSpace, mayFreeSpace } from "./commit/failed-commit.js"
 import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { CommitRoom, type CommitRoomHost } from "./commit/commit-room.js"
-import { compareTrees, countLiveBlocks } from "./commit/live-blocks.js"
+import { compareTrees, countHeldBlocks, findLiveBlocks } from "./commit/live-blocks.js"
 import { moveWaitingBlocks } from "./commit/waiting-blocks.js"
 import { SpaceReserve } from "./commit/space-reserve.js"
 import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
@@ -406,7 +406,9 @@ export class DiskfsDriver implements FilesystemDriver {
         free: Number(allocator.freeBlockCount) + allocator.reservedMetadataCount,
       }),
       saved: () => this.committed.allocator,
-      countSaved: () => countLiveBlocks(btree, this.committed.roots),
+      findSaved: () => findLiveBlocks(btree, this.committed.roots),
+      countHeld: ({ marks }) =>
+        countHeldBlocks(revisions.pinned.values(), marks, (pbn) => blocks.isNew(pbn)),
       compare: () =>
         compareTrees(
           btree,
@@ -415,6 +417,7 @@ export class DiskfsDriver implements FilesystemDriver {
           (pbn) => blocks.isNew(pbn),
           revisions.pinned.values(),
         ),
+      hasUncommittedWork: () => this.hasUncommittedWork(),
       canCollect: () => {
         this.syncDiskFault()
         return !this.publicationFaulted && !this.relinquished && !disk.holding
@@ -534,7 +537,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   async apply(_context: CallerContext, tx: PreparedMutation): Promise<AppliedMutation> {
     this.assertAdmissible()
-    return this.runSerializedCommit(async () => {
+    return this.runOperation(async () => {
       if (this.commitFailure) await this.admitMutation(tx, this.commitFailure)
       try {
         return await this.applyMutation(tx)
@@ -724,7 +727,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private scheduleOrphanReclaim(inode: InodeId): void {
     // Release refuses new work; a reclaim admitted earlier still runs before its final sync.
     if (this.closing || this.relinquished || !this.canReclaimOrphan(inode)) return
-    void this.runSerializedCommit(async () => {
+    void this.runOperation(async () => {
       if (!this.canReclaimOrphan(inode)) return
       await this.withOpRollback(() => this.reclaimOpenOrphanIfDead(inode))
     }).catch(() => undefined)
@@ -808,7 +811,7 @@ export class DiskfsDriver implements FilesystemDriver {
     options: { readonly mode?: number; readonly uid?: number; readonly gid?: number } = {},
   ): Promise<FileStageHandle> {
     this.assertAdmissible()
-    return this.runSerializedCommit(async () => {
+    return this.runOperation(async () => {
       this.assertWritable()
       if (this.commitFailure) await this.admitGrowth(this.commitFailure)
       return this.withOpRollback(() => createFileStage(this.stageHost(), options))
@@ -818,7 +821,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Stream bytes into an active FileStage, flushing completed 4 KiB blocks directly to disk. */
   async appendFileStage(stage: FileStageHandle, chunk: Uint8Array): Promise<void> {
     this.assertAdmissible()
-    await this.runSerializedCommit(async () => {
+    await this.runOperation(async () => {
       this.assertWritable()
       if (this.commitFailure) await this.admitGrowth(this.commitFailure)
       return this.withOpRollback(() => appendToFileStageAtomically(this.stageHost(), stage, chunk))
@@ -838,7 +841,7 @@ export class DiskfsDriver implements FilesystemDriver {
     options: StageCommitOptions & { readonly durable?: boolean } = {},
   ): Promise<DiskfsStageCommitResult> {
     this.assertAdmissible()
-    return this.runSerializedCommit(async () => {
+    return this.runOperation(async () => {
       await this.settleBarrier()
       if (this.commitFailure && options.durable === false) {
         await this.admitGrowth(this.commitFailure)
@@ -863,7 +866,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Internal owner-authorized archive metadata/seal restoration (§16.2). */
   async restoreArchiveMetadata(ino: InodeId, meta: ArchiveMetadata): Promise<void> {
     this.assertAdmissible()
-    await this.runSerializedCommit(() => {
+    await this.runOperation(() => {
       this.assertWritable()
       return this.withOpRollback(() => restoreDiskfsArchiveMetadata(this.stageHost(), ino, meta))
     })
@@ -939,7 +942,7 @@ export class DiskfsDriver implements FilesystemDriver {
     onCommitted?: () => void,
   ): Promise<T & DiskfsPublicCommitMeta> {
     this.assertAdmissible()
-    return this.runSerializedCommit(async () => {
+    return this.runOperation(async () => {
       await this.settleBarrier()
       if (this.commitFailure && !durable) await this.admitGrowth(this.commitFailure)
       const { result, receipt } = await this.applyPublicOp(
@@ -992,7 +995,7 @@ export class DiskfsDriver implements FilesystemDriver {
   async abortFileStage(stage: FileStageHandle): Promise<void> {
     if (stage.closed) return
     this.assertAdmissible()
-    await this.runSerializedCommit(() => {
+    await this.runOperation(() => {
       if (stage.closed) return Promise.resolve()
       this.assertWritable()
       return this.withOpRollback(() => cleanupFileStage(this.stageHost(), stage))
@@ -1386,6 +1389,17 @@ export class DiskfsDriver implements FilesystemDriver {
       this.blocks.undo = prevUndo
       if (outermost) this.view.endOp(published)
     }
+  }
+
+  /** A turn on the chain that changes the volume. */
+  private runOperation<T>(operation: () => Promise<T>): Promise<T> {
+    return this.runSerializedCommit(async () => {
+      if (this.room?.owesCollection) {
+        await this.room.settleEarlier()
+        this.assertUnfaulted()
+      }
+      return operation()
+    })
   }
 
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
