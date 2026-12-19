@@ -701,6 +701,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     "packages/waffle/tests/fixtures/libc-posix-wiring.c",
     "packages/waffle/tests/fixtures/libc-sjlj.c",
     "packages/waffle/tests/fixtures/libc-fixture.h",
+    "packages/waffle/tests/fixtures/pipe-bytes.h",
     "packages/waffle/tests/fixtures/signal-guest.c",
     "packages/waffle/tests/fixtures/abort-guest.c",
     "packages/waffle/tests/signal-libc-runtime.ts",

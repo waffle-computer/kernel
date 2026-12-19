@@ -3,13 +3,15 @@
 // the hangup is short while more bytes are left.
 // The same program runs on Linux; both print libc-fifo-reopen.expected. How many bytes fit differs,
 // because the relay takes the first reader's bytes back, so the output names none.
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <time.h>
 #include "libc-fixture.h"
+#include "pipe-bytes.h"
 
-enum { PIPE_BYTES = 65536, PERIOD = 251, REFILL_MS = 500, HANG_SECONDS = 60 };
+enum { PERIOD = 251, REFILL_MS = 500, HANG_SECONDS = 60 };
 
 static unsigned char buffer[PIPE_BYTES];
 static const char *const path = "fifo-reopen";
@@ -73,7 +75,7 @@ static void run(const char *name, int reopened_first) {
   }
   check(read(reader, buffer, sizeof buffer) < 0 && errno == EAGAIN, "read empty FIFO");
   fill(writer);
-  check(sent >= PIPE_BYTES, "fill the pipe");
+  check(sent >= pipe_bytes(writer), "fill the pipe");
   check(wait_for(reader, POLLIN, -1) & POLLIN, "bytes to leave unread");
   check(close(reader) == 0, "leave bytes unread");
   reader = open_end(O_RDONLY);

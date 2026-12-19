@@ -669,10 +669,42 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     const failure = await stopBrowserResource(new Set([owner]), owner, 50).catch(
       (error: unknown) => error,
     )
-    expect(String(failure)).toContain(`Process browser processes outlived SIGKILL: ${process.pid}`)
+    expect(String(failure)).toContain(
+      `Process browser processes outlived SIGKILL: ${process.pid}\nsurvivor`,
+    )
     expect(String((failure as Error).cause)).toContain("did not settle during teardown")
     expect(owner.stopped).toBe(false)
   }, 15_000)
+
+  /** Process 4242, in exit since a SIGKILL that ends it after `exitMs`. */
+  function slowExit(exitMs: number) {
+    const gone = performance.now() + exitMs
+    const left = () => (performance.now() < gone ? [4242] : [])
+    return hungOwner({
+      recorded: true,
+      members: async () => [4242],
+      kill: async () => ({ pids: [4242], remaining: async () => left(), release: () => {} }),
+      describe: async () => "in exit",
+      exitWatch: noExitWatch,
+      exiting: async (pids) => Array.from(pids),
+    })
+  }
+
+  test("a killed process still in exit after the bound gets the longer exit time", async () => {
+    const owner = slowExit(6000)
+    await stopBrowserResource(new Set([owner]), owner, 50)
+    expect(owner.stopped).toBe(true)
+    expect(printed()).toContain("SIGKILL stopped 4242")
+  }, 20_000)
+
+  test("a killed process that never finishes its exit fails teardown at the exit time", async () => {
+    const owner = slowExit(Infinity)
+    const failure = await stopBrowserResource(new Set([owner]), owner, 50, {
+      exitingMs: 5500,
+    }).catch((error: unknown) => error)
+    expect(String(failure)).toContain("Process browser processes outlived SIGKILL: 4242\nin exit")
+    expect(owner.stopped).toBe(false)
+  }, 20_000)
 
   /**
    * A process table whose leader is gone, leaving orphan 4242 in its group. Each exit-watch poll
