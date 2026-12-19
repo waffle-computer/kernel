@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
+import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
   attachOpfsIoWorkerPort,
   OpfsIoWorkerEngine,
@@ -8,6 +9,7 @@ import {
 } from "../vfs/diskfs/opfs-io-worker.js"
 import {
   DISKFS_OPFS_META,
+  DISKFS_OPFS_RESERVE,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
   opfsExtentFileName,
@@ -27,9 +29,11 @@ import {
   CLEARS,
   clearAfterFirstRemoval,
   clearOnFirstContention,
+  fakeDirectory,
   holdFile,
   volumeDir,
 } from "./fixtures/cleared-origin.js"
+import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import { failedState, lockReleased, openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -75,6 +79,165 @@ async function openEngine(dir: string) {
   expect(await request(openRequest(dir))).toMatchObject({ ok: true })
   return request
 }
+
+/** Let the lookup succeed, then change storage before delivering that very handle. */
+function afterLookup(dir: FakeOpfsDirectory, name: string, change: () => void) {
+  const find = dir.getFileHandle.bind(dir)
+  let found = 0
+  dir.getFileHandle = async (...args) => {
+    const file = await find(...args)
+    if (args[0] === name && ++found === 1) change()
+    return file
+  }
+  return () => found
+}
+
+const PROVISION = { kind: OpfsIoKind.PROVISION, extent: 3 }
+const EXTENT = opfsExtentFileName(PROVISION.extent)
+
+test.each([
+  [EXTENT, PROVISION],
+  [DISKFS_OPFS_RESERVE, { kind: OpfsIoKind.HOLD_RESERVE, bytes: BLOCK_SIZE }],
+] as const)("a clear after finding %s prevents even its first sync open", async (name, body) => {
+  const storage = withBrowserStorage()
+  const dir = "cleared-before-open"
+  const request = await openEngine(dir)
+  const volume = await volumeDir(storage, dir)
+  const meta = `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`
+  const found = afterLookup(volume, name, () => {
+    storage.opfs.clearBucket()
+    storage.opfs.addDirectory("replacement")
+  })
+  const closed: string[] = []
+  storage.hooks.close = (file) => closed.push(file)
+
+  const answer = await request(body)
+  expect(found()).toBe(1)
+  expect(storage.openedSyncHandles).toEqual([meta])
+  expect(answer).toMatchObject(LOST)
+  expect(await request({ kind: OpfsIoKind.READ_META, slot: 0 })).toMatchObject(LOST)
+  // Only the initial meta open and the pre-lookup check read a file, both before the clear.
+  expect(storage.readFiles).toEqual([meta, meta])
+  expect(closed).toEqual([])
+  expect(storage.opfs.originBroken).toBe(false)
+  expect(storage.opfs.hasDirectory(DISKFS_OPFS_ROOT)).toBe(false)
+  expect(storage.opfs.hasDirectory("replacement")).toBe(true)
+})
+
+test("a volume removed as its first extent lookup returns releases its handle grant and workspace lock", async () => {
+  const storage = withBrowserStorage()
+  const dir = "removed-during-startup"
+  const volume = await volumeDir(storage, dir)
+  const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!
+  const before = runtimeOpfsIoHost.reservedHandles
+  let held = before
+  const found = afterLookup(volume, opfsExtentFileName(0), () => {
+    held = runtimeOpfsIoHost.reservedHandles
+    disks.evict(dir)
+  })
+  const { fs, losses } = open(dir)
+  expect(await rejection(fs.ready())).toBeInstanceOf(VfsOwnerLostError)
+  expect(found()).toBe(1)
+  expect(held).toBeGreaterThan(before)
+  expect(runtimeOpfsIoHost.reservedHandles).toBe(before)
+  expect(storage.locks.held(workspaceLockName(dir))).toBe(false)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.openedSyncHandles).toEqual([`${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`])
+  expect(disks.hasDirectory(dir)).toBe(false)
+})
+
+test("a volume replaced in the same bucket before an extent lookup returns loses its lease", async () => {
+  const storage = withBrowserStorage()
+  const dir = "replaced-before-open"
+  const request = await openEngine(dir)
+  const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!
+  const volume = disks.peekDirectory(dir)!
+  const found = afterLookup(volume, EXTENT, () => {
+    const foreign = volume.peekFile(DISKFS_OPFS_META)!
+    foreign.fill(7)
+    disks.evict(dir)
+    disks.addDirectory(dir)
+    disks.peekDirectory(dir)!.setFile(DISKFS_OPFS_META, foreign)
+  })
+
+  const answer = await request(PROVISION)
+  expect(found()).toBe(1)
+  expect(storage.openedSyncHandles).toEqual([`${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`])
+  expect(answer).toMatchObject(LOST)
+  expect(volume.peekFile(EXTENT)).toHaveLength(0)
+  expect(disks.peekDirectory(dir)!.hasFile(EXTENT)).toBe(false)
+})
+
+test.each([
+  [DISKFS_OPFS_META, [DISKFS_OPFS_ROOT, "missing-meta"], openRequest("missing-meta")],
+  [
+    workspaceCatalogSlotName(0),
+    [WORKSPACE_CATALOG_DIR],
+    { kind: OpfsIoKind.CATALOG_WRITE, slot: 0, bytes: new ArrayBuffer(8), handoffMs: HANDOFF_MS },
+  ],
+] as const)("a removed %s is never opened after its lookup succeeds", async (name, path, body) => {
+  const storage = withBrowserStorage()
+  const dir = await fakeDirectory(storage, path)
+  const found = afterLookup(dir, name, () => dir.evict(name))
+  const answer = await engineRequests()(body)
+  expect(found()).toBe(1)
+  expect(storage.openedSyncHandles).toEqual([])
+  expect(answer).toMatchObject(LOST)
+  expect(dir.hasFile(name)).toBe(false)
+})
+
+test.each([
+  ["InvalidStateError", OpfsIoErrorCode.EIO],
+  ["NotFoundError", OpfsIoErrorCode.EIO],
+  ["SecurityError", OpfsIoErrorCode.STORAGE_UNAVAILABLE],
+] as const)(
+  "a failed root check after lookup (%s) neither reads the old file nor declares loss",
+  async (name, code) => {
+    const storage = withBrowserStorage()
+    const dir = "unverified-before-open"
+    const request = await openEngine(dir)
+    const volume = await volumeDir(storage, dir)
+    const found = afterLookup(volume, EXTENT, () => {
+      storage.setGetDirectory(() => Promise.reject(new DOMException("cannot check", name)))
+    })
+    const meta = `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`
+    expect(await request(PROVISION)).toMatchObject({ ok: false, code })
+    expect(found()).toBe(1)
+    expect(storage.openedSyncHandles).toEqual([meta])
+    expect(storage.readFiles).toEqual([meta, meta])
+    storage.setGetDirectory(undefined)
+    expect(await request({ kind: OpfsIoKind.CHECK })).toMatchObject({ ok: true })
+  },
+)
+
+test("an inconclusive meta read after lookup preserves the volume and releases the only extent permit", async () => {
+  const storage = withBrowserStorage()
+  const dir = "unreadable-before-open"
+  const request = engineRequests()
+  const open = { ...openRequest(dir), maxHandles: MIN_RUNTIME_OPFS_HANDLES, handoffMs: 0 }
+  expect(await request(open)).toMatchObject({ ok: true })
+  const volume = await volumeDir(storage, dir)
+  const meta = `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`
+  const found = afterLookup(volume, EXTENT, () => {
+    storage.hooks.onReadFile = (path) => {
+      if (path === meta) throw new DOMException("cannot read meta", "NotReadableError")
+    }
+  })
+
+  expect(await request(PROVISION)).toMatchObject({ ok: false, code: OpfsIoErrorCode.EIO })
+  expect(found()).toBe(1)
+  expect(storage.openedSyncHandles).toEqual([meta])
+  storage.hooks.onReadFile = undefined
+  expect(await request(PROVISION)).toMatchObject({ ok: true })
+  const reads = storage.readFiles.length
+  expect(
+    await request({ kind: OpfsIoKind.READ, extent: PROVISION.extent, block: 0 }),
+  ).toMatchObject({
+    ok: true,
+  })
+  expect(storage.openedSyncHandles).toEqual([meta, `${DISKFS_OPFS_ROOT}/${dir}/${EXTENT}`])
+  expect(storage.readFiles).toHaveLength(reads)
+})
 
 describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
   test("a live volume after Clear site data is storage-lost, never breaks the origin, and opens again", async () => {
@@ -144,8 +307,10 @@ describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
     const request = await openEngine(dir)
     await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
     clearOnFirstContention(storage, clear)
+    const attempts = storage.openedSyncHandles.length
 
     expect(await request({ kind: OpfsIoKind.PROVISION, extent: HELD_EXTENT })).toMatchObject(LOST)
+    expect(storage.openedSyncHandles).toHaveLength(attempts + 1)
     expect(storage.opfs.originBroken).toBe(false)
   })
 

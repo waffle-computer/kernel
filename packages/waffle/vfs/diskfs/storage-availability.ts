@@ -71,16 +71,23 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
+/** The browser could not compare the roots. Reading through the original root may be unsafe. */
+export class OpfsRootCheckError extends VfsError {}
+
 /**
  * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
  * Compare handles only. A second listing can itself go stale and delete the replacement's files.
- * If the comparison fails, neither diagnose broken storage nor attempt cleanup through this root.
+ * Let callers distinguish a mismatch from a failed comparison. Only a match permits cleanup or
+ * a diagnosis of broken storage.
  */
 export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
     return await root.isSameEntry(await requireOpfsRoot())
-  } catch {
-    return false
+  } catch (cause) {
+    const code = isStorageUnavailableError(cause)
+      ? VfsErrorCode.StorageUnavailable
+      : VfsErrorCode.IoError
+    throw new OpfsRootCheckError(code, OPFS_VFS, "Could not verify the OPFS root", { cause })
   }
 }
 
@@ -99,7 +106,7 @@ export async function resolveForOpen<T>(
   } catch (error) {
     if (domErrorName(error) !== "InvalidStateError") throw error
     const detail = storageErrorDetail(error, path)
-    const current = initialRoot && (await isCurrentOpfsRoot(initialRoot))
+    const current = initialRoot && (await isCurrentOpfsRoot(initialRoot).catch(() => false))
     throw new VfsError(
       current ? VfsErrorCode.StorageRestartRequired : VfsErrorCode.IoError,
       OPFS_VFS,
