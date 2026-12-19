@@ -207,17 +207,23 @@ export function wasiWaitControl(opts: WasiOptions): LockWaitControl | undefined 
     !opts.wait
   )
     return undefined
+  const dispatcher = opts.signalDispatcher
+  const interruptPending = () =>
+    opts.interruptPending?.() ??
+    (opts.interrupt !== undefined && controlLoad(opts.interrupt, 0) !== 0)
   return {
-    ...(opts.signalDispatcher
-      ? { signalsEndDownload: () => signalsEndDownload(opts.signalDispatcher!) }
+    ...(dispatcher
+      ? {
+          downloadInterruptPending: () =>
+            dispatcher.hasDispatcher ? interruptPending() : dispatcher.endRequestPending,
+          signalsEndDownload: () => signalsEndDownload(dispatcher),
+        }
       : {}),
     checkActive: opts.checkActive,
     ...(opts.checkFatal ? { checkFatal: opts.checkFatal } : {}),
     ...(opts.isJobStopped ? { isJobStopped: opts.isJobStopped } : {}),
     ...(opts.parkIfJobStopped ? { parkIfJobStopped: opts.parkIfJobStopped } : {}),
-    interruptPending: () =>
-      opts.interruptPending?.() ??
-      (opts.interrupt !== undefined && controlLoad(opts.interrupt, 0) !== 0),
+    interruptPending,
     wait: opts.wait ? (word, expected, ms) => opts.wait!(word, expected, ms) : undefined,
   }
 }

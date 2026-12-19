@@ -855,6 +855,8 @@ export interface FileLockConflict {
 }
 
 export interface LockWaitControl {
+  /** Probe a resumed download without running handlers while the VFS lane is busy. */
+  downloadInterruptPending?(): boolean
   /** Run pending handlers once the interrupted open has released its VFS lane. */
   signalsEndDownload?(): boolean
   /** Checks for fatal signals / process termination before sleeping; throws ExecutionUnwind if fatal. */
