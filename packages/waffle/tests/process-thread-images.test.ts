@@ -487,6 +487,7 @@ function budgetRefusal(): SharedMemoryAdmissionError {
     available: bytes(0),
     budget: bytes(1),
     awaitingRelease: bytes(0),
+    uncollected: bytes(0),
   })
 }
 
