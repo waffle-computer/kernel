@@ -108,6 +108,14 @@ test("exec and successor entry change the diagnosis without extending the comman
   expect(jest.getTimerCount()).toBe(0)
 })
 
+function refusalReport(failure: Error): unknown {
+  try {
+    return JSON.parse(failure.message)
+  } catch {
+    throw failure
+  }
+}
+
 test.each([false, true])(
   "a refused spawn exits with errno and tears down the runtime (secondary=%s)",
   async (secondary) => {
@@ -118,7 +126,7 @@ test.each([false, true])(
       (error: unknown) => error,
     )
     if (!(failure instanceof Error)) throw new Error("expected a refused spawn")
-    expect(JSON.parse(failure.message)).toMatchObject({
+    expect(refusalReport(failure)).toMatchObject({
       exit: { kind: "exited", code: -SPAWN_AGAIN },
       progress: `thread-spawn refused with errno ${-SPAWN_AGAIN}`,
     })
