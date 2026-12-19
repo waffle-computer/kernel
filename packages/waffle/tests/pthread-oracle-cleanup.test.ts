@@ -2,7 +2,12 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runOwned, startOwned } from "../scripts/owned-command.ts"
+import {
+  CommandCleanupError,
+  OWNED_CLEANUP_MS,
+  runOwned,
+  startOwned,
+} from "../scripts/owned-command.ts"
 import { oracleResult } from "./pthread-conformance/build.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
@@ -12,7 +17,12 @@ const program = "posix-sem-unlink-7-1"
 const hold = `
 #include <unistd.h>
 unsigned __wrap_sleep(unsigned seconds) {
-  while (access("resume", F_OK) != 0) usleep(1000);
+  // If the driver disappears, return to the fixture so it can unlink its name.
+  pid_t parent = getppid();
+  for (int i = 0; i < ${CHILD_LIMIT_MS}; ++i) {
+    if (getppid() != parent || access("resume", F_OK) == 0) break;
+    usleep(1000);
+  }
   return 0;
 }
 `
@@ -27,12 +37,26 @@ function launch(cwd: string, signal: AbortSignal) {
   return { child, path: `/dev/shm/sem.sem_unlink_7_1_${child.pid}` }
 }
 
-async function waitForNames(paths: string[]) {
+async function waitForNames(paths: string[], signal: AbortSignal) {
   const deadline = Date.now() + CHILD_LIMIT_MS
   while (!paths.every((path) => existsSync(path))) {
+    signal.throwIfAborted()
     if (Date.now() >= deadline) throw new Error("Semaphore fixtures did not start")
     await Bun.sleep(5)
   }
+}
+
+async function retireCopy({ child, path }: ReturnType<typeof launch>) {
+  await child.result
+  rmSync(path, { force: true })
+}
+
+async function retireCopies(copies: ReturnType<typeof launch>[], cwd: string, errors: unknown[]) {
+  const retired = await Promise.allSettled(copies.map(retireCopy))
+  const failures = retired.filter((result) => result.status === "rejected")
+  if (!failures.length && !errors.some((error) => error instanceof CommandCleanupError))
+    rmSync(cwd, { recursive: true, force: true })
+  for (const failure of failures) errors.push(failure.reason)
 }
 
 test.skipIf(process.platform !== "linux")(
@@ -42,18 +66,25 @@ test.skipIf(process.platform !== "linux")(
     const cancel = new AbortController()
     const sibling = new AbortController()
     const copies: ReturnType<typeof launch>[] = []
+    const stop = () => {
+      cancel.abort()
+      sibling.abort()
+    }
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+    for (const signal of signals) process.on(signal, stop)
+    const errors: unknown[] = []
     try {
       const source = join(import.meta.dir, "pthread-conformance/vendor/open-posix", program + ".c")
       writeFileSync(join(cwd, "hold.c"), hold)
       await runOwned(
         ["cc", "-pthread", "-DVERBOSE=0", source, "hold.c", "-Wl,--wrap=sleep", "-o", program],
-        { cwd, timeoutMs: CHILD_LIMIT_MS },
+        { cwd, timeoutMs: CHILD_LIMIT_MS, signal: sibling.signal },
       )
       const first = launch(cwd, cancel.signal)
       copies.push(first)
       const second = launch(cwd, sibling.signal)
       copies.push(second)
-      await waitForNames([first.path, second.path])
+      await waitForNames([first.path, second.path], sibling.signal)
       cancel.abort()
       expect((await oracleResult(program, first.child)).stopped).toBe(true)
       expect(existsSync(first.path)).toBe(false)
@@ -64,13 +95,15 @@ test.skipIf(process.platform !== "linux")(
         stopped: false,
       })
       expect(existsSync(second.path)).toBe(false)
+    } catch (error) {
+      errors.push(error)
     } finally {
-      cancel.abort()
-      sibling.abort()
-      await Promise.all(copies.map(({ child }) => child.result))
-      for (const copy of copies) rmSync(copy.path, { force: true })
-      rmSync(cwd, { recursive: true, force: true })
+      stop()
+      await retireCopies(copies, cwd, errors)
+      for (const signal of signals) process.off(signal, stop)
     }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length) throw new AggregateError(errors, "Semaphore oracle cleanup failed")
   },
-  testCap(2),
+  testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
 )
