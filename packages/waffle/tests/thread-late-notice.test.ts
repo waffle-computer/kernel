@@ -15,7 +15,6 @@ import {
   DONE,
   GO,
   MAIN_COUNT,
-  PIPE,
   READ_BUFFER,
   SiblingGuests,
   spawnThread,
