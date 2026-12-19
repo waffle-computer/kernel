@@ -8,13 +8,13 @@ import {
   SignalDisposition,
 } from "../../signals.js"
 import { callerSignalClaim, type TtyCaller } from "../../tty/caller.js"
+import type { TtyParkContext } from "../../tty/controller.js"
+import { EAGAIN } from "../../../core/control/errno.js"
 import {
   encodeTtyDescriptorReply,
   TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET,
-  type TtyParkContext,
-} from "../../tty/controller.js"
-import { EAGAIN } from "../../../core/control/errno.js"
-import { TtyWait } from "../../tty/endpoint.js"
+  TtyWait,
+} from "../../tty/endpoint.js"
 import { TtyIoctl, TtyOpenFlag } from "../../tty/table.js"
 import { ProcessErrno, ProcessError } from "../../types.js"
 import { readOwnerCallerMembership } from "../groups.js"
