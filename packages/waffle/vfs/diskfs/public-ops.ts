@@ -17,6 +17,7 @@ import {
   type EntryVersion,
   type InodeId,
   type InodeRecord,
+  type PendingIdentity,
 } from "../types.js"
 import {
   INLINE_DATA_MAX_BYTES,
@@ -286,7 +287,7 @@ export async function restoreDiskfsArchiveMetadata(
 }
 
 export interface DiskfsReplaceContentOptions {
-  readonly fill?: string
+  readonly fill?: PendingIdentity
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean

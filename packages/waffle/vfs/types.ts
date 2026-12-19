@@ -48,7 +48,7 @@ export interface EntryVersion extends InodeVersion {
 
 export interface PendingIdentity {
   readonly ino: InodeId
-  readonly version: Pick<InodeVersion, "file">
+  readonly version: Pick<InodeVersion, "file" | "content">
 }
 
 export interface PendingFile extends PendingIdentity {

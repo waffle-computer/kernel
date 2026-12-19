@@ -5,6 +5,7 @@ import {
   MAX_FILE_SIZE,
   type InodeRecord,
   type PendingFile,
+  type PendingIdentity,
   type PendingOptions,
 } from "../types.js"
 
@@ -18,7 +19,7 @@ export class ContentPending extends VfsError {
     super(VfsErrorCode.ContentPending, vfs, "File content is pending")
     this.file = {
       ino: inode.ino,
-      version: { file: inode.fileIdentity },
+      version: { file: inode.fileIdentity, content: inode.contentVersion },
       size: inode.size,
       sha256: inode.pendingDigest!,
     }
@@ -53,8 +54,24 @@ export function pendingBlocks(size: bigint): bigint {
   return ((size + block - 1n) / block) * BigInt(BLOCK_SIZE / 512)
 }
 
-export function verifyFill(target: InodeRecord, file: string, size: bigint, digest: string): void {
-  if (target.fileIdentity !== file || !target.pendingDigest || !target.nlink) {
+/** An unsynced creation can lose its name and have its inode and generation reused after a crash. */
+export function pendingKey({ ino, version }: PendingIdentity): string {
+  return JSON.stringify([ino.toString(), version.file, version.content])
+}
+
+export function verifyFill(
+  target: InodeRecord,
+  file: PendingIdentity,
+  size: bigint,
+  digest: string,
+): void {
+  if (
+    target.ino !== file.ino ||
+    target.fileIdentity !== file.version.file ||
+    target.contentVersion !== file.version.content ||
+    !target.pendingDigest ||
+    !target.nlink
+  ) {
     throw new VfsErrnoError(Errno.ESTALE, "File is no longer pending")
   }
   if (target.size !== size || target.pendingDigest !== digest) {

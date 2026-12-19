@@ -22,6 +22,7 @@ import type {
   RootOptions,
   VfsExecutableProbe,
   PendingFile,
+  PendingIdentity,
 } from "../types.js"
 import type { MountSpec } from "../public/types.js"
 import type { WorkspaceBusy } from "../diskfs/workspace-lock.js"
@@ -1453,7 +1454,7 @@ export type KernelWorkerNotification =
       readonly request: number
       readonly file: PendingFile
     }
-  | { readonly type: typeof LazyPathEventType.FILLED; readonly file: string }
+  | { readonly type: typeof LazyPathEventType.FILLED; readonly file: PendingIdentity }
   | HostLazyPathMaterializeNotification
   | HostLazyPathCancelNotification
 

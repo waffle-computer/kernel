@@ -39,6 +39,7 @@ import {
   type FilesystemDriver,
   type InodeId,
   type InodeRecord,
+  type PendingIdentity,
   type LookupResult,
   type NodeKind,
   type ParentLink,
@@ -704,7 +705,7 @@ export class TmpfsDriver implements FilesystemDriver {
     name: Uint8Array,
     bytes: Uint8Array,
     options: {
-      readonly fill?: string
+      readonly fill?: PendingIdentity
       readonly expectEntry?: EntryVersion
       readonly ifSize?: bigint
       readonly ifSingleLink?: boolean

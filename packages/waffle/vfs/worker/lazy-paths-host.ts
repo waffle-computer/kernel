@@ -1,3 +1,4 @@
+import { pendingKey } from "../shared/pending.js"
 import type { PendingHandler } from "../types.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
@@ -118,7 +119,8 @@ export class LazyPathsHost {
 
   handleEvent(event: LazyPathEvent): void {
     if (event.type === LazyPathEventType.FILLED) {
-      const flight = this.pending && this.flights.get(flightKey(this.pending.id, event.file))
+      const flight =
+        this.pending && this.flights.get(flightKey(this.pending.id, pendingKey(event.file)))
       if (flight) this.settleFlight(flight, { ok: true, value: undefined })
       return
     }
@@ -136,7 +138,7 @@ export class LazyPathsHost {
     if (event.type === LazyPathEventType.PENDING) {
       const registration = this.pending
       if (!registration) return this.transport.answer(event.request, NO_HANDLER)
-      this.join(event.request, registration.id, event.file.version.file, (_, signal) =>
+      this.join(event.request, registration.id, pendingKey(event.file), (_, signal) =>
         registration.handler(event.file, signal),
       )
       return

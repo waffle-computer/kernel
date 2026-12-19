@@ -80,7 +80,7 @@ interface FileStageInternals {
 async function fillFromStage(
   state: FileStageInternals,
   ctx: RootedPublishContext,
-  fill: string,
+  fill: PendingIdentity,
   durable: boolean,
 ) {
   if (state.diskfsDriver && state.diskfsHandle) {
@@ -269,7 +269,7 @@ export class PublicRootedHandle implements RootedFilesystem {
     inner: VfsRootedFilesystem,
     driver: FilesystemDriver,
     receipts: Map<OperationId, OperationReceipt>,
-    private readonly contentReady?: (file: string) => void,
+    private readonly contentReady?: (file: PendingIdentity) => void,
     trackedOpenFiles?: Set<VfsOpenFile>,
     treeStageLinkContext?: TreeStageLinkContext,
   ) {
@@ -496,15 +496,18 @@ export class PublicRootedHandle implements RootedFilesystem {
     const root = this.internals
     assertDurabilitySupported(root.driver, durability)
     const state = this.assertOwnedFileStage(stage)
-    const identity = { ino: file?.ino, version: { file: file?.version?.file } }
+    const version = file?.version
+    const identity = { ino: file?.ino, version: { file: version?.file, content: version?.content } }
     if (
       typeof identity.ino !== "bigint" ||
       typeof identity.version.file !== "string" ||
-      !identity.version.file
+      !identity.version.file ||
+      typeof identity.version.content !== "string" ||
+      !identity.version.content
     ) {
       throw new VfsErrnoError(
         Errno.EINVAL,
-        "fillPending requires the inode and file identity from stat",
+        "fillPending requires the inode, file identity and content version from stat",
       )
     }
     if (durability !== Durability.DURABLE && durability !== Durability.VISIBLE)
@@ -519,11 +522,11 @@ export class PublicRootedHandle implements RootedFilesystem {
           throw new VfsErrnoError(Errno.EINVAL, "fillPending requires a finished FileStage")
         if (ctx.driver !== root.driver)
           throw new VfsErrnoError(Errno.EXDEV, "Pending file changed mounts")
-        const updated = await fillFromStage(state, ctx, identity.version.file, durable)
+        const updated = await fillFromStage(state, ctx, identity, durable)
         state.state = StageState.CONSUMED
         state.chunks.length = 0
         // The page must hear success before the namespace change releases the last waiter.
-        this.contentReady?.(identity.version.file)
+        this.contentReady?.(identity)
         await ctx.emitMutation(
           WatchChangeKind.MODIFY,
           NodeKinds.FILE,
