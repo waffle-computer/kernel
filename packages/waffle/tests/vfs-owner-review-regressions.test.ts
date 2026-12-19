@@ -1054,7 +1054,7 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
     await collectGarbage(() => pendingRef.deref() === undefined && rootLanes() === exposedBaseline),
   ).toBe(true)
 
-  // Withheld finalization: detached private siblings still refund on PID release after detach.
+  // Without any finalization, a private sibling returns its bytes once its Worker is gone.
   const withheldLedger = new SharedMemoryLedger(platform, undefined, () => ({ register() {} }))
   const withheldReservations = withheldLedger.openRuntime(platform)
   const withheldFake = new Kernel() as FakeWorker
@@ -1074,11 +1074,17 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
   const withheldBase = withheldLanes()
   const withheldId = withheldFs.createPrivateIdentity()
   const withheldPrimary = withheldFs.connect(withheldId)
-  const withheldSibling = withheldFs.connectSibling(withheldId)
-  withheldSibling.port.close()
-  void withheldFs.detachLane({ ...withheldSibling })
-  await withheldFs.drain()
-  // Still charged before PID release because finalization is withheld and the process is live.
+  const endSibling = () => {
+    const sibling = withheldFs.connectSibling(withheldId)
+    sibling.port.close()
+    return withheldFs.endLane({ ...sibling })
+  }
+  const workerGone = await endSibling()
+  expect(withheldLanes()).toBe(withheldBase + 2)
+  workerGone()
+  expect(withheldLanes()).toBe(withheldBase + 1)
+  // One whose Worker is not known to be gone stays charged until the PID is released.
+  await endSibling()
   expect(withheldLanes()).toBe(withheldBase + 2)
   withheldPrimary.port.close()
   await withheldFs.reapProcess(withheldId)

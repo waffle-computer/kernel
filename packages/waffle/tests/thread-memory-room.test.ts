@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
-import { SharedMemoryLedger } from "../memory/reservations.js"
+import { SharedMemoryLedger, type RuntimeReservations } from "../memory/reservations.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { awaitWord, DONE, GO, MAIN_READY, READY, set, threaded } from "./fixtures/sibling-guests.js"
 import { ThreadedProgram } from "./fixtures/threaded-program.js"
@@ -56,7 +56,7 @@ test(
       await eventually(() => images.memories.size, 1)
       const { availableBytes } = program.runtime.sharedMemory.snapshot()
       const length = bytes(availableBytes! - FREE)
-      const reservations = opened.mock.results[0]!.value
+      const reservations = opened.mock.results[0]!.value as RuntimeReservations
       const held = reservations.buffer("control", { kind: "fixed-buffer", length })
       images.signal(GO)
       await eventually(() => images.word(READY), 1)

@@ -8,13 +8,12 @@ import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
 import { HOST_CLOCK, type ThreadImageClock } from "./clock.ts"
 import { noRoom } from "./memory-room.ts"
 
-/** A thread image the page built but has not yet bound to its owner reservation. */
+/** A thread image the page built and bound to its owner reservation, but has not started yet. */
 export interface BuiltThreadImage {
   readonly key: number
   /**
-   * Bind the owner reservation (`ADMIT_THREAD` with the payload's ticket) and post the Worker its
-   * start. From here the image is the owner's: a failure stops it, and its retirement answers the
-   * spawn. Throws when the image cannot be admitted; nothing is bound then.
+   * Post the Worker its start. Throws when the image cannot be admitted. The image is the owner's
+   * already, so its retirement answers the spawn, and the launch is not tried again.
    */
   admit(): void
   /** Ends an image that was never admitted: no Worker runs guest code and its charges return. */
@@ -46,8 +45,9 @@ const NO_IDLE_WORKERS: IdleThreadWorkers = { serves: () => false, evict: () => f
 export interface ThreadImageSteps {
   /**
    * Attach the image's park lane, wait cells, sockets, filesystem sibling lane and owner request
-   * area, ticket the shared memory alias, and construct its Worker through the image launcher.
-   * Binds nothing.
+   * area, ticket the shared memory alias, and construct its Worker through the image launcher. The
+   * owner's attachment binds the reservation (`ADMIT_THREAD` with the payload's ticket), which
+   * happens once. So a build throws that it found no room only while nothing is bound.
    */
   build(payload: ThreadLaunchPayload): Promise<BuiltThreadImage>
   readonly idle?: IdleThreadWorkers
@@ -295,7 +295,7 @@ export class ProcessThreadImages {
     } catch (error) {
       if (image) this.#discard(launch, image)
       else if (!launch.reuses) this.#running--
-      this.#buildFailed(launch, error)
+      this.#buildFailed(launch, error, image !== undefined)
       return undefined
     }
   }
@@ -307,13 +307,11 @@ export class ProcessThreadImages {
     return undefined
   }
 
-  #buildFailed(launch: Launch, error: unknown): void {
+  #buildFailed(launch: Launch, error: unknown, bound: boolean): void {
     if (this.#disposed) return
-    if (noRoom(error)) {
-      this.#refuse(launch)
-      return
-    }
-    if (!gone(error)) this.replies.report(error)
+    const full = noRoom(error)
+    if (full && !bound) return this.#refuse(launch)
+    if (!full && !gone(error)) this.replies.report(error)
     this.#failed(launch.payload)
   }
 

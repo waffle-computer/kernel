@@ -50,6 +50,7 @@ import { WorkerImage, type PreparedWorker } from "../worker-image.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { preview1Launch } from "../../../programs/preview1.js"
 import { ProcessThreadImages, type BuiltThreadImage, type IdleThreadWorkers } from "./images.js"
+import { noRoom } from "./memory-room.js"
 import { takeWorker, threadBytes } from "./reuse.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 import { abortThreadImage, stopThreadWorker, threadReturned, workerFailed } from "./stop.js"
@@ -169,15 +170,18 @@ async function buildThreadImage(
   let posted: PostedAttachments
   let key: number
   try {
+    // Before the owner attachment: until that binds the spawn, a launch without room can try again.
+    record.output = openTerminalOutput(host, main, worker)
     posted = main.attachments.attach({ tid: record.tid })
     // The owner attachment registered the image; without an owner it never launches.
     if (record.ownerImage === undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "the thread's process has no owner")
     key = record.ownerImage
-    record.output = openTerminalOutput(host, main, worker)
     if (!reused) constructWorker(host, worker, pool?.take(source))
   } catch (error) {
     abortThreadImage(host, main, record)
+    if (record.ownerImage !== undefined && noRoom(error))
+      throw new ProcessError(ProcessErrno.AGAIN, "no room for a thread the owner already bound")
     throw error
   }
   return {

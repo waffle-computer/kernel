@@ -5,6 +5,7 @@ import {
   type BuiltThreadImage,
 } from "../browser/process-broker/threads/images.js"
 import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
+import { SocketLaneManager } from "../browser/process-broker/socket-lanes.js"
 import { ThreadAttachmentEpoch } from "../browser/process-broker/threads/attachments.js"
 import { bytes as reservedBytes } from "../memory/platform.js"
 import { SharedMemoryLedger, type ProcessPlan, type Ticket } from "../memory/reservations.js"
@@ -74,9 +75,8 @@ describe("the Worker of an ended thread", () => {
       expect(second!.entry).toMatchObject({ launch: 2 })
       expect(second!.entry.tid).not.toBe(first!.entry.tid)
       for (const path of ["parkLane", "filesystem.sab", "processOwner.body"]) {
-        const [one, next] = [first!, second!].map(({ buffers }) =>
-          buffers.find((buffer) => buffer.path === path),
-        )
+        const one = first!.buffers.find((buffer) => buffer.path === path)
+        const next = second!.buffers.find((buffer) => buffer.path === path)
         expect(one).toBeDefined()
         expect(next!.id).not.toBe(one!.id)
       }
@@ -145,8 +145,10 @@ describe("the Worker of an ended thread", () => {
 
 describe("a thread whose idle Worker's launch finds no memory", () => {
   const refusing = {
-    "before anything is attached": () => spyOn(ThreadAttachmentEpoch.prototype, "attach"),
-    "once everything is attached": () => spyOn(TerminalOutputs.prototype, "open"),
+    "for its terminal buffer": () => spyOn(TerminalOutputs.prototype, "open"),
+    "for its attachments": () => spyOn(ThreadAttachmentEpoch.prototype, "attach"),
+    "for the last buffer before the owner knows it": () =>
+      spyOn(SocketLaneManager.prototype, "prepare"),
   }
   test.each(Object.entries(refusing))(
     "waits for that Worker to exit and runs on a new one: refused %s",
@@ -160,6 +162,7 @@ describe("a thread whose idle Worker's launch finds no memory", () => {
         await eventually(() => launch.images.launches.length, 2)
         expect(launch.images.launches[1]!.worker).not.toBe(worker)
         expect(launch.images.closed.has(worker)).toBe(true)
+        await eventually(() => launch.images.started.size, 2)
       } finally {
         refused.mockRestore()
       }

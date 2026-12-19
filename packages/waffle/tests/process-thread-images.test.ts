@@ -37,7 +37,7 @@ function payload(ticket: number): ThreadLaunchPayload {
 }
 
 /** A built image the test drives: it records admit and abort, and settles start and stop on cue. */
-function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
+function image(key: number, options: { readonly admitThrows?: Error } = {}) {
   const started = Promise.withResolvers<boolean>()
   const stopping = Promise.withResolvers<void>()
   const stopped = Promise.withResolvers<void>()
@@ -46,7 +46,7 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
     key,
     admit() {
       calls.push("admit")
-      if (options.admitThrows) throw new Error("admission failed")
+      if (options.admitThrows) throw options.admitThrows
     },
     abort() {
       calls.push("abort")
@@ -143,7 +143,7 @@ describe("page thread images", () => {
   })
 
   test("an image that cannot be admitted is reported failed and aborted", async () => {
-    const refused = image(FIRST_KEY, { admitThrows: true })
+    const refused = image(FIRST_KEY, { admitThrows: new Error("admission failed") })
     const { threads, replies } = component(async () => refused.built)
     threads.launch(payload(3))
     await settle()
@@ -370,6 +370,22 @@ describe("page thread images", () => {
     await settle()
     expect(retried.calls).toEqual(["admit"])
     expect(replies.failed).toEqual([])
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a ledger refusal after the image was built is final, even while an image is leaving", async () => {
+    const leaving = image(FIRST_KEY)
+    const refused = image(FIRST_KEY + 1, { admitThrows: budgetRefusal() })
+    const builds = [leaving, refused]
+    const { threads, replies } = component(async () => builds.shift()!.built)
+    threads.launch(payload(0))
+    await settle()
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(1))
+    await settle()
+    expect(refused.calls).toEqual(["admit", "abort"])
+    expect(threads.queued).toBe(0)
+    expect(replies.failed).toEqual([1])
     expect(replies.reported).toEqual([])
   })
 
