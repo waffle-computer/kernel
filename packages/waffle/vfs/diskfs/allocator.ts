@@ -256,9 +256,29 @@ export class DiskfsAllocator {
     }
   }
 
-  private isWritten(pbn: bigint): boolean {
+  /** Whether the disk holds this block. An extent's file may end before blocks it has allocated. */
+  isWritten(pbn: bigint): boolean {
     const { extent, block } = unpackPbn(pbn)
     return block < (this.writtenEnds.get(extent) ?? 0)
+  }
+
+  /** How long the files of all extents are together. */
+  get blocksOnDisk(): number {
+    let blocks = 0
+    for (const end of this.writtenEnds.values()) blocks += end
+    return blocks
+  }
+
+  /** The free and spare blocks that can be written without making a file longer. */
+  get freeBlocksOnDisk(): number {
+    let blocks = 0
+    for (const { startPbn, blockCount } of this.freeIntervals) {
+      const { extent, block } = unpackPbn(startPbn)
+      const onDisk = (this.writtenEnds.get(extent) ?? 0) - block
+      blocks += Math.max(0, Math.min(Number(blockCount), onDisk))
+    }
+    for (const pbn of this.reservedBlocks) if (this.isWritten(pbn)) blocks++
+    return blocks
   }
 
   captureSnapshot(): AllocatorSnapshot {

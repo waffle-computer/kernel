@@ -21,7 +21,7 @@ const DELETE_BLOCKS = 38
 /** How many blocks commits that used the reserve may take from the room before they are collected. */
 const WORN_BLOCKS = 64
 
-/** The length of a volume's extent files, and how much of them may be allocated, in blocks. */
+/** How many blocks a volume's extents have allocated, and how many of those are free again. */
 interface FileBlocks {
   readonly length: number
   readonly free: number
@@ -30,11 +30,15 @@ interface FileBlocks {
 /** What the rule needs from its volume. Every call comes from the commit chain. */
 export interface CommitRoomHost {
   workingFiles(): FileBlocks
+  /** How long the extents' files are. Blocks past their ends were allocated and not written yet. */
+  blocksOnDisk(): number
+  /** Free blocks before those ends, which is all that takes nothing from the site. */
+  freeBlocksOnDisk(): number
   /** Blocks as the last commit left them. */
   saved(): AllocatorSnapshot
   /** The blocks that the saved trees hold. */
   findSaved(): Promise<LiveBlocks>
-  /** How many more open revisions keep, of those that were saved at some time. */
+  /** How many more blocks on the disk open revisions keep. */
   countHeld(saved: LiveBlocks): Promise<number>
   /** What the next commit would change about that. */
   compare(): Promise<TreeChange>
@@ -51,8 +55,6 @@ interface Loan {
   readonly held: number
   /** How much of it stays back for the collection. */
   readonly kept: number
-  /** How many blocks the saved state grows by. */
-  readonly growth: number
 }
 
 /** Writes a commit and freezes it. A `checked` one asks `requireRoom` first. */
@@ -66,11 +68,12 @@ export type CommitAttempt = (checked: boolean) => Promise<CommitBarrier>
  * saves the whole tree: on a full site it finds no room, and the delete would free nothing.
  *
  * The room of a volume is all it holds beside live data: the reserve, free blocks, and blocks that
- * only wait for a collection. What an open revision holds is live. No commit may add data unless a
- * full reserve's worth of room stays, together with what the site has left. One that leaves as much
- * room as there was may always land. So once a volume has that room, a delete finds it, if no revision
- * holds what it deletes. All of this follows from the saved trees, the ones to save and the open
- * revisions: it does not matter when, or in which session, something was deleted.
+ * only wait for a collection. Only blocks before the ends of the files count, since the others would
+ * take from the site. What an open revision holds is live. No commit may add data unless a full
+ * reserve's worth of room stays, together with what the site has left. One that leaves as much room as
+ * there was may always land. So once a volume has that room, a delete finds it, if no revision holds
+ * what it deletes. All of this follows from the saved trees, the ones to save and the open revisions:
+ * it does not matter when, or in which session, something was deleted.
  *
  * Blocks that wait for a collection are of no use to a commit, and no collection can run while writes
  * wait. So what a commit that used the reserve left behind is collected before the next write. Each root
@@ -88,7 +91,7 @@ export class CommitRoom {
   constructor(
     private readonly host: CommitRoomHost,
     private readonly reserve: SpaceReserve,
-    /** What commits with a loan took beyond what they saved, since the last collection. */
+    /** How many blocks commits with a loan took since the last collection. */
     private borrowed: number,
   ) {}
 
@@ -110,9 +113,10 @@ export class CommitRoom {
     const { host } = this
     // Formatting does not wait for the reserve.
     if (host.saved().allocatedBlocks === 0n) return
-    const working = host.workingFiles()
     const held = await this.reserve.blocks()
-    if (held === undefined || working.free + held >= RESERVE_BLOCKS) return
+    if (held === undefined || held >= RESERVE_BLOCKS) return
+    if (host.freeBlocksOnDisk() + held >= RESERVE_BLOCKS) return
+    const working = host.workingFiles()
     const saved = filesOf(host.saved())
     if (working.length <= saved.length && working.free >= saved.free) return
     throw new VfsErrnoError(Errno.ENOSPC, "The room left is kept for deleting files")
@@ -149,11 +153,10 @@ export class CommitRoom {
 
   /** What `borrowed` is once this commit lands, for its root. A collection `frees` all of it. */
   borrowedAfter(frees: boolean): number {
-    const { host, loan } = this
     if (frees) return 0
-    if (!loan) return this.borrowed
-    const taken = blocksInUse(host.workingFiles()) - blocksInUse(filesOf(host.saved()))
-    return this.borrowed + Math.max(0, taken - Math.max(0, loan.growth))
+    if (!this.loan) return this.borrowed
+    const { host } = this
+    return this.borrowed + blocksInUse(host.workingFiles()) - blocksInUse(filesOf(host.saved()))
   }
 
   /** The commit with that root is frozen. */
@@ -179,13 +182,14 @@ export class CommitRoom {
   /** What `settle` could not do, or an earlier session did not get to. */
   async settleEarlier(): Promise<void> {
     const { host } = this
-    const files = host.workingFiles()
-    if (files.free < RESERVE_BLOCKS) await this.reserve.take()
+    const free = host.freeBlocksOnDisk()
+    if (free < RESERVE_BLOCKS) await this.reserve.take()
     const held = await this.reserve.blocks()
     if (held === undefined) return
-    const atHand = files.free + held
+    const atHand = free + held
+    const needed = collectionBlocks(host.workingFiles())
     // A commit that used the reserve left enough for this, and less might be all that a delete has.
-    if (atHand < RESERVE_BLOCKS && atHand >= collectionBlocks(files)) return this.collect()
+    if (atHand < RESERVE_BLOCKS && atHand >= needed) return this.collect()
     this.borrowed = 0
   }
 
@@ -195,8 +199,7 @@ export class CommitRoom {
       await this.host.collect()
       this.borrowed = 0
     } catch {
-      // It left the saved state as it was, but may have emptied the reserve.
-      await this.reserve.take()
+      // It left the saved state as it was. The next write tries again if it has to.
     }
   }
 
@@ -228,18 +231,19 @@ export class CommitRoom {
     const { added, dropped } = await host.compare()
     const growth = added - dropped
     // This is what the room is kept for, and its collection fits beside it.
-    if (growth <= 0 && added <= DELETE_BLOCKS) return { held, kept: 0, growth }
+    if (growth <= 0 && added <= DELETE_BLOCKS) return { held, kept: 0 }
     if (growth > 0 && !(await this.leavesRoom(growth, held))) return undefined
-    const files = host.workingFiles()
-    return { held, kept: Math.max(0, collectionBlocks(files) - files.free), growth }
+    const needed = collectionBlocks(host.workingFiles())
+    return { held, kept: Math.max(0, needed - host.freeBlocksOnDisk()) }
   }
 
   private async leavesRoom(growth: number, held: number): Promise<boolean> {
-    const saved = this.host.saved()
-    if (this.found?.saved !== saved) this.found = { saved, live: await this.host.findSaved() }
+    const { host } = this
+    const saved = host.saved()
+    if (this.found?.saved !== saved) this.found = { saved, live: await host.findSaved() }
     const { live } = this.found
-    const used = live.count + (await this.host.countHeld(live)) + halfRemoved(saved)
-    const missing = RESERVE_BLOCKS - (filesOf(saved).length + held - used - growth)
+    const used = live.count + (await host.countHeld(live)) + halfRemoved(saved)
+    const missing = RESERVE_BLOCKS - (host.blocksOnDisk() + held - used - growth)
     return missing <= 0 || this.reserve.alsoHolds(missing)
   }
 }

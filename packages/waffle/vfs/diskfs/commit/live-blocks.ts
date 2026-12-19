@@ -36,21 +36,21 @@ export async function findLiveBlocks(btree: CowBTree, roots: DiskfsRoots): Promi
 }
 
 /**
- * How many blocks only open revisions keep from being collected: neither `saved`, nor written since.
- * Reads no page that the saved trees have too.
+ * How many of the blocks that `counts` picks only open revisions keep from being collected. Reads no page
+ * that the saved trees have too.
  */
 export async function countHeldBlocks(
   revisions: Iterable<GcPinnedRevision>,
   saved: PagedMarkSet,
-  isNew: (pbn: bigint) => boolean,
+  counts: (pbn: bigint) => boolean,
 ): Promise<number> {
   const held = new Set<bigint>()
   await visitRevisions(revisions, (pbn) => {
-    if (saved.has(pbn) || isNew(pbn) || held.has(pbn)) return false
+    if (saved.has(pbn) || held.has(pbn)) return false
     held.add(pbn)
     return true
   })
-  return held.size
+  return Array.from(held).filter(counts).length
 }
 
 /**

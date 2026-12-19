@@ -23,8 +23,15 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-/** The last ones each found blocks placed past the end of the files that had room inside them. */
-const SEEDS = Array.from({ length: 24 }, (_, seed) => seed + 1).concat(77, 256, 311)
+/**
+ * The last ones each found one of these: blocks placed past the end of the files that had room inside
+ * them, commits that no collection followed because the program ended, and free blocks past the end of
+ * the files that counted as room.
+ */
+const SEEDS = Array.from({ length: 24 }, (_, seed) => seed + 1).concat(
+  [66, 77, 107, 142],
+  [201, 221, 243, 256, 311, 317, 447, 707],
+)
 const STEPS = 60
 /** What the volume may need for its own records in the commits that a check makes. */
 const RECORDS = 300
@@ -296,10 +303,7 @@ class Program {
   /** What a commit that may use the reserve finds at least. */
   private get room(): number {
     const { disk, driver } = this
-    // Some of the free blocks may be among those that no disk holds yet.
-    const unwritten = Number(driver.currentAllocatedBlocks) - (disk.used - disk.reserved)
-    const free = Number(driver.freeBlockCount) - unwritten
-    return disk.free + disk.reserved + Math.max(0, free)
+    return disk.free + disk.reserved + driver.freeBlocksOnDisk
   }
 
   /** The third property. A volume that was just opened has until its first change. */

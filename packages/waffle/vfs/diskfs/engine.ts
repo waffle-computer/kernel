@@ -342,6 +342,10 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.allocator.currentAllocatedBlocks
   }
 
+  get freeBlocksOnDisk(): number {
+    return this.allocator.freeBlocksOnDisk
+  }
+
   get freeBlockCount(): bigint {
     return this.allocator.freeBlockCount
   }
@@ -406,10 +410,16 @@ export class DiskfsDriver implements FilesystemDriver {
         length: Number(allocator.currentAllocatedBlocks),
         free: Number(allocator.freeBlockCount) + allocator.reservedMetadataCount,
       }),
+      blocksOnDisk: () => allocator.blocksOnDisk,
+      freeBlocksOnDisk: () => allocator.freeBlocksOnDisk,
       saved: () => this.committed.allocator,
       findSaved: () => findLiveBlocks(btree, this.committed.roots),
       countHeld: ({ marks }) =>
-        countHeldBlocks(revisions.pinned.values(), marks, (pbn) => blocks.isNew(pbn)),
+        countHeldBlocks(
+          revisions.pinned.values(),
+          marks,
+          (pbn) => allocator.isWritten(pbn) && !blocks.isNew(pbn),
+        ),
       compare: () =>
         compareTrees(
           btree,
