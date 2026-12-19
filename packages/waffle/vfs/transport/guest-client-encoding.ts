@@ -27,6 +27,7 @@ const NativeRangeError = RangeError
 
 /** Signal and job-stop hooks polled while a blocking synchronous call parks (structurally `LockWaitControl`). */
 export interface SyncWaitControl {
+  downloadInterruptPending?(): boolean
   signalsEndDownload?(): boolean
   /** Throws to unwind on a fatal signal without parking for job-stop; kernel call is cancelled first. */
   checkFatal?(): void
