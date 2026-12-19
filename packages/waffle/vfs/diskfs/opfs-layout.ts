@@ -282,8 +282,10 @@ async function takeBack(
 ): Promise<void> {
   if (domErrorName(error) === "InvalidStateError" || !(await isCurrentOpfsRoot(opfs))) return
   try {
+    // removeEntry can delete a file too. Verify the directory, then account for a clear
+    // while the browser was returning it.
     await opfs.getDirectoryHandle(name)
-    await opfs.removeEntry(name)
+    if (await isCurrentOpfsRoot(opfs)) await opfs.removeEntry(name)
   } catch {
     // It is gone, or holds something and stays.
   }

@@ -1,5 +1,6 @@
 import type { SharedFilesystemOptions } from "../browser/shared-fs-state.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { VfsError, type VfsErrorCode } from "../vfs/runtime-error.js"
 import {
   joinWorkspace,
   PresenceRole,
@@ -17,7 +18,6 @@ import {
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
-import { VfsError, type VfsErrorCode } from "../vfs/runtime-error.js"
 import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
