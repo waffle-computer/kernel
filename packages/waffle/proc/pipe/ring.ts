@@ -18,6 +18,7 @@ import {
   sharedArrayBufferByteLength,
   typedArrayCopy,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import type { PipeEndpointHandle, PipeOptions } from "../pipes.js"
 import { PipeDirection } from "../../core/slot-kind.js"
@@ -970,6 +971,7 @@ export class Ring {
     try {
       ref = this.registry.allocate(pid)
     } catch (error) {
+      rethrowStackExhaustion(error)
       if (kind === RingBindKind.CONSUMED && this.registry.isRevoked(pid)) {
         this.freezeReader()
         return

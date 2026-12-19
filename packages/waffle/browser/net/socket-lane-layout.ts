@@ -4,6 +4,7 @@
  */
 
 import { NET_LANE_PAYLOAD_BYTES } from "../../core/control/socket-limits.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 export const NET_LANE_HEADER_BYTES = 4096
 export { NET_LANE_PAYLOAD_BYTES, NET_SCM_MAX_FD } from "../../core/control/socket-limits.js"
 export const NET_LANE_BYTES = NET_LANE_HEADER_BYTES + NET_LANE_PAYLOAD_BYTES
@@ -435,7 +436,8 @@ export function decodeWireSockAddr(bytes: Uint8Array): WireSockAddr | undefined 
     const isAbstract = pathBytes.byteLength > 0 && pathBytes[0] === 0
     try {
       return { domain: 3, path: utf8FatalDecoder.decode(pathBytes), pathBytes }
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // Non-UTF-8 raw bytes: prefix abstract keys with \0\ud800 so they never collide with valid UTF-8,
       // and non-abstract keys with \ud800 (never \0) so first-byte classification stays exact.
       const prefix = isAbstract ? "\0\ud800" : "\ud800"

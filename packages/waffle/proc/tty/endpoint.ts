@@ -30,6 +30,7 @@ import {
   typedArraySet,
   typedArraySubarray,
   Uint8ArrayConstructor,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import {
   type TtyAtOnce,
@@ -793,7 +794,8 @@ export function createOwnerTtyTransport(
     close(endpointId) {
       try {
         run(encodeOwnerTtyClose(endpointId), false)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         /* Close during exit/fault is best-effort; image retirement releases all holds. */
       }
     },

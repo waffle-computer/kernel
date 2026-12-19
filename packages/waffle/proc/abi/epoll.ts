@@ -361,9 +361,7 @@ function waitEpollErrno(
       return typeof ep === "number" ? ep : waitEpoll(host, events, ep, call)
     })
   } catch (error) {
-    const errno = hostErrorErrno(error)
-    if (errno === undefined) throw error
-    return -errno
+    return -hostErrorErrno(error)
   }
 }
 

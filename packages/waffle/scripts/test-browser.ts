@@ -63,6 +63,7 @@ const runners = [
   "tests/masked-poll-browser-runner.ts",
   "tests/guest-exit-browser-runner.ts",
   "tests/handler-errors-browser-runner.ts",
+  "tests/stack-overflow-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,

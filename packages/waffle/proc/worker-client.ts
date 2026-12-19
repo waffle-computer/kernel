@@ -26,6 +26,7 @@ import {
   setAdd,
   setDelete,
   setHas,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import { spawnError } from "./start-failure.js"
 import type { ExecAccessTicket, OwnerSpawnTicket } from "./abi.js"
@@ -476,7 +477,8 @@ export class WorkerProcessClient {
         transport: this.options.transport,
         ...notice,
       })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // The page also checks the cells itself; teardown revokes what is left.
     }
   }
@@ -647,7 +649,8 @@ export class WorkerProcessClient {
     let target: ReturnType<WorkerProcessClient["find"]>
     try {
       target = this.find(pid, true)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       throw new ProcessError(ProcessErrno.CHILD, "not a retained child process")
     }
     if (
@@ -1149,6 +1152,7 @@ export class WorkerProcessClient {
     try {
       sig = checkedKillSignal(signal)
     } catch (error) {
+      rethrowStackExhaustion(error)
       return Promise.reject(error)
     }
     if (!Number.isInteger(pgid) || pgid < 0) return Promise.resolve(-ProcessErrno.INVAL)

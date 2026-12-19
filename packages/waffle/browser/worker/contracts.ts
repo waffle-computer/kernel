@@ -180,9 +180,14 @@ export type RuntimeWorkerMessage =
       message: string
       diagnostic: string
     })
-  /** Owned-resource release failed: diagnostic only, never a quiescence acknowledgement. */
+  /**
+   * The image's resources were not released: releasing one failed (`cleanupErrors`), or the guest
+   * faulted and the image tried none. Never a quiescence acknowledgement: the page stops the Worker.
+   */
   | (WorkerCompletion & {
       type: typeof WorkerMessageType.CLEANUP_ERROR
+      /** The guest ran out of stack. The Worker runs nothing after this message. */
+      faulted?: true
       /** An exec replaces this image. Its failed release fails that exec. */
       replaced?: true
       signal?: number
@@ -225,8 +230,17 @@ export interface ThreadEntry {
   readonly startArg: number
 }
 
+/** The stack ran out, perhaps halfway through an import: the image must not clean up after itself. */
+export interface FaultedResult {
+  code: number
+  signal: number
+  faulted: true
+}
+export const faultedResult = (result: WorkerResult): result is FaultedResult =>
+  "faulted" in result && result.faulted === true
 export type WorkerResult =
-  | { code: number; signal?: number }
+  | { code: number; signal?: number; faulted?: undefined }
+  | FaultedResult
   | { error: unknown }
   /** A secondary thread returned from `wasi_thread_start`: only its image ends. */
   | { threadReturned: true }
@@ -300,7 +314,10 @@ export interface WorkerExecutor<R extends RuntimeWorkerRequest = RuntimeWorkerRe
   terminalSignal?(error: unknown): number | undefined
   beforeFinish?(): void
   diagnostic?(message: string): void
-  /** Runs after descriptors/filesystem have been released, before the exit acknowledgement. */
+  /**
+   * Runs after descriptors/filesystem have been released, before the exit acknowledgement. It does
+   * not run for an image that released nothing, such as one whose stack ran out.
+   */
   complete?(code: number, signal?: number): ProcessExit
   instantiated?(context: WorkerExecutionContext<R>): void | Promise<void>
   run(context: WorkerExecutionContext<R>, exited: number | null): number | Promise<number>

@@ -4,6 +4,7 @@ import {
   workerWrites,
   Int32ArrayConstructor,
   objectFreeze,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics/core.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import { SLOT_BYTES, sharedArrayBufferByteLength } from "../kernel/slot-table.js"
@@ -172,7 +173,8 @@ export function laneCanBlock(ctrl: Int32Array): boolean {
   try {
     atomicsWait(ctrl, WORD_WAIT_SEQ, atomicsLoad(ctrl, WORD_WAIT_SEQ), 0)
     return true
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return false
   }
 }
@@ -186,6 +188,7 @@ export function pollActive(control: SyncWaitControl): { readonly error: unknown 
     }
     return undefined
   } catch (error) {
+    rethrowStackExhaustion(error)
     return { error }
   }
 }

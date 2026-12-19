@@ -1,0 +1,350 @@
+// Finds every `catch` in a guest Worker's code that could keep a stack overflow from leaving its
+// import. See docs/host-abi.md#stack-overflow.
+import { readFile } from "node:fs/promises"
+import { relative, resolve } from "node:path"
+import ast from "typescript-api"
+import { waivedCatches, type WaivedCatch } from "./waivers.ts"
+
+export interface OverflowCatch {
+  readonly file: string
+  readonly line: number
+  /** The named functions around it, outermost first. */
+  readonly scope: string
+}
+
+/**
+ * What the scan takes for granted about a function that is given the error. `OVERFLOW` and `OTHER`
+ * are its answer for a stack overflow; `SAME` returns what a `throw` needs to let the guest end.
+ * Everything else the scan reads from the functions' own code.
+ */
+const Given = { OVERFLOW: "overflow", OTHER: "other", SAME: "same" } as const
+const given: ReadonlyMap<string, (typeof Given)[keyof typeof Given]> = new Map([
+  ["isStackExhaustion", Given.OVERFLOW],
+  ["isInstance", Given.OTHER],
+  ["errorInstance", Given.OTHER],
+  ["isFailedAllocation", Given.OTHER],
+  ["exitReason", Given.SAME],
+  ["leave", Given.SAME],
+  ["reason", Given.SAME],
+])
+
+/** What a piece of code does with a stack overflow. */
+const Path = { LEAVES: "leaves", STAYS: "stays", GOES_ON: "goes on" } as const
+type Path = (typeof Path)[keyof typeof Path]
+
+/** An arrow function's bare expression counts as the statement that returns it. */
+const statementsOf = (body: ast.ConciseBody): readonly ast.Statement[] =>
+  ast.isBlock(body) ? body.statements : [ast.factory.createReturnStatement(body)]
+
+/** What the guest Worker's functions do with an argument that is a stack overflow. */
+class Functions {
+  /** `name` and parameter number of every function that always throws such an argument again. */
+  readonly throwing = new Set<string>()
+  /** What a function that only returns a condition answers for such an argument. */
+  readonly answers = new Map<string, boolean>()
+  readonly #declared = new Map<string, ast.FunctionLikeDeclaration[]>()
+  /** The declared name behind each `export { name as other } from "…"`. */
+  readonly #renamed = new Map<string, string>()
+
+  constructor(sources: readonly ast.SourceFile[]) {
+    for (const source of sources) this.#collect(source)
+    while (this.#learn());
+  }
+
+  #collect(node: ast.Node): void {
+    ast.forEachChild(node, (child) => this.#collect(child))
+    if (ast.isExportSpecifier(node) && node.propertyName)
+      this.#renamed.set(node.name.text, node.propertyName.text)
+    const declared = namedFunction(node)
+    if (!declared?.run.body) return
+    const { name, run } = declared
+    this.#declared.set(name, (this.#declared.get(name) ?? []).concat(run))
+  }
+
+  declaredName(name: string): string {
+    return this.#renamed.get(name) ?? name
+  }
+
+  /** One round over every function. A function can call another one that an earlier round learned. */
+  #learn(): boolean {
+    const before = this.throwing.size + this.answers.size
+    for (const [name, declared] of this.#declared) {
+      const most = Math.min(...declared.map((node) => node.parameters.length))
+      for (let index = 0; index < most; index++) this.#study(key(name, index), declared, index)
+    }
+    return this.throwing.size + this.answers.size > before
+  }
+
+  /** Functions that share a name count only when they all do the same. */
+  #study(at: string, declared: readonly ast.FunctionLikeDeclaration[], index: number): void {
+    const bodies = declared.map((node) => ({
+      reader: new ErrorReader(node.parameters[index]!.name.getText(), this),
+      statements: statementsOf(node.body!),
+    }))
+    if (bodies.every(({ reader, statements }) => reader.block(statements) === Path.LEAVES))
+      this.throwing.add(at)
+    const answers = new Set(
+      bodies.map(({ reader, statements }) => {
+        const only = statements.length === 1 ? statements[0]! : undefined
+        if (!only || !ast.isReturnStatement(only) || !only.expression) return undefined
+        return reader.condition(only.expression)
+      }),
+    )
+    const [answer] = answers
+    if (answers.size === 1 && answer !== undefined) this.answers.set(at, answer)
+  }
+}
+
+/** `node` as a function with a name of its own: declared, a method, or `const name = () => {…}`. */
+function namedFunction(
+  node: ast.Node,
+): { readonly name: string; readonly run: ast.FunctionLikeDeclaration } | undefined {
+  if (ast.isFunctionDeclaration(node) || ast.isMethodDeclaration(node))
+    return node.name && { name: node.name.getText(), run: node }
+  if (!ast.isVariableDeclaration(node) || !node.initializer) return undefined
+  return ast.isArrowFunction(node.initializer)
+    ? { name: node.name.getText(), run: node.initializer }
+    : undefined
+}
+
+function importedName(source: ast.SourceFile, local: string): string {
+  for (const statement of source.statements) {
+    if (!ast.isImportDeclaration(statement)) continue
+    const names = statement.importClause?.namedBindings
+    if (!names || !ast.isNamedImports(names)) continue
+    const renamed = names.elements.find((element) => element.name.text === local)
+    if (renamed) return renamed.propertyName?.text ?? local
+  }
+  return local
+}
+
+const key = (name: string, index: number) => `${name}/${index}`
+
+/** The name a function was declared with, also where an import renamed it. */
+function calledName(node: ast.CallExpression): string {
+  const { expression } = node
+  if (ast.isIdentifier(expression)) return importedName(node.getSourceFile(), expression.text)
+  return ast.isPropertyAccessExpression(expression) ? expression.name.text : ""
+}
+
+/** Reads code as if the variable `error` held a stack overflow. */
+class ErrorReader {
+  readonly #errors = new Set<string>()
+  readonly #known = new Map<string, boolean>()
+
+  constructor(
+    error: string | undefined,
+    private readonly functions: Functions,
+  ) {
+    if (error !== undefined) this.#errors.add(error)
+  }
+
+  block(statements: readonly ast.Statement[]): Path {
+    for (const statement of statements) {
+      const path = this.#statement(statement)
+      if (path !== Path.GOES_ON) return path
+    }
+    return Path.GOES_ON
+  }
+
+  #statement(node: ast.Statement): Path {
+    if (ast.isThrowStatement(node))
+      return this.#isSame(node.expression) || this.#passes(node.expression)
+        ? Path.LEAVES
+        : Path.STAYS
+    if (ast.isBlock(node)) return this.block(node.statements)
+    if (ast.isIfStatement(node)) return this.#branch(node)
+    if (ast.isReturnStatement(node))
+      return node.expression && this.#passes(node.expression) ? Path.LEAVES : Path.STAYS
+    if (ast.isContinueStatement(node) || ast.isBreakStatement(node)) return Path.STAYS
+    if (ast.isTryStatement(node)) return this.#attempt(node)
+    if (ast.isVariableStatement(node)) this.#remember(node.declarationList)
+    return this.#passes(node) ? Path.LEAVES : Path.GOES_ON
+  }
+
+  #remember(list: ast.VariableDeclarationList): void {
+    if (!(list.flags & ast.NodeFlags.Const)) return
+    for (const { name, initializer } of list.declarations) {
+      if (!initializer) continue
+      if (this.#isSame(initializer)) this.#errors.add(name.getText())
+      const value = this.condition(initializer)
+      if (value !== undefined) this.#known.set(name.getText(), value)
+    }
+  }
+
+  #branch(node: ast.IfStatement): Path {
+    const condition = this.condition(node.expression)
+    const then = condition === false ? Path.GOES_ON : this.#statement(node.thenStatement)
+    if (condition === true) return then
+    const otherwise = node.elseStatement ? this.#statement(node.elseStatement) : Path.GOES_ON
+    if (condition === false || then === otherwise) return otherwise
+    return then === Path.STAYS || otherwise === Path.STAYS ? Path.STAYS : Path.GOES_ON
+  }
+
+  #attempt(node: ast.TryStatement): Path {
+    const last = node.finallyBlock ? this.block(node.finallyBlock.statements) : Path.GOES_ON
+    if (last !== Path.GOES_ON) return last
+    const first = this.block(node.tryBlock.statements)
+    if (first !== Path.LEAVES || !node.catchClause) return first
+    return catchPath(node.catchClause, this.functions)
+  }
+
+  /** Whether `node` is the error, or what to throw in its place. */
+  #isSame(node: ast.Expression): boolean {
+    if (ast.isIdentifier(node)) return this.#errors.has(node.text)
+    if (ast.isConditionalExpression(node))
+      return this.#choose(node, (branch) => this.#isSame(branch))
+    return ast.isCallExpression(node) && this.#givenTo(node, Given.SAME)
+  }
+
+  #choose(node: ast.ConditionalExpression, holds: (branch: ast.Expression) => boolean): boolean {
+    const condition = this.condition(node.condition)
+    if (condition === true) return holds(node.whenTrue)
+    if (condition === false) return holds(node.whenFalse)
+    return holds(node.whenTrue) && holds(node.whenFalse)
+  }
+
+  /** Whether running `node` gives the error to a function that throws it again. */
+  #passes(node: ast.Node): boolean {
+    if (ast.isFunctionLike(node)) return false
+    if (ast.isConditionalExpression(node))
+      return this.#choose(node, (branch) => this.#passes(branch))
+    if (
+      ast.isCallExpression(node) &&
+      this.#argumentKeys(node).some((at) => this.functions.throwing.has(at))
+    )
+      return true
+    return ast.forEachChild(node, (child) => this.#passes(child) || undefined) ?? false
+  }
+
+  #argumentKeys(node: ast.CallExpression): string[] {
+    return node.arguments.flatMap((argument, index) =>
+      ast.isIdentifier(argument) && this.#errors.has(argument.text)
+        ? [key(this.functions.declaredName(calledName(node)), index)]
+        : [],
+    )
+  }
+
+  #givenTo(node: ast.CallExpression, answer: (typeof Given)[keyof typeof Given]): boolean {
+    return given.get(calledName(node)) === answer && this.#argumentKeys(node).length > 0
+  }
+
+  /** The condition's value for a stack overflow; undefined when something else decides it. */
+  condition(node: ast.Expression): boolean | undefined {
+    if (ast.isParenthesizedExpression(node)) return this.condition(node.expression)
+    if (ast.isIdentifier(node)) return this.#known.get(node.text)
+    if (ast.isPrefixUnaryExpression(node) && node.operator === ast.SyntaxKind.ExclamationToken) {
+      const value = this.condition(node.operand)
+      return value === undefined ? undefined : !value
+    }
+    if (ast.isCallExpression(node)) return this.#answer(node)
+    return ast.isBinaryExpression(node) ? this.#binary(node) : undefined
+  }
+
+  #answer(node: ast.CallExpression): boolean | undefined {
+    if (this.#givenTo(node, Given.OVERFLOW)) return true
+    if (this.#givenTo(node, Given.OTHER)) return false
+    for (const at of this.#argumentKeys(node)) {
+      const answer = this.functions.answers.get(at)
+      if (answer !== undefined) return answer
+    }
+    return undefined
+  }
+
+  #binary(node: ast.BinaryExpression): boolean | undefined {
+    const { kind } = node.operatorToken
+    if (kind === ast.SyntaxKind.InstanceOfKeyword)
+      return this.#isSame(node.left) ? false : undefined
+    const decides = kind === ast.SyntaxKind.BarBarToken
+    if (!decides && kind !== ast.SyntaxKind.AmpersandAmpersandToken) return undefined
+    const left = this.condition(node.left)
+    const right = this.condition(node.right)
+    if (left === decides || right === decides) return decides
+    return left === undefined || right === undefined ? undefined : !decides
+  }
+}
+
+function catchPath(node: ast.CatchClause, functions: Functions): Path {
+  const reader = new ErrorReader(node.variableDeclaration?.name.getText(), functions)
+  return reader.block(node.block.statements)
+}
+
+function scopeName(node: ast.Node): string | undefined {
+  if (ast.isConstructorDeclaration(node)) return "constructor"
+  const named =
+    ast.isFunctionLike(node) ||
+    ast.isClassLike(node) ||
+    ast.isVariableDeclaration(node) ||
+    ast.isPropertyAssignment(node)
+  return named && node.name ? node.name.getText() : undefined
+}
+
+function scopeOf(node: ast.Node): string {
+  const names: string[] = []
+  for (let at = node.parent; at; at = at.parent) {
+    const name = scopeName(at)
+    if (name !== undefined) names.push(name)
+  }
+  return names.toReversed().join(".")
+}
+
+export const parseSource = (file: string, text: string): ast.SourceFile =>
+  ast.createSourceFile(file, text, ast.ScriptTarget.Latest, true)
+
+/** Every `catch` in `sources` that can keep a stack overflow. */
+export function catchesKeepingOverflow(sources: readonly ast.SourceFile[]): OverflowCatch[] {
+  const functions = new Functions(sources)
+  const found: OverflowCatch[] = []
+  const visit = (source: ast.SourceFile, node: ast.Node): void => {
+    if (ast.isCatchClause(node) && catchPath(node, functions) !== Path.LEAVES) {
+      const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1
+      found.push({ file: source.fileName, line, scope: scopeOf(node) })
+    }
+    ast.forEachChild(node, (child) => visit(source, child))
+  }
+  for (const source of sources) visit(source, source)
+  return found
+}
+
+const root = resolve(import.meta.dir, "../..")
+
+/** The runtime's own modules that a guest Worker can load, without what only types name. */
+async function guestWorkerModules(): Promise<string[]> {
+  const built = await Bun.build({
+    entrypoints: [resolve(root, "browser/preview1-worker.ts")],
+    target: "browser",
+    splitting: true,
+    metafile: true,
+  })
+  if (!built.success) throw new AggregateError(built.logs, "the guest Worker did not build")
+  return Object.keys(built.metafile!.inputs)
+    .map((input) => relative(root, resolve(input)))
+    .filter((input) => !input.startsWith(".."))
+    .toSorted()
+}
+
+export async function guestWorkerSources(): Promise<ast.SourceFile[]> {
+  const modules = await guestWorkerModules()
+  return Promise.all(
+    modules.map(async (file) => parseSource(file, await readFile(resolve(root, file), "utf8"))),
+  )
+}
+
+export interface OverflowReport {
+  /** Catches that can keep an overflow and have no waiver. */
+  readonly kept: OverflowCatch[]
+  /** Waivers that no longer match the code. */
+  readonly stale: WaivedCatch[]
+}
+
+export function reportOverflowCatches(sources: readonly ast.SourceFile[]): OverflowReport {
+  const found = catchesKeepingOverflow(sources)
+  const waivedHere = (waiver: WaivedCatch) =>
+    found.filter((entry) => entry.file === waiver.file && entry.scope === waiver.scope)
+  const exact = waivedCatches.filter((waiver) => waivedHere(waiver).length === waiver.count)
+  const covered = new Set(exact.flatMap(waivedHere))
+  return {
+    kept: found.filter((entry) => !covered.has(entry)),
+    stale: waivedCatches.filter((waiver) => !exact.includes(waiver)),
+  }
+}

@@ -24,6 +24,7 @@ import {
   typedArraySet,
   typedArraySubarray,
   Uint8ArrayConstructor,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import {
   RestartClass,
@@ -901,6 +902,7 @@ export class KernelSocketClient {
       if (this.checkFatal) this.checkFatal()
       else if (!this.isJobStopped) this.checkActive()
     } catch (error) {
+      rethrowStackExhaustion(error)
       fatalError = error
       hasFatal = true
     }
@@ -1154,7 +1156,8 @@ export class KernelSocketStream implements Stream {
     let handle: FileHandle
     try {
       handle = this.host.adoptKernelFd(res.kernelFd, "socket", res.slotIncarnation)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return -EBADF
     }
     const acceptedGrant = resolveSocketGrant(this.host.descriptorControl, handle)

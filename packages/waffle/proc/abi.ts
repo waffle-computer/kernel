@@ -22,6 +22,8 @@ import {
   typedArraySet,
   reflectApply,
   SetConstructor,
+  isStackExhaustion,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import {
   executeProcessPollAttempt,
@@ -120,7 +122,7 @@ const UNREGISTERED_JOB_WAIT_MS = 10
 const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
-import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
+import { forgetHandlerError, leavesImport } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {
@@ -873,9 +875,7 @@ export class ProcessABI {
     try {
       return operation()
     } catch (error) {
-      const errno = hostErrorErrno(error)
-      if (errno === undefined) throw error
-      return -errno
+      return -hostErrorErrno(error)
     }
   }
   private memory(): WebAssembly.Memory {
@@ -902,7 +902,8 @@ export class ProcessABI {
     let text: string
     try {
       text = pathDecode.decode(bytes)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       throw new ProcessError(ProcessErrno.INVAL, "invalid path encoding")
     }
     if ((!allowEmpty && !text) || text.includes("\0")) {
@@ -1005,7 +1006,7 @@ export class ProcessABI {
       }
     } catch (error) {
       // A hostile throw must reach the exec diagnostic, so the check cannot trap.
-      if (errorInstance(error, ExecutionUnwind)) throw error
+      if (isStackExhaustion(error) || errorInstance(error, ExecutionUnwind)) throw error
       this.checkFatal()
       // A sibling can win while this caller prepares its bindings, before the page
       // even sees a notice. The losing caller still cannot return to the old image.
@@ -1033,7 +1034,8 @@ export class ProcessABI {
       this.signalView.spawnDiagnostic = ""
       return result
     } catch (error) {
-      // spawnError rethrows an unwind or what left a handler; it reads hostile throws without trapping.
+      // spawnError rethrows an unwind, an overflow or what left a handler. It reads hostile throws
+      // without trapping.
       const normalized = spawnError(error)
       const diagnostic = describeStartError(error)
       this.options.signalDispatcher?.dispatchAfterEffect()
@@ -1088,7 +1090,7 @@ export class ProcessABI {
       return this.runOwnerSpawnAttempt(owner, request, waitWord, allowSignalCancel)
     } catch (error) {
       // A hostile throw must reach the spawn diagnostic, so the check cannot trap.
-      if (leftHandler(error) || errorInstance(error, ExecutionUnwind)) throw error
+      if (leavesImport(error) || errorInstance(error, ExecutionUnwind)) throw error
       this.afterJobControlAction()
       throw error
     }
@@ -1109,7 +1111,7 @@ export class ProcessABI {
     try {
       return this.waitSpawn(ticket, waitWord, allowSignalCancel)
     } catch (error) {
-      if (errorInstance(error, ExecutionUnwind)) ticket.cancel()
+      if (isStackExhaustion(error) || errorInstance(error, ExecutionUnwind)) ticket.cancel()
       throw error
     }
   }

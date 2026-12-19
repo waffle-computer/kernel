@@ -22,6 +22,7 @@ import {
 import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
+import { LaneUse } from "./lane-use.js"
 import { dupSlot } from "./slot-description.js"
 import { storeGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
@@ -165,6 +166,7 @@ export class VfsGuestClient {
   private readonly onRequest: (opcode: number) => void
   /** The lane's release section, marked on its image's bootstrap claim word. */
   private readonly releases: LaneReleaseSection
+  private readonly use: LaneUse
   private readonly attachGeneration: number
   private attachReady: boolean
   private cancelAttachWait: (() => void) | undefined
@@ -176,12 +178,9 @@ export class VfsGuestClient {
   private ownerLost = false
   private caller: CallerContext
   private callerGeneration = 1
-  private nextIncarnation = 1
-  private activeIncarnation = 0
   /** The guest call the lane's requests belong to and the WASI rights they run under. */
   private readonly calls: CallScope
   private activePinDescId = 0
-  private inFlight = false
   private readonly statCache: GuestStatCache
 
   constructor(options: GuestClientOptions) {
@@ -201,6 +200,7 @@ export class VfsGuestClient {
     this.beforeWriteFrame = options.beforeWriteFrame ?? ignoreEvent
     this.onRequest = options.onRequest ?? ignoreEvent
     this.releases = new LaneReleaseSection(options.bootstrapClaim, options.onReleasesClaimed)
+    this.use = new LaneUse(this.releases)
     this.ownerEpoch = options.ownerEpoch
     this.attachGeneration =
       (options.attachGeneration ?? atomicsLoad(this.view.ctrl, WORD_TARGET_GENERATION)) | 0
@@ -358,16 +358,13 @@ export class VfsGuestClient {
     this.replyWake?.()
   }
 
-  /**
-   * The releases the last reply handed this lane have run (or never will): leave the image's
-   * release section, so a stop waiting on it ends the Worker.
-   */
-  releasesRan(): void {
-    this.releases.end()
+  /** Make the releases that the last reply handed this lane. */
+  runReleases<T>(run: () => T): T {
+    return this.use.runReleases(run)
   }
 
   close(): void {
-    this.releasesRan()
+    this.use.close()
     this.unpinSlot()
     this.statCache.clear()
     this.ownerLost = true
@@ -1082,25 +1079,23 @@ export class VfsGuestClient {
   // ---- Exclusive Lane Lock & Protocol Helpers ----
 
   private acquireLane(): number {
-    // Releases a caller left unrun are gone by the next request; never hold a stop on them.
-    this.releasesRan()
+    this.use.assertFree()
     this.assertOwnerLive()
-    if (this.inFlight) {
-      throw new VfsErrnoError(Errno.EBUSY, "VFS lane already has an active request")
-    }
-    this.inFlight = true
-    const inc = this.nextIncarnation++
-    this.activeIncarnation = inc
-    return inc
+    return this.use.begin()
   }
 
   private withLaneSync<T>(fn: (inc: number) => T, control?: SyncWaitControl): T {
     const inc = this.acquireLane()
     try {
       this.waitForAttachSync(control)
-      return fn(inc)
+      const result = fn(inc)
+      this.use.end()
+      return result
+    } catch (error) {
+      this.use.cutOff = error
+      this.use.keepsCutOff(error)
+      throw error
     } finally {
-      this.inFlight = false
       // Framed transfers can drain their lane while a copy is in progress.
       workerWrites?.resume()
     }
@@ -1117,7 +1112,7 @@ export class VfsGuestClient {
     } finally {
       this.cancelAttachWait = undefined
       this.attachCancelled = false
-      this.inFlight = false
+      this.use.end()
     }
   }
 

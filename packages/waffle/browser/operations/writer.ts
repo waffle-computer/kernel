@@ -7,6 +7,7 @@ import {
   Result,
   type ResultCode,
 } from "./cells.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import type { GuestOperationBinding } from "./protocol.js"
 
 export interface OperationWriter {
@@ -41,7 +42,8 @@ class Writer implements OperationWriter {
       this.put(Field.active, 1)
       this.close()
       this.#started = started
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       this.#sequence = MAX_VALUE
     }
   }
@@ -62,7 +64,8 @@ class Writer implements OperationWriter {
       this.put(Field.duration, elapsedFrom(started))
       this.put(Field.active, 0)
       this.close()
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       this.#sequence = MAX_VALUE
     }
   }

@@ -64,7 +64,7 @@ export function reportImageExit(
   data: ThreadProcessEnd,
   entered = true,
 ): void {
-  if (data.type === WorkerMessageType.EXIT && data.signal) context.defaultSignal(data.signal)
+  if (data.type !== WorkerMessageType.ERROR && data.signal) context.defaultSignal(data.signal)
   else if (data.type === WorkerMessageType.EXIT) context.exit(data.code)
   else if (data.type === WorkerMessageType.ERROR && !entered)
     context.startFailed(new WorkerStartError(data.message, data.errno, data.diagnostic))

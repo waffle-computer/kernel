@@ -13,6 +13,7 @@ import {
   objectEntries,
   reflectApply,
   unlistenAbort,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
 import { MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
@@ -509,7 +510,8 @@ export function processPollWait(
   if (recording) {
     try {
       observedPoll = recording.observePipePoll({ ...options, writer: recording.writer })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       observedPoll = undefined
     }
   }

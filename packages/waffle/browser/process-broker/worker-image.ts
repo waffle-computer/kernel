@@ -272,6 +272,8 @@ export class WorkerImage {
   #worker?: Worker
   #launched?: LaunchedTicket
   #guestEnded = false
+  /** The guest ran out of stack and its Worker runs nothing more, so no section will be left. */
+  #faulted = false
   #posted = false
   /** A preload already owns its exit proof, even if the later guest post fails. */
   #preloaded = false
@@ -350,6 +352,7 @@ export class WorkerImage {
       }
       if (this.#outcome) startMessage(start, data, memory, this.#outcome)
       if (guestFinished(data?.type)) this.endGuest()
+      if (data?.type === WorkerMessageType.CLEANUP_ERROR && data.faulted) this.#faulted = true
       events.message(data)
     }
     worker.onerror = (event) => {
@@ -498,7 +501,8 @@ export class WorkerImage {
     try {
       // A Worker inside neither section is ended in this same turn.
       const inSection = closeStopAdmission(claim)
-      if (inSection !== undefined) await leaveStopSections(claim, inSection, this.#stopUnwindMs)
+      if (inSection !== undefined && !this.#faulted)
+        await leaveStopSections(claim, inSection, this.#stopUnwindMs)
       const draining = attachments?.drain()
       if (draining) await draining
       ended = this.endWorker(worker)

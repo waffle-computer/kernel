@@ -6,6 +6,7 @@ import {
   type FileStat,
   type TtyDeviceIdentity,
 } from "../../core/filesystem.js"
+import { leavesImport } from "../../core/control/handler-error.js"
 import { encodePathBytes } from "../../core/path-bytes.js"
 import { inodeFiletype } from "../../core/wasi/filestat.js"
 import {
@@ -120,8 +121,12 @@ export function posixToWasiErrno(errno: number): number {
   return POSIX_TO_WASI[errno] ?? EIO
 }
 
-/** Convert any thrown filesystem or VFS error into a positive WASI Preview1 errno code. */
+/**
+ * Convert any thrown filesystem or VFS error into a positive WASI Preview1 errno code. What must
+ * leave the import, such as a stack overflow, is thrown again.
+ */
 export function wasiErrnoFromError(error: unknown): number {
+  if (leavesImport(error)) throw error
   if (error instanceof FilesystemError) return error.errno
   if (isVfsErrnoError(error)) return posixToWasiErrno(error.errno)
   return EIO

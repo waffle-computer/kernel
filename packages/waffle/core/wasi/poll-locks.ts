@@ -5,6 +5,7 @@ import {
   mapSet,
   typedArrayBuffer,
   typedArrayByteOffset,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics/core.js"
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
@@ -345,7 +346,8 @@ function lockBase(fs: FileSystem, handle: FileHandle, whence: SeekWhence): bigin
   try {
     if (whence === SeekWhence.Current) return fs.seek(handle, 0n, SeekWhence.Current)
     return BigInt(fs.stat(handle).size)
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     // A base the filesystem cannot report leaves the request's own refusal.
     return undefined
   }

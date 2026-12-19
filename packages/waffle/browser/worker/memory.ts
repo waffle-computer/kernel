@@ -12,14 +12,27 @@ import {
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
 
-function sampledCall(call: Function, sample: () => void): Function {
+/**
+ * `call`, with a sample on each side. This wrapper is the last JavaScript an error passes on its way
+ * to the guest, so `leave` decides what the guest gets: Firefox lets a guest catch a stack overflow
+ * that JavaScript has handled.
+ */
+function sampledCall(
+  call: Function,
+  sample: () => void,
+  leave: (error: unknown) => unknown,
+): Function {
   return function (this: unknown, ...args: unknown[]) {
     sample()
+    let result: unknown
     try {
-      return reflectApply(call, this, args)
-    } finally {
+      result = reflectApply(call, this, args)
+    } catch (error) {
       sample()
+      throw leave(error)
     }
+    sample()
+    return result
   }
 }
 
@@ -116,11 +129,16 @@ export function createWorkerMemorySampler(
       const micros = BigIntConstructor(round((timeOrigin + perfNow()) * 1000))
       atomicsStore(cell, 0, -((micros << 4n) | BigIntConstructor(startProgress[step])))
     },
-    imports(module: WebAssembly.Module, imports: WebAssembly.Imports): WebAssembly.Imports {
+    /** `leave` turns what an import threw into what the guest gets for it. */
+    imports(
+      module: WebAssembly.Module,
+      imports: WebAssembly.Imports,
+      leave: (error: unknown) => unknown,
+    ): WebAssembly.Imports {
       const linked: WebAssembly.Imports = objectCreate(null)
       const entries = wasmModuleImports(module)
       for (let index = 0; index < entries.length; index++)
-        copyImport(linked, imports, entries[index]!, sample)
+        copyImport(linked, imports, entries[index]!, sample, leave)
       return linked
     },
   }
@@ -131,6 +149,7 @@ function copyImport(
   imports: WebAssembly.Imports,
   entry: WebAssembly.ModuleImportDescriptor,
   sample: () => void,
+  leave: (error: unknown) => unknown,
 ): void {
   const namespace = imports[entry.module]
   if (namespace === undefined) return
@@ -140,7 +159,9 @@ function copyImport(
   const value = namespace[entry.name]
   if (value === undefined) return
   target[entry.name] =
-    entry.kind === "function" && typeof value === "function" ? sampledCall(value, sample) : value
+    entry.kind === "function" && typeof value === "function"
+      ? sampledCall(value, sample, leave)
+      : value
 }
 
 /** Imported memory is observable even when a start section traps before exports exist. */

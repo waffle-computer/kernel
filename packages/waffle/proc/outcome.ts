@@ -259,6 +259,8 @@ export function reviveOutcome(source: OutcomeTransfer): OutcomeWord {
   }
   throw new TypeError("invalid outcome transfer")
 }
+/** A program that signal `n` ended has the status `SIGNAL_STATUS_BASE + n`. */
+export const SIGNAL_STATUS_BASE = 128
 export function processOutcome(result: Pick<ProcessExit, "kind" | "code">): ProcessExit {
   const { kind, code } = result
   if (kind === ProcessExitKind.START_FAILED)
@@ -266,7 +268,7 @@ export function processOutcome(result: Pick<ProcessExit, "kind" | "code">): Proc
   return objectFreeze({
     kind,
     code,
-    status: kind === ProcessExitKind.SIGNALED ? 128 + code : code,
+    status: kind === ProcessExitKind.SIGNALED ? SIGNAL_STATUS_BASE + code : code,
   })
 }
 export function decodeOutcome(encoded: bigint): ProcessExit {
