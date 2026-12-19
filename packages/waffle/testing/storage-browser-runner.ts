@@ -80,8 +80,8 @@ async function inWorker<T>(
 }
 /**
  * Let a case clear the origin's storage under a live runtime, as Chromium's Clear site data does,
- * and then try OPFS from a new page. Firefox and WebKit offer no automation for it, so their cases
- * find no binding. Listing the cases runs none, so it needs no binding either.
+ * and then try OPFS from a new page. Only Chromium exposes the CDP binding
+ * this runner uses to clear storage. Listing the cases runs none, so it needs no binding either.
  */
 async function exposeRunnerRequests(context: BrowserContext, page: Page): Promise<void> {
   const cdp = await context.newCDPSession(page)
@@ -93,25 +93,38 @@ async function exposeRunnerRequests(context: BrowserContext, page: Page): Promis
     },
   )
   await page.exposeFunction(RunnerRequest.FRESH_PAGE_OPFS, (directory: string) =>
-    freshPageOpfsError(context, directory),
+    inFreshPage(context, directory, createDirectory),
+  )
+  await page.exposeFunction(RunnerRequest.SAVE_WORKSPACE, (volume: string) =>
+    inFreshPage(context, volume, saveWorkspace),
   )
 }
-/** Create `directory` in OPFS from a page opened now; the browser's error, or undefined. */
-async function freshPageOpfsError(
+
+/** Runs in a new page. Return only the directory create's error to the test. */
+async function createDirectory(directory: string): Promise<string | undefined> {
+  const root = await navigator.storage.getDirectory()
+  return root.getDirectoryHandle(directory, { create: true }).then(
+    () => undefined,
+    (error: unknown) => String(error),
+  )
+}
+
+/** Runs in a new page with the same test bundle as the original Worker. */
+async function saveWorkspace(volume: string): Promise<string> {
+  const modulePath = "/tests.js"
+  const tests = (await import(modulePath)) as typeof import("./storage-browser.js")
+  return tests.saveWorkspace(volume)
+}
+
+async function inFreshPage(
   context: BrowserContext,
-  directory: string,
+  argument: string,
+  run: (argument: string) => Promise<string | undefined>,
 ): Promise<string | undefined> {
   const page = await context.newPage()
   try {
     await navigateTestPage(page, origin, { timeout: browserNavigationTimeoutMs })
-    const created = page.evaluate(async (name) => {
-      const root = await navigator.storage.getDirectory()
-      return root.getDirectoryHandle(name, { create: true }).then(
-        () => undefined,
-        (error: unknown) => String(error),
-      )
-    }, directory)
-    return await within(created, FRESH_PAGE_CAP_MS, "OPFS in a new page")
+    return await within(page.evaluate(run, argument), FRESH_PAGE_CAP_MS, "OPFS in a new page")
   } finally {
     await page.close()
   }
@@ -157,7 +170,7 @@ async function runCase(
 async function runBrowserCases(name: string, browser: Browser, failures: string[]): Promise<void> {
   const listed = await runStorageCase(
     `${name} storage case list`,
-    () => inWorker<ListedTests>(browser, { kind: "list" }),
+    () => inWorker<ListedTests>(browser, { kind: "list", canClear: name === "chromium" }),
     () => lifecycle.close(),
   )
   const passed: TestList = { opfs: [] }

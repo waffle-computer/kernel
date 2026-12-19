@@ -9,10 +9,9 @@ export const VfsErrorCode = Object.freeze({
   UnsupportedFormat: "UNSUPPORTED_FORMAT",
   OwnerLost: "OWNER_LOST",
   /**
-   * The browser keeps refusing to resolve the workspace's OPFS directories with
-   * `InvalidStateError`. Chromium does this after site data is cleared while a page still used OPFS,
-   * until it is cleared again or the browser restarts; retrying does not help. `detail` names the
-   * path and carries the browser's error.
+   * The initial OPFS listing failed with `InvalidStateError` and the root still matched a fresh
+   * root. `detail` carries the path and browser error. Restart the browser if the failure persists.
+   * Never clear data automatically. Another page may already have saved new files.
    */
   StorageRestartRequired: "STORAGE_RESTART_REQUIRED",
   IoError: "IO_ERROR",

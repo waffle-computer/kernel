@@ -11,6 +11,8 @@ import {
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
   opfsExtentFileName,
+  WORKSPACE_CATALOG_DIR,
+  workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
@@ -225,7 +227,7 @@ test.each([
   ["the volume directory", "onGetDirectory", (dir: string) => `${DISKFS_OPFS_ROOT}/${dir}`],
   ["meta", "onGetFile", (dir: string) => `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`],
 ] as const)(
-  "InvalidStateError resolving %s during an open is STORAGE_RESTART_REQUIRED naming it",
+  "InvalidStateError resolving %s after a successful listing is EIO naming it",
   async (_, hook, pathOf) => {
     const storage = withBrowserStorage()
     const dir = "broken-step"
@@ -235,21 +237,58 @@ test.each([
 
     expect(await engineRequests()(openRequest(dir))).toMatchObject({
       ok: false,
-      code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED,
+      code: OpfsIoErrorCode.EIO,
       detail: { name: "InvalidStateError", message: BROKEN_ORIGIN, file: pathOf(dir) },
     })
   },
 )
 
-test("one InvalidStateError during an open in a site that works does not fail the open", async () => {
+test("a permanently stale directory is never retried and the next open uses the replacement", async () => {
   const storage = withBrowserStorage()
-  let met = 0
-  storage.hooks.onGetDirectory = (path: string) => {
-    if (path !== `${DISKFS_OPFS_ROOT}/repaired` || met++ > 0) return
+  const stale = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!
+  let calls = 0
+  stale.getDirectoryHandle = async () => {
+    calls++
+    storage.opfs.addDirectory(DISKFS_OPFS_ROOT)
     throw invalidState()
   }
-  expect(await engineRequests()(openRequest("repaired"))).toMatchObject({ ok: true })
-  expect(met).toBe(2)
+  const request = engineRequests()
+  expect(await request(openRequest("repaired"))).toMatchObject({
+    ok: false,
+    code: OpfsIoErrorCode.EIO,
+  })
+  expect(calls).toBe(1)
+  expect(await request(openRequest("repaired"))).toMatchObject({ ok: true })
+  expect(await request({ kind: OpfsIoKind.DETACH, stamp: false })).toMatchObject({ ok: true })
+})
+
+test("a stale catalog handle fails once and a new write uses the new directory", async () => {
+  const storage = withBrowserStorage()
+  storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+  const stale = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+  let calls = 0
+  stale.getFileHandle = async () => {
+    calls++
+    storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+    throw invalidState()
+  }
+  const request = engineRequests()
+  const bytes = new Uint8Array([7, 11])
+  const write = {
+    kind: OpfsIoKind.CATALOG_WRITE,
+    slot: 0,
+    bytes: bytes.buffer,
+    handoffMs: HANDOFF_MS,
+  }
+  expect(await request(write)).toMatchObject({
+    ok: false,
+    code: OpfsIoErrorCode.EIO,
+    detail: { file: `${WORKSPACE_CATALOG_DIR}/${workspaceCatalogSlotName(0)}` },
+  })
+  expect(calls).toBe(1)
+  expect(await request(write)).toMatchObject({ ok: true })
+  const current = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+  expect(current.peekFile(workspaceCatalogSlotName(0))).toEqual(bytes)
 })
 
 test("a catalog write in an origin a stale handle broke is STORAGE_RESTART_REQUIRED", async () => {

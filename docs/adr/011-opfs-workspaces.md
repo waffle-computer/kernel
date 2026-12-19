@@ -76,21 +76,24 @@ What that earlier page saves is hidden, not deleted. The electing page could lis
 its mark, but by then another page may have saved work under the suffix, so it cannot take the mark
 back.
 
-In Chromium, after a clear of every storage type, a create or a removal through a handle from before
-it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
-through a fresh OPFS root, and each removal and each mark follows a call through that root that fails
-if a clear came first: a lookup, a listing, or, for a mark, the removal of another candidate. Then
-the election starts again from a fresh root, and nothing is cleaned up: the clear already did that.
-A clear that lands between two such calls can still break the site, because no call checks and acts
-at once. Clearing the data once more repairs that.
+In Chromium 159 a create, open or removal through a handle from before a clear of all storage types
+can leave the site's OPFS unusable. A page therefore creates its candidate through a fresh OPFS
+root. No check is atomic with the next call. Even a lookup or listing can do harm if a clear
+overtakes it. In a persistent profile, listing an old root after a new page saved files deleted
+those files, including the election mark. The directories remained, and another election chose
+a different suffix. A successful directory create cannot tell us the files survived.
 
-That second clear deletes whatever was saved since the first one, so `STORAGE_RESTART_REQUIRED` asks
-for it only when the site is broken. `InvalidStateError` alone does not say so. Once a new page used
-OPFS after the clear, Chromium also answers a listing through an old root with that error, in a site
-that works. So a page that meets it lists the site's OPFS through a fresh root. In Chromium 159 that
-fails with the same error in a broken site, whichever call broke it, and succeeds in one that works.
-If it succeeds, the search or the election starts again. The third such error is reported whatever
-the listing says, so nothing goes round for ever, and a site where only creates fail is reported too.
+The initial root listing can fail with `InvalidStateError` both when the site is broken and when
+only that handle is stale. Chromium distinguishes the two buckets in `isSameEntry`, even though
+both roots have the same path. Waffle compares the failed root with a newly obtained root without
+reading its contents. Only a match yields `STORAGE_RESTART_REQUIRED`. A mismatch, an inconclusive
+comparison or a later `InvalidStateError` ends the open with an I/O error. Waffle never lists the
+root again to diagnose the failure or retries a lookup on a captured child handle. A new open
+starts with a new root.
+
+Another tab can repair storage after the comparison, so the error cannot establish that a clear
+would be safe. Waffle cannot prevent Chromium from deleting files when a clear overtakes the
+original operation or when an old page closes a sync handle.
 
 Opening a root never creates a directory that existed when the page found the root. If a clear
 removed it meanwhile, the open fails. Creating it again would save files where no later page looks,

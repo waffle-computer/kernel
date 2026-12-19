@@ -71,58 +71,42 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
-function isInvalidState(error: unknown): boolean {
-  return domErrorName(error) === "InvalidStateError"
-}
-
-/** Tries before `InvalidStateError` counts as broken storage although a listing works. */
-const MAX_INVALID_STATES = 3
-
 /**
- * Resolve the directory or file at `path`, or fail `STORAGE_RESTART_REQUIRED` when the browser
- * answers `InvalidStateError` because the site's OPFS is broken. Chromium does that once a handle
- * from before a clear created, opened or removed something, until the site is cleared again. No
- * handle contention looks like this, so no wait ends it.
- *
- * Clearing the site again deletes everything, so a site that works must not be reported. There the
- * error means that a clear overtook this call, or that another page's clear repaired the site
- * meanwhile, so `resolve` runs again. It must not keep an OPFS root from one run to the next.
+ * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
+ * Compare handles only. A second listing can itself go stale and delete the replacement's files.
+ * If the comparison fails, keep the original I/O error.
  */
-export async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
-  for (let met = 1; ; met++) {
-    try {
-      return await resolve()
-    } catch (error) {
-      if (!isInvalidState(error)) throw error
-      if (met === MAX_INVALID_STATES || (await listingFails())) throw brokenStorage(error, path)
-    }
-  }
-}
-
-/**
- * Whether the site's OPFS cannot be listed through a fresh root, as in a broken site. A listing
- * through an older root can fail in a site that works, once a new page used OPFS after a clear.
- */
-async function listingFails(): Promise<boolean> {
+async function stillCurrent(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
-    await listed(await requireOpfsRoot())
-      [Symbol.asyncIterator]()
-      .next()
+    return await root.isSameEntry(await requireOpfsRoot())
+  } catch {
     return false
-  } catch (error) {
-    return isInvalidState(error)
   }
 }
 
-function brokenStorage(error: unknown, path: string): VfsError {
-  const detail = storageErrorDetail(error, path)
-  return new VfsError(
-    VfsErrorCode.StorageRestartRequired,
-    OPFS_VFS,
-    `OPFS ${path} could not be opened (${detail.name}: ${detail.message}); ` +
-      "the browser's storage for this site fails until the site's data is cleared again",
-    { detail },
-  )
+/**
+ * Only the initial listing can report a failure of the current OPFS root. A child lookup may be
+ * using a permanently stale handle. Never replay it or start another election here. The caller
+ * can retry the whole open, which acquires a new root before resolving any children.
+ */
+export async function resolveForOpen<T>(
+  path: string,
+  operation: Promise<T>,
+  initialRoot?: FileSystemDirectoryHandle,
+): Promise<T> {
+  try {
+    return await operation
+  } catch (error) {
+    if (domErrorName(error) !== "InvalidStateError") throw error
+    const detail = storageErrorDetail(error, path)
+    const current = initialRoot && (await stillCurrent(initialRoot))
+    throw new VfsError(
+      current ? VfsErrorCode.StorageRestartRequired : VfsErrorCode.IoError,
+      OPFS_VFS,
+      `OPFS ${path} could not be opened (${detail.name}: ${detail.message})`,
+      { detail },
+    )
+  }
 }
 
 /** An entry of an OPFS directory. */

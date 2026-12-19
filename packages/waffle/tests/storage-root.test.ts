@@ -13,6 +13,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { breakOrigin } from "./fixtures/cleared-origin.js"
 import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 
 const CONTEXT = "test storage"
@@ -145,66 +146,119 @@ test.each([
   },
 )
 
-/** Run `change` right before the OPFS listing number `nth` from now. */
-function beforeListing(nth: number, change: () => void): void {
-  let lists = 0
-  storage.hooks.onList = () => {
-    lists += 1
-    if (lists === nth) change()
-  }
-}
-
-/** Clear every storage type, after which a page opened now uses OPFS. */
-function clearUnderNewPage(): void {
-  storage.opfs.clearBucket()
-  void storage.opfs.getDirectoryHandle("new-page", { create: true })
-}
-
 test.each([
-  ["looking for a root", 1, findStorageRoot],
+  ["the search for a root", 1, findStorageRoot],
   ["an election's first listing", 1, ensureStorageRoot],
   ["an election's second listing", 2, ensureStorageRoot],
-] as const)("a clear a new page followed does not fail %s", async (_, nth, find) => {
-  beforeListing(nth, clearUnderNewPage)
-  const root = await find(CONTEXT)
-  expect(root?.disks).toEqual(
-    find === ensureStorageRoot ? expect.stringMatching(SUFFIXED) : undefined,
-  )
-  expect(await directories()).toEqual(["new-page"].concat(root?.disks ?? []))
+] as const)(
+  "a clear during %s ends that attempt without probing the new page",
+  async (_, nth, find) => {
+    let lists = 0
+    storage.hooks.onList = () => {
+      if (++lists !== nth) return
+      storage.opfs.clearBucket()
+      storage.opfs.addDirectory("new-page")
+    }
+    await expect(find(CONTEXT)).rejects.toMatchObject({
+      code: VfsErrorCode.IoError,
+      detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
+    })
+    expect(lists).toBe(nth)
+    expect(storage.opfs.originBroken).toBe(false)
+    expect((await ensureStorageRoot(CONTEXT)).disks).toMatch(SUFFIXED)
+  },
+)
+
+test("repeated stale listings never turn into a request to clear working storage", async () => {
+  let lists = 0
+  storage.hooks.onList = () => {
+    if (++lists % 2 === 0) return
+    storage.opfs.clearBucket()
+    storage.opfs.addDirectory("new-page")
+  }
+  for (let round = 0; round < 3; round++) {
+    const failed = await ensureStorageRoot(CONTEXT).catch((error: unknown) => error)
+    expect(failed).toMatchObject({ code: VfsErrorCode.IoError })
+    expect(await directories()).toEqual(["new-page"])
+    expect(storage.opfs.originBroken).toBe(false)
+  }
+  expect(lists).toBe(6)
 })
 
-test("a broken site is reported, until another page clears it", async () => {
-  const old = storage.opfs.handle()
-  const breakSite = async () => {
-    storage.opfs.clearBucket()
-    await old.getDirectoryHandle("stale", { create: true }).catch(() => {})
-    expect(storage.opfs.originBroken).toBe(true)
+test("a broken site is reported from the failed listing alone", async () => {
+  await breakOrigin(storage)
+  let lists = 0
+  storage.hooks.onList = () => {
+    lists++
   }
-  await breakSite()
   for (const find of [findStorageRoot, ensureStorageRoot])
-    expect(await find(CONTEXT).catch((error: unknown) => error)).toMatchObject({
+    await expect(find(CONTEXT)).rejects.toMatchObject({
       code: VfsErrorCode.StorageRestartRequired,
       detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
     })
+  expect(lists).toBe(2)
+})
 
-  // The first listing finds it broken. Before the next one, another page cleared the site.
-  beforeListing(2, () => storage.opfs.clearBucket())
+test("a repair before the root comparison leaves the next open usable", async () => {
+  await breakOrigin(storage)
+  let calls = 0
+  storage.setGetDirectory(async () => {
+    if (++calls === 2) storage.opfs.clearBucket()
+    return storage.opfs.handle()
+  })
+  await expect(ensureStorageRoot(CONTEXT)).rejects.toMatchObject({ code: VfsErrorCode.IoError })
   expect((await ensureStorageRoot(CONTEXT)).disks).toMatch(SUFFIXED)
 })
 
-test("a site where a listing works and every create fails is reported too", async () => {
+test("an inconclusive comparison preserves the original I/O failure", async () => {
+  await breakOrigin(storage)
+  let calls = 0
+  storage.setGetDirectory(async () => {
+    if (++calls > 1) throw new DOMException("cannot check", "SecurityError")
+    return storage.opfs.handle()
+  })
+  await expect(findStorageRoot(CONTEXT)).rejects.toMatchObject({
+    code: VfsErrorCode.IoError,
+    detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
+  })
+})
+
+test("a refused create after a successful listing does not diagnose the site", async () => {
   let refused = 0
   storage.hooks.onGetDirectory = (_, create) => {
     if (!create) return
     refused += 1
     throw new DOMException("the disk failed", "InvalidStateError")
   }
-  const error = await ensureStorageRoot(CONTEXT).catch((reason: unknown) => reason)
-  expect(error).toMatchObject({
-    code: VfsErrorCode.StorageRestartRequired,
+  await expect(ensureStorageRoot(CONTEXT)).rejects.toMatchObject({
+    code: VfsErrorCode.IoError,
     detail: { name: "InvalidStateError", message: "the disk failed" },
   })
-  expect(refused).toBe(3)
+  expect(refused).toBe(1)
+})
+
+test("a failed removal never probes or cleans up through the invalid root", async () => {
+  const other = `${DISKFS_OPFS_ROOT}-other`
+  storage.opfs.addDirectory(other)
+  let failed = false
+  const lookups: string[] = []
+  storage.hooks.onRemoveEntry = (path) => {
+    if (path !== other) return
+    failed = true
+    throw new DOMException("cleared during removal", "InvalidStateError")
+  }
+  storage.hooks.onGetDirectory = (path) => {
+    if (failed) lookups.push(path)
+  }
+  storage.hooks.onList = (path) => {
+    if (failed) lookups.push(path)
+  }
+  await expect(ensureStorageRoot(CONTEXT)).rejects.toMatchObject({ code: VfsErrorCode.IoError })
+  expect(failed).toBe(true)
+  expect(lookups).toEqual([])
+  storage.hooks.onRemoveEntry = undefined
+  const elected = await ensureStorageRoot(CONTEXT)
+  expect(await directories()).toEqual([elected.disks])
 })
 
 test("a candidate its page marks while another page removes it is the root", async () => {

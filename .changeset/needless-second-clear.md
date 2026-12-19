@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-`STORAGE_RESTART_REQUIRED` is now reported only when the browser's storage for the site is really broken. A page that was looking for its storage while the site's data was cleared could report it although the site worked, and an app that answered by clearing the data again would have deleted what a new page had saved.
+Waffle now checks whether a failed OPFS root listing used the current storage bucket. A stale or unverified root gives an I/O error, so you can retry the open with fresh handles. Never clear site data automatically in response to `STORAGE_RESTART_REQUIRED`. Another tab may already have saved new files.
