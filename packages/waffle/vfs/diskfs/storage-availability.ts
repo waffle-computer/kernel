@@ -71,15 +71,6 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
-interface ListedDirectory {
-  entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
-}
-
-/** Every entry of `dir`, with its name. */
-export function listed(dir: FileSystemDirectoryHandle): ReturnType<ListedDirectory["entries"]> {
-  return (dir as unknown as ListedDirectory).entries()
-}
-
 function isInvalidState(error: unknown): boolean {
   return domErrorName(error) === "InvalidStateError"
 }
@@ -132,6 +123,23 @@ function brokenStorage(error: unknown, path: string): VfsError {
       "the browser's storage for this site fails until the site's data is cleared again",
     { detail },
   )
+}
+
+/** An entry of an OPFS directory. */
+export type OpfsEntry = Pick<FileSystemHandle, "kind" | "name">
+
+/**
+ * The listing part of an OPFS directory handle. Not `entries()`, nor the handle's own iterator,
+ * which is the same: WebKit 27.2 can crash the whole page when a Worker stops while it waits for
+ * one of their results, including on a reload or navigation.
+ */
+export interface ListedDirectory {
+  values(): AsyncIterable<OpfsEntry>
+}
+
+/** Every entry of `dir`. */
+export function listed(dir: FileSystemDirectoryHandle): AsyncIterable<OpfsEntry> {
+  return (dir as unknown as ListedDirectory).values()
 }
 
 /** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */

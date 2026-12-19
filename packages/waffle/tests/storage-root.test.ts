@@ -26,7 +26,7 @@ afterEach(() => storage.retire())
 
 async function directories(): Promise<string[]> {
   const names: string[] = []
-  for await (const [name] of storage.opfs.entries()) names.push(name)
+  for await (const { name } of storage.opfs.values()) names.push(name)
   return names.toSorted()
 }
 
@@ -254,10 +254,10 @@ test("a page that uses storage without a suffix stops a stalled election from hi
   const stalled = Promise.withResolvers<void>()
   const listed = Promise.withResolvers<void>()
   let lists = 0
-  const { entries } = FakeOpfsDirectory.prototype
+  const { values } = FakeOpfsDirectory.prototype
   // The election's second listing is done, and its answer waits.
-  FakeOpfsDirectory.prototype.entries = async function* () {
-    const found = await Array.fromAsync(entries.call(this))
+  FakeOpfsDirectory.prototype.values = async function* () {
+    const found = await Array.fromAsync(values.call(this))
     lists += 1
     if (lists === 2) {
       listed.resolve()
@@ -276,7 +276,7 @@ test("a page that uses storage without a suffix stops a stalled election from hi
     expect(await directories()).toEqual([DISKFS_OPFS_ROOT])
   } finally {
     stalled.resolve()
-    FakeOpfsDirectory.prototype.entries = entries
+    FakeOpfsDirectory.prototype.values = values
   }
 })
 

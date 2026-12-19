@@ -20,6 +20,7 @@ import {
   StorageParkPolicy,
   type PageLifecycleSource,
 } from "../vfs/ownership/page-lifecycle.js"
+import { listed } from "../vfs/diskfs/storage-availability.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
@@ -215,10 +216,8 @@ async function physicalBytes(workspace: string): Promise<number> {
   const dir = await opfsVolumeDirectory(workspace)
   if (!dir) throw new Error(`No OPFS volume for ${workspace}`)
   let total = 0
-  for await (const handle of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    if (handle[1].kind === "file") {
-      total += (await (handle[1] as FileSystemFileHandle).getFile()).size
-    }
+  for await (const { kind, name } of listed(dir)) {
+    if (kind === "file") total += (await (await dir.getFileHandle(name)).getFile()).size
   }
   return total
 }
@@ -483,8 +482,8 @@ async function raceReplacements(filesystem: SharedFilesystem): Promise<void> {
 /** The names in an OPFS directory, sorted, with a trailing slash on directories. */
 async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
   const names: string[] = []
-  for await (const [name, handle] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    names.push(handle.kind === "directory" ? `${name}/` : name)
+  for await (const { kind, name } of listed(dir)) {
+    names.push(kind === "directory" ? `${name}/` : name)
   }
   names.sort()
   return names

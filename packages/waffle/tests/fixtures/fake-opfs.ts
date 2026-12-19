@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { OpfsEntry } from "../../vfs/diskfs/storage-availability.js"
 
 /**
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
- * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
+ * `getFile()`, `values()`, recursive `removeEntry()`, and exclusive synchronous access handles
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
  * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
  * `isSameEntry` compares paths, and a file handle's `getFile()` reads whatever file its path
@@ -438,10 +439,11 @@ export class FakeOpfsDirectory {
   }
 
   /**
-   * A listing. Through a root from before a clear, Chromium answers `InvalidStateError` instead of
-   * `NotFoundError` once a page used OPFS again, and the site works all the same.
+   * The only listing here. `entries()` and iterating the handle itself can crash a page in WebKit:
+   * see `ListedDirectory`. Through a root from before a clear, Chromium answers `InvalidStateError`
+   * instead of `NotFoundError` once a page used OPFS again, and the site works all the same.
    */
-  async *entries(): AsyncIterableIterator<[string, { readonly kind: "file" | "directory" }]> {
+  async *values(): AsyncIterableIterator<OpfsEntry> {
     this.hooks.onList?.(this.prefix)
     const stale = this !== this.root && this.bucket !== this.root.bucket
     if (stale && this.prefix === "" && this.root.reopened && !this.root.severs)
@@ -450,10 +452,10 @@ export class FakeOpfsDirectory {
     if (this.root.broken) throw brokenOriginError()
     this.root.reopened = true
     for (const name of this.directories.keys()) {
-      yield [name, { kind: "directory" }]
+      yield { name, kind: "directory" }
     }
     for (const name of this.files.keys()) {
-      yield [name, { kind: "file" }]
+      yield { name, kind: "file" }
     }
   }
 }

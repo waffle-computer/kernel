@@ -201,7 +201,7 @@ interface FoundRoots {
 
 async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
   const names = new Set<string>()
-  for await (const [name, { kind }] of listed(opfs)) {
+  for await (const { name, kind } of listed(opfs)) {
     if (kind === DIRECTORY_HANDLE) names.add(name)
   }
   return {
@@ -306,8 +306,8 @@ async function removeCandidate(
  */
 async function lostMark(opfs: FileSystemDirectoryHandle, name: string): Promise<boolean> {
   let holdsSomething = false
-  for await (const [child] of listed(await opfs.getDirectoryHandle(name))) {
-    if (child === STORAGE_ROOT_MARK) return false
+  for await (const child of listed(await opfs.getDirectoryHandle(name))) {
+    if (child.name === STORAGE_ROOT_MARK) return false
     holdsSomething = true
   }
   return holdsSomething
