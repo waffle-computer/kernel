@@ -7,6 +7,7 @@ import {
 import type { LaunchedTicket, Ticket } from "../../../memory/reservations.js"
 import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
+import { attemptEach } from "../../../proc/worker-broker.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
 import { IMAGE_PRELOAD, type ImagePreload } from "../../worker/preload.js"
 import type { RuntimeWorkerMessage } from "../../worker.js"
@@ -29,12 +30,12 @@ type Answer = Extract<
 /** A host such as Node returns a promise from `terminate()`. It can stay pending for good. */
 function endWorker(
   worker: Worker,
-  exit: WorkerExitObserver,
+  exit: WorkerExitObserver | undefined,
   report: (error: unknown) => void,
 ): void {
   try {
     const stopped: unknown = worker.terminate()
-    exit.expectIdleExit(stopped)
+    exit?.expectIdleExit(stopped)
     void Promise.resolve(stopped).catch(report)
   } catch (error) {
     report(error)
@@ -54,13 +55,13 @@ function settleOnExit(exit: WorkerExitObserver, charge: LaunchedTicket): Promise
 /**
  * The Worker an `exec` starts before it gives up the old program. It holds the new program's memory
  * and knows nothing else about the process. This object alone owns the Worker, its exit proof and
- * the ledger's charge, until an image takes over all three. The charge counts as launched from the
- * start, so a launch that fails can't return it: only the Worker's exit does.
+ * the ledger's charge, until an image takes over all three. Admission can roll back until the post.
+ * Even a throwing post may have delivered the module, so only exit proof returns the charge then.
  */
 export class PreloadedImage implements PreloadedProgram {
   readonly #answered = Promise.withResolvers<void>()
   readonly #exit = new WorkerExitObserver()
-  readonly #limit: ReturnType<typeof setTimeout>
+  readonly #limit?: ReturnType<typeof setTimeout>
   readonly #charge: LaunchedTicket
   #failure?: { readonly error: unknown }
   #stopping?: Promise<void>
@@ -73,16 +74,40 @@ export class PreloadedImage implements PreloadedProgram {
     private readonly report: (error: unknown) => void,
     answerMs = ANSWER_MS,
   ) {
-    this.#charge = ticket.launched()
+    let request: ImagePreload
+    try {
+      request = this.#prepare()
+      this.#limit = setTimeout(
+        () =>
+          this.#fail(
+            new ProcessError(ProcessErrno.IO, "the new program's Worker did not start in time"),
+          ),
+        answerMs,
+      )
+      this.#charge = ticket.launched()
+    } catch (error) {
+      // No module left the page. WorkerAdmissions aborts the ticket when we rethrow.
+      clearTimeout(this.#limit)
+      const failures = attemptEach([
+        () => this.#exit.cancel(),
+        () => (worker.onmessage = null),
+        () => (worker.onerror = null),
+      ])
+      endWorker(worker, undefined, report)
+      for (const failure of failures) report(failure)
+      throw error
+    }
+    try {
+      worker.postMessage(request)
+    } catch (error) {
+      this.#fail(error)
+    }
+  }
+
+  #prepare(): ImagePreload {
+    const { worker, module } = this
     // An exec that was withdrawn looks at the answer only when it asks again, if it does.
     this.#answered.promise.catch(() => {})
-    this.#limit = setTimeout(
-      () =>
-        this.#fail(
-          new ProcessError(ProcessErrno.IO, "the new program's Worker did not start in time"),
-        ),
-      answerMs,
-    )
     this.#exit.watchClose(worker)
     PreloadedImage.#watchExit(this.#exit, new WeakRef(this))
     worker.onmessage = ({ data }: MessageEvent<Answer>) => this.#receive(data)
@@ -95,15 +120,10 @@ export class PreloadedImage implements PreloadedProgram {
       )
     }
     const locks = bunWorkers ? undefined : lifetimeLocks()
-    const request: ImagePreload = {
+    return {
       type: IMAGE_PRELOAD,
       module,
       ...(locks ? { lifetime: this.#exit.armLifetime(locks) } : {}),
-    }
-    try {
-      worker.postMessage(request)
-    } catch (error) {
-      this.#fail(error)
     }
   }
 

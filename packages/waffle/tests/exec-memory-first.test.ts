@@ -90,7 +90,24 @@ const exits = (code: number) =>
       (func (export "_start") (call $proc_exit (i32.const ${code}))))`,
   )
 
-const cleanup: (() => Promise<void>)[] = []
+const cleanup: (() => void | Promise<void>)[] = []
+
+function holdStop(worker: HeldPreloadWorker) {
+  const stop = Promise.withResolvers<void>()
+  worker.holdStop = stop.promise
+  cleanup.push(stop.resolve)
+  return stop
+}
+
+class ObservedImages extends KeptImages {
+  readonly retry = Promise.withResolvers<void>()
+
+  override released(): Promise<void> {
+    this.retry.resolve()
+    return super.released()
+  }
+}
+
 let reports: ReturnType<typeof spyOn<Console, "error">>
 beforeEach(() => {
   reports = spyOn(console, "error")
@@ -271,16 +288,19 @@ test("a Worker that ends before it answers is EIO at once", async () => {
 }, 30_000)
 
 test("the exec after an EINTR waits until the old Worker has stopped", async () => {
-  const released = spyOn(KeptImages.prototype, "released")
-  cleanup.push(async () => released.mockRestore())
-  const { child, worker, returned, stoppedBefore, again, exit, started } = await waitingExec()
-  const stop = Promise.withResolvers<void>()
-  worker.holdStop = stop.promise
+  const { runtime, child, worker, returned, stoppedBefore, again, exit, started } =
+    await waitingExec()
+  const supervisor = await (await runtime.processes()).ready()
+  const caller = Array.from(supervisor.table.values()).find((record) => record.replacement)
+  if (!caller || caller.keptImages) throw new Error("expected the first exec to be pending")
+  const images = new ObservedImages()
+  caller.keptImages = images
+  const stop = holdStop(worker)
   await child.signal(Signal.SIGINT)
   expect(await returned()).toBe(EINTR)
   await again()
   // From here on, only the old Worker's stop lets the second one start.
-  await until(() => released.mock.calls.length > 0, "the next exec to wait")
+  await images.retry.promise
   stop.resolve()
   const second = await started(2)
   expect(stoppedBefore).toEqual([[], [true]])
@@ -290,8 +310,7 @@ test("the exec after an EINTR waits until the old Worker has stopped", async () 
 
 test("a Worker that won't stop keeps its charge, but holds up neither exec nor exit", async () => {
   const { child, worker, returned, started, again, exit, targetCharges } = await waitingExec()
-  const stop = Promise.withResolvers<void>()
-  worker.holdStop = stop.promise
+  const stop = holdStop(worker)
   await child.signal(Signal.SIGINT)
   expect(await returned()).toBe(EINTR)
   await again()
@@ -307,8 +326,7 @@ test("a Worker that won't stop keeps its charge, but holds up neither exec nor e
 
 test("a refusal reaches the caller although the Worker won't stop", async () => {
   const { worker, returned, targetCharges } = await waitingExec()
-  const stop = Promise.withResolvers<void>()
-  worker.holdStop = stop.promise
+  const stop = holdStop(worker)
   worker.refuse(ENOMEM)
   expect(await returned()).toBe(ENOMEM)
   expect([worker.stopped, targetCharges()]).toEqual([false, 1])
@@ -318,8 +336,7 @@ test("a refusal reaches the caller although the Worker won't stop", async () => 
 
 test("a launch that fails before it has the Worker leaves the charge until the Worker ends", async () => {
   const { worker, notifications, exit, targetCharges } = await waitingExec()
-  const stop = Promise.withResolvers<void>()
-  worker.holdStop = stop.promise
+  const stop = holdStop(worker)
   notifications.refused = true
   worker.go()
   expect(await exit()).toMatchObject({ kind: "signaled", code: Signal.SIGKILL })
