@@ -99,8 +99,9 @@ The page calls `binding.commit(ticket)` once per ticket it wants to publish. The
 after publication. With `mailbox` it also resolves on replacement or once the frame is valid and
 a newer frame has been staged, even on a hidden page or if the newer frame is gone.
 The compositor can then release the buffer, answer frame callbacks and commit the next frame.
-Failure, abandonment and cancellation reject only a pending commit. An early success stands
-even if publication fails or the window is unmapped.
+If a held frame fails, is abandoned or is cancelled, the binding rejects its commit,
+even if the compositor sends it later. An early success stands even if publication fails
+or the window is unmapped.
 
 The worker keeps the previous visible size and image until a page frame tick finds both
 the ready image and its matching commit. Direct frames already have page authorization and can
