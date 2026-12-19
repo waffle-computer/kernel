@@ -12,7 +12,7 @@ import {
 } from "../../memory/reservations.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
 import type { SharedGuestImages } from "./image-records.js"
-import type { PreloadedImage } from "./preloaded-image.js"
+import type { PreloadedImage } from "./exec/preloaded-image.js"
 import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { retainGraphicsControls } from "./graphics-launch.js"

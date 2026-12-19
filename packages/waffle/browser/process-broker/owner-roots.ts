@@ -1,4 +1,4 @@
-import type { TtySourceImage } from "./exec-staging.js"
+import type { TtySourceImage } from "./exec/staging.js"
 import { bytes } from "../../memory/reservations.js"
 import { controlLoad } from "../../proc/control.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"

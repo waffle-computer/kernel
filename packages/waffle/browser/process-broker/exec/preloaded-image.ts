@@ -1,17 +1,16 @@
-import { EIO } from "../../core/control/errno.js"
-import { lifetimeLocks } from "../../core/lifetime.js"
+import { lifetimeLocks } from "../../../core/lifetime.js"
 import {
   bunWorkers,
   WorkerLifetimeType,
   type WorkerLifetimeReply,
-} from "../../core/worker-exit-lock.js"
-import type { Ticket } from "../../memory/reservations.js"
-import type { PreloadedProgram } from "../../proc/supervisor/kept-images.js"
-import { ProcessErrno, ProcessError } from "../../proc/types.js"
-import { WorkerMessageType } from "../worker/message-types.js"
-import { IMAGE_PRELOAD, type ImagePreload } from "../worker/preload.js"
-import type { RuntimeWorkerMessage } from "../worker.js"
-import { WorkerExitObserver } from "./worker-image.js"
+} from "../../../core/worker-exit-lock.js"
+import type { Ticket } from "../../../memory/reservations.js"
+import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
+import { ProcessErrno, ProcessError } from "../../../proc/types.js"
+import { WorkerMessageType } from "../../worker/message-types.js"
+import { IMAGE_PRELOAD, type ImagePreload } from "../../worker/preload.js"
+import type { RuntimeWorkerMessage } from "../../worker.js"
+import { WorkerExitObserver } from "../worker-image.js"
 
 /** A Worker that has not answered by now never will. It loads its script and the module's memory. */
 const ANSWER_MS = 60_000
@@ -48,7 +47,10 @@ export class PreloadedImage implements PreloadedProgram {
     // An exec that was withdrawn looks at the answer only when it asks again, if it does.
     this.ready.catch(() => {})
     this.#limit = setTimeout(
-      () => this.#fail(new ProcessError(EIO, "the new program's Worker did not start in time")),
+      () =>
+        this.#fail(
+          new ProcessError(ProcessErrno.IO, "the new program's Worker did not start in time"),
+        ),
       answerMs,
     )
     this.#exit.watchClose(worker)
@@ -56,7 +58,9 @@ export class PreloadedImage implements PreloadedProgram {
     worker.onerror = (event) => {
       event.preventDefault()
       this.#fail(
-        new ProcessError(EIO, "the new program's Worker failed to start", { cause: event.error }),
+        new ProcessError(ProcessErrno.IO, "the new program's Worker failed to start", {
+          cause: event.error,
+        }),
       )
     }
     const locks = bunWorkers ? undefined : lifetimeLocks()

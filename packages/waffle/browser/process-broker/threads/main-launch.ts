@@ -30,7 +30,7 @@ import { preview1Launch } from "../../../programs/preview1.js"
 import type { GraphicsConnection } from "../../display/protocol.js"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
-import type { PreloadedImage } from "../preloaded-image.js"
+import type { PreloadedImage } from "../exec/preloaded-image.js"
 import type { ProcessImages } from "../process-images.js"
 import {
   AttachmentName,

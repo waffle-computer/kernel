@@ -1,7 +1,11 @@
 import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
-import type { RuntimeWorkerRequest } from "./contracts.js"
+import type { RuntimeWorkerHost, RuntimeWorkerRequest } from "./contracts.js"
+import { holdGuest } from "./held-guest.js"
+import { captureWorkerHost } from "./host-hooks.js"
+import { WorkerMessageType } from "./message-types.js"
+import type { ImagePreload } from "./preload.js"
 import type { SupervisedWaitImage } from "./supervised-waits.js"
 
 /**
@@ -28,7 +32,7 @@ let preloadedModules:
  * here so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
  * `shared` says whether its image will be a threaded one.
  */
-export function startPreload(
+function startPreload(
   lifetime: RuntimeWorkerRequest["lifetime"],
   send: (reply: WorkerLifetimeReply) => void,
   shared: boolean,
@@ -38,6 +42,27 @@ export function startPreload(
 ): void {
   preloadedLifetime = startWorkerLifetime(lifetime, send)
   preloadedModules = { shared, loading: loadModules(shared) }
+}
+
+/** The entry has no process or allocation grant until its bootstrap arrives. */
+export function preloadThread(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  loadModules: (
+    shared: boolean,
+  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreload(lifetime, postToHost, true, loadModules)
+}
+
+/**
+ * Give the program of an `exec` its memory while the old one can still carry on. The bootstrap that
+ * follows enters this instance.
+ */
+export function preloadImage({ lifetime, module }: ImagePreload): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreload(lifetime, postToHost, false)
+  postToHost({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
 }
 
 export function takeLifetimeReady(

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { PreloadedImage } from "../browser/process-broker/preloaded-image.js"
+import { PreloadedImage } from "../browser/process-broker/exec/preloaded-image.js"
 import { enterHeldGuest, holdGuest } from "../browser/worker/held-guest.js"
 import { EINTR, EIO, ENOMEM } from "../core/control/errno.js"
 import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"

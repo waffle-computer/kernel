@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { ExecStaging } from "../../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../../browser/process-broker/exec/staging.js"
 import type { SharedFilesystem } from "../../browser/shared-fs.js"
 import { LaneKernel } from "../../proc/owner/kernel-lane.js"
 import type { StageContextResult } from "../../vfs/kernel/process-table.js"

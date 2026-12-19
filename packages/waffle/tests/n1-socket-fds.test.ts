@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SOCKET_DROP_SEQUENCE_BYTES } from "../browser/net/socket-drop-fence.js"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   DescriptorTable,

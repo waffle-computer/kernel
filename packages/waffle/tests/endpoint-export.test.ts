@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { EAGAIN } from "../core/control/errno.js"
 import { ProcessErrno } from "../core/control/errors.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
