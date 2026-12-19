@@ -3,6 +3,7 @@ import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { RUNTIME_FD_BASE } from "../core/fd-numbering.js"
 import { EAGAIN, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
+import { resourceOfdId, shareDirectoryOfd } from "../core/open-file.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import {
   RIGHT_FD_FDSTAT_SET_FLAGS,
@@ -27,6 +28,7 @@ import {
   splitSpawnResources,
 } from "../proc/owner/attachment.js"
 import { exportExactSpawnBindings } from "../proc/owner/exact-bindings.js"
+import { finalizeForkSnapshot } from "../proc/owner/exact-stage.js"
 import { reserveForkChild } from "../proc/owner/fork.js"
 import type { LaneKernel } from "../proc/owner/kernel-lane.js"
 import {
@@ -70,6 +72,7 @@ import {
 } from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 import { createKernelEnv, type KernelEnv } from "./helpers/authority-kernel-env.js"
+import { createTestVfsIdentity } from "./vfs-test-fs.js"
 
 const PARENT = 50
 const CHILD = 51
@@ -602,7 +605,9 @@ test("matches surviving host attachments by incarnation and description while di
 
   const survivingHostToken = { customHostSink: "alive" }
   const staleHostToken = { customHostSink: "stale" }
-  const dirCursorSab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+  const identity = createTestVfsIdentity()
+  const directory = { kind: NodeKinds.DIRECTORY, handle: dirFd }
+  const dirCursorSab = shareDirectoryOfd(directory, identity)
   const ttyAFdflagsSab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   const synthAOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
   const siblingSynthOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
@@ -779,6 +784,12 @@ test("matches surviving host attachments by incarnation and description while di
   expect(tokenFor(dirFd).token.ofd).toBe(dirCursorSab)
   expect(tokenFor(15).token.ofd).toBe(dirCursorSab)
   expect(tokenFor(15).token.kernelFd).toBe(15)
+  const codec = createFilesystemDescriptorCodec(identity)
+  for (const fd of [dirFd, 15]) {
+    const { resource } = codec.import(tokenFor(fd).token, childUnit.pid)
+    if (resource.kind !== NodeKinds.DIRECTORY) throw new Error("expected a directory")
+    expect(resourceOfdId(resource)).toBe(resourceOfdId(directory))
+  }
   // Matched TTY keeps reserve-time fdflags SAB; sibling-opened TTY gets fresh transfer + NONBLOCK.
   expect(tokenFor(ttyAFd).token.fdflags).toBe(ttyAFdflagsSab)
   expect(tokenFor(ttyBFd).binding.cloexec).toBe(true)
@@ -794,6 +805,74 @@ test("matches surviving host attachments by incarnation and description while di
   expect(tokenFor(termFd).token).toEqual({ kind: "web-terminal", target: 1 })
 
   await releasePreparedResources(prepared, true, ContextRelease.STAGE, snapshotHost(kernel))
+})
+
+async function forkDirectory(stale = false) {
+  const { source, parent, kernel } = await createSnapshotEnv()
+  const options = { access: "read", directory: true } as const
+  const fd = await parent.open("/", options)
+  const incarnation = source.fds.require(fd).slotIncarnation
+  if (stale) {
+    await parent.closeFd(fd)
+    expect(await parent.open("/", options)).toBe(fd)
+    expect(source.fds.require(fd).slotIncarnation).not.toBe(incarnation)
+  }
+  await parent.dup2(fd, 15)
+  const staged = await kernel.stageContext({
+    parentContextKey: PARENT,
+    childContextKey: CHILD,
+    task: FORK_TASK,
+    ...FORK_SNAPSHOT,
+  })
+  const { resources, bindings } = finalizeForkSnapshot(
+    [
+      {
+        fd,
+        reference: 0,
+        sourceSlot: { fd, incarnation },
+        rightsBase: RIGHT_PATH_OPEN,
+        rightsInheriting: 0n,
+      },
+    ],
+    [{ kind: ResourceKind.VFS, resource: NodeKinds.DIRECTORY, kernelFd: fd }],
+    staged,
+  )
+  return (attachment?: SpawnAttachment) =>
+    joinSpawnResources(
+      resources as CommittedResource[],
+      attachment,
+      () => {
+        throw new Error("unexpected pipe bind")
+      },
+      bindings,
+    )
+}
+
+const invalidDirectories: [string, SpawnAttachment | undefined][] = [
+  ["absent attachment", undefined],
+  ["absent entry", { entries: [null] }],
+  ["wrong entry kind", { entries: [{ kind: ResourceKind.PLAIN, token: null }] }],
+  ["missing OFD cell", { entries: [{ kind: ResourceKind.VFS }] }],
+  [
+    "short OFD cell",
+    {
+      entries: [
+        { kind: ResourceKind.VFS, ofd: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT) },
+      ],
+    },
+  ],
+]
+test.each(invalidDirectories)("a matched fork directory rejects %s", async (_label, attachment) => {
+  const join = await forkDirectory()
+  expect(() => join(attachment)).toThrow(expect.objectContaining({ errno: ProcessErrno.INVAL }))
+})
+
+test("a replacement directory and its alias ignore the stale attachment", async () => {
+  const join = await forkDirectory(true)
+  const tokens = join({ entries: [null] })
+  expect(tokens).toEqual(
+    [0, 15].map((kernelFd) => ({ kind: "filesystem", resource: NodeKinds.DIRECTORY, kernelFd })),
+  )
 })
 
 async function verifyUnrepresentableRollback(lanes: RelayLanes) {

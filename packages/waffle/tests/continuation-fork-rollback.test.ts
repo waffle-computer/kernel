@@ -20,6 +20,7 @@ import {
   WORD_ERRNO,
   WORD_FRAME_LEN,
   WORD_OPCODE,
+  WORD_REPLY_FLAGS,
   WORD_RES_LO,
   WORD_STATE,
 } from "../vfs/transport/lane-layout.js"
@@ -39,6 +40,7 @@ afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!()
 })
 
+const FIRST_REPLY = 0
 const LAST = RUNTIME_FD_BASE - 1
 const WireFault = {
   KEY: "wrong echo",
@@ -108,11 +110,12 @@ function injection(fault: Fault, cut: number) {
     if (step === FORK_PART_DECODED) parts++
     if (parts !== cut) return
     const between = fault === Fault.DEADLINE || fault === Fault.RETIRE
-    if (!between && op !== AuthorityOpcode.COLLECT_FORK) return
+    const target =
+      cut === FIRST_REPLY ? AuthorityOpcode.STAGE_CONTEXT : AuthorityOpcode.COLLECT_FORK
+    if (!between && op !== target) return
     if (between && step !== FORK_PART_DECODED) return
     if (!between && step !== (fault === Fault.LOST ? "publishing" : "waiting")) return
     injected = true
-    if (fault === Fault.RELEASE) paused.resolve()
     if (
       between ||
       fault === Fault.LOST ||
@@ -124,7 +127,12 @@ function injection(fault: Fault, cut: number) {
       return resume.promise
     }
     await eventually(() => Atomics.load(ctrl, WORD_STATE), LaneState.DONE)
-    corrupt(fault, ctrl)
+    if (fault === Fault.RELEASE) {
+      paused.resolve()
+      await resume.promise
+    }
+    if (cut === FIRST_REPLY) Atomics.store(ctrl, WORD_REPLY_FLAGS, 0)
+    else corrupt(fault, ctrl)
   }
   return { barrier, paused: paused.promise, resume: resume.resolve, retirements, fences }
 }
@@ -294,6 +302,7 @@ async function verifyFailure(fault: Fault, cut: number) {
   if (fault === Fault.RELEASE) {
     await probe.paused
     await pipe.afterHold()
+    probe.resume()
   }
   await pipe.retiring
   hidden(f)
@@ -311,7 +320,17 @@ async function verifyFailure(fault: Fault, cut: number) {
   if (fault === Fault.RELEASE) {
     await eventually(() => owner.diagnostics().length, 1)
     hidden(f)
-    expect(ticket.rollbacks[0]).toMatchObject({ errno: EIO })
+    const primary =
+      cut === FIRST_REPLY ? "Unexpected STAGE_CONTEXT reply flags" : "COLLECT_FORK failed"
+    expect(ticket.rollbacks).toHaveLength(1)
+    expect(ticket.rollbacks[0]).toMatchObject({ errno: EIO, message: primary })
+    expect(owner.diagnostics()[0]).toMatchObject({
+      primary: expect.stringContaining(primary),
+      cleanup: expect.stringContaining("RETIRE_CONTEXT failed"),
+    })
+    expect(probe.retirements).toEqual([contextKey])
+    expect(probe.fences).toEqual([contextKey])
+    expect(pipe.retired.toSorted()).toEqual(pipe.acquired.toSorted())
     await expect(pipe.table.retireStagedContext(contextKey)).rejects.toThrow()
     return
   }
@@ -373,6 +392,9 @@ async function verifyLoss(fault: Fault, cut: number) {
   expect(retry.forkSlots).toHaveLength(RUNTIME_FD_BASE)
   await fresh.kernel.retireStagedContext(key)
 }
+
+test("an invalid first fork reply and failed release keep both causes", () =>
+  verifyFailure(Fault.RELEASE, FIRST_REPLY))
 
 for (const cut of [1, 2]) {
   for (const fault of Object.values(Fault)) {

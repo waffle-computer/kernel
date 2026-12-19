@@ -291,28 +291,53 @@ export class LaneKernel {
         if (!pending) return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
         return { wait: this.registerStage(childContextKey, pending(childContextKey)) }
       }
+      const forkRequest = flags & StageContextFlagBit.FORK_SNAPSHOT
+      if (forkRequest | replyFlags) {
+        if (!forkRequest || (replyFlags & ReplyFlagBit.FORK_SNAPSHOT) === 0)
+          return { failure: kernelError(Errno.EIO, "Unexpected STAGE_CONTEXT reply flags") }
+        return { wait: this.collectFork(reply, childContextKey, options.forkSignal) }
+      }
       try {
-        const forkRequest = flags & StageContextFlagBit.FORK_SNAPSHOT
-        if (forkRequest | replyFlags) {
-          if (!forkRequest || (replyFlags & ReplyFlagBit.FORK_SNAPSHOT) === 0)
-            throw kernelError(Errno.EIO, "Unexpected STAGE_CONTEXT reply flags")
-          // Decode outside the completed turn. The owner cannot receive a partial table.
-          return {
-            wait: this.tail.then(() =>
-              this.collectFork(reply, childContextKey, options.forkSignal),
-            ),
-          }
-        }
         return stageResult(reply, childContextKey)
       } catch (failure) {
         return { failure }
       }
     })
-    if ("failure" in stage) {
-      await this.retireStagedContext(childContextKey)
-      throw stage.failure
-    }
+    if ("failure" in stage)
+      return this.rejectStage(childContextKey, stage.failure, options.forkSnapshot)
     return "wait" in stage ? stage.wait : stage
+  }
+
+  private async rejectStage(
+    key: ContextKey,
+    failure: unknown,
+    forkSnapshot?: boolean,
+  ): Promise<never> {
+    try {
+      await this.retireStagedContext(key)
+    } catch (cleanup) {
+      // A fork's allocation fence joins the failed release on the tombstone and reports it separately.
+      if (!forkSnapshot) throw cleanup
+    }
+    throw failure
+  }
+
+  private async readForkPart(key: bigint, start: number, signal?: AbortSignal) {
+    const reply = await this.turn(() => {
+      signal?.throwIfAborted()
+      return this.call(AuthorityOpcode.COLLECT_FORK, {
+        flags: 0,
+        arg0: key,
+        arg1: BigInt(start),
+        arg2: 0n,
+        readReply: ReplyRead.BYTES,
+      })
+    })
+    // Even an unpublished continuation follows a successful STAGE_CONTEXT.
+    if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
+    if (reply.errno) throw kernelError(reply.errno, "COLLECT_FORK failed")
+    if (reply.res !== key) throw kernelError(Errno.EIO, "Unexpected collected context key")
+    return reply
   }
 
   private async collectFork(
@@ -320,6 +345,8 @@ export class LaneKernel {
     childContextKey: ContextKey,
     signal?: AbortSignal,
   ): Promise<StageContextResult> {
+    // Leave the first turn before decoding or queueing a continuation or retirement.
+    await this.tail
     const key = encodeContextKey(childContextKey)
     const forkSlots: StageForkSlot[] = []
     try {
@@ -327,20 +354,7 @@ export class LaneKernel {
       while (forkSlots.length < total) {
         await this.barrier?.(FORK_PART_DECODED)
         signal?.throwIfAborted()
-        const reply = await this.turn(() => {
-          signal?.throwIfAborted()
-          return this.call(AuthorityOpcode.COLLECT_FORK, {
-            flags: 0,
-            arg0: key,
-            arg1: BigInt(forkSlots.length),
-            arg2: 0n,
-            readReply: ReplyRead.BYTES,
-          })
-        })
-        // Even an unpublished continuation follows a successful STAGE_CONTEXT.
-        if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
-        if (reply.errno) throw kernelError(reply.errno, "COLLECT_FORK failed")
-        if (reply.res !== key) throw kernelError(Errno.EIO, "Unexpected collected context key")
+        const reply = await this.readForkPart(key, forkSlots.length, signal)
         signal?.throwIfAborted()
         decodeForkPart(reply.bytes, reply.flags ?? 0, forkSlots, total)
       }
@@ -353,9 +367,7 @@ export class LaneKernel {
         ...(stagedCwd === undefined ? {} : { stagedCwd }),
       }
     } catch (failure) {
-      // The independent fork fence joins a failed release on the tombstone.
-      await this.retireStagedContext(childContextKey).catch(() => {})
-      throw failure
+      return this.rejectStage(childContextKey, failure, true)
     }
   }
 

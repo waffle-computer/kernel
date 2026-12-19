@@ -3,6 +3,7 @@ import {
   type CellPublisher,
   type DescriptionCell,
 } from "../../core/relay/description-cell.js"
+import { DIRECTORY_OFD_BYTES } from "../../core/open-file.js"
 import { allocateSharedControl } from "../../memory/allocator.js"
 import {
   arrayAppend,
@@ -10,6 +11,7 @@ import {
   cryptoRandomUUID,
   Int32ArrayConstructor,
   isSharedArrayBuffer,
+  sharedArrayBufferByteLength,
   objectGetOwnPropertyDescriptor,
   objectGetPrototypeOf,
   objectHasOwn,
@@ -753,10 +755,10 @@ function stagedSlotToken(
   const fdflags = resource.fdflags === undefined ? undefined : checkedFdflags(resource.fdflags)
   let ofd: SharedArrayBuffer | undefined
   if (resource.ofdFrom !== undefined) {
-    const source = entries?.[resource.ofdFrom]
-    if (source?.kind === ResourceKind.VFS && source.ofd !== undefined) {
-      ofd = checkedCell(source.ofd, Int32Array.BYTES_PER_ELEMENT, "ofd")
-    }
+    const source = requireEntry(entries?.[resource.ofdFrom] ?? null, ResourceKind.VFS)
+    ofd = source.ofd
+    if (!isSharedArrayBuffer(ofd) || sharedArrayBufferByteLength(ofd) !== DIRECTORY_OFD_BYTES)
+      throw malformed("malformed launch attachment: directory OFD")
   }
   return {
     kind: "filesystem",

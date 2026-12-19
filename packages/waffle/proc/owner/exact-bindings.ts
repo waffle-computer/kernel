@@ -280,7 +280,7 @@ export function exportLegacyBindings(
 function copiedByFork(source: Descriptor): boolean {
   const resource = source.resource
   if (isSnapshotEndpoint(resource) || isSlotRelayedEndpoint(resource)) return true
-  if (resource.kind === NodeKinds.PIPE) return Boolean(resource.kernelEndpoint?.ring)
+  if (resource.kind === NodeKinds.PIPE) return resource.kernelEndpoint?.ring !== undefined
   if (resource.kind === NodeKinds.DEVICE) return resource.device === SyntheticName.NULL
   return (
     resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.PATH || isKernelSocket(source)
