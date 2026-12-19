@@ -126,7 +126,7 @@ for (const [preferred, order] of [
           next_in_chain: [],
           usages: presentationUsages,
           formats: order.map((name) => c("enum.texture_format", name)),
-          present_modes: [c("enum.present_mode", "fifo")],
+          present_modes: [c("enum.present_mode", "fifo"), c("enum.present_mode", "mailbox")],
           alpha_modes: [
             c("enum.composite_alpha_mode", "opaque"),
             c("enum.composite_alpha_mode", "premultiplied"),

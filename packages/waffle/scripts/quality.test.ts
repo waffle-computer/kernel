@@ -664,8 +664,10 @@ function processRunning(pid: number): boolean {
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "utf8")
   } catch (error) {
-    // Only a missing entry proves the process is gone; any other read failure is surfaced.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    // A process reaped before the open is a missing entry, and one reaped before the read is
+    // ESRCH; any other read failure is surfaced.
+    const { code } = error as NodeJS.ErrnoException
+    if (code === "ENOENT" || code === "ESRCH") return false
     throw error
   }
   // The state follows the parenthesized command name, which may itself contain ") ".

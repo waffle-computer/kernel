@@ -1289,14 +1289,13 @@ export class PipeEndpoint implements Stream {
       const total = length(chunks)
       const wanted = mathMin(total, this.state.capacity)
       let result = this.ring.readWhole(chunks, total, wanted)
-      if (result === HELD_LESS)
-        result = this.fallsShort(wanted)
-          ? -PipeErrno.AGAIN
-          : this.ring.read(chunks, false, undefined, 0, total)
+      const short = result === HELD_LESS && this.fallsShort(wanted)
+      if (short) result = -PipeErrno.AGAIN
+      else if (result === HELD_LESS) result = this.ring.read(chunks, false, undefined, 0, total)
       if (result > 0) this.state.signal()
       if (result === -PipeErrno.AGAIN) {
         if (this.state.relayDrained(this)) return 0
-        if (this.ring.request(wanted)) this.state.signal()
+        if (this.ring.request(wanted, short)) this.state.signal()
       }
       return result
     } finally {
@@ -1327,7 +1326,7 @@ export class PipeEndpoint implements Stream {
     const section = this.ring.enter(this.incarnation, this.state.reservationOwner)
     if (section === Section.NONE) return true
     try {
-      if (this.ring.request(count)) this.state.signal()
+      if (this.ring.request(count, false)) this.state.signal()
     } finally {
       this.ring.leave(section)
     }
