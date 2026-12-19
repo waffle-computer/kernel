@@ -437,8 +437,9 @@ The process owner serves the send in one turn, in Linux's order:
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
   are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
   the first sender. While the main thread blocks the signal, one sent to the process beside it is a
-  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
-  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  second delivery. For the same signal number, the main thread takes its own delivery first,
+  then the process's ordinary delivery, then queued process records in arrival order.
+  While it leaves the signal unblocked, the send still merges
   with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
   the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
@@ -1855,8 +1856,9 @@ While every thread blocks it, it stays pending. A thread that waits for such a s
 When resuming a stopped process or routing shared defaults to secondary threads, the owner
 takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
 signals. Within each set the lowest number goes first. A stop holds the rest back until
-`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
-signal number still wins.
+`SIGCONT`. When a thread unblocks several fatal signals at once, it takes signals sent to
+that thread before signals sent to the process. Within each pending set, the same priority
+determines which signal ends the process.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
@@ -1870,10 +1872,11 @@ raising `SIGPIPE`, and terminal background checks treat a secondary as blocking 
 `SIGTTOU`, whatever its mask holds. A child's starting mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement).
 
-When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
-the signals pending on the thread join those pending on the process, as on Linux. Signals pending
-on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
-exec closes the old image, so a signal sent before the new program starts already meets its mask.
+After `exec`, the new program's main thread inherits the caller's mask and blocked private
+signals. These stay separate from process signals even when both sets contain the same number.
+A wait can take each delivery once. Inherited private signals report `SI_USER` without sender
+information. If a secondary calls `exec`, signals pending only on the old main thread end with it.
+The caller's mask takes effect as exec closes the old image, before the new program starts.
 A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member

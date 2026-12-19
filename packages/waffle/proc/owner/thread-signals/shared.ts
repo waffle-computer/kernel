@@ -14,8 +14,9 @@ import {
   stopsByDefault,
   pendingDeliveries,
   PendingSource,
+  lowestSignal,
   signalBit,
-  takeMaskedPendingSignalWithInfo,
+  takePendingSignalAt,
   wakeParkWord,
 } from "../../signals.js"
 import { Signal } from "../../types.js"
@@ -24,7 +25,6 @@ import type { SignalThread } from "../threads.ts"
 import { type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
 import {
   claimThreadSignal,
-  lowestSignal,
   routeSharedSignals,
   sharedDefaultActions,
   type SignalTarget,
@@ -94,27 +94,20 @@ function standardInfo(signal: number, sigchldInfoWord: bigint): ClaimedSignalInf
 }
 
 /**
- * Take shared `signal` from the process for a secondary, whatever the main image's mask: a
- * standard delivery through the same CAS the main image's claim uses, so a racing main claim
- * wins or loses it cleanly, or else the oldest the store holds for the process. Nothing when it
- * is gone or is the main thread's own.
+ * Take the standard cell before the process queue. A secondary can take shared signals
+ * regardless of main's mask. A main handler must still be eligible when its CAS commits.
  */
 export function takeSharedSignal(
   store: PendingSignals,
   row: DirectoryProcess,
   signal: number,
+  allowBlocked = true,
 ): ClaimedSignalInfo | undefined {
-  const transport = row.signals
-  const sigchldInfo = signal === Signal.SIGCHLD ? transport.sigchldInfo : undefined
-  const taken = takeMaskedPendingSignalWithInfo(
-    transport.signalState,
-    signalBit(signal),
-    transport.interrupt,
-    sigchldInfo,
-  )
-  if (taken.signal === 0) return undefined
+  const { signalState, interrupt, sigchldInfo } = row.signals
+  const taken = takePendingSignalAt(signalState, signal, interrupt, sigchldInfo, allowBlocked)
+  if (!taken) return undefined
   if (taken.source === PendingSource.STANDARD) return standardInfo(signal, taken.sigchldInfoWord)
-  return store.claimShared(row, signal) ?? undefined
+  return store.claimShared(row, signal, allowBlocked) ?? undefined
 }
 
 /**

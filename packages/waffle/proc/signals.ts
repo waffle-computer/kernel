@@ -136,6 +136,29 @@ function signalCell(signal: number): boolean {
 export function signalBit(signal: number): bigint {
   return 1n << BigIntConstructor(signal - 1)
 }
+/** The signal a set's lowest bit names, or 0 for the empty set. */
+export function lowestSignal(set: bigint): number {
+  if (set === 0n) return 0
+  let signal = 1
+  while ((set & signalBit(signal)) === 0n) signal++
+  return signal
+}
+
+/** Linux next_signal prefers these numbers even for a process-directed kill. */
+const SYNCHRONOUS_MASK =
+  signalBit(Signal.SIGILL) |
+  signalBit(Signal.SIGTRAP) |
+  signalBit(Signal.SIGBUS) |
+  signalBit(Signal.SIGFPE) |
+  signalBit(Signal.SIGSEGV) |
+  signalBit(Signal.SIGSYS)
+
+/** Linux takes the lowest synchronous signal if present, otherwise the lowest signal. */
+export function nextDefaultSignal(set: bigint): number {
+  if (set === 0n) return 0
+  return lowestSignal(set & SYNCHRONOUS_MASK || set)
+}
+
 const END_REQUESTS =
   signalBit(Signal.SIGINT) |
   signalBit(Signal.SIGTERM) |
@@ -442,7 +465,7 @@ export function pendingSignalBits(state: ControlCells): bigint {
 export interface SignalMaskChange {
   /** The mask before the change. */
   readonly previous: bigint
-  /** A pending terminating signal this change unblocked; the caller claims its outcome. */
+  /** The highest-priority terminating signal this change unblocked. The caller claims its outcome. */
   readonly fatal: number
   /** Present when an unblocked default stop signal was consumed (and no fatal signal won). */
   readonly stop?: number
@@ -460,11 +483,12 @@ export function changeSignalMask(
   how: number,
   set: bigint,
   interrupt?: ControlCells,
+  mainPending = 0n,
 ): SignalMaskChange {
   if (how !== SignalMaskHow.BLOCK && how !== SignalMaskHow.UNBLOCK && how !== SignalMaskHow.SETMASK)
     throw new ProcessError(ProcessErrno.INVAL, "invalid signal mask operation")
   let previousMask = 0n,
-    fatal = 0,
+    fatalSignals = 0n,
     stop = 0
   let consumedQueuedSignals: number[] | undefined
   for (let signal = 1; signal <= 64; signal++) {
@@ -484,7 +508,7 @@ export function changeSignalMask(
       return blocked ? cell | SIGNAL_BLOCKED : unblockedCell(signal, cell)
     })
     if (previous & SIGNAL_BLOCKED) previousMask |= bit
-    if (claimsFatal) fatal ||= signal
+    if (claimsFatal) fatalSignals |= bit
     if (claimsStop) stop ||= signal
     if ((previous & SIGNAL_BLOCKED) === 0 || (next & SIGNAL_BLOCKED) !== 0) continue
     if ((next & DISPOSITION_MASK) === SignalDisposition.HANDLE) {
@@ -498,7 +522,8 @@ export function changeSignalMask(
   }
   return {
     previous: previousMask,
-    fatal,
+    // Linux dequeues a thread's own signals before shared ones. Only a winning CAS counts.
+    fatal: nextDefaultSignal(fatalSignals & mainPending || fatalSignals),
     ...(stop ? { stop } : {}),
     ...(consumedQueuedSignals ? { consumedQueuedSignals } : {}),
   }
@@ -555,13 +580,13 @@ export interface ExecCallerSignals {
 
 /**
  * The cell the exec seal installs. The caller becomes the process's only thread, so its mask
- * replaces main's and its own pending signals join the process's, as after Linux's `de_thread`.
+ * replaces main's. The owner moves its private records to main's set in the same turn.
  * A delivery its mask leaves unblocked stays pending for the exec reset to act on.
  */
 function sealedExecCell(signal: number, cell: number, caller?: ExecCallerSignals): number {
   if (!caller) return cell | SIGNAL_CLAIM_FENCED
   const bit = signalBit(signal)
-  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_PENDING
+  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_QUEUED_PENDING
   const blocked = (caller.mask & bit) !== 0n
   const masked = blocked ? pending | SIGNAL_BLOCKED : unblockedCell(signal, pending)
   return masked | SIGNAL_CLAIM_FENCED
@@ -689,8 +714,8 @@ function execTransitionUpdatedCell(signal: number, cell: number): number {
       : SignalDisposition.DEFAULT
   const unblockable = signal === Signal.SIGKILL || signal === Signal.SIGSTOP
   const blocked = !unblockable && (cell & SIGNAL_BLOCKED) !== 0 ? SIGNAL_BLOCKED : 0
-  if ((cell & SIGNAL_PENDING) === 0) return newDisposition | blocked
-  if (blocked !== 0) return newDisposition | blocked | SIGNAL_PENDING
+  if (blocked !== 0) return newDisposition | blocked | (cell & SIGNAL_ANY_PENDING)
+  if ((cell & SIGNAL_PENDING) === 0) return newDisposition
   return keepsPending(signal, newDisposition) ? newDisposition | SIGNAL_PENDING : newDisposition
 }
 
@@ -948,7 +973,7 @@ export function demoteQueuedPending(state: ControlCells, signal: number): void {
 export function takeSignal(state: ControlCells, interrupt?: ControlCells): number {
   return takeSignalWithInfo(state, interrupt).signal
 }
-/** Where a claimed pending signal's siginfo lives: the shared cell, or the process owner's queue. */
+/** Where to finish a claim: in the cell, or on the owner when a queued delivery may take priority. */
 export const PendingSource = objectFreeze({ STANDARD: "standard", QUEUED: "queued" } as const)
 export type PendingSource = (typeof PendingSource)[keyof typeof PendingSource]
 export interface ClaimedSignal {
@@ -960,20 +985,21 @@ export interface ClaimedSignal {
  * Atomically dequeue the lowest deliverable handled signal and, for `SIGCHLD`, capture
  * `PROCESS_SIGCHLD_INFO` strictly after observing `SIGNAL_PENDING == 1` and strictly before
  * clearing `SIGNAL_PENDING` (guaranteeing tear-free immutability under ProcessOwner single-writer).
- * When only `SIGNAL_QUEUED_PENDING` is set for `signal`, returns the queued source without clearing
- * the bit so ProcessOwner's serialized `CLAIM_QUEUED_SIGNAL` can revalidate and dequeue it.
+ * A managed main image defers a collision to the owner. Only the owner knows whether a
+ * queued record belongs to the main thread and must precede the standard delivery.
  */
 export function takeSignalWithInfo(
   state: ControlCells,
   interrupt?: ControlCells,
   sigchldInfo?: BigInt64Array,
+  resolveOnOwner = false,
 ): ClaimedSignal {
   // Guests poll this between work steps. With no hint to clear and nothing pending, the full
   // path below changes nothing, so answer it with one unchecked pass over the cells.
   if ((!interrupt || controlLoad(interrupt, 0) === 0) && !mayHoldPendingSignal(state)) {
     return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
   }
-  const taken = takePendingSignalWithInfo(state, sigchldInfo)
+  const taken = takePendingSignalWithInfo(state, sigchldInfo, resolveOnOwner)
   if (interrupt && !retireSignalHint(state, interrupt)) rearmPendingSignal(state, interrupt)
   return taken
 }
@@ -1078,45 +1104,51 @@ function lowestDeliverable(state: ControlCells): number {
 }
 function takePendingSignalWithInfo(
   state: ControlCells,
-  sigchldInfo?: BigInt64Array,
+  sigchldInfo: BigInt64Array | undefined,
+  resolveOnOwner: boolean,
 ): ClaimedSignal {
   for (let signal = 1; signal <= 64; signal++) {
     if (signal === Signal.SIGKILL || !signalCell(signal)) continue
-    const claimed = clearPendingSignalWithInfo(
+    // The outer handler scan retires its own hint.
+    const claimed = takePendingSignalAt(
       state,
       signal,
-      signal === Signal.SIGCHLD ? sigchldInfo : undefined,
+      undefined,
+      sigchldInfo,
+      false,
+      resolveOnOwner,
     )
-    if (claimed !== undefined) return { signal, ...claimed }
+    if (claimed !== undefined) return claimed
   }
   return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
 }
-function clearPendingSignalWithInfo(
+
+/**
+ * Take one eligible signal. A managed main claim leaves both bits intact for the owner
+ * when they collide. Shared-only claims take the standard bit before queued records.
+ */
+export function takePendingSignalAt(
   state: ControlCells,
   signal: number,
-  sigchldInfo?: BigInt64Array,
-  allowBlocked = false,
-): { readonly source: PendingSource; readonly sigchldInfoWord: bigint } | undefined {
+  interrupt: ControlCells | undefined,
+  sigchldInfo: BigInt64Array | undefined,
+  allowBlocked: boolean,
+  resolveOnOwner = false,
+): ClaimedSignal | undefined {
   for (;;) {
     const previous = controlLoad(state, signal)
-    const eligible = allowBlocked
-      ? (previous & WAITABLE_EXCLUDED_MASK) === 0 && (previous & SIGNAL_ANY_PENDING) !== 0
-      : isDeliverableCell(previous)
+    const eligible = allowBlocked ? isWaitablePendingCell(previous) : isDeliverableCell(previous)
     if (!eligible) return undefined
-    if ((previous & SIGNAL_PENDING) !== 0) {
-      // Acquire of `previous` above observed SIGNAL_PENDING == 1; PROCESS_SIGCHLD_INFO is immutable
-      // until our CAS clears SIGNAL_PENDING below.
-      const infoWord = sigchldInfo ? atomicsLoad(sigchldInfo, 0) : 0n
-      if (controlCas(state, signal, previous, previous & ~SIGNAL_PENDING) === previous) {
-        return { source: PendingSource.STANDARD, sigchldInfoWord: infoWord }
-      }
-      continue
-    }
-    if ((previous & SIGNAL_QUEUED_PENDING) !== 0) {
-      return { source: PendingSource.QUEUED, sigchldInfoWord: 0n }
-    }
+    if (!(previous & SIGNAL_PENDING) || (resolveOnOwner && previous & SIGNAL_QUEUED_PENDING))
+      return { signal, source: PendingSource.QUEUED, sigchldInfoWord: 0n }
+    // The owner cannot replace the child's status between this load and a successful CAS.
+    const infoWord = signal === Signal.SIGCHLD && sigchldInfo ? atomicsLoad(sigchldInfo, 0) : 0n
+    if (controlCas(state, signal, previous, previous & ~SIGNAL_PENDING) !== previous) continue
+    if (interrupt) releaseHint(state, signal, interrupt)
+    return { signal, source: PendingSource.STANDARD, sigchldInfoWord: infoWord }
   }
 }
+
 /**
  * Atomically dequeue the lowest pending catchable signal in `waitMask` regardless of blocked state
  * or disposition (POSIX `sigtimedwait` / `sigwaitinfo`). Captures `PROCESS_SIGCHLD_INFO` strictly
@@ -1128,22 +1160,15 @@ export function takeMaskedPendingSignalWithInfo(
   waitMask: bigint,
   interrupt?: ControlCells,
   sigchldInfo?: BigInt64Array,
+  resolveOnOwner = false,
 ): ClaimedSignal {
   const masked = waitMask & CATCHABLE_SIGNALS_MASK
   if (masked === 0n) return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal) || !isCatchableSignal(signal)) continue
     if ((masked & signalBit(signal)) === 0n) continue
-    const claimed = clearPendingSignalWithInfo(
-      state,
-      signal,
-      signal === Signal.SIGCHLD ? sigchldInfo : undefined,
-      true,
-    )
-    if (claimed === undefined) continue
-    if (interrupt && claimed.source === PendingSource.STANDARD)
-      releaseHint(state, signal, interrupt)
-    return { signal, ...claimed }
+    const claimed = takePendingSignalAt(state, signal, interrupt, sigchldInfo, true, resolveOnOwner)
+    if (claimed !== undefined) return claimed
   }
   return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
 }
