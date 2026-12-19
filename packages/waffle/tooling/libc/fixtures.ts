@@ -161,6 +161,7 @@ export const linkedInventoryFixtures = [
   "libc-sockets-stock.wasm",
   "libc-sockets-gc-unused.wasm",
   "libc-proc-threads.wasm",
+  "tty-edge-events.wasm",
   "libc-device.wasm",
   "libc-device-plain.wasm",
   "thread-signal-mask.wasm",

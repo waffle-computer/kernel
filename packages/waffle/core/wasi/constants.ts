@@ -201,7 +201,8 @@ export interface WasiOptions {
   guardImport?(name: string): void
   /**
    * Called before an import returns an error to the guest. It throws when the guest must not see the
-   * error, because the request was refused for an exec that replaces this image.
+   * error, because the request was refused for an exec that replaces this image or because the
+   * process has ended.
    */
   checkRefusal?(): void
   /** Wake word; without interruptPending, a nonzero value is ready. Poll never consumes it. */
