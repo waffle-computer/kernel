@@ -22,6 +22,7 @@ import {
   NODE_HOST_LIBC_FIXTURES,
 } from "../tests/node-host/cases.ts"
 import "../scripts/wafflify-ci.test.ts"
+import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
 import { workerOracleFixtureArgs } from "./test-wasi-libc.ts"
 
@@ -131,7 +132,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(sharedArtifacts.needs).toBe("classify")
   expect(releaseSmoke.needs).toBe("classify")
   expect(releaseSmoke.if).toBe("needs.classify.outputs.fast_path == 'true'")
-  expect(core.needs).toBe("artifacts")
+  expect(core.needs).toEqual(["classify", "artifacts"])
   expect(programSmokeJob.needs).toBe("artifacts")
   expect(browserParallelJob.needs).toBe("artifacts")
   expect(browserWebkitJob.needs).toBe("artifacts")
@@ -179,8 +180,10 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     Bun.JSONC.parse(readFileSync(new URL("../../../standards.json", import.meta.url), "utf8")),
   )
   const policy = record(record(config.release).ci)
-  expect(policy.requiredJob).toBe(gate.name)
-  expect(policy.fullRunStep).toBe("Full CI verified")
+  expect(policy.workflow).toBe(`.github/workflows/${pushWorkflow}`)
+  expect(policy.requiredJob).toBe(`checks / ${gate.name}`)
+  expect(policy.requiredJob).toBe(pushGate)
+  expect(policy.fullRunStep).toBe(fullMarker)
   expect(gateSteps.at(-1)).toMatchObject({
     name: policy.fullRunStep,
     if: "needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'",
@@ -499,6 +502,31 @@ test("browser shard selection runs browser-webkit for libc-only, and both for br
   expect(browserOnly.libc_or_browser).toBe("true")
 })
 
+test("main path filters and codequality share one checked-out push base", () => {
+  expect(record(workflow.on).push).toBeUndefined()
+  expect(record(workflow.on).workflow_call).toBeNull()
+  expect(record(artifactSteps[0]?.with)["fetch-depth"]).toBe(
+    "${{ github.event_name == 'push' && 101 || 1 }}",
+  )
+  expect(record(paths?.with)).toMatchObject({
+    base: "${{ needs.classify.outputs.push_base || github.sha }}",
+    ref: "${{ github.sha }}",
+  })
+  const quality = coreSteps.find((step) => step.id === "codequality")
+  for (const step of [select, quality])
+    expect(record(step?.env).PUSH_BASE_SHA).toBe("${{ needs.classify.outputs.push_base }}")
+  expect(record(coreSteps[0]?.with)["fetch-depth"]).toBe(0)
+  for (const name of Object.keys(filters))
+    expect(selected(name, `.github/workflows/${pushWorkflow}`), name).toBe(true)
+  const push = runCentralSelect({
+    EVENT_NAME: "push",
+    PUSH_BASE_SHA: "a".repeat(40),
+    P_LIBC: "true",
+  })
+  expect(push.libc).toBe("true")
+  expect(push.site).toBe("false")
+})
+
 test("selection step resolves path filters, workflow dispatch and filter-failure fallbacks", () => {
   const docsOnly = runCentralSelect({})
   expect(docsOnly.selection_valid).toBe("true")
@@ -544,6 +572,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
 
   const fallbacks: readonly Record<string, string>[] = [
     { EVENT_NAME: "workflow_dispatch" },
+    { EVENT_NAME: "push", PUSH_BASE_SHA: "" },
     { PATHS_OUTCOME: "failure" },
   ]
   for (const fallbackEnv of fallbacks) {
@@ -818,7 +847,7 @@ test("relay consumers download one executable fixture before their gates", () =>
     // tests/dns-relay-libc.test.ts and tests/udp-relay-libc.test.ts go through the native relay.
     [browserWebkitJob, browserWebkitSteps, "bun run test:libc"],
   ] as const) {
-    expect(job.needs).toBe("artifacts")
+    expect(job.needs).toEqual(job === core ? ["classify", "artifacts"] : "artifacts")
     const downloaded = steps.findIndex((step) => step.name === "Install native relay fixture")
     const executable = steps.findIndex((step) => step.name === "Make the relay fixture executable")
     const gate = steps.findIndex((step) => stringField(step.run).startsWith(command))
@@ -2142,6 +2171,7 @@ test("every path filter is read by the CI selection", () => {
   expect(Object.keys(filters).filter((name) => !read.has(name))).toEqual([])
 })
 
+import "../../../tools/ci-main-base.test.ts"
 import "../../../tools/ci-release-coverage.test.ts"
 import "../../../tools/ci-release-download.test.ts"
 import "../../../tools/ci-cache-save.test.ts"

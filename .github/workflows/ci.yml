@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -31,6 +30,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      push_base: ${{ steps.base.outputs.push_base }}
       fast_path: ${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}
     steps:
       # Never install dependencies or run local actions before the trusted verifier.
@@ -41,7 +41,7 @@ jobs:
           (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)
         continue-on-error: true
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && 101 || 2 }}
           persist-credentials: false
       - name: Install verified standards CLI
         id: install-standards
@@ -108,6 +108,12 @@ jobs:
             echo 'fast_path=true' >> "$GITHUB_OUTPUT"
           fi
           rm -f "$proof_file"
+      - name: Find the nearest main ancestor that passed full CI
+        id: base
+        if: github.event_name == 'push' && steps.history.outcome == 'success' && steps.verify.outputs.fast_path != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node tools/ci-main-base.ts >> "$GITHUB_OUTPUT"
 
   release-smoke:
     name: Release package smoke
@@ -154,16 +160,22 @@ jobs:
       site: ${{ steps.select.outputs.site }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Match the first-parent window in classify so both endpoints are local.
+          fetch-depth: ${{ github.event_name == 'push' && 101 || 1 }}
       - uses: dorny/paths-filter@v3
         id: paths
         continue-on-error: true
         with:
-          base: ${{ github.ref }}
+          # Without a base, compare HEAD to itself and select everything below.
+          base: ${{ needs.classify.outputs.push_base || github.sha }}
+          ref: ${{ github.sha }}
           filters: |
             relay:
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/workflows/relay-image.yml"
               - ".github/workflows/release.yml"
               - ".github/actions/release-downloads/**"
@@ -272,6 +284,7 @@ jobs:
               - "packages/waffle/tooling/vfs-guest.ts"
             relay_server:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/workflows/relay-image.yml"
               - ".github/workflows/release.yml"
               - ".github/actions/release-downloads/**"
@@ -305,6 +318,7 @@ jobs:
               - "packages/waffle/tooling/network-growth.ts"
             network:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
@@ -336,6 +350,7 @@ jobs:
               - "packages/waffle/tests/runtime-size.test.ts"
             program_sdk:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/workflows/release.yml"
               - ".github/actions/wasi-libc-cache/**"
               - ".github/actions/program-optimizer/**"
@@ -364,6 +379,7 @@ jobs:
               - "tools/wasi-cxx-sysroot-outputs.txt"
             site:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/actions/playwright-browsers/**"
               - ".github/actions/ubuntu-main-archive/**"
               - "site/**"
@@ -394,6 +410,7 @@ jobs:
               - "packages/waffle/scripts/owned-command.ts"
             browser:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/actions/playwright-browsers/**"
               - ".github/actions/ubuntu-main-archive/**"
               - ".github/actions/release-downloads/**"
@@ -468,6 +485,7 @@ jobs:
               - ".github/actions/setup-wasmtime/**"
               - ".github/actions/program-optimizer/action.yml"
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
@@ -611,6 +629,7 @@ jobs:
             # starts, and the shared fixtures and runner it bundles.
             node_host:
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - ".github/actions/setup-tools/**"
               - "package.json"
               - "bun.lock"
@@ -644,6 +663,7 @@ jobs:
               - "packages/waffle-relay/server/licenses.hbs"
               - "LICENSE"
               - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
               - "rust-toolchain.toml"
               - "crates/**"
               - ".github/actions/release-downloads/**"
@@ -682,6 +702,7 @@ jobs:
         id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PUSH_BASE_SHA: ${{ needs.classify.outputs.push_base }}
           PATHS_OUTCOME: ${{ steps.paths.outcome }}
           P_RELAY: ${{ steps.paths.outputs.relay }}
           P_RELAY_SERVER: ${{ steps.paths.outputs.relay_server }}
@@ -695,7 +716,8 @@ jobs:
         run: |
           set -euo pipefail
           fallback=false
-          if [[ "$EVENT_NAME" == workflow_dispatch || "$PATHS_OUTCOME" != success ]]; then
+          if [[ "$EVENT_NAME" == workflow_dispatch || "$PATHS_OUTCOME" != success ||
+                ( "$EVENT_NAME" == push && -z "$PUSH_BASE_SHA" ) ]]; then
             fallback=true
           fi
           pick() { [[ "$fallback" == true || "$1" != false ]] && echo true || echo false; }
@@ -851,7 +873,7 @@ jobs:
 
   core:
     name: Core
-    needs: artifacts
+    needs: [classify, artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1037,7 +1059,7 @@ jobs:
         timeout-minutes: 5
         env:
           PR_BASE_REF: ${{ github.base_ref }}
-          PUSH_BASE_SHA: ${{ github.event.before }}
+          PUSH_BASE_SHA: ${{ needs.classify.outputs.push_base }}
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
         run: |
           set -euo pipefail
