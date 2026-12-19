@@ -1170,6 +1170,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/tooling/build-gpu-fixture.ts",
     "packages/waffle/tests/gpu-browser-runner.ts",
     "packages/waffle/tests/gpu-native-browser-runner.ts",
+    "packages/waffle/tests/gpu-present-browser-runner.ts",
     "packages/waffle/tests/gpu-async-browser-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-suite.ts",

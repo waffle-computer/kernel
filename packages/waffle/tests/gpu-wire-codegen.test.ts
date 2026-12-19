@@ -134,7 +134,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
   test("preserves deliberately restricted browserEnums policy", () => {
     expect(gpuStream.browserEnums["enum.feature_level"]?.compatibility).toBeNull()
     expect(gpuStream.browserEnums["enum.backend_type"]?.vulkan).toBeNull()
-    expect(gpuStream.browserEnums["enum.present_mode"]?.mailbox).toBeNull()
+    expect(gpuStream.browserEnums["enum.present_mode"]?.immediate).toBeNull()
     expect(gpuStream.browserEnums["enum.composite_alpha_mode"]?.unpremultiplied).toBeNull()
     expect(gpuStream.browserEnums["bitflag.texture_usage"]?.transient_attachment).toBeNull()
   })

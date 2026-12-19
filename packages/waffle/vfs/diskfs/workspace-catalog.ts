@@ -13,6 +13,7 @@ import {
   classifySyncAccessHandleError,
   classifyWebLockError,
   isStorageUnavailableError,
+  listed,
   requireWebLocks,
 } from "./storage-availability.js"
 
@@ -372,18 +373,14 @@ function catalogFailure(error: unknown): Error {
   return new VfsErrnoError(errno ?? Errno.EIO, `Workspace catalog storage failed: ${String(error)}`)
 }
 
-interface IterableDirectory {
-  entries(): AsyncIterable<readonly [string, unknown]>
-}
-
 async function assertCatalogDirectoryEmpty(dir: FileSystemDirectoryHandle): Promise<void> {
-  const entries = (dir as unknown as IterableDirectory).entries()[Symbol.asyncIterator]()
+  const entries = listed(dir)[Symbol.asyncIterator]()
   try {
     const first = await entries.next()
     if (!first.done) {
       throw new CorruptDiskError(
         VfsErrorCode.CorruptDisk,
-        `Workspace catalog directory is non-empty without slot files (found "${first.value[0]}")`,
+        `Workspace catalog directory is non-empty without slot files (found "${first.value.name}")`,
       )
     }
   } finally {

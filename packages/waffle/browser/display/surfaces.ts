@@ -221,6 +221,7 @@ export class DisplaySurfaces {
   presentationTarget(): DisplayPresentationTarget {
     return Object.freeze({
       isLive: (id: number) => this.get(id) !== undefined,
+      visibleBytes: (id: number) => this.get(id)?.visibleBytes ?? 0,
       stage: (id: number, bitmap: ImageBitmap, width: number, height: number) =>
         this.#stageGpuBitmap(id, bitmap, width, height),
       registerFrameListener: (id: number, listener: DisplayFrameListener) =>
