@@ -13,18 +13,27 @@ function cloneSource(name: string, salt: number): string {
   return `export function ${name}(input: number): number {\n  let ${name}Value = input;\n${steps}\n  return ${name}Value;\n}\n`
 }
 
+async function releaseLockProbes({ shippedSeeds }: ProbeWorkspace): Promise<void> {
+  const { runtime, hostfs, relay } = shippedSeeds
+  const source =
+    "export const qualityProbe = (stream: ReadableStream) => stream.getReader().releaseLock();\n"
+  const probe = async (label: string, seed: string, args: string[]) => {
+    await writeFile(seed, source)
+    await mustFail(`${label} releaseLock()`, args, "no-restricted-properties")
+    await rm(seed)
+  }
+  await probe("stream reader", runtime, ["lint"])
+  await probe("host directory stream reader", hostfs, ["lint"])
+  await probe("relay stream reader", relay, ["--cwd", "../waffle-relay", "lint"])
+}
+
 export async function gateProbes(workspace: ProbeWorkspace): Promise<void> {
-  const { directory, probe, entry, javascript, site, orphanWorker, kernelSeed } = workspace
+  const { directory, probe, entry, javascript, site, orphanWorker } = workspace
   await writeFile(probe, "var qualityProbe = 1;\nconsole.log(qualityProbe);\n")
   await mustFail("lint", ["lint"], "no-var")
   await writeFile(probe, "console.log(name);\n")
   await mustFail("accidental browser-global name", ["lint"], "no-restricted-globals")
-  await writeFile(
-    kernelSeed,
-    "export const qualityProbe = (stream: ReadableStream) => stream.getReader().releaseLock();\n",
-  )
-  await mustFail("stream reader releaseLock()", ["lint"], "no-restricted-properties")
-  await rm(kernelSeed)
+  await releaseLockProbes(workspace)
   await writeFile(probe, "export const qualityProbe: number = 'not a number';\n")
   await mustFail("strict tooling type check", ["check:tooling"], "TS2322")
   await rm(probe)

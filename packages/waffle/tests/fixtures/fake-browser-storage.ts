@@ -8,6 +8,7 @@ import { FakeLocks } from "./fake-locks.js"
 import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
 import { replaceNativeProperty } from "./native-property.ts"
 import { TestOpfsWorker } from "./opfs-worker.js"
+import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
 import { CHILD_LIMIT_MS } from "../subprocess-caps.ts"
 
 const OPFS_IO_WORKER_NAME = "waffle-opfs-io"
@@ -84,7 +85,11 @@ export interface FakeBrowserStorage {
   retire(onWait?: (work: readonly string[]) => void): Promise<void>
 }
 
-export function installFakeBrowserStorage(): FakeBrowserStorage {
+/**
+ * Install storage that already holds the `waffle-disks` directory, as a site from before storage
+ * roots had a suffix does, so tests can name paths. `empty` leaves it out, as a new site does.
+ */
+export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserStorage {
   const saved = new Map(
     Array.from(globals, (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
   )
@@ -111,7 +116,9 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
     onSyncHandleOpened: (path) => hooks.onSyncHandleOpened?.(path),
     contentionError: (name) => hooks.contentionError?.(name),
     onRemoveEntry: (path) => hooks.onRemoveEntry?.(path),
+    onList: (path) => hooks.onList?.(path),
   })
+  if (!empty) opfs.addDirectory(DISKFS_OPFS_ROOT)
   const locks = new FakeLocks()
   const { channels, restore: restoreChannels } = observeChannels()
 
@@ -121,7 +128,7 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
   /** Each settles once a root lookup has its answer. */
   const lookups = new Set<Promise<void>>()
   const getDirectory = (): Promise<FakeOpfsDirectory> => {
-    const lookup = getDirectoryOverride?.() ?? Promise.resolve(opfs)
+    const lookup = getDirectoryOverride?.() ?? Promise.resolve(opfs.handle())
     const answered = lookup.then(ignore, ignore)
     lookups.add(answered)
     void answered.then(() => lookups.delete(answered))
