@@ -22,6 +22,7 @@ type Wait = (
 ) => ReturnType<typeof Atomics.wait>
 
 const nativeWait = Atomics.wait as Wait
+const max = Math.max
 const min = Math.min
 
 /** The first sleep between two allocations, and the longest one. Each is twice as long as the last. */
@@ -32,8 +33,9 @@ export const CLOCK_TICK_MS = 1
 /** More than JavaScriptCore serves from a free list. */
 const GARBAGE_BYTES = 1024
 
+// The pure marks keep all of this out of Workers that never sleep.
 /** Only JavaScriptCore, which Bun runs on too, puts this property on its errors. */
-export const isJavaScriptCore = Object.hasOwn(new Error(), "sourceURL")
+export const isJavaScriptCore = /* @__PURE__ */ Object.hasOwn(/* @__PURE__ */ new Error(), "sourceURL")
 /** Kept, so that no compiler can leave the allocation out. */
 let garbage: Uint8Array | undefined
 
@@ -51,7 +53,7 @@ export function sleepInSteps(wait: Wait, now: () => number): Wait {
       // JavaScriptCore looks here whether a collection waits for this thread.
       garbage = new Uint8ArrayConstructor(GARBAGE_BYTES)
       // Both readings can be a tick off. With one more the wait never ends early.
-      const left = limit - (now() - start) + CLOCK_TICK_MS
+      const left = max(limit - (now() - start) + CLOCK_TICK_MS, 0)
       const result = wait(view, index, expected, min(left, step))
       // The word changed between two sleeps. Whoever changed it meant to wake this waiter.
       if (result === "not-equal") return "ok"
@@ -60,7 +62,10 @@ export function sleepInSteps(wait: Wait, now: () => number): Wait {
   }
 }
 
-const inSteps = sleepInSteps(nativeWait, performance.now.bind(performance))
+const inSteps = /* @__PURE__ */ sleepInSteps(
+  nativeWait,
+  /* @__PURE__ */ performance.now.bind(performance),
+)
 
 /**
  * `Atomics.wait`. In JavaScriptCore a Worker that falls asleep in the middle of its own garbage
