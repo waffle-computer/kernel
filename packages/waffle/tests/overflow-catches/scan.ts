@@ -57,7 +57,6 @@ class Functions {
   /** What a function that only returns a condition answers for such an argument. */
   readonly answers = new Map<string, boolean>()
   readonly #declared = new Map<string, ast.FunctionLikeDeclaration[]>()
-  /** The declared name behind each `export { name as other } from "…"`. */
   readonly #renamed = new Map<string, string>()
 
   constructor(sources: readonly ast.SourceFile[]) {
@@ -65,14 +64,11 @@ class Functions {
     while (this.#learn());
   }
 
-  #collect(node: ast.Node): void {
-    ast.forEachChild(node, (child) => this.#collect(child))
-    if (ast.isExportSpecifier(node) && node.propertyName)
-      this.#renamed.set(node.name.text, node.propertyName.text)
-    const declared = namedFunction(node)
-    if (!declared?.run.body) return
-    const { name, run } = declared
-    this.#declared.set(name, (this.#declared.get(name) ?? []).concat(run))
+  #collect(source: ast.SourceFile): void {
+    const { declared, renamedExports } = factsOf(source)
+    for (const [name, original] of renamedExports) this.#renamed.set(name, original)
+    for (const { name, run } of declared)
+      this.#declared.set(name, (this.#declared.get(name) ?? []).concat(run))
   }
 
   declaredName(name: string): string {
@@ -121,15 +117,39 @@ function namedFunction(
     : undefined
 }
 
-function importedName(source: ast.SourceFile, local: string): string {
-  for (const statement of source.statements) {
-    if (!ast.isImportDeclaration(statement)) continue
-    const names = statement.importClause?.namedBindings
-    if (!names || !ast.isNamedImports(names)) continue
-    const renamed = names.elements.find((element) => element.name.text === local)
-    if (renamed) return renamed.propertyName?.text ?? local
+/** What the scan needs to know of one file. */
+interface FileFacts {
+  readonly declared: { readonly name: string; readonly run: ast.FunctionLikeDeclaration }[]
+  /** The declared name behind each `export { name as other } from "…"`. */
+  readonly renamedExports: Map<string, string>
+  readonly renamedImports: Map<string, string>
+  readonly catches: ast.CatchClause[]
+}
+const knownFacts = new WeakMap<ast.SourceFile, FileFacts>()
+
+function factsOf(source: ast.SourceFile): FileFacts {
+  const known = knownFacts.get(source)
+  if (known) return known
+  const facts: FileFacts = {
+    declared: [],
+    renamedExports: new Map(),
+    renamedImports: new Map(),
+    catches: [],
   }
-  return local
+  collectFacts(source, facts)
+  knownFacts.set(source, facts)
+  return facts
+}
+
+function collectFacts(node: ast.Node, facts: FileFacts): void {
+  if (ast.isCatchClause(node)) facts.catches.push(node)
+  if (ast.isExportSpecifier(node) && node.propertyName)
+    facts.renamedExports.set(node.name.text, node.propertyName.text)
+  if (ast.isImportSpecifier(node) && node.propertyName)
+    facts.renamedImports.set(node.name.text, node.propertyName.text)
+  const declared = namedFunction(node)
+  if (declared?.run.body) facts.declared.push(declared)
+  ast.forEachChild(node, (child) => collectFacts(child, facts))
 }
 
 const key = (name: string, index: number) => `${name}/${index}`
@@ -137,7 +157,10 @@ const key = (name: string, index: number) => `${name}/${index}`
 /** The name a function was declared with, also where an import renamed it. */
 function calledName(node: ast.CallExpression): string {
   const { expression } = node
-  if (ast.isIdentifier(expression)) return importedName(node.getSourceFile(), expression.text)
+  if (ast.isIdentifier(expression)) {
+    const { text } = expression
+    return factsOf(node.getSourceFile()).renamedImports.get(text) ?? text
+  }
   return ast.isPropertyAccessExpression(expression) ? expression.name.text : ""
 }
 
@@ -166,8 +189,9 @@ class ErrorReader {
 
   /** The whole body that has the error. */
   read(statements: readonly ast.Statement[]): Path {
-    const replaced = statements.some((statement) => this.#replaces(statement))
-    return replaced ? Path.STAYS : this.block(statements)
+    const path = this.block(statements)
+    if (path !== Path.LEAVES) return path
+    return statements.some((statement) => this.#replaces(statement)) ? Path.STAYS : path
   }
 
   /** Whether `node` gives the error's name to something else. */
@@ -347,16 +371,15 @@ export const parseSource = (file: string, text: string): ast.SourceFile =>
 /** Every `catch` in `sources` that can keep a stack overflow. */
 export function catchesKeepingOverflow(sources: readonly ast.SourceFile[]): OverflowCatch[] {
   const functions = new Functions(sources)
-  const found: OverflowCatch[] = []
-  const visit = (source: ast.SourceFile, node: ast.Node): void => {
-    if (ast.isCatchClause(node) && catchPath(node, functions) !== Path.LEAVES) {
-      const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1
-      found.push({ file: source.fileName, line, scope: scopeOf(node) })
-    }
-    ast.forEachChild(node, (child) => visit(source, child))
-  }
-  for (const source of sources) visit(source, source)
-  return found
+  return sources.flatMap((source) =>
+    factsOf(source)
+      .catches.filter((node) => catchPath(node, functions) !== Path.LEAVES)
+      .map((node) => ({
+        file: source.fileName,
+        line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        scope: scopeOf(node),
+      })),
+  )
 }
 
 const root = resolve(import.meta.dir, "../..")
