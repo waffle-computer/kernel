@@ -8,7 +8,7 @@ import {
   US_PER_SEC,
   validateTimespecNs,
 } from "../../core/wasi/timer-math.js"
-import { controlCas, controlLoad, controlNotify, controlStore } from "../control.js"
+import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   directoryLogicalMembers,
   directoryState,
@@ -22,6 +22,7 @@ import {
   publishSignal,
   STOP_SIGNALS,
   stopsByDefault,
+  armSignalHint,
   wakeParkWord,
   SignalAction,
 } from "../signals.js"
@@ -47,7 +48,11 @@ import {
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
-import { claimRoutedSignal, routeProcessSignals } from "./thread-signals/shared.ts"
+import {
+  holdStoppedDefault,
+  claimRoutedSignal,
+  routeProcessSignals,
+} from "./thread-signals/shared.ts"
 import type { PendingSignals, TimerExpiry } from "./thread-signals/store.ts"
 import {
   claimFatalForLogical,
@@ -136,7 +141,7 @@ function wakeProcessParks(root: OwnerRoot, pid: number): void {
 function notifyHandledRow(root: OwnerRoot, row: DirectoryProcess, signal: number): void {
   try {
     if (readOutcome(row.signals.outcome) !== null) return
-    controlCas(row.signals.interrupt, 0, 0, signal)
+    armSignalHint(row.signals.interrupt, signal)
     controlNotify(row.signals.interrupt, 0)
     wakeProcessParks(root, row.pid)
   } catch (error) {
@@ -379,7 +384,9 @@ export class OwnerTimerStore {
   ): number {
     const target = liveRows[0]!
     if (target.processKind === "thread") return 0
-    const action = publishSignal(target.signals.signalState, Signal.SIGALRM)
+    const action = holdStoppedDefault(root, target, Signal.SIGALRM)
+      ? SignalAction.BLOCKED
+      : publishSignal(target.signals.signalState, Signal.SIGALRM)
     if (action === SignalAction.SEALED) {
       this.cancelProcessTimers(logicalPid)
       return 0
@@ -636,7 +643,7 @@ export class OwnerTimerStore {
     }
     // The store holds the expiry before SIGCONT clears jobStop, so a resumed guest finds it.
     expiry.overrun = missed
-    const action = this.pending.publishExpiry(target, entry.signo, expiry)
+    const action = this.pending.publishExpiry(root, target, entry.signo, expiry)
     if (action === SignalAction.SEALED) {
       this.cancelProcessTimers(logicalPid)
       return
@@ -726,12 +733,15 @@ export class OwnerTimerStore {
         proc.realTimer = null
         this.pruneEmpty(logicalPid, proc)
       }
-      const action = publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
+      const root = this.getRoot()
+      const action =
+        root && holdStoppedDefault(root, targetRow, Signal.SIGALRM)
+          ? SignalAction.BLOCKED
+          : publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
       if (action === SignalAction.HANDLED || action === SignalAction.BLOCKED) {
-        this.getRoot()?.onSignalPublished?.(targetRow.pid, Signal.SIGALRM)
+        root?.onSignalPublished?.(targetRow.pid, Signal.SIGALRM)
       }
       if (action === SignalAction.DEFAULT) {
-        const root = this.getRoot()
         if (root && isProtectedInit(root, logicalPid)) return 0
         const winner = claimOutcome(targetRow.signals.outcome, {
           kind: ProcessExitKind.SIGNALED,

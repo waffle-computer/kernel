@@ -657,19 +657,24 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     expect(printed()).toContain("recording its processes failed: Error: pidfd_open unavailable")
   })
 
-  test("a process that outlives SIGKILL fails teardown with the hang as its cause", async () => {
+  test("a failed kill lists only survivors and preserves the original hang", async () => {
+    const survivor = 4243
+    const group = [4242, survivor]
     const owner = hungOwner({
       recorded: true,
-      members: async () => [process.pid],
-      kill: async () => released([process.pid], [process.pid]),
-      describe: async () => "survivor",
+      members: async () => group,
+      kill: async () => released(group, [survivor]),
+      describe: async (pids) => `listed ${pids.join(", ")}`,
       exitWatch: noExitWatch,
       exiting: async () => [],
     })
     const failure = await stopBrowserResource(new Set([owner]), owner, 50).catch(
       (error: unknown) => error,
     )
-    expect(String(failure)).toContain(`Process browser processes outlived SIGKILL: ${process.pid}`)
+    expect(printed()).toContain(`listed ${group.join(", ")}`)
+    expect((failure as Error).message).toBe(
+      `Process browser processes outlived SIGKILL: ${survivor}\nlisted ${survivor}`,
+    )
     expect(String((failure as Error).cause)).toContain("did not settle during teardown")
     expect(owner.stopped).toBe(false)
   }, 15_000)

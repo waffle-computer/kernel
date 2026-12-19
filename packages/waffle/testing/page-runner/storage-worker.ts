@@ -1,7 +1,7 @@
 import type { StorageEntry } from "../storage-allocation.js"
 export type Backend = "opfs"
 export type WorkerRequest =
-  | { kind: "list" }
+  | { kind: "list"; canClear?: boolean }
   | { kind: "run"; backend: Backend; label: string; allocationPrefix?: string }
 export type TestList = Record<Backend, string[]>
 /** The cases a browser lists, and the labels of those that need a browser profile on disk. */
@@ -20,6 +20,8 @@ export const RunnerRequest = Object.freeze({
   CLEAR_SITE_DATA: "waffleClearSiteData",
   /** Create a directory in OPFS from a new page; answers the browser's error, if any. */
   FRESH_PAGE_OPFS: "waffleFreshPageOpfs",
+  /** Elect a root and save a file in a new page. Returns the elected directory name. */
+  SAVE_WORKSPACE: "waffleSaveWorkspace",
 } as const)
 export type RunnerRequest = (typeof RunnerRequest)[keyof typeof RunnerRequest]
 
@@ -64,12 +66,16 @@ export function storageWorker(): void {
     return `${error.name}: ${error.message.slice(0, 1024)}\nCauses, primary first:\n${causes.join("\n")}`
   }
   async function runStorageRequest(request: WorkerRequest): Promise<void> {
-    const modulePath = "/tests.js"
+    const modulePath = "/storage-browser.js"
     const tests = (await import(modulePath)) as typeof import("../storage-browser")
     // The runner owns this route; imported backend suites do not assume one exists.
     const hooks = allocationHooks(request)
     const suites = {
-      opfs: tests.opfsStorageTests("/fs-worker.js", hooks),
+      opfs: tests.opfsStorageTests(
+        "/fs-worker.js",
+        hooks,
+        request.kind === "run" || request.canClear,
+      ),
     }
     if (request.kind === "list") {
       globalThis.postMessage({ result: tests.listStorageTests(suites.opfs) })

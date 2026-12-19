@@ -101,8 +101,6 @@ the pipe's mutex:
 
 - While another thread reads the same end, a read can return early. Its bytes are still
   consecutive: it stops at the first byte the other thread took.
-  So with several reading threads, read until `EAGAIN` before waiting for an `EPOLLET` event: a
-  short read does not mean the pipe is empty.
 - Once more than one process has held the read end, or a FIFO's read end was opened again while a
   writer held it, a relay hands each reader its bytes. While a writer is still open, a read returns
   what the relay already delivered, which can be less than the pipe holds. After the last writer
@@ -114,6 +112,11 @@ the pipe's mutex:
   its last writer closed, for example because writers kept coming back while nobody read: the relay
   stages at most two, and a full ring can come on top, so a FIFO holds about three pipefuls where
   Linux holds one.
+
+Either way a read can come back short while the pipe still holds bytes. A program with an `EPOLLET`
+watch may then wait for the next event, as `epoll(7)` allows: such a read gives the watch another
+event, as if the bytes it left had arrived after it. So reading until a short read is enough, as on
+Linux.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
 Use `fcntl(F_SETFL)` to change `O_NONBLOCK`, or ask libc's `pipe2` for

@@ -383,6 +383,7 @@ export class WorkerProcessClient {
       staged.data = transfer.data
       if (exactExec) {
         exportExactExecBindings(
+          this.options.descriptors,
           exactExec.entries,
           codec,
           staged.pid,

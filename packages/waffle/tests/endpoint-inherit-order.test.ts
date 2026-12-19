@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import type { PipeRing } from "../core/filesystem.js"
-import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
+import { RIGHT_FD_READ, RIGHT_FD_READDIR, RIGHT_FD_WRITE, RIGHT_PATH_OPEN } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { encodeBytePath } from "../vfs/bytes.js"
 import { VfsEngine } from "../vfs/engine.js"
+import { Errno } from "../vfs/errno.js"
 import {
   HeldEndpointKind,
   type EndpointHoldHooks,
@@ -11,7 +13,9 @@ import {
 } from "../vfs/kernel/endpoint-holds.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
 import { FsContextTable, SharedSlotTableWriter, slotTableByteLength } from "../vfs/kernel/index.js"
+import { CanonicalOfd, OfdResourceKind, type ProcessFdTable } from "../vfs/kernel/ofd.js"
 import type { StageContextResult } from "../vfs/kernel/process-table.js"
+import { FD_RIGHT_READ } from "../vfs/kernel/slot-table.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 
@@ -38,6 +42,8 @@ interface Reservation {
   readonly pid: number
   readonly holdId: bigint
   resolve(): void
+  /** Nothing serves the pipe. */
+  unserved(): void
   reject(error: Error): void
 }
 
@@ -56,7 +62,9 @@ function recordingHooks(events: string[]) {
     },
     ended: (holdId) => ended.push(holdId),
     inherit: (source, pid, holdId) => {
-      const { promise, resolve, reject } = Promise.withResolvers<Omit<PipeRing, "directoryWake">>()
+      const { promise, resolve, reject } = Promise.withResolvers<
+        Omit<PipeRing, "directoryWake"> | undefined
+      >()
       reservations.push({
         source,
         pid,
@@ -65,6 +73,7 @@ function recordingHooks(events: string[]) {
           events.push(`reserved:${source.direction}`)
           resolve({ ...source.ring, slot: source.ring.slot + 1 })
         },
+        unserved: () => resolve(undefined),
         reject,
       })
       return promise
@@ -97,7 +106,7 @@ async function parentWithPipe(hooks: EndpointHoldHooks) {
     writeBase: RIGHT_FD_WRITE,
     rings: [ring("p", 0), ring("p", 1)],
   })
-  return { table, parent, read, write }
+  return { engine, table, parent, read, write }
 }
 
 /** Let the kernel's awaits run. */
@@ -203,4 +212,146 @@ test("a fork child's exec reserves only the ends it keeps by slot", async () => 
   ).toEqual([["write", CHILD_PID]])
   reservations[0]!.resolve()
   expect(endpointFds(await keeping)).toEqual([write])
+})
+
+// The page learns of a new pipe from the thread that made it. A thread whose Worker dies right after
+// `pipe()` can take that message with it, and then nobody has the pipe's memory any more.
+
+/** More turns than any staging takes. */
+const REFUSAL_TURNS = 64
+
+/** The result of `staging`, with every reservation answered as a pipe that nothing serves. */
+async function withoutServer<T>(reservations: readonly Reservation[], staging: Promise<T>) {
+  let settled = false
+  const settling = staging.catch(() => undefined).then(() => (settled = true))
+  for (let turn = 0; turn < REFUSAL_TURNS && !settled; turn++) {
+    await settle()
+    for (const reservation of reservations) reservation.unserved()
+  }
+  await settling
+  return staging
+}
+
+/**
+ * The pipe ends of the source are still there, and closing them asks for a release of each. The relay
+ * finds that there is nothing to release (`pipe-map-failure.test.ts`).
+ */
+async function expectSourceReleases(
+  { parent, read, write }: Awaited<ReturnType<typeof parentWithPipe>>,
+  retired: readonly EndpointRetirement[],
+): Promise<void> {
+  expect(parent.fds.listEntries().map((entry) => entry.fd)).toEqual([read, write])
+  expect(retired).toHaveLength(0)
+  parent.fds.close(read)
+  parent.fds.close(write)
+  await settle()
+  const released = retired.map((end) => end.kind === HeldEndpointKind.PIPE_RING && end.direction)
+  expect(released).toEqual(["read", "write"])
+}
+
+test("a fork leaves out a pipe that nothing serves", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const copy = (childContextKey: number) =>
+    source.table.stageContext({
+      parentContextKey: PARENT,
+      childContextKey,
+      task: { taskPid: CHILD_PID },
+      dropCloexec: false,
+      forkSnapshot: true,
+      port: 0,
+    })
+  // The second copy finds the pipe as the first one left it.
+  for (const child of [CHILD, SUCCESSOR]) {
+    const result = await withoutServer(reservations, copy(child))
+    expect(result.vfsEntries).toEqual([])
+    expect(source.table.getProcess(child)!.fds.listEntries()).toEqual([])
+  }
+  await expectSourceReleases(source, retired)
+})
+
+test("exec leaves out a pipe that nothing serves", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const { table, read, write } = source
+  for (const successor of [SUCCESSOR, KEEPING_SUCCESSOR]) {
+    const reserving = table.reserveExec(PARENT, successor, { fds: [read, write], streams: [] }, 0)
+    await withoutServer(reservations, reserving)
+    const child = table.getProcess(successor)!
+    child.pendingPort = undefined
+    const result = await withoutServer(reservations, table.populateExec(successor))
+    expect(result?.slots).toEqual([])
+    expect(child.fds.listEntries()).toEqual([])
+    await table.retireContext(successor)
+  }
+  await expectSourceReleases(source, retired)
+})
+
+/** What a number holds: its description, grant and kernel rights. */
+function slotsOf(table: ProcessFdTable) {
+  return table
+    .listEntries()
+    .map(({ fd, ofd, grant, rights }) => ({ fd, description: ofd.id, grant, rights }))
+}
+
+// libc looks for preopens from 3 up and stops at the first free number.
+test("exec closes the gap below a preopen that an unserved pipe leaves", async () => {
+  const { hooks, reservations } = recordingHooks([])
+  const { engine, table, parent, read, write } = await parentWithPipe(hooks)
+  const directory = async (path: string) =>
+    new CanonicalOfd({
+      kind: OfdResourceKind.VFS,
+      file: await engine.openPath(
+        encodeBytePath(path),
+        { access: "read", directory: true },
+        ROOT_CALLER,
+      ),
+    })
+  const [root, other] = [await directory("/"), await directory("/")]
+  const preopen = (name: string, inheriting: bigint) => ({
+    rights: FD_RIGHT_READ,
+    grant: { base: RIGHT_PATH_OPEN, inheriting, preopen: name },
+  })
+  const plain = { rights: FD_RIGHT_READ, grant: { base: RIGHT_FD_READDIR, inheriting: 0n } }
+  parent.fds.dup2(write, 2)
+  parent.fds.dup2(read, 3)
+  parent.fds.installAt(4, root, preopen("/", RIGHT_FD_READ))
+  parent.fds.dup2(write, 5)
+  parent.fds.installAt(6, other, preopen("/other", RIGHT_FD_WRITE))
+  // Both descriptions have an ordinary alias, with a grant of its own.
+  parent.fds.installAt(7, root, { ...plain, retain: true })
+  parent.fds.dup2(read, 8)
+  parent.fds.installAt(9, other, { ...plain, retain: true })
+  const before = slotsOf(parent.fds)
+  const at = (fd: number) => before.find((slot) => slot.fd === fd)!
+
+  const listed = before.map((slot) => slot.fd)
+  const reserving = table.reserveExec(PARENT, SUCCESSOR, { fds: listed, streams: [] }, 0)
+  await withoutServer(reservations, reserving)
+  const child = table.getProcess(SUCCESSOR)!
+  child.pendingPort = undefined
+  const snapshot = await withoutServer(reservations, table.populateExec(SUCCESSOR))
+
+  expect(slotsOf(child.fds)).toEqual([{ ...at(4), fd: 3 }, { ...at(6), fd: 4 }, at(7), at(9)])
+  // The new program's Worker binds what the snapshot lists.
+  const numbers = child.fds.listEntries().map(({ fd, grant }) => ({ fd, grant }))
+  expect(snapshot?.slots.map(({ fd, grant }) => ({ fd, grant }))).toEqual(numbers)
+  expect(slotsOf(parent.fds)).toEqual(before)
+  await table.retireContext(SUCCESSOR)
+  expect([root.isClosed, other.isClosed]).toEqual([false, false])
+  for (const { fd } of before) parent.fds.close(fd)
+  await parent.fds.reclaimed()
+  expect([root.isClosed, other.isClosed]).toEqual([true, true])
+})
+
+test("a child that names a pipe that nothing serves is refused", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const spawned = source.table
+    .spawnProcess(PARENT, CHILD, [source.read], 0, { taskPid: CHILD_PID })
+    .catch((error: unknown) => error)
+  const result = await withoutServer(reservations, spawned)
+  expect(result).toMatchObject({ errno: Errno.ENOTSUP })
+  expect(source.table.getProcess(CHILD)).toBeUndefined()
+  expect(retired).toHaveLength(0)
 })

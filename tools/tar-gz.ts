@@ -405,10 +405,10 @@ export function readDeterministicTarGz(bytes: Uint8Array, label = "archive"): Ma
   return readDeterministicTarGzEntries(bytes, label, false).files
 }
 
-/** Reads a single top-level file `<topDir>/<fileName>` from a pinned upstream `.tar.gz` archive. */
-export function readUpstreamTarGzRootFile(
+/** Reads the file `<topDir>/<path>` from a pinned upstream `.tar.gz` archive. */
+export function readUpstreamTarGzFile(
   bytes: Uint8Array,
-  fileName: string,
+  path: string,
   label: string,
 ): Buffer | undefined {
   let matched: Buffer | undefined
@@ -419,8 +419,8 @@ export function readUpstreamTarGzRootFile(
     ({ fullPath, typeflag, payload }) => {
       if (typeflag !== TAR_TYPE.REGULAR && typeflag !== TAR_TYPE.REGULAR_LEGACY) return
       const clean = fullPath.replace(/^\.\//, "")
-      const parts = clean.split("/")
-      if (parts.length !== 2 || parts[1] !== fileName) return
+      const root = clean.indexOf("/")
+      if (root < 0 || clean.slice(root + 1) !== path) return
       matched = payload
       return true
     },

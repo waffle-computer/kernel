@@ -6,6 +6,7 @@ export const WorkerMessageType = objectFreeze({
   CAPTURE: "fork-capture",
   RESTORE_READY: "restore-ready",
   RESTORE_FAILED: "restore-failed",
+  IMAGE_PRELOADED: "image-preloaded",
   SHARED_CONTROL_ALLOCATION: "shared-control-allocation",
   PHASE: "phase",
   TERMINAL_OUTPUT: "terminal-output",
@@ -16,6 +17,7 @@ export const WorkerMessageType = objectFreeze({
   DEFAULT_SIGNAL: "default-signal",
   THREAD_STARTED: "thread-started",
   THREAD_RETURNED: "thread-returned",
+  THREAD_ENDED: "thread-ended",
 })
 
 /** The two output streams a guest process writes to the host. */

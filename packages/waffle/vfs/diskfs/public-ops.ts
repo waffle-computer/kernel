@@ -200,6 +200,7 @@ function freshVolume(disk: ExtentDisk, options: BootstrapOptions): VolumeBootstr
       allocatedBlocks: 0n,
       highWaterMark: 0n,
       roots: createEmptyRoots(),
+      borrowedBlocks: 0,
     },
     rootInode: {
       ino: 1n,

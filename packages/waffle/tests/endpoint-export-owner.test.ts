@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { SUCCESS } from "../core/control/errno.js"
 import { RIGHT_FD_READ } from "../core/rights.js"

@@ -25,7 +25,6 @@ import {
   controlStore,
   controlCas,
   controlCasCommitted,
-  controlExchange,
   controlNotify,
 } from "./control.ts"
 import { NO_THREAD_SIGNAL } from "../core/control/park-lane.ts"
@@ -293,11 +292,35 @@ export function clearQueuedPendingBit(
   updateCell(state, signal, (cell) => cell & ~SIGNAL_QUEUED_PENDING)
   if (interrupt) releaseHint(state, signal, interrupt)
 }
-/** Remove only this signal's wake hint, never a racing signal or KILL, then re-arm the hint for
- * any delivery still waiting. A publisher racing the clear retains its pending bit or wake. */
+const NO_SIGNAL = 0
+// Only the thread that began a scan may finish it. Both states keep returning imports checking
+// the cells. A publisher must invalidate even a scan of the very same signal number.
+const SCANNING = -1
+const REPUBLISHED = -2
+
+/** Arm a vacant hint, or tell a concurrent scan it can no longer clear the word. */
+export function armSignalHint(interrupt: ControlCells, signal: number): void {
+  while (controlCas(interrupt, 0, NO_SIGNAL, signal) === SCANNING) {
+    if (controlCas(interrupt, 0, SCANNING, REPUBLISHED) === SCANNING) return
+  }
+}
+
 function releaseHint(state: ControlCells, signal: number, interrupt: ControlCells): void {
-  controlCas(interrupt, 0, signal, 0)
-  rearmPendingSignal(state, interrupt)
+  if (signal === Signal.SIGKILL) return
+  if (controlCas(interrupt, 0, signal, SCANNING) !== signal) return
+  const next = lowestDeliverable(state)
+  if (controlCas(interrupt, 0, SCANNING, next) === REPUBLISHED) {
+    // Keep a conservative hint until the image checks it. Never overwrite a fatal wake.
+    controlCas(interrupt, 0, REPUBLISHED, signal)
+  }
+}
+
+/** Only a nonempty hint calls for a second look at the pending cells and the fatal outcome. */
+export function retireSignalHint(state: ControlCells, interrupt: ControlCells): boolean {
+  const hint = controlLoad(interrupt, 0)
+  if (hint === NO_SIGNAL) return false
+  if (hint > NO_SIGNAL) releaseHint(state, hint, interrupt)
+  return true
 }
 /** What a disposition change does to a pending signal: nothing, a fatal default, or a job stop. */
 export const SignalDispositionOutcome = objectFreeze({
@@ -465,7 +488,7 @@ export function changeSignalMask(
     if (claimsStop) stop ||= signal
     if ((previous & SIGNAL_BLOCKED) === 0 || (next & SIGNAL_BLOCKED) !== 0) continue
     if ((next & DISPOSITION_MASK) === SignalDisposition.HANDLE) {
-      if (isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
+      if (isDeliverableCell(next) && interrupt) armSignalHint(interrupt, signal)
       continue
     }
     if ((next & SIGNAL_QUEUED_PENDING) === 0) continue
@@ -862,7 +885,7 @@ export function publishTimerPendingBit(
   if (stop) return SignalAction.STOP
   if (previous & SIGNAL_BLOCKED) return SignalAction.BLOCKED
   if (!keepsPending(signal, previous & DISPOSITION_MASK)) return SignalAction.IGNORE
-  if (isDeliverableCell(next) && interrupt) controlCas(interrupt, 0, 0, signal)
+  if (isDeliverableCell(next) && interrupt) armSignalHint(interrupt, signal)
   return SignalAction.HANDLED
 }
 /** What `publishQueuedValue` did to one signal cell. */
@@ -897,7 +920,7 @@ export function publishQueuedValue(
   if (mergesWithStandard(previous, forMain)) return QueuedValueAction.PENDING
   if (!keepsQueued(previous)) return QueuedValueAction.REFUSED
   if (previous & SIGNAL_BLOCKED) return QueuedValueAction.BLOCKED
-  if (interrupt) controlCas(interrupt, 0, 0, signal)
+  if (interrupt) armSignalHint(interrupt, signal)
   return QueuedValueAction.HANDLED
 }
 /**
@@ -950,10 +973,8 @@ export function takeSignalWithInfo(
   if ((!interrupt || controlLoad(interrupt, 0) === 0) && !mayHoldPendingSignal(state)) {
     return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
   }
-  // A racing publisher must retain either its wake hint or its pending bit.
-  if (interrupt) controlExchange(interrupt, 0, 0)
   const taken = takePendingSignalWithInfo(state, sigchldInfo)
-  if (interrupt) rearmPendingSignal(state, interrupt)
+  if (interrupt && !retireSignalHint(state, interrupt)) rearmPendingSignal(state, interrupt)
   return taken
 }
 /** A handled delivery the image dequeues: pending (standard or queued) and not blocked. */
@@ -1047,11 +1068,13 @@ export function deliverableSignalSet(state: ControlCells): bigint {
   return set
 }
 function rearmPendingSignal(state: ControlCells, interrupt: ControlCells): void {
-  for (let signal = 1; signal <= 64; signal++) {
-    if (!deliverable(state, signal)) continue
-    controlCas(interrupt, 0, 0, signal)
-    break
-  }
+  const signal = lowestDeliverable(state)
+  if (signal !== NO_SIGNAL) armSignalHint(interrupt, signal)
+}
+/** The lowest deliverable handled signal, or `NO_SIGNAL`. */
+function lowestDeliverable(state: ControlCells): number {
+  for (let signal = 1; signal <= 64; signal++) if (deliverable(state, signal)) return signal
+  return NO_SIGNAL
 }
 function takePendingSignalWithInfo(
   state: ControlCells,
@@ -1193,7 +1216,8 @@ function publishWord(word: ControlCells, signal: number): number {
   for (;;) {
     const previous = controlLoad(word, 0)
     if (previous === Signal.SIGKILL) return previous
-    if (controlCas(word, 0, previous, signal) === previous) return signal
+    const next = previous < NO_SIGNAL && signal !== Signal.SIGKILL ? REPUBLISHED : signal
+    if (controlCas(word, 0, previous, next) === previous) return signal
   }
 }
 function publishWake(transport: SignalTransport, signal: number, localSignal = false): void {
@@ -1224,8 +1248,7 @@ function reconcileHandledWake(transport: SignalTransport, signal: number): void 
   if (deliverable(transport.signalState, signal)) return
   // Registration can discard the pending bit before this publisher reaches its wake.
   // Clear only our hint, then preserve re-registration and any terminal publication.
-  controlCas(transport.interrupt, 0, signal, 0)
-  rearmPendingSignal(transport.signalState, transport.interrupt)
+  releaseHint(transport.signalState, signal, transport.interrupt)
   const winner = readOutcome(transport.outcome)
   if (winner?.kind === ProcessExitKind.SIGNALED) publishWake(transport, winner.code)
 }

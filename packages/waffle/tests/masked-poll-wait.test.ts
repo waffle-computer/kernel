@@ -59,6 +59,7 @@ function harness(options: HarnessOptions): PollHarness {
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
     hasDispatcher: true,
     endRequestPending: false,
+    deliveryHinted: false,
     dispatchPendingSignals: () => {
       log.push("dispatch")
       return dispatch()
