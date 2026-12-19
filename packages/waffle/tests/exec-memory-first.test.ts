@@ -211,6 +211,36 @@ test("a file that changes between two attempts gets its own Worker", async () =>
   expect(await exit()).toMatchObject({ kind: "exited", code: CHANGED_EXIT })
 }, 30_000)
 
+test("a Worker that breaks during a handler is EIO, and the caller carries on", async () => {
+  const { child, worker, output, returned, started, again, exit } = await waitingExec()
+  await child.signal(Signal.SIGUSR2)
+  await until(() => output.includes(Signal.SIGUSR2), "the handler")
+  worker.go()
+  await worker.answered
+  worker.fail()
+  await again()
+  expect(await returned()).toBe(EIO)
+  await again()
+  const second = await started(2)
+  second.go()
+  expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
+}, 30_000)
+
+test("the exec after an EINTR waits until the old Worker has stopped", async () => {
+  const { child, worker, returned, started, again, exit } = await waitingExec()
+  const stop = Promise.withResolvers<void>()
+  worker.holdStop = stop.promise
+  await child.signal(Signal.SIGINT)
+  expect(await returned()).toBe(EINTR)
+  await again()
+  const second = started(2).then((next) => ({ next, stopped: worker.stopped }))
+  setTimeout(stop.resolve, 100)
+  const { next, stopped } = await second
+  expect(stopped).toBe(true)
+  next.go()
+  expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
+}, 30_000)
+
 test("an exec that returns EINTR stops the Worker it started", async () => {
   const { child, worker, returned, charges } = await waitingExec()
   await child.signal(Signal.SIGINT)
@@ -261,7 +291,7 @@ test("a Worker that never answers is EIO after a while, and its charge ends once
     typeof PreloadedImage
   >[1]
   const image = new PreloadedImage(module, ticket, worker, () => {}, TIMER_MS)
-  expect(await image.ready.catch((error: { errno?: number }) => error.errno)).toBe(EIO)
+  expect(await image.ready().catch((error: { errno?: number }) => error.errno)).toBe(EIO)
   await image.stop()
   await image.stop()
   expect([worker.stopped, aborted]).toEqual([true, 1])
@@ -283,4 +313,14 @@ test("a missing import is left to the engine's own message", async () => {
   const bytes = await compileWat("missing", `(module (import "host" "missing" (func)))`)
   expect(holdGuest(new WebAssembly.Module(bytes))).toBe(0)
   expect(enterHeldGuest({ host: {} })).toBeUndefined()
+})
+
+test("an instance that caught the error of an early host call is dropped", async () => {
+  const bytes = await compileWat(
+    "caught",
+    `(module (import "host" "check" (func $check)) (memory (export "memory") 1)
+      (func $start (block $caught (try_table (catch_all $caught) (call $check)))) (start $start))`,
+  )
+  expect(holdGuest(new WebAssembly.Module(bytes))).toBe(0)
+  expect(enterHeldGuest({ host: { check: () => {} } })).toBeUndefined()
 })

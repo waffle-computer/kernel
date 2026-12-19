@@ -23,7 +23,7 @@ import {
   registerSupervisorFatalPruner,
   terminateSignal,
 } from "./signals.js"
-import { execWithdrawn } from "./exec.js"
+import { execWithdrawn, isExecWithdrawal } from "./exec.js"
 import { KeptDownloads, releaseKeptDownloads } from "./supervisor/kept-downloads.js"
 import { KeptImages } from "./supervisor/kept-images.js"
 import { DescriptorTable } from "../core/descriptors.js"
@@ -887,7 +887,8 @@ export class ProcessSupervisor {
       cancel: async (error = new ProcessError(ProcessErrno.SRCH, "replacement cancelled")) => {
         if (replacement.state.phase === ReplacementPhase.DONE) return
         if (replacement.state.phase === ReplacementPhase.CANCELLED) return replacement.discard()
-        this.keepWithdrawn(record, replacement)
+        if (isExecWithdrawal(error) && replacement.withdrawn())
+          this.keepWithdrawn(record, replacement)
         releaseReplacementLease()
         const refused =
           replacement.state.phase === ReplacementPhase.RESOLVING &&
@@ -941,7 +942,7 @@ export class ProcessSupervisor {
    */
   private keepWithdrawn(record: ProcessRecord, replacement: ProcessReplacement): void {
     const { call, preloaded } = replacement
-    if (call === undefined || !replacement.withdrawn()) return
+    if (call === undefined) return
     if (record.revoked || this.disposed) return
     const downloads = (record.keptDownloads ??= new KeptDownloads())
     downloads.keep(call, replacement)
@@ -1027,7 +1028,7 @@ export class ProcessSupervisor {
       }
       // While the old program can still carry on, make sure that the new one has its memory.
       if (replacement.preloaded) {
-        await replacement.preloaded.ready
+        await replacement.preloaded.ready()
         active()
       }
       if (!replacement.claim()) throw execWithdrawn()
@@ -1085,13 +1086,13 @@ export class ProcessSupervisor {
     active: () => void,
   ): Promise<void> {
     const { call } = replacement
-    const kept = call === undefined ? undefined : record.keptImages?.take(call)
-    const fits = resolved.kind === "module" && kept?.runs(resolved.module) === true
-    if (kept && !fits) {
-      await kept.stop()
+    const { keptImages } = record
+    const module = resolved.kind === "module" ? resolved.module : undefined
+    replacement.preloaded = call === undefined ? undefined : keptImages?.take(call, module)
+    if (keptImages && !replacement.preloaded) {
+      await keptImages.released()
       active()
     }
-    if (fits) replacement.preloaded = kept
     const reservation = this.options.reserveReplacement(
       record.pid,
       replacement.request.executable,

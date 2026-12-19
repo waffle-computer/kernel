@@ -29,10 +29,10 @@ type Answer = Extract<
  * over, or `stop` ends it and returns the charge.
  */
 export class PreloadedImage implements PreloadedProgram {
-  readonly ready: Promise<void>
   readonly #answered = Promise.withResolvers<void>()
   readonly #exit = new WorkerExitObserver()
   readonly #limit: ReturnType<typeof setTimeout>
+  #failure?: { readonly error: unknown }
   #stopping?: Promise<void>
   #handedOver = false
 
@@ -43,9 +43,8 @@ export class PreloadedImage implements PreloadedProgram {
     private readonly report: (error: unknown) => void,
     answerMs = ANSWER_MS,
   ) {
-    this.ready = this.#answered.promise
     // An exec that was withdrawn looks at the answer only when it asks again, if it does.
-    this.ready.catch(() => {})
+    this.#answered.promise.catch(() => {})
     this.#limit = setTimeout(
       () =>
         this.#fail(
@@ -76,7 +75,12 @@ export class PreloadedImage implements PreloadedProgram {
     }
   }
 
-  runs(module: WebAssembly.Module): boolean {
+  async ready(): Promise<void> {
+    await this.#answered.promise
+    if (this.#failure) throw this.#failure.error
+  }
+
+  runs(module: WebAssembly.Module | undefined): boolean {
     return this.module === module
   }
 
@@ -102,6 +106,7 @@ export class PreloadedImage implements PreloadedProgram {
   }
 
   #fail(error: unknown): void {
+    this.#failure ??= { error }
     this.#answered.reject(error)
     void this.stop()
   }

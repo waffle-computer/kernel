@@ -125,7 +125,7 @@ test("a withdrawn attempt does not take another exec's commit for its own", asyn
     replacementFailed: (_pid, error) => void failures.push(error),
     reserveReplacement: () => ({
       preloaded: {
-        ready: memory.promise,
+        ready: () => memory.promise,
         runs: () => true,
         stop: async () => memory.reject(new Error("stopped")),
       },

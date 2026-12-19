@@ -17,6 +17,9 @@ import { runtimeHostEntries } from "./runtime-host-entries.js"
 const HANG_CAP_MS = 60_000
 const RETRY_MS = 20
 const RACED_ROUNDS = 8
+/** Rounds after which both outcomes must have happened. Every round gives `exec` more of a lead. */
+const RACED_ROUNDS_CAP = 40
+const RACED_LEAD_MS = 10
 
 interface MemoryHog {
   readonly held: number
@@ -157,19 +160,26 @@ async function refusedExec(runtime: Runtime, path: MemoryGuest): Promise<number>
 
 /**
  * Another Worker takes the page's last memories again and again while one process calls `exec`.
- * Each `exec` starts the program or returns `ENOMEM`. The process never disappears in between.
+ * Each `exec` starts the program or returns `ENOMEM`, and both must happen. The process never
+ * disappears in between.
  */
 async function racedExec(runtime: Runtime): Promise<{ started: number; refused: number }> {
   const guest = new GuestSession(runtime, MemoryGuest.PRIVATE)
   await guest.expect(MemoryRequest.ANSWER, DONE, "on its start")
   const counts = { started: 0, refused: 0 }
-  for (let round = 0; round < RACED_ROUNDS; round++) {
+  for (let round = 0; round < RACED_ROUNDS || !counts.started || !counts.refused; round++) {
+    if (round === RACED_ROUNDS_CAP)
+      throw new Error(`exec never had both outcomes: ${JSON.stringify(counts)}`)
+    await guest.recovers(MemoryRequest.EXEC, REFUSED_EXEC)
+    const asking = outcome(guest)
+    asking.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, round * RACED_LEAD_MS))
     const taking = takeMemories()
     let taken = false
     void taking.catch(() => {}).then(() => (taken = true))
     try {
-      do counts[await outcome(guest)]++
-      while (!taken)
+      counts[await asking]++
+      while (!taken) counts[await outcome(guest)]++
     } finally {
       const hog = await taking
       hog.release()

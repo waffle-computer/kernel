@@ -2,10 +2,10 @@ import { MAX_SIGNAL_NESTING } from "../../core/control/signal-restart.js"
 
 /** The Worker of an `exec` that gets the new program's memory while the old one still runs. */
 export interface PreloadedProgram {
-  /** Rejects if there is no memory, or if the Worker fails. */
-  readonly ready: Promise<void>
+  /** Rejects if there is no memory, or if the Worker has failed, even after it was ready. */
+  ready(): Promise<void>
   /** Whether this Worker is for `module`. */
-  runs(module: WebAssembly.Module): boolean
+  runs(module: WebAssembly.Module | undefined): boolean
   /** Ends the Worker, unless the new program took it over. Never rejects. */
   stop(): Promise<void>
 }
@@ -16,6 +16,7 @@ export interface PreloadedProgram {
  */
 export class KeptImages {
   private readonly images = new Map<string, PreloadedProgram>()
+  private stopping: Promise<unknown> = Promise.resolve()
 
   /** False if `call` can't keep another Worker. */
   keep(call: string, image: PreloadedProgram): boolean {
@@ -25,16 +26,28 @@ export class KeptImages {
     return true
   }
 
-  /** `call` asks again and owns its Worker from here on. */
-  take(call: string): PreloadedProgram | undefined {
+  /** `call` asks again and owns its Worker from here on, unless it now wants another `module`. */
+  take(call: string, module: WebAssembly.Module | undefined): PreloadedProgram | undefined {
     const image = this.images.get(call)
+    if (!image?.runs(module)) {
+      this.release(call)
+      return undefined
+    }
     this.images.delete(call)
     return image
   }
 
   /** `call` returned, so it no longer starts a program. */
   release(call: string): void {
-    void this.take(call)?.stop()
+    const image = this.images.get(call)
+    if (!image) return
+    this.images.delete(call)
+    this.stopping = Promise.all([this.stopping, image.stop()])
+  }
+
+  /** Settles once every released Worker has stopped. Then the next `exec` finds its memory free. */
+  async released(): Promise<void> {
+    await this.stopping
   }
 
   /** No call of the process returns any more. */
@@ -42,5 +55,6 @@ export class KeptImages {
     const images = Array.from(this.images.values())
     this.images.clear()
     await Promise.all(images.map((image) => image.stop()))
+    await this.stopping
   }
 }

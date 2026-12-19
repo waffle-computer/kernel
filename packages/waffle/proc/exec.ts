@@ -143,6 +143,11 @@ export function execWithdrawn(): ProcessError {
   return new ProcessError(EINTR, "exec was interrupted by a signal")
 }
 
+/** Whether `error` is that result. Only then does the caller ask again. */
+export function isExecWithdrawal(error: unknown): boolean {
+  return error instanceof ProcessError && error.errno === EINTR
+}
+
 export function execCompletionCancelled(buffer: SharedArrayBuffer): boolean {
   const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
   return atomicsLoad(words, ExecCompletionWord.STATE) === ExecCompletionState.CANCELLED

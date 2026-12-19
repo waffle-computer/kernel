@@ -19,7 +19,11 @@ interface HeldGuest {
 
 let held: HeldGuest | undefined
 
+/** Whether the instance called its host while it was made. A program can catch the error. */
+let calledEarly = false
+
 function unbound(): never {
+  calledEarly = true
   throw new Error("the program called its host before it started")
 }
 
@@ -39,7 +43,7 @@ function lateImport(module: string, name: string): LateImport {
 /**
  * Instantiate `module` before the process it belongs to is known, so that this Worker has its
  * memory. Returns 0, or `ENOMEM` if the browser has none left. Any other failure is left to the
- * start itself, which reports it as it always has.
+ * start itself, which reports it as it always has. So is a program that already called its host.
  */
 export function holdGuest(module: WebAssembly.Module): number {
   const needs = wasmModuleImports(module)
@@ -48,7 +52,8 @@ export function holdGuest(module: WebAssembly.Module): number {
   const imports: WebAssembly.Imports = Object.create(null)
   for (const each of late) (imports[each.module] ??= Object.create(null))[each.name] = each.entry
   try {
-    held = { instance: new WebAssembly.Instance(module, imports), imports: late }
+    const instance = new WebAssembly.Instance(module, imports)
+    if (!calledEarly) held = { instance, imports: late }
     return 0
   } catch (error) {
     return isFailedAllocation(error) ? ENOMEM : 0

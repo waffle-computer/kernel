@@ -9,10 +9,16 @@ const entry = new URL("../../browser/preview1-worker.ts", import.meta.url).href
  */
 export class HeldPreloadWorker extends Worker {
   stopped = false
+  /** Set by a test to keep the engine from stopping the Worker until the promise settles. */
+  holdStop?: Promise<void>
+  readonly #answered = Promise.withResolvers<void>()
   #pending?: () => void
 
   constructor(private readonly asked: (worker: HeldPreloadWorker) => void) {
     super(entry)
+    this.addEventListener("message", ({ data }) => {
+      if (data?.type === WorkerMessageType.IMAGE_PRELOADED) this.#answered.resolve()
+    })
   }
 
   override postMessage(
@@ -29,8 +35,18 @@ export class HeldPreloadWorker extends Worker {
   }
 
   override terminate(): void {
+    if (!this.holdStop) return this.#end()
+    void this.holdStop.then(() => this.#end())
+  }
+
+  #end(): void {
     this.stopped = true
     super.terminate()
+  }
+
+  /** Settles once the page has the Worker's own answer. */
+  get answered(): Promise<void> {
+    return this.#answered.promise
   }
 
   /** The Worker makes the memory as usual. */
@@ -44,7 +60,7 @@ export class HeldPreloadWorker extends Worker {
     this.dispatchEvent(new MessageEvent("message", { data }))
   }
 
-  /** The Worker's script does not load. */
+  /** The Worker's script does not load, or the Worker breaks later. */
   fail(): void {
     this.dispatchEvent(new ErrorEvent("error", { message: "no such script", cancelable: true }))
   }
