@@ -25,6 +25,7 @@ const PARENT = 10
 const CHILD = { contextKey: 11, pid: 77 }
 const SECOND = { contextKey: 12, pid: 78 }
 const SLOT_CAPACITY = 16
+const RELEASE_HANG_CAP_MS = 4_000
 
 const FAILED: PageAnswer = { ok: false, error: { message: "no memory", errno: Errno.ENOMEM } }
 const GONE: PageAnswer = { ok: true, value: undefined }
@@ -44,9 +45,9 @@ async function parentWithPipe(answers: PageAnswer[]) {
   const page = new PageRequests(emit)
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ rootMode: 0o755 }), type: "tmpfs" })
-  const table = new FsContextTable(engine, {
-    endpointHolds: new KernelEndpointHolds(emit, () => true, page),
-  })
+  const endpointHolds = new KernelEndpointHolds(emit, () => true, page)
+  endpointHolds.serve()
+  const table = new FsContextTable(engine, { endpointHolds })
   const parent = table.createProcess({
     contextKey: PARENT,
     caller: ROOT_CALLER,
@@ -79,37 +80,66 @@ function ends(pipe: SharedPipe, pid: number): boolean[] {
   return [PipeDirection.READ, PipeDirection.WRITE].map((mode) => pipe.holderPresent(pid, mode))
 }
 
-test("a page that cannot map a pipe fails the copy instead of leaving the end out", async () => {
-  const { controller, pipe, table, fork } = await parentWithPipe([FAILED])
+/**
+ * Closes release a process's references without waiting for them, since the kernel first maps the
+ * pipe again. Returns what is still held once nothing is, or at the cap.
+ */
+async function endsAfterRelease(pipe: SharedPipe, pid: number): Promise<boolean[]> {
+  const cap = Date.now() + RELEASE_HANG_CAP_MS
+  while (ends(pipe, pid).includes(true) && Date.now() < cap) await Bun.sleep(1)
+  return ends(pipe, pid)
+}
+
+/** The page serves the pipe by now, so a new copy and the parent itself hold and release it. */
+async function expectBothEndsInLaterCopy({
+  pipe,
+  table,
+  fork,
+  faults,
+}: Awaited<ReturnType<typeof parentWithPipe>>) {
+  const copy = await fork(SECOND)
+  expect(copy.forkSlots).toHaveLength(2)
+  expect(ends(pipe, SECOND.pid)).toEqual([true, true])
+  await table.retireContext(SECOND.contextKey)
+  expect(await endsAfterRelease(pipe, SECOND.pid)).toEqual([false, false])
+  expect(ends(pipe, PARENT)).toEqual([true, true])
+  const parent = table.getProcess(PARENT)!
+  for (const { fd } of parent.fds.listEntries()) parent.fds.close(fd)
+  expect(await endsAfterRelease(pipe, PARENT)).toEqual([false, false])
+  expect(faults).toEqual([])
+}
+
+test("a page that cannot map a pipe fails the copy, and a later copy holds both ends", async () => {
+  // The first end that fails stops the copy, so the kernel does not ask for the other one.
+  const answers = [FAILED]
+  const fixture = await parentWithPipe(answers)
+  const { controller, pipe, table, fork } = fixture
   try {
     await expect(fork(CHILD)).rejects.toMatchObject({ errno: Errno.ENOMEM })
+    expect(answers).toEqual([])
     expect(table.getProcess(CHILD.contextKey)).toBeUndefined()
     expect(ends(pipe, CHILD.pid)).toEqual([false, false])
     expect(ends(pipe, PARENT)).toEqual([true, true])
+    await expectBothEndsInLaterCopy(fixture)
   } finally {
     controller.dispose()
   }
 })
 
-test.each([
-  ["it failed", FAILED],
-  ["it had no such pipe", GONE],
-])("a later copy holds and releases both ends after the page answered: %s", async (_, first) => {
-  const { controller, pipe, table, fork, faults } = await parentWithPipe([first, first])
+test("a copy goes without a pipe the page does not have, and a later copy holds both ends", async () => {
+  // A refusal is not kept, so the kernel asks once for each end.
+  const answers = [GONE, GONE]
+  const fixture = await parentWithPipe(answers)
+  const { controller, pipe, table, fork } = fixture
   try {
-    await fork(CHILD).catch(() => undefined)
-    if (table.getProcess(CHILD.contextKey)) await table.retireContext(CHILD.contextKey)
-    const second = await fork(SECOND)
-    expect(second.forkSlots).toHaveLength(2)
-    expect(ends(pipe, SECOND.pid)).toEqual([true, true])
-    await table.retireContext(SECOND.contextKey)
-    expect(ends(pipe, SECOND.pid)).toEqual([false, false])
-    // The parent's own references are as real as before, so its closes release them too.
-    const parent = table.getProcess(PARENT)!
-    for (const { fd } of parent.fds.listEntries()) parent.fds.close(fd)
-    await parent.fds.reclaimed()
-    expect(ends(pipe, PARENT)).toEqual([false, false])
-    expect(faults).toEqual([])
+    const copy = await fork(CHILD)
+    expect(answers).toEqual([])
+    expect(copy.forkSlots).toEqual([])
+    expect(table.getProcess(CHILD.contextKey)!.fds.listEntries()).toEqual([])
+    expect(ends(pipe, CHILD.pid)).toEqual([false, false])
+    expect(ends(pipe, PARENT)).toEqual([true, true])
+    await table.retireContext(CHILD.contextKey)
+    await expectBothEndsInLaterCopy(fixture)
   } finally {
     controller.dispose()
   }
