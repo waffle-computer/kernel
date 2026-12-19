@@ -58,7 +58,12 @@ import {
   type BootState,
 } from "../directory/boot-state.js"
 import { resolveSpawnMembership } from "./groups.js"
-import { KernelLaneLost, type LaneKernel, type LaneStageContextOptions } from "./kernel-lane.js"
+import {
+  KernelLaneLost,
+  StageRollbackError,
+  type LaneKernel,
+  type LaneStageContextOptions,
+} from "./kernel-lane.js"
 import type { OwnerLaneView } from "./lane.js"
 import {
   isKernelSlotResource,
@@ -502,6 +507,10 @@ export async function serveSpawn(
       undefined,
       host,
     )
+    if (error instanceof StageRollbackError) {
+      host.report(error.cleanup)
+      return failure(error.cause)
+    }
     return failure(error)
   }
   const { cloned, staged } = stage
