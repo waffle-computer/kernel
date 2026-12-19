@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { join } from "node:path"
 import type { Browser, BrowserContext, Page } from "playwright"
+import { CommandCleanupError, startOwned } from "../scripts/owned-command.ts"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 import {
   runIsolatedPages,
   type Engine,
@@ -887,58 +889,66 @@ test("SIGHUP triggers and completes isolated-page runner cleanup during evaluati
   await verifySighupCleanup("dispose")
 }, 30_000)
 
-// The setup before the first engine writes to disk, which can take seconds on a busy machine. So the
-// deadline passes when Firefox runs, not after a fixed time.
-test("a run that passes its deadline says so, names the engine still running and cleans up", async () => {
+/** The parent must still retire the child if the runner's own deadline never fires. */
+async function runDeadlineChild(run: Omit<ChildRun, "scratchRoot">) {
   const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
-  const { markerPath, scratchPathFile } = childRunPaths(scratchRoot)
-  const script = childRunScript({
-    scratchRoot,
-    label: "isolated-deadline",
-    names: ["chromium", "firefox", "webkit"],
-    deadlineMs: 3000,
-    expires: true,
-    evalBody:
-      'if (engine !== "firefox") return "done"; expireDeadline(); await new Promise(() => {});',
-  })
+  let retain = false
   try {
-    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
+    const script = childRunScript({ ...run, scratchRoot })
+    const result = await startOwned([process.execPath, "-e", script], {
+      output: "pipe",
+      timeoutMs: CHILD_LIMIT_MS,
+    }).result
+    if (result.timedOut)
+      throw new Error(`${run.label} missed its deadline\n${result.stdout}\n${result.stderr}`)
+    expect(result.exitCode).toBe(1)
+    const { markerPath, scratchPathFile } = childRunPaths(scratchRoot)
+    expect(readFileSync(markerPath, "utf8")).toBe("cleaned")
+    if (run.expires || existsSync(scratchPathFile))
+      expect(existsSync(readFileSync(scratchPathFile, "utf8"))).toBe(false)
+    return result
+  } catch (error) {
+    retain = error instanceof CommandCleanupError
+    if (retain) console.error(`Could not confirm child exit. Retained ${scratchRoot}`)
+    throw error
+  } finally {
+    if (!retain) await rm(scratchRoot, { recursive: true, force: true })
+  }
+}
+
+// Trigger expiry during Firefox evaluation so that slow setup cannot change the diagnostic.
+test(
+  "a run that passes its deadline says so, names the engine still running and cleans up",
+  async () => {
+    const { stdout, stderr } = await runDeadlineChild({
+      label: "isolated-deadline",
+      names: ["chromium", "firefox", "webkit"],
+      deadlineMs: 3000,
+      expires: true,
+      evalBody:
+        'if (engine !== "firefox") return "done"; expireDeadline(); await new Promise(() => {});',
+    })
     expect(stderr).toContain("isolated-deadline: deadline of 3 s passed while running firefox\n")
     expect(stdout).toContain(JSON.stringify({ engine: "chromium", passed: "done" }))
-    expect(exitCode).toBe(1)
-    expect(readFileSync(markerPath, "utf8")).toBe("cleaned")
-    expect(existsSync(readFileSync(scratchPathFile, "utf8"))).toBe(false)
-  } finally {
-    await rm(scratchRoot, { recursive: true, force: true })
-  }
-}, 30_000)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
-test("a run that hangs ends when the timer of its deadline passes", async () => {
-  const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
-  const script = childRunScript({
-    scratchRoot,
-    label: "isolated-timer",
-    deadlineMs: 200,
-    evalBody: "await new Promise(() => {});",
-  })
-  try {
-    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
-    const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+test(
+  "a run that hangs ends when the timer of its deadline passes",
+  async () => {
+    const { stderr } = await runDeadlineChild({
+      label: "isolated-timer",
+      deadlineMs: 200,
+      evalBody: "await new Promise(() => {});",
+    })
     // It can pass before or after the engine starts.
     expect(stderr).toMatch(
       /^isolated-timer: deadline of 0\.2 s passed while running (chromium|no engine)$/m,
     )
-    expect(exitCode).toBe(1)
-    expect(readFileSync(childRunPaths(scratchRoot).markerPath, "utf8")).toBe("cleaned")
-  } finally {
-    await rm(scratchRoot, { recursive: true, force: true })
-  }
-}, 30_000)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
 test("a scratch root too long for the browser TMPDIR fails before any browser starts", async () => {
   const base = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
