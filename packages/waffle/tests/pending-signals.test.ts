@@ -23,6 +23,7 @@ afterEach(() => {
 })
 
 const SIGNAL = Signal.SIGUSR1
+const SECONDARY_KEY = 7
 const TIMER_NS = 1_000_000
 
 /** A process that blocks `SIGNAL`, and a clock that fires its timers on demand. */
@@ -109,11 +110,11 @@ describe("the main thread's pending set and the process's", () => {
   test("another thread's exec drops main's and keeps the process's", () => {
     const f = blockedProcess()
     f.sendMain()
-    f.pending.dropMain(f.row)
+    f.pending.adoptExecThread(f.row, SECONDARY_KEY)
     expect(f.queuedBit()).toBe(false)
     f.sendMain()
     f.sendProcess(1)
-    f.pending.dropMain(f.row)
+    f.pending.adoptExecThread(f.row, SECONDARY_KEY)
     expect(f.queuedBit()).toBe(true)
     expect(f.pending.claim(f.row, SIGNAL, true)).toMatchObject({ value: 1 })
   })
@@ -126,7 +127,39 @@ describe("the main thread's pending set and the process's", () => {
     f.sendMain()
     f.expireTimer(8)
     f.pending.demoteForExec(f.row)
-    expect(f.cell() & (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)).toBe(SIGNAL_PENDING)
+    expect(f.cell() & (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)).toBe(SIGNAL_QUEUED_PENDING)
+    expect(f.pending.mainPending(f.row.processIdentity.pid)).toBe(signalBit(SIGNAL))
+    expect(f.pending.claim(f.row, SIGNAL, true)).toEqual({
+      code: SiCode.SI_USER,
+      pid: 0,
+      status: 0,
+    })
+    expect(f.pending.claim(f.row, SIGNAL, true)).toBeNull()
+    expect(f.pending.activeProcessCount).toBe(0)
+  })
+
+  test("after exec a wait takes the private signal before the shared one of the same number", () => {
+    const f = blockedProcess()
+    const { pid } = f.row.processIdentity
+    f.sendMain()
+    f.sendProcess(1)
+    f.expireTimer(7)
+    f.pending.demoteForExec(f.row)
+    expect(f.pending.mainPending(pid)).toBe(signalBit(SIGNAL))
+    expect(f.pending.sharedPending(pid)).toBe(signalBit(SIGNAL))
+    expect(f.pending.claim(f.row, SIGNAL, true)).toEqual({
+      code: SiCode.SI_USER,
+      pid: 0,
+      status: 0,
+    })
+    expect(f.pending.mainPending(pid)).toBe(0n)
+    expect(f.queuedBit()).toBe(true)
+    expect(f.pending.claimShared(f.row, SIGNAL)).toEqual({
+      code: SiCode.SI_USER,
+      pid: 0,
+      status: 0,
+    })
+    expect(f.cell() & (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)).toBe(0)
     expect(f.pending.activeProcessCount).toBe(0)
   })
 

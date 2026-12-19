@@ -181,6 +181,7 @@ const cases = {
     wait: 0,
   },
   priority: { process: 0, main: 0, secondary: 0, mixed: 0 },
+  "priority-exec": { main: 0, secondary: 0, process: 0, same: 0, consumed: 0, refused: 0 },
   pending: {
     separate: 0,
     shared: 0,

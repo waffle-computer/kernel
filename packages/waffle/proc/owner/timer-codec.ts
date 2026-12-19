@@ -115,8 +115,8 @@ export interface ClaimedQueuedValue {
 export type ClaimedQueuedSignal = ClaimedTimerNotification | ClaimedQueuedValue
 
 /**
- * A standard delivery a secondary takes from its process's cells: `kill`'s `SI_USER`, or for
- * `SIGCHLD` the child's `CLD_*` code, pid and status. Its code is never below `SI_USER`, so it
+ * Standard delivery from a process cell or inherited across exec. The code is `SI_USER` or
+ * a child's `CLD_*` code for `SIGCHLD`. Its code is never below `SI_USER`, so it
  * never collides with a queued kind's negative code.
  */
 export interface ClaimedStandardSignal {
@@ -125,7 +125,7 @@ export interface ClaimedStandardSignal {
   readonly status: number
 }
 
-/** What a claim returns: queued siginfo, or a standard delivery a secondary took from the cells. */
+/** What a claim returns: queued siginfo or a standard delivery. */
 export type ClaimedSignalInfo = ClaimedQueuedSignal | ClaimedStandardSignal
 
 /** Whether a claim reply's code names a standard delivery rather than a queued one. */

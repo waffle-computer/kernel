@@ -557,13 +557,13 @@ export interface ExecCallerSignals {
 
 /**
  * The cell the exec seal installs. The caller becomes the process's only thread, so its mask
- * replaces main's and its own pending signals join the process's, as after Linux's `de_thread`.
+ * replaces main's. The owner moves its private records to main's set in the same turn.
  * A delivery its mask leaves unblocked stays pending for the exec reset to act on.
  */
 function sealedExecCell(signal: number, cell: number, caller?: ExecCallerSignals): number {
   if (!caller) return cell | SIGNAL_CLAIM_FENCED
   const bit = signalBit(signal)
-  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_PENDING
+  const pending = (caller.pending & bit) === 0n ? cell : cell | SIGNAL_QUEUED_PENDING
   const blocked = (caller.mask & bit) !== 0n
   const masked = blocked ? pending | SIGNAL_BLOCKED : unblockedCell(signal, pending)
   return masked | SIGNAL_CLAIM_FENCED
@@ -691,8 +691,8 @@ function execTransitionUpdatedCell(signal: number, cell: number): number {
       : SignalDisposition.DEFAULT
   const unblockable = signal === Signal.SIGKILL || signal === Signal.SIGSTOP
   const blocked = !unblockable && (cell & SIGNAL_BLOCKED) !== 0 ? SIGNAL_BLOCKED : 0
-  if ((cell & SIGNAL_PENDING) === 0) return newDisposition | blocked
-  if (blocked !== 0) return newDisposition | blocked | SIGNAL_PENDING
+  if (blocked !== 0) return newDisposition | blocked | (cell & SIGNAL_ANY_PENDING)
+  if ((cell & SIGNAL_PENDING) === 0) return newDisposition
   return keepsPending(signal, newDisposition) ? newDisposition | SIGNAL_PENDING : newDisposition
 }
 

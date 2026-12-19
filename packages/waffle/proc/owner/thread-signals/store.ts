@@ -1,7 +1,7 @@
 // Every pending signal whose siginfo the process owner holds: the ones sent to a process, the ones
-// sent to its main thread and the ones sent to each secondary. A signal a `kill`, a terminal or a
-// child made pending on a process is only the cell's SIGNAL_PENDING bit, whose siginfo the cell
-// implies.
+// sent to its main thread and the ones sent to each secondary. A process signal from `kill`,
+// a terminal or a child normally lives in the cell's SIGNAL_PENDING bit. At exec, simultaneous
+// private and process deliveries may both need records to preserve their order.
 
 import { controlLoad } from "../../control.js"
 import { type directoryState, isCollectedProcess } from "../../directory.js"
@@ -17,12 +17,15 @@ import {
   type PublishedSignalAction,
   QueuedValueAction,
   SignalAction,
+  SIGNAL_BLOCKED,
+  SIGNAL_PENDING,
   SIGNAL_QUEUED_PENDING,
   signalBit,
 } from "../../signals.js"
+import { Signal } from "../../types.js"
 import type { OwnerRoot } from "../spawn.ts"
 import { holdStoppedDefault } from "./shared.ts"
-import { type ClaimedQueuedSignal, type ClaimedQueuedValue, SiCode } from "../timer-codec.js"
+import { type ClaimedSignalInfo, type ClaimedQueuedValue, SiCode } from "../timer-codec.js"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -41,10 +44,12 @@ export interface TimerExpiry {
   claimedOverrun: number
 }
 
-type PendingRecord = ClaimedQueuedValue | TimerExpiry
+// Exec drops sender information, but a blocked private delivery still belongs to main.
+const inheritedSignal = objectFreeze({ code: SiCode.SI_USER, pid: 0, status: 0 } as const)
+type PendingRecord = ClaimedQueuedValue | TimerExpiry | typeof inheritedSignal
 
 /** The siginfo a claim returns for `record`. Claiming a timer's signal starts a new overrun count. */
-function claimRecord(record: PendingRecord): ClaimedQueuedSignal {
+function claimRecord(record: PendingRecord): ClaimedSignalInfo {
   if (record.code !== SiCode.SI_TIMER) return record
   const { code, timerId, sivalLo, sivalHi, overrun } = record
   record.claimedOverrun = overrun
@@ -114,7 +119,7 @@ class PendingSet {
 
 interface ProcessPending {
   readonly shared: PendingSet
-  readonly main: PendingSet
+  main: PendingSet
 }
 
 /** Which of a process's sets a sent signal joins. */
@@ -221,7 +226,7 @@ export class PendingSignals {
    * `dequeue_signal` does. A handler claims only an unblocked, caught signal; `sigtimedwait` and
    * `signalfd` pass `allowBlocked`.
    */
-  claim(row: DirectoryProcess, signal: number, allowBlocked = false): ClaimedQueuedSignal | null {
+  claim(row: DirectoryProcess, signal: number, allowBlocked = false): ClaimedSignalInfo | null {
     if (row.processKind === "thread") return null
     const pending = this.processes.get(row.processIdentity.pid)
     const set = pending?.main.has(signal) ? pending.main : pending?.shared
@@ -229,7 +234,7 @@ export class PendingSignals {
   }
 
   /** Take shared `signal` for a secondary, whatever the main thread's mask. */
-  claimShared(row: DirectoryProcess, signal: number): ClaimedQueuedSignal | null {
+  claimShared(row: DirectoryProcess, signal: number): ClaimedSignalInfo | null {
     return this.claimFrom(this.processes.get(row.processIdentity.pid)?.shared, row, signal, true)
   }
 
@@ -238,7 +243,7 @@ export class PendingSignals {
     row: DirectoryProcess,
     signal: number,
     allowBlocked: boolean,
-  ): ClaimedQueuedSignal | null {
+  ): ClaimedSignalInfo | null {
     if (!set?.has(signal)) {
       this.sync(row, signal)
       return null
@@ -279,27 +284,51 @@ export class PendingSignals {
     }
   }
 
-  /** A secondary's exec ends the main thread, and the signals sent to it alone go with it. */
-  dropMain(row: DirectoryProcess): void {
-    const main = this.processes.get(row.processIdentity.pid)?.main
-    if (!main) return
-    for (const signal of Array.from(main.signals())) {
-      main.drop(signal)
-      this.sync(row, signal)
-    }
+  /**
+   * A secondary sealed exec and fenced the cells with its mask and queued bits. Transfer its
+   * records before retiring the old main's, so a signal pending on both keeps its queued bit.
+   */
+  adoptExecThread(row: DirectoryProcess, key: number): void {
+    const pid = row.processIdentity.pid
+    const caller = this.threads.get(key)
+    const pending = caller ? this.entry(pid) : this.processes.get(pid)
+    if (!pending) return
+    const old = pending.main
+    pending.main = caller ?? new PendingSet()
+    this.threads.delete(key)
+    for (const signal of old.signals()) this.sync(row, signal)
   }
 
   /**
-   * An exec of `row`: every sent signal stays pending without its siginfo, for the exec's reset to
-   * apply the new program's dispositions to. Timers' expiries go, as exec deletes the timers.
+   * Exec drops timers and sender information. A shared delivery on its own becomes a standard bit.
+   * Blocked private deliveries stay in main's set until a wait, handler or default takes them.
+   * An unblocked one must act during the exec reset, just like a shared delivery.
    */
   demoteForExec(row: DirectoryProcess): void {
     const pending = this.processes.get(row.processIdentity.pid)
     if (!pending) return
-    const sets = [pending.main, pending.shared]
-    for (const signal of sets.flatMap((set) => set.valueSignals()))
-      demoteQueuedPending(row.signals.signalState, signal)
-    this.dropSignals(row, new Set(sets.flatMap((set) => Array.from(set.signals()))))
+    const cells = row.signals.signalState
+    const { shared, main } = pending
+    for (const signal of shared.valueSignals()) demoteQueuedPending(cells, signal)
+    for (const signal of shared.signals()) {
+      shared.drop(signal)
+      this.sync(row, signal)
+    }
+    for (const signal of Array.from(main.signals())) {
+      main.drop(signal)
+      const cell = controlLoad(cells, signal)
+      if ((cell & SIGNAL_BLOCKED) === 0) {
+        demoteQueuedPending(cells, signal)
+        this.sync(row, signal)
+        continue
+      }
+      main.add(signal, inheritedSignal)
+      // A waiter takes standard bits before asking the owner. Keep both copies in the store
+      // so its first claim consumes the private one. SIGCHLD's standard bit owns child status.
+      if ((cell & SIGNAL_PENDING) === 0 || signal === Signal.SIGCHLD) continue
+      shared.add(signal, inheritedSignal)
+      clearSignalPendingBit(cells, signal)
+    }
   }
 
   /** The process ended: nothing is delivered from its sets, and no one reads its cells again. */
@@ -327,7 +356,7 @@ export class PendingSignals {
   }
 
   /** Take `signal` from secondary `key`'s set with the siginfo it was sent with. */
-  takeThread(key: number, signal: number): ClaimedQueuedSignal | undefined {
+  takeThread(key: number, signal: number): ClaimedSignalInfo | undefined {
     const set = this.threads.get(key)
     const record = set?.take(signal)
     if (set?.empty) this.threads.delete(key)

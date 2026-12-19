@@ -1837,10 +1837,11 @@ raising `SIGPIPE`, and terminal background checks treat a secondary as blocking 
 `SIGTTOU`, whatever its mask holds. A child's starting mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement).
 
-When a secondary calls `exec`, the new program's main image starts with that thread's mask, and
-the signals pending on the thread join those pending on the process, as on Linux. Signals pending
-on the old main image alone (`thread_kill(1, sig)`) end with it. All of this takes effect as the
-exec closes the old image, so a signal sent before the new program starts already meets its mask.
+After `exec`, the new program's main thread inherits the caller's mask and blocked private
+signals. These stay separate from process signals even when both sets contain the same number.
+A wait can take each delivery once. Inherited private signals report `SI_USER` without sender
+information. If a secondary calls `exec`, signals pending only on the old main thread end with it.
+The caller's mask takes effect as exec closes the old image, before the new program starts.
 A handler due on the thread runs before the exec begins.
 
 An own-memory member has no mask of its own, and neither does a shared secondary that a member

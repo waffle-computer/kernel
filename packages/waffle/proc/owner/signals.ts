@@ -69,7 +69,12 @@ import {
   isProtectedInit,
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
-import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
+import {
+  isStandardClaim,
+  SiCode,
+  type ClaimedSignalInfo,
+  type ClaimedQueuedValue,
+} from "./timer-codec.js"
 import { holdStoppedDefault } from "./thread-signals/shared.ts"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import { ProcessSet } from "./thread-signals/store.ts"
@@ -1162,7 +1167,8 @@ function recordForStandardSignal(signal: number, sigchldInfoWord: bigint): Signa
   }
 }
 
-function recordForQueuedSignal(signal: number, queued: ClaimedQueuedSignal): SignalfdRecord {
+function recordForQueuedSignal(signal: number, queued: ClaimedSignalInfo): SignalfdRecord {
+  if (isStandardClaim(queued)) return { signo: signal, ...queued }
   if (queued.code !== SiCode.SI_TIMER) {
     return {
       signo: signal,
