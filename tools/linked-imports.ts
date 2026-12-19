@@ -490,6 +490,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["pipe-unread-bytes"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_mkfifo path_open_mode",
+      runtime_proc:
+        "clock_nanosleep fd_cloexec fd_dup job_of pipe2 poll release_start_status signal spawn start_status thread_exit tty_ioctl tty_openpt waitid",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open path_unlink_file poll_oneoff proc_exit sched_yield",
+    },
+  ],
+  [
     ["libc-device-plain"],
     {
       runtime_fs:
