@@ -3467,16 +3467,17 @@ kernel, so a program that refills a full process from detached threads can see `
 then.
 
 A Worker holds its place under the page limit and its charged memory until it exits, also while it
-[waits for another thread](#the-next-thread-takes-the-worker). An image is leaving once its
-stop began, and for 1 second after its thread announced its exit, since the Worker stops just
-after the announcement. A thread that announces and keeps running stops counting as leaving after
-that second. A spawn that finds no room for its image, under the page limit or in the ledger,
-waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
-since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
-is left of those 5 seconds. With no image leaving it stops an idle Worker and waits for that one,
-and with no idle Worker either it returns `-EAGAIN` at once. A spawn still waiting
-when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
-refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
+[waits for another thread](#the-next-thread-takes-the-worker). The thread's filesystem lane goes
+back as soon as [the thread has ended](#when-a-thread-ends). An image is leaving once its stop
+began, and for 1 second after its thread announced its exit, since the Worker stops just after the
+announcement. A thread that announces and keeps running stops counting as leaving after that
+second. A spawn that finds no room for its image, under the page limit or in the ledger, waits for
+a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal, since a
+stop can hang: when a stop frees room another spawn takes, it waits again only for what is left of
+those 5 seconds. With no image leaving it stops an idle Worker and waits for that one, and with no
+idle Worker either it returns `-EAGAIN` at once. A spawn still waiting when its process exits, is
+killed or replaced by `exec`, or when the runtime is disposed, is refused with `-EAGAIN`. After an
+`exec` the caller [ends instead](#process-image-replacement).
 
 A pool that joins all its threads and starts as many again can briefly hold both sets of images: a
 thread that starts before a joined one's Worker is idle gets a Worker of its own. On a runtime
@@ -3495,8 +3496,8 @@ charged, and the image keeps its place under the page limit, until the Worker's 
 
 Messages the thread counted on its attachment port may still arrive after that. Only the Worker's
 stop waits for them and gives up on those that never came. The page closes the port, and only once
-they all arrived: Firefox drops a message that carries shared memory when its sender closes the
-port before the message was read.
+they all arrived or it gave up on them. The Worker never does: Firefox drops a message that carries
+shared memory when its sender closes the port before the message was read.
 
 The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
 with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped

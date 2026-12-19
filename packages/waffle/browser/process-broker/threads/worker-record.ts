@@ -1,6 +1,5 @@
 import type { SharedGuestAlias } from "../../../memory/shared-guest.js"
 import type { Ticket } from "../../../memory/reservations.js"
-import type { WorkerSource } from "../../worker/source.js"
 import type { ThreadImageRecord } from "../image-records.js"
 import type { StopDrain, WorkerImage } from "../worker-image.js"
 
@@ -34,7 +33,6 @@ export interface ThreadWorkerRecord {
   readonly ticket: Ticket
   /** The Worker's alias of the process memory. */
   readonly alias: SharedGuestAlias
-  readonly source: WorkerSource
   /** Waffle's bootstrap runs its threads, so `THREAD_ENDED` is worth waiting for. */
   readonly provesEnd: boolean
   /** The thread that has the Worker, until that thread ended. */

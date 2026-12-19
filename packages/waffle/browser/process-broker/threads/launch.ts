@@ -180,7 +180,7 @@ async function buildThreadImage(
     if (record.ownerImage === undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "the thread's process has no owner")
     key = record.ownerImage
-    if (!reused) constructWorker(host, worker, pool?.take(source))
+    if (!reused) constructWorker(host, main, worker, pool?.take(source))
   } catch (error) {
     abortThreadImage(host, main, record)
     if (record.ownerImage !== undefined && noRoom(error))
@@ -237,7 +237,7 @@ function reuseWorker(
   const worker = takeWorker(shared, pool)!
   const prepared = worker.image.handOver()
   worker.image = threadWorkerImage(host, main, payload, buffers)
-  constructWorker(host, worker, prepared)
+  constructWorker(host, main, worker, prepared)
   return { worker, ...buffers }
 }
 
@@ -259,7 +259,6 @@ function admitWorker(
     image: threadWorkerImage(host, main, payload, buffers),
     ticket,
     alias,
-    source: shared.launch!.worker,
     provesEnd: pool !== undefined,
     state: ThreadWorkerState.RUNNING,
     launch: 1,
@@ -292,12 +291,13 @@ function threadWorkerImage(
 
 function constructWorker(
   host: ThreadLaunchHost,
-  { image, source, ticket }: ThreadWorkerRecord,
+  main: RuntimeChild,
+  { image, ticket }: ThreadWorkerRecord,
   prepared: PreparedWorker | undefined,
 ): void {
   image.construct(
     host.workers,
-    source,
+    main.sharedGuest!.launch!.worker,
     () => ticket.launched(),
     undefined,
     (error) => host.images.report(error),
