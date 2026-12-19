@@ -98,6 +98,14 @@ const SITES: readonly (readonly [string, readonly string[]])[] = [
     [`${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`],
   ],
   [
+    "a site with such a directory beside volumes without a suffix",
+    [DISKFS_OPFS_ROOT, `${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`],
+  ],
+  [
+    "a site with such a directory beside a catalog without a suffix",
+    [WORKSPACE_CATALOG_DIR, `${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`],
+  ],
+  [
     "a site with such a directory and an abandoned candidate",
     [`${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`, `${DISKFS_OPFS_ROOT}-b`],
   ],

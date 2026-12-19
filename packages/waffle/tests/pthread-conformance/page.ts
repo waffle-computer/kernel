@@ -9,6 +9,24 @@ type Sources = Map<string, Uint8Array<ArrayBuffer>>
 const executable = (program: string) => "/bin/" + program
 /** A hang cap for one mode; the thread-slot modes start hundreds of thread images. */
 const MODE_DEADLINE_MS = 120_000
+/**
+ * In this mode the page computes in blocks, with a gap after each. Without gaps Firefox gives the
+ * page one message per block, and the program's thousand pipes need about four each.
+ */
+export const busyPage = "busy-page"
+const BUSY_BLOCK_MS = 50
+const BUSY_GAP_MS = 10
+
+/** Keep the page busy until the returned function is called. */
+function occupyPage(): () => void {
+  let timer = setTimeout(block, 0)
+  function block() {
+    const end = performance.now() + BUSY_BLOCK_MS
+    while (performance.now() < end);
+    timer = setTimeout(block, BUSY_GAP_MS)
+  }
+  return () => clearTimeout(timer)
+}
 
 async function load(program: string) {
   const response = await fetch("/" + program + ".wasm")
@@ -31,7 +49,8 @@ export async function execute(inputs: Input[], local?: Sources) {
     for (const { program, modes } of inputs) {
       for (const mode of modes) {
         const command = runtime.spawn(executable(program), [mode], { deadlineMs: MODE_DEADLINE_MS })
-        const result = await command.result
+        const release = mode === busyPage ? occupyPage() : undefined
+        const result = await command.result.finally(release)
         reports.push({
           program,
           mode,
