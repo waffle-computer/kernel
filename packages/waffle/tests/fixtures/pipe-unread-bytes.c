@@ -214,13 +214,13 @@ int main(int argc, char **argv) {
     show(", child", &ends);
     return 0;
   }
-  const char *path = "/tmp/pipe-unread-bytes";
+  const char *path = "pipe-unread-bytes.fifo";
   unlink(path);
   CHECK(mkfifo(path, 0600) == 0);
   exercise("pipe", open_pipe(false), open_pipe(false));
   exercise("pipe shared with children", open_pipe(true), open_pipe(true));
   struct ends fifo = open_fifo(path, false);
-  const char *second = "/tmp/pipe-unread-bytes-2";
+  const char *second = "pipe-unread-bytes-2.fifo";
   unlink(second);
   CHECK(mkfifo(second, 0600) == 0);
   exercise("FIFO", fifo, open_fifo(second, false));

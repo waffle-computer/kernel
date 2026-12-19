@@ -21,11 +21,7 @@ export type BrowserResourceOwner = {
   stopping?: Promise<void>
 }
 
-/**
- * How long a SIGKILLed browser's processes get to disappear before teardown fails. When every one
- * left is already in exit, they get `exitingMs` as orphans do: the kernel can take longer to free
- * a browser's memory on a busy machine.
- */
+/** How long a SIGKILLed browser's processes get to disappear before teardown fails. */
 const KILL_CONFIRM_MS = 5000
 /**
  * How long the processes left in a browser's group after its leader exited get to exit on their
@@ -196,12 +192,10 @@ async function confirmKilled(
   processes: BrowserProcessTree,
   first: Signalled,
   unsettled: Error,
-  wait: OrphanWait,
+  signal?: AbortSignal,
 ): Promise<readonly number[]> {
   const rounds = [first]
-  const started = performance.now()
-  const exitEnd = () =>
-    Math.min(started + (wait.exitingMs ?? ORPHAN_EXITING_MS), wait.deadline ?? Infinity)
+  const deadline = performance.now() + KILL_CONFIRM_MS
   const remaining = () =>
     readBounded(
       async () => (await Promise.all(rounds.map((round) => round.remaining()))).flat(),
@@ -210,9 +204,8 @@ async function confirmKilled(
     )
   try {
     for (let left = await remaining(); left.length; left = await remaining()) {
-      const overdue = performance.now() >= started + KILL_CONFIRM_MS
-      if (overdue && !(await allInExit(processes, left, exitEnd(), wait.signal)))
-        return await outlivedKill(processes, left, unsettled, wait.signal)
+      if (performance.now() >= deadline)
+        return await outlivedKill(processes, left, unsettled, signal)
       await Bun.sleep(25)
       const round = await killStragglers(processes, unsettled)
       const signalled = new Set(rounds.flatMap((held) => held.pids))
@@ -238,8 +231,7 @@ export type OrphanWait = {
   readonly graceMs?: number
   /**
    * How long, from the start of the wait, they get when every one left at the end of the grace
-   * is already in exit; `ORPHAN_EXITING_MS` by default. Processes that were sent SIGKILL get it
-   * too, from the signal.
+   * is already in exit; `ORPHAN_EXITING_MS` by default.
    */
   readonly exitingMs?: number
   /**
@@ -419,7 +411,7 @@ async function orphansFailed(
   const ended = signal?.aborted
     ? `Process browser orphan wait was cancelled before its ${phase} ended`
     : timedOut
-  const listing = await processListing(processes, Array.from(running), signal)
+  const listing = await processListing(processes, running, signal)
   throw new Error(
     `${ended}: ${unproven.message}; still running: ${running.join(", ") || "none"}\n${listing}`,
     { cause: unsettled },
@@ -450,7 +442,7 @@ async function killUnsettledBrowser(
   console.error(`${unsettled.message}; its processes:\n${await processListing(processes, members)}`)
   const first = await killBrowser(processes, unsettled)
   if (first instanceof UnprovenGroupError) return awaitOrphans(processes, first, unsettled, orphans)
-  const killed = await confirmKilled(processes, first, unsettled, orphans)
+  const killed = await confirmKilled(processes, first, unsettled, orphans.signal)
   const stopped = killed.length ? killed.join(", ") : "nothing; they exited during the listing"
   console.error(`Process browser resource closure recovered: SIGKILL stopped ${stopped}`)
 }

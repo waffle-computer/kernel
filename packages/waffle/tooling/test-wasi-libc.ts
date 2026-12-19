@@ -337,11 +337,7 @@ async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Pro
 }
 /** Captured output under the same ownership: abort and deadline retire the command's whole
  * process tree, and unconfirmed retirement keeps scratch. */
-async function capture(
-  command: string[],
-  cwd = repo,
-  timeoutMs = 60_000,
-): Promise<CapturedResult> {
+async function capture(command: string[], cwd = repo, timeoutMs = 60_000): Promise<CapturedResult> {
   try {
     const result = await startOwned(command, {
       cwd,
