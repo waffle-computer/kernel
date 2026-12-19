@@ -11,7 +11,11 @@ import {
   type PreparedMutation,
   type WatchBatch,
 } from "../vfs/types.js"
+import { EntryBoundRoots, type DriverRoots } from "../vfs/engine-helpers.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
+import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"
+import { writeWholeFile } from "../vfs/worker/host-file-io.js"
+import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { expectErrno } from "./support/driver-conformance.js"
 import { makeHostScratch } from "./support/host-tree.js"
 import { HOST_MOUNT, inHost, mountHost } from "./support/hostfs-harness.js"
@@ -94,6 +98,77 @@ test("a change looks up only the roots whose path it could change", async () => 
     if (index === 7) await expectErrno(bound.stat("."), Errno.ESTALE)
     else expect((await bound.stat(".")).kind).toBe("directory")
   }
+})
+
+test("a refused write leaves no root to look up at the next change", async () => {
+  const { engine, driver, root } = await mounted(new ProbedTmpfs())
+  await root.mkdir("tree")
+  for (let index = 0; index < 20; index++) {
+    await root.mkdir(`tree/d${index}`)
+    await engine.openRoot(`/tree/d${index}`)
+  }
+  const bytes = new TextEncoder().encode("new")
+  await (await root.open("tree/file", { access: "write", create: true })).close()
+  const refusals = [
+    () =>
+      expectErrno(
+        writeWholeFile(engine, {
+          id: 1,
+          type: KernelRequestType.WRITE_FILE,
+          path: "/tree/file",
+          bytes,
+          exclusive: true,
+        }),
+        Errno.EEXIST,
+      ),
+    () =>
+      expectErrno(
+        replaceWholeFileIfMatches(engine, "/tree/file", bytes, false, bytes, undefined, undefined),
+        Errno.EAGAIN,
+      ),
+  ]
+  for (const refuse of refusals) {
+    await root.mkdir("settled")
+    await root.rmdir("settled")
+    await refuse()
+    driver.names.length = 0
+    await root.mkdir("unrelated")
+    expect(driver.names.filter((name) => /^d\d/.test(name))).toEqual([])
+    await root.rmdir("unrelated")
+  }
+})
+
+test("a root leaves the index when it closes and when it ends", async () => {
+  const index = new Map<FilesystemDriver, DriverRoots>()
+  const engine = new VfsEngine({ entryBoundRoots: new EntryBoundRoots(index) })
+  const driver = new TmpfsDriver()
+  await engine.mount({ at: "/", driver })
+  const root = await engine.openRoot("/")
+  for (const name of ["kept", "closed", "ended"])
+    await root.mkdir(`up/${name}`, { recursive: true })
+  // The kept root shares `/up` with the others, so the volume's index outlives them.
+  const kept = await engine.openRoot("/up/kept")
+  const held = index.get(driver)!
+  const ownEntries = Array.from(held.byEntry.keys())
+  expect(ownEntries).toHaveLength(2)
+
+  const closed = await engine.openRoot("/up/closed")
+  await engine.openRoot("/up/ended")
+  expect(held.open.size).toBe(3)
+  await closed.close()
+  expect(held.open.size).toBe(2)
+  await root.rmdir("up/ended")
+  expect(held.open.size).toBe(1)
+  expect(held.suspects.size).toBe(0)
+  expect(Array.from(held.byEntry.keys())).toEqual(ownEntries)
+  expect(Array.from(held.byEntry.values(), (roots) => roots.size)).toEqual([1, 1])
+
+  await kept.close()
+  expect(index.size).toBe(0)
+  await engine.openRoot("/up/closed")
+  expect(index.size).toBe(1)
+  await root.rmdir("up/closed")
+  expect(index.size).toBe(0)
 })
 
 /** The root is `/up/w`, with `/up/other` and `/up/empty` beside it. */

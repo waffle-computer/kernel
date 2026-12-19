@@ -58,6 +58,7 @@ function harness(options: HarnessOptions): PollHarness {
   const dispatch = options.dispatch
   const signalDispatcher: SignalDispatcherHandle | undefined = dispatch && {
     hasDispatcher: true,
+    endRequestPending: false,
     dispatchPendingSignals: () => {
       log.push("dispatch")
       return dispatch()
@@ -131,6 +132,7 @@ const handlerRan = (): SignalDispatchResult => ({
   kind: SignalDispatchKind.dispatched,
   handlersRun: 1,
   restart: false,
+  endsDownload: false,
 })
 
 test("a handler's siglongjmp keeps the temporary mask but releases the wait's registrations", () => {
@@ -364,7 +366,12 @@ for (const [name, poll] of pollers) {
       interruptPending: () => pending,
       dispatch: () => {
         pending = false
-        return { kind: SignalDispatchKind.dispatched, handlersRun: 0, restart: false }
+        return {
+          kind: SignalDispatchKind.dispatched,
+          handlersRun: 0,
+          restart: false,
+          endsDownload: false,
+        }
       },
     })
     writeClock(h.view, 0n)

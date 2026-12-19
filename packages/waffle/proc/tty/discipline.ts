@@ -2,6 +2,7 @@ import type { Readiness } from "../../core/descriptors.js"
 import { Signal } from "../types.js"
 import { ByteRing, EMPTY_BYTES } from "./byte-ring.js"
 import {
+  ANY_WRITE_LENGTH,
   cloneTermios,
   createDefaultTermios,
   POSIX_VDISABLE,
@@ -324,12 +325,26 @@ export class TtyDiscipline {
     return this.outputQueue.space >= need
   }
 
-  /** Whether a write of `count` bytes goes in whole now. It may refuse one that just fits. */
-  takesWhole(role: TtyRole, count: number): boolean {
-    if (!this.masterOpen) return true
-    if (role === TtyRole.MASTER) return this.masterIngress.space >= count
+  /** Whether a slave read returns at once also when nothing is typed. */
+  get slaveReadsNeverWait(): boolean {
+    return !this.isCanonical && this.vmin === 0 && this.vtime === 0
+  }
+
+  /**
+   * The longest slave write certain to go in whole now; a longer one may still fit. Without a
+   * master every write fails at once, whatever its length.
+   */
+  get slaveWriteRoom(): number {
+    if (!this.masterOpen) return ANY_WRITE_LENGTH
+    if (this.stopped) return 0
     const expansion = (this.termios.oflag & TermiosOFlag.OPOST) === 0 ? 1 : MAX_OUTPUT_EXPANSION
-    return !this.stopped && this.outputQueue.space >= count * expansion
+    return Math.floor(this.outputQueue.space / expansion)
+  }
+
+  /** Whether a write of `count` bytes goes in whole now, or fails at once. */
+  takesWhole(role: TtyRole, count: number): boolean {
+    if (role === TtyRole.SLAVE) return this.slaveWriteRoom >= count
+    return !this.masterOpen || this.masterIngress.space >= count
   }
 
   /** Slave write: transforms through OPOST/ONOCR/OCRNL/ONLCR/ONLRET without tearing CRLF. */
@@ -416,12 +431,11 @@ export class TtyDiscipline {
 
   private readSlaveRaw(maxBytes: number, timerExpired: boolean, nonBlock: boolean): TtyReadOutcome {
     const vmin = this.vmin
-    const vtime = this.vtime
     const target = Math.min(maxBytes, vmin)
 
     if (this.readableBytes === 0) {
-      if (nonBlock) return { kind: "would-block" }
-      if ((vmin === 0 && vtime === 0) || (vmin === 0 && timerExpired)) {
+      // Also without blocking, as in Linux's n_tty_read: `EAGAIN` is only for a read that would wait.
+      if (this.slaveReadsNeverWait || (vmin === 0 && timerExpired)) {
         return { kind: "data", bytes: EMPTY_BYTES, signals: [] }
       }
       return { kind: "would-block" }

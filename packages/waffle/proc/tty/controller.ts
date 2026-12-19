@@ -1680,6 +1680,8 @@ export class TtyController {
       master: pair.discipline.masterReadiness(),
       slave: pair.discipline.slaveReadiness(),
       masterIngressSpace: pair.discipline.masterIngress.space,
+      slaveReadsNeverWait: pair.discipline.slaveReadsNeverWait,
+      slaveWriteRoom: pair.discipline.slaveWriteRoom,
       masterEndpointId: pair.masterEndpointId,
       slaveEndpointId: pair.slaveEndpointId,
     })
