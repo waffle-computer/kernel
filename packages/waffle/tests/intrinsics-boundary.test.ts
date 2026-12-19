@@ -55,6 +55,7 @@ async function isolatedIntrinsics(
   const context = {
     module: { exports: {} },
     crypto: cryptoHost,
+    performance,
     setTimeout,
     clearTimeout,
     setInterval,
@@ -763,19 +764,19 @@ function ownedQualifiedSender(globalThis: { self: { postMessage(value: number): 
   test(
     "the default guest transport scan catches a reverted VFS doorbell",
     async () => {
-      const client = resolve(root, "vfs/transport/guest-client.ts")
-      const source = await Bun.file(client).text()
-      const reverted = source.replace("postPortMessage(this.port, 0)", "this.port.postMessage(0)")
+      const modulePath = resolve(root, "vfs/transport/guest-request.ts")
+      const source = await Bun.file(modulePath).text()
+      const reverted = source.replace("postPortMessage(port, 0)", "port.postMessage(0)")
       expect(reverted).not.toBe(source)
       const findings = await scanAuthorityProject(root, [], false, (path) =>
-        path === client ? reverted : undefined,
+        path === modulePath ? reverted : undefined,
       )
       expect(findings).toEqual([
         expect.objectContaining({
-          file: "vfs/transport/guest-client.ts",
-          scope: "VfsGuestClient.ringDoorbell",
+          file: "vfs/transport/guest-request.ts",
+          scope: "ringGuestDoorbell",
           rule: "authority-global",
-          expression: "this.port.postMessage(0)",
+          expression: "port.postMessage(0)",
         }),
       ])
     },

@@ -1,3 +1,4 @@
+import { requireContent } from "./shared/pending.js"
 import { authorizeMutation } from "./mutation-authority.js"
 import {
   clampDirPageLimit,
@@ -197,14 +198,13 @@ interface RootedParentAndLeaf {
 }
 
 export interface RootedRegistration {
-  readonly ownerToken: symbol
   readonly mountId: MountId
+  readonly driver: FilesystemDriver
   readonly rootInode: InodeId
+  /** The entries on its path below the mount, for a root bound to its entry. */
   readonly anchors: readonly EntryAnchor[] | undefined
   readonly absoluteSymlinks: RootSymlinkPolicy
   readonly caller: CallerContext
-  readonly isClosed: () => boolean
-  readonly markExpired: () => void
   readonly assertLive: () => Promise<void>
 }
 
@@ -213,7 +213,10 @@ export interface RootedHost {
   runSerializedMutation<T>(fn: () => Promise<T>): Promise<T>
   emitWatchMutation(event: MutationWatchEvent): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
-  revalidateEntryBoundRoots(driver: FilesystemDriver): Promise<void>
+  /** End the entry-bound roots whose path a change since the last check moved or replaced. */
+  checkEntryBoundRoots(driver: FilesystemDriver): Promise<void>
+  /** Drop a root that closed or expired. */
+  forgetRoot(root: RootedRegistration): void
   resolveRegisteredRoot(handle: VfsRootedFilesystem): RootedRegistration
   resolveRooted(
     mountId: MountId,
@@ -290,6 +293,7 @@ export function createRootedHandle(
       await verifyAnchorChain(mount.driver, anchors, caller)
     } catch (err) {
       expired = true
+      host.forgetRoot(registration)
       host.watches.expireOwner(ownerToken, "replaced")
       throw err
     }
@@ -303,7 +307,7 @@ export function createRootedHandle(
 
   // A no-follow remove walks its parent path under the refuse-all policy, so no link anywhere in
   // the path is followed. A missing parent means nothing is there, as for a missing target. The
-  // walk may fail after removing some entries, so roots revalidate either way.
+  // walk may fail after removing some entries, so roots are checked either way.
   const removeTree = (path: BytePath): Promise<boolean> =>
     host.runSerializedMutation(async () => {
       await assertLive()
@@ -315,7 +319,7 @@ export function createRootedHandle(
       try {
         return await applyRemoveTree(host, mount, parent, caller)
       } finally {
-        await host.revalidateEntryBoundRoots(mount.driver)
+        await host.checkEntryBoundRoots(mount.driver)
       }
     })
 
@@ -323,7 +327,7 @@ export function createRootedHandle(
     host.runSerializedMutation(async () => {
       await assertLive()
       const result = await fn()
-      await host.revalidateEntryBoundRoots(mount.driver)
+      await host.checkEntryBoundRoots(mount.driver)
       return result
     })
 
@@ -363,6 +367,7 @@ export function createRootedHandle(
           throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
         }
         checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+        requireContent(target.inode, mount.driver.kind)
         host.retainMountRef(mount.id)
         try {
           const rev = await useWalkedInode(mount.driver.captureRevision(caller, target.inode.ino))
@@ -601,6 +606,7 @@ export function createRootedHandle(
     close: async () => {
       if (closed) return
       closed = true
+      host.forgetRoot(registration)
       host.watches.closeOwner(ownerToken)
       mount.driver.releaseOpen(rootInode)
       await host.releaseMountRef(mount.id)
@@ -608,16 +614,12 @@ export function createRootedHandle(
   }
 
   const registration: RootedRegistration = {
-    ownerToken,
     mountId: mount.id,
+    driver: mount.driver,
     rootInode,
     anchors,
     absoluteSymlinks,
     caller,
-    isClosed: () => closed,
-    markExpired: () => {
-      expired = true
-    },
     assertLive,
   }
   return { handle: rooted, registration }
@@ -754,6 +756,7 @@ export async function openFusedRevisionStream(
   }
   try {
     checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+    requireContent(target.inode, mount.driver.kind)
     const rev = await tryCaptureRevisionOrUndefined(mount, caller, target.inode.ino)
     if (rev) {
       if (rev.size > BigInt(maxBytes)) {
@@ -803,6 +806,7 @@ async function readFileAtomically(
   if (target.inode.kind !== NodeKinds.FILE)
     throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
   checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
+  requireContent(target.inode, mount.driver.kind)
   try {
     return await readFileFromRevision(mount, target, maxBytes, caller)
   } catch (err) {
@@ -1272,7 +1276,7 @@ async function removeTreePage(
   }
 }
 
-export async function verifyAnchorChain(
+async function verifyAnchorChain(
   driver: FilesystemDriver,
   anchors: readonly EntryAnchor[],
   caller: CallerContext,

@@ -36,6 +36,8 @@ interface DeclarationFinding {
 
 interface ReachOptions {
   readonly manifestPath?: string
+  /** Read `tests/` too, to tell declarations only tests use from unreferenced ones. Default true. */
+  readonly tests?: boolean
   readonly filters?: readonly string[]
 }
 
@@ -903,7 +905,7 @@ export function analyzeReachability(options: ReachOptions = {}): ReachReport {
 
   const files = packageFiles(root)
   const allProd = files.filter(isProduction).toSorted()
-  const allTests = files.filter(isTestFile).toSorted()
+  const allTests = options.tests === false ? [] : files.filter(isTestFile).toSorted()
   const programFiles = allProd.concat(allTests).map((path) => resolve(root, path))
   const program = ts.createProgram(programFiles, compilerOptions)
 
@@ -979,6 +981,7 @@ export function formatReachReport(report: ReachReport): string {
 interface ParsedArgs {
   readonly manifestPath?: string
   readonly json: boolean
+  readonly tests: boolean
   readonly filters: string[]
 }
 
@@ -993,11 +996,16 @@ function readManifestArg(argv: readonly string[], index: number): string {
 function parseArgs(argv: readonly string[]): ParsedArgs {
   let manifestPath: string | undefined
   let json = false
+  let tests = true
   const filters: string[] = []
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!
     if (arg === "--json") {
       json = true
+      continue
+    }
+    if (arg === "--no-tests") {
+      tests = false
       continue
     }
     if (arg === "--manifest") {
@@ -1010,13 +1018,14 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     filters.push(arg)
   }
-  return { manifestPath, json, filters }
+  return { manifestPath, json, tests, filters }
 }
 
 function main(): void {
   const args = parseArgs(process.argv.slice(2))
   const report = analyzeReachability({
     manifestPath: args.manifestPath,
+    tests: args.tests,
     filters: args.filters,
   })
   console.log(args.json ? JSON.stringify(report, null, 2) : formatReachReport(report))

@@ -52,6 +52,15 @@ import {
   type SpawnReservation,
 } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import type { PreloadedProgram } from "./kept-images.js"
+
+/** What an exec holds for its new program before it gives up the old one. */
+export interface ReplacementReservation {
+  /** Only for a program whose Worker makes its own memory. */
+  readonly preloaded?: PreloadedProgram
+  /** Returns what no launch claimed, except `preloaded`, which has its own end. */
+  release(): Promise<void> | void
+}
 
 export interface SupervisorOptions extends ProcessRetirementOptions {
   commandGraphics(
@@ -64,18 +73,28 @@ export interface SupervisorOptions extends ProcessRetirementOptions {
   table: ProcessTable
   /** The image owner joins its exact accepted adapter handle and native resources before release. */
   stopImage(pid: number, generation: number, signal: AbortSignal): Promise<void>
-  /** Ticket a known image plan before the exec snapshot. Releases an unclaimed ticket. */
+  /**
+   * Ticket a known image plan before the exec snapshot and start the Worker that gets its memory,
+   * or take over `kept`, which an earlier attempt of the same exec started.
+   */
   reserveReplacement(
     pid: number,
     executable: string,
     resolved: ResolvedExecutable,
-  ): (() => Promise<void> | void) | undefined
-  /** Final reversible source checks, followed by the owner seal and lane-only quiescence. */
+    kept: PreloadedProgram | undefined,
+  ): ReplacementReservation | undefined
+  /** Only a memory refusal that idle Workers can relieve warrants a second attempt. */
+  replacementRoom?(error: unknown): Promise<void> | undefined
+  /**
+   * Final reversible source checks, followed by the owner seal and lane-only quiescence. The seal
+   * leaves `threadCpuMicros`, the caller's time, to the new program.
+   */
   commitReplacement(
     pid: number,
     generation: number,
     resolved: ResolvedExecutable,
-    caller?: ExecCaller,
+    caller: ExecCaller | undefined,
+    threadCpuMicros: number,
   ): ReplacementAdmission
   /**
    * The image `generation` of `pid` resolved and is about to launch: the argv it runs and the

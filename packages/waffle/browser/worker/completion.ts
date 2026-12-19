@@ -2,6 +2,8 @@ import { drainDiagnostic } from "../diagnostic.js"
 import { fatalInterrupt } from "../../interrupt/check.js"
 import type { ProcessObserver } from "../../proc/observation.js"
 import { type Wasi, WasiExit } from "../../core/index.js"
+import { ExecutionUnwind } from "../../core/unwind.js"
+import { isInstance } from "../../proc/intrinsics/core.js"
 import { type OutcomeWord, readOutcome, waitStatus } from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
@@ -18,7 +20,8 @@ const EXIT_STATUS_FAILURE = 1
 /** The exit status of a failure before entry, or of a replacement image that failed. */
 const EXIT_STATUS_CANNOT_EXECUTE = 126
 
-export class ContinuationFailure extends Error {}
+/** A fork that failed after its image could no longer go on as it was. */
+export class ContinuationFailure extends ExecutionUnwind {}
 
 export function workerFinishResult(
   result: WorkerResult,
@@ -26,7 +29,7 @@ export function workerFinishResult(
   generation = FIRST_IMAGE_GENERATION,
 ) {
   const firstImageEntered = started && generation === FIRST_IMAGE_GENERATION
-  const continuationFailure = "error" in result && result.error instanceof ContinuationFailure
+  const continuationFailure = "error" in result && isInstance(result.error, ContinuationFailure)
   const errorCode =
     firstImageEntered && !continuationFailure ? EXIT_STATUS_FAILURE : EXIT_STATUS_CANNOT_EXECUTE
   const ownCode = "code" in result ? result.code : errorCode

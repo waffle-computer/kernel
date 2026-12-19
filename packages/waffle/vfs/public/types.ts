@@ -8,6 +8,8 @@ import type {
   LockRequest,
   MountInfo,
   OpenOptions,
+  PendingIdentity,
+  PendingOptions,
   RootedCommonOperations,
   SyncResult,
   VolumeId,
@@ -19,7 +21,8 @@ export type { EntryVersion }
 
 export type WorkspaceId = string
 export type OperationId = string
-export type Durability = "visible" | "durable"
+export const Durability = { VISIBLE: "visible", DURABLE: "durable" } as const
+export type Durability = (typeof Durability)[keyof typeof Durability]
 
 export interface DurableReceipt extends CommitReceipt {
   readonly effect: "published"
@@ -206,6 +209,12 @@ export interface RootedFilesystem extends RootedCommonOperations {
   open(path: BytePath, options: OpenOptions): Promise<OpenFile>
   openRevision(path: BytePath): Promise<RevisionReader>
   linkFrom(source: RootedFilesystem, existing: BytePath, destination: BytePath): Promise<void>
+  createPending(path: BytePath, options: PendingOptions): Promise<void>
+  fillPending(
+    file: PendingIdentity,
+    stage: FileStage,
+    options: { readonly durability: Durability },
+  ): Promise<void>
   stageFile(options?: { readonly mode?: number }): Promise<FileStage>
   stageTree(): Promise<TreeStage>
   replaceFile<D extends Durability>(
@@ -261,6 +270,15 @@ export interface SurfaceView {
   readonly id: string
 }
 
+/** @public The leader's endpoint for a shared terminal. */
+export interface SharedTerminalLocal extends BootedTerminal {
+  /**
+   * Send a terminal emulator reply without taking size control. Returns the number of bytes
+   * accepted. Retry the remainder after writable() if the terminal accepts zero bytes.
+   */
+  reply(bytes: Uint8Array): number
+}
+
 /**
  * @public A terminal the leader page shares with views of its runtime; `shareTerminal` from
  * `@waffle-os/runtime/workspaces` makes one.
@@ -273,7 +291,7 @@ export interface SharedTerminal {
    * Its reads pace the terminal's output, its input and size count as the leader's, and closing
    * it closes the terminal.
    */
-  readonly local: BootedTerminal
+  readonly local: SharedTerminalLocal
 }
 
 /** @public One shared terminal a view may watch, and whether it may type into it. */
@@ -414,6 +432,11 @@ export interface WorkspacesApi {
       readonly signal?: AbortSignal
     },
   ): Promise<WorkspaceSession>
+  /**
+   * Delete a workspace. While the removal has changed nothing, aborting `signal` ends its waits for
+   * the catalog and for OPFS handles, and rejects with `EINTR`. Once it has marked the workspace
+   * deleted, it finishes instead.
+   */
   remove(
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal },
@@ -430,6 +453,14 @@ export interface WorkspacesApi {
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal; readonly limits?: Partial<ArchiveLimits> },
   ): ReadableStream<Uint8Array>
+  /**
+   * Create a workspace from an archive. Aborting `signal` rejects with the abort's reason or, while
+   * the archive is read, an `ArchiveError` `ABORTED`. It ends every wait for the catalog, for OPFS
+   * handles and for the volume to close, but a catalog write under way finishes first. The
+   * unfinished workspace is never listed, and is deleted in the background. An import that had
+   * already failed by itself rejects with that failure. An abort that arrives after the workspace
+   * was published is ignored.
+   */
   import(
     source: ReadableStream<Uint8Array>,
     options: {

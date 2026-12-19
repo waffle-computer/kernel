@@ -12,8 +12,9 @@ import {
   encodeFileBlock,
   encodeFreeIntervalCount,
   type DiskInode,
+  type ExtentLocalityGroup,
 } from "../vfs/diskfs/codec.js"
-import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit-root.js"
+import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit/commit-root.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
 import { FaultingMemoryDisk, type ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
@@ -116,12 +117,12 @@ async function readWholeFile(driver: DiskfsDriver, ino: bigint, size: number): P
 function wrapDiskWithHooks(
   inner: FaultingMemoryDisk,
   hooks: {
-    readonly onProvisionExtent?: (extentId: number) => Promise<void>
     readonly onPublishRoot?: (
       expectedSeq: bigint,
       slot: 0 | 1,
       slotBytes: Uint8Array,
     ) => Promise<void>
+    readonly onRead?: (address: BlockAddress) => Promise<void>
     readonly onReadAhead?: (
       address: BlockAddress,
       maxBlocks: number,
@@ -132,7 +133,10 @@ function wrapDiskWithHooks(
     backend: inner.backend,
     readOnly: inner.readOnly,
     readMeta: (slot, into) => inner.readMeta(slot, into),
-    read: (addr, into) => inner.read(addr, into),
+    read: async (addr, into) => {
+      await hooks.onRead?.(addr)
+      return inner.read(addr, into)
+    },
     ...(hooks.onReadAhead ? { readAhead: hooks.onReadAhead } : {}),
     write: (addr, bytes) => inner.write(addr, bytes),
     writeBatch: inner.writeBatch.bind(inner),
@@ -140,10 +144,7 @@ function wrapDiskWithHooks(
       hooks.onPublishRoot
         ? hooks.onPublishRoot(seq, slot, bytes)
         : inner.publishRoot(seq, slot, bytes),
-    provisionExtent: async (extentId) => {
-      if (hooks.onProvisionExtent) await hooks.onProvisionExtent(extentId)
-      return inner.provisionExtent(extentId)
-    },
+    provisionExtent: (extentId) => inner.provisionExtent(extentId),
     truncateExtent: (extentId, blocks) => inner.truncateExtent(extentId, blocks),
     reclaimExtent: (extentId) => inner.reclaimExtent(extentId),
     close: () => inner.close(),
@@ -501,6 +502,7 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
       allocatedBlocks: 12n,
       highWaterMark: 12n,
       roots: createEmptyRoots(),
+      borrowedBlocks: 0,
     })
 
     const expectedCrc = crc32(encoded.rootPage, 0, BLOCK_SIZE - 4)
@@ -671,7 +673,6 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
 })
 
 describe("nested-savepoint allocator rollback", () => {
-  const noOpProvision = (): void => {}
   const maxBlocks = BigInt(8 * BLOCKS_PER_EXTENT)
 
   function seededAllocator(): { allocator: DiskfsAllocator; freePbn1: bigint; freePbn2: bigint } {
@@ -679,12 +680,7 @@ describe("nested-savepoint allocator rollback", () => {
     allocator.registerExtent(0, EXTENT_GROUP_METADATA)
     // Bump 4 blocks in extent 0, then free blocks 0 and 2 so freeIntervals has 2 intervals.
     for (let i = 0; i < 4; i++) {
-      const pbn = allocator.allocatePbn(
-        { group: EXTENT_GROUP_METADATA },
-        maxBlocks,
-        maxBlocks,
-        noOpProvision,
-      )
+      const pbn = allocator.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
       expect(typeof pbn).toBe("bigint")
     }
     const freePbn1 = packPbn({ extent: 0, block: 0 })
@@ -696,6 +692,22 @@ describe("nested-savepoint allocator rollback", () => {
     return { allocator, freePbn1, freePbn2 }
   }
 
+  test("restoring an allocator snapshot excludes written tails and discarded extents from room", () => {
+    const allocator = new DiskfsAllocator()
+    const allocate = (group: ExtentLocalityGroup) =>
+      unpackPbn(allocator.allocatePbn({ group }, maxBlocks, maxBlocks))
+    allocator.noteWritten([allocate(EXTENT_GROUP_METADATA)])
+    const saved = allocator.captureSnapshot()
+    allocator.noteWritten([allocate(EXTENT_GROUP_METADATA), allocate(EXTENT_GROUP_DATA)])
+    expect(allocator.blocksOnDisk).toBe(3)
+    allocator.restoreSnapshot(saved, {
+      preserveHighWater: false,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+    })
+    expect(allocator.blocksOnDisk).toBe(1)
+  })
+
   test("inner-ok / outer-fail restores both inner and outer free pops and extent growth", () => {
     const { allocator, freePbn1, freePbn2 } = seededAllocator()
     const baseAllocated = allocator.currentAllocatedBlocks
@@ -703,45 +715,25 @@ describe("nested-savepoint allocator rollback", () => {
     expect(allocator.freeBlockCount).toBe(2n)
 
     allocator.beginSavepoint()
-    const outerFree = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
+    const outerFree = allocator.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
     expect(outerFree).toBe(freePbn1)
 
     allocator.beginSavepoint()
-    const innerFree = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
+    const innerFree = allocator.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
     expect(innerFree).toBe(freePbn2)
     // Force a bump in extent 0 and create a new data extent 1 inside the inner savepoint.
     const innerMetaBump = allocator.allocatePbn(
       { group: EXTENT_GROUP_METADATA },
       maxBlocks,
       maxBlocks,
-      noOpProvision,
     )
-    const innerDataBump = allocator.allocatePbn(
-      { group: EXTENT_GROUP_DATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(unpackPbn(innerMetaBump as bigint).extent).toBe(0)
-    expect(unpackPbn(innerDataBump as bigint).extent).toBe(1)
+    const innerDataBump = allocator.allocatePbn({ group: EXTENT_GROUP_DATA }, maxBlocks, maxBlocks)
+    expect(unpackPbn(innerMetaBump).extent).toBe(0)
+    expect(unpackPbn(innerDataBump).extent).toBe(1)
     allocator.commitSavepoint()
 
     // Outer fails: both inner and outer mutations must roll back completely.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    allocator.rollbackSavepoint()
 
     expect(allocator.freeBlockCount).toBe(2n)
     expect(allocator.listFreeIntervals()).toEqual([
@@ -758,35 +750,16 @@ describe("nested-savepoint allocator rollback", () => {
     const { allocator, freePbn1, freePbn2 } = seededAllocator()
 
     allocator.beginSavepoint()
-    const outerFree = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
+    const outerFree = allocator.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
     expect(outerFree).toBe(freePbn1)
     const afterOuterAllocated = allocator.currentAllocatedBlocks
 
     allocator.beginSavepoint()
-    const innerFree = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
+    const innerFree = allocator.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
     expect(innerFree).toBe(freePbn2)
-    const innerData = allocator.allocatePbn(
-      { group: EXTENT_GROUP_DATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(unpackPbn(innerData as bigint).extent).toBe(1)
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    const innerData = allocator.allocatePbn({ group: EXTENT_GROUP_DATA }, maxBlocks, maxBlocks)
+    expect(unpackPbn(innerData).extent).toBe(1)
+    allocator.rollbackSavepoint()
 
     // Only innerFree is back in freeIntervals; outerFree stays allocated; extent 1 is gone.
     expect(allocator.freeBlockCount).toBe(1n)
@@ -800,86 +773,7 @@ describe("nested-savepoint allocator rollback", () => {
     expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
   })
 
-  test("inner rollback with preserveHighWater bubbles extent undo to outer rollback after pin drops", () => {
-    const allocator = new DiskfsAllocator()
-    allocator.registerExtent(0, EXTENT_GROUP_METADATA)
-    const metaPbn = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(metaPbn).toBe(0n)
-    expect(allocator.currentAllocatedBlocks).toBe(1n)
-    expect(allocator.currentHighWaterMark).toBe(1n)
-
-    allocator.beginSavepoint()
-    allocator.beginSavepoint()
-    const dataPbn = allocator.allocatePbn(
-      { group: EXTENT_GROUP_DATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(dataPbn).toBe(BigInt(BLOCKS_PER_EXTENT))
-
-    // Inner rollback runs while a pin forces preserveHighWater: extent 1 stays temporarily.
-    allocator.rollbackSavepoint({
-      preserveHighWater: true,
-      minAllocatedBlocks: 2n,
-      minHighWaterMark: BigInt(BLOCKS_PER_EXTENT + 1),
-    })
-    expect(allocator.currentAllocatedBlocks).toBe(2n)
-    expect(allocator.currentHighWaterMark).toBe(BigInt(BLOCKS_PER_EXTENT + 1))
-
-    // Pin drops before outer rollback: outer rollback must restore both counts and drop extent 1.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
-    expect(allocator.currentAllocatedBlocks).toBe(1n)
-    expect(allocator.currentHighWaterMark).toBe(1n)
-    expect(allocator.getExtent(1)).toBeUndefined()
-  })
-
-  test("inner rollback with pinned free PBN bubbles free-block undo to outer rollback after pin drops", () => {
-    const { allocator, freePbn1, freePbn2 } = seededAllocator()
-
-    allocator.beginSavepoint()
-    allocator.beginSavepoint()
-    const popped = allocator.allocatePbn(
-      { group: EXTENT_GROUP_METADATA },
-      maxBlocks,
-      maxBlocks,
-      noOpProvision,
-    )
-    expect(popped).toBe(freePbn1)
-
-    // Inner rollback excludes freePbn1 while an active pin holds it.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-      pinnedPbns: [freePbn1],
-    })
-    expect(allocator.freeBlockCount).toBe(1n)
-    expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
-
-    // Pin drops before outer rollback: outer rollback must make freePbn1 available again.
-    allocator.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
-    expect(allocator.freeBlockCount).toBe(2n)
-    expect(allocator.listFreeIntervals()).toEqual([
-      { startPbn: freePbn1, blockCount: 1n },
-      { startPbn: freePbn2, blockCount: 1n },
-    ])
-  })
-
-  test("nested rollback restores reservedBlocks in exact original order after pin drops", async () => {
+  test("nested rollback restores reservedBlocks in exact original order", async () => {
     const btree = makeMemoryBTree(validateDiskfsKey)
     const reservedRoot = await btree.put(
       NULL_PHYSICAL_REF,
@@ -913,21 +807,8 @@ describe("nested-savepoint allocator rollback", () => {
 
     savepointAlloc.beginSavepoint()
     savepointAlloc.beginSavepoint()
-    // Inner rollback runs while PBN 3 is pinned: PBN 3 is temporarily excluded.
-    savepointAlloc.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-      pinnedPbns: [3n],
-    })
-    expect(savepointAlloc.captureSnapshot().reservedBlocks).toEqual([2n, 4n, 5n, 6n, 7n])
-
-    // Pin 3 drops before outer rollback: exact original order must be restored.
-    savepointAlloc.rollbackSavepoint({
-      preserveHighWater: false,
-      minAllocatedBlocks: 0n,
-      minHighWaterMark: 0n,
-    })
+    savepointAlloc.rollbackSavepoint()
+    savepointAlloc.rollbackSavepoint()
     snapshotAlloc.restoreSnapshot(outerSnap, {
       preserveHighWater: false,
       minAllocatedBlocks: 0n,
@@ -950,12 +831,7 @@ describe("nested-savepoint allocator rollback", () => {
             return page
           },
           allocateAndWriteNode: async (bytes, incarnation, precomputedCrc) => {
-            const pbn = await alloc.allocatePbn(
-              { group: EXTENT_GROUP_METADATA },
-              maxBlocks,
-              maxBlocks,
-              noOpProvision,
-            )
+            const pbn = alloc.allocatePbn({ group: EXTENT_GROUP_METADATA }, maxBlocks, maxBlocks)
             allocated.push(pbn)
             pages.set(pbn, new Uint8Array(bytes))
             return { pbn, incarnation, crc: precomputedCrc ?? crc32(bytes, 0, BLOCK_SIZE - 4) }
@@ -975,7 +851,7 @@ describe("nested-savepoint allocator rollback", () => {
       excludeExtents: undefined,
       maxBlocks,
       pendingGcFree: undefined,
-      ensureExtentProvisioned: noOpProvision,
+      reuseFirst: false,
     })
     const snapCommit = await snapshotAlloc.prepareAndSerializeCommit({
       btree: makeAllocatorBackedBTree(snapshotAlloc, snapConsumed),
@@ -984,7 +860,7 @@ describe("nested-savepoint allocator rollback", () => {
       excludeExtents: undefined,
       maxBlocks,
       pendingGcFree: undefined,
-      ensureExtentProvisioned: noOpProvision,
+      reuseFirst: false,
     })
     expect(spConsumed).toEqual(snapConsumed)
     expect(spCommit.rootPbn).toBe(snapCommit.rootPbn)
@@ -995,15 +871,11 @@ describe("nested-savepoint allocator rollback", () => {
 
   test("pin + rollback + reuse preserves minPinnedAllocation floor and pinned blocks", async () => {
     const rawDisk = new FaultingMemoryDisk()
-    let failProvision = false
-    const disk = wrapDiskWithHooks(rawDisk, {
-      onProvisionExtent: async (extentId) => {
-        if (failProvision && extentId > 0) {
-          throw new VfsErrnoError(Errno.ENOSPC, "injected extent provision failure")
-        }
-      },
+    const driver = await DiskfsDriver.open(rawDisk, {
+      formatIfEmpty: true,
+      autoGc: false,
+      maxBlocks: BigInt(2 * BLOCKS_PER_EXTENT),
     })
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
     try {
       const original = filledPage(0x73)
       const ino = await createFile(driver, driver.rootInode, "pinned.bin", original)
@@ -1013,17 +885,11 @@ describe("nested-savepoint allocator rollback", () => {
       const live = internals(driver)
       const pinnedHwmFloor = live.allocator.currentHighWaterMark
 
-      // Trigger a failing write op (invalid negative offset after allocating? Better: write huge
-      // into a new file that hits ENOSPC via injected provisionExtent failure on a new extent, OR
-      // test directly with allocator floor + driver apply failure).
-      // Use a small maxBlocks volume? Even cleaner: write a large payload exceeding an extent so
-      // it allocates blocks and then fails when provisioning the next extent!
-      failProvision = true
-      const multiExtentBytes = new Uint8Array((BLOCKS_PER_EXTENT + 2) * BLOCK_SIZE).fill(0xbb)
+      // A write that fills the volume allocates blocks and then finds no more.
+      const multiExtentBytes = new Uint8Array(2 * BLOCKS_PER_EXTENT * BLOCK_SIZE).fill(0xbb)
       await expect(
         createFile(driver, driver.rootInode, "will-fail.bin", multiExtentBytes),
       ).rejects.toBeInstanceOf(VfsErrnoError)
-      failProvision = false
 
       // Allocation floor and high-water mark never regressed below the pinned revision's floor.
       expect(driver.currentAllocatedBlocks).toBeGreaterThanOrEqual(pinnedAllocatedFloor)
@@ -1051,64 +917,64 @@ describe("nested-savepoint allocator rollback", () => {
 
   test("suspended writer + warm reader sees consistent pre-op snapshot across rollback", async () => {
     const rawDisk = new FaultingMemoryDisk()
-    let provisionStarted!: () => void
-    const provisionStartedP = new Promise<void>((r) => {
-      provisionStarted = r
-    })
-    let finishProvision!: (err?: Error) => void
-    const provisionGate = new Promise<void>((resolve, reject) => {
-      finishProvision = (err) => (err ? reject(err) : resolve())
-    })
-    let interceptExtent = -1
+    const { promise: readHeld, resolve: noteReadHeld } = Promise.withResolvers<void>()
+    const { promise: readGate, reject: failRead } = Promise.withResolvers<void>()
+    readGate.catch(() => undefined)
+    let readsUntilHeld = Number.POSITIVE_INFINITY
 
     const disk = wrapDiskWithHooks(rawDisk, {
-      onProvisionExtent: async (extentId) => {
-        if (extentId !== interceptExtent) return
-        provisionStarted()
-        await provisionGate
+      onRead: async () => {
+        if (--readsUntilHeld !== 0) return
+        noteReadHeld()
+        await readGate
       },
     })
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const driver = await DiskfsDriver.open(disk, {
+      formatIfEmpty: true,
+      autoGc: false,
+      dataCacheLimit: 1,
+    })
     try {
-      const initial = filledPage(0x31)
+      const size = 2 * BLOCK_SIZE
+      const initial = new Uint8Array(size)
+      initial.set(filledPage(0x31))
+      initial.set(filledPage(0x32), BLOCK_SIZE)
       const ino = await createFile(driver, driver.rootInode, "steady.bin", initial)
       await driver.sync(0n)
-      // Warm caches completely.
-      expect(await readWholeFile(driver, ino, BLOCK_SIZE)).toEqual(initial)
+      expect(await readWholeFile(driver, ino, size)).toEqual(initial)
 
-      // Next fresh data extent allocation will suspend inside provisionExtent.
-      const nextExt = internals(driver).allocator.listExtents().length
-      interceptExtent = nextExt
-
-      // Single atomic WRITE op overwrites steady.bin and triggers provisioning of `nextExt` mid-op.
+      // The write keeps part of both blocks, so it reads each, and stops at the second.
+      const before = driver.currentAllocatedBlocks
+      readsUntilHeld = 2
       const writerPromise = driver.apply(ROOT_CALLER, {
         kind: MutationKind.WRITE,
         inode: ino,
-        offset: 0n,
-        bytes: new Uint8Array((BLOCKS_PER_EXTENT + 1) * BLOCK_SIZE).fill(0xee),
+        offset: 16n,
+        bytes: new Uint8Array(BLOCK_SIZE).fill(0xee),
         append: false,
       })
-      await provisionStartedP
+      await readHeld
+      expect(driver.currentAllocatedBlocks).toBeGreaterThan(before)
 
       // Warm reader runs while writer is suspended mid-op: must see exact pre-op snapshot.
       const statWhileSuspended = await driver.getattr(ROOT_CALLER, ino)
-      expect(statWhileSuspended.size).toBe(BigInt(BLOCK_SIZE))
-      expect(await readWholeFile(driver, ino, BLOCK_SIZE)).toEqual(initial)
+      expect(statWhileSuspended.size).toBe(BigInt(size))
+      expect(await readWholeFile(driver, ino, size)).toEqual(initial)
 
       // Abort the suspended writer -> savepoint rolls back cleanly.
-      finishProvision(new VfsErrnoError(Errno.ENOSPC, "aborted provision"))
+      failRead(new VfsErrnoError(Errno.EIO, "aborted read"))
       await expect(writerPromise).rejects.toBeInstanceOf(VfsErrnoError)
 
       const statAfterRollback = await driver.getattr(ROOT_CALLER, ino)
-      expect(statAfterRollback.size).toBe(BigInt(BLOCK_SIZE))
-      expect(await readWholeFile(driver, ino, BLOCK_SIZE)).toEqual(initial)
+      expect(statAfterRollback.size).toBe(BigInt(size))
+      expect(await readWholeFile(driver, ino, size)).toEqual(initial)
     } finally {
-      finishProvision(new VfsErrnoError(Errno.ENOSPC, "cleanup"))
+      failRead(new VfsErrnoError(Errno.EIO, "cleanup"))
       await driver.release()
     }
   })
 
-  test("barrier-fail-during-provision preserves high-water on rollback and faults cleanly", async () => {
+  test("a barrier that fails during an operation keeps the barrier's blocks on rollback and faults cleanly", async () => {
     const rawDisk = new FaultingMemoryDisk()
     let holdNextPublish = false
     let publishEntered!: () => void
@@ -1120,15 +986,10 @@ describe("nested-savepoint allocator rollback", () => {
       failBarrier = reject
     })
 
-    let holdProvision = false
-    let provisionEntered!: () => void
-    const provisionEnteredP = new Promise<void>((r) => {
-      provisionEntered = r
-    })
-    let settleProvision!: (err?: Error) => void
-    const provisionGate = new Promise<void>((resolve, reject) => {
-      settleProvision = (err) => (err ? reject(err) : resolve())
-    })
+    let holdRead = false
+    const { promise: readHeld, resolve: noteReadHeld } = Promise.withResolvers<void>()
+    const { promise: readGate, reject: failRead } = Promise.withResolvers<void>()
+    readGate.catch(() => undefined)
 
     const disk = wrapDiskWithHooks(rawDisk, {
       onPublishRoot: async (seq, slot, bytes) => {
@@ -1137,18 +998,25 @@ describe("nested-savepoint allocator rollback", () => {
         publishEntered()
         await barrierGate
       },
-      onProvisionExtent: async () => {
-        if (!holdProvision) return
-        holdProvision = false
-        provisionEntered()
-        await provisionGate
+      onRead: async () => {
+        if (!holdRead) return
+        holdRead = false
+        noteReadHeld()
+        await readGate
       },
     })
 
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const driver = await DiskfsDriver.open(disk, {
+      formatIfEmpty: true,
+      autoGc: false,
+      dataCacheLimit: 1,
+    })
     try {
-      const seedIno = await createFile(driver, driver.rootInode, "seed.bin", filledPage(0x10))
+      const seed = new Uint8Array(2 * BLOCK_SIZE).fill(0x10)
+      const seedIno = await createFile(driver, driver.rootInode, "seed.bin", seed)
       await driver.sync(0n)
+      // Leaves the second block out of the cache.
+      await driver.readRange(ROOT_CALLER, seedIno, 0n, new Uint8Array(BLOCK_SIZE))
 
       // Start a dirty write + off-chain sync barrier that will stay in flight.
       await driver.apply(ROOT_CALLER, {
@@ -1165,46 +1033,44 @@ describe("nested-savepoint allocator rollback", () => {
         (err: unknown) => err,
       )
       await publishEnteredP
+      const hwmOfBarrier = internals(driver).allocator.currentHighWaterMark
 
-      // While barrier #1 is in flight, start mutation #2 that provisions a new extent and suspends.
-      holdProvision = true
+      // Mutation #2 rewrites the first block, then suspends reading the second, which it keeps in part.
+      holdRead = true
       const op2Promise = driver.apply(ROOT_CALLER, {
         kind: MutationKind.WRITE,
         inode: seedIno,
         offset: 0n,
-        bytes: new Uint8Array((BLOCKS_PER_EXTENT + 1) * BLOCK_SIZE).fill(0xcc),
+        bytes: new Uint8Array(BLOCK_SIZE + 16).fill(0xcc),
         append: false,
       })
       const op2ErrorPromise = op2Promise.then(
         () => undefined,
         (err: unknown) => err,
       )
-      await provisionEnteredP
-      const hwmDuringProvision = internals(driver).allocator.currentHighWaterMark
+      await readHeld
 
-      // Barrier #1 fails WHILE op #2 is suspended inside provisionExtent!
+      // Barrier #1 fails WHILE op #2 is suspended!
       failBarrier(new VfsErrnoError(Errno.EIO, "injected barrier failure"))
       // Let landBarrier's catch block mark publicationFaulted before op #2 resumes.
       await Promise.resolve()
       await Promise.resolve()
 
-      // Now provisionExtent fails -> op #2 rolls back savepoint under publicationFaulted=true,
+      // Now the read fails -> op #2 rolls back savepoint under publicationFaulted=true,
       // releasing commitChain so syncPromise can complete its fault rollback too.
-      settleProvision(new VfsErrnoError(Errno.EIO, "provision failed after barrier fault"))
+      failRead(new VfsErrnoError(Errno.EIO, "read failed after barrier fault"))
       expect(await op2ErrorPromise).toBeInstanceOf(VfsErrnoError)
       expect(await syncErrorPromise).toBeInstanceOf(VfsErrnoError)
 
-      // High-water mark was preserved (not shrunk) on faulted rollback.
-      expect(internals(driver).allocator.currentHighWaterMark).toBeGreaterThanOrEqual(
-        hwmDuringProvision,
-      )
+      // Barrier #1 may have reached the disk, so its blocks stay below the high-water mark.
+      expect(internals(driver).allocator.currentHighWaterMark).toBeGreaterThanOrEqual(hwmOfBarrier)
       // Subsequent sync/apply see the fault cleanly without corrupting allocator state.
       await expect(driver.sync(0n)).rejects.toBeInstanceOf(VfsErrnoError)
       await expect(createFile(driver, driver.rootInode, "after-fault.bin")).rejects.toBeInstanceOf(
         VfsErrnoError,
       )
     } finally {
-      settleProvision(new VfsErrnoError(Errno.EIO, "cleanup"))
+      failRead(new VfsErrnoError(Errno.EIO, "cleanup"))
       await driver.release().catch(() => undefined)
     }
   })

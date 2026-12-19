@@ -10,7 +10,6 @@ import { PageSignal, StorageParkPolicy } from "../vfs/ownership/page-lifecycle.j
 import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
 import { leaderLockName, PRESENCE_REVISION } from "../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason } from "../vfs/runtime-error.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
 import {
   follows,
   leads,
@@ -140,6 +139,31 @@ test("a page that joins while the leader is parked leads at once", async () => {
   expect(a.live).toBeUndefined()
 })
 
+test("a parked leader that returns while a follower starts leads again, and the follower yields", async () => {
+  const origin = world()
+  const a = origin.open("a", { park: StorageParkPolicy.Hidden })
+  await leads(a)
+  const runtime = a.live
+  const boot = Promise.withResolvers<void>()
+  const b = origin.open("b")
+  b.beforeStorage = boot.promise
+  await follows(b, a)
+  a.page.emit(PageSignal.Hidden)
+  await until(() => starts(b) === 1, "b starts")
+  expect(a.role).toBe(PresenceRole.Parked)
+  a.page.emit(PageSignal.Visible)
+  await until(() => a.role === PresenceRole.Leader, "a leads again")
+  await follows(b, a)
+  boot.resolve()
+  await until(() => b.live === undefined, "b's start is disposed")
+  expect(a.live).toBe(runtime)
+  expect(origin.storageHolder()).toBe(a.kernel)
+  expect(starts(b)).toBe(1)
+  expect(b.states.map((state) => state.role)).not.toContain(PresenceRole.Leader)
+  a.close()
+  await leads(b)
+})
+
 test("a suspended leader's Worker keeps a joining page waiting, and it follows the page's return", async () => {
   const origin = world()
   const leader = origin.open("leader")
@@ -170,14 +194,14 @@ test("a follower whose closed leader still holds storage waits the window, then 
   expect(starts(b)).toBe(1)
 })
 
-test("a leader whose storage was lost disposes its runtime before it starts another", async () => {
+test("a superseded leader disposes its runtime before it starts another", async () => {
   const origin = world()
   const a = origin.open("a")
   await leads(a)
   const lost = a.live!
   const disposing = Promise.withResolvers<void>()
   a.slowDispose = disposing.promise
-  lost.lose({ reason: OwnerLossReason.StorageLost, message: "the volume is gone" })
+  lost.lose({ reason: OwnerLossReason.Superseded, message: "another page wrote the workspace" })
   await until(() => lost.disposed, "the lost runtime is disposing")
   await Bun.sleep(SETTLE_MS)
   expect(starts(a)).toBe(1)
@@ -221,16 +245,19 @@ test("a page whose lock query misses a live leader yields to its here after one 
   expect(origin.storageHolder()).toBe(a.kernel)
 })
 
-test("a page with a lock manager of its own starts at most once beside a leader that answers", async () => {
-  const origin = world()
-  const a = origin.open("a")
+test("a first visit whose query answers after its last probe went out sends no second one", async () => {
+  const origin = new PresenceWorld({ led: false })
+  worlds.push(origin)
+  const { locks, asked } = heldQueries()
+  const a = origin.open("a", { locks })
+  origin.channels.hold(a)
+  await until(() => a.probes === 2, "a sends its last probe")
+  asked[0]!.resolve(NOTHING_HELD)
+  await Bun.sleep(SETTLE_MS)
+  expect(a.probes).toBe(2)
+  origin.channels.release(a)
   await leads(a)
-  // The liveness lock is free in this manager, so the page keeps joining again.
-  const b = origin.open("b", { locks: () => new FakeLocks().manager("b") })
-  await until(() => b.states.length > 50, "b joined again many times")
-  expect(starts(b)).toBeLessThanOrEqual(1)
-  expect(b.states.map((state) => state.role)).not.toContain(PresenceRole.Leader)
-  expect(a.role).toBe(PresenceRole.Leader)
+  expect(origin.channels.openChannels(a)).toBe(1)
 })
 
 test("leave() while the query is pending: its answer starts nothing", async () => {

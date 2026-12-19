@@ -1,15 +1,21 @@
 import { validateWorkerBindings } from "./filesystem-codec.js"
 import { commandExecTransfer } from "./command-transfer.js"
 import { captureNativeReturn } from "./observation.js"
-import { EXEC_COMPLETION_BYTES, publishExecCompletion } from "./exec.js"
+import {
+  claimExecCompletion,
+  execCompletion,
+  execCompletionCancelled,
+  execWithdrawn,
+  publishExecCompletion,
+} from "./exec.js"
 import { JobLifetimeWord } from "./directory/admission.js"
-import { atomicsWaitAsync, isSharedArrayBuffer } from "./intrinsics/host.js"
+import { atomicsWaitAsync } from "./intrinsics/host.js"
 import { rejectExecAccess } from "./exec-access.js"
 import { startFailure, spawnError } from "./start-failure.js"
 import { describeStartError } from "./start-diagnostic.ts"
 import {
   collectDirectoryProcess,
-  collectWaitedProcess,
+  collectWaitedChild,
   collectDirectoryJob,
   directoryJobIdentity,
   directoryProcesses,
@@ -52,6 +58,7 @@ import {
   type WorkerProcessMessage,
   type WorkerProcessTransport,
 } from "./worker-client.js"
+import type { WorkerProcessNotice } from "./owner/worker-transport.js"
 import {
   attemptEach,
   bindingHandle,
@@ -71,6 +78,8 @@ import {
   type RejectedCleanup,
   type SpawnRefusal,
 } from "./supervisor/worker-broker-helpers.js"
+import { execCall } from "./supervisor/kept-downloads.js"
+import { waitTaskTurn } from "./supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { ProcOperation } from "./owner/proc-operation.js"
 import { requestedImage } from "../vfs/kernel/image-record.js"
@@ -272,15 +281,15 @@ export class WorkerProcessBroker {
         })
         const stopChildAccess = supervisor.registerChildAccess((pid, consume) => {
           const binding = this.bindings.get(pid)
-          if (!binding) return true
+          if (!binding) return 0
           const handle = bindingHandle(binding)
           try {
-            if (consume) collectWaitedProcess(handle)
-            else directoryState(handle)
-            return true
+            if (consume) return collectWaitedChild(handle).cpuMicros
+            directoryState(handle)
+            return 0
           } catch (error) {
             if (!isCollectedProcess(error)) throw error
-            return false
+            return null
           }
         })
         const stopRemove = supervisor.table.onRemove((record) => {
@@ -429,11 +438,18 @@ export class WorkerProcessBroker {
     const key = `${workerProcessDirectoryId(transport)}:${transport.pid}`
     this.queued.set(key, transport)
     this.trace(transport, "queued")
-    const pending = this.spawn(transport, request, receipt).finally(() => this.queued.delete(key))
-    const tracked = pending.catch((error) => this.report(error))
+    const settled = this.spawn(transport, request, receipt).finally(() => this.queued.delete(key))
+    const tracked = settled.then(
+      (refusal) => {
+        if (refusal && !refusal.ended) this.report(refusal.error)
+      },
+      (error) => this.report(error),
+    )
     this.spawning.add(tracked)
     void tracked.finally(() => this.spawning.delete(tracked))
-    return pending
+    return settled.then((refusal) => {
+      if (refusal) throw refusal.error
+    })
   }
   /**
    * One turn on the shared admission queue. A spawn's turns never wait on its attach or its
@@ -454,35 +470,22 @@ export class WorkerProcessBroker {
       return pending
     }
     if (message.operation === ProcOperation.FORK_EXEC_RESOLVE) {
-      if (
-        isSharedArrayBuffer(message.completion) &&
-        message.completion.byteLength === EXEC_COMPLETION_BYTES
-      ) {
+      const completion = execCompletion(message.completion)
+      if (completion)
         publishExecCompletion(
-          message.completion,
+          completion,
           -ProcessErrno.NOTSUP,
           new ProcessError(ProcessErrno.NOTSUP, "fork-exec precommit requires browser broker"),
         )
-      }
       wakeWorkerProcess(message.transport)
       return Promise.resolve()
     }
-    if (message.operation === ProcOperation.EXEC_ACCESS_CANCEL) {
-      const sender = this.get(senderPid ?? message.transport.pid)
-      if (!sender || this.disposed) return Promise.resolve()
-      if (
-        sender.pid === message.transport.pid &&
-        sender.generation === message.transport.generation &&
-        workerProcessDirectoryId(sender) === workerProcessDirectoryId(message.transport)
-      ) {
-        this.accesses.cancelCancelled(
-          sender.pid,
-          workerProcessDirectoryId(sender),
-          sender.generation,
-        )
-      }
-      return Promise.resolve()
-    }
+    if (
+      message.operation === ProcOperation.EXEC_ACCESS_CANCEL ||
+      message.operation === ProcOperation.EXEC_WITHDRAW ||
+      message.operation === ProcOperation.EXEC_ABANDON
+    )
+      return this.notice(message, senderPid, caller)
     if (message.operation === ProcOperation.EXEC_ACCESS) {
       const sender = this.get(senderPid ?? message.transport.pid)
       let authenticated = false
@@ -551,6 +554,31 @@ export class WorkerProcessBroker {
       }
     })
   }
+  /** Off the admission queue, which the withdrawn request may hold. */
+  private async notice(
+    message: WorkerProcessNotice,
+    senderPid: number | undefined,
+    caller: ExecCaller | undefined,
+  ): Promise<void> {
+    const { transport } = message
+    const sender = this.get(senderPid ?? transport.pid)
+    if (
+      !sender ||
+      this.disposed ||
+      sender.pid !== transport.pid ||
+      sender.generation !== transport.generation ||
+      workerProcessDirectoryId(sender) !== workerProcessDirectoryId(transport)
+    )
+      return
+    if (message.operation === ProcOperation.EXEC_WITHDRAW)
+      return (await this.ready()).withdrawReplacement(sender.pid)
+    if (message.operation === ProcOperation.EXEC_ABANDON) {
+      const call = execCall(caller, message.call)
+      if (call !== undefined) (await this.ready()).releaseExecCall(sender.pid, call)
+      return
+    }
+    this.accesses.cancelCancelled(sender.pid, workerProcessDirectoryId(sender), sender.generation)
+  }
   rejectExec(
     message: Extract<WorkerProcessMessage, { operation: typeof ProcOperation.EXEC }>,
     error: unknown,
@@ -576,12 +604,9 @@ export class WorkerProcessBroker {
       if (isCollectedProcess(retired)) return
       throw retired
     }
-    if (
-      !isSharedArrayBuffer(message.completion) ||
-      message.completion.byteLength !== EXEC_COMPLETION_BYTES
-    )
-      return
-    publishExecCompletion(message.completion, result, error)
+    const completion = execCompletion(message.completion)
+    if (!completion) return
+    publishExecCompletion(completion, result, error)
     wakeWorkerProcess(message.transport)
   }
   private async discardExec(
@@ -683,6 +708,8 @@ export class WorkerProcessBroker {
         sender.pid === transport.pid &&
         workerProcessDirectoryId(sender) === workerProcessDirectoryId(transport) &&
         !readOutcome(workerProcessState(sender).signals.outcome)
+      const completion = execCompletion(message.completion)
+      const withdrawn = () => completion !== undefined && execCompletionCancelled(completion)
       if (!sender || !live()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
       const state = workerProcessState(transport)
       if (
@@ -714,8 +741,9 @@ export class WorkerProcessBroker {
         live,
         requestedImage(message.request.executable, message.request.argv),
       )
-      // A kill during the staging waits rolls the staged holds back through discardExec.
+      // A kill or a cancel during the staging waits rolls the staged holds back through discardExec.
       if (!live()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
+      if (withdrawn()) throw execWithdrawn()
       codec = this.codec(transport)
       descriptors = new DescriptorTable()
       if (transport.exactDescriptors)
@@ -734,6 +762,8 @@ export class WorkerProcessBroker {
       }
       supervisor.beginReplacement(transport.pid, {
         caller,
+        call: execCall(caller, message.call),
+        threadCpuMicros: message.threadCpuMicros,
         request: execRequest,
         descriptors,
         ...(reservedExec.bindsBeforeSeal ? { bindsBeforeSeal: true } : {}),
@@ -744,6 +774,8 @@ export class WorkerProcessBroker {
           return cwd
         },
         complete: (result, error) => this.completeExec(message, result, error),
+        withdrawn,
+        claim: () => completion === undefined || claimExecCompletion(completion),
         publish: () => this.options.publishExec?.(transport),
         install: () => {
           this.accesses.revoke(
@@ -751,7 +783,10 @@ export class WorkerProcessBroker {
             workerProcessDirectoryId(transport),
             transport.generation - 1,
           )
-          this.setTransport(transport.pid, transport)
+          // The process keeps the receipt of the spawn that started it, which its exit drops.
+          const replaced = this.bindings.get(transport.pid)
+          const finalizer = replaced?.kind === "worker" ? replaced.finalizer : undefined
+          this.setTransport(transport.pid, transport, finalizer)
           this.confirmExec(transport)
         },
         discard: (staged) =>
@@ -775,13 +810,14 @@ export class WorkerProcessBroker {
    * Two short turns around the receipt's attach. The first refuses at once a child whose
    * gate is already closed, publishing the refusal before its attach settles; the second
    * rechecks the gate and registers the child synchronously. A refusal's rollback, quiesce
-   * and confirmation run off the queue, and confirm the child only after its cleanup.
+   * and confirmation run off the queue, and confirm the child only after its cleanup. Returns
+   * the refusal once its cleanup finished, and rejects when that cleanup failed.
    */
   private async spawn(
     transport: WorkerProcessTransport,
     request: SpawnRequest,
     receipt: SpawnReceipt,
-  ): Promise<void> {
+  ): Promise<SpawnRefusal | undefined> {
     const early = await this.turn(() => this.spawnGate(transport, receipt))
     if (early) return this.refused(early)
     let attachFailure: { readonly error: unknown } | undefined
@@ -793,7 +829,7 @@ export class WorkerProcessBroker {
       )
     }
     const late = await this.turn(() => this.registerSpawn(transport, request, receipt))
-    if (late) return this.refused(late)
+    return late && this.refused(late)
   }
   /** The first turn: undefined when the child may wait for its attach. */
   private async spawnGate(
@@ -946,6 +982,7 @@ export class WorkerProcessBroker {
   ): SpawnRefusal {
     this.trace(transport, "rejected", reason)
     const state = workerProcessState(transport)
+    const ended = this.endedBeforeLaunch(transport)
     const ready = Promise.withResolvers<void>()
     ready.promise.catch(() => {})
     this.pendingAdmittedCleanup.add(state.pid)
@@ -954,7 +991,12 @@ export class WorkerProcessBroker {
       this.rejectAdmitted(transport, error, codec, receipt, ready, finalizer),
     )
     cleanup.catch(() => {})
-    return { error, cleanup }
+    return { error, ended, cleanup }
+  }
+  /** Whether a kill or its command's stop got to this child first. A refusal then is expected. */
+  private endedBeforeLaunch(transport: WorkerProcessTransport): boolean {
+    if (readOutcome(workerProcessState(transport).signals.outcome)) return true
+    return this.options.commandStopped?.(transport) ?? false
   }
   /**
    * Publish an unadmitted child's refusal inside a turn, and start its cleanup without holding
@@ -970,6 +1012,8 @@ export class WorkerProcessBroker {
   ): SpawnRefusal {
     this.trace(transport, "rejected", reason)
     const state = workerProcessState(transport)
+    // Read before the refusal claims the outcome for itself.
+    const ended = this.endedBeforeLaunch(transport)
     const finalizer =
       existingFinalizer ?? this.createFinalizer(transport, state.pid, receipt).finalizer
     const rejected: RejectedCleanup = {
@@ -989,11 +1033,11 @@ export class WorkerProcessBroker {
       this.rejectSpawn(transport, codec, receipt, rejected),
     )
     cleanup.catch(() => {})
-    return { error, cleanup }
+    return { error, ended, cleanup }
   }
-  private async refused(refusal: SpawnRefusal): Promise<never> {
+  private async refused(refusal: SpawnRefusal): Promise<SpawnRefusal> {
     await refusal.cleanup
-    throw refusal.error
+    return refusal
   }
   private registerPipeRevocations(
     supervisor: ProcessSupervisor,
@@ -1189,7 +1233,7 @@ export class WorkerProcessBroker {
         if (pending === undefined) return false
         if (pending === 0) return true
       }
-      await atomicsWaitAsync(wake, 0, expected).value
+      await waitTaskTurn(atomicsWaitAsync(wake, 0, expected))
     }
   }
   private async rejectAdmitted(

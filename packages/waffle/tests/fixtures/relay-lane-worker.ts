@@ -239,7 +239,7 @@ function nextImage(fd: number, legacy: boolean) {
 /** The bindings and descriptor tokens an exact exec of the process's descriptors posts. */
 function describeExec(target: KernelLane): DescribedImage {
   const posted: WorkerProcessMessage[] = []
-  processClient(target, posted).exec(PID, nextImage(0, false))
+  processClient(target, posted).exec(PID, nextImage(0, false), 0)
   const { bindings, resources } = (posted[0] as { transport: WorkerProcessTransport }).transport
   return { bindings, resources }
 }
@@ -298,6 +298,7 @@ function installBindings(
       cancellation: new AbortController(),
       signalClaim: SignalClaim.MAIN,
       allocateShared: (length) => new SharedArrayBuffer(length),
+      controlGrant: { kind: "unbounded" },
       postMessage() {},
       checkActive() {},
       checkIoActive() {},
@@ -329,7 +330,7 @@ function attempt(target: KernelLane, exec: boolean, request: RelayLaneRequest): 
   try {
     const client = processClient(target, posted)
     if (exec) {
-      client.exec(PID, image)
+      client.exec(PID, image, 0)
       resources = (posted[0] as { transport: { resources: readonly unknown[] } }).transport
         .resources
     } else {
@@ -424,6 +425,8 @@ function run(target: KernelLane, request: RelayLaneRequest): unknown {
         kernelFd: descriptorKernelFd(target.wasi.descriptors.peek(fd)!),
       }
     }
+    case RelayLaneOp.DUP_TO:
+      return target.wasi.descriptors.dupTo(request.fd, request.target!, false)
     case RelayLaneOp.GRANTED_POLL:
       return withDescriptor(target.wasi.descriptors, request.fd, RIGHT_POLL_FD_READWRITE, (entry) =>
         (entry.resource as Stream).readiness(),
@@ -550,6 +553,7 @@ async function start(data: Start): Promise<void> {
     },
     // Its only caller is `RelayedPipe.block` (core/relay/pipe.ts), which asks after a transfer
     // found nothing to move, just before the lane waits.
+    threaded: true,
     interrupted: () => {
       bumpServed(control)
       return interrupted()

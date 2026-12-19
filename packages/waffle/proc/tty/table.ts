@@ -23,6 +23,9 @@ import {
   DataViewConstructor,
   dataViewGetUint32,
   dataViewSetUint32,
+  MapConstructor,
+  mapGet,
+  mapSet,
   objectFreeze,
   typedArrayBuffer,
   typedArrayByteLength,
@@ -334,6 +337,7 @@ const W_SLAVE_NOTIFY = 6
 const W_SLAVE_READY = 7
 const W_SLAVE_NBYTES = 8
 const W_UID = 9
+const W_SLAVE_WRITE_ROOM = 10
 const W_MODE = 11
 const W_MASTER_SPACE = 15
 const W_MASTER_IN_SEQ = 16
@@ -362,6 +366,10 @@ const STATE_LOCKED = 4
 const READY_READABLE = 1
 const READY_WRITABLE = 2
 const READY_HANGUP = 4
+/** Only in a slave's word: its reads never wait (`TtySlotSnapshot.slaveReadsNeverWait`). */
+const READY_NEVER_WAITS = 8
+/** The write room of an end whose every write is answered at once: no write is longer. */
+export const ANY_WRITE_LENGTH = 0x7fff_ffff
 
 function becameSet(prev: number, next: number, bit: number): boolean {
   return (prev & bit) === 0 && (next & bit) !== 0
@@ -395,6 +403,10 @@ export interface TtySlotSnapshot {
   readonly master: Readiness
   readonly slave: Readiness
   readonly masterIngressSpace: number
+  /** A slave read returns at once, whatever is typed. Poll still reports only what is typed. */
+  readonly slaveReadsNeverWait: boolean
+  /** The longest slave write certain to go in whole. */
+  readonly slaveWriteRoom: number
   readonly masterInSeq: number
   readonly masterOutSeq: number
   readonly slaveInSeq: number
@@ -415,6 +427,17 @@ export interface TtySlotPublish {
   readonly master: Readiness
   readonly slave: Readiness
   readonly masterIngressSpace?: number
+  readonly slaveReadsNeverWait?: boolean
+  readonly slaveWriteRoom?: number
+  /**
+   * A count that moves each time the master gets output to read. The readable bytes alone cannot
+   * tell: a read can make room that waiting bytes fill before the next publish.
+   */
+  readonly masterArrivals?: number
+  /** The same for input the slave can read. */
+  readonly slaveArrivals?: number
+  /** Settings took effect since the previous publication. */
+  readonly termiosApplied?: boolean
   readonly masterEndpointId?: number
   readonly slaveEndpointId?: number
 }
@@ -442,6 +465,11 @@ export class TtyTableWriter {
   private readonly groups: BigInt64Array
   private readonly consoleCell: BigInt64Array
   private readonly onSlotNotify: ((slot: number) => void) | undefined
+  /** The arrivals each slot last published, by role. */
+  private readonly arrivals = {
+    master: new MapConstructor<number, number>(),
+    slave: new MapConstructor<number, number>(),
+  }
   constructor(buffer: SharedArrayBuffer, onSlotNotify?: (slot: number) => void) {
     this.words = checkedTtyTable(buffer)
     this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
@@ -466,7 +494,8 @@ export class TtyTableWriter {
     const prevState = atomicsLoad(this.words, base + W_STATE)
 
     const nextMasterBits = packReadiness(state.master)
-    const nextSlaveBits = packReadiness(state.slave)
+    const nextSlaveBits =
+      packReadiness(state.slave) | (state.slaveReadsNeverWait ? READY_NEVER_WAITS : 0)
     const nextState =
       (state.live ? STATE_LIVE : 0) |
       (state.openable ? STATE_OPENABLE : 0) |
@@ -476,6 +505,14 @@ export class TtyTableWriter {
     const masterSpace = (state.masterIngressSpace ?? 0) | 0
     const slaveNbytes = (state.slave.nbytes ?? 0) | 0
     const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
+    const masterArrived = this.arrived(this.arrivals.master, slot, state.masterArrivals)
+    // Linux wakes slave readers and writers even for identical settings. Keep this out of the
+    // input epoch that restarts interbyte timers on blocking reads.
+    const settingsWake = state.termiosApplied === true && !state.slave.hangup
+    const slaveOutputWake = settingsWake && state.slave.writable
+    const slaveInputEdge =
+      this.arrived(this.arrivals.slave, slot, state.slaveArrivals) ||
+      (settingsWake && state.slave.readable)
 
     const seq = atomicsLoad(this.words, base + W_SEQ)
     atomicsStore(this.words, base + W_SEQ, (seq + 1) | 0)
@@ -486,6 +523,7 @@ export class TtyTableWriter {
     atomicsStore(this.words, base + W_MASTER_SPACE, masterSpace)
     atomicsStore(this.words, base + W_SLAVE_READY, nextSlaveBits)
     atomicsStore(this.words, base + W_SLAVE_NBYTES, slaveNbytes)
+    atomicsStore(this.words, base + W_SLAVE_WRITE_ROOM, (state.slaveWriteRoom ?? 0) | 0)
     atomicsStore(this.words, base + W_UID, state.uid | 0)
     atomicsStore(this.words, base + W_MODE, state.mode | 0)
     atomicsStore(this.words, base + W_MASTER_ENDPOINT_ID, (state.masterEndpointId ?? 0) | 0)
@@ -501,19 +539,31 @@ export class TtyTableWriter {
       masterSpace,
       prevSlaveBits,
       nextSlaveBits,
-      prevSlaveNbytes,
-      slaveNbytes,
+      masterArrived,
+      slaveInputEdge,
+      slaveOutputWake,
     )
     atomicsStore(this.words, base + W_SEQ, (seq + 2) | 0)
 
     const masterChanged =
       slotChanged ||
+      masterArrived ||
       prevMasterBits !== nextMasterBits ||
       prevMasterNbytes !== masterNbytes ||
       prevMasterSpace !== masterSpace
     const slaveChanged =
-      slotChanged || prevSlaveBits !== nextSlaveBits || prevSlaveNbytes !== slaveNbytes
+      slotChanged ||
+      slaveInputEdge ||
+      slaveOutputWake ||
+      prevSlaveBits !== nextSlaveBits ||
+      prevSlaveNbytes !== slaveNbytes
     this.notifyPublished(slot, base, masterChanged, slaveChanged)
+  }
+  /** Whether bytes arrived since `slot`'s last publish. */
+  private arrived(last: Map<number, number>, slot: number, arrivals = 0): boolean {
+    const changed = (mapGet(last, slot) ?? 0) !== arrivals
+    if (changed) mapSet(last, slot, arrivals)
+    return changed
   }
   private bumpRoleEpochs(
     base: number,
@@ -526,12 +576,13 @@ export class TtyTableWriter {
     masterSpace: number,
     prevSlaveBits: number,
     nextSlaveBits: number,
-    prevSlaveNbytes: number,
-    slaveNbytes: number,
+    masterArrived: boolean,
+    slaveInputEdge: boolean,
+    slaveOutputWake: boolean,
   ): void {
     const masterInEdge =
       slotChanged ||
-      masterNbytes > prevMasterNbytes ||
+      masterArrived ||
       becameSet(prevMasterBits, nextMasterBits, READY_READABLE) ||
       becameSet(prevMasterBits, nextMasterBits, READY_HANGUP)
     const masterOutEdge =
@@ -540,11 +591,12 @@ export class TtyTableWriter {
       becameSet(prevMasterBits, nextMasterBits, READY_WRITABLE)
     const slaveInEdge =
       slotChanged ||
-      slaveNbytes > prevSlaveNbytes ||
+      slaveInputEdge ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_READABLE) ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_HANGUP)
     const slaveOutEdge =
       slotChanged ||
+      slaveOutputWake ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_WRITABLE) ||
       (masterNbytes < prevMasterNbytes && (nextSlaveBits & READY_WRITABLE) !== 0)
     const masterErrHupEdge =
@@ -590,6 +642,16 @@ const DEAD_READINESS: Readiness = objectFreeze({
   hangup: true,
   nbytes: 0,
 })
+
+/** What the process owner answers at once, as far as the table knows. */
+export interface TtyAtOnce {
+  /** A read returns at once. */
+  readonly read: boolean
+  /** The longest write certain to go in whole. */
+  readonly writeRoom: number
+}
+
+const DEAD_AT_ONCE: TtyAtOnce = objectFreeze({ read: true, writeRoom: ANY_WRITE_LENGTH })
 
 /** Read-only view of `TtyTable` used by guest `TtyEndpoint` proxies and devfs lookups. */
 export class TtyTableView {
@@ -638,6 +700,7 @@ export class TtyTableView {
       const masterIngressSpace = atomicsLoad(this.words, base + W_MASTER_SPACE) >>> 0
       const slaveBits = atomicsLoad(this.words, base + W_SLAVE_READY)
       const slaveNbytes = atomicsLoad(this.words, base + W_SLAVE_NBYTES)
+      const slaveWriteRoom = atomicsLoad(this.words, base + W_SLAVE_WRITE_ROOM)
       const uid = atomicsLoad(this.words, base + W_UID) >>> 0
       const mode = atomicsLoad(this.words, base + W_MODE) >>> 0
       const masterInSeq = atomicsLoad(this.words, base + W_MASTER_IN_SEQ) | 0
@@ -661,6 +724,8 @@ export class TtyTableView {
         master: unpackReadiness(masterBits, masterNbytes),
         slave: unpackReadiness(slaveBits, slaveNbytes),
         masterIngressSpace,
+        slaveReadsNeverWait: (slaveBits & READY_NEVER_WAITS) !== 0,
+        slaveWriteRoom,
         masterInSeq,
         masterOutSeq,
         slaveInSeq,
@@ -678,6 +743,17 @@ export class TtyTableView {
     let readiness = DEAD_READINESS
     if (live) readiness = role === TtyRole.MASTER ? snap.master : snap.slave
     return { ...readiness, poll: ttyPollState(role, readiness) }
+  }
+  /** What a blocking call on an end gets without waiting. A dead end answers every call at once. */
+  atOnce(slot: number, expectedGeneration: number, role: TtyRole): TtyAtOnce {
+    const snap = this.readSlot(slot)
+    if (!snap.live || snap.generation !== expectedGeneration >>> 0) return DEAD_AT_ONCE
+    if (role === TtyRole.MASTER)
+      return { read: snap.master.readable, writeRoom: snap.masterIngressSpace }
+    return {
+      read: snap.slave.readable || snap.slaveReadsNeverWait,
+      writeRoom: snap.slaveWriteRoom,
+    }
   }
 }
 

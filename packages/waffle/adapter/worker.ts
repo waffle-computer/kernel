@@ -28,6 +28,8 @@ export {
 export { installVfsKernelWorker as installFilesystemWorker } from "../vfs/worker/kernel-worker.js"
 export { createRuntimeTerminalCodec, hostPipeDestination } from "../browser/runtime-terminals.js"
 export { Wasi, WasiExit, type WasiOptions } from "../core/wasi.js"
+export { exitReason } from "../core/control/guest-exit.js"
+export { ExecutionUnwind } from "../core/unwind.js"
 export { normalize } from "../core/path.js"
 export {
   FilesystemError,
@@ -52,7 +54,7 @@ export {
   type Stream,
   type Readiness,
 } from "../core/descriptors.js"
-export { type MemoryViews, memoryViews } from "../core/memory-views.js"
+export { type MemoryViewOptions, type MemoryViews, memoryViews } from "../core/memory-views.js"
 export { shareDirectoryOfd } from "../core/open-file.js"
 export {
   VfsRuntimeClient as FilesystemClient,

@@ -98,12 +98,10 @@ residency.
 [gVisor](https://github.com/google/gvisor/blob/c872f43d235bd46711bfe60a11b57f7ba148cf51/pkg/sentry/fsimpl/proc/task_files.go#L930-L937).
 An image with no memory sample and a zombie report zero pages.
 
-`utime` estimates active wall time. Each executing image reports time since entry minus time
-parked in synchronous waits, in 100 ticks per second. The process adds its threads' reports and
-keeps them across `exec`. A new report arrives when the image parks or exits, so a busy loop
-can run ahead of the displayed value. The browser can also pause execution outside a wait, which
-counts toward the estimate. An asynchronous JavaScript adapter awaiting a promise after
-entry counts as active too. `cutime` includes children the process reaped by waiting, along with
+`utime` is the process's [CPU time](../host-abi.md#cpu-time) in 100 ticks per second: the time its
+images spent running rather than waiting, kept across `exec`. While an image runs, `utime` also
+shows its current stretch, so a busy loop is visible before its first wait. That part is measured
+in whole ticks and is for display only. A zombie shows only finished time. `cutime` includes children the process reaped by waiting, along with
 their reaped descendants. A peek or an automatic reap adds nothing. Browsers expose no separate
 kernel CPU time, so `stime` and `cstime` are always zero. Page fault counts are zero too.
 For a process with a controlling terminal, `stat` reports the device number of

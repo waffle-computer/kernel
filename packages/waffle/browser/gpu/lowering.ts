@@ -10,7 +10,7 @@ import {
   type WireValue,
 } from "./codec.js"
 import { type HandleTable, objectKind } from "./handles.js"
-import { GpuCallError, GpuProtocolError } from "./protocol.js"
+import { GpuCallError, GpuProtocolError, PresentMode } from "./protocol.js"
 import { GpuStructName, GpuWireType } from "./wire-names.js"
 
 export type Dictionary = Record<string, unknown>
@@ -139,13 +139,14 @@ export class DescriptorLowering {
     const width = wireNumber(input.width)
     const height = wireNumber(input.height)
     if (!width || !height) throw new GpuCallError("Surface dimensions must be positive")
-    if (input.present_mode !== 0 && input.present_mode !== 1)
-      throw new GpuCallError("Only FIFO presentation is supported")
+    const presentMode =
+      browserEnum("enum.present_mode", wireNumber(input.present_mode)) ?? PresentMode.fifo
     const descriptor = this.dictionary("surface_configuration", input) ?? Object.create(null)
     descriptor.width = width
     descriptor.height = height
     descriptor.usage = Number(descriptor.usage) | 1
     if (input.alpha_mode === 0) descriptor.alphaMode = "opaque"
+    descriptor.presentMode = presentMode
     return descriptor
   }
   #member(struct: string, name: string, type: string, value: WireValue): unknown {
@@ -163,6 +164,7 @@ export class DescriptorLowering {
       return this.#constants(value)
     if (struct === "render_pass_descriptor" && name === "color_attachments")
       return this.#attachments(value)
+    if (struct === "fragment_state" && name === "targets") return this.#targets(value)
     const selector = bindingArms[name]
     if (struct === "bind_group_layout_entry" && selector && wireObject(value)[selector] === 0)
       return undefined
@@ -201,6 +203,17 @@ export class DescriptorLowering {
         : this.dictionary("render_pass_color_attachment", attachment)
     })
   }
+  /** An Undefined format marks a hole: the browser takes `null` at the same location. */
+  #targets(value: WireValue): (Dictionary | null | undefined)[] {
+    return wireArray(value).map((item, location) => {
+      const target = wireObject(item)
+      if (target.format !== undefinedTextureFormat)
+        return this.dictionary("color_target_state", target)
+      if (target.blend !== null)
+        throw new GpuCallError(`Color target ${location} sets blend state without a format`)
+      return null
+    })
+  }
 }
 function onlyExtension(input: WireObject, chainName: string, struct: string): WireObject {
   const rule = tables.chains[chainName]?.find((entry) => entry.struct === struct)
@@ -236,6 +249,7 @@ export function destroyNative(value: unknown): void {
 }
 
 const tables: WireTables = gpuStream
+const undefinedTextureFormat = gpuStream.enums["enum.texture_format"].undefined
 const bindingArms: Readonly<Record<string, string>> = {
   buffer: "type",
   sampler: "type",

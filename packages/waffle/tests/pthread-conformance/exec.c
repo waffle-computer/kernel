@@ -101,34 +101,46 @@ static void *with_handler_due(void *arg) {
   return arg;
 }
 
-static void ignored_here(int signal) { (void)signal; }
-
-static void *while_main_raises(void *rounds) {
+static void *after_raises(void *rounds) {
   while (atomic_load(&raises) < *(int *)rounds) {}
   replace_with("clean");
   return rounds;
 }
 
+static void ignored_here(int signal) { (void)signal; }
+
 // Main raises a caught signal without pause until its thread replaces the program. Whatever main
 // raised is main's own, so the new program must not die from one whose handler had not run yet.
 static void raise_until_replaced(int rounds) {
   REQUIRE(signal(SIGUSR1, ignored_here) != SIG_ERR);
-  start(while_main_raises, &rounds);
+  start(after_raises, &rounds);
   for (;;) {
     raise(SIGUSR1);
     atomic_fetch_add(&raises, 1);
   }
 }
 
-// An exec often meets an undelivered raise, so this many in a row cannot all miss it.
-enum { raced_programs = 24 };
+// Main raises without pause and exits if a raise fails, until its thread replaces the program.
+// The exec stops main, so main must never see it as a failed raise or end the process instead.
+// The signal is ignored, so one left over cannot end the new program.
+static void exit_on_refused_raise(int rounds) {
+  REQUIRE(signal(SIGUSR1, SIG_IGN) != SIG_ERR);
+  start(after_raises, &rounds);
+  for (;;) {
+    if (raise(SIGUSR1)) _exit(3);
+    atomic_fetch_add(&raises, 1);
+  }
+}
 
-static void race_raise_with_exec(void) {
+// One program may miss the moment, so run enough of them, with the exec after 1 to 6 raises.
+enum { raced_programs = 24, most_rounds = 6 };
+
+static void race_with_exec(char *mode) {
   char *env[] = {NULL};
   for (int i = 0; i < raced_programs; ++i) {
     char rounds[12];
-    snprintf(rounds, sizeof rounds, "%d", 1 + i % 6);
-    char *args[] = {program, "raising", rounds, NULL};
+    snprintf(rounds, sizeof rounds, "%d", 1 + i % most_rounds);
+    char *args[] = {program, mode, rounds, NULL};
     pid_t pid;
     int status;
     REQUIRE(posix_spawn(&pid, program, NULL, NULL, args, env) == 0);
@@ -149,12 +161,20 @@ int main(int argc, char **argv) {
   }
   if (!strcmp(mode, "clean")) return 0;
   if (!strcmp(mode, "raised")) {
-    race_raise_with_exec();
+    race_with_exec("raising");
     return 0;
   }
   if (!strcmp(mode, "raising")) {
     REQUIRE(argc == 3);
     raise_until_replaced(atoi(argv[2]));
+  }
+  if (!strcmp(mode, "refused")) {
+    race_with_exec("exit-on-refusal");
+    return 0;
+  }
+  if (!strcmp(mode, "exit-on-refusal")) {
+    REQUIRE(argc == 3);
+    exit_on_refused_raise(atoi(argv[2]));
   } else if (!strcmp(mode, "mask")) {
     // The new program's mask is neither this one nor empty.
     set_mask(set_of(SIGHUP, SIGUSR1));

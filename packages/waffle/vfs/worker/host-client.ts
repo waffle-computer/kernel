@@ -17,7 +17,7 @@ import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type {
   MountManager,
   MountSpec,
@@ -35,6 +35,7 @@ import type {
   RootOptions,
   SyncResult,
   VolumeId,
+  PendingHandler,
 } from "../types.js"
 import {
   REPLY_SEND_FAILED,
@@ -251,19 +252,17 @@ export class VfsWorkerHostClient extends HostPathRequests {
     this.worker = worker
     this.ownedLocks = ownsWorker ? (locks ?? (bunWorkers ? undefined : lifetimeLocks())) : undefined
     this.lazyPaths = new LazyPathsHost({
-      register: (registrationId, paths, prefixes) => {
+      register: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.REGISTER_LAZY_PATHS,
           registrationId,
-          paths,
-          ...(prefixes !== undefined ? { prefixes } : {}),
+          prefixes,
         }).catch(() => {})
       },
-      markMaterialized: (registrationId, paths, prefixes) => {
+      markMaterialized: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED,
           registrationId,
-          ...(paths !== undefined ? { paths } : {}),
           ...(prefixes !== undefined ? { prefixes } : {}),
         }).catch(() => {})
       },
@@ -691,6 +690,15 @@ export class VfsWorkerHostClient extends HostPathRequests {
       )
       return
     }
+    if (data.type === PipeRingEventType.RELEASE_END) {
+      const { reservation, installer, request } = data
+      // The page waits for the pipe's notice itself, and the kernel maps nothing to order it with.
+      void this.answerPage(request, () => {
+        if (!this.endpointServer) throw new VfsErrnoError(Errno.EIO, "No pipe server is available")
+        return this.endpointServer.release(reservation, installer)
+      })
+      return
+    }
     if (data.type === PipeRingEventType.CREATE) {
       void this.answerPage(data.request, () => this.endpointServer?.create(data.opener))
       return
@@ -703,7 +711,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       if (server) this.inPipeOrder(pipeId, () => isolate(() => server.unmap(pipeId)))
       return
     }
-    if (server) isolate(() => server.fault(new Error(data.message)))
+    if (server) isolate(() => server.fault(new Error(data.message), data.pid))
   }
 
   /** Run `step` once pipe `pipeId`'s earlier events are served. */
@@ -1228,8 +1236,19 @@ export class VfsWorkerHostClient extends HostPathRequests {
     return this.call({ type: KernelRequestType.REATTACH_STORAGE }) as Promise<void>
   }
 
+  /**
+   * Read that every OPFS volume's storage is still its own, or reject. A lost one ends the runtime.
+   */
+  async checkStorage(): Promise<void> {
+    await this.call({ type: KernelRequestType.CHECK_STORAGE })
+  }
+
   sync(): Promise<readonly SyncResult[]> {
     return this.callPaged<SyncResult[]>({ type: KernelRequestType.SYNC }, appendPage)
+  }
+
+  servePending(handler: PendingHandler): { dispose(): void } {
+    return this.lazyPaths.servePending(handler)
   }
 
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
@@ -1597,10 +1616,18 @@ export interface KernelEndpointServer {
    * the kernel FIFO holder row of that context's root; `undefined` when the root is not adopted.
    */
   create(opener: number): PipeSharedHandle | undefined
+  /**
+   * Release the reference `reservation` names, which a lane of fs context `installer` installed,
+   * once its pipe was attached; `undefined` once nothing will serve the pipe.
+   */
+  release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps pipe `pipeId`. */
   unmap(pipeId: string): void
-  /** The kernel could not release a ring reference it held, so the reference leaked. */
-  fault(error: Error): void
+  /**
+   * The kernel could not release a ring reference it held, for process `pid` unless it was the
+   * kernel's own. The reference leaked, unless it ended with that process.
+   */
+  fault(error: Error, pid?: number): void
   /**
    * Description cell `cellId`, once a lane of fs context `installer` posted it;
    * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.

@@ -31,10 +31,11 @@ export const LifecycleState = {
 
 type LifecycleCode = (typeof LifecycleState)[keyof typeof LifecycleState]
 
-/** Supported feature bitmasks for v1 (all zero initially). */
+/** Older readers would mistake missing content for a sparse file. */
+const PENDING_CONTENT = 1 << 0
 export const SUPPORTED_COMPAT_FEATURES = 0
 export const SUPPORTED_RO_COMPAT_FEATURES = 0
-export const SUPPORTED_INCOMPAT_FEATURES = 0
+export const SUPPORTED_INCOMPAT_FEATURES = PENDING_CONTENT
 
 export interface BlockAddress {
   readonly extent: number // checked u32

@@ -7,7 +7,7 @@ import {
   type CommandOwner,
 } from "./browser/command-owner.js"
 import { programFsOwners } from "./programs/fs-owner.js"
-import type { WorkerSource } from "./browser/worker/source.js"
+import { RuntimeService, serviceWorkerSource, type WorkerSource } from "./browser/worker/source.js"
 import {
   createRuntimeTerminalShell,
   isRuntimeTerminal,
@@ -649,9 +649,9 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           connectSibling: (identity, park, creator) =>
             filesystem.connectSibling(identity, park, creator),
           revokeLane: (identity) => filesystem.revokeLane(identity),
-          retirePredecessor: (identity, successor) =>
-            filesystem.retirePredecessor(identity, successor),
-          detachLane: (sibling) => filesystem.detachLane(sibling),
+          retirePredecessor: (identity, successor, cancelled) =>
+            filesystem.retirePredecessor(identity, successor, cancelled),
+          endLane: (lane) => filesystem.endLane(lane),
           revoke: (identity) => filesystem.revoke(identity),
           reap: (identity) => filesystem.reapProcess(identity),
           quiesce: (identity) => filesystem.quiesce(identity),
@@ -687,6 +687,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
         onProcessAdmission: options.onProcessAdmission,
         observeOperations,
         notificationWorker: options.workers?.notification,
+        preview1Worker: () => serviceWorkerSource(RuntimeService.Preview1, preview1Worker),
         processOwnerWorker,
         memoryGroups: options.memoryGroups,
         assertProgramsCoherent: () => programCollection.assertCoherent(),

@@ -93,10 +93,15 @@ export {
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
 export {
+  admittedMaximumPages,
+  SHARED_MEMORY_MAX_PAGES,
+  THREAD_DEFAULT_MEMORY_PAGES,
+} from "./shared-memory-limits.ts"
+export {
   createDeterministicTarGz,
   readDeterministicTarGz,
   readDeterministicTarGzEntries,
-  readUpstreamTarGzRootFile,
+  readUpstreamTarGzFile,
   assertInternalRelativeSymlink,
   type ParsedTarArchive,
   type TarEntry,
@@ -1408,6 +1413,11 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "fd_add_seals",
   "mmap_shared_attach",
   "mmap_shared_detach",
+  "sem_attach",
+  "sem_detach",
+  "sem_wait",
+  "sem_post",
+  "sem_getvalue",
   "sync",
 ])
 

@@ -1912,10 +1912,10 @@ index 0000000..500860c
 +}
 diff --git a/src/new/waffle/resource.rs b/src/new/waffle/resource.rs
 new file mode 100644
-index 0000000..aa473a8
+index 0000000..02bf1aa
 --- /dev/null
 +++ b/src/new/waffle/resource.rs
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,44 @@
 +use crate::pid_t;
 +use crate::prelude::*;
 +
@@ -1929,6 +1929,8 @@ index 0000000..aa473a8
 +}
 +
 +pub const RLIM_INFINITY: rlim_t = !0;
++pub const RLIM_SAVED_CUR: rlim_t = RLIM_INFINITY;
++pub const RLIM_SAVED_MAX: rlim_t = RLIM_INFINITY;
 +pub const RLIMIT_CPU: c_int = 0;
 +pub const RLIMIT_FSIZE: c_int = 1;
 +pub const RLIMIT_DATA: c_int = 2;
@@ -1960,10 +1962,10 @@ index 0000000..aa473a8
 +}
 diff --git a/src/new/waffle/sched.rs b/src/new/waffle/sched.rs
 new file mode 100644
-index 0000000..6a5b46f
+index 0000000..9222bc9
 --- /dev/null
 +++ b/src/new/waffle/sched.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,64 @@
 +use crate::prelude::*;
 +use crate::{
 +    pid_t,
@@ -1987,6 +1989,8 @@ index 0000000..6a5b46f
 +pub const SCHED_RESET_ON_FORK: c_int = 0x40000000;
 +pub const PTHREAD_INHERIT_SCHED: c_int = 0;
 +pub const PTHREAD_EXPLICIT_SCHED: c_int = 1;
++pub const PTHREAD_SCOPE_SYSTEM: c_int = 0;
++pub const PTHREAD_SCOPE_PROCESS: c_int = 1;
 +
 +extern "C" {
 +    pub fn sched_get_priority_max(policy: c_int) -> c_int;
@@ -2021,6 +2025,10 @@ index 0000000..6a5b46f
 +        attr: *mut pthread_attr_t,
 +        param: *const sched_param,
 +    ) -> c_int;
++    pub fn pthread_attr_getscope(attr: *const pthread_attr_t, scope: *mut c_int) -> c_int;
++    pub fn pthread_attr_setscope(attr: *mut pthread_attr_t, scope: c_int) -> c_int;
++    pub fn pthread_getconcurrency() -> c_int;
++    pub fn pthread_setconcurrency(level: c_int) -> c_int;
 +}
 diff --git a/src/new/waffle/spawn.rs b/src/new/waffle/spawn.rs
 new file mode 100644

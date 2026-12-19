@@ -1,3 +1,4 @@
+import { Errno, VfsErrnoError } from "../errno.js"
 import type { KernelEndpointServer } from "./host-client.js"
 
 /** A pipe's shared state, as the page serves it to the kernel. */
@@ -25,8 +26,13 @@ export class KernelEndpointLedger {
     return {
       map: (pipeId, installer) => this.mapped(pipeId, installer),
       create: (opener) => this.created(opener),
+      release: (reservation, installer) => {
+        if (this.stopped)
+          return Promise.reject(new VfsErrnoError(Errno.EIO, "The kernel stopped before release"))
+        return server.release(reservation, installer)
+      },
       unmap: (pipeId) => this.unmapped(pipeId),
-      fault: (error) => server.fault(error),
+      fault: (error, pid) => server.fault(error, pid),
       cell: (cellId, installer) =>
         this.stopped ? Promise.resolve(undefined) : server.cell(cellId, installer),
       cellReleased: (cellId) => server.cellReleased(cellId),

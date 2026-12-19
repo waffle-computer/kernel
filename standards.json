@@ -21,8 +21,8 @@
     "patchOnly": true,
     "lockfile": "bun.lock",
     "ci": {
-      "workflow": ".github/workflows/ci.yml",
-      "requiredJob": "Complete CI gate",
+      "workflow": ".github/workflows/ci-main.yml",
+      "requiredJob": "checks / Complete CI gate",
       "fullRunStep": "Full CI verified"
     },
     "tags": { "format": "package" }
@@ -69,9 +69,53 @@
           "name": "name",
           "message": "Use an explicit local name, not the browser worker/window global."
         }
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          "property": "releaseLock",
+          "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+        },
+        {
+          "object": "globalThis",
+          "property": "Atomics",
+          "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
+        },
+        {
+          "object": "Atomics",
+          "property": "wait",
+          "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
+        }
       ]
     },
     "overrides": [
+      // The one module that calls `Atomics.wait`, and code that measures or checks native waits.
+      {
+        "files": [
+          "packages/waffle/proc/intrinsics/core.ts",
+          "packages/*/testing/**",
+          "packages/*/tooling/**"
+        ],
+        "rules": {
+          "no-restricted-properties": [
+            "error",
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+            }
+          ]
+        }
+      },
+      // Tests and Node-only tools never run in a page, or only in one they control.
+      {
+        "files": [
+          "**/tests/**",
+          "packages/waffle/scripts/**",
+          "packages/waffle/testing/page-runner/safari-driver.ts",
+          "tools/**"
+        ],
+        "rules": { "no-restricted-properties": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {
@@ -128,6 +172,16 @@
             "error",
             {
               "object": "globalThis",
+              "property": "Atomics",
+              "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
+            },
+            {
+              "object": "Atomics",
+              "property": "wait",
+              "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
+            },
+            {
+              "object": "globalThis",
               "property": "Bun",
               "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
             },
@@ -140,6 +194,11 @@
               "object": "globalThis",
               "property": "require",
               "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
+            },
+            // This list replaces the one above, so it repeats the entry.
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
             }
           ]
         }
@@ -185,7 +244,7 @@
         "types"
       ],
       "packages/waffle/browser/net/module.ts": ["exports", "types"],
-      "packages/waffle/browser/display/service-worker.ts": ["exports", "types"],
+      "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
       "packages/waffle/tooling/program/program-build-tools.ts": ["exports", "types"],
       "packages/waffle/testing/page-runner/{consumer,consumer-page,playwright-driver,framework,framework-page}.ts": [
         "exports",
@@ -225,7 +284,7 @@
           "tests/page-runner/process-recycling-{error,fs}-control-worker.ts",
           "tests/page-runner/{consumer-control-chunk,process-recycling-storage-control}.ts",
           "tests/fixtures/busy-exit-{fs,guest,opfs}-worker.ts",
-          "tests/fixtures/{fast-exit,kernel-node,link-relay,lock-attacker,memory-group}-worker.ts",
+          "tests/fixtures/{fast-exit,heavy-heap,kernel-node,late-failure,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
           "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
           "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
           "tests/fixtures/interrupt-browser-worker.ts",
@@ -235,6 +294,7 @@
           "tests/fixtures/{preopen-node,signal-step,wasi-command}-host.ts",
           "tests/fixtures/{diagnostic,start-failure}-public.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
+          "tests/storage-root-election-worker.ts",
           "tests/network-{failure,growth,resource,signal}-control.ts",
           "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the
@@ -269,6 +329,7 @@
           "tests/fixtures/gpu/{async-native,integration-guest,measurement-runtime,measurement-desktop}.ts",
           "tests/{c-threads-packet-runner,gpu-browser-qualification,spawn-latency-benchmark}.ts",
           "tests/endpoint-relay-benchmark.ts",
+          "tests/pipe-benchmark.ts",
           "tests/threaded-exec-benchmark.ts",
           "tests/installer-symlinks-metadata-types.ts",
           // Page-runner control scripts bundled by path, and fixtures run in their own process.

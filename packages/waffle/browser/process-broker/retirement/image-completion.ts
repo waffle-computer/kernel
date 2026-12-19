@@ -27,7 +27,7 @@ export function canConfirmImageExit(child: RuntimeChild): boolean {
     shared.wakeSignalWait?.()
   }
   for (const thread of shared.threads.values()) {
-    if (!thread.posted || thread.workerImage.guestEnded) continue
+    if (!thread.posted || thread.worker.image.guestEnded) continue
     thread.threadPark.wake()
     thread.wakeSignalWait?.()
     ended = false
@@ -48,6 +48,13 @@ export function deferCompletion(
   if (canConfirmImageExit(child)) return false
   if (data.cleanupErrors?.length)
     host.report(new Error(`Worker cleanup: ${data.cleanupErrors.join("; ")}`))
+  return true
+}
+
+/** An image an exec replaces could not release what it held. The exec fails with it. */
+export function replacedCleanupFailed(context: ProcessContext, data: ThreadProcessEnd): boolean {
+  if (data.type !== WorkerMessageType.CLEANUP_ERROR || !data.replaced) return false
+  context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
   return true
 }
 

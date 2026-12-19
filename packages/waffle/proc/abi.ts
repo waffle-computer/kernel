@@ -1,4 +1,3 @@
-import { ArbiterState, readArbiter } from "./directory/arbiter.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
 import { createNullDevice } from "../core/devices.js"
 import { FIRST_PREOPEN_FD } from "../core/fd-numbering.js"
@@ -12,6 +11,7 @@ import {
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
+  dataViewSetBigInt64,
   dataViewSetInt32,
   dataViewSetUint32,
   objectFreeze,
@@ -38,11 +38,19 @@ import {
   type Subscription,
 } from "./abi/poll.js"
 export type { PollSubscription, PollWakeRegistration }
-import { EINTR, EPIPE } from "../core/control/errno.js"
+import { EINTR } from "../core/control/errno.js"
 import { MAIN_IMAGE, ParkLaneWord } from "../core/control/park-lane.js"
 import { PID_MAX } from "./identity.js"
 import { ExecutionUnwind } from "../core/unwind.js"
-import { readExecCompletion, waitForExecAccess } from "./exec.js"
+import { waitForExecAccess } from "./exec.js"
+import {
+  execThroughSignals,
+  type ExecWaitHost,
+  handlersEndDownload,
+  replacementWon,
+  waitExec,
+  waitReplaced,
+} from "./abi/exec-wait.js"
 import { type ControlCells, controlLoad, controlWait } from "./control.js"
 import {
   describeResource,
@@ -51,7 +59,12 @@ import {
   type Readiness,
   type Stream,
 } from "../core/descriptors.js"
-import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
+import {
+  openedDescriptor,
+  withDescriptor,
+  type OpenedDescriptor,
+} from "../core/wasi/descriptor-call.js"
+import { transferDirect, transferSelected, type TransferHost } from "./abi/transfer.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import type { FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -98,11 +111,16 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
+import { microsToNs } from "../core/control/clock-ticks.js"
+import type { CpuClock } from "../core/control/cpu-clock.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
 
 const UNREGISTERED_JOB_WAIT_MS = 10
+/** `children_cpu_time` writes nanoseconds as a u64. */
+const CPU_TIME_BYTES = 8
 /** The `flags` argument of the job wait import: block, return EAGAIN when empty, or clean up. */
 const JobWait = objectFreeze({ BLOCK: 0, POLL: 1, CLEANUP: 2 } as const)
+import { forgetHandlerError, leftHandler } from "../core/control/handler-error.js"
 import { spawnError, startFailureErrno } from "./start-failure.js"
 import { describeStartError, diagnosticBytes, errorInstance } from "./start-diagnostic.ts"
 import {
@@ -112,7 +130,6 @@ import {
 } from "./abi/signal-handlers.js"
 import type { SignalDispatcher } from "./abi/signal-dispatcher.js"
 import {
-  isGuestWasmThrow,
   RestartClass,
   RestartError,
   runInterruptibleImport,
@@ -140,7 +157,6 @@ import {
   type WaitIdResult,
 } from "./types.js"
 import { runWaitIdImport } from "./abi/waitid.js"
-import { NodeKinds } from "../core/node-kinds.js"
 
 /** One outstanding owner spawn. */
 export interface OwnerSpawnTicket {
@@ -172,7 +188,22 @@ export interface ProcessService extends TimerService, LimitService {
    * `ProcessABIOptions.requestSpawn` overrides it. With neither, the guest's spawn returns ENOSYS.
    */
   requestSpawn?(parentPid: number, request: SpawnRequest): OwnerSpawnTicket
-  exec?(pid: number, request: ExecRequest): SharedArrayBuffer
+  /**
+   * Publish an exec. `threadCpuMicros` is the calling thread's time, which the new program's main
+   * thread inherits only if this exec wins the process.
+   */
+  exec?(
+    pid: number,
+    request: ExecRequest,
+    threadCpuMicros: number,
+    call?: number,
+  ): SharedArrayBuffer
+  /**
+   * Withdraw an exec the page has not claimed. True if it did: its completion still follows, and the
+   * page keeps the download for `call` until it finds its program or `abandonExec` ends the call.
+   */
+  withdrawExec?(completion: SharedArrayBuffer): boolean
+  abandonExec?(call: number): void
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -275,13 +306,6 @@ interface NonblockingFileSystem extends FileSystem {
   ioPending?(handle: number, writing: boolean): boolean
   readiness?(request: number): { ready: boolean } | undefined
 }
-interface NonblockingStream extends Stream {
-  readonly notification?: Int32Array
-  tryRead?(chunks: readonly Uint8Array[]): number
-  tryWrite?(chunks: readonly Uint8Array[]): number
-  registerWake?(wake: Int32Array): (() => void) | void
-}
-type FileResource = Extract<Descriptor["resource"], { kind: "file" }>
 /** Publishes one spawn on the caller's process owner and returns its ticket. */
 export type OwnerSpawnRequester = (parentPid: number, request: SpawnRequest) => OwnerSpawnTicket
 /** The service's own process owner, or none when the service has no `requestSpawn`. */
@@ -368,16 +392,18 @@ export interface ProcessABIOptions {
   signalDispatcher?: SignalDispatcher
   /** Canonical `SIGPIPE` publisher invoked on broken pipe/socket writes returning `-EPIPE`. */
   raiseSigpipe?(): void
+  /** This image's CPU clocks, once it runs. */
+  cpuClock?(): CpuClock | undefined
   /** Optional worker liveness check wrapped around canonical signal handlers. */
   checkActive?(): void
 }
 
 /** Explicit default-action unwind; an unrelated WASM trap must never be treated as a signal. */
 export class ProcessSignalExit extends ExecutionUnwind {
+  override readonly name = "ProcessSignalExit"
   readonly status: number
   constructor(readonly signal: number) {
     super(`default action for signal ${signal}`)
-    this.name = "ProcessSignalExit"
     this.status = 128 + signal
   }
 }
@@ -391,7 +417,6 @@ const READ = 1n << 1n,
 const DESCRIPTOR_CLOEXEC = 1,
   DUP_EXACT = 2
 const FAULT = 21,
-  ISDIR = 31,
   NOSYS = 52,
   NOTCAPABLE = 76
 // A leading BOM is a filename character, not a byte-order marker to strip.
@@ -408,6 +433,8 @@ export class ProcessABI {
   readonly signalBackend: SignalHandlerBackend
   private readonly now: () => number
   private readonly signalClaim: SignalClaim
+  private readonly execWait: ExecWaitHost
+  private execCalls = 0
   /** Lazy because the service must not be touched until the first spawn; null means no owner. */
   private spawnOwner: OwnerSpawnRequester | null | undefined
   private readonly processIdentity: LogicalProcessIdentity
@@ -441,6 +468,20 @@ export class ProcessABI {
     const processIdentity = snapshotLogicalProcessIdentity(options.processIdentity)
     const { pid: executionId, secondaryTask } = options
     this.processIdentity = processIdentity
+    this.execWait = {
+      dispatcher: options.signalDispatcher,
+      signalClaim: this.signalClaim,
+      signals: () => this.signalView.signals,
+      landingPending: () => this.landingPending,
+      isJobStopped: options.isJobStopped,
+      checkFatal: () => this.checkFatal(),
+      afterJobControlAction: () => this.afterJobControlAction(),
+      wait: options.waitFatal ?? options.wait,
+      withdraw: (completion) => options.service.withdrawExec?.(completion) ?? false,
+      abandon: (call) => options.service.abandonExec?.(call),
+      newCall: () => ++this.execCalls,
+      diagnose: (diagnostic) => (this.signalView.spawnDiagnostic = diagnostic),
+    }
     this.signalBackend = createManagedSignalBackend({
       service: options.service,
       pid: options.pid,
@@ -507,6 +548,8 @@ export class ProcessABI {
       thread_exit: () =>
         this.result(() => {
           if (this.childMode || !options.service.threadExit) return -NOSYS
+          // A joiner reads the process's time next, and a reply that is already there ends no stretch.
+          options.cpuClock?.()?.settle()
           return options.service.threadExit()
         }),
       parent_process_id: () => {
@@ -519,7 +562,9 @@ export class ProcessABI {
           this.childMode ? -NOSYS : this.execAccess(ptr!, length!, cwdPtr!, cwdLength!),
         ),
       spawn: (ptr, length) =>
-        this.result(() => (this.childMode ? -NOSYS : this.spawn(ptr!, length!))),
+        this.childMode
+          ? this.delivering(() => -NOSYS)
+          : this.result(() => this.spawn(ptr!, length!)),
       spawn_error: (pid, ptr, capacity) =>
         this.result(() => this.spawnDiagnostic(pid!, ptr!, capacity!)),
       exec: (ptr, length) => this.result(() => this.exec(ptr!, length!)),
@@ -573,9 +618,13 @@ export class ProcessABI {
           this.childMode ? -ProcessErrno.CHILD : this.waitId(idtype!, id!, waitOptions!, outPtr!),
         ),
       wait_job: (job, flags, ptr) =>
-        this.result(() =>
-          this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
-        ),
+        flags === JobWait.CLEANUP
+          ? this.result(() => this.waitJob(job!, flags, ptr!))
+          : this.delivering(() => this.waitJob(job!, flags!, ptr!)),
+      children_cpu_time: (out) => {
+        const result = this.result(() => this.childrenCpuTime(out!))
+        return result < 0 ? -result : 0
+      },
       kill: (pid, signal) => this.result(() => this.killImport(pid!, signal!)),
       sigqueue: (pid, signal, value) =>
         this.result(() => this.sigqueueImport(pid!, signal!, value!)),
@@ -827,6 +876,7 @@ export class ProcessABI {
   }
   private result(operation: () => number): number {
     this.assertNotLanding()
+    forgetHandlerError()
     try {
       return operation()
     } catch (error) {
@@ -834,6 +884,14 @@ export class ProcessABI {
       if (errno === undefined) throw error
       return -errno
     }
+  }
+  /** `result` for an import that answers for its own handlers: one that is due runs even when the
+   * call fails before it waits. */
+  private delivering(operation: () => number): number {
+    const value = this.result(operation)
+    const dispatcher = this.options.signalDispatcher
+    if (dispatcher?.deliveryHinted) dispatcher.dispatchAfterEffect()
+    return value
   }
   private memory(): WebAssembly.Memory {
     return typeof this.options.memory === "function" ? this.options.memory() : this.options.memory
@@ -878,26 +936,18 @@ export class ProcessABI {
     if (!service.requestExecAccess) return -ProcessErrno.NOTSUP
     const wake = this.options.wake
     if (!wake) return -ProcessErrno.NOTSUP
-    return runInterruptibleImport(
-      this.options.signalDispatcher,
-      () => {
-        const res = waitForExecAccess(wake, {
-          submit: () => service.requestExecAccess!(this.options.pid, path, cwd),
-          ...(service.registerRevocation
-            ? { registerRevocation: (hook) => service.registerRevocation!(this.options.pid, hook) }
-            : {}),
-          checkFatal: () => this.checkFatal(),
-          afterJobControlAction: () => this.afterJobControlAction(),
-          pending: () => Boolean(this.pending()),
-          wait: this.options.wait,
-        })
-        if (res === -EINTR && this.pending()) {
-          throw new RestartError(RestartClass.SYS)
-        }
-        return res
-      },
-      () => -EINTR,
-    )
+    const result = waitForExecAccess(wake, {
+      submit: () => service.requestExecAccess!(this.options.pid, path, cwd),
+      ...(service.registerRevocation
+        ? { registerRevocation: (hook) => service.registerRevocation!(this.options.pid, hook) }
+        : {}),
+      checkFatal: () => this.checkFatal(),
+      afterJobControlAction: () => this.afterJobControlAction(),
+      interrupted: () => this.pending() && handlersEndDownload(this.execWait),
+      wait: this.options.wait,
+    })
+    this.options.signalDispatcher?.dispatchAfterEffect()
+    return result
   }
   private spawnRequest(ptr: number, length: number, replacing = false): SpawnRequest {
     // Guest memory may be resizable; TextDecoder's WebIDL input requires a fixed buffer.
@@ -906,9 +956,20 @@ export class ProcessABI {
   }
   private exec(ptr: number, length: number): number {
     // A handler still due runs before the request is read. The new image has none, so there the
-    // signal would end the process. A handler that ends a fork child has already committed its
-    // exit, so nothing is left to replace.
+    // signal would end the process.
     if (this.pending()) this.options.signalDispatcher?.dispatchPendingSignals()
+    return execThroughSignals(this.execWait, (call, patience) =>
+      this.requestExec(ptr, length, call, patience),
+    )
+  }
+  /** Undefined: it was withdrawn, and the page has rolled it back. */
+  private requestExec(
+    ptr: number,
+    length: number,
+    call: number,
+    patience: number,
+  ): number | undefined {
+    // A handler that ends a fork child has already committed its exit, so nothing is left to replace.
     if (this.landingPending) return FORK_LANDING_PENDING
     this.signalView.spawnDiagnostic = ""
     try {
@@ -946,8 +1007,14 @@ export class ProcessABI {
         atomicsNotify(wake, 0)
       })
       try {
-        const completion = this.options.service.exec(this.options.pid, request)
-        return this.waitExec(completion, wake)
+        const threadCpuMicros = this.options.cpuClock?.()?.threadTime() ?? 0
+        const completion = this.options.service.exec(
+          this.options.pid,
+          request,
+          threadCpuMicros,
+          call,
+        )
+        return waitExec(this.execWait, wake, completion, patience)
       } finally {
         unregister()
       }
@@ -957,9 +1024,8 @@ export class ProcessABI {
       this.checkFatal()
       // A sibling can win while this caller prepares its bindings, before the page
       // even sees a notice. The losing caller still cannot return to the old image.
-      const arbiter = this.signalView.signals.arbiter
-      if (arbiter && this.options.wake && readArbiter(arbiter).kind !== ArbiterState.RUNNING)
-        return this.waitExec(undefined, this.options.wake)
+      const wake = this.options.wake
+      if (wake && replacementWon(this.execWait)) return waitReplaced(this.execWait, wake)
       this.signalView.spawnDiagnostic = describeStartError(error)
       throw spawnError(error)
     }
@@ -982,7 +1048,7 @@ export class ProcessABI {
       this.signalView.spawnDiagnostic = ""
       return result
     } catch (error) {
-      // spawnError rethrows an unwind or guest Wasm throw; it reads hostile throws without trapping.
+      // spawnError rethrows an unwind or what left a handler; it reads hostile throws without trapping.
       const normalized = spawnError(error)
       const diagnostic = describeStartError(error)
       this.options.signalDispatcher?.dispatchAfterEffect()
@@ -1037,7 +1103,7 @@ export class ProcessABI {
       return this.runOwnerSpawnAttempt(owner, request, waitWord, allowSignalCancel)
     } catch (error) {
       // A hostile throw must reach the spawn diagnostic, so the check cannot trap.
-      if (errorInstance(error, ExecutionUnwind) || isGuestWasmThrow(error)) throw error
+      if (leftHandler(error) || errorInstance(error, ExecutionUnwind)) throw error
       this.afterJobControlAction()
       throw error
     }
@@ -1097,27 +1163,6 @@ export class ProcessABI {
       if (sigAction === "claimed") claimed = true
       if (spawnWait) spawnWait(Infinity, wake, sequence)
       else controlWait(wake, 0, sequence)
-    }
-  }
-  private waitExec(completion: SharedArrayBuffer | undefined, wake: Int32Array): number {
-    for (;;) {
-      const sequence = controlLoad(wake, 0)
-      this.checkFatal()
-      const result = completion && readExecCompletion(completion)
-      const arbiter = this.signalView.signals.arbiter
-      if (
-        result &&
-        result.result < 0 &&
-        (!arbiter || readArbiter(arbiter).kind === ArbiterState.RUNNING)
-      ) {
-        this.signalView.spawnDiagnostic = result.diagnostic
-        this.afterJobControlAction()
-        return result.result
-      }
-      const execWait = this.options.waitFatal ?? this.options.wait
-      if (execWait) execWait(Infinity, wake, sequence)
-      else controlWait(wake, 0, sequence)
-      this.checkFatal()
     }
   }
   private pipe(ptr: number, flags: number): number {
@@ -1296,52 +1341,32 @@ export class ProcessABI {
     )
   }
   private io(write: boolean, fd: number, ptr: number, length: number): number {
-    const entry = this.descriptor(fd, write ? WRITE : READ),
-      resource = entry.resource
-    if (resource.kind === NodeKinds.DIRECTORY) return -ISDIR
-    const bytes = this.span(ptr, length)
-    // An empty socket write still sends, and kernel event FDs require exact minimum byte sizes (EINVAL).
-    const kernelDevice = resource.kind === NodeKinds.DEVICE && resource.kernelHandle !== undefined
-    if (
-      typedArrayLength(bytes) === 0 &&
-      !kernelDevice &&
-      (!write || resource.kind !== NodeKinds.SOCKET)
-    ) {
+    const right = write ? WRITE : READ
+    const host = this.transferHost()
+    const { resource } = this.descriptor(fd, right)
+    // Nearly every transfer ends here, without a grant scope or a second lookup.
+    const direct = transferDirect(host, write, resource, this.span(ptr, length))
+    if (direct !== undefined) return direct
+    let transferred = 0
+    const error = withDescriptor(this.options.descriptors, fd >>> 0, right, (entry) => {
+      transferred = transferSelected(host, write, entry, this.span(ptr, length))
       return 0
-    }
-    if (resource.kind === NodeKinds.FILE) return this.fileIO(write, resource, bytes)
-    const stream: NonblockingStream = resource
-    if (write && stream.tryWrite) {
-      const result = stream.tryWrite([bytes])
-      if (
-        result === -EPIPE &&
-        !stream.suppressSigpipe &&
-        (stream.kind === NodeKinds.PIPE || stream.kind === NodeKinds.SOCKET)
-      ) {
-        this.options.raiseSigpipe?.()
-      }
-      return result
-    }
-    if (!write && stream.tryRead) return stream.tryRead([bytes])
-    // readiness describes availability, not whether read/write may enter a blocking callback.
-    // A terminal backed only by preview1 stdin must opt into the immediate I/O contract.
-    return stream.kind === NodeKinds.TERMINAL ? -ProcessErrno.AGAIN : -NOSYS
+    })
+    return error === 0 ? transferred : -error
   }
-  private fileIO(write: boolean, resource: FileResource, bytes: Uint8Array): number {
-    const fs: NonblockingFileSystem = this.options.fs
-    if (!write) {
-      return fs.tryRead ? fs.tryRead(resource.handle, [bytes]) : fs.read(resource.handle, [bytes])
-    }
-    const liveFlags = fs.getFileFlags?.(resource.handle)
-    const isAppend = liveFlags !== undefined ? (liveFlags & 1) !== 0 : resource.append
-    if (isAppend) {
-      const result = fs.tryAppend
-        ? fs.tryAppend(resource.handle, [bytes])
-        : fs.append(resource.handle, [bytes])
-      return typeof result === "number" ? result : result.written
-    }
-    return fs.tryWrite ? fs.tryWrite(resource.handle, [bytes]) : fs.write(resource.handle, [bytes])
+  private transferHost(): TransferHost {
+    return { fs: this.options.fs, raiseSigpipe: this.options.raiseSigpipe }
   }
+  /** A fork child that still runs in its parent's image has waited for no child. */
+  private childrenCpuTime(out: number): number {
+    const output = this.view(out, CPU_TIME_BYTES)
+    const clock = this.options.cpuClock?.()
+    if (!clock) return -NOSYS
+    const micros = this.childMode ? 0 : clock.childrenTime()
+    dataViewSetBigInt64(output, 0, microsToNs(micros), true)
+    return 0
+  }
+
   private waitId(idtype: number, id: number, options: number, outPtr: number): number {
     const wake = this.options.wake ?? this.options.park
     const word = wake ?? this.signalView.physicalInterrupt
@@ -1400,6 +1425,7 @@ export class ProcessABI {
     atomicsNotify(wake, 0)
   }
   private waitJob(job: number, flags: number, ptr: number): number {
+    if (this.childMode) return -ProcessErrno.CHILD
     if (flags !== JobWait.BLOCK && flags !== JobWait.POLL && flags !== JobWait.CLEANUP)
       return -ProcessErrno.INVAL
     if (flags === JobWait.CLEANUP) return this.cleanupWait(job, ptr)

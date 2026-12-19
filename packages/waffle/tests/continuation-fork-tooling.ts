@@ -20,7 +20,7 @@ import { InterruptProfile } from "../core/interrupt-profile.ts"
 import { ContinuationAbi } from "../interrupt/continuation-abi.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../memory/shared-memory-limits.ts"
 import { PAGE_BYTES } from "../memory/wasm-pages.ts"
-import { PTY_GUEST } from "./continuation-pty.js"
+import { transcriptGuests } from "./continuation-transcripts.js"
 import { buildRawProbes, ordinaryStart } from "./continuation-fork-probes.ts"
 import { buildRunnerProbes } from "./continuation-fork-runners.ts"
 import { loadWafflify, type WafflifyResult } from "../interrupt/wafflify.ts"
@@ -33,23 +33,22 @@ import {
 import { portableInput, portableNames } from "./continuation-fork-portable.ts"
 import { startOwned } from "../scripts/owned-command.ts"
 import type { ForkToolRunner } from "./fork-libc-tooling.ts"
+import { expectedOnThisHost } from "./linux-parity-devpts.ts"
 
 const continuationWasm = "continuation-fork.wasm"
 const fixedWasm = "continuation-fork-fixed.wasm"
 const native = "continuation-fork-native"
 const threadedWasm = THREADED_GUEST + ".wasm"
 const threadedNative = THREADED_GUEST + "-native"
-const ptyWasm = PTY_GUEST + ".wasm"
-const ptyNative = PTY_GUEST + "-native"
-export const continuationCachedArtifacts = [
+const wasmName = (guest: string) => guest + ".wasm"
+const nativeName = (guest: string) => guest + "-native"
+export const continuationCachedArtifacts: readonly string[] = [
   continuationWasm,
   fixedWasm,
   native,
   threadedWasm,
   threadedNative,
-  ptyWasm,
-  ptyNative,
-]
+].concat(transcriptGuests.flatMap(({ name }) => [wasmName(name), nativeName(name)]))
 
 export async function buildContinuationFixtures(
   ctx: Pick<ForkToolRunner, "run" | "sdk" | "repo" | "root">,
@@ -88,21 +87,28 @@ export async function buildContinuationFixtures(
       join(ctx.root, fixedWasm),
     ]),
   )
-  const pty = join(ctx.repo, `tests/fixtures/${PTY_GUEST}.c`)
-  await ctx.run(
-    [process.env.CC ?? "cc"].concat(flags, [pty, "-lutil", "-o", join(ctx.root, ptyNative)]),
-  )
-  await ctx.run(
-    clang.concat(flags, config.cFlags, pty, config.cLinkFlags, [
-      `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
-      "-o",
-      join(ctx.root, ptyWasm),
-    ]),
-  )
+  for (const { name, nativeLibrary } of transcriptGuests) {
+    const program = join(ctx.repo, `tests/fixtures/${name}.c`)
+    await ctx.run(
+      [process.env.CC ?? "cc"].concat(flags, [
+        program,
+        nativeLibrary,
+        "-o",
+        join(ctx.root, nativeName(name)),
+      ]),
+    )
+    await ctx.run(
+      clang.concat(flags, config.cFlags, program, config.cLinkFlags, [
+        `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
+        "-o",
+        join(ctx.root, wasmName(name)),
+      ]),
+    )
+  }
 }
 
-const ptyTranscript = () =>
-  readFileSync(join(import.meta.dirname, `fixtures/${PTY_GUEST}.expected`), "utf8")
+const transcriptOf = (guest: string) =>
+  readFileSync(join(import.meta.dirname, `fixtures/${guest}.expected`), "utf8")
 
 function continuationBuild(waffle: string, sysroot: string, target: WasiTarget) {
   return wasiBuildConfiguration(
@@ -168,15 +174,16 @@ export async function prepareContinuations(fixtures: string, output: string): Pr
   const assets: Record<string, WafflifyResult> = {
     [CONTINUATION_GUEST]: command(continuationWasm),
     [THREADED_GUEST]: command(threadedWasm, InterruptProfile.Supervised),
-    [PTY_GUEST]: command(ptyWasm),
+    ...Object.fromEntries(transcriptGuests.map(({ name }) => [name, command(wasmName(name))])),
     "arena-refused": command(fixedWasm),
     ordinaryStart: transform(await ordinaryStart(), InterruptProfile.Ordinary),
     ...runners.prepared,
   }
+  const compared = new Set(transcriptGuests.map(({ name }) => name))
   const manifest: ContinuationAsset[] = []
   for (const [name, { bytes, receipt }] of Object.entries(assets)) {
     writeFileSync(join(output, assetName(manifest.length)), bytes)
-    const transcript = name === PTY_GUEST ? ptyTranscript() : undefined
+    const transcript = compared.has(name) ? transcriptOf(name) : undefined
     manifest.push({ name, receipt, transcript })
   }
   const probes = await buildRawProbes(assets[CONTINUATION_GUEST]!.bytes)
@@ -206,16 +213,20 @@ export async function verifyNativeContinuations(
     assert.equal(result.stdout, `${name} ok\n`)
     assert.equal(result.stderr, "", name)
   }
-  await verifyNativePty(ctx, signal)
+  for (const { name } of transcriptGuests) await verifyNativeTranscript(ctx, name, signal)
 }
 
-async function verifyNativePty(ctx: Pick<ForkToolRunner, "fixtures">, signal?: AbortSignal) {
-  const result = await startOwned([join(ctx.fixtures, ptyNative)], {
+async function verifyNativeTranscript(
+  ctx: Pick<ForkToolRunner, "fixtures">,
+  guest: string,
+  signal?: AbortSignal,
+) {
+  const result = await startOwned([join(ctx.fixtures, nativeName(guest))], {
     signal,
     timeoutMs: 60_000,
     output: "pipe",
   }).result
-  assert.equal(result.stopped, false, PTY_GUEST)
-  assert.equal(result.exitCode, 0, `${PTY_GUEST}: ${result.stdout}${result.stderr}`)
-  assert.equal(result.stdout, ptyTranscript(), PTY_GUEST)
+  assert.equal(result.stopped, false, guest)
+  assert.equal(result.exitCode, 0, `${guest}: ${result.stdout}${result.stderr}`)
+  assert.equal(result.stdout, expectedOnThisHost(transcriptOf(guest)), guest)
 }

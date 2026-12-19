@@ -3,7 +3,7 @@ import {
   OpenFailure,
   probeContentionName,
 } from "../vfs/diskfs/opfs-contention.js"
-import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { ensureStorageRoot } from "../vfs/diskfs/opfs-layout.js"
 import { afterHandoff, opfsVolumeDirectory } from "./storage-allocation.js"
 
 const HOLD_CAP_MS = 10_000
@@ -33,11 +33,12 @@ export function firstMessage<T>(
  * is free once it settles, and stops the Worker.
  */
 async function holdInWorker(volume: string, file: string): Promise<() => Promise<void>> {
+  const storage = await ensureStorageRoot("OPFS test storage")
   const source = `
     (async () => {
       try {
         const root = await navigator.storage.getDirectory();
-        const disks = await root.getDirectoryHandle(${JSON.stringify(DISKFS_OPFS_ROOT)});
+        const disks = await root.getDirectoryHandle(${JSON.stringify(storage.disks)});
         const dir = await disks.getDirectoryHandle(${JSON.stringify(volume)});
         const file = await dir.getFileHandle(${JSON.stringify(file)});
         const held = await file.createSyncAccessHandle();

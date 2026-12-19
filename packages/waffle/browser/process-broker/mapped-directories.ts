@@ -183,8 +183,8 @@ export class KernelMappedPipes {
   }
 }
 
-/** The page's broker, as the kernel's FIFO pipes reach it. */
-type FifoPipes = Pick<WorkerPipeBroker, "createKernelPipe" | "releaseKernelPipe">
+/** The page's broker, as the pipes the kernel maps reach it. */
+type KernelPipes = Pick<WorkerPipeBroker, "createKernelPipe" | "mapForKernel" | "releaseKernelPipe">
 
 /**
  * Serve the page's pipes to the fs kernel, which counts as a mapper of each pipe's root
@@ -195,21 +195,23 @@ type FifoPipes = Pick<WorkerPipeBroker, "createKernelPipe" | "releaseKernelPipe"
 export function kernelEndpointServer(
   { pipes, cells }: Pick<ServedAttachments, "pipes" | "cells">,
   ledger: KernelMappedPipes,
-  fifoPipes: FifoPipes,
+  kernelPipes: KernelPipes,
   rootOf: (contextKey: ContextKey) => number | undefined,
   releaseTerminal: (endpointId: number, installer: number) => void,
-  report: (error: unknown) => void,
+  report: (error: unknown, pid?: number) => void,
 ): KernelEndpointServer {
   return {
     rootOf,
     create(opener) {
       const rootPid = rootOf(opener)
       if (rootPid === undefined) return undefined
-      return ledger.createFifo(rootPid, (registry) => fifoPipes.createKernelPipe(rootPid, registry))
+      return ledger.createFifo(rootPid, (registry) =>
+        kernelPipes.createKernelPipe(rootPid, registry),
+      )
     },
     async map(pipeId, installer) {
       const handle = await pipes.sharedHandle(pipeId, installer)
-      if (!handle) return undefined
+      if (!handle || !kernelPipes.mapForKernel(pipeId)) return undefined
       const rootPid = pipes.rootOf(pipeId)
       // A map that cannot be charged is still served: refusing it would leak the ring reference
       // the kernel maps the pipe to release.
@@ -220,8 +222,9 @@ export function kernelEndpointServer(
       }
       return { ...handle, rootPid }
     },
+    release: (reservation, installer) => pipes.release(reservation, installer),
     unmap(pipeId) {
-      fifoPipes.releaseKernelPipe(pipeId)
+      kernelPipes.releaseKernelPipe(pipeId)
       ledger.unmapped(pipeId)
     },
     fault: report,

@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test"
-import { BrowserProcessBroker } from "../browser/process-broker.js"
+import { expect, spyOn, test } from "bun:test"
+import { createBrokerWith } from "../browser/process-broker.js"
+import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { bytes } from "../memory/reservations.js"
 import { ownerLaneTurns } from "../proc/owner/client-lane.js"
 import { bindOwnerAttachmentPort } from "../proc/owner/worker-transport.js"
@@ -53,17 +54,24 @@ async function brokerRoot() {
     return Promise.resolve()
   }
   const reservations = testReservations()
-  const broker = new BrowserProcessBroker({
-    processOwnerWorker: inProcessOwner().source,
-    reservations,
-    identities,
-    table: new ProcessTable(identities),
-    registry: new ExecutableRegistry(),
-    filesystem,
-    launch() {
-      throw new Error("unused")
+  const errors: unknown[] = []
+  /** Collects an ended process, as the broker does before the owner learns of the exit. */
+  let collect: (pid: number) => void = () => {}
+  const broker = createBrokerWith(
+    {
+      onError: (error) => errors.push(error),
+      processOwnerWorker: inProcessOwner().source,
+      reservations,
+      identities,
+      table: new ProcessTable(identities),
+      registry: new ExecutableRegistry(),
+      filesystem,
+      launch() {
+        throw new Error("unused")
+      },
     },
-  })
+    { collectProcess: (collectProcess) => (collect = collectProcess) },
+  )
   const root = createWorkerProcessTransport({
     pid: identities.pid(),
     job: identities.job(),
@@ -80,7 +88,7 @@ async function brokerRoot() {
   registry.registerProcess(root.pid)
   root.data = { filesystem: createTestVfsIdentity(), pipeRegistry: registry.handle() }
   await broker.adoptRuntimeRoot(root, { memory: [], stop() {} })
-  return { broker, root, registry, server: await server.promise }
+  return { broker, root, registry, errors, collect, server: await server.promise }
 }
 
 test(
@@ -152,3 +160,41 @@ test(
   },
   TEST_CAP_MS,
 )
+
+test("a ring reference the kernel cannot release is no leak once its process was revoked", async () => {
+  const { broker, registry, errors, server } = await brokerRoot()
+  const child = 4_000
+  const fault = new Error("not served")
+  try {
+    registry.registerProcess(child)
+    server.fault(fault, child)
+    expect(errors).toEqual([fault])
+    registry.revoke(child)
+    server.fault(fault, child)
+    registry.collectProcess(child)
+    server.fault(fault, child)
+    expect(errors).toEqual([fault])
+    // The kernel's own references belong to no process.
+    server.fault(fault)
+    expect(errors).toEqual([fault, fault])
+  } finally {
+    await broker.dispose()
+  }
+})
+
+test("collecting an ended process looks at the held pipe buffers once its registry row is gone", async () => {
+  const { broker, root, registry, collect } = await brokerRoot()
+  const child = 4_000
+  const looked: (readonly [number, boolean])[] = []
+  const processEnded = spyOn(PipeReturns.prototype, "processEnded").mockImplementation(
+    (rootPid) => void looked.push([rootPid, registry.isRevoked(child)]),
+  )
+  try {
+    registry.registerProcess(child)
+    collect(child)
+    expect(looked).toEqual([[root.pid, true]])
+  } finally {
+    processEnded.mockRestore()
+    await broker.dispose()
+  }
+})

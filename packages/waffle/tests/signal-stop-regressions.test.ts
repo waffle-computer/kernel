@@ -7,10 +7,11 @@ import {
   collectDirectoryProcess,
   confirmDirectoryProcess,
   directoryState,
+  type DirectoryHandle,
   reserveDirectoryProcess,
   reserveDirectorySpawn,
 } from "../proc/directory.ts"
-import { claimOutcome, hasWaitStopEvent, OutcomeCell } from "../proc/outcome.ts"
+import { claimOutcome, hasWaitStopEvent, readOutcome, OutcomeCell } from "../proc/outcome.ts"
 import { ProcessABI } from "../proc/abi.ts"
 import {
   deliverTtyGroupSignal,
@@ -58,7 +59,7 @@ import {
   takeSignal,
 } from "../proc/signals.ts"
 import { bindWorkerTtyTransport } from "../proc/tty/client.ts"
-import { decodeTtyEndpointReply } from "../proc/tty/endpoint.ts"
+import { decodeTtyEndpointReply, TtyWait } from "../proc/tty/endpoint.ts"
 import {
   decodeTermios,
   encodeTermios,
@@ -169,7 +170,15 @@ function spyOnceOnOutcomeCheck(
   }
 }
 
-function spawnLeaderAndThread(env: ReturnType<typeof makeS2a2OwnerEnv>, root: OwnerRoot) {
+function acknowledgeStop(row: ReturnType<typeof directoryState>) {
+  controlStore(row.signals.jobStopAck!, 0, jobStopToken(controlLoad(row.signals.jobStop!, 0)))
+}
+
+function spawnLeaderAndThread(
+  env: ReturnType<typeof makeS2a2OwnerEnv>,
+  root: OwnerRoot,
+  pgid?: number,
+) {
   const job = directoryState(env.root).job
   const leaderPid = env.root.pid
   const groupId = env.identities.pid()
@@ -182,7 +191,7 @@ function spawnLeaderAndThread(env: ReturnType<typeof makeS2a2OwnerEnv>, root: Ow
     false,
     "independent",
     "process",
-    { pgid: groupId, sid: leaderPid },
+    { pgid: pgid ?? groupId, sid: leaderPid },
   )
   const leaderRow = directoryState(leaderHandle)
   addLogicalMember(root, groupId, leaderHandle.slot, groupId, 1, leaderRow)
@@ -197,7 +206,7 @@ function spawnLeaderAndThread(env: ReturnType<typeof makeS2a2OwnerEnv>, root: Ow
     false,
     "independent",
     "thread",
-    { pgid: groupId, sid: leaderPid },
+    { pgid: pgid ?? groupId, sid: leaderPid },
   )
   const threadRow = directoryState(threadHandle)
   addLogicalMember(root, groupId, threadHandle.slot, threadPid, 1, threadRow)
@@ -933,7 +942,7 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     controlStore(parentSignals.signalState, Signal.SIGTTOU, SignalDisposition.IGNORE)
     controlStore(childSignals.signalState, Signal.SIGTTOU, SignalDisposition.DEFAULT)
     nextResult = 0
-    ttyClient.write(slave.endpointId, enc.encode("x"), false)
+    ttyClient.write(slave.endpointId, enc.encode("x"), TtyWait.BLOCK)
     const writeRes = await sendFrame(capturedFrame)
     expect(writeRes.res).toBe(-EIO)
     expect(isLogicalProcessStopped(root, env.root.pid)).toBe(false)
@@ -941,7 +950,7 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     // Case B: Parent blocks SIGTTIN, child has SIGTTIN default/unblocked -> -EIO (parent untouched).
     changeSignalMask(parentSignals.signalState, SignalMaskHow.BLOCK, bit(Signal.SIGTTIN))
     controlStore(childSignals.signalState, Signal.SIGTTIN, SignalDisposition.DEFAULT)
-    ttyClient.read(slave.endpointId, 16, false)
+    ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK)
     const readRes = await sendFrame(capturedFrame)
     expect(readRes.res).toBe(-EIO)
     expect(isLogicalProcessStopped(root, env.root.pid)).toBe(false)
@@ -952,21 +961,24 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
     controlStore(childSignals.signalState, Signal.SIGTTIN, SignalDisposition.HANDLE)
     controlStore(childSignals.signalState, Signal.SIGTTOU, SignalDisposition.HANDLE)
 
-    ttyClient.read(slave.endpointId, 16, false)
+    ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK)
     const handledReadReply = await sendFrame(capturedFrame)
     expect(handledReadReply.res).toBe(-1025)
     expect(signalPending(parentSignals)).toBe(false)
     nextResult = handledReadReply.res
-    expectProcessErrorErrno(() => ttyClient.read(slave.endpointId, 16, false), EINTR)
+    expectProcessErrorErrno(() => ttyClient.read(slave.endpointId, 16, TtyWait.BLOCK), EINTR)
     expect(takeSignal(childSignals.signalState, childSignals.interrupt)).toBe(Signal.SIGTTIN)
     expect(signalPending(parentSignals)).toBe(false)
 
     nextResult = 0
-    ttyClient.write(slave.endpointId, enc.encode("y"), false)
+    ttyClient.write(slave.endpointId, enc.encode("y"), TtyWait.BLOCK)
     const handledWriteReply = await sendFrame(capturedFrame)
     expect(handledWriteReply.res).toBe(-1026)
     nextResult = handledWriteReply.res
-    expectProcessErrorErrno(() => ttyClient.write(slave.endpointId, enc.encode("y"), false), EINTR)
+    expectProcessErrorErrno(
+      () => ttyClient.write(slave.endpointId, enc.encode("y"), TtyWait.BLOCK),
+      EINTR,
+    )
     expect(takeSignal(childSignals.signalState, childSignals.interrupt)).toBe(Signal.SIGTTOU)
     expect(signalPending(parentSignals)).toBe(false)
 
@@ -988,7 +1000,8 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
       }),
     ).toBe(false)
     expect(
-      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("z"), false, true))).res,
+      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("z"), TtyWait.BLOCK, true)))
+        .res,
     ).toBe(1)
   })
 })
@@ -1358,6 +1371,37 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
     expect(continuedLogicals).toEqual([groupId, bPid, cPid])
   })
 
+  test.each([Signal.SIGTSTP, Signal.SIGSTOP])(
+    "reaping a stopped leader after group selection still delivers signal %i to the next process",
+    (signal) => {
+      const { env, root } = mountRegressionOwner(10)
+      const first = spawnLeaderAndThread(env, root)
+      const next = spawnLeaderAndThread(env, root, first.groupId)
+      const members = [first.leaderRow, first.threadRow]
+      deliverLogicalJobControlSignal(root, first.groupId, members, Signal.SIGSTOP)
+      for (const row of members) acknowledgeStop(row)
+      reconcilePendingLogicalStops(root)
+      expect(hasCompletedLogicalStop(root, first.groupId)).toBe(true)
+      const targets = [
+        { primary: first.leaderRow, members },
+        { primary: next.leaderRow, members: [next.leaderRow, next.threadRow] },
+      ]
+      claimOutcome(first.leaderRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+      confirmDirectoryProcess(first.leaderHandle)
+      collectDirectoryProcess(first.leaderHandle)
+      // The second leader catches TSTP, but STOP must park both execution rows.
+      controlStore(next.leaderRow.signals.signalState, Signal.SIGTSTP, SignalDisposition.HANDLE)
+      const result = deliverOwnerGroupTargets(root, targets, signal, [])
+      expect(result.pids).toContain(next.groupId)
+      if (signal === Signal.SIGSTOP) {
+        expect(controlLoad(next.threadRow.signals.jobStop!, 0)).not.toBe(0)
+        return
+      }
+      expect(takeSignal(next.leaderRow.signals.signalState)).toBe(signal)
+      expect(takeSignal(first.threadRow.signals.signalState)).toBe(0)
+    },
+  )
+
   test("reaping the leader during publication cannot redirect SIGTSTP or caught SIGCONT to a member", () => {
     const { env, root } = mountRegressionOwner(10)
 
@@ -1472,7 +1516,80 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
     assertReapBeforePublication(env, root, Signal.SIGCONT)
   })
 
-  test("P1 #5: controlling terminal survives leader exit in both notice orders and leader retire-image, then emits exactly one SIGHUP and one SIGCONT on last-member retirement", async () => {
+  test.each([false, true])(
+    "last master close reaches the stopped foreground group on leader exit (middle process %s)",
+    (withMiddle) => {
+      const { env, root } = mountRegressionOwner(10)
+      const sid = env.identities.pid()
+      const spawn = (parent: DirectoryHandle, pid: number, pgid: number) => {
+        const handle = reserveDirectorySpawn(
+          parent,
+          pid,
+          directoryState(env.root).job,
+          env.root.pid,
+          undefined,
+          false,
+          "independent",
+          "process",
+          { sid, pgid },
+        )
+        const row = directoryState(handle)
+        addLogicalMember(root, pid, handle.slot, pid, 1, row)
+        return { handle, row }
+      }
+      const leader = spawn(env.root, sid, sid)
+      const caller = {
+        imageKey: sid,
+        holder: sid,
+        pid: sid,
+        logicalPid: sid,
+        pgid: sid,
+        sid,
+        uid: 0,
+        gid: 0,
+      }
+      const tty = root.ttys
+      const master = tty.openPtmx(caller, 0)
+      tty.ioctl(caller, master.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      const slave = tty.openPeerByMaster(caller, master.endpointId, 0)
+      let parent = leader
+      if (withMiddle) {
+        const middle = env.identities.pid()
+        parent = spawn(leader.handle, middle, middle)
+        controlStore(parent.row.signals.signalState, Signal.SIGHUP, SignalDisposition.IGNORE)
+      }
+      const pid = env.identities.pid()
+      const pgid = withMiddle ? pid : sid
+      const child = spawn(parent.handle, pid, pgid)
+      tty.ioctl(caller, slave.endpointId, TtyIoctl.TIOCSPGRP, pgid, new Uint8Array(0))
+      reconcileOwnerGroupLifecycles(root)
+      for (const row of [leader.row, child.row]) {
+        deliverLogicalJobControlSignal(root, row.pid, [row], Signal.SIGSTOP)
+        acknowledgeStop(row)
+      }
+      reconcilePendingLogicalStops(root)
+      expect(hasCompletedLogicalStop(root, sid)).toBe(true)
+      expect(hasCompletedLogicalStop(root, pid)).toBe(true)
+
+      tty.closeHold(caller.holder, master.endpointId)
+      expect(readOutcome(leader.row.signals.outcome)?.code).toBe(Signal.SIGHUP)
+      expect(hasCompletedLogicalStop(root, pid)).toBe(true)
+      expect(controlLoad(child.row.signals.signalState, Signal.SIGHUP) & SIGNAL_PENDING).toBe(0)
+
+      // The old terminal may already have disappeared when the leader exit is observed.
+      tty.closeHold(caller.holder, slave.endpointId)
+      reconcileOwnerGroupLifecycles(root)
+      expect(readOutcome(child.row.signals.outcome)).toMatchObject({
+        kind: ProcessExitKind.SIGNALED,
+        code: Signal.SIGHUP,
+      })
+      expect(controlLoad(child.row.signals.jobStop!, 0)).toBe(0)
+      if (withMiddle) expect(readOutcome(parent.row.signals.outcome)).toBeNull()
+      expect(tty.trackedSessionIds()).not.toContain(sid)
+    },
+  )
+
+  test("P1 #5: controlling terminal survives leader exit in both notice orders and leader retire-image, then emits only SIGHUP on last-member retirement with the master open", async () => {
     for (const order of ["leader-then-process", "process-then-leader"] as const) {
       const { env, service, root, sendFrame } = mountRegressionOwner(12)
       const job = directoryState(env.root).job
@@ -1504,7 +1621,7 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
         master.generation,
         0,
       )
-      expect(root.ttys.attachedSessionIds()).toContain(env.root.pid)
+      expect(root.ttys.trackedSessionIds()).toContain(env.root.pid)
       void sendFrame
 
       const threadPid = env.identities.pid()
@@ -1560,19 +1677,19 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
         service.handle({ type: "tty-session-leader-exit", root: 1, sessionId: env.root.pid })
       }
       service.handle({ type: "retire-image", key: 2 })
-      expect(root.ttys.attachedSessionIds()).toContain(env.root.pid)
+      expect(root.ttys.trackedSessionIds()).toContain(env.root.pid)
       expect(hupCount).toBe(0)
       expect(contCount).toBe(0)
 
       claimOutcome(tRow.signals.outcome, { kind: "exited", code: 0 })
       service.handle({ type: "retire-image", key: 50 })
-      expect(root.ttys.attachedSessionIds()).not.toContain(env.root.pid)
+      expect(root.ttys.trackedSessionIds()).not.toContain(env.root.pid)
       expect(hupCount).toBe(1)
-      expect(contCount).toBe(1)
+      expect(contCount).toBe(0)
 
       service.handle({ type: "tty-session-leader-exit", root: 1, sessionId: env.root.pid })
       expect(hupCount).toBe(1)
-      expect(contCount).toBe(1)
+      expect(contCount).toBe(0)
     }
   })
 

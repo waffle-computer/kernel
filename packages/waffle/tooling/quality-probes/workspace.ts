@@ -15,6 +15,12 @@ export interface ProbeWorkspace {
   readonly orphanWorker: string
   /** A filesystem-kernel file: ownership probes need production paths. */
   readonly kernelSeed: string
+  /** Shipped sources where lint must reject restricted properties under each override. */
+  readonly shippedSeeds: {
+    readonly runtime: string
+    readonly hostfs: string
+    readonly relay: string
+  }
   /** A nested browser directory whose `runtime.ts` must not escape checks for the root one. */
   readonly nestedSeed: string
   readonly ownersMap: string
@@ -36,6 +42,11 @@ export async function createProbeWorkspace(): Promise<ProbeWorkspace> {
     site: join(repository, "site", "scripts", `${name}.ts`),
     orphanWorker: join(root, "tests", "fixtures", `${name}-worker.ts`),
     kernelSeed: join(root, "vfs", "worker", `${name}.ts`),
+    shippedSeeds: {
+      runtime: join(root, "browser", `${name}.ts`),
+      hostfs: join(root, "vfs", "hostfs", `${name}.ts`),
+      relay: join(repository, "packages", "waffle-relay", "src", `${name}.ts`),
+    },
     nestedSeed: join(root, "browser", name),
     ownersMap: join(directory, "owners.md"),
     transportSeed: join(root, "vfs", `${name}-transport`),
@@ -48,6 +59,7 @@ export async function removeProbeWorkspace(workspace: ProbeWorkspace): Promise<v
   await rm(workspace.transportSeed, { recursive: true, force: true })
   await rm(workspace.testingCaller, { force: true })
   await rm(workspace.kernelSeed, { force: true })
+  for (const seed of Object.values(workspace.shippedSeeds)) await rm(seed, { force: true })
   await rm(workspace.nestedSeed, { recursive: true, force: true })
   await rm(workspace.directory, { recursive: true, force: true })
   await rm(workspace.entry, { force: true })

@@ -1,6 +1,8 @@
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import { allocateDescriptionId } from "./canonical-ofd.js"
 
 /** What a held endpoint is: a pipe end's ring, or a terminal endpoint the process owner keeps. */
 export const HeldEndpointKind = objectFreeze({
@@ -51,6 +53,8 @@ export type HeldEndpoint =
 
 /** An endpoint the kernel releases: the process's last slot of it is gone. */
 export type EndpointRetirement = HeldEndpoint & {
+  /** Whether an operation still pins the endpoint. */
+  readonly pinned: boolean
   /** Settles once no operation pins the endpoint, the moment its reference may go (T-I8). */
   readonly unpinned: Promise<void>
 }
@@ -65,7 +69,10 @@ export type PipeEndRetirement = Extract<
 export interface EndpointHoldHooks {
   /** Whether lanes may hand the kernel their endpoints: the page serves the kernel's requests. */
   holdsEndpoints(): boolean
-  /** Release a retired endpoint's reference once it is unpinned. */
+  /**
+   * Release a retired endpoint's reference once it is unpinned. Settles without one when nothing
+   * serves the pipe any more, and rejects when the reference could not be released.
+   */
   retire(retirement: EndpointRetirement): Promise<void>
   /** The kernel no longer holds hold `holdId`'s endpoint and never releases it. */
   ended(holdId: bigint): void
@@ -74,13 +81,21 @@ export interface EndpointHoldHooks {
    * direction, as the new hold `holdId`: the ring that reference names. A spawn child or an exec
    * successor whose table cloned the slot holds it, so its lanes reach the end through the relay
    * and its last close releases it. The ring's wake word is the source's, which the table copies.
-   * Rejects with the kernel's errno when the pipe is not served or `pid` cannot reserve on it.
+   * `undefined` when nothing serves the pipe: no realm that could still use it maps its memory.
+   * Rejects when the page could not answer that, and with the kernel's errno when `pid` cannot
+   * reserve on it.
    */
   inherit(
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">>
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined>
+}
+
+/** Refuse a child whose program named a pipe end that nothing serves any more. */
+export function requireServed(unserved: ReadonlySet<unknown>): void {
+  if (unserved.size > 0)
+    throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
 }
 
 /** The part of a held description these holds read. */
@@ -90,6 +105,59 @@ export interface HeldDescription {
   whenUnpinned(): Promise<void>
 }
 
+/** A description whose ring a new table inherits, and the hold it inherits from. */
+export interface InheritedEnd<D> {
+  readonly ofd: D
+  readonly source: HeldPipeRing
+}
+
+interface PinnableDescription extends HeldDescription {
+  pinIo(): void
+  unpinIo(): Promise<void> | void
+}
+
+interface EndInheritance<D> {
+  readonly hooks: EndpointHoldHooks
+  /** The process that reserves. */
+  readonly pid: number
+  /** The new table needs no more ends. */
+  stopped(): boolean
+  /** The new table's own hold on the end. */
+  adopt(description: D, held: HeldPipeRing): void
+}
+
+/** Reserve each end for a new table (`ProcessFdTable.inheritHolds`). Returns the unserved ones. */
+export async function inheritEnds<D extends PinnableDescription>(
+  ends: readonly InheritedEnd<D>[],
+  { hooks, pid, stopped, adopt }: EndInheritance<D>,
+): Promise<ReadonlySet<D>> {
+  const left = new Set<D>()
+  for (const { ofd } of ends) ofd.pinIo()
+  let next = 0
+  try {
+    while (next < ends.length && !stopped()) {
+      const { ofd, source } = ends[next]!
+      const holdId = allocateDescriptionId()
+      const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
+      if (ring) {
+        adopt(ofd, {
+          ...source,
+          ring: { ...ring, directoryWake: source.ring.directoryWake },
+          holdId,
+        })
+      } else {
+        left.add(ofd)
+      }
+      // Past this one before its unpin settles, so a rejected unpin never runs twice.
+      next++
+      await ofd.unpinIo()
+    }
+  } finally {
+    for (let index = next; index < ends.length; index++) await ends[index]!.ofd.unpinIo()
+  }
+  return left
+}
+
 /** An endpoint the kernel told a closing lane to release. */
 export interface EndpointRelease {
   /**
@@ -97,6 +165,14 @@ export interface EndpointRelease {
    * once it is unpinned, unless the process exited, whose revocation releases it.
    */
   reclaim(): void
+}
+
+/** What one request's closes leave to release. */
+export interface CloseReleases {
+  /** The endpoint the closing lane releases itself, if any. */
+  readonly lane: EndpointRelease | undefined
+  /** The releases the kernel started. None waits for an operation in flight. */
+  readonly started: readonly Promise<void>[]
 }
 
 interface Verdict {
@@ -170,23 +246,28 @@ export class EndpointHolds<D extends HeldDescription> {
     return verdict.release
   }
 
-  /** One slot of `description` left the table. */
-  unbound(description: D): void {
+  /**
+   * One slot of `description` left the table. Returns the kernel's release of its endpoint when
+   * that runs now: a pinned endpoint's release waits for the operation in flight, and no close does.
+   */
+  unbound(description: D): Promise<void> | undefined {
     const endpoint = this.held.get(description)
-    if (endpoint === undefined || this.slotsOf(description) > 0) return
+    if (endpoint === undefined || this.slotsOf(description) > 0) return undefined
     this.held.delete(description)
     const verdict = this.verdict
-    if (verdict?.held && !verdict.release && !description.pinned) {
+    const { pinned } = description
+    if (verdict?.held && !verdict.release && !pinned) {
       verdict.release = { reclaim: () => this.reclaim(description, endpoint) }
       this.hooks.ended(endpoint.holdId)
-      return
+      return undefined
     }
-    void this.retire(description, endpoint)
+    const release = this.retire(description, endpoint)
+    return pinned ? undefined : release
   }
 
   /** Drop reservations that no slot in the final exec snapshot uses. */
   releaseUnused(): void {
-    for (const description of this.held.keys()) this.unbound(description)
+    for (const description of this.held.keys()) void this.unbound(description)
   }
 
   /**
@@ -222,6 +303,7 @@ export class EndpointHolds<D extends HeldDescription> {
   }
 
   private retire(description: HeldDescription, endpoint: HeldEndpoint): Promise<void> {
-    return this.hooks.retire({ ...endpoint, unpinned: description.whenUnpinned() })
+    const { pinned } = description
+    return this.hooks.retire({ ...endpoint, pinned, unpinned: description.whenUnpinned() })
   }
 }

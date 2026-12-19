@@ -4,9 +4,13 @@
  * that never holds that reader up. It is also the one place the terminal's size is decided. See
  * docs/guides/runtime-views.md.
  */
-import type { BootedTerminal, BootedTerminalReady } from "../../core/terminal-handle.js"
+import {
+  validateTerminalDimension,
+  type BootedTerminal,
+  type BootedTerminalReady,
+} from "../../core/terminal-handle.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { SharedTerminal } from "../public/types.js"
+import type { SharedTerminal, SharedTerminalLocal } from "../public/types.js"
 
 /** A shared terminal's default scrollback, which is also each view's output window. */
 const DEFAULT_SCROLLBACK_BYTES = 64 * 1024
@@ -129,6 +133,13 @@ export class ScrollbackRing {
 /** A view's copy of a shared terminal, as the share feeds it. It must never wait. */
 export interface ShareMirror {
   output(chunk: Uint8Array): void
+  acknowledge(bytes: number): void
+}
+
+interface PendingInput {
+  readonly mirror: ShareMirror
+  readonly bytes: Uint8Array
+  offset: number
 }
 
 /** Ends of a shared terminal: an attached view hears when the terminal ends. */
@@ -151,7 +162,7 @@ export function terminalShareOf(terminal: unknown): TerminalShare | undefined {
  * cancels `local.output`, the reader keeps going for the views.
  */
 export class TerminalShare {
-  readonly local: BootedTerminal
+  readonly local: SharedTerminalLocal
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly ring: ScrollbackRing
   private readonly policy: SizePolicy
@@ -159,8 +170,11 @@ export class TerminalShare {
   private readonly listeners = new Set<ShareListener>()
   /** The leader's own UI as a party of the size policy. */
   private readonly leader: Participant = {}
-  private input: Promise<unknown> = Promise.resolve()
-  private reading: Promise<Uint8Array | undefined> | undefined
+  /** Insertion order is the write order. A departing mirror takes its pending chunks with it. */
+  private readonly input = new Set<PendingInput>()
+  private waiting = false
+  private reading = false
+  private cancelled = false
   private ended = false
 
   constructor(
@@ -198,43 +212,62 @@ export class TerminalShare {
     return () => this.listeners.delete(listener)
   }
 
-  typed(party: Participant): void {
-    this.policy.typed(party)
-  }
-
   resize(party: Participant, size: Size): void {
     this.policy.resize(party, size)
   }
 
   leave(mirror: ShareMirror): void {
     this.mirrors.delete(mirror)
-    this.policy.leave(mirror)
-  }
-
-  /**
-   * Write a view's input, in arrival order with other views' input, waiting while the terminal
-   * is full. Answers the bytes it handled: all of them, unless the terminal closed first.
-   */
-  write(bytes: Uint8Array): Promise<number> {
-    const written = this.input.then(() => this.writeAll(bytes))
-    this.input = written
-    return written
-  }
-
-  private async writeAll(bytes: Uint8Array): Promise<number> {
-    let offset = 0
-    while (offset < bytes.length && !this.ended) {
-      const count = this.writeSome(bytes.subarray(offset))
-      if (count === undefined) break
-      offset += count
-      if (count > 0) continue
-      const open = await this.terminal.writable().then(
-        () => true,
-        () => false,
-      )
-      if (!open) break
+    const blocked = this.input.values().next().value?.mirror === mirror
+    for (const pending of this.input) {
+      if (pending.mirror === mirror) this.input.delete(pending)
     }
-    return bytes.length
+    this.policy.leave(mirror)
+    if (blocked && this.input.size > 0) queueMicrotask(() => this.flushInput())
+  }
+
+  write(mirror: ShareMirror, bytes: Uint8Array): void {
+    this.input.add({ mirror, bytes, offset: 0 })
+    if (this.input.size === 1) this.flushInput()
+  }
+
+  private flushInput(): void {
+    for (const pending of this.input) {
+      if (!this.writeChunk(pending)) return
+      this.input.delete(pending)
+      pending.mirror.acknowledge(pending.bytes.length)
+    }
+  }
+
+  /** Keep a partial chunk at the head until the PTY takes it or the mirror leaves. */
+  private writeChunk(pending: PendingInput): boolean {
+    const { mirror, bytes } = pending
+    while (pending.offset < bytes.length && this.mirrors.has(mirror)) {
+      const count = this.writeSome(bytes.subarray(pending.offset))
+      if (count === undefined) break
+      if (count === 0) {
+        void this.waitForRoom()
+        return false
+      }
+      if (pending.offset === 0 && this.mirrors.has(mirror)) this.policy.typed(mirror)
+      pending.offset += count
+    }
+    return true
+  }
+
+  /** One PTY wait across all grants. On wake, consult only the current queue. */
+  private async waitForRoom(): Promise<void> {
+    if (this.waiting) return
+    this.waiting = true
+    try {
+      await this.terminal.writable()
+    } catch {
+      // A closing terminal refuses input but can still have output to drain.
+      for (const { mirror, bytes } of this.input) mirror.acknowledge(bytes.length)
+      this.input.clear()
+    }
+    this.waiting = false
+    this.flushInput()
   }
 
   /** Bytes the terminal took, or `undefined` once it refuses input: it is closing. */
@@ -246,22 +279,8 @@ export class TerminalShare {
     }
   }
 
-  /** Read the next chunk, record it and hand it to every view, or settle once output ends. */
-  private next(): Promise<Uint8Array | undefined> {
-    this.reading ??= this.read().finally(() => {
-      this.reading = undefined
-    })
-    return this.reading
-  }
-
   private async read(): Promise<Uint8Array | undefined> {
-    if (this.ended) return undefined
-    let chunk: Awaited<ReturnType<typeof this.reader.read>>
-    try {
-      chunk = await this.reader.read()
-    } catch {
-      chunk = { done: true, value: undefined }
-    }
+    const chunk = await this.reader.read()
     if (chunk.done) {
       this.end()
       return undefined
@@ -271,31 +290,39 @@ export class TerminalShare {
     return chunk.value
   }
 
-  /** The leader no longer reads `local.output`: keep reading for the views. */
-  private async readFreely(): Promise<void> {
-    let chunk = await this.next()
-    while (chunk) chunk = await this.next()
+  /** After cancellation the outstanding pull becomes the drain, still feeding the views. */
+  private async pull(controller?: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
+    this.reading = true
+    try {
+      let chunk = await this.read()
+      while (this.cancelled && chunk) chunk = await this.read()
+      if (this.cancelled || !controller) return
+      if (chunk) controller.enqueue(chunk)
+      else controller.close()
+    } catch (error) {
+      this.end()
+      if (!this.cancelled) throw error
+    } finally {
+      this.reading = false
+    }
   }
 
   private end(): void {
     if (this.ended) return
     this.ended = true
-    this.reader.releaseLock()
+    this.input.clear()
     for (const listener of Array.from(this.listeners)) listener.ended(this)
     this.listeners.clear()
   }
 
-  private createLocal(): BootedTerminal {
+  private createLocal(): SharedTerminalLocal {
     const { terminal, leader } = this
     const output = new ReadableStream<Uint8Array>(
       {
-        pull: async (controller) => {
-          const chunk = await this.next()
-          if (chunk) controller.enqueue(chunk)
-          else controller.close()
-        },
+        pull: (controller) => this.pull(controller),
         cancel: () => {
-          void this.readFreely()
+          this.cancelled = true
+          if (!this.reading) void this.pull()
         },
       },
       { highWaterMark: 0 },
@@ -306,11 +333,17 @@ export class TerminalShare {
         return terminal.ready
       },
       write: (bytes) => {
-        this.policy.typed(leader)
-        return terminal.write(bytes)
+        const count = terminal.write(bytes)
+        if (count > 0) this.policy.typed(leader)
+        return count
       },
+      reply: (bytes) => terminal.write(bytes),
       writable: () => terminal.writable(),
-      resize: (cols, rows) => this.policy.resize(leader, { cols, rows }),
+      resize: (cols, rows) =>
+        this.policy.resize(leader, {
+          cols: validateTerminalDimension(cols, "cols"),
+          rows: validateTerminalDimension(rows, "rows"),
+        }),
       close: () => terminal.close(),
       closeAndDrain: () => terminal.closeAndDrain(),
     }

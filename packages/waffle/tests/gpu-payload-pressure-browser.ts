@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -13,6 +14,7 @@ import {
   accounting,
   progress,
   peerAdvanced,
+  liveAtRest,
   checkpoint,
   current,
   until,
@@ -92,25 +94,27 @@ async function payloadCase(page: Page) {
     await checkpoint(page, "GPU_WAIT_STDIN stage=fairness-peer frame=1", 1)
     const peerGuest = record(await invoke(page, "ownershipGuest", [1]))
     const token = crypto.randomUUID()
-    const observed = record(
-      await invoke(page, "serviceCommand", [
-        "ownership-observe",
-        {
-          token,
-          surface: peerGuest.surface,
-          mode: "admission",
-        },
-      ]),
-    )
+    await invoke(page, "serviceCommand", [
+      "ownership-observe",
+      {
+        token,
+        surface: peerGuest.surface,
+        mode: "admission",
+      },
+    ])
+    const observed = await until(page, liveAtRest)
     const peer = identity(observed, peerGuest)
     await invoke(page, "ownershipPeer", [true])
     const phases: Record<string, unknown>[] = []
     const capture = async (kind: string) => {
       const last = progress(phases.length ? record(phases.at(-1)!.service) : observed, peer.id)
-      const before = await until(page, (service) => peerAdvanced(service, peer.id, last))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer.id, last) && liveAtRest(service),
+      )
       const image = await pixels(page, 1, false)
       assertTrianglePixels(image, "green")
-      const service = await screenshotEnd(page, peer.id, before)
+      const service = await screenshotEnd(page, peer.id, before, liveAtRest)
       phases.push({
         kind,
         before,
@@ -205,7 +209,7 @@ export async function payloadPressureCases(source: Page, url: string, available:
     await navigateTestPage(page, url)
     return await payloadCase(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }
 
@@ -731,8 +735,9 @@ function topology(service: Record<string, unknown>, connections: number, heap: n
     service.frameTexturesLive === frames && frames <= 1,
     "frame accounting differs from original peer",
   )
-  if (connections === 1)
-    proof(service.heapBytes === heap, "service credit did not return to peer-only baseline")
+  if (connections !== 1) return
+  proof(liveAtRest(service), "service credit compared while the peer held a command")
+  proof(service.heapBytes === heap, "service credit did not return to peer-only baseline")
 }
 function physical(stop: unknown, guest: Record<string, unknown>) {
   const value = record(stop),
@@ -851,6 +856,7 @@ export function validatePayloadPressureResult(value: unknown) {
     final,
   ])
   validateSequence(sequence, result, victim, peer, refusal, terminal, drained)
+  proof(liveAtRest(observed), "baseline credit taken while the peer held a command")
   const heap = number(observed.heapBytes)
   let previous = { presents: 0, queue: 0 }
   for (const [index, phase] of phases.entries()) {

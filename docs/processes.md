@@ -93,13 +93,47 @@ interrupts during execution and during teardown.
 
 ## Pipes and `AF_UNIX` stream sockets
 
-- **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
+- **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. A read goes on across writes until its buffer is full or the pipe is empty. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
 - **Unix-domain sockets:** Guests in the same runtime can listen on and connect to pathname stream sockets (real VFS nodes like `/tmp/app.sock`) and Linux abstract names (`\0worker.sock`). Bytes travel over the same in-memory stream rings as loopback TCP. See [Unix-domain stream sockets](unix-sockets.md).
 
+Pipe and FIFO reads differ from Linux in two cases, because Waffle takes no lock where Linux holds
+the pipe's mutex:
+
+- While another thread reads the same end, a read can return early. Its bytes are still
+  consecutive: it stops at the first byte the other thread took.
+- Once more than one process has held the read end, or a FIFO's read end was opened again while a
+  writer held it, a relay hands each reader its bytes. While a writer is still open, a read returns
+  what the relay already delivered, which can be less than the pipe holds. After the last writer
+  closed, a read waits for a full delivery instead, or returns `EAGAIN` on a nonblocking end until
+  that delivery makes the end readable again, also for an `EPOLLET` watch. A full delivery holds
+  at most the pipe's capacity, so a larger read returns that much. Two cases leave the relay without
+  the pages for a full delivery, and a read then returns the part it could deliver. One is a writer
+  that stopped for good inside a write. The other is a FIFO that holds more than two pipefuls after
+  its last writer closed, for example because writers kept coming back while nobody read: the relay
+  stages at most two, and a full ring can come on top, so a FIFO holds about three pipefuls where
+  Linux holds one.
+
+Either way a read can come back short while the pipe still holds bytes. A program with an `EPOLLET`
+watch may then wait for the next event, as `epoll(7)` allows: such a read gives the watch another
+event, as if the bytes it left had arrived after it. So reading until a short read is enough, as on
+Linux.
+
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
-Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at
-creation and rejects `O_NONBLOCK`. A Unix stream can also carry regular files
-and pipe ends via `SCM_RIGHTS`.
+Use `fcntl(F_SETFL)` to change `O_NONBLOCK`, or ask libc's `pipe2` for
+`O_NONBLOCK` and `O_CLOEXEC` at creation. A Unix stream can also carry regular
+files and pipe ends via `SCM_RIGHTS`.
+
+A pipe is writable, for `poll` and `epoll`, while a write of `PIPE_BUF` (4096) bytes goes in whole.
+With less room a nonblocking write of that size fails with `EAGAIN`, and only a shorter one may still
+go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room. For an
+`EPOLLET` watch of the read end, a write refused with `EAGAIN` is no new event, while on Linux it is.
+
+A blocking write waits until every byte is in, on pipes, FIFOs, terminals and stream sockets, as on
+Linux. It returns a smaller count only when something ended it after some bytes went in: a signal
+handler that ran (also with `SA_RESTART`, since a restart would write those bytes twice), a canceled
+thread, a socket's send timeout, an error, or the last reader's close. On a pipe that close also
+raises `SIGPIPE`; on a socket or a terminal only the next write reports it. Another thread that
+replaces the descriptor meanwhile does not change where the rest goes.
 
 ## Guest PTYs and host terminals
 

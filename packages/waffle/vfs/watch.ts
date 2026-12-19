@@ -33,7 +33,6 @@ export interface WatchSubscriptionOptions {
   readonly maxQueuedBytes?: number
   readonly signal?: AbortSignal
   readonly isCoveredInView?: (inode: InodeId) => boolean
-  readonly onWake?: () => void
   readonly onDispose?: () => void
 }
 
@@ -50,11 +49,9 @@ interface WatchSubscription {
   readonly queue: WatchBatch[]
   readonly waiters: Array<(result: IteratorResult<WatchBatch>) => void>
   readonly isCoveredInView: ((inode: InodeId) => boolean) | undefined
-  readonly onWake: (() => void) | undefined
   readonly cleanup: () => void
   queuedBytes: number
   closed: boolean
-  overflowed: boolean
   /** The newest batch a stream queued, until it is read; the stream's next frame may extend it. */
   unread: ChangesBatch | undefined
 }
@@ -107,14 +104,6 @@ export interface MutationWatchEvent {
     readonly entryKind: NodeKind
     readonly file: FileIdentity
     readonly inode: InodeId
-  }
-}
-
-function wakeWatch(sub: WatchSubscription): void {
-  try {
-    sub.onWake?.()
-  } catch {
-    // The batch is already available to the watcher.
   }
 }
 
@@ -271,11 +260,9 @@ export class VfsWatchManager {
       queue: [],
       waiters: [],
       isCoveredInView: options.isCoveredInView,
-      onWake: options.onWake,
       cleanup: detachAndNotify,
       queuedBytes: 0,
       closed: false,
-      overflowed: false,
       unread: undefined,
     }
     const close = () => this.closeSubscription(sub)
@@ -369,7 +356,6 @@ export class VfsWatchManager {
       const resolve = sub.waiters.shift()!
       resolve({ value: undefined, done: true })
     }
-    wakeWatch(sub)
   }
 
   private volumeFor(driver: FilesystemDriver): VolumeWatches {
@@ -469,20 +455,18 @@ export class VfsWatchManager {
     if (sub.waiters.length > 0) {
       const resolve = sub.waiters.shift()!
       resolve({ value: { kind: "gap", reason: "overflow" }, done: false })
-      wakeWatch(sub)
       return
     }
-    if (!sub.overflowed) {
-      sub.overflowed = true
+    // An unread gap already covers this loss. Once it is read, the next loss needs its own.
+    if (sub.queue.at(-1)?.kind !== "gap") {
       clearQueue(sub)
       const gap: GapBatch = { kind: "gap", reason: "overflow" }
       sub.queue.push(gap)
       sub.queuedBytes = estimateBatchBytes(gap)
     }
-    wakeWatch(sub)
   }
 
-  /** Queue or hand over `batch`. The wake comes last: the watcher may start the next change in it. */
+  /** Queue `batch`, or hand it to a waiting reader. */
   private pushBatch(
     sub: WatchSubscription,
     batch: Exclude<WatchBatch, GapBatch>,
@@ -497,21 +481,18 @@ export class VfsWatchManager {
     if (sub.waiters.length > 0) {
       const resolve = sub.waiters.shift()!
       resolve({ value: batch, done: false })
-      wakeWatch(sub)
       return
     }
     if (sub.queue.length >= sub.maxQueuedBatches || sub.queuedBytes + size > sub.maxQueuedBytes) {
       this.pushOverflowGap(sub)
       return
     }
-    sub.overflowed = false
     sub.queue.push(batch)
     sub.queuedBytes += size
     if (batch.kind === "changes" && emission?.event.coalesceStream !== undefined) {
       sub.unread = batch
       emission.queued.add(sub)
     }
-    wakeWatch(sub)
   }
 
   private async captureProjectionSnapshot(event: MutationWatchEvent): Promise<ParentLinkSnapshot> {

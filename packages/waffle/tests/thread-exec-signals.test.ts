@@ -63,11 +63,21 @@ async function execProcess() {
     pid: f.child.pid,
     generation,
   }
-  const seal = (key: number) => {
+  const requestSeal = (key: number, epoch: number) => {
     const id = f.pages.length + 1
-    f.service.handle({ type: OwnerControlType.EXEC_SEAL, id, key, ...target })
-    expect(f.pages.at(-1)).toMatchObject({ type: OwnerPageType.EXEC_SEALED, id, ok: true })
+    f.service.handle({
+      type: OwnerControlType.EXEC_SEAL,
+      id,
+      key,
+      threadCpuMicros: 0,
+      ...target,
+      generation: epoch,
+    })
+    const reply = f.pages.at(-1)
+    expect(reply).toMatchObject({ type: OwnerPageType.EXEC_SEALED, id })
+    return reply
   }
+  const seal = (key: number) => expect(requestSeal(key, generation)).toMatchObject({ ok: true })
   /** Ask for the new image after a proven stop of each of `stopped`. */
   const requestCommit = (stopped: readonly number[]) => {
     for (const key of stopped) {
@@ -114,6 +124,7 @@ async function execProcess() {
       ask(f.main, encodeOwnerSigqueue(f.child.pid, signal, QUEUED_VALUE)),
     setMask,
     seal,
+    staleSeal: () => requestSeal(secondary.key, generation + 1),
     requestCommit,
     commit,
   }
@@ -142,6 +153,21 @@ test("an exec never commits while an old image has no proven stop", async () => 
   f.seal(f.secondary.key)
   expect(f.requestCommit([MAIN_IMAGE])).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
   expect(f.requestCommit([f.secondary.key])).toMatchObject({ ok: true, fatal: 0 })
+})
+
+test("a refused exec keeps both private sets intact until a successful seal", async () => {
+  const f = await execProcess()
+  const set = bit(Signal.SIGHUP, Signal.SIGTERM)
+  await f.setMask(f.main, set)
+  await f.setMask(f.secondary.lane, set)
+  await f.sendMain(Signal.SIGTERM)
+  await f.sendThread(Signal.SIGHUP)
+  expect(f.staleSeal()).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGTERM))
+  f.seal(f.secondary.key)
+  expect(f.requestCommit([MAIN_IMAGE])).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(f.requestCommit([f.secondary.key])).toMatchObject({ ok: true, fatal: 0 })
+  expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGHUP))
 })
 
 test("a signal sent between the seal and the commit meets the caller's mask", async () => {

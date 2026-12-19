@@ -6,13 +6,12 @@ import {
 } from "../intrinsics.ts"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { ENDPOINT_CELL_BYTES } from "./control.js"
+import type { PipeEpollFifoOptions, PipeEpollReadiness } from "./epoll.js"
 import {
   PipeState,
   REOPEN_REFUSED,
   type PipeEndpoint,
   type PipeEndpointHandle,
-  type PipeEpollFifoOptions,
-  type PipeEpollReadiness,
   type PipeOptions,
   type PipeReservation,
   type PipeSharedHandle,
@@ -127,6 +126,7 @@ export function pipeSharedHandle(handle: PipeEndpointHandle): PipeSharedHandle {
     maxWriters: handle.maxWriters,
     maxReaders: handle.maxReaders,
     wake: handle.wake,
+    use: handle.use,
     ...(handle.registry ? { registry: handle.registry } : {}),
   }
 }

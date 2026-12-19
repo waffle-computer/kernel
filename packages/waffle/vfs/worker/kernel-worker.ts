@@ -1,3 +1,4 @@
+import { withPendingContent } from "../transport/pending-wait.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath, type ParsedBytePath } from "../bytes.js"
 import { admitAfterExitLock } from "./exit-lock.js"
@@ -6,8 +7,9 @@ import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import { SyncCaller } from "../engine-helpers.js"
 import { VfsEngine } from "../engine.js"
-import { throwFailures } from "../shared/failures.js"
+import { throwFailures, workspaceFailure } from "../shared/failures.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -101,6 +103,7 @@ import {
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
+  LazyPathEventType,
   ViewPortMessageKind,
   type ViewPortRevoke,
   type ViewPortReply,
@@ -142,6 +145,7 @@ import {
   type SocketScopeRequest,
 } from "./socket-scopes.js"
 import {
+  checkDisks,
   closeDisks,
   closeUnmountedDisk,
   releaseRejectedWith,
@@ -153,6 +157,10 @@ interface WorkerMessageScope {
   onmessage: ((event: MessageEvent) => void) | null
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
+
+/** How soon a failed background commit is tried again, and the longest wait it backs off to. */
+const FIRST_COMMIT_RETRY_MS = 1_000
+const MAX_COMMIT_RETRY_MS = 30_000
 
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
@@ -218,7 +226,7 @@ export interface KernelWorkerHostOptions {
     create: boolean,
     spec: KernelWorkerMountConfig,
     signal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
@@ -354,7 +362,10 @@ export class VfsKernelWorkerHost {
       if (drop.kind !== OfdResourceKind.SOCKET_END) return
       this.postSocketDrop("last-ref-drop", drop)
     }
+    this.lazyPaths = new LazyPathRegistry(this.page)
     this.processTable = new FsContextTable(this.engine, {
+      openWithContent: (attempt, suspend) =>
+        withPendingContent(this.engine, this.lazyPaths, suspend, Errno.EINTR, attempt),
       // `/proc` reads the same clock: start times, `uptime` and `btime` share one boot.
       clock: bootClock,
       systemLoad: () =>
@@ -392,7 +403,6 @@ export class VfsKernelWorkerHost {
         this.ttyTables.delete(contextKey)
       },
     })
-    this.lazyPaths = new LazyPathRegistry(this.page)
     this.executableLeases = new ExecutableLeaseTable(
       this.engine,
       (ctx, fn) => this.processTable.withCwdRefForContext(ctx, fn),
@@ -560,13 +570,38 @@ export class VfsKernelWorkerHost {
   }
 
   private scheduleBackgroundSync(): void {
-    if (this.disposed || !this.initialized || this.mountedDisks.length === 0) return
+    if (this.disposed || !this.initialized || this.ownedDisks().length === 0) return
     if (this.bgSyncTimer !== undefined) clearTimeout(this.bgSyncTimer)
     this.bgSyncTimer = setTimeout(() => {
       this.bgSyncTimer = undefined
-      if (this.disposed || this.mountedDisks.length === 0) return
-      void this.engine.syncAll().catch(() => {})
+      if (this.disposed || this.ownedDisks().length === 0) return
+      const retry = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
+      void this.engine.syncAll(SyncCaller.KERNEL).then(retry, retry)
     }, 40)
+  }
+
+  /**
+   * After `delayMs`, try again the commits that failed while their writes wait in memory, such as
+   * for space another workspace frees. Tries less and less often, until none waits.
+   */
+  private scheduleCommitRetry(delayMs: number): void {
+    if (this.disposed || this.bgSyncTimer !== undefined || this.unsavedDisks().length === 0) return
+    this.bgSyncTimer = setTimeout(() => {
+      this.bgSyncTimer = undefined
+      const next = Math.min(2 * delayMs, MAX_COMMIT_RETRY_MS)
+      void this.retryCommits().then(() => this.scheduleCommitRetry(next))
+    }, delayMs)
+  }
+
+  private unsavedDisks(): MountedDiskHandle[] {
+    return this.ownedDisks().filter((disk) => disk.driver.awaitsRetry)
+  }
+
+  private async retryCommits(): Promise<void> {
+    const commits = this.unsavedDisks().map(async ({ driver }) =>
+      this.engine.notifyDurableCommit(driver.volumeId, await driver.sync(0n)),
+    )
+    await Promise.allSettled(commits)
   }
 
   async handleRequest(
@@ -900,16 +935,12 @@ export class VfsKernelWorkerHost {
         return ok(req.id)
       case KernelRequestType.REGISTER_LAZY_PATHS:
         this.lazyPaths.register(req.registrationId, {
-          paths: req.paths,
-          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
+          prefixes: req.prefixes,
         })
         this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED:
-        this.lazyPaths.markMaterialized(req.registrationId, {
-          ...(req.paths !== undefined ? { paths: req.paths } : {}),
-          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
-        })
+        this.lazyPaths.markMaterialized(req.registrationId, req)
         this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.UNREGISTER_LAZY_PATHS:
@@ -936,11 +967,14 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.SYNC:
-        return ok(req.id, await this.engine.syncAll())
+        return ok(req.id, await this.engine.syncAll(SyncCaller.PAGE))
       case KernelRequestType.PARK_STORAGE:
         return ok(req.id, await (await this.storageParkLoaded()).park())
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
+        return ok(req.id)
+      case KernelRequestType.CHECK_STORAGE:
+        await checkDisks(this.mountedDisks)
         return ok(req.id)
     }
     // Every known request has returned by now; a page speaking another protocol is refused.
@@ -965,7 +999,9 @@ export class VfsKernelWorkerHost {
       receipts = new Map()
       this.receipts.set(inner.volume, receipts)
     }
-    return new PublicRootedHandle(this.ownerId, this.engine, inner, driver, receipts)
+    return new PublicRootedHandle(this.ownerId, this.engine, inner, driver, receipts, (file) => {
+      this.emitEvent?.({ type: LazyPathEventType.FILLED, file })
+    })
   }
 
   private async reconcile(volume: VolumeId, operation: OperationId): Promise<ReconcileResult> {
@@ -1069,7 +1105,21 @@ export class VfsKernelWorkerHost {
     const index = this.mountedDisks.indexOf(mounted)
     if (index === -1 || this.isMounted(mounted.driver)) return
     this.mountedDisks.splice(index, 1)
+    this.startClosing(mounted)
+  }
+
+  /** The volume closes once its last reference releases the driver; what fails is recorded. */
+  private startClosing(mounted: MountedDiskHandle): void {
     this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
+  }
+
+  /**
+   * Close every volume, mounted or held by a detached reference; what fails is recorded. Each
+   * release is the volume's final commit. A parked one committed at its park and writes no more.
+   */
+  private async closeOwnedDisks(): Promise<void> {
+    for (const mounted of this.mountedDisks.splice(0).toReversed()) this.startClosing(mounted)
+    await closeDisks(this.retiringDisks)
   }
 
   /** Never rejects. A disposal finds the failures recorded or the volume still retiring. */
@@ -1188,7 +1238,11 @@ export class VfsKernelWorkerHost {
 
   /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
   private async retireFailedInit(failure: unknown): Promise<Error> {
-    if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+    if (this.startupLoss) {
+      await this.closeOwnedDisks()
+      // `failure` says why: no volume has taken a write yet that a later disposal could report.
+      this.closeFailures.clear()
+    }
     try {
       await this.retireHostMounts()
     } catch (cleanup) {
@@ -1276,7 +1330,7 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     const openSignal = this.lifetime.signal
     const report = this.startupStageReport()
-    const { target, releaseLock } = await this.lockDisk(
+    const { target, unlockDisk } = await this.lockDisk(
       workspace,
       spec,
       config,
@@ -1302,7 +1356,7 @@ export class VfsKernelWorkerHost {
         target.create,
         spec,
         openSignal,
-        releaseLock,
+        unlockDisk,
         report && ((detail) => report({ stage: RuntimeStartupStage.StorageHandoff, detail })),
       )
       const disk = opened.disk
@@ -1325,6 +1379,7 @@ export class VfsKernelWorkerHost {
       const abortHandoff = opened.abortHandoff
       const parkable = opened.storage && { ...opened.storage, workspace, spec, driver }
       const mounted = {
+        workspace,
         driver,
         closeDisk: opened.close,
         abortHandoff: () => abortHandoff?.(),
@@ -1346,7 +1401,7 @@ export class VfsKernelWorkerHost {
           () => {},
         )
       await opened?.close().catch(() => {})
-      releaseLock?.()
+      unlockDisk?.()
       throw error
     }
   }
@@ -1362,7 +1417,7 @@ export class VfsKernelWorkerHost {
     create: boolean,
     spec: KernelWorkerMountConfig,
     openSignal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
     return openOpfsVolume(this.opfsVolumeHost(), {
@@ -1370,7 +1425,7 @@ export class VfsKernelWorkerHost {
       create,
       spec,
       openSignal,
-      releaseLock,
+      unlockDisk,
       onHandoffWait,
     })
   }
@@ -1436,14 +1491,14 @@ export class VfsKernelWorkerHost {
     signal: AbortSignal,
   ): Promise<(() => void) | undefined> {
     const config = { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs: 0 }
-    const { releaseLock } = await this.lockDisk(
+    const { unlockDisk } = await this.lockDisk(
       volume.workspace,
       volume.spec,
       config,
       signal,
       (id) => this.page.completeCatalogPublication(id, signal),
     )
-    return releaseLock
+    return unlockDisk
   }
 
   private async runCancellableExecutableRequest<T>(
@@ -1543,8 +1598,8 @@ export class VfsKernelWorkerHost {
 
   /**
    * Seal admission, interrupt guest requests still waiting, join every admitted host and guest
-   * request, then release descriptors, run the final persistence barrier and close the disks.
-   * Barrier and close failures reject, including those of volumes detached earlier.
+   * request, then release descriptors and close the disks, each after its final commit. Rejects
+   * naming every workspace whose commit or close failed, including those detached earlier.
    */
   async dispose(): Promise<void> {
     if (this.disposed) return
@@ -1582,11 +1637,10 @@ export class VfsKernelWorkerHost {
     await attempt(() => this.dispatcher.close())
     this.ttyTables.clear()
     this.procfs.clear()
-    // A parked runtime committed at its park, and its volumes write no more.
-    if (this.initialized && !this.storagePark?.parked) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
-    failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    failures.push(...Array.from(this.closeFailures.values()).flat())
+    await this.closeOwnedDisks()
+    for (const [{ workspace }, causes] of this.closeFailures)
+      failures.push(workspaceFailure(workspace, causes))
     throwFailures(failures, "VFS kernel disposal failed")
   }
 }

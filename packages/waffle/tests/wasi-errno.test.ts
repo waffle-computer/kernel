@@ -99,6 +99,7 @@ describe("canonical WASI errno table and POSIX-to-WASI translation", () => {
       CANCELED: WasiErrno.ECANCELED,
       CHILD: WasiErrno.ECHILD,
       INVAL: WasiErrno.EINVAL,
+      IO: WasiErrno.EIO,
       NOMEM: WasiErrno.ENOMEM,
       NOTSUP: WasiErrno.ENOTSUP,
       NOTTY: WasiErrno.ENOTTY,

@@ -1,7 +1,6 @@
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import { FilesystemError } from "../../core/filesystem.js"
-import { EXEC_COMPLETION_BYTES, publishExecCompletion } from "../../proc/exec.js"
-import { isSharedArrayBuffer } from "../../proc/intrinsics/host.js"
+import { execCompletion, publishExecCompletion } from "../../proc/exec.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { OWNER_MAX_REQUEST_ID } from "../../proc/owner/lane.js"
 import {
@@ -54,7 +53,6 @@ interface PendingForkResolve {
 export interface ForkPrecommitResolveContext {
   readonly registry: ExecutableRegistry
   readonly executableName: string
-  readonly graphicsEligible?: () => boolean
   readonly commandPrograms?: CommandPrograms
   readonly cwdContext?: ExecutableCwdContext
   readonly assertCoherent?: () => void
@@ -91,9 +89,8 @@ function publishAndWake(
   result: number,
   error?: unknown,
 ): void {
-  if (isSharedArrayBuffer(completion) && completion.byteLength === EXEC_COMPLETION_BYTES) {
-    publishExecCompletion(completion, result, error)
-  }
+  const published = execCompletion(completion)
+  if (published) publishExecCompletion(published, result, error)
   wakeWorkerProcess(transport)
 }
 
@@ -165,7 +162,7 @@ export class ForkPrecommitCache {
         context.commandPrograms,
         undefined,
         context.cwdContext,
-        { refuseHosted: true, signal: abort.signal, graphicsEligible: context.graphicsEligible },
+        { refuseHosted: true, signal: abort.signal },
       )
       const leaseHolder = new ExecutableLeaseHolder(resolved.lease)
       try {
@@ -290,7 +287,6 @@ export class ForkPrecommitCache {
       readonly sourceImage: number | undefined
       readonly registry: ExecutableRegistry
       readonly executableName: (pid: number, name: string) => string
-      readonly graphicsEligible?: () => boolean
       readonly commandPrograms: (rootPid: number) => CommandPrograms | undefined
       readonly assertCoherent?: () => void
       readonly suspended: () => boolean
@@ -311,7 +307,6 @@ export class ForkPrecommitCache {
     await this.handleResolve(message, sender, host.sourceImage, {
       registry: host.registry,
       executableName: host.executableName(senderPid, message.executable),
-      graphicsEligible: host.graphicsEligible,
       commandPrograms: sender.hostPrograms ?? host.commandPrograms(rootPid),
       cwdContext: { forkParentContextKey: fsIdentity.contextKey },
       assertCoherent: host.assertCoherent,
@@ -381,8 +376,7 @@ export class ForkPrecommitCache {
       typeof message.executable === "string" &&
       typeof message.cwd === "string" &&
       Array.isArray(message.argv) &&
-      isSharedArrayBuffer(message.completion) &&
-      message.completion.byteLength === EXEC_COMPLETION_BYTES
+      execCompletion(message.completion) !== undefined
     )
   }
 

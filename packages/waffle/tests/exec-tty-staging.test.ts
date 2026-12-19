@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { ProcessErrno } from "../proc/types.js"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { exportExactExecBindings } from "../proc/owner/exact-bindings.js"
+import { PipeController } from "../proc/pipes.js"
 import { OwnerControlType } from "../proc/owner/message-types.js"
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "../proc/worker-client.js"
 import {
@@ -9,12 +10,13 @@ import {
   isWorkerTtyDescriptorToken,
   WorkerPipeBroker,
 } from "../proc/worker-pipes.js"
+import { NodeKinds } from "../core/node-kinds.js"
 import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHT_FD_WRITE } from "../core/rights.js"
 import { SyntheticFile, syntheticFileText } from "../core/synthetic-files.js"
 import { SyntheticKind } from "../core/synthetic-names.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { RelayLaneOp, type DescribedImage, type OpenResult } from "./fixtures/relay-lane-ops.js"
-import { eventually, LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
 /** An exact exec's page staging over lane A's process, which records each terminal transfer. */
@@ -210,7 +212,8 @@ async function exerciseFormerMainRetired(lanes: TtyLanes, commits: boolean) {
     // The predecessor's context retirement closes its slots; the caller's image ends the epoch.
     for (const fd of [master, slave])
       expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
-    await eventually(() => lanes.releasedTerminals.length, 2)
+    // B gave both holds back to the owner itself, so the kernel hands the page none.
+    expect(lanes.releasedTerminals).toEqual([])
     if (!commits) await staging.discard(target)
     await lanes.endEpoch()
     expect(lanes.terminals.readSlot(slot).live).toBe(commits)
@@ -313,7 +316,14 @@ async function exerciseTransfer(lanes: TtyLanes) {
     fd,
     descriptor: lanes.a.wasi.descriptors.get(fd)!,
   }))
-  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
+  exportExactExecBindings(
+    lanes.a.wasi.descriptors,
+    entries,
+    codec,
+    lanes.pid,
+    target.bindings,
+    described,
+  )
   const retained = new Map<number, number>()
   const released: number[] = []
   const pipes = new WorkerPipeBroker()
@@ -348,10 +358,9 @@ async function exerciseTransfer(lanes: TtyLanes) {
     expect(retained.size).toBe(0)
     const alias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, slave)
     expect(await lanes.b.run(RelayLaneOp.CLOSE, master)).toMatchObject({ errno: 0 })
-    await eventually(() => lanes.releasedTerminals.length, 1)
-    await lanes.owner.settled()
-    // The master's last close ends it at once, as it would with no exec staged.
+    // The master's last close ends it before it returns, as it would with no exec staged.
     expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(true)
+    expect(lanes.releasedTerminals).toEqual([])
     await reservation.populate()
     await lanes.owner.settled()
     expect(retained.has(masterId)).toBe(false)
@@ -406,6 +415,42 @@ test(
   TEST_CAP_MS,
 )
 
+/** No slot of lane A's table has this number. */
+const CLOSED_FD = 40
+
+/** Lane A described a pipe end, and another thread closed it before the page took its own hold. */
+async function exerciseClosedPipe(lanes: TtyLanes) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  const { source, target, pipes, staging } = execStaging(lanes)
+  const controller = new PipeController({ relay: "manual" })
+  const end = controller.retain(lanes.pid, "write")
+  target.bindings.push({
+    fd: CLOSED_FD,
+    reference: 0,
+    rightsBase: RIGHT_FD_WRITE,
+    rightsInheriting: 0n,
+    sourceSlot: { fd: CLOSED_FD, incarnation: 1 },
+  })
+  const described = [{ kind: NodeKinds.PIPE, endpoint: end.handle() }]
+  try {
+    end.close()
+    const reservation = await staging.reserve(target, source, described, () => true)
+    await reservation.populate()
+    expect(target.bindings.map(({ fd }) => fd)).toEqual([ROOT_PREOPEN])
+    expect(target.resources).toHaveLength(1)
+  } finally {
+    await staging.discard(target)
+    controller.dispose()
+    pipes.dispose()
+  }
+}
+
+test(
+  "exact exec leaves out a pipe end that another thread closed after the list",
+  () => withTtyLanes(exerciseClosedPipe),
+  TEST_CAP_MS,
+)
+
 /**
  * Lane A exported its descriptors, then another thread changed their slots before the reservation:
  * a fresh /dev/null took the slave's first number and the master's alias became close-on-exec. An
@@ -424,7 +469,7 @@ async function exerciseReplacedStreams(lanes: TtyLanes) {
   const exported = [master, masterAlias, slave, slaveAlias]
   const described: unknown[] = []
   const entries = exported.map((fd) => ({ fd, descriptor: table.get(fd)! }))
-  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
+  exportExactExecBindings(table, entries, codec, lanes.pid, target.bindings, described)
   try {
     const fresh = openPath(lanes.a, "/dev/null", NULL_RIGHTS)
     expect(table.renumber(fresh, slave)).toBe(true)
@@ -514,7 +559,7 @@ async function exerciseLastAliasReleased(lanes: TtyLanes, change: LastAlias) {
   const { master, slave } = pty
   const described: unknown[] = []
   const entries = [master, slave].map((fd) => ({ fd, descriptor: table.get(fd)! }))
-  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
+  exportExactExecBindings(table, entries, codec, lanes.pid, target.bindings, described)
   try {
     const replaced = change === LastAlias.REPLACED
     if (replaced)

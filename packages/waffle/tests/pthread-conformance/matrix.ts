@@ -45,6 +45,8 @@ export async function browsers(fixtures: Fixture[]) {
     names: ["chromium", "firefox", "webkit"],
     scratchRoot: process.env.PROCESS_SCRATCH_ROOT,
     port: 0,
+    // Three engines in turn took up to 437 s in CI, and each case may hang for 120 s of its own.
+    deadlineMs: 1_200_000,
     sources: { ...runtimeHostRoutes, "/pthread.js": "pthread-conformance/page.ts" },
     route(path, headers) {
       const fixture = fixtures.find(({ program }) => path === "/" + program + ".wasm")

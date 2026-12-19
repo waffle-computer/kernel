@@ -168,6 +168,8 @@ export type RuntimeWorkerMessage =
     }
   | WorkerProcessMessage
   | WorkerLifetimeReply
+  /** The Worker of an `exec` has the program's memory, or `errno` says why not. */
+  | { type: typeof WorkerMessageType.IMAGE_PRELOADED; errno: number }
   | { type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION; buffer: SharedArrayBuffer }
   | { type: typeof WorkerMessageType.PHASE; name: string; duration: number }
   | { type: OutputStream; data: Uint8Array }
@@ -183,6 +185,8 @@ export type RuntimeWorkerMessage =
   /** Owned-resource release failed: diagnostic only, never a quiescence acknowledgement. */
   | (WorkerCompletion & {
       type: typeof WorkerMessageType.CLEANUP_ERROR
+      /** An exec replaces this image. Its failed release fails that exec. */
+      replaced?: true
       signal?: number
       message: string
       cleanupErrors: string[]
@@ -194,10 +198,18 @@ export type RuntimeWorkerMessage =
   /** A secondary thread returned or stopped during bootstrap and released its own resources. */
   | {
       type: typeof WorkerMessageType.THREAD_RETURNED
+      launch: number
       /** The image failed before guest entry. The process goes on. */
       error?: string
       cleanupErrors?: string[]
     }
+  /**
+   * The thread's bootstrap finished its background work: nothing of that thread runs in this
+   * Worker any more, or touches what the page gave it.
+   */
+  | { type: typeof WorkerMessageType.THREAD_ENDED; launch: number }
+  /** Something failed in this Worker after `launch` ended and before it runs another thread. */
+  | { type: typeof WorkerMessageType.IDLE_FAILED; launch: number; message: string }
 
 export interface RuntimeWorkerHost {
   readonly crossOriginIsolated: boolean
@@ -221,6 +233,8 @@ export interface ThreadEntry {
   readonly rooted: boolean
   readonly tid: number
   readonly startArg: number
+  /** Which of its Worker's launches this is. The Worker names it when the thread ends. */
+  readonly launch: number
 }
 
 export type WorkerResult =

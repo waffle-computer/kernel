@@ -182,9 +182,11 @@ export interface CommandExecutable {
 type RegisteredModule = Readonly<Executable> & { readonly interruptible: boolean }
 export type RegisteredExecutable = RegisteredModule | CommandExecutable
 
+const AdmittedKind = { REGISTERED: "registered", UNBOUND: "unbound" } as const
+
 type AdmittedTarget =
   | {
-      readonly kind: "registered"
+      readonly kind: typeof AdmittedKind.REGISTERED
       readonly entry: RegisteredExecutable
       readonly lease?: ExecutableLeaseHandle
       readonly argv?: readonly string[]
@@ -192,7 +194,7 @@ type AdmittedTarget =
       readonly rawVfsWasm?: boolean
     }
   | {
-      readonly kind: "raw-wasm"
+      readonly kind: typeof AdmittedKind.UNBOUND
       readonly path: string
       readonly lease?: ExecutableLeaseHandle
       readonly adapter: string
@@ -262,7 +264,6 @@ export class ExecutableNotRunnable extends Error {
 type AdmissionPolicy = "execute" | CommandPrograms
 
 export interface ExecutableResolveOptions {
-  readonly graphicsEligible?: () => boolean
   readonly refuseHosted?: boolean
   readonly signal?: AbortSignal
 }
@@ -291,15 +292,9 @@ interface AdmitContext {
   readonly trackPendingVfs?: (pending: Promise<unknown>) => void
 }
 
-function validateResolvedModulePrecommit(
-  name: string,
-  resolved: ResolvedModule,
-  options?: ExecutableResolveOptions,
-): void {
+function validateResolvedModulePrecommit(name: string, resolved: ResolvedModule): void {
   if (resolved.rawVfsWasm) {
     const summary = defaultLauncherAbiSummary(resolved.module)
-    if (summary?.valid && summary.gpu && !options?.graphicsEligible?.())
-      throw new ExecutableFormatError("WebGPU requires an active graphics session")
     if (!summary || !summary.valid) {
       throw new ExecutableFormatError(
         `${name}: ${summary?.reason ?? "missing static Preview 1 ABI summary"}`,
@@ -442,7 +437,7 @@ export class ExecutableRegistry {
     const holder = new ExecutableLeaseHolder(resolved.lease)
     try {
       if (resolved.kind === "module") {
-        validateResolvedModulePrecommit(name, resolved, options)
+        validateResolvedModulePrecommit(name, resolved)
       }
       const lease = holder.take()
       return lease ? { ...resolved, lease } : resolved
@@ -555,7 +550,7 @@ export class ExecutableRegistry {
     const holder = new ExecutableLeaseHolder(target.lease)
     try {
       assertActive()
-      if (target.kind === "raw-wasm") {
+      if (target.kind === AdmittedKind.UNBOUND) {
         return await this.loadRawWasm(target, holder, assertActive, signal)
       }
       const entry = target.entry
@@ -588,7 +583,7 @@ export class ExecutableRegistry {
   }
 
   private async loadRawWasm(
-    target: Extract<AdmittedTarget, { readonly kind: "raw-wasm" }>,
+    target: Extract<AdmittedTarget, { readonly kind: typeof AdmittedKind.UNBOUND }>,
     holder: ExecutableLeaseHolder,
     assertActive: () => void,
     signal: AbortSignal | undefined,
@@ -1035,10 +1030,12 @@ export class ExecutableRegistry {
     scriptName: string,
     ctx: AdmitContext,
   ): Promise<AdmittedTarget> {
-    if (isWasmMagic(probe.prefix)) {
+    // VFS checked access before returning a pending probe. A real launch still checks the leased bytes.
+    const pendingLookup = ctx.lookupOnly && probe.pending === true && probe.prefix.byteLength === 0
+    if (pendingLookup || isWasmMagic(probe.prefix)) {
       const lease = holder.take()
       return {
-        kind: "raw-wasm",
+        kind: AdmittedKind.UNBOUND,
         path: probe.path,
         adapter: vfs.rawWasmAdapter,
         execution: vfs.rawWasmExecution,
@@ -1099,7 +1096,7 @@ export class ExecutableRegistry {
       this.checkCommand(entry.command)
       const lease = holder?.take()
       return {
-        kind: "registered",
+        kind: AdmittedKind.REGISTERED,
         entry,
         ...(argv ? { argv } : {}),
         ...(lease ? { lease } : {}),
@@ -1110,7 +1107,7 @@ export class ExecutableRegistry {
     }
     const lease = holder?.take()
     return {
-      kind: "registered",
+      kind: AdmittedKind.REGISTERED,
       entry,
       ...(argv ? { argv } : {}),
       ...(lease ? { lease } : {}),
@@ -1135,7 +1132,7 @@ export class ExecutableRegistry {
     }
     const lease = holder?.take()
     return {
-      kind: "registered",
+      kind: AdmittedKind.REGISTERED,
       entry,
       ...(argv ? { argv } : {}),
       ...(lease ? { lease } : {}),
@@ -1167,7 +1164,7 @@ export class ExecutableRegistry {
       }
       const onLoad = combineLoadObservers(
         executable.onLoad,
-        admitted.kind === "registered" ? admitted.onLoad : undefined,
+        admitted.kind === AdmittedKind.REGISTERED ? admitted.onLoad : undefined,
       )
       try {
         ctx.assertActive()
@@ -1194,8 +1191,8 @@ export class ExecutableRegistry {
   private wrapScriptInterpreter(
     executable: ScriptExecutable,
     admitted: AdmittedTarget,
-  ): Extract<AdmittedTarget, { readonly kind: "registered" }> {
-    if (admitted.kind === "registered") {
+  ): Extract<AdmittedTarget, { readonly kind: typeof AdmittedKind.REGISTERED }> {
+    if (admitted.kind === AdmittedKind.REGISTERED) {
       const selected = admitted.entry
       if ("command" in selected) {
         throw new ExecutableFormatError("Registered script interpreters require a Wasm module")
@@ -1211,7 +1208,7 @@ export class ExecutableRegistry {
         }),
       })
       return {
-        kind: "registered",
+        kind: AdmittedKind.REGISTERED,
         entry,
         ...(admitted.argv ? { argv: admitted.argv } : {}),
         ...(admitted.onLoad ? { onLoad: admitted.onLoad } : {}),
@@ -1233,7 +1230,7 @@ export class ExecutableRegistry {
       }),
     })
     return {
-      kind: "registered",
+      kind: AdmittedKind.REGISTERED,
       entry,
       rawVfsWasm: true,
       ...(admitted.argv ? { argv: admitted.argv } : {}),

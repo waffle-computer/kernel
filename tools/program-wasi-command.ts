@@ -133,13 +133,18 @@ export function stockRuntimeFs(
     fd_add_seals: unsupported,
     mmap_shared_attach: unsupported,
     mmap_shared_detach: unsupported,
+    sem_attach: unsupported,
+    sem_detach: unsupported,
+    sem_wait: unsupported,
+    sem_post: unsupported,
+    sem_getvalue: unsupported,
     sync: unsupported,
     fd_statfs: unsupported,
     path_statfs: unsupported,
     sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) =>
-      writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
+      writeCwd(memoryViews(memory()), () => cwd, buf, capacity, used),
   }
 }
 

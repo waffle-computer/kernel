@@ -530,7 +530,7 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
       await drv.release()
     }
 
-    // 5. Rollback with flushed-to-disk RevisionReader pin & fault during GC commit!
+    // 5. Failed commit with flushed-to-disk RevisionReader pin & fault during GC commit!
     {
       const disk = new FaultingMemoryDisk()
       const drv = await DiskfsDriver.open(disk, {
@@ -544,13 +544,13 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
 
       await writePatternFile(root, "seed.bin", 40, 0x22)
       await root.sync()
-      // Large FileStage append (> 16 dirty blocks) triggers flushPendingBlocksToDiskOnly()!
+      // Large FileStage append (> 16 dirty blocks) spills its blocks early!
       const stage = await drv.openFileStage({ mode: 0o644 })
       await drv.appendFileStage(stage, new Uint8Array(24 * BLOCK_SIZE).fill(0x99))
       await writePatternFile(root, "pinned.bin", 20, 0x66)
       const pin = await root.openRevision("pinned.bin")
 
-      // Inject write failure before barrier so sync() rolls back without faulting volume!
+      // Inject write failure before barrier so sync() fails without faulting volume!
       disk.faults.shortWriteNext = true
       let syncFailed = false
       try {
@@ -561,6 +561,7 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
       expect(syncFailed).toBe(true)
       disk.faults.shortWriteNext = false
 
+      await root.sync()
       // Subsequent writes + sync MUST NOT overwrite blocks referenced by `pin`!
       await writePatternFile(root, "after.bin", 60, 0xee)
       await root.sync()

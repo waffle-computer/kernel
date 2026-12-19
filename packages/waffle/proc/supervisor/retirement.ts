@@ -11,6 +11,7 @@ import {
 } from "../directory.js"
 import {
   claimOutcome,
+  claimThreadOutcome,
   readOutcome,
   readOutcomeLocalSignal,
   startStatus,
@@ -18,6 +19,7 @@ import {
 } from "../outcome.js"
 import { requestSignal, terminateSignal } from "../signals.js"
 import { describeStartError } from "../start-diagnostic.ts"
+import { releaseKeptDownloads } from "./kept-downloads.js"
 import { joinStarted, type StartedPart } from "./join-started.js"
 import { SpawnFinalizerState, appendDistinctErrors } from "./spawn-finalizer.js"
 import {
@@ -37,6 +39,7 @@ import {
   type ProcessExit,
 } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { waitTaskTurn } from "./task-turn.js"
 
 export interface ProcessRetirementOptions {
   /** Defined for a page-owned command root: the programs its tree may run. Such a root also
@@ -132,6 +135,14 @@ async function joinQuiescence(pending: readonly Promise<void>[]): Promise<void> 
     errors.push(new Error("Process retirement quiescence rejected"))
   if (errors.length === 1) throw errors[0]
   if (errors.length > 1) throw new AggregateError(errors, "Process retirement quiescence failed")
+}
+
+/** The executor failed, rather than the program. */
+interface ExecutorFailure {
+  /** The failed thread, if it was permitted to start. */
+  readonly tid: number | undefined
+  /** Called instead of ending the process when an exec another thread committed outlives `tid`. */
+  outlived(): void
 }
 
 /** Owns exit confirmation and consumer retirement through the last physical stop. */
@@ -344,7 +355,7 @@ export class ProcessRetirement {
     pid: number,
     result: Omit<ProcessExit, "status">,
     startError?: unknown,
-    failedExecutor = false,
+    failure?: ExecutorFailure,
   ): void {
     const record = this.table.get(pid)
     if (!record || record.result || this.finishing.has(pid)) return
@@ -357,20 +368,26 @@ export class ProcessRetirement {
     // A signal published after our last read still competes at this atomic decision, rather
     // than overriding one observer's already-final result after the fact.
     let winner: ProcessExit,
+      failedExecutor = failure !== undefined,
       claimed = false
     const ownClaim = () => {
       claimed = true
     }
     const localSignal =
       result.kind === ProcessExitKind.SIGNALED ? this.isLocalSignalScope(record) : false
+    const startFailed = result.kind === ProcessExitKind.START_FAILED
+    const diagnostic = startFailed ? describeStartError(startError) : undefined
     try {
-      winner = claimOutcome(
-        record.outcome,
-        result,
-        ownClaim,
-        result.kind === ProcessExitKind.START_FAILED ? describeStartError(startError) : undefined,
-        localSignal,
-      )
+      const exit =
+        failure?.tid === undefined
+          ? claimOutcome(record.outcome, result, ownClaim, diagnostic, localSignal)
+          : claimThreadOutcome(record.outcome, result, failure.tid, ownClaim)
+      if (!exit) {
+        this.finishing.delete(pid)
+        failure?.outlived()
+        return
+      }
+      winner = exit
     } catch (error) {
       // Entry and a host-side setup error can race. Entry's CAS changes this into an
       // execution failure, never START_FAILED after observers saw successful entry.
@@ -469,6 +486,8 @@ export class ProcessRetirement {
         ? this.terminateLogicalSiblings(record, winner.code)
         : []
     record.revoked = true
+    releaseKeptDownloads(record)
+    if (record.keptImages) retainReplacementCleanup(record, record.keptImages.releaseAll())
     if (record.replacement) {
       const cancelled = record.replacement.cancel()
       retainReplacementCleanup(record, cancelled)
@@ -947,7 +966,7 @@ export class ProcessRetirement {
     if (idleDirectoryAdmission(directory) !== undefined) return false
     if (this.fatalWatches.has(directory)) return true
     this.fatalWatches.set(directory, wake)
-    void Promise.resolve(atomicsWaitAsync(wake, 0, seen).value)
+    void waitTaskTurn(atomicsWaitAsync(wake, 0, seen))
       .then(() => {
         if (this.fatalWatches.get(directory) !== wake) return
         this.fatalWatches.delete(directory)

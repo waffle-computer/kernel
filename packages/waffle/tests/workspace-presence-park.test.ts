@@ -20,6 +20,8 @@ setDefaultTimeout(SUBPROCESS_TEST_MS)
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 const Kernel = kernelWorkerClass()
 const WORKSPACE = "presence-park"
+/** A window for `here` no test outlives: a busy machine cannot make it end before the answer. */
+const ENDLESS_MS = 600_000
 const dec = new TextDecoder()
 
 /** A page whose presence starts real persistent filesystems on the shared fake storage. */
@@ -44,10 +46,13 @@ class StoragePage {
       {
         locks: storage.locks as unknown as LockManager,
         lifecycle: this.lifecycle,
+        ledBefore: () => true,
+        rememberLed: () => {},
         channel: (channel, receive) => hub.open(this, channel, receive),
         newId: () => name,
         revision: PRESENCE_REVISION,
-        probeWindowMs: 30,
+        probeWindowMs: ENDLESS_MS,
+        quietWindowMs: 30,
         suspendedLeaderMs: 5_000,
         livenessRetryMs: 2,
       },
@@ -101,7 +106,7 @@ test("a parked leader's follower boots from its commit, and the superseded leade
   await a.filesystem!.writeFile("/a.txt", "written by a")
   const b = new StoragePage(storage, hub, "b", StorageParkPolicy.Never)
   await until(() => b.presence.state.role === PresenceRole.Follower, "b follows a")
-  expect(b.started).toEqual([])
+  expect(b.started).toHaveLength(0)
 
   a.page.emit(PageSignal.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Parked, "a parks")

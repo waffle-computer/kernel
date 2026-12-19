@@ -16,7 +16,7 @@ function check(condition: boolean, message: string): void {
 }
 
 /** Registry cells on a real engine: a growable registry and a clone made before it grew
- * (length-tracking views over a growable SharedArrayBuffer), 500 pipes reusing 16 cells, a
+ * (views it must extend after another mapper's growth), 500 pipes reusing 16 cells, a
  * held cell nobody reuses, and endpoints retained across retirement. */
 export function browserPipeRegistryReuse(): void {
   const registry = new PipePublicationRegistry({
@@ -81,7 +81,7 @@ export async function holdPipeWrite({
   ring.write(
     [new Uint8Array(size)],
     pause,
-    state.sequence,
+    state.sources.sequence,
     handle.incarnation,
     state.reservationOwner,
   )

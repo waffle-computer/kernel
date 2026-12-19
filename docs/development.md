@@ -37,7 +37,7 @@ bun run size
 ```
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
-- `bun run test` runs the unit tests. To run one file, pass its path: `bun test packages/waffle/tests/runtime-ergonomics.test.ts`.
+- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-ergonomics.test.ts`.
 - `bun run size` measures the core, VFS guest adapter, OPFS I/O Worker, kernel Worker, process bundle, workspaces and preview entry. The kernel Worker rows show what OPFS loads on a page, after the first rooted handle, after the first guest, and for the install union with the page code and guest adapter. Each flow counts the static imports of its entry and selected dynamic entries once. Bun builds minified browser ESM and uses code splitting for flow rows. JavaScript is measured with gzip level 9.
 - `bun run size:gpu` measures the gzip sizes of the display owner, split display service (static dependency closure without lazy WebGPU replay), GPU guest, and full display/GPU service bundles. CI combines the four measurements in the core job summary and compares each result with the pull request merge base.
 - `bun run --cwd packages/waffle format` rewrites files that `bun run format:check` rejects. The formatter covers every page in `docs/`, so run it after editing Markdown.
@@ -285,6 +285,12 @@ Cut a patch release from a clean checkout with `bun run release:version` (`stand
 
 Merge the pull request after **Complete CI gate** passes. When the merge parent already passed full CI on `main`, the release PR and merge commit qualify for the fast release smoke gate; otherwise CI falls back to normal path-filtered checks. Other pull requests can merge while the release PR runs CI, but if a new applicable changeset merges to `main` after preparing the release PR, regenerate the release PR with `bun run release:version` before merging so the consumed changesets match the actual merge parent.
 
+[Main CI](../.github/workflows/ci-main.yml) checks both package versions before queuing
+the shared CI workflow. Version changes, uncertain comparisons and explicit reruns
+bypass the ordinary push queue. A replaced parent supplies no release evidence.
+When the parent lacks proof, the release commit gets [normal CI](quality.md#which-checks-run)
+and Release waits up to 90 minutes for its exact push run.
+
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
@@ -294,7 +300,7 @@ On a versioned push to `main`, `.github/workflows/release.yml` runs six least-pr
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on current `main` (or rerun the original `ci.yml` producer run if Wafflify inputs changed since the release commit, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if Wafflify inputs changed since the release commit, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

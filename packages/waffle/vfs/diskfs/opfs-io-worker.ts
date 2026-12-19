@@ -24,14 +24,16 @@ import {
 } from "./format.js"
 import {
   DISKFS_OPFS_META,
-  DISKFS_OPFS_ROOT,
+  DISKFS_OPFS_RESERVE,
+  ensureStorageRoot,
+  findStorageRoot,
+  type StorageRoot,
   OpfsIoKind,
-  WORKSPACE_CATALOG_DIR,
   opfsExtentFileName,
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
-import { MetaImage } from "./opfs-identity.js"
-import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import { closedByBrowser, fileGone, MetaImage } from "./opfs-identity.js"
+import { hasExtentFile } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
   classifyOpenFailure,
@@ -44,11 +46,12 @@ import {
   classifySyncAccessHandleError,
   domErrorName,
   isStorageUnavailableError,
-  requireOpfsRoot,
   requireSyncAccessHandleCapable,
+  resolveForOpen,
   storageErrorDetail,
+  type ListedDirectory,
 } from "./storage-availability.js"
-import type { StorageErrorDetail } from "../runtime-error.js"
+import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
 /**
@@ -81,6 +84,12 @@ export type OpfsIoRequest =
       readonly kind: typeof OpfsIoKind.READ
       readonly extent: number
       readonly block: number
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.EXTENT_LENGTHS
+      readonly extents: readonly number[]
     }
   | {
       readonly id: number
@@ -136,6 +145,18 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.HOLD_RESERVE
+      /** Left out, the reserve stays as it is. */
+      readonly bytes: number | undefined
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CHECK
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.DETACH
       /** Write this incarnation's open-intent token first, unless it already did. */
       readonly stamp: boolean
@@ -165,6 +186,9 @@ export type OpfsIoResponse =
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
       /** `OPEN` and `DETACH`: the open-intent token `meta` holds, absent when it ends before one. */
       readonly openToken?: ArrayBuffer
+      /** `HOLD_RESERVE`: the length of the reserve. */
+      readonly reserved?: number
+      readonly lengths?: readonly number[]
     }
   | (OpfsIoFailure & {
       readonly id: number
@@ -194,6 +218,7 @@ const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
   OpfsIoKind.PUBLISH_ROOT,
   OpfsIoKind.TRUNCATE_EXTENT,
   OpfsIoKind.RECLAIM_EXTENT,
+  OpfsIoKind.HOLD_RESERVE,
 ])
 
 /** Requests a volume still answers once its storage is lost: neither touches the volume. */
@@ -230,28 +255,12 @@ class OpfsStorageLostError extends Error {
   }
 }
 
-/**
- * The browser refused to resolve a directory or file an open needs with `InvalidStateError`, as
- * Chromium does for every directory create once a handle from a cleared bucket created, opened
- * or removed something. No handle contention looks like this, so no wait or retry ends it.
- */
-class OpfsRestartRequiredError extends Error {
-  constructor(readonly detail: StorageErrorDetail) {
-    super(
-      `OPFS ${detail.file} could not be opened (${detail.name}: ${detail.message}); ` +
-        "the browser's storage for this site fails until the browser restarts",
-    )
-  }
-}
-
-/** Resolve the directory or file at `path` for an open, telling a broken origin apart. */
-async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
-  try {
-    return await resolve()
-  } catch (error) {
-    if (domErrorName(error) !== "InvalidStateError") throw error
-    throw new OpfsRestartRequiredError(storageErrorDetail(error, path))
-  }
+/** The site's storage root. Without `create`, a site that has none fails `NotFoundError`. */
+async function storageRoot(create: boolean, context: string): Promise<StorageRoot> {
+  if (create) return ensureStorageRoot(context)
+  const root = await findStorageRoot(context)
+  if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
+  return root
 }
 
 /**
@@ -259,11 +268,7 @@ async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promi
  * leaves it, rather than open a handle into storage that was cleared. Reading takes no lock.
  */
 async function requireFilePresent(file: OpfsSyncFileHandle, path: string): Promise<void> {
-  const error = await file.getFile().then(
-    () => undefined,
-    (reason: unknown) => reason,
-  )
-  if (domErrorName(error) !== "NotFoundError") return
+  if (!(await fileGone(file, path))) return
   throw new OpfsStorageLostError(path, "the file vanished while the open waited for it")
 }
 
@@ -288,6 +293,12 @@ class OpfsHandleOpenError extends Error {
   }
 }
 
+/** Firefox can report its native no-space error when truncate tries to extend a file. */
+const NO_SPACE_ERRORS: ReadonlySet<string | undefined> = new Set([
+  "QuotaExceededError",
+  "NS_ERROR_FILE_NO_DEVICE_SPACE",
+])
+
 function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
@@ -295,8 +306,12 @@ function workerFailure(
   if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
-  if (error instanceof OpfsRestartRequiredError) {
-    return { code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED, detail: error.detail }
+  if (error instanceof VfsError) {
+    const code =
+      error.code === VfsErrorCode.StorageRestartRequired
+        ? OpfsIoErrorCode.STORAGE_RESTART_REQUIRED
+        : OpfsIoErrorCode.EIO
+    return { code, detail: error.detail }
   }
   if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
     return { code: OpfsIoErrorCode.CORRUPT_DISK }
@@ -304,10 +319,21 @@ function workerFailure(
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
     return { code: OpfsIoErrorCode.ESTALE }
   }
+  if (error instanceof VfsErrnoError && error.errno === Errno.ENOSPC) {
+    return { code: OpfsIoErrorCode.ENOSPC }
+  }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
-  if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
+  if (NO_SPACE_ERRORS.has(name)) return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
+}
+
+/** Firefox writes less than asked, often nothing, where others throw `QuotaExceededError`. */
+function shortWrite(written: number, asked: number): VfsErrnoError {
+  return new VfsErrnoError(
+    Errno.ENOSPC,
+    `No space left: the browser wrote ${written} of ${asked} bytes`,
+  )
 }
 
 /** A committed block the extent file is too short to hold. */
@@ -463,16 +489,29 @@ export class OpfsIoWorkerEngine {
     return moved ? this.loseStorage() : error
   }
 
+  /** The browser closed the open volume's `meta` handle, and with it ended the volume. */
+  get leaseClosed(): boolean {
+    return this.metaHandle !== null && closedByBrowser(this.metaHandle)
+  }
+
   /** Whether the open volume's `meta` is gone, or is a file other than the one it holds. */
   private async storageMoved(): Promise<boolean> {
     if (!this.metaFile || !this.metaImage) throw new Error("Meta handle not open")
-    return this.metaImage.movedFrom(this.metaFile)
+    return this.leaseClosed || this.metaImage.movedFrom(this.metaFile)
+  }
+
+  /**
+   * Fail with `STORAGE_LOST` only when `meta` is known to be gone or another file. A read that
+   * fails for any other reason proves nothing, and the caller carries on.
+   */
+  private async loseIfMoved(): Promise<void> {
+    if (await this.storageMoved().catch(() => false)) throw this.loseStorage()
   }
 
   /**
    * Fail with `STORAGE_LOST` unless the open volume's `meta` is still the file it holds open.
-   * Runs before every checkpoint and before any request resolves a name in the volume directory,
-   * so nothing is written, created or removed under a directory that replaced it.
+   * Runs for a storage check, before every checkpoint and before any request resolves a name in the
+   * volume directory, so nothing is written, created or removed under a directory that replaced it.
    */
   private async verifyStorage(): Promise<void> {
     if (await this.storageMoved()) throw this.loseStorage()
@@ -503,6 +542,10 @@ export class OpfsIoWorkerEngine {
         const buf = await this.readBlock(req.extent, req.block)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
+      case OpfsIoKind.EXTENT_LENGTHS: {
+        const lengths = await this.extentLengths(req.extents)
+        return { response: { id: req.id, ok: true, lengths }, transfer: [] }
+      }
       case OpfsIoKind.READ_BATCH: {
         const buf = await this.readBatch(req.addresses)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
@@ -527,8 +570,16 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.RECLAIM_EXTENT:
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.HOLD_RESERVE:
+        return {
+          response: { id: req.id, ok: true, reserved: await this.holdReserve(req.bytes) },
+          transfer: [],
+        }
+      case OpfsIoKind.CHECK:
+        await this.verifyStorage()
+        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
-        return withOpenToken(req.id, {}, this.detachVolume(req.stamp), [])
+        return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])
       case OpfsIoKind.CATALOG_WRITE:
         await this.catalogWrite(req.slot, new Uint8Array(req.bytes), req.handoffMs)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -547,7 +598,7 @@ export class OpfsIoWorkerEngine {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
@@ -578,16 +629,13 @@ export class OpfsIoWorkerEngine {
       throw new Error("Cannot open read-only OPFS volume with create: true")
     }
     this.closeAll()
-    const root = await requireOpfsRoot("OPFS storage is unavailable")
-    const volumePath = `${DISKFS_OPFS_ROOT}/${dirName}`
-    const disksDir = await resolveForOpen(DISKFS_OPFS_ROOT, () =>
-      root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create }),
-    )
-    const dir = await resolveForOpen(volumePath, () =>
-      disksDir.getDirectoryHandle(dirName, { create }),
-    )
+    const root = await storageRoot(create, "OPFS storage is unavailable")
+    const volumePath = `${root.disks}/${dirName}`
+    const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
+    const dir = await resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create }))
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await resolveForOpen(`${volumePath}/${DISKFS_OPFS_META}`, () =>
+    const metaFile = await resolveForOpen(
+      `${volumePath}/${DISKFS_OPFS_META}`,
       this.openMetaFile(dir, dirName, create),
     )
     requireSyncAccessHandleCapable(metaFile)
@@ -690,12 +738,24 @@ export class OpfsIoWorkerEngine {
       existing.lastUsed = ++this.useClock
       return existing
     }
+    return this.withVolumeFile(opfsExtentFileName(extent), create, (handle) => {
+      const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
+      this.extentHandles.set(extent, slot)
+      return slot
+    })
+  }
+
+  /** Open a file of the volume within the handle cap, which counts the handle until `use` returns. */
+  private async withVolumeFile<T>(
+    fileName: string,
+    create: boolean,
+    use: (handle: OpfsSyncAccessHandle) => T,
+  ): Promise<T> {
     if (!this.dirHandle) throw new Error("OPFS volume is not open")
     if (this.cap <= META_ONLY_OPFS_HANDLES) {
       throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
     }
     await this.verifyStorage()
-    const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
       this.evictOldest()
@@ -714,12 +774,32 @@ export class OpfsIoWorkerEngine {
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
         () => this.verifyStorage(),
       )
-      const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
-      this.extentHandles.set(extent, slot)
-      return slot
+      return use(handle)
     } finally {
       this.pendingOpens--
     }
+  }
+
+  /**
+   * Make the reserve file `bytes` long, and answer its length. Every engine counts the length against the quota, whether
+   * or not it was written. Chromium gives the room back only once the handle is closed too.
+   */
+  private async holdReserve(bytes: number | undefined): Promise<number> {
+    this.assertWritableVolume()
+    if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
+    const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
+      try {
+        const before = handle.getSize()
+        if (bytes === undefined || before === bytes) return before
+        handle.truncate(bytes)
+        if (handle.getSize() !== bytes) throw shortWrite(handle.getSize(), bytes)
+        return bytes
+      } finally {
+        this.tryClose(handle)
+      }
+    })
+    if (this.uncertainClose) throw new Error("OPFS reserve close failed")
+    return held
   }
 
   private evictOldest(): void {
@@ -748,13 +828,22 @@ export class OpfsIoWorkerEngine {
     if (this.readOnly || !this.dirHandle) throw new Error("Read-only or closed volume")
   }
 
+  private async extentLengths(extents: readonly number[]): Promise<number[]> {
+    const lengths: number[] = []
+    for (const extent of extents) {
+      const slot = await this.reserveAndAcquireExtent(extent, false)
+      lengths.push(Math.floor(slot.handle.getSize() / BLOCK_SIZE))
+    }
+    return lengths
+  }
+
   private async provisionExtent(extent: number): Promise<void> {
     this.assertWritableVolume()
     const slot = await this.reserveAndAcquireExtent(extent, true)
     if (slot.handle.getSize() < BLOCK_SIZE) {
       const prefix = new Uint8Array(BLOCK_SIZE)
       const written = slot.handle.write(prefix, { at: 0 })
-      if (written !== BLOCK_SIZE) throw new Error(`Short extent prefix write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       if (slot.handle.getSize() < BLOCK_SIZE) throw new Error("Short extent size after init")
       try {
         slot.handle.flush()
@@ -837,7 +926,7 @@ export class OpfsIoWorkerEngine {
       const slot = await this.reserveAndAcquireExtent(run.extent, false)
       const view = new Uint8Array(run.bytes)
       const n = slot.handle.write(view, { at: run.startBlock * BLOCK_SIZE })
-      if (n !== view.byteLength) throw new Error(`Short block run write (${n}/${view.byteLength})`)
+      if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
     }
@@ -881,7 +970,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
       this.metaImage!.wrote(this.openToken, OPEN_INTENT_OFFSET, written)
-      if (written !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent write (${written})`)
+      if (written !== OPEN_INTENT_BYTES) throw shortWrite(written, OPEN_INTENT_BYTES)
       this.metaHandle!.flush()
     } catch (err) {
       this.faulted = true
@@ -891,12 +980,16 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Let go of the volume without ending it: stamp the token when asked, flush every touched
-   * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
-   * token `meta` holds.
+   * Let go of the volume without ending it: check that its storage is still its own, stamp the
+   * token when asked, flush every touched extent, then close every handle, meta last. The check
+   * comes first because in a Chromium profile on disk, closing a handle on cleared storage blocks
+   * this Worker for good; storage that is gone loses the volume, whose Worker is then terminated.
+   * A check that cannot read `meta` proves nothing, and the detach goes on as it did before the
+   * check. The port stays for a later `OPEN`. Answers the token `meta` holds.
    */
-  private detachVolume(stamp: boolean): ArrayBuffer | undefined {
+  private async detachVolume(stamp: boolean): Promise<ArrayBuffer | undefined> {
     if (!this.metaHandle) throw new Error("Meta handle not open")
+    await this.loseIfMoved()
     if (stamp) this.stampOpenToken()
     this.flushTouchedExtents()
     const token = this.readOpenToken()
@@ -949,7 +1042,7 @@ export class OpfsIoWorkerEngine {
     try {
       const written = this.metaHandle.write(bytes, { at: slot * BLOCK_SIZE })
       this.metaImage!.wrote(bytes, slot * BLOCK_SIZE, written)
-      if (written !== BLOCK_SIZE) throw new Error(`Short meta write (${written})`)
+      if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       this.metaHandle.flush()
     } catch (err) {
       this.faulted = true
@@ -964,13 +1057,11 @@ export class OpfsIoWorkerEngine {
     handoffMs: number,
   ): Promise<OpfsSyncAccessHandle> {
     checkHandoffBudget(handoffMs)
-    const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
-    const dir = await resolveForOpen(WORKSPACE_CATALOG_DIR, () =>
-      root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create }),
-    )
+    const root = await storageRoot(create, "OPFS workspace catalog is unavailable")
+    const dir = await resolveForOpen(root.catalog, root.openCatalog(create))
     const name = workspaceCatalogSlotName(slot)
-    const path = `${WORKSPACE_CATALOG_DIR}/${name}`
-    const file = await resolveForOpen(path, () => dir.getFileHandle(name, { create }))
+    const path = `${root.catalog}/${name}`
+    const file = await resolveForOpen(path, dir.getFileHandle(name, { create }))
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>
@@ -991,9 +1082,7 @@ export class OpfsIoWorkerEngine {
     let closed = false
     try {
       const written = handle.write(bytes, { at: 0 })
-      if (written !== bytes.byteLength) {
-        throw new Error(`Short catalog slot write (${written}/${bytes.byteLength})`)
-      }
+      if (written !== bytes.byteLength) throw shortWrite(written, bytes.byteLength)
       handle.truncate(bytes.byteLength)
       handle.flush()
     } catch (error) {
@@ -1134,6 +1223,9 @@ function withOpenToken(
 /**
  * Both ports append to one FIFO. A disk signal runs at once, outside it: a fault receipt
  * acknowledges a notice, and a handoff abort ends a wait the FIFO is blocked on. Neither runs I/O.
+ * A storage check is answered at once too when the browser closed the volume's files: while Firefox
+ * clears a site's data, a file open under way may never return, and the clear waits for this Worker
+ * to stop.
  */
 export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
   const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
@@ -1169,10 +1261,12 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
       if (data.type === OpfsMessage.HANDOFF_ABORT) engine.abortHandoff()
       return
     }
-    queue = queue.then(async () => {
+    const answer = async () => {
       const { response, transfer } = await engine.handle(data)
       port.postMessage(response, transfer)
-    })
+    }
+    if (data.kind === OpfsIoKind.CHECK && engine.leaseClosed) void answer()
+    else queue = queue.then(answer)
   }
   return engine
 }

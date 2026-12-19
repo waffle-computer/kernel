@@ -7,12 +7,13 @@ import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
-import { WORKSPACE_CATALOG_DIR, workspaceCatalogSlotName } from "./opfs-layout.js"
+import { findStorageRoot, workspaceCatalogSlotName } from "./opfs-layout.js"
+import { abortError, raceAbort } from "./opfs-probe.js"
 import {
   classifySyncAccessHandleError,
   classifyWebLockError,
   isStorageUnavailableError,
-  requireOpfsRoot,
+  listed,
   requireWebLocks,
 } from "./storage-availability.js"
 
@@ -111,10 +112,16 @@ export interface OpfsCatalogStorage {
   readSlots(): Promise<readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined>
   /** Retry stopping any previously unretired catalog OPFS I/O Worker before taking the lock. */
   retirePending?(): Promise<void>
-  /** Run `body` under the origin-wide exclusive `waffle-workspace-catalog-lock`. */
-  withCatalogLock<T>(body: () => Promise<T>): Promise<T>
-  /** Open a transient OPFS catalog worker (or test backing) to verify/flush and write slots. */
-  withWriter<T>(run: (writer: OpfsCatalogWriter) => Promise<T>): Promise<T>
+  /**
+   * Run `body` under the origin-wide exclusive `waffle-workspace-catalog-lock`. `signal` withdraws
+   * a request still waiting for the lock, and never interrupts `body`.
+   */
+  withCatalogLock<T>(body: () => Promise<T>, signal?: AbortSignal): Promise<T>
+  /**
+   * Open a transient OPFS catalog worker (or test backing) to verify/flush and write slots.
+   * `signal` ends the wait for its handle, and never interrupts `run`.
+   */
+  withWriter<T>(run: (writer: OpfsCatalogWriter) => Promise<T>, signal?: AbortSignal): Promise<T>
 }
 
 export type DecodedCatalogSlot =
@@ -366,18 +373,14 @@ function catalogFailure(error: unknown): Error {
   return new VfsErrnoError(errno ?? Errno.EIO, `Workspace catalog storage failed: ${String(error)}`)
 }
 
-interface IterableDirectory {
-  entries(): AsyncIterable<readonly [string, unknown]>
-}
-
 async function assertCatalogDirectoryEmpty(dir: FileSystemDirectoryHandle): Promise<void> {
-  const entries = (dir as unknown as IterableDirectory).entries()[Symbol.asyncIterator]()
+  const entries = listed(dir)[Symbol.asyncIterator]()
   try {
     const first = await entries.next()
     if (!first.done) {
       throw new CorruptDiskError(
         VfsErrorCode.CorruptDisk,
-        `Workspace catalog directory is non-empty without slot files (found "${first.value[0]}")`,
+        `Workspace catalog directory is non-empty without slot files (found "${first.value.name}")`,
       )
     }
   } finally {
@@ -404,10 +407,11 @@ async function readSlotFile(
 export async function readOpfsCatalogSlots(): Promise<
   readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined
 > {
-  const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
+  const root = await findStorageRoot("OPFS workspace catalog is unavailable")
+  if (!root) return undefined
   let dir: FileSystemDirectoryHandle
   try {
-    dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create: false })
+    dir = await root.openCatalog(false)
   } catch (error) {
     if (error instanceof DOMException && error.name === "NotFoundError") return undefined
     throw error
@@ -419,12 +423,15 @@ export async function readOpfsCatalogSlots(): Promise<
   return [slot0, slot1]
 }
 
-export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<T> {
+export async function withOriginCatalogLock<T>(
+  body: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   const locks = requireWebLocks("Web Locks API is unavailable for workspace catalog")
   const outcome = Promise.withResolvers<T>()
   const lockPromise = locks.request(
     WORKSPACE_CATALOG_LOCK_NAME,
-    { mode: "exclusive" },
+    { mode: "exclusive", ...(signal ? { signal } : {}) },
     async () => {
       try {
         outcome.resolve(await body())
@@ -441,6 +448,7 @@ export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<
     },
   )
   void lockPromise.catch((error: unknown) => {
+    if (signal?.aborted) return outcome.reject(abortError(signal, "Catalog lock wait cancelled"))
     const unavailable = classifyWebLockError(error, "Workspace catalog Web Lock is unavailable")
     outcome.reject(unavailable ?? error)
   })
@@ -450,6 +458,10 @@ export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<
 /**
  * Single owner of crash-atomic two-slot OPFS catalog reads, unconditional Step 0 durable re-flush
  * barriers, recoverable bootstrap, and serialized single-row transactions.
+ *
+ * An operation's `signal` ends its waits for the catalog lock and for an OPFS handle, and rejects
+ * with the abort's reason. Once its writer runs, the operation ignores the signal and finishes: a
+ * transaction that rejects with the reason wrote nothing.
  */
 export class OpfsWorkspaceCatalog {
   constructor(private readonly storage: OpfsCatalogStorage) {}
@@ -467,18 +479,25 @@ export class OpfsWorkspaceCatalog {
    * Read the catalog under exclusive `waffle-workspace-catalog-lock` and unconditionally verify
    * and `flush()` the winning physical slot (Step 0) before returning.
    */
-  async readDurableSnapshot(): Promise<CatalogSnapshot> {
+  async readDurableSnapshot(signal?: AbortSignal): Promise<CatalogSnapshot> {
+    return this.locked(async () => {
+      const snapshot = selectCatalogSlots(await this.storage.readSlots())
+      if (snapshot.kind !== "ready") return snapshot
+      await this.storage.withWriter(
+        (writer) => writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw),
+        signal,
+      )
+      return snapshot
+    }, signal)
+  }
+
+  /** Run `body` under the catalog lock, once no earlier catalog Worker waits to be retired. */
+  private async locked<T>(body: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
     try {
-      await this.storage.retirePending?.()
-      return await this.storage.withCatalogLock(async () => {
-        const snapshot = selectCatalogSlots(await this.storage.readSlots())
-        if (snapshot.kind !== "ready") return snapshot
-        await this.storage.withWriter((writer) =>
-          writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw),
-        )
-        return snapshot
-      })
+      await raceAbort(Promise.resolve(this.storage.retirePending?.()), signal)
+      return await this.storage.withCatalogLock(body, signal)
     } catch (error) {
+      if (signal?.aborted && error === signal.reason) throw error
       throw catalogFailure(error)
     }
   }
@@ -492,13 +511,9 @@ export class OpfsWorkspaceCatalog {
       rows: ReadonlyMap<WorkspaceId, CatalogRow>,
       snapshot: CatalogSnapshot,
     ) => CatalogMutation<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
-    try {
-      await this.storage.retirePending?.()
-      return await this.storage.withCatalogLock(() => this.runLockedTransaction(mutate))
-    } catch (error) {
-      throw catalogFailure(error)
-    }
+    return this.locked(() => this.runLockedTransaction(mutate, signal), signal)
   }
 
   /**
@@ -512,33 +527,31 @@ export class OpfsWorkspaceCatalog {
    *   the winning slot), write a rotated snapshot with `id` as `"active"` to the sibling slot,
    *   and `flush()` it.
    */
-  async ensureDurablePublication(id: WorkspaceId): Promise<WorkspaceInfo | undefined> {
-    try {
-      await this.storage.retirePending?.()
-      return await this.storage.withCatalogLock(async () => {
-        const snapshot = selectCatalogSlots(await this.storage.readSlots())
-        if (snapshot.kind !== "ready") return undefined
-        const existing = snapshot.rows.get(id)
-        if (!isVisibleRow(existing)) return undefined
-        const siblingSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
-        const siblingIsActive =
-          snapshot.otherRaw !== undefined &&
-          snapshot.otherRows?.get(id)?.state === CatalogRowState.ACTIVE
-        await this.storage.withWriter(async (writer) => {
-          await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
-          if (siblingIsActive && snapshot.otherRaw) {
-            await writer.flushSlot(siblingSlot, snapshot.otherRaw)
-            return
-          }
-          const nextRows = new Map(snapshot.rows)
-          nextRows.set(id, { state: CatalogRowState.ACTIVE, info: existing.info })
-          await writer.writeSlot(siblingSlot, encodeCatalogSlot(snapshot.activeSeq + 1n, nextRows))
-        })
-        return rowInfo(existing)
-      })
-    } catch (error) {
-      throw catalogFailure(error)
-    }
+  async ensureDurablePublication(
+    id: WorkspaceId,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo | undefined> {
+    return this.locked(async () => {
+      const snapshot = selectCatalogSlots(await this.storage.readSlots())
+      if (snapshot.kind !== "ready") return undefined
+      const existing = snapshot.rows.get(id)
+      if (!isVisibleRow(existing)) return undefined
+      const siblingSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
+      const siblingIsActive =
+        snapshot.otherRaw !== undefined &&
+        snapshot.otherRows?.get(id)?.state === CatalogRowState.ACTIVE
+      await this.storage.withWriter(async (writer) => {
+        await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
+        if (siblingIsActive && snapshot.otherRaw) {
+          await writer.flushSlot(siblingSlot, snapshot.otherRaw)
+          return
+        }
+        const nextRows = new Map(snapshot.rows)
+        nextRows.set(id, { state: CatalogRowState.ACTIVE, info: existing.info })
+        await writer.writeSlot(siblingSlot, encodeCatalogSlot(snapshot.activeSeq + 1n, nextRows))
+      }, signal)
+      return rowInfo(existing)
+    }, signal)
   }
 
   private async runLockedTransaction<T>(
@@ -546,6 +559,7 @@ export class OpfsWorkspaceCatalog {
       rows: ReadonlyMap<WorkspaceId, CatalogRow>,
       snapshot: CatalogSnapshot,
     ) => CatalogMutation<T>,
+    signal: AbortSignal | undefined,
   ): Promise<T> {
     const snapshot = selectCatalogSlots(await this.storage.readSlots())
     const change = mutate(snapshot.rows, snapshot)
@@ -565,7 +579,7 @@ export class OpfsWorkspaceCatalog {
       const nextSeq = snapshot.activeSeq + 1n
       const targetSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
       await writer.writeSlot(targetSlot, encodeCatalogSlot(nextSeq, nextRows))
-    })
+    }, signal)
     return change.result
   }
 

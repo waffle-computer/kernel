@@ -55,11 +55,19 @@ import {
   programOptimizationEnvironment, programOptimizationFlags, programOptimizationPolicy,
   parseWasiLibcPin, parseWasiTarget, findWasiSdk, resolveWasiSdk,
   createDeterministicTarGz, readDeterministicTarGz, readDeterministicTarGzEntries,
-  readUpstreamTarGzRootFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
+  readUpstreamTarGzFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
   releaseDownload, type ReleaseDownloadOptions,
+  admittedMaximumPages, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
 } from "@waffle-os/runtime/tooling";
 const entry = import.meta.resolve("@waffle-os/runtime/tooling");
 assert.ok(entry.endsWith(process.env.EXPECTED_ENTRY_SUFFIX ?? "missing"), entry);
+const declaredPages: number = SHARED_MEMORY_MAX_PAGES + 1;
+assert.equal(admittedMaximumPages(1, declaredPages, true), THREAD_DEFAULT_MEMORY_PAGES);
+assert.equal(
+  admittedMaximumPages(THREAD_DEFAULT_MEMORY_PAGES + 1, declaredPages, true),
+  SHARED_MEMORY_MAX_PAGES,
+);
+assert.equal(admittedMaximumPages(declaredPages, declaredPages, true), undefined);
 const inputs = runtimeBuildInputs();
 assert.equal(inputs.root, resolve("node_modules/@waffle-os/runtime"));
 const manifestPath = resolve(inputs.root, "package.json");
@@ -170,7 +178,7 @@ const tarEntry: TarEntry = { path: "fixture/guest", bytes, mode: 0o644 };
 const archive = createDeterministicTarGz([tarEntry]);
 const parsed: ParsedTarArchive = readDeterministicTarGzEntries(archive);
 assert.deepEqual(parsed.files, readDeterministicTarGz(archive));
-assert.deepEqual(readUpstreamTarGzRootFile(archive, "guest", "fixture"), Buffer.from(bytes));
+assert.deepEqual(readUpstreamTarGzFile(archive, "guest", "fixture"), Buffer.from(bytes));
 assertInternalRelativeSymlink("fixture/alias", "guest", "fixture");
 const download: ReleaseDownloadOptions = {
   expectedSha256: identity.sha256,

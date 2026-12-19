@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread-limits.js"
+import type { SharedGuestImages } from "../browser/process-broker/image-records.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { THREAD_PRELOAD } from "../browser/worker/preload.js"
@@ -26,9 +27,17 @@ const HOLD = 16
 const DROP = 0x1a
 const spawn = i32(0).concat(call(0), [DROP])
 
+/** Each thread ends before main starts the next, or exits. */
 const sequentialSource = guestModule({
   imports: [spawnImport],
   initial: wait32(FIRST).concat(spawn, wait32(SECOND), spawn, wait32(FINISH)),
+})
+
+/** Both threads run at once, so the second can't take the first one's Worker. */
+const overlappingSource = guestModule({
+  imports: [spawnImport],
+  initial: wait32(FIRST).concat(spawn, wait32(SECOND), spawn, wait32(FINISH)),
+  secondary: wait32(HOLD),
 })
 
 const concurrentFullSource = guestModule({
@@ -70,22 +79,23 @@ async function withThreadProgram(
 test(
   "only a secondary image takes the spare and the last process exit stops its replacement",
   async () => {
-    await withThreadProgram(sequentialSource, async (images, runtime) => {
+    await withThreadProgram(overlappingSource, async (images, runtime) => {
       const command = runtime.spawn("/bin/spare")
       void command.result.catch(() => {})
       await until(() => images.images.size === 1)
       expect(images.preloads.size).toBe(0)
       images.signal(FIRST)
-      await until(() => images.retired(2))
+      await until(() => images.started.has(2))
       expect(images.preloads.size).toBe(1)
       const spare = Array.from(images.preloads.keys())[0]!
       expect(images.preloads.get(spare)).toEqual({ type: THREAD_PRELOAD })
       expect(images.images.has(spare)).toBe(false)
       images.signal(SECOND)
-      await until(() => images.retired(3))
+      await until(() => images.started.has(3))
       expect(images.tids.get(spare)).toBe(3)
       const replacements = Array.from(images.preloads.keys()).filter((w) => !images.images.has(w))
       expect(replacements.length).toBeGreaterThanOrEqual(1)
+      images.signal(HOLD)
       images.signal(FINISH)
       expect((await command.result).exit?.code).toBe(0)
       for (const unused of replacements) expect(images.closed.has(unused)).toBe(true)
@@ -141,20 +151,22 @@ test(
   "a refused guest post retires the taken spare without creating a replacement",
   async () => {
     await withThreadProgram(
-      sequentialSource,
+      overlappingSource,
       async (images, runtime) => {
         const command = runtime.spawn("/bin/spare")
         void command.result.catch(() => {})
         await until(() => images.images.size === 1)
         images.signal(FIRST)
-        await until(() => images.retired(2))
+        await until(() => images.started.has(2))
         const spare = Array.from(images.preloads.keys())[0]!
         images.refusedThreadPosts = 1
         images.signal(SECOND)
         await until(() => images.stopped.has(spare))
+        images.signal(HOLD)
         images.signal(FINISH)
         expect((await command.result).exit?.code).toBe(0)
-        expect(images.closed.has(spare)).toBe(true)
+        // The process does not wait for the exit of a Worker it never gave a guest.
+        await until(() => images.closed.has(spare), "the refused spare's exit")
         expect(images.images.has(spare)).toBe(false)
         expect(images.preloads.size).toBe(1)
       },
@@ -201,18 +213,19 @@ test(
       )
       const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
       await withThreadProgram(
-        sequentialSource,
+        overlappingSource,
         async (images, runtime) => {
           const command = runtime.spawn("/bin/spare")
           void command.result.catch(() => {})
           await until(() => images.images.size === 1)
           images.signal(FIRST)
-          await until(() => images.retired(2))
+          await until(() => images.started.has(2))
           const spare = Array.from(images.preloads.keys())[0]!
           images.signal(SECOND)
           await until(() => images.retired(3))
           expect(images.tids.get(spare)).toBe(3)
           expect(images.started.has(3)).toBe(false)
+          images.signal(HOLD)
           images.signal(FINISH)
           expect((await command.result).exit?.code).toBe(0)
         },
@@ -265,7 +278,7 @@ test(
         ].join("\n"),
       )
       const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
-      const threeSequentialSource = guestModule({
+      const threeAtOnceSource = guestModule({
         imports: [spawnImport],
         initial: wait32(FIRST).concat(
           spawn,
@@ -275,19 +288,20 @@ test(
           spawn,
           wait32(FINISH),
         ),
+        secondary: wait32(HOLD),
       })
       await withThreadProgram(
-        threeSequentialSource,
+        threeAtOnceSource,
         async (images, runtime) => {
           const command = runtime.spawn("/bin/spare")
           void command.result.catch(() => {})
           await until(() => images.images.size === 1)
           images.signal(FIRST)
-          await until(() => images.retired(2))
+          await until(() => images.started.has(2))
           await until(() => existsSync(loadedLog) && statSync(loadedLog).size === 3)
           await writeFile(failNextMarker, "")
           images.signal(SECOND)
-          await until(() => images.retired(3))
+          await until(() => images.started.has(3))
           await until(() => existsSync(loadingMarker))
           const spare = Array.from(images.preloads.keys())[1]!
           images.signal(THIRD)
@@ -295,6 +309,7 @@ test(
           await writeFile(failMarker, "")
           await until(() => images.stopped.has(spare) && images.closed.has(spare))
           expect(images.started.has(4)).toBe(false)
+          images.signal(HOLD)
           images.signal(FINISH)
           expect((await command.result).exit?.code).toBe(0)
         },
@@ -313,13 +328,15 @@ test(
 )
 
 const entry = new URL("../browser/preview1-worker.ts", import.meta.url)
+const owner = {} as SharedGuestImages
+const pageOf = (running: number) => ({ running, workerLeaving() {} })
 
 test(
   "Worker capacity goes to demand before a shared spare, recovering on retry",
   async () => {
     const workers = new ReadyWorkerPool()
     const errors: unknown[] = []
-    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 0 })
+    const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(0))
     workers.threads = pool
     const leaveFirst = pool.join(() => true)
     const leaveLast = pool.join(() => true)
@@ -327,8 +344,8 @@ test(
     const restore = images.install()
     let recovered: Worker | undefined
     try {
-      pool.fill(entry)
-      pool.fill(entry)
+      pool.fill(entry, owner)
+      pool.fill(entry, owner)
       await leaveFirst()
       expect(images.created).toHaveLength(1)
       const spare = images.created[0]!
@@ -343,7 +360,7 @@ test(
       expect(calls).toBe(2)
       expect(workers.isIdle(spare)).toBe(false)
 
-      pool.fill(entry)
+      pool.fill(entry, owner)
       const secondSpare = images.created[1]!
       expect(workers.isIdle(secondSpare)).toBe(true)
       let retryCalls = 0
@@ -373,13 +390,13 @@ test(
   "failed idle spare termination retains the Worker handle for retry without rejecting epoch leave",
   async () => {
     const errors: unknown[] = []
-    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+    const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(1))
     const leaveFirst = pool.join(() => true)
     const leaveSecond = pool.join(() => true)
     const images = new ThreadImageWorkers()
     const restore = images.install()
     try {
-      pool.fill(entry)
+      pool.fill(entry, owner)
       const spare = images.created[0]!
       const realTerminate = spare.terminate.bind(spare)
       let terminateCalls = 0
@@ -415,13 +432,13 @@ async function withSparePool(
   }) => Promise<void>,
 ) {
   const errors: unknown[] = []
-  const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+  const pool = new ThreadWorkerPool((error) => errors.push(error), pageOf(1))
   const leave = pool.join(() => true)
   const images = new ThreadImageWorkers()
   const restore = images.install()
   let realTerminate: (() => void) | undefined
   try {
-    pool.fill(entry)
+    pool.fill(entry, owner)
     const spare = images.created[0]!
     realTerminate = spare.terminate.bind(spare)
     await run({ errors, pool, leave, images, spare, realTerminate })
@@ -444,7 +461,7 @@ test(
       await leave()
       expect(terminateCalls).toBe(1)
       const leaveLater = pool.join(() => true)
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(1)
       await leaveLater()
       expect(terminateCalls).toBeGreaterThanOrEqual(2)
@@ -470,14 +487,14 @@ test(
       expect(pool.discard()).toBe(true)
       await until(() => errors.length === 1)
       // First fill triggers retry attempt 2 (still pending); second fill must not create another spare.
-      pool.fill(entry)
-      pool.fill(entry)
+      pool.fill(entry, owner)
+      pool.fill(entry, owner)
       expect(terminateCalls).toBe(2)
       expect(images.created).toHaveLength(1)
       realTerminate()
       retryStop.resolve()
       await pool.settled()
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(2)
       await leave()
       pool.dispose()
@@ -499,7 +516,7 @@ test(
       await leave()
       expect(terminateCalls).toBe(1)
       const leaveLater = pool.join(() => true)
-      pool.fill(entry)
+      pool.fill(entry, owner)
       expect(images.created).toHaveLength(1)
       await leaveLater()
       pool.dispose()
@@ -515,7 +532,7 @@ test(
 )
 
 test("fill respects both per-process room and runtime thread cap", async () => {
-  const imagesState = { running: 1 }
+  const imagesState = pageOf(1)
   let room = false
   const pool = new ThreadWorkerPool((error) => {
     throw error
@@ -527,14 +544,14 @@ test("fill respects both per-process room and runtime thread cap", async () => {
     throw new Error("Worker construction refused")
   }
   try {
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(0)
     room = true
     imagesState.running = MAX_RUNTIME_THREADS
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(0)
     imagesState.running = MAX_RUNTIME_THREADS - 1
-    pool.fill(source)
+    pool.fill(source, owner)
     expect(attempts).toBe(1)
   } finally {
     await leave()

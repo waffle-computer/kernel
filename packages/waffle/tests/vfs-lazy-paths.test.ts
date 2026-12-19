@@ -304,7 +304,7 @@ test("deduplicates concurrent misses and only aborts materializer when the last 
   const gate = deferred<void>()
   const signals: AbortSignal[] = []
   let calls = 0
-  const reg = host.register({ paths: ["/bin/tool"] }, async (_path, signal) => {
+  const reg = host.register({ prefixes: ["/bin/tool"] }, async (_path, signal) => {
     calls++
     signals.push(signal)
     await gate.promise
@@ -362,7 +362,7 @@ test("materializes lazy STAT_AT, ACCESS_AT, and OPENAT (absolute and dirfd-relat
   const materialized: string[] = []
   const reg = fs.registerLazyPaths(
     {
-      paths: [
+      prefixes: [
         "/lazy/stat-file.txt",
         "/lazy/access-file.txt",
         "/lazy/open-abs.txt",
@@ -428,7 +428,7 @@ test("preserves strict $PATH order in PROBE and avoids caching negative lazy mis
 
   const materialized: string[] = []
   const reg = fs.registerLazyPaths(
-    { paths: ["/first/bin/tool", "/first/bin/ghost"] },
+    { prefixes: ["/first/bin/tool", "/first/bin/ghost"] },
     async (path) => {
       materialized.push(path)
       if (path === "/first/bin/tool") {
@@ -487,7 +487,7 @@ test("matches arbitrary subpaths under prefixes without matching sibling prefixe
   const fs = makeSharedFs()
   await fs.ready()
   const calls: string[] = []
-  const reg = fs.registerLazyPaths({ paths: [], prefixes: ["/Lib"] }, async (path) => {
+  const reg = fs.registerLazyPaths({ prefixes: ["/Lib"] }, async (path) => {
     calls.push(path)
     const dir = path.slice(0, path.lastIndexOf("/")) || "/"
     await fs.mkdirp(dir)
@@ -522,7 +522,7 @@ test("concurrent readers deduplicate a single materialize call and cancelling on
   const release = deferred<void>()
   let calls = 0
   let aborted = false
-  const reg = fs.registerLazyPaths({ paths: ["/shared/lazy.txt"] }, async (path, signal) => {
+  const reg = fs.registerLazyPaths({ prefixes: ["/shared/lazy.txt"] }, async (path, signal) => {
     calls++
     trackAbort(signal, () => {
       aborted = true
@@ -560,7 +560,7 @@ test("concurrent readers deduplicate a single materialize call and cancelling on
   const started2 = deferred<void>()
   const release2 = deferred<void>()
   let calls2 = 0
-  const reg2 = fs.registerLazyPaths({ paths: ["/shared/both.txt"] }, async (path) => {
+  const reg2 = fs.registerLazyPaths({ prefixes: ["/shared/both.txt"] }, async (path) => {
     calls2++
     started2.resolve()
     await release2.promise
@@ -640,7 +640,7 @@ test("materializes lazy executable and lazy file via runtime.filesystem.writeFil
   await runtime.filesystem.ready()
   const calls: string[] = []
   const reg = runtime.filesystem.registerLazyPaths(
-    { paths: ["/usr/bin/lazy-cat", "/app/greeting.txt"] },
+    { prefixes: ["/usr/bin/lazy-cat", "/app/greeting.txt"] },
     async (path) => {
       calls.push(path)
       if (path === "/usr/bin/lazy-cat") {
@@ -672,7 +672,7 @@ test("SIGINT cancels one parked guest lazy path_open without cancelling a siblin
   const abortedA = deferred<void>()
   let abortedB = false
   const reg = runtime.filesystem.registerLazyPaths(
-    { paths: ["/app/slow-a.txt", "/app/slow-b.txt"] },
+    { prefixes: ["/app/slow-a.txt", "/app/slow-b.txt"] },
     async (path, signal) => {
       if (path === "/app/slow-a.txt") {
         trackAbort(signal, abortedA.resolve)
@@ -721,7 +721,7 @@ test("cancelling >8 exec_access probes end to end frees MAX_ACTIVE_EXEC_ACCESS s
   const cancelAbortGates = new Map<number, ReturnType<typeof deferred<void>>>()
 
   const reg = fs.registerLazyPaths(
-    { paths: ["/usr/bin/sibling-tool", "/usr/bin/cancel-tool"] },
+    { prefixes: ["/usr/bin/sibling-tool", "/usr/bin/cancel-tool"] },
     async (path, signal) => {
       if (path === "/usr/bin/sibling-tool") {
         trackAbort(signal, () => {
@@ -846,13 +846,16 @@ test("runtime.dispose() completes cleanly without hanging when a lazy materializ
   await runtime.filesystem.ready()
   const entered = deferred<void>()
   let aborted = false
-  runtime.filesystem.registerLazyPaths({ paths: ["/usr/bin/hung-tool"] }, async (_path, signal) => {
-    trackAbort(signal, () => {
-      aborted = true
-    })
-    entered.resolve()
-    await neverSettles()
-  })
+  runtime.filesystem.registerLazyPaths(
+    { prefixes: ["/usr/bin/hung-tool"] },
+    async (_path, signal) => {
+      trackAbort(signal, () => {
+        aborted = true
+      })
+      entered.resolve()
+      await neverSettles()
+    },
+  )
 
   // Trigger both a host executable spawn and leave the materializer completely unresolved.
   const spawned = runtime.spawn("/usr/bin/hung-tool")
@@ -878,7 +881,7 @@ test("guest worker materializes lazy PATH_FILESTAT_EXT and ACCESS_AT via runtime
 
   const calls: string[] = []
   const reg = runtime.filesystem.registerLazyPaths(
-    { paths: ["/lazy/ext-file.txt", "/lazy/access-file.txt"] },
+    { prefixes: ["/lazy/ext-file.txt", "/lazy/access-file.txt"] },
     async (path) => {
       calls.push(path)
       await runtime.filesystem.mkdirp("/lazy")
@@ -896,7 +899,7 @@ test("registration.dispose() stops intercepting subsequent ENOENTs", async () =>
   const fs = makeSharedFs()
   await fs.ready()
   let calls = 0
-  const reg = fs.registerLazyPaths({ paths: ["/gone/file.txt"] }, async () => {
+  const reg = fs.registerLazyPaths({ prefixes: ["/gone/file.txt"] }, async () => {
     calls++
   })
   reg.dispose()
@@ -931,7 +934,7 @@ test("registerLazyPaths advances namespace epoch and invalidates cached guest mi
 
   // Register lazy paths and synchronize with one host stat round trip.
   const calls: string[] = []
-  const reg = fs.registerLazyPaths({ paths: ["/a/tool", "/a/tool2"] }, async (path) => {
+  const reg = fs.registerLazyPaths({ prefixes: ["/a/tool", "/a/tool2"] }, async (path) => {
     calls.push(path)
     await fs.writeFile(path, `lazy:${path}`)
   })
@@ -966,7 +969,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const openEntered = deferred<void>()
   const openRelease = deferred<void>()
-  const regOpen = fs.registerLazyPaths({ paths: ["/a/tool"] }, async (path) => {
+  const regOpen = fs.registerLazyPaths({ prefixes: ["/a/tool"] }, async (path) => {
     openEntered.resolve()
     await openRelease.promise
     await fs.writeFile(path, "right-from-a", { mode: 0o755 })
@@ -985,7 +988,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const statEntered = deferred<void>()
   const statRelease = deferred<void>()
-  const regStat = fs.registerLazyPaths({ paths: ["/a/stat-x"] }, async (path) => {
+  const regStat = fs.registerLazyPaths({ prefixes: ["/a/stat-x"] }, async (path) => {
     statEntered.resolve()
     await statRelease.promise
     await fs.writeFile(path, "from-a-stat-payload", { mode: 0o755 })
@@ -1003,7 +1006,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const accEntered = deferred<void>()
   const accRelease = deferred<void>()
-  const regAcc = fs.registerLazyPaths({ paths: ["/a/acc-x"] }, async (path) => {
+  const regAcc = fs.registerLazyPaths({ prefixes: ["/a/acc-x"] }, async (path) => {
     accEntered.resolve()
     await accRelease.promise
     await fs.writeFile(path, "exec-a", { mode: 0o755 })
@@ -1027,7 +1030,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const probeEntered = deferred<void>()
   const probeRelease = deferred<void>()
-  const regProbe = fs.registerLazyPaths({ paths: ["/a/probe-dir"] }, async (path) => {
+  const regProbe = fs.registerLazyPaths({ prefixes: ["/a/probe-dir"] }, async (path) => {
     probeEntered.resolve()
     await probeRelease.promise
     await fs.writeFile(path, "regular-file-in-a")
@@ -1047,7 +1050,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const execEntered = deferred<void>()
   const execRelease = deferred<void>()
-  const regExec = fs.registerLazyPaths({ paths: ["/a/exec-bin"] }, async (path) => {
+  const regExec = fs.registerLazyPaths({ prefixes: ["/a/exec-bin"] }, async (path) => {
     execEntered.resolve()
     await execRelease.promise
     await fs.writeFile(path, wasiCat(), { mode: 0o755 })
@@ -1065,7 +1068,7 @@ test("relative open/stat/access/probe/lease preserve original cwd when a sibling
   await client1.chdir("/a")
   const probeExecEntered = deferred<void>()
   const probeExecRelease = deferred<void>()
-  const regProbeExec = fs.registerLazyPaths({ paths: ["/a/probe-exec"] }, async (path) => {
+  const regProbeExec = fs.registerLazyPaths({ prefixes: ["/a/probe-exec"] }, async (path) => {
     probeExecEntered.resolve()
     await probeExecRelease.promise
     await fs.writeFile(path, wasiCat(), { mode: 0o755 })
@@ -1091,7 +1094,7 @@ test("relative openAt/statAt/accessAt bind original dirFd even when a sibling cl
   const dirFd = await client1.open("/a", { access: OpenAccess.READ, directory: true })
   const entered = deferred<void>()
   const release = deferred<void>()
-  const reg = fs.registerLazyPaths({ paths: ["/a/fd-tool"] }, async (path) => {
+  const reg = fs.registerLazyPaths({ prefixes: ["/a/fd-tool"] }, async (path) => {
     entered.resolve()
     await release.promise
     await fs.writeFile(path, "right-from-original-dirfd", { mode: 0o755 })
@@ -1116,7 +1119,7 @@ test("relative openAt/statAt/accessAt bind original dirFd even when a sibling cl
   const dirFd2 = await client1.open("/a", { access: OpenAccess.READ, directory: true })
   const entered2 = deferred<void>()
   const release2 = deferred<void>()
-  const reg2 = fs.registerLazyPaths({ paths: ["/a/fd-stat"] }, async (path) => {
+  const reg2 = fs.registerLazyPaths({ prefixes: ["/a/fd-stat"] }, async (path) => {
     entered2.resolve()
     await release2.promise
     await fs.writeFile(path, "right-stat-from-a")
@@ -1146,7 +1149,7 @@ test("relative openAt/statAt/accessAt bind original dirFd even when a sibling cl
   const dirFd3 = await client1.open("/a", { access: OpenAccess.READ, directory: true })
   const entered3 = deferred<void>()
   const release3 = deferred<void>()
-  const reg3 = fs.registerLazyPaths({ paths: ["/a/fd-acc"] }, async (path) => {
+  const reg3 = fs.registerLazyPaths({ prefixes: ["/a/fd-acc"] }, async (path) => {
     entered3.resolve()
     await release3.promise
     await fs.writeFile(path, "exec-a", { mode: 0o755 })
@@ -1170,7 +1173,7 @@ test("relative openAt/statAt/accessAt bind original dirFd even when a sibling cl
   reg3.dispose()
 })
 
-test("markMaterialized wakes already-parked exact and prefix waits immediately while unrelated waits stay parked", async () => {
+test("markMaterialized wakes already-parked prefix waits immediately while unrelated waits stay parked", async () => {
   const fs = makeSharedFs()
   await fs.ready()
   await fs.mkdirp("/pub")
@@ -1187,7 +1190,7 @@ test("markMaterialized wakes already-parked exact and prefix waits immediately w
   let otherWasAborted = false
 
   const reg = fs.registerLazyPaths(
-    { paths: ["/pub/fast.txt", "/pub/other.txt"], prefixes: ["/pub-pref"] },
+    { prefixes: ["/pub/fast.txt", "/pub/other.txt", "/pub-pref"] },
     async (path, signal) => {
       if (path === "/pub/fast.txt") {
         exactSignal = signal
@@ -1223,7 +1226,7 @@ test("markMaterialized wakes already-parked exact and prefix waits immediately w
   // Write files independently, publish via markMaterialized, and reject the old exact callback!
   await fs.writeFile("/pub/fast.txt", "published-exact-body")
   await fs.writeFile("/pub-pref/item.txt", "published-prefix-body")
-  reg.markMaterialized({ paths: ["/pub/fast.txt"], prefixes: ["/pub-pref"] })
+  reg.markMaterialized({ prefixes: ["/pub/fast.txt", "/pub-pref"] })
   // Superseded callbacks must be aborted immediately so they cannot overwrite fresh bytes.
   expect(exactSignal?.aborted).toBe(true)
   expect(prefSignal?.aborted).toBe(true)
@@ -1256,7 +1259,7 @@ test("PROBE records failed candidate materializer as non-cacheable ERROR and con
 
   const slowEntered = deferred<void>()
   const reg = fs.registerLazyPaths(
-    { paths: ["/a/tool", "/c/tool", "/slow/tool"] },
+    { prefixes: ["/a/tool", "/c/tool", "/slow/tool"] },
     async (path) => {
       if (path === "/a/tool") throw new Error("candidate fetch failed")
       if (path === "/c/tool") {
@@ -1302,19 +1305,22 @@ test("PROBE rechecks earlier prefix after materialization so higher-priority can
   await fs.mkdirp("/y")
 
   let xCalls = 0
-  const reg = fs.registerLazyPaths({ paths: ["/b/tool", "/x/tool", "/y/tool"] }, async (path) => {
-    if (path === "/b/tool") {
-      // Materializing index 1 also installs index 0 (/a/tool, which was not lazy).
-      await fs.writeFile("/a/tool", "higher-priority-a")
-      await fs.writeFile("/b/tool", "lower-priority-b")
-      return
-    }
-    if (path === "/x/tool") {
-      xCalls++
-      return
-    }
-    await fs.writeFile("/y/tool", "only-y")
-  })
+  const reg = fs.registerLazyPaths(
+    { prefixes: ["/b/tool", "/x/tool", "/y/tool"] },
+    async (path) => {
+      if (path === "/b/tool") {
+        // Materializing index 1 also installs index 0 (/a/tool, which was not lazy).
+        await fs.writeFile("/a/tool", "higher-priority-a")
+        await fs.writeFile("/b/tool", "lower-priority-b")
+        return
+      }
+      if (path === "/x/tool") {
+        xCalls++
+        return
+      }
+      await fs.writeFile("/y/tool", "only-y")
+    },
+  )
 
   const { client } = connectGuestClient(fs)
   await fs.stat("/")
@@ -1347,7 +1353,7 @@ test("handled SIGINT cancels parked lazy path_filestat_get via production superv
   const aborted = deferred<void>()
   let materializerAborted = false
   const reg = runtime.filesystem.registerLazyPaths(
-    { paths: ["/lazy/sigint-target"] },
+    { prefixes: ["/lazy/sigint-target"] },
     async (_path, signal) => {
       trackAbort(signal, () => {
         materializerAborted = true
@@ -1454,7 +1460,7 @@ test("PROBE rechecks scanned prefix after each materialization (including reject
 
   let parkedCCalls = 0
   const reg = fs.registerLazyPaths(
-    { paths: ["/r2b/tool", "/p2b/tool", "/p2c/tool"] },
+    { prefixes: ["/r2b/tool", "/p2b/tool", "/p2c/tool"] },
     async (path) => {
       if (path === "/r2b/tool") {
         // Callback for index 1 writes index 0 and index 2, then throws!
@@ -1507,11 +1513,11 @@ test("LazyPathsHost ignores stale worker materialize events after markMaterializ
   })
 
   const calls: string[] = []
-  const reg = host.register({ paths: ["/bin/tool"], prefixes: ["/Lib"] }, async (path) => {
+  const reg = host.register({ prefixes: ["/bin/tool", "/Lib"] }, async (path) => {
     calls.push(path)
   })
 
-  reg.markMaterialized({ paths: ["/bin/tool"], prefixes: ["/Lib/"] })
+  reg.markMaterialized({ prefixes: ["/bin/tool", "/Lib/"] })
 
   host.handleEvent({
     type: LazyPathEventType.MATERIALIZE,

@@ -3,7 +3,12 @@ import expected from "./fixtures/gpu/expected.json"
 import { decodeCall, safeGpuNumber, wireObject, type WireObject } from "../browser/gpu/codec.ts"
 import { DescriptorLowering } from "../browser/gpu/lowering.ts"
 import { HandleTable } from "../browser/gpu/handles.ts"
-import { GPU_TERMINAL, checkedSpan } from "../browser/gpu/protocol.ts"
+import {
+  GPU_TERMINAL,
+  GpuResourceError,
+  PresentMode,
+  checkedSpan,
+} from "../browser/gpu/protocol.ts"
 import { GpuScheduler } from "../browser/gpu/scheduler.ts"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import {
@@ -114,6 +119,8 @@ async function prepareEncoder(
   expect(connection.state.kind).toBe("ready")
   expect(target.calls.some((entry) => entry.member === "createCommandEncoder")).toBe(true)
 }
+
+const LAST_HANDLE = 16_384
 
 describe("generated-layout GPU replay", () => {
   test("decodes independently selected golden bytes, not just encoder round trips", () => {
@@ -231,6 +238,7 @@ describe("generated-layout GPU replay", () => {
           alphaMode: "opaque",
           width: 640,
           height: 480,
+          presentMode: PresentMode.fifo,
         },
       ])
       context.connection.replay.handles.reserve(handle(8), "texture")
@@ -405,6 +413,43 @@ describe("generated-layout GPU replay", () => {
       expect(() => table.reserve(handle(9), "adapter")).toThrow("limit")
     } finally {
       table.retire()
+    }
+  })
+  test("a connection holds 16,384 live handles and refuses the next", () => {
+    const table = new HandleTable({}, () => {})
+    try {
+      for (let id = 2; id <= LAST_HANDLE; id++) {
+        table.reserve(handle(id), "buffer")
+        table.bind(handle(id), "buffer", { kind: "native", value: { id } })
+      }
+      expect(table.native(handle(2), "buffer")).toEqual({ id: 2 })
+      expect(table.native(handle(LAST_HANDLE), "buffer")).toEqual({ id: LAST_HANDLE })
+      const refused = new GpuResourceError("GPU handle slot limit")
+      expect(() => table.reserve(handle(LAST_HANDLE + 1), "buffer")).toThrow(refused)
+    } finally {
+      table.retire()
+    }
+  })
+  test("the last handle creates an object and one past it ends the connection", async () => {
+    const target = new RecordingTarget()
+    const { connection } = rig(target)
+    const create = (id: number) =>
+      command("device.create_command_encoder", {
+        result: handle(id),
+        receiver: handle(3),
+        descriptor: null,
+      })
+    try {
+      await openDevice(connection)
+      send(connection, create(LAST_HANDLE))
+      expect(connection.state.kind).toBe("ready")
+      expect(connection.replay.handles.native(handle(LAST_HANDLE), "command_encoder")).toBe(
+        target.encoder,
+      )
+      send(connection, create(LAST_HANDLE + 1))
+      expect(connection.state).toEqual({ kind: "terminal", reason: GPU_TERMINAL.resource })
+    } finally {
+      connection.close()
     }
   })
   test("checked spans, u64 precision and descriptor sentinel policies precede native use", () => {

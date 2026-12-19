@@ -123,9 +123,9 @@ interface RawSiginfoFields {
   readonly pid?: number
   readonly status?: number
   readonly valLo?: number
-  readonly valHi?: number
+  /** A timer's high value word or a sender's uid, which share the word at offset 16. */
+  readonly valHiOrUid?: number
   readonly overrun?: number
-  readonly uid?: number
 }
 
 /** Write the `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
@@ -134,9 +134,8 @@ function writeRawSiginfo(view: DataView, fields: RawSiginfoFields = {}): void {
   dataViewSetInt32(view, RawSiginfoOffset.PID, (fields.pid ?? 0) | 0, true)
   dataViewSetInt32(view, RawSiginfoOffset.STATUS, (fields.status ?? 0) | 0, true)
   dataViewSetUint32(view, RawSiginfoOffset.VAL_LO, (fields.valLo ?? 0) >>> 0, true)
-  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHi ?? 0) >>> 0, true)
+  dataViewSetUint32(view, RawSiginfoOffset.VAL_HI, (fields.valHiOrUid ?? 0) >>> 0, true)
   dataViewSetInt32(view, RawSiginfoOffset.OVERRUN, (fields.overrun ?? 0) | 0, true)
-  dataViewSetUint32(view, RawSiginfoOffset.UID, (fields.uid ?? 0) >>> 0, true)
 }
 
 /** Validate and split `runtime_proc.signal(signal, mode)` into `(baseMode, chldFlags)`. */
@@ -228,14 +227,14 @@ function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
   }
   if (queued.code !== SiCode.SI_TIMER) {
     const { code, pid, uid, value } = queued
-    writeRawSiginfo(view, { code, pid, uid, valLo: value })
+    writeRawSiginfo(view, { code, pid, valLo: value, valHiOrUid: uid })
     return
   }
   writeRawSiginfo(view, {
     code: queued.code,
     pid: queued.timerId,
     valLo: queued.sivalLo,
-    valHi: queued.sivalHi,
+    valHiOrUid: queued.sivalHi,
     overrun: queued.overrun,
   })
 }
@@ -585,6 +584,7 @@ export function createManagedSignalBackend(
   }
 
   const claimNextSignal = (waitMask?: bigint): ClaimedManagedSignal | null => {
+    const resolveOnOwner = host.service.claimQueuedSignal !== undefined && !host.inChildMode()
     for (let attempts = 0; attempts < 64; attempts++) {
       const claimed =
         waitMask === undefined
@@ -592,12 +592,14 @@ export function createManagedSignalBackend(
               host.signalView.signals.signalState,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
           : takeMaskedPendingSignalWithInfo(
               host.signalView.signals.signalState,
               waitMask,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
       host.checkFatal()
       if (claimed.signal === 0) return null
@@ -738,36 +740,39 @@ export function createManagedSignalBackend(
       return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
-  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>
-    host.runResult(() => {
-      host.checkFatal()
-      const noDispatch = (how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0
-      const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
-      if (
-        setPtr !== 0 &&
-        (!Number.isInteger(how) ||
-          (baseHow !== SignalMaskHow.BLOCK &&
-            baseHow !== SignalMaskHow.UNBLOCK &&
-            baseHow !== SignalMaskHow.SETMASK))
-      ) {
-        return -ProcessErrno.INVAL
-      }
-      // Validate both guest spans before mutating the signal mask.
-      const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
-      const set =
-        setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
-      if (member) return memberMask(baseHow, set, old)
-      if (thread) {
-        const previous = threadOwnMask(host, baseHow, set)
-        if (old) dataViewSetBigUint64(old, 0, previous, true)
-        if (set !== undefined && !noDispatch) dispatchIfDeliverable()
-        return 0
-      }
-      const { result } = applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal)
-      if (result !== 0) return result
-      if (set !== undefined && !noDispatch) dispatchIfDeliverable()
+  const changeMask = (how: number, setPtr: number, oldPtr: number): number => {
+    host.checkFatal()
+    const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
+    if (
+      setPtr !== 0 &&
+      (!Number.isInteger(how) ||
+        (baseHow !== SignalMaskHow.BLOCK &&
+          baseHow !== SignalMaskHow.UNBLOCK &&
+          baseHow !== SignalMaskHow.SETMASK))
+    ) {
+      return -ProcessErrno.INVAL
+    }
+    // Validate both guest spans before mutating the signal mask.
+    const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
+    const set =
+      setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
+    if (member) return memberMask(baseHow, set, old)
+    if (thread) {
+      const previous = threadOwnMask(host, baseHow, set)
+      if (old) dataViewSetBigUint64(old, 0, previous, true)
       return 0
-    })
+    }
+    return applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal).result
+  }
+
+  /** A due handler runs before any return without `NO_DISPATCH`, also when the call only reads the
+   * mask or is refused. A call that sends a mask looks at the cells, the others at the hint. */
+  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number => {
+    const result = host.runResult(() => changeMask(how, setPtr, oldPtr))
+    if ((how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0) return result
+    if (setPtr !== 0 || host.dispatcher?.deliveryHinted) dispatchIfDeliverable()
+    return result
+  }
 
   const claimThreadSignal = (infoPtr: number): number => {
     if (!host.service.claimQueuedSignal) return -ENOSYS
@@ -778,6 +783,7 @@ export function createManagedSignalBackend(
     const taken = takeThreadSignal()
     if (!taken) return 0
     writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), taken.queued)
+    host.dispatcher?.noteClaimed(taken.signal)
     return taken.signal
   }
 
@@ -793,6 +799,7 @@ export function createManagedSignalBackend(
       const claimed = claimNextSignal()
       if (!claimed) return 0
       writeClaimedSiginfo(host, infoPtr, claimed)
+      host.dispatcher?.noteClaimed(claimed.signal)
       return claimed.signal
     })
 

@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.29](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012)
+[Waffle libc 0.4.32](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -60,16 +60,18 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
 schedules its threads. The `sched_*` scheduler calls, `pthread_getschedparam`,
 `pthread_setschedparam` and `pthread_setschedprio` report that, accept a request for it, and refuse
 any other policy or priority with the error an unprivileged Linux thread gets. Linux would grant
-`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. `pthread_create`
-checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers declare these calls, so
-a program that defines its own static versions must remove them.
+`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. The `sched_*`
+calls that take a process ID accept 0 and, with `waffle-process.o`, the caller's own process or
+thread ID. Another process's ID fails with `EPERM`, even to read its policy, which Linux allows.
+`pthread_create` checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers
+declare these calls, so a program that defines its own static versions must remove them.
 
 - For [continuation fork](host-abi.md#continuation-fork), define
   `_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o` and prepare
@@ -112,7 +114,13 @@ preopen. It returns zero on success or -1 with `errno` set on failure. A reserve
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.
 
-`pipe2` accepts only `O_CLOEXEC`; any other flag, `O_NONBLOCK` included, returns `EINVAL` before a pipe is created. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
+`sem_open`, `sem_close` and `sem_unlink` give named semaphores between processes. The semaphore is the
+file `/dev/shm/sem.NAME`, as in glibc, and the kernel counts on it (see
+[named semaphores](host-abi.md#named-semaphores)), because two processes share no memory to wait on.
+Opening a semaphore again returns the same address until its last `sem_close`. A process can hold 4,096
+(`SEM_NSEMS_MAX`). Without `waffle-process.o`, `sem_open` fails with `ENOSYS`.
+
+`pipe2` accepts `O_CLOEXEC` and `O_NONBLOCK`, alone or together. Any other flag returns `EINVAL` before a pipe is created, including `O_DIRECT` and `O_EXCL`, which Linux uses for packet and notification pipes. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
 
 The `waffle-v0.4.16` sysroot sets `FD_CLOEXEC` with a separate `runtime_proc.fd_cloexec` call after opening the file. A sibling can spawn between the calls. Updating the runtime alone cannot change that sequence in an existing binary.
 
@@ -129,12 +137,14 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
 `SIGRTMIN` is 35 and `SIGRTMAX` is 64, as in musl. Signals 32 to 34 belong to libc's thread code (`SIGCANCEL` is 34): `sigaddset`, `sigdelset`, `sigaction`, `raise` and `pthread_kill` refuse them with `EINVAL`, `sigfillset` leaves them out, and libc clears them from every application signal set it passes to the kernel or returns. glibc's `SIGRTMIN` is 34, so print `SIGRTMIN` rather than compare it with a Linux value. `syscall` is declared for `_GNU_SOURCE` and `_BSD_SOURCE` and fails every number with `ENOSYS`; `<sys/syscall.h>` defines no `SYS_*` numbers.
 
 - The kernel keeps each signal's disposition, pending delivery and blocked bit (see [the host ABI](host-abi.md#signal-mask)), while `waffle-signal.c` keeps the linearizable `actions[]` table protected by `sigaction_lock` and host critical-section deferral (`RP_SIGNAL_CRITICAL_ENTER`/`EXIT`). Linking `sigaction()` or `signal()` pulls `waffle-signal-dispatch.o`, which exports `__waffle_signal_dispatch() -> i32`; stock WASI, `raise()`-only, and `abort()`-only binaries never pull that export or `runtime_proc.claim_signal`.
-- The host invokes `__waffle_signal_dispatch()` across all four delivery points (interrupted blocking imports and post-effect epilogues, `__waffle_fatal` rewriter checkpoints in CPU-bound loops, synchronous `sigprocmask`/`raise`/`kill`/`killpg`, and `sigsuspend`/`pause`). `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.
+- The host invokes `__waffle_signal_dispatch()` at [five delivery points](host-abi.md#host-driven-signal-dispatch-and-syscall-restart), including the final check as a system call returns. If libc defers an attempt while updating preopens, the local working directory, thread state or the default allocator, it retries after the outermost unlock. A signal arriving after the check may wait until the next delivery point. A threaded continuation `fork` in a handler returns `ENOSYS` before prepare callbacks run.
+- `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.
 - Handlers run with `sa_mask` and, unless `SA_NODEFER`, the signal itself blocked, after `sigaction_lock` and `criticalDepth` are released so `longjmp`/`siglongjmp` unwinds cleanly. `SA_RESETHAND` restores the default under `sigaction_lock` (preserving `SA_NOCLDSTOP`/`SA_NOCLDWAIT` on `SIGCHLD`) before calling the handler. `SA_SIGINFO` handlers receive `si_signo`, `si_code` (`SI_USER`, `CLD_*` for `SIGCHLD`, `SI_QUEUE` with the sender's `si_pid`, `si_uid` and `si_value` for `sigqueue`, `SI_TKILL` with the sender's `si_pid` and `si_uid` for `pthread_kill`, or `SI_TIMER` with `si_timerid`, `si_overrun`, and `si_value.sival_int` for POSIX timers), with no `ucontext`. `sigtimedwait` and `sigwaitinfo` report the same fields.
 - Each thread has its own mask, and the main thread's mask is the process mask. A spawned thread starts with the mask of the thread that called `pthread_create`, and its `pthread_sigmask` changes only its own mask. `pthread_create` blocks nothing around `thread-spawn`, so the new thread starts with its creator's application mask. A thread of an own-memory member keeps the member's fixed mask instead. `pthread_kill` sends to one thread, which takes the signal at its next delivery point unless its mask blocks it (see [Signal mask](host-abi.md#signal-mask)).
 - `ppoll` and `pselect` wait under their signal mask, which the kernel swaps in and out as one step with
   the wait (see [masked poll](host-abi.md#masked-poll)). A signal that only the temporary mask allows ends the wait
   with `EINTR`, unless a descriptor is already ready. Without `waffle-process.o` the mask is ignored.
+- On the threads target, a handler that runs while `sem_wait` or `sem_timedwait` waits ends the wait with `EINTR`, as on Linux: always for `sem_timedwait`, and for `sem_wait` unless the action has `SA_RESTART`. The first handler decides, and the ended wait takes no unit. Mutexes, condition variables, read-write locks, barriers and `pthread_join` go on waiting.
 - `SIGKILL` and `SIGSTOP` reject a new action with `EINVAL`, and masking them does nothing. Querying their action reports the default. `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` route their disposition, mask and delivery through the kernel so job control (`^Z`, background TTY reads/writes, `waitpid(..., WUNTRACED | WCONTINUED)`) works end to end.
 
 `abort()` ends a Waffle command with `SIGABRT`. `abort.c` calls a weak `__waffle_abort` hook defined in `waffle-abort.o` (kept separate from `waffle-signal.o` and `waffle-signal-dispatch.o` so linking `waffle-process.o` or `waffle-fork.o` without `sigaction()` emits no `__waffle_signal_dispatch` export or `claim_signal` import). The hook raises `SIGABRT`, which runs an installed handler only when `SIGABRT` is deliverable (not blocked or ignored), then calls `runtime_proc.signal(SIGABRT, RP_SIGNAL_ABORT)` (see [the host ABI](host-abi.md#signal-mask)), which ends the process by `SIGABRT` whatever the handler, disposition or mask, as Linux guarantees. `abort()` never blocks signals or writes the `actions[]` table, so it cannot race another thread's `sigaction`. A program linked without `waffle-process.o`, `waffle-fork.o`, or signal calls leaves the hook unresolved: its `abort()` stays a trap and it imports nothing from `runtime_proc`. In Phase 1 fork child mode, every terminal-capable `runtime_proc.signal` and `runtime_proc.signal_mask` call checks for a `+1` fork landing, and `write`/`writev`/`send`/`sendmsg` check `__waffle_fork_check_pipe_landing(EPIPE)` (before freeing multi-iovec buffers) via `runtime_proc.signal(0, 4)` to invoke `__waffle_fork_longjmp()`; both pipe and socket `SIGPIPE` (including buffered `sendmsg`) latch the landing and unwind cleanly.
@@ -208,6 +218,11 @@ A `main(int argc, char *argv[])` defined in a static archive is linked, as on Li
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
 
+Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
+as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole
+line or a full buffer. With `_IOFBF`, a failed `assert` loses its message, because `abort` writes out no
+buffers.
+
 Pass `{ profile: true }` to the build helpers and `{ profile: "shared" }` to the linked verifier.
 C and Rust final links select `waffle-process.o` once. Rust disables self-contained libc.
 For Clang links, `tools/waffle-process.cfg` places the object before Rust's explicit libc archive.
@@ -221,3 +236,9 @@ signals, groups, fork, descriptor passing and shared mappings. Compare
 [guest imports](host-abi.md#libc-profile-imports) when rebuilding a program
 against a different sysroot. See [program staging](contributor/program-builds.md)
 for the checks on optimized output.
+
+On Linux, run `bun packages/waffle/tests/pthread-conformance/runner.ts` to compare
+pthreads in Bun, Chromium, Firefox and WebKit with native Linux. The runner builds
+`scripts/signal-locks.c` from the pinned libc source archive. On both the main
+thread and a worker it checks nested handlers, `close`, `dup2`, `dup3`, `errno`
+and a jump out of a handler. The worker also checks cancellation after `close`.

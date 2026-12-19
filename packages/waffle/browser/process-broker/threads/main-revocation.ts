@@ -31,9 +31,9 @@ export function lostImageReleases(host: ImageHost, child: RuntimeChild, tid: num
   )
 }
 
-/** Whether a shared guest epoch has live thread images or a spare-pool membership to stop. */
+/** Whether a shared guest epoch has thread Workers or a spare-pool membership to stop. */
 export function hasThreadStops(shared: SharedGuestImages | undefined): boolean {
-  return shared !== undefined && (shared.threads.size > 0 || shared.releaseSpare !== undefined)
+  return shared !== undefined && (shared.workers.size > 0 || shared.releaseSpare !== undefined)
 }
 
 /**
@@ -52,6 +52,18 @@ export function mainAttachmentDrain(host: ImageHost, child: RuntimeChild): StopD
     }
   }
   return host.processOwnerImageDrain(child.ownerImage, fenced)
+}
+
+/**
+ * Whether `child`'s process has not ended. Its parent can collect it before its last Worker
+ * stopped, and the outcome can't be read after that.
+ */
+export function processRuns(child: RuntimeChild): boolean {
+  try {
+    return readOutcome(child.context.outcome) === null
+  } catch {
+    return false // collected
+  }
 }
 
 /** The revocation state a process image keeps for its main thread's attachments. */

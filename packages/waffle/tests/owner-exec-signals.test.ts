@@ -384,7 +384,7 @@ async function createBrokerFixture(options: BrokerFixtureOptions = {}) {
       cwd: "/",
       fds: [],
     }
-    const completion = client.exec(target.pid, request)
+    const completion = client.exec(target.pid, request, 0)
     const promise = (async () => {
       const record = supervisor.table.require(target.pid)
       for (const data of execNotices) target.worker.onmessage?.({ data } as MessageEvent)

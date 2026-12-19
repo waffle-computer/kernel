@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SOCKET_DROP_SEQUENCE_BYTES } from "../browser/net/socket-drop-fence.js"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   DescriptorTable,
@@ -1217,7 +1217,7 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         .kernelHandle
 
       // 1. Different-OFD replacement of sSrc1 between validation and kernel dup2:
-      //    dup2Sync and placeHandle must fail EBADF (-8) and leave sDst untouched!
+      //    dup2Sync and placeHandle must fail ESTALE (-72) and leave sDst untouched!
       fs.client.dup2Sync(sOther!.fd, sSrc1!.fd)
       expect(() =>
         fs.client.dup2Sync(sSrc1!.fd, sDst!.fd, {
@@ -1232,12 +1232,12 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
           limited: true,
           replaced: dstHandle,
         }),
-      ).toBe(-8)
+      ).toBe(-ESTALE)
       expect(readSharedSlot(slotCells, sDst!.fd)?.endpointId).toBe(963)
       expect(readSharedSlot(slotCells, sDst!.fd)?.slotIncarnation).toBe(sDst!.slotIncarnation)
 
       // 2. Same-OFD replacement of sSrc2 (with identical rights) between validation and kernel dup2:
-      //    dup2Sync and placeHandle must ALSO fail EBADF (-8) and leave sDst untouched!
+      //    dup2Sync and placeHandle must ALSO fail ESTALE (-72) and leave sDst untouched!
       const peer2 = fs.client.dupSync(sSrc2!.fd)
       fs.client.dup2Sync(peer2, sSrc2!.fd)
       expect(readSharedSlot(slotCells, sSrc2!.fd)?.endpointId).toBe(961)
@@ -1249,11 +1249,12 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
           limited: true,
           replaced: dstHandle,
         }),
-      ).toBe(-8)
+      ).toBe(-ESTALE)
       expect(readSharedSlot(slotCells, sDst!.fd)?.endpointId).toBe(963)
       expect(readSharedSlot(slotCells, sDst!.fd)?.slotIncarnation).toBe(sDst!.slotIncarnation)
 
-      // 3. DescriptorTable.dupTo when source races after validation evicts stale source & returns -8.
+      // 3. DescriptorTable.dupTo when source races after validation evicts the stale source and
+      //    places its replacement.
       const baseControl = fs.descriptorControl
       const raceTable = new DescriptorTable()
       let injectRace = false
@@ -1308,9 +1309,9 @@ test("I2: dup2 atomically verifies expectedSrcIncarnation on same-OFD and differ
         () => fs.release(rDstH),
       )
       injectRace = true
-      expect(raceTable.dupTo(rSrcFd, rDstFd, false)).toBe(-8)
+      expect(raceTable.dupTo(rSrcFd, rDstFd, false)).toBe(rDstFd)
       expectRebound(raceTable, rSrcFd, staleSrcInc)
-      expect(readSharedSlot(slotCells, sRaceDst!.fd)?.endpointId).toBe(965)
+      expect(readSharedSlot(slotCells, sRaceDst!.fd)?.endpointId).toBe(966)
 
       raceTable.dispose()
       fs.client.closeFdSync(peer2)
@@ -1676,7 +1677,14 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
         preopen?: string
       }[] = []
       const execResources: unknown[] = []
-      exportExactExecBindings(execPlan.entries, codec, 1, execBindings, execResources)
+      exportExactExecBindings(
+        parentWasi.descriptors,
+        execPlan.entries,
+        codec,
+        1,
+        execBindings,
+        execResources,
+      )
 
       const sourceTransport = {
         ...createWorkerProcessTransport({ identity: allocator.buffer, capacity: 8 }),
@@ -1703,7 +1711,8 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
       expect(await publishAndAwait(exactPlan.request)).toBe(-ProcessErrno.BADF)
       expect(launches.length).toBe(1)
 
-      // 5. Same-OFD dup2 substitution after capture: both exact posix_spawn and exact ExecStaging refuse!
+      // 5. Same-OFD dup2 substitution after capture: exact posix_spawn refuses. An exact exec takes
+      // what each slot holds at its snapshot, so the replaced slots reach the successor.
       const exactPlan2 = ownerClient.ownerRequest(ownerRoot.pid, {
         executable: "/bin/child",
         argv: ["/bin/child"],
@@ -1717,14 +1726,25 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
       const peer2 = parentFs.client.dupSync(s2!.fd)
       parentFs.client.dup2Sync(peer2, s2!.fd)
       expect(await publishAndAwait(exactPlan2.request)).toBe(-ProcessErrno.BADF)
-      const badExecTransport = {
+      const replacedTransport = {
         ...createWorkerProcessTransport({ identity: allocator.buffer, capacity: 8 }),
-        bindings: execBindings,
+        bindings: execBindings.map((binding) => ({ ...binding })),
         exactDescriptors: true,
       }
-      await expect(
-        staging.reserve(badExecTransport, sourceTransport, execResources, () => true),
-      ).rejects.toThrow()
+      const stagedReplaced = await staging.reserve(
+        replacedTransport,
+        sourceTransport,
+        execResources,
+        () => true,
+      )
+      await stagedReplaced.populate()
+      for (const fd of [fd1, fd2]) {
+        const slot = replacedTransport.bindings.find((binding) => binding.fd === fd)
+        expect(slot && isSocketKernelFdToken(replacedTransport.resources[slot.reference])).toBe(
+          true,
+        )
+      }
+      await staging.discard(replacedTransport)
 
       parentFs.client.closeFdSync(peer2)
       parentFs.client.closeFdSync(sSub!.fd)

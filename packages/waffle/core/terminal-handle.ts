@@ -183,6 +183,7 @@ function buildTerminalShell(
   }
 
   let outputController!: ReadableStreamDefaultController<Uint8Array>
+  /** The stream takes nothing more: it ended, its reader cancelled it, or a failed pull errored it. */
   let streamClosed = false
   const outputSink: TerminalOutputSink = {
     enqueue(chunk: Uint8Array): void {
@@ -225,7 +226,12 @@ function buildTerminalShell(
             return
           }
         }
-        await loaded.pullOutput(outputSink)
+        try {
+          await loaded.pullOutput(outputSink)
+        } catch (error) {
+          streamClosed = true
+          throw error
+        }
       },
       cancel() {
         outputCancelled = true
@@ -289,33 +295,32 @@ function buildTerminalShell(
     : undefined
   void readyPromise?.catch(() => {})
 
+  const drainOutput = async (): Promise<void> => {
+    let loaded: RuntimeTerminalBackend
+    try {
+      loaded = backend ?? (await backendPromise)
+    } catch {
+      terminal.close()
+      return
+    }
+    if (closed || init.runtime.disposed) {
+      outputSink.close()
+      terminal.close()
+      return
+    }
+    try {
+      await loaded.closeAndDrain?.(outputSink)
+    } finally {
+      outputSink.close()
+      terminal.close()
+    }
+  }
   const closeAndDrain = (): Promise<void> => {
     if (drainPromise) return drainPromise
     draining = true
     preOpenChunks.length = 0
     preOpenBytes = 0
-    drainPromise = (async () => {
-      let loaded = backend
-      if (!loaded) {
-        try {
-          loaded = await backendPromise
-        } catch {
-          terminal.close()
-          return
-        }
-      }
-      if (closed || init.runtime.disposed) {
-        outputSink.close()
-        terminal.close()
-        return
-      }
-      if (loaded.closeAndDrain) {
-        await loaded.closeAndDrain(outputSink)
-      } else {
-        outputSink.close()
-      }
-      terminal.close()
-    })()
+    drainPromise = drainOutput()
     return drainPromise
   }
 

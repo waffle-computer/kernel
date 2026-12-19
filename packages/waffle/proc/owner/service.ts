@@ -9,7 +9,7 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, imageUsage, publishControllingTty } from "./procfs.js"
+import { bindRootContext, imageCharge, publishControllingTty } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -585,7 +585,7 @@ export class ProcessOwnerService {
       return
     }
     const retire: unknown = message.retire
-    this.sampleProcessUsage(root, message.pid)
+    this.chargeProcessUsage(root, message.pid)
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -659,10 +659,10 @@ export class ProcessOwnerService {
     }
   }
 
-  /** A final report can outrun the doorbell. Sample every image before its row is collectible. */
-  private sampleProcessUsage(root: OwnerRoot, pid: number): void {
+  /** Charge what each stopped image still ran before its row is collectible. */
+  private chargeProcessUsage(root: OwnerRoot, pid: number): void {
     for (const image of this.images.values()) {
-      if (image.root === root && image.handle.pid === pid) image.lane.sampleUsage?.()
+      if (image.root === root && image.handle.pid === pid) image.lane.chargeUsage?.()
     }
   }
 
@@ -696,21 +696,25 @@ export class ProcessOwnerService {
       return
     }
     const root = this.roots.get(message.root)
-    if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root))) {
-      this.refuseImage(message)
-      return
-    }
+    if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root)))
+      return this.refuseBeforeAdoption(message, root)
     const image = this.mainImage(root, message)
     const row = this.liveRow(image)
-    if (message.parkLane && !admitsMainImage(image, row)) {
-      this.refuseImage(message)
-      return
-    }
+    if (message.parkLane && !admitsMainImage(image, row))
+      return this.refuseBeforeAdoption(message, root)
     if (message.ttyTransfers && !adoptImageTtyTransfers(root, image, message.ttyTransfers)) {
       this.refuseImage(message)
       return
     }
     this.installMain(image, message, row)
+  }
+
+  // Posting a main image hands its transfers to the owner. A refused image never gets
+  // a holder to retire. Fork restores keep their transfers with the fork attempt.
+  private refuseBeforeAdoption(message: MainRegistration, root: OwnerRoot | undefined): void {
+    if (root && message.ttyTransfers)
+      for (const id of message.ttyTransfers) root.ttys.releaseTransfer(id)
+    this.refuseImage(message)
   }
 
   private mainImage(root: OwnerRoot, message: MainRegistration, restored = false): OwnerImage {
@@ -763,7 +767,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.sampleUsage = imageUsage(image.handle, message.parkLane)
+      if (row) lane.chargeUsage = imageCharge(image.handle, message.parkLane)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -828,7 +832,7 @@ export class ProcessOwnerService {
       startArg: binding.startArg,
       ...(binding.signals ? { threadSignals: binding.signals } : {}),
     }
-    lane.sampleUsage = imageUsage(main.handle, message.parkLane)
+    lane.chargeUsage = imageCharge(main.handle, message.parkLane)
     addImagePark(main.root, main.handle.pid, park)
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
@@ -1011,8 +1015,8 @@ export class ProcessOwnerService {
     if (image?.retired) return
     const rollback = this.continuations?.retire(key)
     if (image) {
-      image.lane.sampleUsage?.()
-      image.lane.sampleUsage = undefined
+      image.lane.chargeUsage?.()
+      image.lane.chargeUsage = undefined
       image.retired = true
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)

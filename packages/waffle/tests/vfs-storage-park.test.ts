@@ -7,13 +7,21 @@ import {
   type StorageParkPolicy,
 } from "../vfs/ownership/page-lifecycle.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  isDiskfsOpfsExtentName,
+  OpfsIoKind,
+} from "../vfs/diskfs/opfs-layout.js"
+import { EXTENT_SIZE } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
+import { checkDisks } from "../vfs/worker/mounted-disks.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
@@ -191,8 +199,7 @@ async function volumeDirectories(storage: FakeBrowserStorage): Promise<string[]>
   const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
   const names: string[] = []
   if (!disks) return names
-  for await (const [name, entry] of disks.entries())
-    if (entry.kind === "directory") names.push(name)
+  for await (const { name, kind } of disks.values()) if (kind === "directory") names.push(name)
   return names
 }
 
@@ -274,6 +281,70 @@ test("an owner holding the lock at reattach supersedes the parked one", async ()
   expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Superseded])
   await second.fs.writeFile("/still-mine.txt", "second")
   expect(await text(second.fs, "/still-mine.txt")).toBe("second")
+})
+
+test("a storage check changes nothing, fails while parked, and finds storage that is gone", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-check")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  let writes = 0
+  storage.hooks.write = () => void (writes += 1)
+  await fs.host.checkStorage()
+  expect(writes).toBe(0)
+
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  expect(await rejection(fs.host.checkStorage())).toMatchObject({ errno: Errno.EIO })
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  await fs.host.checkStorage()
+  expect(losses).toEqual([])
+
+  storage.opfs.clearBucket()
+  expect(await rejection(fs.host.checkStorage())).toBeInstanceOf(VfsOwnerLostError)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("a check or a park whose read of meta fails once carries on with the storage intact", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-unreadable")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  let failures = 0
+  const failOnce = () => {
+    storage.hooks.onReadFile = (path) => {
+      if (!path.endsWith("/meta")) return
+      storage.hooks.onReadFile = undefined
+      failures += 1
+      throw new DOMException("The file could not be read", "NotReadableError")
+    }
+  }
+
+  failOnce()
+  expect(await rejection(fs.host.checkStorage())).toMatchObject({ errno: Errno.EIO })
+  failOnce()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  page.emit(PageSignal.Visible)
+  await unparked(fs)
+  expect(failures).toBe(2)
+  expect(losses).toEqual([])
+  expect(await text(fs, "/kept.txt")).toBe("kept")
+})
+
+test("a park that finds the storage cleared loses it", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-cleared")
+  await fs.ready()
+  await fs.writeFileDurable("/kept.txt", new TextEncoder().encode("kept"))
+  storage.opfs.clearBucket()
+  page.emit(PageSignal.Hidden)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.opfs.originBroken).toBe(false)
 })
 
 test("a removed workspace directory is storage-lost and nothing is created again", async () => {
@@ -1082,4 +1153,49 @@ test("a page that never parks syncs on hidden and keeps its storage", async () =
   expect(synced).toBe(1)
   expect(fs.state.parked).toBeUndefined()
   expect(diskLocksHeld(storage)).toHaveLength(1)
+})
+
+test("a page that is parking lets go of a clear that waits for its file open", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-stalled-clear")
+  await fs.ready()
+  const opening = Promise.withResolvers<void>()
+  storage.hooks.onGetFile = (path) => {
+    if (!isDiskfsOpfsExtentName(path.slice(path.lastIndexOf("/") + 1))) return
+    storage.opfs.stallClear()
+    opening.resolve()
+  }
+  // More than the one extent a new volume has, so that saving it opens another file.
+  const saving = fs.writeFile("/pending.bin", new Uint8Array(EXTENT_SIZE + 1))
+  void saving.then(() => fs.sync()).catch(() => {})
+  await opening.promise
+  page.emit(PageSignal.Hidden)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+})
+
+test("a park that waits for a commit lets go of a clear that starts meanwhile", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, io, losses } = open(storage, "park-late-clear")
+  await fs.ready()
+  const checked = Promise.withResolvers<void>()
+  const checks = spyOn(OpfsExtentDisk.prototype, "check").mockImplementation(async () =>
+    checked.resolve(),
+  )
+  try {
+    const held = io[0]!.hold(WRITES)
+    void fs.writeFileDurable("/pending.txt", enc.encode("pending")).catch(() => {})
+    await held.entered
+    page.emit(PageSignal.Hidden)
+    await checked.promise
+  } finally {
+    checks.mockRestore()
+  }
+  storage.opfs.stallClear()
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+})
+
+test("a storage check without a mounted volume read nothing, so it fails", async () => {
+  await expect(checkDisks([])).rejects.toThrow("No OPFS volume is mounted")
 })

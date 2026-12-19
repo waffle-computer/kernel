@@ -994,6 +994,11 @@ export class MemoryGroupOwner {
     this.closeWait(member.reply)
   }
 
+  /**
+   * Store first. A member between steps checks the flag before sleeping again. If the notify
+   * lands after that check but before parking, it can sleep for one more step. A single native
+   * wait has no such bound and relies on Worker termination if it misses the notify.
+   */
   private closeWait(cells: Int32Array): void {
     Atomics.store(cells, WAIT_CLOSED, CellFlag.Set)
     for (;;) {
@@ -1005,7 +1010,7 @@ export class MemoryGroupOwner {
       const buffer = this.memory.buffer
       const waitable = width === WAIT32_BYTES || width === WAIT64_BYTES
       if (waitable && addr % width === 0 && addr + width <= buffer.byteLength)
-        Atomics.notify(new Int32Array(buffer), addr / Int32Array.BYTES_PER_ELEMENT, Infinity)
+        Atomics.notify(new Int32Array(buffer, addr, 1), 0, Infinity)
       return
     }
   }

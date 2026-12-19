@@ -51,6 +51,7 @@ import {
 import { decodePathBytes, writePathBytes } from "../../core/path-bytes.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { LaneDescriptors } from "./lane-descriptors.js"
+import { releasesSettled } from "./release-handover.js"
 import type { EndpointRelease, PipeRingBinding, TerminalBinding } from "../kernel/endpoint-holds.js"
 import type { SharedMappingManager } from "../shared/mappings.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
@@ -70,6 +71,7 @@ export interface Phase2DispatchHost {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   readonly sharedMappings?: SharedMappingManager | undefined
   readonly lazyPaths?: LazyPathLookup | undefined
+  readonly downloads?: import("./pending-wait.js").LaneDownloads | undefined
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
   canAdmit(): boolean
@@ -101,7 +103,7 @@ export async function dispatchPhase2Op(
       await handleFstat(host, contextKey, req)
       return true
     case VfsOpcode.DUP2:
-      handleDup2(host, contextKey, req)
+      await handleDup2(host, contextKey, req, signal)
       return true
     case VfsOpcode.ROOT_GRANT:
       handleRootGrant(host, contextKey, Number(req.arg0))
@@ -119,7 +121,7 @@ export async function dispatchPhase2Op(
       handleInstallPipe(host, contextKey, req)
       return true
     case VfsOpcode.CLOSE_MANY:
-      handleCloseMany(host, contextKey, req)
+      await handleCloseMany(host, contextKey, req, signal)
       return true
     case VfsOpcode.RESERVE_FD:
       host.processTable.requireProcess(contextKey).fds.reserveFd(Number(req.arg0))
@@ -196,7 +198,12 @@ function handleSystemInfo(host: Phase2DispatchHost, req: Phase2OpRequest): void 
   host.finishOk(0n, encodeSysinfo(systemLoad(), host.getPayloadView()))
 }
 
-function handleDup2(host: Phase2DispatchHost, contextKey: ContextKey, req: Phase2OpRequest): void {
+async function handleDup2(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  signal: AbortSignal,
+): Promise<void> {
   const proc = host.processTable.requireProcess(contextKey)
   const oldFd = Number(req.arg0)
   const newFd = Number(req.arg1)
@@ -204,7 +211,8 @@ function handleDup2(host: Phase2DispatchHost, contextKey: ContextKey, req: Phase
   let installed = 0
   let length = 0
   // Describing runs inside the scope, so a failure there leaves any decided release to the kernel.
-  const release = proc.fds.releasing((req.flags & Dup2Flag.REPLACED_HELD) !== 0, () => {
+  const replacedHeld = (req.flags & Dup2Flag.REPLACED_HELD) !== 0
+  const { lane, started } = proc.fds.releasing(replacedHeld, () => {
     installed =
       (req.flags & Dup2Flag.PARK) !== 0
         ? proc.fds.park(oldFd, expectedSrcIncarnation)
@@ -212,7 +220,8 @@ function handleDup2(host: Phase2DispatchHost, contextKey: ContextKey, req: Phase
     // The reply carries the new slot's exact grant, so the guest binds it without a second call.
     length = encodeSlotDescription(proc.fds.describe(installed), host.getPayloadView())
   })
-  host.finishReleasing(BigInt(installed), length, release ? [release] : [])
+  if (started.length > 0) await releasesSettled(started, signal)
+  host.finishReleasing(BigInt(installed), length, lane ? [lane] : [])
 }
 
 function dup2Into(
@@ -417,13 +426,14 @@ function handleInstallPipe(
 /**
  * Close each listed slot that still holds its expected incarnation; skip the rest. The reply
  * payload holds one verdict byte per entry: `ReplyFlagBit.RELEASE_HERE` when the lane releases
- * that held entry's ring now.
+ * that held entry's ring now. Every release starts before the one wait for them.
  */
-function handleCloseMany(
+async function handleCloseMany(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
-): void {
+  signal: AbortSignal,
+): Promise<void> {
   const proc = host.processTable.requireProcess(contextKey)
   const slots = decodeSlotCloses(req.payload, Number(BigInt.asUintN(32, req.arg0)))
   const verdicts = host.getPayloadView().subarray(0, slots.length)
@@ -431,22 +441,25 @@ function handleCloseMany(
   let closed = 0
   let failure: unknown
   const releases: EndpointRelease[] = []
+  const started: Promise<void>[] = []
   // Each slot closes on its own, as single closes do: one failure never strands the rest.
   for (let index = 0; index < slots.length; index++) {
     const slot = slots[index]!
     try {
       let current = false
-      const release = proc.fds.releasing(slot.held === true, () => {
+      const left = proc.fds.releasing(slot.held === true, () => {
         current = proc.fds.closeIfCurrent(slot.fd, expectedSlotIncarnation(slot.incarnation))
       })
       if (current) closed++
-      if (!release) continue
+      started.push(...left.started)
+      if (!left.lane) continue
       verdicts[index] = ReplyFlagBit.RELEASE_HERE
-      releases.push(release)
+      releases.push(left.lane)
     } catch (error) {
       failure ??= error
     }
   }
+  if (started.length > 0) await releasesSettled(started, signal)
   if (failure === undefined) {
     host.finishReleasing(BigInt(closed), verdicts.byteLength, releases)
     return
@@ -481,7 +494,8 @@ async function handleFcntlFd(
     return
   }
   if (cmd === FcntlFdCmd.F_GETFD) {
-    host.finishOk(BigInt(proc.fds.getFdFlags(fd)), 0)
+    const flags = proc.fds.getFdFlags(fd, expectedIncarnation, host.descriptors)
+    host.finishOk(BigInt(flags), 0)
     return
   }
   if (cmd === FcntlFdCmd.F_SETFD) {
@@ -737,6 +751,7 @@ export function createPhase2HostAdapter(
   relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
   sharedMappings?: SharedMappingManager,
   lazyPaths?: LazyPathLookup,
+  downloads?: Phase2DispatchHost["downloads"],
 ): Phase2DispatchHost {
   return {
     descriptors,
@@ -745,6 +760,7 @@ export function createPhase2HostAdapter(
     relayEndpoints,
     sharedMappings,
     lazyPaths,
+    downloads,
     canAdmit,
     finishOk,
     finishReleasing,

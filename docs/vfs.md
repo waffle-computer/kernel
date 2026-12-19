@@ -18,7 +18,8 @@ synchronous access handles across volumes.
 | `onStateChange` | Called with `{ status, error?, lockGrantedAt? }`  | None                 |
 
 `"memory"` mounts a tmpfs root that disappears with the runtime. `"opfs"` mounts a persistent
-diskfs root, which stores file data in extents under `<OPFS root>/waffle-disks/<name>/`. If OPFS
+diskfs root, which stores file data in extents in an OPFS directory of its own (see
+[Where the files are](storage.md#where-the-files-are)). If OPFS
 or Web Locks are unavailable or denied, startup fails with `StorageUnavailableError`
 (`STORAGE_UNAVAILABLE`) instead of falling back. Contradictory settings (such as `storage: "memory"`
 with a `diskfs` mount, or `storage: "opfs"` with only `tmpfs` mounts) fail with `VfsError` code
@@ -74,6 +75,58 @@ concurrent `stat`, `open`, `readFile` or `readlink` of the destination sees the 
 one, never `ENOENT`. `replaceSymlink` and file stage commits replace their destination the same
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
+
+## Files awaiting content
+
+When you know a file's size, permissions and SHA-256, you can put it in a directory
+before you have its bytes. Both memory and disk roots support this. The example uses
+a lowercase hexadecimal SHA-256 and a size in bytes.
+
+```ts
+const root = await runtime.filesystem.root("/")
+const serving = runtime.filesystem.servePending(async (file, signal) => {
+  const stage = await root.stageFile()
+  try {
+    const bytes = await download(file.sha256, signal)
+    await stage.write(bytes)
+    await stage.finish()
+    await root.fillPending(file, stage, { durability: "visible" })
+  } catch (error) {
+    await stage.abort()
+    throw error
+  }
+})
+await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
+```
+
+Register one handler per filesystem. Route each request to the root that holds the file.
+Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
+before a guest requests it, pass the result of `await root.stat("tool")` as the first
+argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+
+Creation fails if the name already exists. The file appears immediately in directory
+listings. Its links, mode and times work as usual. Host stat reports `pending: true`
+until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
+handler can inspect the filesystem without waiting for itself.
+
+A guest can check permissions or open a path-only descriptor without fetching the
+file. An ordinary open, an executable launch or truncation to a nonzero size waits
+for content. Concurrent callers share one request across hard links and symlinks.
+The handler gets an abort signal when the last waiter leaves. Append keeps the
+downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
+content immediately.
+
+Filling verifies the size, digest and file identity. It preserves the inode, timestamps
+and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+download leaves the file pending for the next open. Without a handler, or if the
+handler returns without filling the file, the guest gets `EIO`. A handler can throw
+`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+
+For a directory whose entries you don't yet know, use
+`runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
+lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
+on the returned registration. Use pending files for names you already know.
 
 ## Watches
 
@@ -152,8 +205,7 @@ Web Lock on the workspace before mounting it. With `onBusy: "error"`, a held loc
 with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`, startup waits until the owner
 releases it.
 
-A mount checks the two-slot OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`)
-before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
+A mount checks the two-slot OPFS workspace catalog before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
 catalog never issued, or one whose removal has already been recorded, fails with `ENOENT` straight
 away under either `onBusy` setting. A named root outside the catalog is still formatted on first
 open. A removal that lands while the mount waits for the lock is caught by the second check, so
@@ -174,6 +226,21 @@ fail with `EIO` at once, while `list` and `inspect` keep working. Every other re
 page when the kernel worker stranded the workspace, finds it open elsewhere, so `remove` and
 `eraseCorrupt` there fail with `EBUSY`. The volume's share of the runtime OPFS handle budget stays
 reserved until the stranding realm ends.
+
+A stopping worker keeps its volume's share of that budget until its exit is proven. A volume or
+catalog write that needs handles meanwhile, for example one of two `workspaces.create` calls made at
+once, waits up to 20 seconds for handles to come free: from that worker, from a catalog write that
+ends, or from any other volume. It fails with `EMFILE` at once when no handle is on its way back, for
+example because the exit cannot be proven. Stopping its own runtime ends the wait, and so does
+aborting the `workspaces.open`, `import`, `export` or `remove` call that needs the handles.
+
+Such an abort ends only waits, such as those for OPFS handles, for another volume to give handles
+back, or for the workspace catalog's lock, and then rejects the call. A catalog write that has begun
+finishes first, so a `remove` that has marked the workspace deleted, or an `import` that has
+published it, completes as if it was not aborted. An `import` aborted before that deletes its
+unfinished workspace in the background, under the workspace's lock.
+The unfinished workspace is never listed, and if the page closes first, or the deletion fails, the
+next `list` or `create` deletes it.
 
 After a lock handoff, the browser may still be releasing the previous owner's OPFS handles. Each sync
 handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it
@@ -201,9 +268,11 @@ When the budget runs out and every failure was contention, startup fails with `V
 `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and message and the OPFS
 file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
-error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
-fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
-for a site whose OPFS stays broken until the browser restarts.
+error. If the initial OPFS root listing fails with `InvalidStateError`, Waffle compares that root
+with a newly acquired root using `isSameEntry`. A match yields `STORAGE_RESTART_REQUIRED`.
+A stale root, a failed comparison or the same error while opening a child gives an I/O error.
+Retry the whole open to acquire fresh handles. Never clear site data automatically. See
+[storage recovery](troubleshooting.md#vfserror-with-code-storage_restart_required).
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first or parks its hidden page (see
@@ -213,8 +282,13 @@ disposes its runtime first or parks its hidden page (see
 ## Formats
 
 Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
-`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Delete the directory or open a
-different workspace name.
+`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Open it with a runtime
+that understands its format.
+
+This version can open earlier volumes. Its first commit sets the required feature bit
+for pending files, even on a volume with no pending files. Earlier runtimes then refuse
+the volume because they would read missing blocks as zeros. After a crash during a
+fill, reopening finds either the pending file or its complete contents.
 
 The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
 open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an
@@ -252,21 +326,45 @@ asynchronous messages.
 All lanes of a process share its descriptor numbers, but a pipe end lives in the Worker that
 created it, as a ring in shared memory. A lane that installs a pipe end hands the kernel its
 reference to the ring. Another lane of the process, in its own Worker, reads, writes and polls that
-end with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
+end, and counts its unread bytes, with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
 kernel asks the page for that mapping the first time it needs it and drops it once no end it holds
 uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice on its image's
 attachment port, which the image counts before the lane installs an end, so the kernel's request
 can arrive first. The request names the fs context that installed the end, and the page waits for
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
-installer of the root it was attached for. It checks each map the kernel asks for, and the
-kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. A pipe whose notice can no longer arrive
-is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
-reported. The process's last close of an end, from any lane, releases the reference: the
-closing lane releases it itself when it installed the end and no operation is still using it, and
-the kernel releases it otherwise, once those operations finish. A closing lane that goes away before
-it reads the reply leaves the release to the kernel. A process with one lane makes no extra
-request, and the kernel never maps its pipes.
+installer of the root it was attached for. It checks each map and direct release request.
+The kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
+the next end that names the pipe asks again. While a process runs on after one of its threads
+returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
+seconds. If the notice can no longer arrive, a transfer fails with `ENOTSUP` and the page has
+no reference to release. A refused release or a lost page is reported as a fault.
+
+The last close of an end releases the process's reference. The closing lane does this itself
+when it installed the end and no operation is using it. Otherwise the kernel releases the
+reference once those operations finish.
+A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
+with one lane makes no extra request, and the kernel never maps its pipes.
+
+A close, or a `dup2` that replaces an end, returns once the end it closed is released, so every
+thread then sees the end of file, the `EPIPE` or the hangup. For an end the kernel releases, its
+reply waits for that release and for no other: a request that closes several ends starts every
+release and waits once. An end another thread is still using is the exception, as on Linux: that
+call keeps it open, and the close returns at once. The kernel releases the end shortly after that
+call returns, so for a moment a thread can still see it open. A release that fails is reported and
+the close still succeeds. A signal does not end the wait, so a close never fails with `EINTR`. The
+descriptor number is free before the close returns, so a program must never close it twice.
+
+When the page releases an end itself, the kernel acquires no mapping of the pipe. An existing kernel
+mapping keeps the pipe's buffer from [being used again](shared-memory.md) until the kernel drops it.
+
+An embedder that uses the filesystem client directly must not run a lane on the thread that answers
+the kernel's requests, which is the page's. A close there would wait for an answer that only its own
+thread can give.
+
+A terminal's hold belongs to the process, and the closing thread gives it back to the process
+owner itself, whichever thread opened the terminal. When the kernel gives it back instead, for
+example because that thread went away, it sends the release and does not wait for the process
+owner.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues
@@ -313,8 +411,8 @@ references are the FIFO's reader and writer counts, and the node keeps how many 
 writers have ever arrived. A blocking `O_RDONLY` waits until a writer arrives and a blocking
 `O_WRONLY` until a reader does; a reader or writer already open counts, and so does one parked on
 the other side, so an opener that arrives and leaves again still releases it. A handled signal ends
-the wait with `EINTR`, or restarts it when every handler is `SA_RESTART`, unless the partner already
-arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
+the wait with `EINTR`, or restarts it when the first handler that runs is `SA_RESTART`, unless the
+partner already arrived, and a job stop parks the waiting opener until it continues. `O_WRONLY | O_NONBLOCK` with no reader
 fails with `ENXIO` before any pipe is made, `O_RDONLY | O_NONBLOCK` opens alone and polls without a
 hangup until a writer arrives, and `O_RDWR` never waits. Every lane, the opener's included, reaches
 a FIFO end with `ENDPOINT_IO`. When the last end closes the pipe retires, and its unread bytes go
@@ -383,9 +481,10 @@ successor. Spawn, and an exec from a thread that reached the end through the rel
 relayed synthetic file or terminal with `ENOTSUP`. An exact exec carries one the calling thread
 never used: the new image gets its own transfer of a terminal and shares a synthetic file's offset.
 
-If the kernel cannot release a reference it holds, because the page no longer serves the pipe or
-the relay failed to load, the page reports it as a runtime error. A lost filesystem kernel ends
-the processes whose lanes it served, so their rings go with them.
+If the kernel cannot release a reference it holds, because the page could not map the pipe, refused
+it or the relay failed to load, the page reports it as a runtime error. A pipe the page no longer
+has leaves no reference to release. A lost filesystem kernel ends the processes whose lanes it
+served, so their rings go with them.
 
 ## Unit tests without a browser
 

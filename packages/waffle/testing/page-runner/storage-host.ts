@@ -7,8 +7,10 @@ import { storagePolicy } from "./storage-policy.js"
 import { storageBudgets } from "./protocol.js"
 import type { Driver } from "./driver.js"
 import { runPageSuite, type RunOptions, type SuiteAdapter } from "./suite-host.js"
-export function storageInventory(): { backend: "opfs"; label: string; id: string }[] {
-  return opfsStorageTests("/fs-worker.js").map(({ label }) => ({
+export function storageInventory(
+  canClear = false,
+): { backend: "opfs"; label: string; id: string }[] {
+  return opfsStorageTests("/fs-worker.js", undefined, canClear).map(({ label }) => ({
     backend: "opfs" as const,
     label,
     id: `opfs: ${label}`,
@@ -18,7 +20,7 @@ async function storageAssets(): Promise<Record<string, Blob | string>> {
   const root = resolve(import.meta.dir, "..")
   return {
     "/page.js": await browserBundle(join(import.meta.dir, "storage-page.ts")),
-    "/tests.js": await browserBundle(join(root, "storage-browser.ts")),
+    "/storage-browser.js": await browserBundle(join(root, "storage-browser.ts")),
     "/fs-worker.js": await browserBundle(resolve(root, "../browser/fs-worker.ts")),
     "/worker.js": `(${storageWorker.toString()})();`,
   }

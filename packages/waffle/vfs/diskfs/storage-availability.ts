@@ -71,6 +71,61 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
+/**
+ * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
+ * Compare handles only. A second listing can itself go stale and delete the replacement's files.
+ * If the comparison fails, neither diagnose broken storage nor attempt cleanup through this root.
+ */
+export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
+  try {
+    return await root.isSameEntry(await requireOpfsRoot())
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Only the initial listing can report a failure of the current OPFS root. A child lookup may be
+ * using a permanently stale handle. Never replay it or start another election here. The caller
+ * can retry the whole open, which acquires a new root before resolving any children.
+ */
+export async function resolveForOpen<T>(
+  path: string,
+  operation: Promise<T>,
+  initialRoot?: FileSystemDirectoryHandle,
+): Promise<T> {
+  try {
+    return await operation
+  } catch (error) {
+    if (domErrorName(error) !== "InvalidStateError") throw error
+    const detail = storageErrorDetail(error, path)
+    const current = initialRoot && (await isCurrentOpfsRoot(initialRoot))
+    throw new VfsError(
+      current ? VfsErrorCode.StorageRestartRequired : VfsErrorCode.IoError,
+      OPFS_VFS,
+      `OPFS ${path} could not be opened (${detail.name}: ${detail.message})`,
+      { detail },
+    )
+  }
+}
+
+/** An entry of an OPFS directory. */
+export type OpfsEntry = Pick<FileSystemHandle, "kind" | "name">
+
+/**
+ * The listing part of an OPFS directory handle. Not `entries()`, nor the handle's own iterator,
+ * which is the same: WebKit 27.2 can crash the whole page when a Worker stops while it waits for
+ * one of their results, including on a reload or navigation.
+ */
+export interface ListedDirectory {
+  values(): AsyncIterable<OpfsEntry>
+}
+
+/** Every entry of `dir`. */
+export function listed(dir: FileSystemDirectoryHandle): AsyncIterable<OpfsEntry> {
+  return (dir as unknown as ListedDirectory).values()
+}
+
 /** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */
 export function classifySyncAccessHandleError(
   error: unknown,

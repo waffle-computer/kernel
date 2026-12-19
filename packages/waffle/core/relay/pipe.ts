@@ -18,6 +18,8 @@ export interface RelayedPipeWait {
   checkActive(): void
   /** Whether a signal is pending: a blocked transfer then returns `-EINTR`. */
   interrupted(): boolean
+  /** Whether another thread of the program may replace a descriptor during a transfer. */
+  readonly threaded: boolean
 }
 
 /**
@@ -103,6 +105,10 @@ class RelayedPipe implements Stream {
     if (slot) return this.relay.readiness(slot)
     return { readable: false, writable: false, hangup: false, error: EBADF }
   }
+  unreadBytes(): number {
+    const slot = this.slot()
+    return slot ? this.relay.unreadBytes(slot) : -EBADF
+  }
   private block(transfer: (slot: RelaySlot) => number | undefined): number {
     for (;;) {
       const observed = atomicsLoad(this.wait.wake, 0)
@@ -111,7 +117,7 @@ class RelayedPipe implements Stream {
       if (!slot) return -EBADF
       const result = transfer(slot)
       if (result !== undefined) return result
-      // Only ENDPOINT_IO asks us to sleep. CallScope keeps this call on the kernel's
+      // We sleep only once the kernel has the call. CallScope keeps this call on the kernel's
       // borrowed description until it returns, even if another lane replaces the fd.
       if (this.wait.interrupted()) return -EINTR
       if (this.directoryWake) atomicsWait(this.wait.wake, 0, observed)

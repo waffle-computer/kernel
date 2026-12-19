@@ -4,7 +4,7 @@ export const GPU_LIMITS = Object.freeze({
   serviceBytes: 64 * 1024 * 1024,
   copyBytes: 64 * 1024,
   pending: 64,
-  handles: 4096,
+  handles: 16_384,
   decodeValues: 65536,
 })
 
@@ -22,6 +22,10 @@ export type ConnectionState =
     }
 
 export const NO_PRESENT_TICKET = 0
+
+/** Whether a frame waits for the one before it, or may replace it. */
+export const PresentMode = Object.freeze({ fifo: "fifo", mailbox: "mailbox" })
+export type PresentMode = (typeof PresentMode)[keyof typeof PresentMode]
 
 export class GpuProtocolError extends Error {}
 export class GpuResourceError extends Error {}

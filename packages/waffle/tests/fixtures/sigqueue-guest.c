@@ -1,5 +1,6 @@
 // sigqueue through a compiled C guest. The raw siginfo record carries the sender's pid and uid
 // and the value to sigtimedwait and to an SA_SIGINFO handler; signalfd carries them too.
+// The guest fills its stack with nonzero bytes first, so a word libc reads but nobody wrote shows.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -21,8 +22,15 @@
 #define SIGNALFD_VALUE 0x55aa
 #define HANDLER_VALUE 77
 #define CHILD_VALUE 9
+#define DIRTY_STACK_BYTES 4096
+#define DIRTY_BYTE 0xa5
 
 extern char **environ;
+
+__attribute__((noinline)) static void dirty_stack(void) {
+  volatile unsigned char bytes[DIRTY_STACK_BYTES];
+  for (int i = 0; i < DIRTY_STACK_BYTES; i++) bytes[i] = DIRTY_BYTE;
+}
 
 static void fail(const char *expr, int line) {
   fprintf(stderr, "FAIL line %d: %s (errno=%d)\n", line, expr, errno);
@@ -52,7 +60,8 @@ static void block_only(int sig, sigset_t *set) {
 static siginfo_t take_now(const sigset_t *set, int expected) {
   static const struct timespec zero = {0, 0};
   siginfo_t info;
-  memset(&info, 0, sizeof info);
+  memset(&info, DIRTY_BYTE, sizeof info);
+  dirty_stack();
   CHECK(sigtimedwait(set, &info, &zero) == expected);
   return info;
 }
@@ -83,7 +92,7 @@ static void check_sigtimedwait(void) {
   siginfo_t info = take_now(&set, SIGUSR1);
   CHECK(info.si_code == SI_QUEUE && info.si_pid == getpid() && info.si_int == FIRST_VALUE);
   CHECK(info.si_uid == getuid());
-  printf("sigtimedwait: code=SI_QUEUE pid=self uid=self value=%#x\n", info.si_int);
+  printf("sigtimedwait: code=SI_QUEUE pid=self value=%#x\n", info.si_int);
 
   CHECK(queue_signal(getpid(), SIGUSR1, FIRST_VALUE) == 0);
   CHECK(queue_signal(getpid(), SIGUSR1, SECOND_VALUE) == 0);
@@ -166,11 +175,12 @@ static void check_handler(void) {
   action.sa_flags = SA_SIGINFO;
   CHECK(sigemptyset(&action.sa_mask) == 0);
   CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+  dirty_stack();
   CHECK(queue_signal(getpid(), SIGUSR1, HANDLER_VALUE) == 0);
   CHECK(handled_code == SI_QUEUE && handled_pid == getpid());
   CHECK(handled_uid == (sig_atomic_t)getuid() && handled_value == HANDLER_VALUE);
   CHECK(signal(SIGUSR1, SIG_DFL) != SIG_ERR);
-  printf("handler: code=SI_QUEUE pid=self uid=self value=%d\n", HANDLER_VALUE);
+  printf("handler: code=SI_QUEUE pid=self value=%d\n", HANDLER_VALUE);
 }
 
 static int run_child(void) {

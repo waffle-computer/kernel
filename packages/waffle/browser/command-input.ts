@@ -1,11 +1,11 @@
 import { PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 import { ProcessError } from "../proc/types.js"
-import { yieldTask } from "./yield-task.js"
+import { yieldTask } from "../proc/supervisor/task-turn.js"
 
 const BATCH = 32
 
 export class CommandInput {
-  private reader?: ReadableStreamDefaultReader<Uint8Array>
+  private readonly reader?: ReadableStreamDefaultReader<Uint8Array>
   private closed = false
   private readonly joined: Promise<void>
 
@@ -20,7 +20,7 @@ export class CommandInput {
         .catch((error) => {
           if (!this.closed) fail(error)
         })
-        .finally(() => this.close(false)),
+        .finally(() => this.close()),
       writer.waitReaderHangup().then(() => this.close()),
     ]).then(() => {})
     void this.joined.catch(fail)
@@ -31,26 +31,19 @@ export class CommandInput {
     return this.joined
   }
 
-  private close(cancel = true): void {
+  private close(): void {
     if (this.closed) return
     this.closed = true
-    const reader = this.reader
-    this.reader = undefined
     this.writer.close()
-    if (!reader) return
-    const stream = this.stream
-    reader.releaseLock()
-    if (cancel && stream) void stream.cancel().catch(() => {})
+    // The stream stays locked, so only its reader can cancel it. A finished source ignores this.
+    void this.reader?.cancel().catch(() => {})
   }
-
-  private stream?: ReadableStream<Uint8Array>
 
   private async pump(source: Uint8Array | ReadableStream<Uint8Array>): Promise<void> {
     if (source instanceof Uint8Array) {
       await this.write(source)
       return
     }
-    this.stream = source
     let chunks = 0
     while (this.reader && !this.closed) {
       const next = await this.reader.read()
@@ -64,7 +57,8 @@ export class CommandInput {
 
   private async write(bytes: Uint8Array): Promise<void> {
     let offset = 0,
-      writes = 0
+      writes = 0,
+      waited = false
     while (!this.closed && offset < bytes.length) {
       const accepted = this.writer.tryWrite([bytes.subarray(offset)])
       if (accepted === -PipeErrno.PIPE) {
@@ -72,9 +66,13 @@ export class CommandInput {
         return
       }
       if (accepted === -PipeErrno.AGAIN) {
+        // Refused again right after the wait: only a task, not a promise job, lets timers run.
+        if (waited) await yieldTask()
         await this.writer.waitWritable()
+        waited = true
         continue
       }
+      waited = false
       if (accepted <= 0) throw new ProcessError(-accepted, "Command stdin write failed")
       offset += accepted
       if (++writes % BATCH === 0) await yieldTask()

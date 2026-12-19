@@ -20,6 +20,10 @@ function servedPipe() {
   const emit: KernelEventSink = (event) => {
     if (event.type === PipeRingEventType.REQUEST)
       page.answered(event.request, { ok: true, value: pipe.sharedHandle() })
+    if (event.type === PipeRingEventType.RELEASE_END) {
+      pipe.release(event.reservation)
+      page.answered(event.request, { ok: true, value: true })
+    }
     if (event.type === PipeRingEventType.FAULT) faults.push(event.message)
   }
   const page = new PageRequests(() => emit)

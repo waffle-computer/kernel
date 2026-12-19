@@ -1,3 +1,5 @@
+import { exitReason } from "../../core/control/guest-exit.js"
+
 type ValueType = "i32" | "i64"
 interface ImportSignature {
   readonly name: string
@@ -67,6 +69,15 @@ export function guestModule(
     ),
   )
 }
+/** Run `call` into a guest. An exit the guest took leaves as its reason, as in the runtime. */
+export function callGuest<T>(call: () => T): T {
+  try {
+    return call()
+  } catch (error) {
+    throw exitReason(error)
+  }
+}
+
 export function guestFunction(
   instance: WebAssembly.Instance,
   name: string,
@@ -74,7 +85,7 @@ export function guestFunction(
   const value = instance.exports[name]
   if (typeof value !== "function") throw new Error(`missing Wasm export ${name}`)
   return (...args) => {
-    const result: unknown = value(...args)
+    const result: unknown = callGuest(() => value(...args))
     if (typeof result !== "number") throw new Error(`invalid Wasm return from ${name}`)
     return result
   }

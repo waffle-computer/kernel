@@ -76,19 +76,25 @@ a private connection on first use. A shell can pass eligibility to a child
 without opening a GPU connection itself. Exec retires the previous image's
 connection. Revoking the session closes its ports.
 
-A registered program that links WebGPU also runs without a session, so one binary can serve
+A program that links WebGPU also runs without a session, so one binary can serve
 both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
 
 1. In the window manager, call `const binding = await client.bind(surface, 1)`.
    Give the guest `binding.id` for its connection. Use a positive resize
    generation and `await binding.dispose()` before rebinding after a resize.
-2. Each surface has one frame credit. While a frame is pending, acquisition
+2. A surface configured with `fifo` holds one frame. While it is pending, acquisition
    returns `timeout`. Release that result handle and retry on `frame-credit`.
+   With `mailbox`, a newer frame replaces the one that waits instead, and `timeout` only comes
+   while 64 earlier frames still owe their `frame-credit`.
    Other surfaces can continue.
 3. For a positive present ticket, call `await binding.commit(ticket)` to
    publish the image or `await binding.abandon(ticket)` to discard it.
-   Commit resolves after publication. A zero ticket needs no action.
-   Publication or cancellation frees the slot.
+   Commit resolves after publication. With `mailbox` it also resolves once the frame was replaced,
+   or is valid and a newer one was presented after it.
+   Commit or abandon every positive ticket. A zero ticket needs no action.
+   If you wait for each commit before sending the next, commit in presentation order.
+   On a hidden page the newest commit can wait for a frame tick and block older tickets
+   from returning their credits.
 
 A host managing connections directly can use
 `display.grant({ surfaces, gpu: true })`. To add a window on an open

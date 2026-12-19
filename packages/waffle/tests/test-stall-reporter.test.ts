@@ -36,7 +36,7 @@ function start(
   fixture: string,
   stallSeconds: string,
   path = process.env.PATH,
-  extra: Record<string, string> = {},
+  extra: Record<string, string | undefined> = {},
 ) {
   const root = scratchDir("stall-reporter-test-")
   const temp = join(root, "tmp")
@@ -125,6 +125,21 @@ test("a run that passes keeps its exit code and retires the children its tests l
   if (!linux) return
   expect(reported.marked()).toEqual([])
   expect(readdirSync(reported.temp)).toEqual([])
+}, 60_000)
+
+test("a test slower than Bun's default limit passes", async () => {
+  const reported = start("stall-slow.fixture.ts", "300")
+  expect(await reported.run.exited).toBe(0)
+  expect(await reported.output()).toContain("1 pass")
+}, 60_000)
+
+test("the Bun processes a test starts collect with one marker", async () => {
+  // This suite may itself run with the setting, so clear it for the run under test.
+  const reported = start("gc-marker.fixture.ts", "300", process.env.PATH, {
+    BUN_JSC_numberOfGCMarkers: undefined,
+  })
+  expect(await reported.run.exited).toBe(0)
+  expect(await reported.output()).toContain("1 pass")
 }, 60_000)
 
 test.skipIf(!linux)(

@@ -16,6 +16,7 @@ import {
   allocateDescriptionId,
   type AnonPipeOfdRegistry,
   type DescriptorBorrow,
+  dropEntries,
   ProcessFdTable,
   type ProcessFdEntry,
   type LastRefDrop,
@@ -24,7 +25,14 @@ import {
 import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
-import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
+import {
+  ExecReservation,
+  placeSurvivors,
+  type ExecSelection,
+  type ExecSnapshot,
+} from "./exec-successor.js"
+import { requireServed } from "./endpoint-holds.js"
+import type { ProcessSemaphores } from "../shared/process-semaphores.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
 import type { PinWordRegistry, SharedSlotTableWriter } from "./slot-table.js"
@@ -115,6 +123,8 @@ export interface FsContext {
   cwdRef: RetainedDirRef | undefined
   cwdGeneration: number
   readonly fds: ProcessFdTable
+  /** The named semaphores the process has open. An exec successor starts without them. */
+  semaphores?: ProcessSemaphores | undefined
   readonly threadCancels: Map<number, Set<() => void>>
   alive: boolean
   /** Descriptor holds remain provisional until `publishProcess`, even after exec handover. */
@@ -257,6 +267,7 @@ export class FsContextTable {
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
     this.stageOpen = {
+      openWithContent: options?.openWithContent,
       table: this,
       engine,
       ofdOwner: {
@@ -441,13 +452,14 @@ export class FsContextTable {
     const previous = child.cwdRef
     child.cwdRef = source.cwdRef ? this.engine.cloneRetainedDirectory(source.cwdRef) : undefined
     child.cwdGeneration++
-    await Promise.all([
-      source.fds.inheritHolds(child.fds, child.taskPid),
+    const [left] = await Promise.all([
+      this.leaveOutUnserved(source, child),
       this.releaseCwdSnapshot(previous),
     ])
     const stagedCwd = await this.reconstructCwd(contextKey)
+    if (!child.alive) throw new VfsErrnoError(Errno.ESRCH, "Exec reservation retired")
     child.exec = { source }
-    return { slots, stagedCwd }
+    return { slots: placeSurvivors(child.fds, slots, left), stagedCwd }
   }
 
   /**
@@ -514,9 +526,11 @@ export class FsContextTable {
     child: FsContext,
     keep?: readonly number[],
     fork = false,
+    snapshot = false,
   ): Promise<void> {
     try {
-      await source.fds.inheritHolds(child.fds, child.taskPid, keep)
+      if (snapshot) await this.leaveOutUnserved(source, child)
+      else requireServed(await source.fds.inheritHolds(child.fds, child.taskPid, keep))
       if (!child.alive) {
         throw new VfsErrnoError(Errno.ESRCH, `Process ${child.contextKey} retired during staging`)
       }
@@ -524,6 +538,20 @@ export class FsContextTable {
       child.fds.retireHolds()
       return rejectStage(err, this.retireContext(child.contextKey), fork)
     }
+  }
+
+  /**
+   * `inheritHolds` for a copy of the whole table. A pipe that nothing serves is left out: no realm
+   * has its memory any more (`ProcessFdTable.inheritHolds`). Returns the numbers left out.
+   */
+  private async leaveOutUnserved(
+    source: FsContext,
+    child: FsContext,
+  ): Promise<ReadonlySet<number>> {
+    const unserved = await source.fds.inheritHolds(child.fds, child.taskPid)
+    const left = child.fds.detachDescriptions(unserved)
+    await child.fds.releaseDetachedEntries(left)
+    return new Set(left.map((entry) => entry.fd))
   }
 
   /**
@@ -615,6 +643,7 @@ export class FsContextTable {
         childFds,
         parent.contextKey,
       )
+      if (fork) staged.semaphores = parent.semaphores?.clone()
       staged.pendingPort = req.port
     } catch (err) {
       const cleanup = joinReleases([this.releaseCwdSnapshot(childCwd), childFds.retireContext()])
@@ -693,7 +722,7 @@ export class FsContextTable {
             childFds,
             parent.contextKey,
           ),
-        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true),
+        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true, true),
         readTtyFlags: (staged) => this.readStagedTtyFlags(staged),
         reconstructCwd: (staged) => this.reconstructStagedCwd(staged),
         retireContext: (key) => this.retireContext(key),
@@ -846,6 +875,7 @@ export class FsContextTable {
         childFds,
         parentContextKey,
       )
+      child.semaphores = parent.semaphores?.clone()
       child.pendingPort = authorityTag
     } catch (err) {
       if (childCwd) void this.engine.releaseRetainedDirectory(childCwd).catch(() => {})
@@ -1489,6 +1519,7 @@ export class FsContextTable {
             releaseCloexecLocks,
             explicitEntries: options?.explicitEntries,
           })
+    const semaphoresReleased = proc.semaphores?.release()
     this.onContextRetired?.(contextKey)
     for (const listener of Array.from(this.exitListeners)) {
       listener(contextKey, proc.incarnation)
@@ -1500,9 +1531,8 @@ export class FsContextTable {
     const cwdRef = proc.cwdRef
     proc.cwdRef = undefined
     if (cwdRef) await this.engine.releaseRetainedDirectory(cwdRef).catch(() => {})
-    for (const entry of detachedFds) {
-      await entry.ofd.drop()
-    }
+    await semaphoresReleased?.catch(() => {})
+    await dropEntries(detachedFds)
     // Descriptors closed before the release still reclaim their descriptions; the tombstone
     // resolves only after those finish, and their failures fail the release.
     let reclaimFailure: { readonly error: unknown } | undefined

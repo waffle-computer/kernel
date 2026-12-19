@@ -117,12 +117,30 @@ export function workerProcessPipeRegistry(
 /** The `type` of every message a guest Worker sends its page for a process operation. */
 export const WORKER_PROCESS_MESSAGE = "runtime-proc"
 
+/** A message that only says the sender let go of something it asked for. Nothing answers it. */
+export type WorkerProcessNotice = Extract<
+  WorkerProcessMessage,
+  {
+    operation:
+      | typeof ProcOperation.EXEC_ACCESS_CANCEL
+      | typeof ProcOperation.EXEC_WITHDRAW
+      | typeof ProcOperation.EXEC_ABANDON
+  }
+>
+
+type BodyOf<Message> = Message extends unknown ? Omit<Message, "type" | "transport"> : never
+export type WorkerProcessNoticeBody = BodyOf<WorkerProcessNotice>
+
 export type WorkerProcessMessage =
   | {
       type: typeof WORKER_PROCESS_MESSAGE
       operation: typeof ProcOperation.EXEC
       transport: WorkerProcessTransport
       request: ExecRequest
+      /** The calling thread's CPU time, left to the new program only by the exec that wins. */
+      threadCpuMicros: number
+      /** The calling thread's number for this call. Every attempt of the call carries it. */
+      call: number
       completion: SharedArrayBuffer
     }
   | {
@@ -154,6 +172,22 @@ export type WorkerProcessMessage =
       type: typeof WORKER_PROCESS_MESSAGE
       operation: typeof ProcOperation.EXEC_ACCESS_CANCEL
       transport: WorkerProcessTransport
+    }
+  | {
+      type: typeof WORKER_PROCESS_MESSAGE
+      /**
+       * Roll back the exec whose completion the sender cancelled. The call usually asks again, so it
+       * keeps its download.
+       */
+      operation: typeof ProcOperation.EXEC_WITHDRAW
+      transport: WorkerProcessTransport
+    }
+  | {
+      type: typeof WORKER_PROCESS_MESSAGE
+      /** A call that was withdrawn returned: let the download it kept go. */
+      operation: typeof ProcOperation.EXEC_ABANDON
+      transport: WorkerProcessTransport
+      call: number
     }
   | {
       type: typeof WORKER_PROCESS_MESSAGE

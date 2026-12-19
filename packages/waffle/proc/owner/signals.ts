@@ -69,7 +69,13 @@ import {
   isProtectedInit,
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
-import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
+import {
+  isChildClaim,
+  SiCode,
+  type ClaimedSignalInfo,
+  type ClaimedQueuedValue,
+} from "./timer-codec.js"
+import { holdStoppedDefault } from "./thread-signals/shared.ts"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import { ProcessSet } from "./thread-signals/store.ts"
 import {
@@ -359,6 +365,10 @@ function deliverOne(
   }
   const { transport, primary } = transportWithPark(root, target)
   try {
+    if (holdStoppedDefault(root, target, signal)) {
+      root.onSignalPublished?.(target.pid, signal)
+      return { action: SignalAction.BLOCKED, outcome: null }
+    }
     const result = requestSignal(transport, signal, localSignal)
     if (
       result.action === SignalAction.DEFAULT ||
@@ -1146,7 +1156,8 @@ function recordForStandardSignal(signal: number, sigchldInfoWord: bigint): Signa
   }
 }
 
-function recordForQueuedSignal(signal: number, queued: ClaimedQueuedSignal): SignalfdRecord {
+function recordForQueuedSignal(signal: number, queued: ClaimedSignalInfo): SignalfdRecord {
+  if (isChildClaim(queued)) return { signo: signal, ...queued }
   if (queued.code !== SiCode.SI_TIMER) {
     return {
       signo: signal,
@@ -1236,6 +1247,7 @@ export function serveClaimSignalfd(
       activeMask,
       selfRow.signals.interrupt,
       selfRow.signals.sigchldInfo,
+      pending !== undefined,
     )
     if (claimed.signal === 0) break
     if (claimed.source === PendingSource.STANDARD) {

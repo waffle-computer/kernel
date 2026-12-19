@@ -2,28 +2,72 @@ import assert from "node:assert/strict"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
+  wasiSjljCompileFlags,
+  wasiSjljLinkFlags,
   WASI_THREADS_TARGET,
 } from "../../../../tools/program-build-tools.ts"
+import { readWasiLibcSource } from "../../../../tools/wasi-libc-install.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
-import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
+import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
+import { busyPage, signalLocks } from "./page.js"
 
 const singleton = "exit-only"
 const explicitExit = "exit"
 const threadExec = "exec"
 const signalWait = "sigwait"
 const maskedWait = "maskwait"
-/** Programs that call `pthread_exit` link libc's unwinding. */
-const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait]
+/** Programs that call `pthread_exit` or `siglongjmp` link libc's unwinding. */
+const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait, signalLocks]
 const cancelProbe = "cancel"
+const blockedWrites = "writes"
+const writeHandlers = "write-handlers"
+/** Programs that use Unix sockets. */
+const sockets: readonly string[] = [cancelProbe, blockedWrites, writeHandlers]
 // Copied Open POSIX Test Suite programs, named posix-<interface>-<test>.
 const openPosix = join(import.meta.dir, "vendor", "open-posix")
+/** The pinned libc's own program for signals that arrive while it holds a lock. */
+const signalLocksSource = `scripts/${signalLocks}.c`
+/** It jumps out of a handler, and wraps the host call to place a signal inside `close`. */
+const signalLocksFlags: readonly string[] = Array.from<string>(wasiSjljCompileFlags).concat(
+  wasiSjljLinkFlags,
+  "-Wl,--wrap=__wasi_fd_close",
+)
+const MIB = 1024 * 1024
+/** Programs that use a named semaphore, by the call they test. */
+const semaphoreTests: Readonly<Record<string, readonly string[]>> = {
+  close: ["1-1", "2-1", "3-1", "3-2"],
+  getvalue: ["1-1", "2-1", "4-1", "5-1"],
+  open: ["1-1", "1-2", "1-3", "1-4", "2-1", "2-2", "3-1", "4-1", "5-1", "6-1", "10-1", "15-1"],
+  post: ["1-1", "1-2", "2-1", "4-1", "5-1", "6-1"],
+  unlink: ["1-1", "2-1", "5-1", "6-1", "7-1", "9-1"],
+  wait: ["1-1", "1-2", "3-1", "5-1", "11-1", "12-1"],
+}
+const semaphorePrograms = Object.entries(semaphoreTests).flatMap(([call, tests]) =>
+  tests.map((test) => `posix-sem-${call}-${test}`),
+)
+const threadedSemaphorePrograms: readonly string[] = [
+  "posix-sem-unlink-7-1",
+  "posix-sem-unlink-9-1",
+]
+const unthreaded: ReadonlySet<string> = new Set(
+  [singleton, writeHandlers, "posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].concat(
+    semaphorePrograms.filter((program) => !threadedSemaphorePrograms.includes(program)),
+  ),
+)
+/** What a program with threads declares; the runtime lowers it to its own limit for them. */
+const THREADED_MAX_MEMORY = 1024 * MIB
+/**
+ * The page charges a program's whole maximum until the engine collects its memory, and a program
+ * without threads gets no lower limit. Many short ones in a row must fit the page's budget.
+ */
+const UNTHREADED_MAX_MEMORY = 4 * MIB
 // Canceled threads end by unwinding, so these programs carry the exception tag.
 const cancelCases = {
   slots: { joined: 0, detached: 0, reaped: 0, pair: 0, canceled: 0 },
@@ -40,6 +84,9 @@ const cancelCases = {
     main: 0,
     "main-sigwait": 0,
   },
+  [blockedWrites]: { pipe: 0, fifo: 0, unix: 0, pty: 0 },
+  nowait: { signal: 0, cancel: 0, stop: 0, answers: 0 },
+  "named-semaphores": { api: 0, signals: 0, cancel: 0, processes: 0, contend: 0 },
   // pthread_cancel 3-1 needs SCHED_FIFO, and pthread_setcanceltype 1-1 cancels an asynchronous
   // thread blocked in pthread_mutex_lock, which is not a cancellation point: asynchronous
   // cancellation acts only at points.
@@ -62,6 +109,7 @@ const cancelCases = {
 } as const
 const cases = {
   [singleton]: { cleanup: 0 },
+  [writeHandlers]: { own: 0, received: 0 },
   [explicitExit]: {
     values: 0,
     handlers: 0,
@@ -73,19 +121,73 @@ const cases = {
     kill: 0,
     resume: 0,
     default: 0,
+    signaled: 0,
+    "exit-ppoll": 41,
+    "exit-read": 41,
+    "exit-sem_wait": 41,
     caught: 0,
     pending: 0,
     canceled: 0,
     worker: 0,
     race: 0,
   },
-  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, raised: 0 },
+  [threadExec]: { mask: 0, left: 0, pending: 0, actions: 0, due: 0, refused: 0, raised: 0 },
   [signalWait]: { wait: 0 },
   [maskedWait]: { ppoll: 0 },
-  sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
-  io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
+  [signalLocks]: { main: 0, worker: 0 },
+  cpu: {
+    idle: 0,
+    busy: 0,
+    children: 0,
+    paused: 0,
+    killed: 0,
+    handler: 0,
+    exec: 0,
+    "exec-thread": 0,
+  },
+  sync: { locks: 0, conditions: 0, storage: 0, detach: 0, succeed: 0 },
+  io: {
+    pipe: 0,
+    leave: 0,
+    nonblock: 0,
+    pipe2: 0,
+    replace: 0,
+    offsets: 0,
+    append: 0,
+  },
+  pipes: {
+    loop: 0,
+    "at-once": 0,
+    leftover: 0,
+    watched: 0,
+    children: 0,
+    killed: 0,
+    blocked: 0,
+    [busyPage]: 0,
+  },
   process: { spawn: 0, exit: 31, _exit: 32 },
-  signals: { any: 0, unblock: 0, wait: 0, raise: 0 },
+  "descriptor-races": { refused: 0, exec: 0 },
+  signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
+  restart: {
+    "read-usr1": 0,
+    "read-usr2": 0,
+    "write-usr1": 0,
+    "write-usr2": 0,
+    "ppoll-usr1": 0,
+    "ppoll-usr2": 0,
+  },
+  "interrupted-waits": {
+    interrupt: 0,
+    restart: 0,
+    ignored: 0,
+    post: 0,
+    nested: 0,
+    pending: 0,
+    inner: 0,
+    busy: 0,
+    objects: 0,
+    race: 0,
+  },
   kill: {
     self: 0,
     sibling: 0,
@@ -98,6 +200,20 @@ const cases = {
     mask: 0,
     wait: 0,
   },
+  priority: { process: 0, main: 0, secondary: 0, mixed: 0 },
+  "priority-exec": {
+    main: 0,
+    secondary: 0,
+    process: 0,
+    same: 0,
+    consumed: 0,
+    refused: 0,
+    late: 0,
+    "resend-before": 0,
+    "resend-after": 0,
+    peer: 0,
+  },
+  "priority-child": { wait: 0, fd: 0, handler: 0 },
   pending: {
     separate: 0,
     shared: 0,
@@ -118,14 +234,38 @@ const cases = {
   // Only checks that an invalid state is rejected, so it never unwinds.
   "posix-setcancelstate-3-1": { run: 0 },
   ...cancelCases,
+  ...Object.fromEntries(semaphorePrograms.map((program) => [program, { run: 0 }])),
 } as const
 
 type Oracle = { mode: string; code: number; stdout: number[] }
 export type Fixture = { program: string; wasm: Uint8Array<ArrayBuffer>; oracle: Oracle[] }
 
+// These five Linux oracles name their semaphore after the test and the native process ID.
+const namedOracles = new Set([
+  "posix-sem-close-3-2",
+  "posix-sem-open-15-1",
+  "posix-sem-unlink-6-1",
+  "posix-sem-unlink-7-1",
+  "posix-sem-unlink-9-1",
+])
+
+export async function oracleResult(program: string, child: OwnedCommand) {
+  // Only a settled command proves retirement. A failed cleanup must leave live resources alone.
+  const result = await child.result
+  if (
+    process.platform === "linux" &&
+    namedOracles.has(program) &&
+    (result.stopped || result.exitCode !== 0)
+  ) {
+    const name = program.slice("posix-".length).replaceAll("-", "_")
+    rmSync(`/dev/shm/sem.${name}_${child.pid}`, { force: true })
+  }
+  return result
+}
+
 async function invoke(command: string[], cwd: string, code: number, signal: AbortSignal) {
   const stdout: number[] = []
-  const result = await startOwned(command, {
+  const child = startOwned(command, {
     cwd,
     env: cThreadCompilerEnvironment(process.env),
     signal,
@@ -134,7 +274,8 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
       for (const byte of chunk) stdout.push(byte)
     },
     timeoutMs: 60_000,
-  }).result
+  })
+  const result = await oracleResult(basename(command[0]!), child)
   if (result.stopped || result.exitCode !== code)
     throw new Error(
       `${command.join(" ")} expected ${code}, got ${result.exitCode}\n${new TextDecoder().decode(Uint8Array.from(stdout))}${result.stderr}`,
@@ -144,9 +285,7 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
 
 function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
   const module = new WebAssembly.Module(wasm)
-  const threaded =
-    program !== singleton &&
-    !["posix-kill-2-1", "posix-kill-3-1", "posix-kill-7-1"].includes(program)
+  const threaded = !unthreaded.has(program)
   const spawn = WebAssembly.Module.imports(module).some(
     (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
   )
@@ -163,16 +302,25 @@ function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
     )
 }
 
+function sourceDirectory(program: string, scratch: string) {
+  if (program === signalLocks) return scratch
+  return program.startsWith("posix-") ? openPosix : import.meta.dir
+}
+
 async function compile(directory: string, signal: AbortSignal) {
   const target = WASI_THREADS_TARGET
   const waffle = resolve(import.meta.dir, "../..")
   const { path: sysroot } =
     developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
   const config = wasiBuildConfiguration({ root: resolve(waffle, "../.."), waffle, target, sysroot })
+  writeFileSync(
+    join(directory, signalLocks + ".c"),
+    await readWasiLibcSource(waffle, signalLocksSource),
+  )
   const fixtures: Fixture[] = []
   for (const [program, modes] of Object.entries(cases)) {
     const posix = program.startsWith("posix-")
-    const input = join(posix ? openPosix : import.meta.dir, program + ".c")
+    const input = join(sourceDirectory(program, directory), program + ".c")
     const flags = posix
       ? ["-O2", "-pthread", "-std=gnu99", "-w", "-DVERBOSE=0", input]
       : [
@@ -184,11 +332,10 @@ async function compile(directory: string, signal: AbortSignal) {
           input,
         ]
     const wasmPath = program + ".wasm"
-    // The cancel probe waits in Unix socket calls too.
-    const objects =
-      program === cancelProbe
-        ? [config.processObject, config.socketsObject]
-        : [config.processObject]
+    const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
+    const objects = sockets.includes(program)
+      ? [config.processObject, config.socketsObject]
+      : [config.processObject]
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
     // Keep the fixture raw even when Clang finds Binaryen on PATH.
     await invoke(
@@ -198,9 +345,10 @@ async function compile(directory: string, signal: AbortSignal) {
           "--no-wasm-opt",
           "-Wl,--import-memory",
           "-Wl,--shared-memory",
-          "-Wl,--max-memory=1073741824",
+          `-Wl,--max-memory=${maximum}`,
         ],
         objects,
+        program === signalLocks ? signalLocksFlags : [],
         ["-o", wasmPath],
       ),
       directory,
@@ -225,6 +373,14 @@ async function compile(directory: string, signal: AbortSignal) {
         mode: "committed",
         code: 0,
         stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+      })
+    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
+    // mode never ends. musl, like the runtime's libc, cancels the read.
+    if (program === cancelProbe)
+      oracle.push({
+        mode: "restarting",
+        code: 0,
+        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
       })
     fixtures.push({ program, wasm, oracle })
   }

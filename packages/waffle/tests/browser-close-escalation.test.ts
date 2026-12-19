@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { chromium, firefox, webkit } from "playwright"
+import { chromium, firefox, webkit, type BrowserContext } from "playwright"
+import { closeWithinLimit } from "./browser-close.ts"
 import {
   describeProcesses,
   inExit,
@@ -656,19 +657,24 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     expect(printed()).toContain("recording its processes failed: Error: pidfd_open unavailable")
   })
 
-  test("a process that outlives SIGKILL fails teardown with the hang as its cause", async () => {
+  test("a failed kill lists only survivors and preserves the original hang", async () => {
+    const survivor = 4243
+    const group = [4242, survivor]
     const owner = hungOwner({
       recorded: true,
-      members: async () => [process.pid],
-      kill: async () => released([process.pid], [process.pid]),
-      describe: async () => "survivor",
+      members: async () => group,
+      kill: async () => released(group, [survivor]),
+      describe: async (pids) => `listed ${pids.join(", ")}`,
       exitWatch: noExitWatch,
       exiting: async () => [],
     })
     const failure = await stopBrowserResource(new Set([owner]), owner, 50).catch(
       (error: unknown) => error,
     )
-    expect(String(failure)).toContain(`Process browser processes outlived SIGKILL: ${process.pid}`)
+    expect(printed()).toContain(`listed ${group.join(", ")}`)
+    expect((failure as Error).message).toBe(
+      `Process browser processes outlived SIGKILL: ${survivor}\nlisted ${survivor}`,
+    )
     expect(String((failure as Error).cause)).toContain("did not settle during teardown")
     expect(owner.stopped).toBe(false)
   }, 15_000)
@@ -1009,43 +1015,87 @@ function children(): number[] {
   return text.split(" ").filter(Boolean).map(Number)
 }
 
-linuxTest.skipIf(!existsSync(webkit.executablePath()))(
+/** Stops a WebKit that `open` launched, so it never answers a close, then runs `close`. */
+async function closeStoppedWebKit<Opened>(
+  open: (lifecycle: BrowserRunnerLifecycle) => Promise<{ context: BrowserContext; opened: Opened }>,
+  close: (lifecycle: BrowserRunnerLifecycle, opened: Opened) => Promise<void>,
+): Promise<void> {
+  const errors = spyOn(console, "error").mockImplementation(() => {})
+  const root = mkdtempSync(join(tmpdir(), "wclose-"))
+  const lifecycle = new BrowserRunnerLifecycle(60_000, 1000, undefined, "caller")
+  let leader: BrowserLeader | undefined
+  await guarded(async () => {
+    await lifecycle.init(root)
+    const before = new Set(children())
+    const { context, opened } = await open(lifecycle)
+    await navigateTestPage(await context.newPage(), "about:blank")
+    const launched = children().filter((pid) => !before.has(pid))
+    expect(launched).toHaveLength(1)
+    leader = await leaderAt(launched[0]!)
+    if (!leader) throw new Error(`${launched[0]} does not lead its own process group`)
+    // A stopped MiniBrowser tree never answers Playwright's graceful close.
+    const stopped = await signalGroup(leader, "SIGSTOP")
+    stopped.release()
+    expect(stopped.pids.length).toBeGreaterThan(1)
+    await close(lifecycle, opened)
+    const output = errors.mock.calls.map((call) => call.join(" ")).join("\n")
+    expect(output).toContain("did not settle during teardown; its processes:")
+    expect(output).toContain("MiniBrowser")
+    expect(output).toContain("SIGKILL stopped ")
+    expect(await liveInGroup(leader.pid)).toEqual([])
+  }, [
+    // Only processes still proven to be this browser's are signalled; none remain on success.
+    async () =>
+      leader && confirmGone(await signalGroup(leader, "SIGKILL"), "WebKit outlived SIGKILL"),
+    () => settledWithin(lifecycle.close(), "runner teardown"),
+    () => errors.mockRestore(),
+    () => rmSync(root, { recursive: true, force: true }),
+  ])
+}
+
+const webkitTest = linuxTest.skipIf(!existsSync(webkit.executablePath()))
+
+webkitTest(
   "a WebKit whose close hangs is killed and the runner's teardown completes",
-  async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {})
-    const root = mkdtempSync(join(tmpdir(), "wclose-"))
-    const lifecycle = new BrowserRunnerLifecycle(60_000, 1000, undefined, "caller")
-    let leader: BrowserLeader | undefined
-    await guarded(async () => {
-      await lifecycle.init(root)
-      const before = new Set(children())
-      const context = await lifecycle.persistent(
-        "webkit",
-        await lifecycle.directory(lifecycle.scratch, "profile-"),
-      )
-      await navigateTestPage(await context.newPage(), "about:blank")
-      const launched = children().filter((pid) => !before.has(pid))
-      expect(launched).toHaveLength(1)
-      leader = await leaderAt(launched[0]!)
-      if (!leader) throw new Error(`${launched[0]} does not lead its own process group`)
-      // A stopped MiniBrowser tree never answers Playwright's graceful close.
-      const stopped = await signalGroup(leader, "SIGSTOP")
-      stopped.release()
-      expect(stopped.pids.length).toBeGreaterThan(1)
-      await lifecycle.close()
-      const output = errors.mock.calls.map((call) => call.join(" ")).join("\n")
-      expect(output).toContain("did not settle during teardown; its processes:")
-      expect(output).toContain("MiniBrowser")
-      expect(output).toContain("SIGKILL stopped ")
-      expect(await liveInGroup(leader.pid)).toEqual([])
-    }, [
-      // Only processes still proven to be this browser's are signalled; none remain on success.
-      async () =>
-        leader && confirmGone(await signalGroup(leader, "SIGKILL"), "WebKit outlived SIGKILL"),
-      () => settledWithin(lifecycle.close(), "runner teardown"),
-      () => errors.mockRestore(),
-      () => rmSync(root, { recursive: true, force: true }),
-    ])
-  },
+  () =>
+    closeStoppedWebKit(
+      async (lifecycle) => {
+        const profile = await lifecycle.directory(lifecycle.scratch, "profile-")
+        return { context: await lifecycle.persistent("webkit", profile), opened: undefined }
+      },
+      (lifecycle) => lifecycle.close(),
+    ),
   SUBPROCESS_TEST_MS,
 )
+
+webkitTest(
+  "a WebKit whose close hangs is killed by closeBrowser, while its context's own close stays pending",
+  () =>
+    closeStoppedWebKit(
+      async (lifecycle) => {
+        const browser = await lifecycle.launch("webkit")
+        const context = await browser.newContext()
+        return { context, opened: { browser, context } }
+      },
+      async (lifecycle, { browser, context }) => {
+        await expect(closeWithinLimit(context, 1000)).rejects.toThrow("did not close within")
+        await lifecycle.closeBrowser(browser)
+      },
+    ),
+  SUBPROCESS_TEST_MS,
+)
+
+describe("closeWithinLimit", () => {
+  test("a close that never settles fails, and the error names the file that asked for it", async () => {
+    const never = { close: () => new Promise<void>(() => {}) }
+    const failure = await closeWithinLimit(never, 10).catch(caught)
+    expect(String(failure)).toContain("did not close within 10 ms")
+    expect((failure as Error).stack).toContain("browser-close-escalation.test.ts")
+  })
+
+  test("a close that settles keeps its own outcome", async () => {
+    await closeWithinLimit({ close: () => Promise.resolve() })
+    const rejected = closeWithinLimit({ close: () => Promise.reject(new Error("already closed")) })
+    await expect(rejected).rejects.toThrow("already closed")
+  })
+})

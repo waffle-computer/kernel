@@ -4,7 +4,7 @@ import {
   MappedDirectories,
 } from "../../browser/process-broker/mapped-directories.js"
 import { ServedCells } from "../../browser/process-broker/served-cells.js"
-import { ServedPipes } from "../../browser/process-broker/served-pipes.js"
+import { ServedPipes } from "../../browser/process-broker/pipes/served.js"
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import {
   TerminalOutputBudget,
@@ -111,10 +111,16 @@ export interface RemoteLane {
 }
 
 /** A pipe a lane installed: its read and write ends at their slot numbers. */
-interface RelayPipe {
+export interface RelayPipe {
   readonly read: number
   readonly write: number
   readonly controller: PipeController
+}
+
+/** What makes the lanes' pipes, and the page's broker that serves and retires them. */
+export interface PipeProgram {
+  readonly broker: WorkerPipeBroker
+  open(): PipeController
 }
 
 interface PipeOptions {
@@ -145,6 +151,8 @@ export interface RelayLanes {
   readonly pipeInstallers: number[]
   /** Pipes the kernel let go of, in order. */
   readonly unmapped: string[]
+  /** Pipes of the ends the page released for the kernel, which maps none of them. */
+  readonly releasedEnds: string[]
   /** Ring releases the kernel reported it could not make. */
   readonly faults: Error[]
   /** The page's posted description cells, as the process broker keeps them. */
@@ -238,8 +246,12 @@ export interface RelayLaneOptions {
    * makes is charged to its root, and lane A, in `LANES_ROOT`, opens it across roots.
    */
   readonly foreignRoot?: boolean
+  /** Whether lane A's process starts threads. True unless set. */
+  readonly threaded?: boolean
   /** Provenance of anonymous pipes served to the kernel, when different from A's. */
   readonly pipeRoot?: number | null
+  /** Where `pipe` gets its pipes. Without it each has a buffer of its own that never retires. */
+  readonly program?: PipeProgram
 }
 
 /** What a Worker lane's start carries besides its connection and wait cells. */
@@ -299,6 +311,7 @@ export async function withRelayLanes(
   const aRequests: number[] = []
   const mapped: string[] = []
   const unmapped: string[] = []
+  const releasedEnds: string[] = []
   const faults: Error[] = []
   const terminal = new RootTerminal()
   let heldNotices: (() => void)[] | undefined
@@ -311,12 +324,13 @@ export async function withRelayLanes(
   // Pipes whose notices reached the page, as the process broker's pipe broker attaches them.
   const attached = new Map<string, PipeController>()
   const pipes = new ServedPipes(
-    {
+    options.program?.broker ?? {
       sharedHandle: (id) => attached.get(id)?.sharedHandle(),
       rootOf: (id) => {
         if (!attached.has(id) || options.pipeRoot === null) return undefined
         return options.pipeRoot ?? LANES_ROOT
       },
+      release: (reservation) => attached.get(reservation.pipeId)!.release(reservation),
     },
     roots,
   )
@@ -369,7 +383,7 @@ export async function withRelayLanes(
     const server = kernelEndpointServer(
       { pipes, cells },
       ledger,
-      fifoBroker,
+      options.program?.broker ?? fifoBroker,
       rootOf,
       (endpointId, installer) => {
         releasedTerminals.push([endpointId, installer])
@@ -383,6 +397,10 @@ export async function withRelayLanes(
         mapped.push(id)
         pipeInstallers.push(installer)
         return server.map(id, installer)
+      },
+      release: (reservation, installer) => {
+        releasedEnds.push(reservation.pipeId)
+        return server.release(reservation, installer)
       },
       create: (opener) => {
         const step = beforeCreate
@@ -411,6 +429,7 @@ export async function withRelayLanes(
       { client: sharedFs.connect(identity), dispose() {} },
       relayLanePreview1(),
       {
+        threaded: options.threaded ?? true,
         onRequest: (opcode) => aRequests.push(opcode),
         ...(options.fifos ? { profile: fifoProfile() } : {}),
       },
@@ -421,6 +440,7 @@ export async function withRelayLanes(
         wake,
         checkActive() {},
         interrupted: () => Atomics.load(control, RelayControl.INTERRUPT) !== 0,
+        threaded: true,
       })
     }
     // A notice reaches the page at once, unless the test holds the image's notices back.
@@ -488,11 +508,21 @@ export async function withRelayLanes(
       })
       return controller
     }
+    const { program } = options
     const pipe = (options: PipeOptions = {}, lane = first): RelayPipe => {
-      const controller = servedPipe(options.ownWake)
+      const controller = program?.open() ?? servedPipe(options.ownWake)
+      const reader = controller.retain(options.pid ?? PIPE_PID, "read")
+      const writer = controller.retain(options.pid ?? PIPE_PID, "write")
+      if (program) {
+        const notice = reader.handle()
+        noticed(() => {
+          program.broker.attach(notice, LANES_ROOT)
+          pipes.attached(notice.id)
+        })
+      }
       const [read, write] = lane.wasi.descriptors.addPipe(
-        describeResource(controller.retain(options.pid ?? PIPE_PID, "read")),
-        describeResource(controller.retain(options.pid ?? PIPE_PID, "write")),
+        describeResource(reader),
+        describeResource(writer),
         {
           readBase: options.readBase ?? PIPE_READ_RIGHTS,
           writeBase: options.writeBase ?? PIPE_WRITE_RIGHTS,
@@ -511,6 +541,7 @@ export async function withRelayLanes(
       mapped,
       pipeInstallers,
       unmapped,
+      releasedEnds,
       faults,
       cells,
       postedCells,

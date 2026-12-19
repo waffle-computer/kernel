@@ -41,6 +41,7 @@ export type RuntimeFilesystem = Omit<
   | "abandon"
   | "handOutLanes"
   | "detachLane"
+  | "endLane"
   | "revokeLane"
   | "retirePredecessor"
   | "beginShutdown"
@@ -89,6 +90,8 @@ export type RuntimeSupervisor = Omit<
   | "rootConsumersRetired"
   | "stageReplacement"
   | "beginReplacement"
+  | "withdrawReplacement"
+  | "releaseExecCall"
   | "admitPresetRecord"
   | "finalizePresetRecord"
   | "completeDisposedNoWorkerRetirement"
@@ -167,6 +170,7 @@ const filesystemCapabilities = {
   stat: CapabilityKind.async,
   watch: CapabilityKind.method,
   registerLazyPaths: CapabilityKind.method,
+  servePending: CapabilityKind.method,
   lookup: CapabilityKind.async,
   readFile: CapabilityKind.async,
   readText: CapabilityKind.async,

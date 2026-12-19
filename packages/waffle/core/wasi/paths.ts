@@ -20,6 +20,7 @@ import {
 import {
   ROOT_HANDLE,
   FilesystemError,
+  InterruptedDownload,
   permissionsFor,
   TtyDeviceKind,
   type CooperativePath,
@@ -824,7 +825,7 @@ function pathOnlyOpen(
 
 /**
  * Run a whole open, its lookup included, as Linux restarts `open`: a FIFO open a handled signal
- * interrupted runs again from the lookup when every handler is `SA_RESTART`, and otherwise fails
+ * interrupted runs again from the lookup when the first handler is `SA_RESTART`, and otherwise fails
  * `EINTR`. The interrupted attempt gave its inode handle to the kernel, which closed it.
  */
 function restartableOpen(state: WasiState, open: () => number): number {
@@ -1064,6 +1065,7 @@ function openExisting(
       fifoWait,
     )
   } catch (error) {
+    if (error instanceof InterruptedDownload) return -EINTR
     if (interruptedOpen(state, error)) throw new RestartError(RestartClass.SYS)
     throw error
   }
@@ -1216,6 +1218,7 @@ function openCreatedFile(
 ): number {
   const result = createFile(state, path, oflags, grant, fdflags, follow, mode)
   if (typeof result !== "number") {
+    if (result instanceof InterruptedDownload) return EINTR
     if (result.error === EINTR && isInterruptPending(state.opts)) {
       throw new RestartError(RestartClass.SYS)
     }

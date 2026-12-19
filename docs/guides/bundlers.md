@@ -47,7 +47,7 @@ When your bundler does not rewrite internal `new Worker(new URL(..., import.meta
 | `processOwner` | `@waffle-os/runtime/workers/process-owner` | Owns the process table for command launches. |
 | `preview1` | `@waffle-os/runtime/workers/preview1` | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands. |
 | `notification` | `@waffle-os/runtime/workers/notification` | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`. |
-| `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting` or Vite `singleFileWorkers: false` with `worker: { format: "es" }`) to keep WebGPU replay lazy-loaded. |
+| `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting`) to keep WebGPU replay lazy-loaded. With `waffle()` in Vite, leave this key unset: the runtime's own display Worker loads it lazily. |
 
 Each of the five service keys accepts a URL string, a `URL` or a factory
 that returns a fresh worker. For OPFS, a custom `fs` URL also serves the
@@ -134,11 +134,14 @@ URL causes a module MIME error.
 
 ## Vite plugin options
 
-`waffle()` from `@waffle-os/runtime/vite` accepts three optional flags:
+`waffle()` from `@waffle-os/runtime/vite` accepts two optional flags:
 
 - `isolationHeaders: false` disables dev and preview header injection when your proxy sets them.
-- `singleFileWorkers: false` leaves Vite's default worker chunking intact. The default (`singleFileWorkers: true`) forces single-file worker output (`codeSplitting: false` on Rolldown / `inlineDynamicImports: true` on Rollup), which inlines the display worker's lazy WebGPU replay import. Set `singleFileWorkers: false` together with `worker: { format: "es" }` in your Vite config if you want split worker chunks so WebGPU replay loads on demand; keep the default enabled if you support Safari or WebKit, which double-evaluates split module workers.
 - `excludeOptimizeDeps: [...]` appends extra package names to Vite's `optimizeDeps.exclude` list alongside Waffle packages.
+
+`waffle()` also builds each Worker, including your app's own, as one ES module file. Every command and fork child starts a new Worker, as a thread does when its process has no idle one. A split Worker would load its chunks again in stages. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
+
+Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again, so a command that forks costs two requests.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
 

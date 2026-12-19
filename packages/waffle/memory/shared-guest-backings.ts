@@ -203,13 +203,14 @@ export class SharedGuestBackings {
           record.aliases.values().next().value?.phase !== AliasPhase.Reserved
         )
           throw new Error("fork: destination backing is not hidden")
-        const bytes = new Uint8Array(source.buffer)
-        const delta = bytes.byteLength - target.buffer.byteLength
+        const image = source.buffer
+        const size = image.byteLength
+        const delta = size - target.buffer.byteLength
         if (delta < 0) throw new Error("fork: invalid source extent")
         if (delta) target.grow(delta / PAGE_BYTES)
         const buffer = target.buffer
         this.trackSharedGuestBuffer(record, buffer)
-        new Uint8Array(buffer).set(bytes)
+        new Uint8Array(buffer, 0, size).set(new Uint8Array(image, 0, size))
         if (Atomics.load(new Int32Array(buffer, guard.address, 1), 0) !== guard.complete)
           throw new Error("fork: incomplete shared initializer")
       },
@@ -287,6 +288,7 @@ export class SharedGuestBackings {
     const alias: SharedGuestAlias = Object.freeze({
       id: Symbol("waffle.shared-guest.alias"),
       transfer: () => this.transferSharedGuest(item, alias.id),
+      reuse: () => this.reuseSharedGuest(item),
       abortBeforeTransfer: () => this.abortSharedGuestAlias(item),
       stop: (lifecycle: SharedGuestStop) => this.stopSharedGuestAlias(item, alias.id, lifecycle),
       failed: (_cause: unknown) => {
@@ -312,6 +314,15 @@ export class SharedGuestBackings {
     alias.phase = AliasPhase.Transferred
     alias.exposure = "escaped"
     return Object.freeze({ memory, alias: id })
+  }
+  private reuseSharedGuest(alias: SharedGuestAliasRecord): WebAssembly.Memory {
+    this.assertSharedGuestAdmission(alias.backing)
+    if (alias.phase !== AliasPhase.Transferred || alias.stop)
+      throw new Error("Shared guest alias has no running Worker")
+    const memory = alias.backing.memory
+    if (!memory) throw new Error("Shared guest backing is retired")
+    this.trackSharedGuestBuffer(alias.backing, memory.buffer)
+    return memory
   }
   private abortSharedGuestAlias(alias: SharedGuestAliasRecord): void {
     if (alias.phase === AliasPhase.Aborted) return

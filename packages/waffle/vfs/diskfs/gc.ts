@@ -8,7 +8,15 @@ import {
   type FreeIntervalRecord,
 } from "./codec.js"
 import type { ExtentDisk } from "./disk.js"
-import { BLOCKS_PER_EXTENT, NULL_PBN, decodeSuperblockSlot, packPbn, unpackPbn } from "./format.js"
+import {
+  BLOCKS_PER_EXTENT,
+  NULL_PBN,
+  decodeSuperblockSlot,
+  packPbn,
+  unpackPbn,
+  type PhysicalRef,
+} from "./format.js"
+import type { DiskRevisions, PendingBlockStore } from "./revision-pins.js"
 import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
 
 const WORD_SHIFT = 5
@@ -40,7 +48,7 @@ export interface GcMetrics {
   readonly reclamationDisabled: boolean
 }
 
-interface GcPinnedRevision {
+export interface GcPinnedRevision {
   readonly fileBlocksRoot: DiskfsRoots["fileBlocks"]
   readonly pinnedPending: ReadonlyMap<bigint, Uint8Array>
   readonly btree: CowBTree | undefined
@@ -52,7 +60,7 @@ export interface DiskfsGcHost {
   readonly allocator: DiskfsAllocator
   /** Read at the start of each cycle: a commit between cycles flips it. */
   readonly activeSlot: () => 0 | 1
-  readonly workingRoots: DiskfsRoots
+  readonly workingRoots: () => DiskfsRoots
   readonly pendingBlocks: ReadonlyMap<bigint, Uint8Array>
   /** Iterated once per cycle; it must yield the revisions pinned at that moment every time. */
   readonly pinnedRevisions: Iterable<GcPinnedRevision>
@@ -91,6 +99,12 @@ export class PagedMarkSet {
     const wasSet = (page[word]! & bitMask) !== 0
     page[word] = page[word]! | bitMask
     return !wasSet
+  }
+
+  has(pbn: bigint): boolean {
+    const { extent, block } = unpackPbn(pbn)
+    const word = this.pages.get(extent)?.[block >>> WORD_SHIFT] ?? 0
+    return (word & (1 << (block & BIT_MASK))) !== 0
   }
 
   /** Append maximal runs below limit that are neither live nor already free or reserved. */
@@ -145,19 +159,23 @@ export class PagedMarkSet {
   }
 }
 
-const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
+/** The trees that operations change. Each commit writes the allocator's own ones anew. */
+export const CONTENT_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
   "inodes",
   "openOrphans",
   "dirEntries",
   "fileBlocks",
   "reverseLinks",
-  "extents",
   "receipts",
   "stages",
   "retiringTrees",
+]
+
+export const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = CONTENT_TREE_KEYS.concat(
+  "extents",
   "freeIntervals",
   "reservedIntervals",
-]
+)
 
 async function traceSingleRootSet(
   host: DiskfsGcHost,
@@ -201,6 +219,46 @@ async function traceSingleRootSet(
     )
     counters.metadataPages += visited
   }
+}
+
+/**
+ * The blocks of `pending` that `roots` reach. An operation rewrites every page above the one it
+ * changes, so only a pending page names a pending block, and the walk skips the rest.
+ */
+async function reachablePendingBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: ReadonlyMap<bigint, Uint8Array>,
+): Promise<ReadonlySet<bigint>> {
+  const reachable = new Set<bigint>()
+  const enter = (ref: PhysicalRef) => pending.has(ref.pbn)
+  for (const key of ALL_TREE_KEYS)
+    await btree.visitAllNodes(
+      roots[key],
+      (ref, entries) => {
+        reachable.add(ref.pbn)
+        if (key !== "fileBlocks" || !entries) return
+        for (const entry of entries) reachable.add(decodeFileBlock(entry.value).ref.pbn)
+      },
+      { enter },
+    )
+  return reachable
+}
+
+/**
+ * Forget the blocks of `pending` that `roots` do not reach, and list those that may be allocated
+ * again. A revision pinned while a block waited may still name it, and is traced by block number, so
+ * such a block waits for a later call.
+ */
+export async function evictUnreachableBlocks(
+  btree: CowBTree,
+  roots: DiskfsRoots,
+  pending: PendingBlockStore,
+  revisions: DiskRevisions,
+): Promise<readonly bigint[]> {
+  const reachable = await reachablePendingBlocks(btree, roots, pending)
+  const dropped = Array.from(pending.keys()).filter((pbn) => !reachable.has(pbn))
+  return pending.drop(dropped, revisions.pinnedPendingPbns(), (pbn) => btree.evictCachedPage(pbn))
 }
 
 async function tracePinnedRevisions(
@@ -362,7 +420,7 @@ export async function runBoundedTracingGc(
   // Mark working roots, uncommitted pending blocks, and ALL runtime RevisionReader pins!
   await traceSingleRootSet(
     host,
-    host.workingRoots,
+    host.workingRoots(),
     marks,
     tracedNodes,
     verifiedDataFromDisk,
@@ -403,9 +461,11 @@ export async function runBoundedTracingGc(
   }
 
   // Step 7 (§7.4): Reclaim completely empty non-zero extents via exclusive `RECLAIMING` state!
+  // An earlier cycle that failed may have left some half removed.
   let extentsReclaimed = 0
-  if (reclaimEmpty && emptyActiveExtents.length > 0) {
-    extentsReclaimed = await reclaimEmptyExtentsList(host, emptyActiveExtents)
+  if (reclaimEmpty) {
+    const empty = Array.from(host.allocator.getReclaimingExtents()).concat(emptyActiveExtents)
+    extentsReclaimed = await reclaimEmptyExtentsList(host, empty)
   }
 
   const durationMs = performance.now() - startedAt

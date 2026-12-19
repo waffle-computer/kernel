@@ -8,8 +8,7 @@ import {
 } from "./fixtures/pipe-interleave.ts"
 
 // Pause one party at every named step of the pipe and run another party's operation there,
-// then check that the pipe still delivers every committed byte once, in order, one write per
-// read, wakes waiters whenever it returns a page, and holds no stray shared page once drained.
+// then check that the pipe still delivers every committed byte once and in order, wakes waiters whenever it returns a page, and holds no stray shared page once drained.
 // Three realms stand in for the page (relay and one writer) and two guest Workers.
 type Controller = InstanceType<PipeRealm["pipes"]["PipeController"]>
 type Registry = InstanceType<PipeRealm["pipes"]["PipePublicationRegistry"]>

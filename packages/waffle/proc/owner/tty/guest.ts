@@ -8,11 +8,13 @@ import {
   SignalDisposition,
 } from "../../signals.js"
 import { callerSignalClaim, type TtyCaller } from "../../tty/caller.js"
+import type { TtyParkContext } from "../../tty/controller.js"
+import { EAGAIN } from "../../../core/control/errno.js"
 import {
   encodeTtyDescriptorReply,
   TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET,
-  type TtyParkContext,
-} from "../../tty/controller.js"
+  TtyWait,
+} from "../../tty/endpoint.js"
 import { TtyIoctl, TtyOpenFlag } from "../../tty/table.js"
 import { ProcessErrno, ProcessError } from "../../types.js"
 import { readOwnerCallerMembership } from "../groups.js"
@@ -156,22 +158,29 @@ export function serveGuestTtyRequest(
         }),
         frame.endpointId,
         frame.maxBytes,
-        frame.nonBlock,
-        parkContext(),
+        frame.wait === TtyWait.NONBLOCK,
+        frame.wait === TtyWait.BLOCK ? parkContext() : undefined,
       )
       if (op.kind === "parked") return { parked: true }
       return { parked: false, result: op.result, replyPayload: op.payload }
     }
     case OwnerRequestKind.TTY_WRITE: {
+      const { endpointId, bytes, wait } = frame
+      const caller = buildOwnerTtyCaller(image, isCurrent, {
+        sigttouSuppressed: frame.sigttouSuppressed,
+        sigttouHandled: frame.sigttouHandled,
+      })
+      if (
+        wait === TtyWait.READY &&
+        !image.root.ttys.takesWhole(caller, endpointId, bytes.byteLength)
+      )
+        return { parked: false, result: -EAGAIN }
       const op = image.root.ttys.write(
-        buildOwnerTtyCaller(image, isCurrent, {
-          sigttouSuppressed: frame.sigttouSuppressed,
-          sigttouHandled: frame.sigttouHandled,
-        }),
-        frame.endpointId,
-        frame.bytes,
-        frame.nonBlock,
-        parkContext(),
+        caller,
+        endpointId,
+        bytes,
+        wait === TtyWait.NONBLOCK,
+        wait === TtyWait.BLOCK ? parkContext() : undefined,
       )
       if (op.kind === "parked") return { parked: true }
       return { parked: false, result: op.result }

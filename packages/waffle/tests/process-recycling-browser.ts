@@ -1,607 +1,57 @@
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { runExecIntegration, type ExecIntegrationMode } from "./fixtures/exec-integration.js"
-import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { browserStartupPool } from "./startup-pool-browser.js"
-import { wasiWorkerCases } from "./fixtures/process-recycling-wasi-cases.js"
-import type { WasiWorkerReply } from "./fixtures/process-recycling-wasi-worker.js"
+import { sharedPageLabels, wasiWorkerCases } from "./fixtures/process-recycling-wasi-cases.js"
+import { runInWasiWorker } from "./fixtures/process-recycling-wasi-page.js"
 import {
   browserQuietStartFailure,
   type QuietFailureStage,
   type QuietFailureSink,
 } from "./start-failure-quiet-browser.js"
 import { browserFdKindWithoutProcess, browserPipeFilestat } from "./pipe-filestat-browser.js"
-import type { HeldPipeRequest } from "./fixtures/pipe-stop.js"
-import {
-  browserPipeRegistryReuse,
-  browserPipeStop,
-  holdPipeWrite,
-} from "./pipe-registry-browser.js"
+import { browserMemoryViewGrowth, browserPrivateMemoryGrowth } from "./memory-views-browser.js"
+import { browserPipeRegistryReuse, browserPipeStop } from "./pipe-registry-browser.js"
 import { browserStartupDiagnostic } from "./startup-diagnostic-browser.js"
 import { browserBrokerCellClone, browserStaleCellClone } from "./process-cell-clone-browser.js"
 import { browserRuntimeDiagnostic } from "./child-diagnostic-browser.js"
-import { poisonProcessIntrinsics, type IntrinsicsReport } from "./fixtures/process-intrinsics.ts"
-import { bootstrap, RuntimeWorkerSignal, type RuntimeWorkerMessage } from "../browser/worker.js"
+import type { IntrinsicsReport } from "./fixtures/process-intrinsics.ts"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
-import { DescriptorTable } from "../core/descriptors.js"
-import {
-  allocateVfsIdentity,
-  createIdentityAllocator,
-  createOwnerStatesBuffer,
-  revokeVfsIdentity as revokeFilesystem,
-  type VfsConnection,
-  type VfsIdentity,
-} from "../vfs/runtime-bridge.js"
+import { revokeVfsIdentity as revokeFilesystem } from "../vfs/runtime-bridge.js"
 
-function createFilesystemIdentity(): VfsIdentity {
-  return allocateVfsIdentity({
-    allocator: createIdentityAllocator(),
-    ownerEpoch: 1,
-    rootRevocation: new SharedArrayBuffer(4),
-    ownerStates: createOwnerStatesBuffer(),
-  })
-}
-
-function connectFilesystemIdentity(identity: VfsIdentity): {
-  readonly client: VfsConnection
-  readonly server: VfsConnection
-} {
-  const channel = new MessageChannel()
-  return {
-    client: { ...identity, port: channel.port2 },
-    server: { ...identity, port: channel.port1 },
-  }
-}
-import {
-  controlAdd,
-  controlCas,
-  controlExchange,
-  controlLoad,
-  controlNotify,
-  controlStore,
-  controlWait,
-} from "../proc/control.js"
-import { WorkerPipeBroker } from "../proc/worker-pipes.js"
-import { PipeController, PipePublicationRegistry, attachPipeEndpoint } from "../proc/pipes.js"
 import { directoryJobs, directorySlots } from "../proc/directory.js"
-import { claimOutcome, markStarted, readOutcome, startStatus } from "../proc/outcome.js"
 import { ProcessTable } from "../proc/table.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessErrno, ProcessError, type ProcessExit, type SpawnRequest } from "../proc/types.js"
+import { ProcessErrno, type ProcessExit } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import {
   createWorkerProcessTransport,
-  WorkerProcessClient,
   workerProcessState,
-  type ImageOwnerOptions,
-  type WorkerDescriptorCodec,
   type WorkerProcessMessage,
   type WorkerProcessOwner,
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
 import { type OwnerHarness } from "./owner-harness.js"
+import { createFilesystemIdentity } from "./process-test-bootstrap.js"
+import {
+  assert,
+  emptyCodec,
+  equal,
+  type Command,
+  type Failure,
+  type MutationResult,
+  type Response,
+  type WorkerFatal,
+} from "./process-test-worker.js"
 import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
-import { SignalClaim } from "../proc/signals.js"
 
-type Command =
-  | { operation: "spawn"; job?: number }
-  | { operation: "wait"; pid: number }
-  | { operation: "wait-job" | "job-empty"; job: number }
-  | { operation: "kill"; pid: number; signal: number }
-  | { operation: "kill-job"; job: number; signal: number }
-  | { operation: "snapshot" | "mutate-captured" | "read-captured" | "exercise-controls" }
-  | {
-      operation:
-        | "poison-intrinsics"
-        | "restore-intrinsics"
-        | "bootstrap-check-active"
-        | "pipe-intrinsics"
-    }
-  | { operation: "exit"; code: number }
-type Request = { id: number } & (
-  | { operation: "init"; transport: WorkerProcessTransport; processOwner?: WorkerProcessOwner }
-  | Command
-)
-type Failure = { name: string; message: string; errno?: number; stack?: string }
-type Response = { id: number; result?: unknown; error?: Failure }
-type WorkerFatal = { type: "process-test-fatal"; error: Failure }
-const emptyCodec: WorkerDescriptorCodec = {
-  export() {
-    throw new Error("Process fixture unexpectedly exported a descriptor")
-  },
-  import() {
-    throw new Error("Process fixture unexpectedly imported a descriptor")
-  },
-  discard() {
-    throw new Error("Process fixture unexpectedly discarded a descriptor")
-  },
+/** What a case of many steps logs after each. The runner limits the time of a step, not of the case. */
+export const CASE_STEP_DONE = "process browser case: step done"
+function stepDone(): void {
+  console.debug(CASE_STEP_DONE)
 }
 
-export interface ProcessWorkerBootstrapHost {
-  onmessage: ((event: MessageEvent) => unknown) | null
-  postMessage(message: unknown): void
-  addEventListener(type: string, listener: (event: Event) => void): void
-}
-/** Self-contained: runner emits this TypeScript function's stripped source into its Worker.
- * The two optional dependencies let deterministic tests hold import completion explicitly. */
-export async function installClientWorker(
-  host: ProcessWorkerBootstrapHost = globalThis,
-  load: () => Promise<{ installProcessTestWorker(): void }> = async () => {
-    const modulePath = "/tests.js"
-    return await import(modulePath)
-  },
-): Promise<void> {
-  // Dynamic import yields to the Worker event loop. Own incoming init messages before
-  // that first await, or a fast parent can dispatch init before any listener exists.
-  const queued: MessageEvent[] = []
-  const buffer = (event: MessageEvent) => {
-    queued.push(event)
-  }
-  host.onmessage = buffer
-  const fatal = (phase: string, error: unknown) => {
-    host.postMessage({
-      type: "process-test-fatal",
-      error: {
-        name: error instanceof Error ? error.name : "Error",
-        message: `Process Worker ${phase}: ${error instanceof Error ? error.message : String(error)}`,
-        stack: error instanceof Error ? error.stack : undefined,
-      },
-    })
-  }
-  host.addEventListener("error", (event) => {
-    const error = event as ErrorEvent
-    fatal(
-      "uncaught error",
-      error.error ?? `${error.message} at ${error.filename}:${error.lineno}:${error.colno}`,
-    )
-    event.preventDefault()
-  })
-  host.addEventListener("unhandledrejection", (event) => {
-    fatal("unhandled rejection", (event as PromiseRejectionEvent).reason)
-    event.preventDefault()
-  })
-  try {
-    const tests = await load()
-    tests.installProcessTestWorker()
-    const handler = host.onmessage
-    if (!handler || handler === buffer)
-      throw new Error("Process fixture did not install a message handler")
-    for (const event of queued) handler.call(host, event)
-    queued.length = 0
-  } catch (error) {
-    fatal("bootstrap failed", error)
-  }
-}
-
-/** Runs in a real module Worker; no emulated postMessage or replacement Worker globals. */
-/** @browserEntry Called outside the import graph by generated pages or compiler probes. */
-export function installProcessTestWorker(): void {
-  const descriptors = new DescriptorTable()
-  const send = globalThis.postMessage.bind(globalThis)
-  let client: WorkerProcessClient | undefined
-  let captured: ReturnType<typeof workerProcessState> | undefined
-  let poisoned: ReturnType<typeof poisonProcessIntrinsics> | undefined
-  globalThis.onmessage = async (event: MessageEvent<Request | HeldPipeRequest>) => {
-    const request = event.data
-    if (request.operation === "hold") {
-      await holdPipeWrite(request).catch((error: unknown) => send(String(error)))
-      return
-    }
-    try {
-      if (request.operation === "init" && client)
-        throw new Error("Process fixture initialized twice")
-      if (request.operation === "init") {
-        const owner: ImageOwnerOptions = request.processOwner
-          ? { processOwner: request.processOwner, signalClaim: SignalClaim.MAIN }
-          : {}
-        client = new WorkerProcessClient({
-          transport: request.transport,
-          descriptors,
-          codec: emptyCodec,
-          postMessage(message) {
-            send(message)
-          },
-          ...owner,
-        })
-        client.installBindings()
-        captured = workerProcessState(request.transport)
-        const result = {
-          pid: client.pid,
-          job: client.job,
-          isolated: crossOriginIsolated,
-          shared: request.transport.directory instanceof SharedArrayBuffer,
-        }
-        globalThis.postMessage({ id: request.id, result } satisfies Response)
-        return
-      }
-      if (!client) throw new Error("Process fixture not initialized")
-      if (request.operation === "poison-intrinsics" && poisoned)
-        throw new Error("Process fixture intrinsics already poisoned")
-      let result: unknown
-      switch (request.operation) {
-        case "spawn":
-          result = client.spawn(client.pid, spawnRequest(request.job ?? -1))
-          break
-        case "wait":
-          result = client.wait(client.pid, request.pid)
-          break
-        case "wait-job":
-          result = client.waitJob(client.pid, request.job)
-          break
-        case "job-empty":
-          result = client.jobEmpty(client.pid, request.job)
-          break
-        case "kill":
-          client.kill(request.pid, request.signal)
-          break
-        case "kill-job":
-          client.killJob(request.job, request.signal)
-          break
-        case "snapshot":
-          result = snapshot(captured!)
-          break
-        case "mutate-captured":
-          result = mutateCaptured(client, captured!)
-          break
-        case "read-captured":
-          result = readCaptured(captured!)
-          break
-        case "exercise-controls":
-          result = exerciseControls(captured!)
-          break
-        case "poison-intrinsics":
-          poisoned = poisonProcessIntrinsics([
-            client.options.transport.directory,
-            client.options.transport.identity,
-          ])
-          break
-        case "restore-intrinsics":
-          result = poisoned?.restore()
-          poisoned = undefined
-          break
-        case "bootstrap-check-active":
-          result = await bootstrapCheckActive(client, captured!)
-          break
-        case "pipe-intrinsics":
-          result = exercisePrivatePipes()
-          break
-        case "exit":
-          descriptors.dispose()
-          client.exit({ kind: "exited", code: request.code })
-          break
-      }
-      globalThis.postMessage({ id: request.id, result } satisfies Response)
-    } catch (error) {
-      globalThis.postMessage({
-        id: request.id,
-        error: {
-          name: error instanceof Error ? error.name : "Error",
-          message: error instanceof Error ? error.message : String(error),
-          errno: error instanceof ProcessError ? error.errno : undefined,
-          stack: error instanceof Error ? error.stack : undefined,
-        },
-      } satisfies Response)
-    }
-  }
-}
-
-function assertDistinctPipeAttachments(
-  first: ReturnType<PipeController["retain"]> | undefined,
-  second: ReturnType<PipeController["retain"]> | undefined,
-): void {
-  if (!first || !second) return
-  const broker = new WorkerPipeBroker({ relay: "manual" })
-  try {
-    const a = broker.attach(first.handle()),
-      b = broker.attach(second.handle())
-    assert(a !== b && broker.size === 2, "broker attachment never aliases independent pipes")
-  } finally {
-    broker.dispose()
-  }
-}
-
-/** A real Worker exercises private pipe/registry/descriptor state while guest hooks run. */
-function exercisePrivatePipes(): IntrinsicsReport {
-  const registry = new PipePublicationRegistry({
-    processCapacity: 2,
-    cellsPerProcess: 1,
-    maxCells: 128,
-  })
-  registry.registerProcess(1)
-  registry.registerProcess(2)
-  const pipe = new PipeController({
-    capacity: 8,
-    maxReaders: 2,
-    maxWriters: 2,
-    registry,
-    relay: "manual",
-  })
-  const reader = pipe.retain(1, "read"),
-    writer = pipe.retain(2, "write")
-  const readHandle = reader.handle(),
-    writeHandle = writer.handle(),
-    arena = registry.handle().buffer
-  const before = arena.byteLength
-  const table = new DescriptorTable()
-  const payload = new Uint8Array([65, 66, 67]),
-    output = new Uint8Array(3)
-  const observer = poisonProcessIntrinsics([
-    arena,
-    readHandle.buffer,
-    readHandle.lifetime,
-    writeHandle.lifetime,
-    readHandle.wake.buffer as SharedArrayBuffer,
-  ])
-  let report: IntrinsicsReport
-  let first: PipeController | undefined, second: PipeController | undefined
-  let firstReader: ReturnType<PipeController["retain"]> | undefined,
-    secondReader: ReturnType<PipeController["retain"]> | undefined
-  try {
-    // Identity must come from the pre-guest native, not the constant replacement.
-    first = new PipeController({ relay: "manual" })
-    second = new PipeController({ relay: "manual" })
-    firstReader = first.retain(1, "read")
-    secondReader = second.retain(1, "read")
-    assert(
-      firstReader.handle().id !== secondReader.handle().id,
-      "independent poisoned pipes retain distinct identity",
-    )
-    let foreignRejected = false
-    try {
-      first.duplicate(secondReader)
-    } catch {
-      foreignRejected = true
-    }
-    assert(foreignRejected, "pipe duplicate rejects a foreign endpoint")
-    const attached = attachPipeEndpoint(writeHandle)
-    const fd = table.open(attached, 0n, 0n),
-      duplicate = table.dup(fd)
-    equal(attached.tryWrite([payload]), 3, "captured pipe write")
-    equal(reader.tryRead([output]), 3, "captured pipe read")
-    // Force the growable canonical arena to expand under the replacements.
-    for (let index = 0; index < 12; index++) registry.allocate(2)
-    table.close(fd)
-    table.close(duplicate)
-    registry.revoke(2)
-    equal(writer.tryWrite([payload]), -8, "revoked pipe cannot publish")
-    reader.close()
-    writer.close()
-    registry.collectProcess(1)
-    registry.collectProcess(2)
-    equal(registry.processCount, 0, "pipe owner rows collected")
-    pipe.dispose()
-  } finally {
-    report = observer.restore()
-    table.dispose()
-    reader.close()
-    writer.close()
-    pipe.dispose()
-    // Broker is trusted page-owned code: run attachment after restoring the guest realm.
-    try {
-      assertDistinctPipeAttachments(firstReader, secondReader)
-    } finally {
-      firstReader?.close()
-      secondReader?.close()
-      first?.dispose()
-      second?.dispose()
-      registry.collectProcess(1)
-      registry.collectProcess(2)
-    }
-  }
-  equal(Array.from(output), [65, 66, 67], "pipe payload stays correct")
-  assert(arena.byteLength > before, "pipe arena grows under guest replacements")
-  return report
-}
-
-function snapshot(state: ReturnType<typeof workerProcessState>) {
-  return {
-    pid: state.pid,
-    job: state.job,
-    interrupt: controlLoad(state.signals.interrupt),
-    requested: controlLoad(state.signals.requestedSignal),
-    signals: Array.from({ length: state.signals.signalState.length }, (_, index) =>
-      controlLoad(state.signals.signalState, index),
-    ),
-    confirmed: controlLoad(state.confirmed),
-    jobConfirmed: controlLoad(state.jobConfirmed),
-    jobPending: controlLoad(state.jobPending),
-    parent: controlLoad(state.controlParent),
-    jobParent: controlLoad(state.jobControlParent),
-    outcome: readOutcome(state.signals.outcome),
-    jobOutcome: readOutcome(state.jobOutcome),
-  }
-}
-type MutationResult = { operation: string; errno: number | null }
-function capturedAttempts() {
-  const results: MutationResult[] = []
-  const attempt = (operation: string, action: () => unknown) => {
-    try {
-      action()
-      results.push({ operation, errno: null })
-    } catch (error) {
-      if (!(error instanceof ProcessError)) throw error
-      results.push({ operation, errno: error.errno })
-    }
-  }
-  return { results, attempt }
-}
-function mutateCaptured(
-  client: WorkerProcessClient,
-  state: ReturnType<typeof workerProcessState>,
-): MutationResult[] {
-  const { results, attempt } = capturedAttempts()
-  const controls = [
-    ["interrupt", state.signals.interrupt, 0],
-    ["requestedSignal", state.signals.requestedSignal, 0],
-    ["signalDisposition", state.signals.signalState, 15],
-    ["confirmed", state.confirmed, 0],
-    ["jobConfirmed", state.jobConfirmed, 0],
-    ["jobPending", state.jobPending, 0],
-    ["controlParent", state.controlParent, 0],
-    ["jobControlParent", state.jobControlParent, 0],
-  ] as const
-  for (let at = 0; at < controls.length; at++) {
-    const entry = controls[at]!,
-      name = entry[0],
-      cells = entry[1],
-      index = entry[2]
-    attempt(`${name}.store`, () => controlStore(cells, index, 9))
-    attempt(`${name}.cas`, () => controlCas(cells, index, 0, 9))
-    attempt(`${name}.add`, () => controlAdd(cells, index, 1))
-    attempt(`${name}.exchange`, () => controlExchange(cells, index, 9))
-  }
-  attempt("outcome.claim", () => claimOutcome(state.signals.outcome, { kind: "exited", code: 99 }))
-  attempt("jobOutcome.claim", () => claimOutcome(state.jobOutcome, { kind: "signaled", code: 9 }))
-  attempt("client.spawn", () => client.spawn(client.pid, spawnRequest(-1)))
-  attempt("client.exit", () => client.exit({ kind: "exited", code: 99 }))
-  attempt("client.kill", () => client.kill(client.pid, 9))
-  attempt("client.defaultSignal", () => client.defaultSignal(client.pid, 9))
-  attempt("client.waitJob", () => client.waitJob(client.pid, client.job))
-  return results
-}
-
-function readCaptured(state: ReturnType<typeof workerProcessState>): MutationResult[] {
-  const { results, attempt } = capturedAttempts()
-  const controls = [
-    ["interrupt", state.signals.interrupt],
-    ["requestedSignal", state.signals.requestedSignal],
-    ["signalDisposition", state.signals.signalState],
-    ["confirmed", state.confirmed],
-    ["jobConfirmed", state.jobConfirmed],
-    ["jobPending", state.jobPending],
-    ["controlParent", state.controlParent],
-    ["jobControlParent", state.jobControlParent],
-  ] as const
-  for (let at = 0; at < controls.length; at++) {
-    const entry = controls[at]!,
-      name = entry[0],
-      cells = entry[1]
-    attempt(`${name}.load`, () => controlLoad(cells))
-    attempt(`${name}.wait`, () => controlWait(cells, 0, 0, 0))
-    attempt(`${name}.notify`, () => controlNotify(cells))
-  }
-  const outcomes = [
-    ["outcome", state.signals.outcome],
-    ["jobOutcome", state.jobOutcome],
-  ] as const
-  for (let at = 0; at < outcomes.length; at++) {
-    const entry = outcomes[at]!,
-      name = entry[0],
-      outcome = entry[1]
-    attempt(`${name}.read`, () => readOutcome(outcome))
-    attempt(`${name}.startStatus`, () => startStatus(outcome))
-    attempt(`${name}.markStarted`, () => markStarted(outcome))
-  }
-  return results
-}
-
-function exerciseControls(state: ReturnType<typeof workerProcessState>): number {
-  let exercised = 0
-  const controls = [
-    [state.signals.interrupt, 0],
-    [state.signals.requestedSignal, 0],
-    [state.signals.signalState, 64],
-    [state.confirmed, 0],
-    [state.jobConfirmed, 0],
-    [state.jobPending, 0],
-    [state.controlParent, 0],
-    [state.jobControlParent, 0],
-    [state.wake, 0],
-  ] as const
-  for (let at = 0; at < controls.length; at++) {
-    const entry = controls[at]!,
-      cells = entry[0],
-      index = entry[1]
-    const value = controlLoad(cells, index)
-    equal(controlStore(cells, index, value), value, "live control store")
-    equal(controlCas(cells, index, value, value), value, "live control CAS")
-    equal(controlAdd(cells, index, 0), value, "live control add")
-    equal(controlExchange(cells, index, value), value, "live control exchange")
-    equal(controlWait(cells, index, value, 0), "timed-out", "live zero-duration control wait")
-    controlNotify(cells, index)
-    exercised++
-  }
-  assert(markStarted(state.signals.outcome), "live process can publish entry")
-  equal(startStatus(state.signals.outcome), 0, "entry remains readable under guest replacements")
-  return exercised
-}
-
-/** Stop in setup before WASI preopens: this tests the real bootstrap's checkActive
- * closure without a filesystem service or an emulated Worker/Atomics implementation. */
-async function bootstrapCheckActive(
-  client: WorkerProcessClient,
-  state: ReturnType<typeof workerProcessState>,
-) {
-  const connection = connectFilesystemIdentity(createFilesystemIdentity())
-  const messages: RuntimeWorkerMessage[] = []
-  let live = false,
-    signal = 0
-  try {
-    await bootstrap(
-      {
-        controlGrant: { kind: "unbounded" },
-        module: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])),
-        args: [],
-        env: {},
-        filesystem: connection.client,
-        runtimeProcess: standaloneRuntimeProcess(client.options.transport),
-      },
-      {
-        setup(context) {
-          context.checkActive()
-          live = true
-          claimOutcome(state.signals.outcome, { kind: "signaled", code: 9 })
-          try {
-            context.checkActive()
-          } catch (error) {
-            if (!(error instanceof RuntimeWorkerSignal)) throw error
-            signal = error.signal
-          }
-          assert(signal === 9, "bootstrap checkActive must observe the terminal signal")
-          context.finish({ code: 0 })
-        },
-        run() {
-          throw new Error("bootstrap active-check fixture must stop before guest instantiation")
-        },
-      },
-      {
-        crossOriginIsolated,
-        postMessage(message) {
-          messages.push(message)
-        },
-      },
-    )
-    const terminal = messages.filter(
-      (message) =>
-        message.type === "exit" || message.type === "error" || message.type === "cleanup-error",
-    )
-    assert(
-      terminal.length === 1 && terminal[0]!.type === "exit" && terminal[0]!.code === 137,
-      `bootstrap must retain the signaled winner: ${JSON.stringify(terminal)}`,
-    )
-    // Setup precedes the bootstrap's WorkerProcessClient allocation. Publish through
-    // the fixture client so the untouched page broker owns normal host completion.
-    client.exit({ kind: "exited", code: 0 })
-    return { live, signal }
-  } finally {
-    connection.client.port.close()
-    connection.server.port.close()
-  }
-}
-
-function spawnRequest(job: number): SpawnRequest {
-  return { executable: "fixture", argv: ["fixture"], env: {}, cwd: "/", job, fds: [] }
-}
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message)
-}
-function equal(actual: unknown, expected: unknown, label: string): void {
-  assert(
-    JSON.stringify(actual) === JSON.stringify(expected),
-    `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
-  )
-}
 function exited(code: number): ProcessExit {
   return { kind: "exited", code, status: code }
 }
@@ -890,27 +340,12 @@ const execCases: BrowserCase[] = (
     console.log("waffle-exec " + JSON.stringify(report))
   },
 }))
-// Synchronous test-filesystem calls Atomics.wait, which browsers allow only off the page thread.
-async function runInWasiWorker(label: string): Promise<void> {
-  const worker = new Worker("/process-recycling-wasi-worker.js", { type: "module" })
-  try {
-    const reply = new Promise<WasiWorkerReply>((resolve, reject) => {
-      worker.onmessage = ({ data }: MessageEvent<WasiWorkerReply>) => resolve(data)
-      worker.onerror = (event) => reject(new Error(event.message || `${label}: WASI Worker failed`))
-    })
-    worker.postMessage({ label })
-    const result = await reply
-    if (!result.ok) throw new Error(`${label}: ${result.error}`)
-  } finally {
-    worker.terminate()
-  }
-}
 const cases: BrowserCase[] = quietFailureCases.concat(
   execCases,
   wasiWorkerCases.map(({ label }) => ({
     label,
     standalone: true,
-    run: () => runInWasiWorker(label),
+    run: () => runInWasiWorker(label, sharedPageLabels.includes(label)),
   })),
   [
     {
@@ -935,6 +370,16 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       label: "pipe registry: retired pipes return cells through a grown clone",
       standalone: true,
       run: async () => browserPipeRegistryReuse(),
+    },
+    {
+      label: "memory views: a page another thread just added is in reach",
+      standalone: true,
+      run: browserMemoryViewGrowth,
+    },
+    {
+      label: "memory views: a page a private memory just added is in reach",
+      standalone: true,
+      run: browserPrivateMemoryGrowth,
     },
     {
       label: "pipe recovery after a Worker stops before publication",
@@ -1151,6 +596,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       async run(f) {
         const pid = await f.spawn(),
           job = f.job(pid)
+        await f.call(pid, { operation: "load-bootstrap" })
         await f.call(pid, { operation: "poison-intrinsics" })
         try {
           const completion = f.supervisor.waitForExit(f.pid, pid)
@@ -1222,6 +668,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
           equal(f.workers.size, 1, "remaining test-owned Workers")
           equal(directorySlots(f.root.directory), [f.root.slot], "remaining shared process slots")
           equal(directoryJobs(f.root.directory).length, 1, "remaining shared job slots")
+          stepDone()
         }
         equal(
           Array.from(f.supervisor.table.values(), (record) => record.pid),
@@ -1256,6 +703,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
             "only the still-live shell occupies a slot",
           )
           equal(directoryJobs(f.root.directory).length, 1, "the shell's job remains live")
+          stepDone()
         }
       },
     },
@@ -1775,6 +1223,12 @@ async function rejectsProcess(action: () => Promise<unknown>, label: string): Pr
 
 export function processBrowserCases(): string[] {
   return cases.map((test) => test.label)
+}
+/** Every case, grouped by page: the shared page first, then one page for each other case. */
+export function processBrowserPages(): string[][] {
+  const shared = new Set(sharedPageLabels)
+  const alone = processBrowserCases().filter((label) => !shared.has(label))
+  return [Array.from(shared)].concat(alone.map((label) => [label]))
 }
 /** @browserEntry Called outside the import graph by generated pages or compiler probes. */
 export async function runProcessBrowserCase(label: string): Promise<string> {

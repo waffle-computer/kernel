@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -17,6 +18,7 @@ import {
   nativeCoverage,
   progress,
   peerAdvanced,
+  liveAtRest,
 } from "./gpu-ownership-browser.js"
 import {
   bracketProof,
@@ -476,9 +478,11 @@ function cohortProof(
       service.presentCanvasesLive === count,
     "wrong native ownership cohort or topology",
   )
+  requireProof(liveAtRest(service), "service credit compared while a connection held a command")
+  const credit = count === 1 ? baseline : readyHeap
   requireProof(
-    integer(service.heapBytes) === (count === 1 ? baseline : readyHeap),
-    "service credit not released before replacement",
+    integer(service.heapBytes) === credit,
+    `service credit at the ${names[index]} checkpoint is ${service.heapBytes} bytes, not ${credit}`,
   )
   requireProof(
     service.frameTexturesLive === natives.filter((item) => item.frame === true).length,
@@ -774,14 +778,17 @@ async function regrantCase(page: Page) {
     const capture = async (name: (typeof names)[number]) => {
       const previous = phases.at(-1)
       const last = progress(previous ? record(previous.service) : observed, peer)
-      const before = await until(page, (service) => peerAdvanced(service, peer, last))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer, last) && liveAtRest(service),
+      )
       const peerPixels = await pixels(page, 1, false)
       assertTrianglePixels(peerPixels, "green")
       const replacementPixels = ["replacement", "released", "retired"].includes(name)
         ? await pixels(page, 2, false)
         : undefined
       if (replacementPixels) assertTrianglePixels(replacementPixels, "blue")
-      const after = await screenshotEnd(page, peer, before)
+      const after = await screenshotEnd(page, peer, before, liveAtRest)
       phases.push({
         name,
         peerPid: peerGuest.pid,
@@ -869,6 +876,6 @@ export async function regrantCases(source: Page, url: string, available: boolean
     await navigateTestPage(page, url)
     return await regrantCase(page)
   } finally {
-    await context.close()
+    await closeWithinLimit(context)
   }
 }

@@ -25,6 +25,7 @@ import {
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { collectDirectoryJob, confirmDirectoryProcess } from "../proc/directory.js"
+import { claimArbiterExecing, MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { claimOutcome, outcomeWord, readOutcome, selectOutcome } from "../proc/outcome.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import {
@@ -274,13 +275,45 @@ async function fixture(
   }
 }
 
+test("a thread that failed to start has not ended while its bootstrap still loads a relay", async () => {
+  const owner = await ownerSpawns()
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
+  const relay = Promise.withResolvers<never>()
+  const returned = Promise.withResolvers<void>()
+  const done = fixture(
+    {
+      setup() {
+        queueMicrotask(returned.resolve)
+        throw new Error("no setup")
+      },
+      run: () => 0,
+    },
+    {
+      ...owner,
+      parkLane,
+      threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 },
+      loads: { loadRelay: () => relay.promise },
+    },
+  )
+  await returned.promise
+  expect(await Promise.race([done, Bun.sleep(50)])).toBeUndefined()
+  relay.reject(new Error("no relay"))
+  const { messages } = await done
+  expect(messages.slice(-2)).toEqual([
+    { type: "thread-returned", launch: 1, error: expect.stringContaining("no setup") },
+    { type: "thread-ended", launch: 1 },
+  ])
+})
+
 test.each(["main", "secondary"] as const)(
   "exit selected during %s setup still gets a terminal report",
   async (image) => {
     const owner = await ownerSpawns()
     const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
     Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
-    const threadEntry = image === "secondary" ? { tid: 2, startArg: 0, rooted: true } : undefined
+    const threadEntry =
+      image === "secondary" ? { tid: 2, startArg: 0, rooted: true, launch: 1 } : undefined
     const exit = { kind: "exited", code: 41 } as const
     const outcome = workerProcessState(owner.runtimeProcess).signals.outcome
     let entered = false
@@ -299,7 +332,10 @@ test.each(["main", "secondary"] as const)(
     )
     expect(entered).toBe(false)
     if (threadEntry) {
-      expect(messages.at(-1)).toEqual({ type: "thread-returned" })
+      expect(messages.slice(-2)).toEqual([
+        { type: "thread-returned", launch: 1 },
+        { type: "thread-ended", launch: 1 },
+      ])
       expect(readOutcome(outcome)).toBeNull()
       expect(order.at(-1)).toBe("filesystem release")
       return
@@ -815,6 +851,49 @@ test.each([
   ).toMatchObject([
     { type: "exit", code: 23, cleanupErrors: [expect.stringContaining(expectedError)] },
   ])
+})
+
+// The owner opens the new image's epoch in two writes and only then leaves the exec. A new main
+// thread that fails in between sees another thread's exec, and must still report its failure.
+test.each([
+  ["before the owner opened its epoch", false],
+  ["after the owner opened its epoch, but before it left the exec", true],
+])("a new program that fails %s ends the process", async (_, opened) => {
+  const old = createWorkerProcessTransport()
+  const { signals, imageAdmission } = workerProcessState(old)
+  expect(claimArbiterExecing(signals.arbiter, MAIN_THREAD_ID + 1)).toBe(true)
+  const generation = old.generation + 1
+  controlStore(imageAdmission, 0, opened ? generation : -old.generation)
+  const { messages } = await fixture(
+    {
+      setup() {
+        throw new Error("adapter setup failed")
+      },
+      run: () => 0,
+    },
+    { runtimeProcess: { ...old, generation } },
+  )
+  expect(readOutcome(signals.outcome)).toMatchObject({ code: 126 })
+  expect(messages.filter(({ type }) => type === "error")).toMatchObject([
+    { message: expect.stringContaining("adapter setup failed") },
+  ])
+})
+
+test("a new program whose lane is revoked before its start permit still reports an end", async () => {
+  const old = createWorkerProcessTransport()
+  const { signals, imageAdmission } = workerProcessState(old)
+  expect(claimArbiterExecing(signals.arbiter, MAIN_THREAD_ID + 1)).toBe(true)
+  controlStore(imageAdmission, 0, -old.generation)
+  const owner = await ownerSpawns({ ...old, generation: old.generation + 1 })
+  const { messages } = await fixture(
+    {
+      setup: ({ fs }) => revokeFilesystem(fs.connection),
+      run: () => 0,
+    },
+    { ...owner, parkLane: new SharedArrayBuffer(PARK_LANE_BYTES) },
+  )
+  expect(readOutcome(signals.outcome)).toMatchObject({ kind: "exited", code: 1 })
+  expect(messages.some(({ type }) => type === "exit" || type === "error")).toBe(true)
 })
 
 test("ExecutionUnwind thrown from descriptor release still releases filesystem and publishes cleanup-error", async () => {
@@ -1722,7 +1801,7 @@ for (const append of [false, true])
     ).toBe(false)
   })
 
-test("executor post uses blocking live pipe writes and reports partial-write backpressure", async () => {
+test("executor post writes on until a live pipe took every byte, and reports one that did not", async () => {
   let staleWrites = 0,
     writes = 0
   const result = await fixture({
@@ -1759,7 +1838,7 @@ test("executor post uses blocking live pipe writes and reports partial-write bac
     },
     run: () => 0,
   })
-  expect(writes).toBe(1)
+  expect(writes).toBe(2)
   expect(staleWrites).toBe(0)
   expect(result.messages.some((message) => message.type === "stdout")).toBe(false)
 })
@@ -1978,8 +2057,9 @@ test("supplied class streams keep immediate I/O, process capabilities and protot
     expect(result.messages.filter((message) => message.type === "exit")).toMatchObject([
       { code: 0 },
     ])
-    expect(reader.tryRead([new Uint8Array(2)])).toBe(1)
-    expect(reader.tryRead([new Uint8Array(2)])).toBe(1)
+    const both = new Uint8Array(2)
+    expect(reader.tryRead([both])).toBe(2)
+    expect(Array.from(both)).toEqual([65, 66])
     expect(reader.tryRead([new Uint8Array(1)])).toBe(0)
   } finally {
     writer.close()

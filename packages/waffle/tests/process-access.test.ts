@@ -85,6 +85,7 @@ function execAccessWasmBytes(options?: {
 
 async function createAsyncVfsFixture(options?: {
   readonly commandPrograms?: "byte-backed" | "guest"
+  readonly pendingProbes?: ReadonlySet<string>
   readonly kernelCwd?: string
   readonly onLookup?: (path: string, signal?: AbortSignal) => Promise<void> | void
 }) {
@@ -104,6 +105,7 @@ async function createAsyncVfsFixture(options?: {
   const lookups: { path: string; cwdContextKey?: number }[] = []
 
   const reg = createMockVfsExecutableRegistry({
+    pendingProbes: options?.pendingProbes,
     lookup: async (path, cwdContext, signal) => {
       const cwdContextKey =
         cwdContext && "contextKey" in cwdContext ? cwdContext.contextKey : undefined
@@ -122,10 +124,10 @@ async function createAsyncVfsFixture(options?: {
     revisionForPath: (path) => testVfsFileRevision(fs, path),
   })
   const registry = reg.registry
-  const register = () =>
+  const register = (interruptible = true) =>
     reg.register("/bin/guest", {
       adapter: "test",
-      interruptible: true,
+      interruptible,
       execution: { kind: "guest", launch: () => ({ terminate() {} }) },
       module: () => {
         loads++
@@ -436,6 +438,49 @@ test("Worker exec_access enforces caller commandPrograms policy parity (raw \\0a
   }
 })
 
+test("exec_access defers format checks only while executable bytes are pending", async () => {
+  const pendingProbes = new Set(["/bin/plain", "/bin/denied", "/bin/script"])
+  const f = await createAsyncVfsFixture({ pendingProbes })
+  try {
+    f.fs.writeFile("/bin/empty", new Uint8Array(), 0o755)
+    f.fs.writeFile("/bin/denied", new Uint8Array(), 0o644)
+    f.fs.writeFile("/bin/script", encoder.encode("#!/bin/missing\n"), 0o755)
+    const calls = ["plain", "denied", "empty", "script"].map((path) => ({ path, cwd: "/bin" }))
+    const results = await runWorkerExecAccess(f.broker, f.transport, calls)
+    expect(results.map((r) => r.result)).toEqual([0, -2, -45, 0])
+    expect(await f.supervisor.execAccess(f.supervisorRoot, "/bin/plain", "/")).toBe(0)
+    await expect(f.registry.resolve("/bin/plain")).rejects.toMatchObject({ code: "ENOEXEC" })
+    await expect(f.registry.resolve("/bin/script")).rejects.toMatchObject({ code: "ENOENT" })
+    pendingProbes.clear()
+    const filled = await runWorkerExecAccess(f.broker, f.transport, calls)
+    expect(filled.map((r) => r.result)).toEqual([-45, -2, -45, -44])
+    expect(f.counts()).toEqual({ loads: 0, activations: 0, launches: 0, transfers: 0 })
+  } finally {
+    await f.close()
+  }
+})
+
+test("a pending probe respects bindings and a filled script still needs caller permission", async () => {
+  const pendingProbes = new Set(["/bin/guest", "/bin/raw.wasm", "/bin/script"])
+  const f = await createAsyncVfsFixture({ commandPrograms: "byte-backed", pendingProbes })
+  try {
+    f.register(false)
+    f.fs.writeFile("/bin/script", encoder.encode("#!/bin/raw.wasm\n"), 0o755)
+    const calls = ["guest", "raw.wasm", "script"].map((path) => ({ path, cwd: "/bin" }))
+    const pending = await runWorkerExecAccess(f.broker, f.transport, calls)
+    expect(pending.map((r) => r.result)).toEqual([-2, 0, 0])
+    await expect(
+      f.registry.resolve("/bin/script", "/", undefined, undefined, "byte-backed"),
+    ).rejects.toMatchObject({ code: "EACCES" })
+    pendingProbes.clear()
+    const filled = await runWorkerExecAccess(f.broker, f.transport, calls)
+    expect(filled.map((r) => r.result)).toEqual([-2, 0, -2])
+    expect(f.counts()).toEqual({ loads: 0, activations: 0, launches: 0, transfers: 0 })
+  } finally {
+    await f.close()
+  }
+})
+
 test("sample-before-check handles a wake forced between check and park with zero timer backstop", async () => {
   const f = await createAsyncVfsFixture()
   try {
@@ -480,7 +525,7 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
         { path: "guest", cwd: "/bin" },
       ],
       {
-        installHandledSignal: Signal.SIGUSR1,
+        installHandledSignal: Signal.SIGINT,
         readInterruptedAfter: true,
         onMessage: async (message, forward) => {
           callIndex++
@@ -489,7 +534,7 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
             firstMsg = message
             firstSettled = forward()
             await deferred.started
-            requestSignal(f.client.signals, Signal.SIGUSR1)
+            requestSignal(f.client.signals, Signal.SIGINT)
             wakeWorkerProcess(f.transport)
             return
           }
@@ -501,10 +546,10 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
     )
     const results = await run
     await firstSettled
-    // Call 1 interrupted with -27 (-EINTR) and left SIGUSR1 unconsumed for interrupted().
+    // Call 1 interrupted with -27 (-EINTR) and left SIGINT unconsumed for interrupted().
     expect(results[0]).toEqual({
       result: -27,
-      interrupted: Signal.SIGUSR1,
+      interrupted: Signal.SIGINT,
       pid: f.transport.pid,
     })
     // Abandoned cell stayed CANCELLED (2) even after first lookup finished.

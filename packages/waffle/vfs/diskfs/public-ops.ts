@@ -1,3 +1,4 @@
+import { verifyFill } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { bytesEqual, validateEntryName } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
@@ -16,6 +17,7 @@ import {
   type EntryVersion,
   type InodeId,
   type InodeRecord,
+  type PendingIdentity,
 } from "../types.js"
 import {
   INLINE_DATA_MAX_BYTES,
@@ -26,6 +28,7 @@ import {
   decodeReceipt,
   encodeFileBlock,
   type DiskInode,
+  digestToHex,
 } from "./codec.js"
 import { Sha256Hasher } from "./crc32.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
@@ -56,7 +59,7 @@ import {
   type RootRecord,
 } from "./root-record.js"
 import {
-  cleanupFileStage,
+  deleteStageRecord,
   encodeOpIdKey,
   recordOperationReceipt,
   type DiskfsStageHost,
@@ -200,6 +203,7 @@ function freshVolume(disk: ExtentDisk, options: BootstrapOptions): VolumeBootstr
       allocatedBlocks: 0n,
       highWaterMark: 0n,
       roots: createEmptyRoots(),
+      borrowedBlocks: 0,
     },
     rootInode: {
       ino: 1n,
@@ -283,6 +287,7 @@ export async function restoreDiskfsArchiveMetadata(
 }
 
 export interface DiskfsReplaceContentOptions {
+  readonly fill?: PendingIdentity
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
@@ -334,28 +339,33 @@ export interface DiskfsPublicCommitMeta {
   readonly durableWatermark?: CommitReceipt
 }
 
-export async function finalizeDiskfsPublicCommit(
+type ReplayableOp = Pick<
+  DiskfsPublicOpResult,
+  "mutationSeq" | "replayed" | "replayedDurable" | "replayedCommit"
+>
+
+/** The operation only answered a receipt that is durable already: it needs no commit. */
+export function replaysDurableReceipt(res: ReplayableOp): boolean {
+  return Boolean(res.replayed && res.replayedDurable)
+}
+
+/** What an operation reports of its commit: `applied` is the receipt it ended with. */
+export function publicCommitMeta(
   volumeId: string,
-  commitSequence: bigint,
   durable: boolean,
-  res: {
-    readonly mutationSeq: bigint
-    readonly replayed?: boolean
-    readonly replayedDurable?: boolean
-    readonly replayedCommit?: bigint
-  },
-  finishCommit: (durable: boolean) => Promise<CommitReceipt>,
-): Promise<DiskfsPublicCommitMeta> {
+  res: ReplayableOp,
+  applied: CommitReceipt,
+): DiskfsPublicCommitMeta {
   const skipCommit = Boolean(res.replayed && (!durable || res.replayedDurable))
   const durableCommitted = durable && !skipCommit
   const committed: CommitReceipt = skipCommit
     ? {
         kind: "durable",
         volume: volumeId,
-        commit: res.replayedCommit ?? commitSequence,
+        commit: res.replayedCommit ?? applied.commit,
         throughMutation: res.mutationSeq,
       }
-    : await finishCommit(durable)
+    : applied
   const receipt = res.replayed ? { ...committed, throughMutation: res.mutationSeq } : committed
   return {
     receipt,
@@ -393,8 +403,9 @@ export async function applyDiskfsReplaceContent(
         throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
       }
       const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-      // Idempotent retry: clean up the unused stage and replay the stored receipt without touching live inodes.
-      await cleanupFileStage(host, stage)
+      // Idempotent retry: delete the unused stage and replay the stored receipt without touching
+      // live inodes. The caller closes the stage once this is committed.
+      await deleteStageRecord(host, stage)
       return {
         mutationSeq: rec.mutationSeq,
         targetIno: rec.targetIno,
@@ -426,9 +437,14 @@ export async function applyDiskfsReplaceContent(
     throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
   }
 
+  const filling = options.fill !== undefined
+  if (filling)
+    verifyFill(host.toRecord(target), options.fill, stage.size, digestToHex(contentDigest))
+  // Give even a short pending file a real block. Its advertised st_blocks survives the fill.
+  const inline = stage.size <= BigInt(INLINE_DATA_MAX_BYTES) && (!filling || !stage.size)
   // Finalize stage tail into stage's own fileBlocks first when paged
   const stageNode = await host.requireInode(stage.inode)
-  if (stage.tailUsed > 0 && stage.size > BigInt(INLINE_DATA_MAX_BYTES)) {
+  if (stage.tailUsed > 0 && !inline) {
     const pageIdx = (stage.size - BigInt(stage.tailUsed)) / BLOCK_SIZE_BIG
     const block = new Uint8Array(BLOCK_SIZE)
     block.set(stage.tail.subarray(0, stage.tailUsed), 0)
@@ -445,7 +461,7 @@ export async function applyDiskfsReplaceContent(
     host.roots.fileBlocks,
     encodeFileBlockPrefix(target.ino),
   )
-  if (stage.size <= BigInt(INLINE_DATA_MAX_BYTES)) {
+  if (inline) {
     target.inlineData = stage.tailUsed > 0 ? stage.tail.slice(0, stage.tailUsed) : new Uint8Array(0)
     target.blocks = 0n
   } else {
@@ -455,11 +471,14 @@ export async function applyDiskfsReplaceContent(
 
   target.size = stage.size
   target.verifiedDigest = new Uint8Array(contentDigest)
-  const now = nowNs()
-  target.mtimeNs = now
-  target.ctimeNs = now
-  target.contentVersion = host.nextContentVersion(target.contentVersion)
-  target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
+  delete target.pending
+  if (!filling) {
+    const now = nowNs()
+    target.mtimeNs = now
+    target.ctimeNs = now
+    target.contentVersion = host.nextContentVersion(target.contentVersion)
+    target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
+  }
   await host.putInode(target)
 
   // Remove stage inode & stage registry entry (its data blocks are now owned by target.ino)

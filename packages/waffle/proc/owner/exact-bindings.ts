@@ -7,12 +7,16 @@ import {
   descriptorSlotIncarnation,
   type Descriptor,
 } from "../../core/descriptors.js"
+import { EBADF, ESTALE } from "../../core/control/errno.js"
+import { leftHandler } from "../../core/control/handler-error.js"
 import type { SourceSlot } from "../../core/fd-numbering.js"
+import { FilesystemError } from "../../core/filesystem.js"
 import type { StageContextRequest, StageFileAction } from "../../vfs/kernel/process-table.js"
 import {
   MapConstructor,
   SetConstructor,
   arrayAppend,
+  isInstance,
   mapDelete,
   mapForEach,
   mapGet,
@@ -287,6 +291,7 @@ export function exportExactSpawnBindings(
   stage?: Pick<StageContextRequest, "dropCloexec" | "forkSnapshot">,
 ): { readonly bindings: OwnerWireBinding[]; readonly resources: unknown[] } {
   const snapshot = descriptors.snapshotAll()
+  // The kernel copies the table itself. The export only describes what that copy needs help with.
   const forkSnapshot = stage?.forkSnapshot === true
   const neededNonVfs =
     stage?.dropCloexec === false || forkSnapshot
@@ -305,7 +310,7 @@ export function exportExactSpawnBindings(
     if (forkSnapshot && isSnapshotEndpoint(resource)) continue
     const kind = resource.kind
     const kernelSocket = isKernelSocket(entry.descriptor)
-    let reference: number
+    let reference: number | undefined
     if (kind === NodeKinds.SOCKET && !kernelSocket) {
       if (socketRef === undefined) {
         socketRef = resources.length
@@ -331,7 +336,11 @@ export function exportExactSpawnBindings(
       reference = droppedRef
     } else {
       refuseUnmappable(entry.descriptor)
-      reference = exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
+      reference = forkSnapshot
+        ? exportWhileHeld(descriptors, entry, pid, references, resources, codec)
+        : exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
+      // Another thread closed or replaced it, and the kernel's copy knows what is there instead.
+      if (reference === undefined) continue
     }
     arrayAppend(bindings, {
       fd: entry.fd,
@@ -367,8 +376,39 @@ export function prepareExactExec(descriptors: DescriptorTable): ExactExecPlan {
   return { entries }
 }
 
-/** Export proposed `execve` descriptor entries into the successor transport. */
+/**
+ * Export `entry`, or `undefined` once another thread closed or replaced it, so that `fd` no longer
+ * is what `entry` describes.
+ */
+function exportWhileHeld(
+  descriptors: Pick<DescriptorTable, "holds">,
+  entry: ExactExecEntry,
+  pid: number,
+  references: Map<OpenDescription, Map<number | undefined, number>>,
+  resources: unknown[],
+  codec: WorkerDescriptorCodec,
+): number | undefined {
+  try {
+    return exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
+  } catch (error) {
+    if (!isClosedError(error) || descriptors.holds(entry.fd, entry.descriptor)) throw error
+    return undefined
+  }
+}
+
+/** A request on a slot that closed fails with `EBADF`, and on one that was replaced with `ESTALE`. */
+function isClosedError(error: unknown): boolean {
+  if (leftHandler(error)) return false
+  if (!isInstance(error, FilesystemError) && !isInstance(error, ProcessError)) return false
+  return error.errno === EBADF || error.errno === ESTALE
+}
+
+/**
+ * Export proposed `execve` descriptor entries into the successor transport. One that another thread
+ * closed or replaced meanwhile is left out: the kernel's snapshot finds what the slot holds then.
+ */
 export function exportExactExecBindings(
+  descriptors: Pick<DescriptorTable, "holds">,
   entries: readonly ExactExecEntry[],
   codec: WorkerDescriptorCodec,
   pid: number,
@@ -378,7 +418,8 @@ export function exportExactExecBindings(
   const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!
-    const reference = exportDescriptorRef(entry.descriptor, pid, references, targetResources, codec)
+    const reference = exportWhileHeld(descriptors, entry, pid, references, targetResources, codec)
+    if (reference === undefined) continue
     arrayAppend(targetBindings, {
       fd: entry.fd,
       reference,

@@ -1,5 +1,140 @@
 # @waffle-os/relay
 
+## 0.0.206
+
+### Patch Changes
+
+- Updated dependencies [0d72008]
+- Updated dependencies [ca6c131]
+- Updated dependencies [84c49e7]
+- Updated dependencies [6d307f2]
+- Updated dependencies [22e2832]
+- Updated dependencies [4ac6f3c]
+- Updated dependencies [9ae49a6]
+- Updated dependencies [75a519a]
+- Updated dependencies [b45576a]
+- Updated dependencies [d0cd02f]
+- Updated dependencies [d8a50b2]
+- Updated dependencies [54b2697]
+  - @waffle-os/runtime@0.0.206
+
+## 0.0.205
+
+### Patch Changes
+
+- e96723f: Program downloads, command input, network requests and the relay client no longer freeze a page in Safari. They called `releaseLock()` on stream readers, and a garbage collection that starts during that call can stop the page or Worker for good ([WebKit bug 326046](https://bugs.webkit.org/show_bug.cgi?id=326046)).
+
+  A stream you pass to Waffle now stays locked after Waffle is done with it. This affects a command's `stdin`, the streams an outbound connector returns, and the output of a terminal passed to `shareTerminal`. Give each command its own `stdin` stream: a finished one passed to a second command used to read as empty and now throws. Waffle also cancels a `stdin` stream or preview request body that gives it something other than bytes.
+
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [a084270]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+  - @waffle-os/runtime@0.0.205
+
+## 0.0.204
+
+### Patch Changes
+
+- Updated dependencies [3473a96]
+- Updated dependencies [97fa2fb]
+- Updated dependencies [7b73eeb]
+- Updated dependencies [5ff8c3f]
+- Updated dependencies [defb534]
+- Updated dependencies [a766688]
+- Updated dependencies [22b93ac]
+- Updated dependencies [f19fb9e]
+- Updated dependencies [35b6678]
+- Updated dependencies [cba4afa]
+- Updated dependencies [0082961]
+- Updated dependencies [a927686]
+- Updated dependencies [3454a8a]
+- Updated dependencies [e8256c9]
+- Updated dependencies [d0f3573]
+- Updated dependencies [9170d04]
+- Updated dependencies [998ddf3]
+- Updated dependencies [9c5eca8]
+- Updated dependencies [98c4922]
+- Updated dependencies [df2cd44]
+- Updated dependencies [e9a2667]
+- Updated dependencies [9bb7bca]
+  - @waffle-os/runtime@0.0.204
+
+## 0.0.203
+
+### Patch Changes
+
+- Updated dependencies [d9fd974]
+- Updated dependencies [b3bcb44]
+- Updated dependencies [19db240]
+- Updated dependencies [e73c1e9]
+  - @waffle-os/runtime@0.0.203
+
+## 0.0.202
+
+### Patch Changes
+
+- Updated dependencies [3231cbb]
+- Updated dependencies [1785da2]
+- Updated dependencies [cc6e6d1]
+- Updated dependencies [99d7ff2]
+- Updated dependencies [257b460]
+- Updated dependencies [fce7b4e]
+- Updated dependencies [4263e06]
+- Updated dependencies [760865f]
+- Updated dependencies [e4172d6]
+- Updated dependencies [09e27bc]
+- Updated dependencies [ad2c6ca]
+- Updated dependencies [e3fd166]
+- Updated dependencies [f05c8d7]
+  - @waffle-os/runtime@0.0.202
+
+## 0.0.201
+
+### Patch Changes
+
+- Updated dependencies [a379279]
+- Updated dependencies [48ad490]
+- Updated dependencies [a15c9da]
+- Updated dependencies [90a79be]
+- Updated dependencies [1e84877]
+- Updated dependencies [debc8b0]
+- Updated dependencies [5472e2a]
+- Updated dependencies [9d40f34]
+- Updated dependencies [7274b06]
+- Updated dependencies [8f24c29]
+- Updated dependencies [5cd5951]
+- Updated dependencies [0bc54f6]
+- Updated dependencies [33e6863]
+- Updated dependencies [99945e4]
+- Updated dependencies [a8855b9]
+- Updated dependencies [b2175c3]
+- Updated dependencies [afcdafc]
+- Updated dependencies [ab34bc9]
+- Updated dependencies [b7a912c]
+- Updated dependencies [cd460b8]
+- Updated dependencies [34cb577]
+- Updated dependencies [8f09906]
+- Updated dependencies [77d5e34]
+- Updated dependencies [57e3e00]
+- Updated dependencies [a9ce102]
+- Updated dependencies [0f43fad]
+- Updated dependencies [2fb0e90]
+  - @waffle-os/runtime@0.0.201
+
 ## 0.0.200
 
 ### Patch Changes

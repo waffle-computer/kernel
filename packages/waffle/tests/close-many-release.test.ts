@@ -7,6 +7,7 @@ import type { FsContextTable } from "../vfs/kernel/index.js"
 import {
   EndpointHolds,
   HeldEndpointKind,
+  type CloseReleases,
   type HeldDescription,
   type PipeEndRetirement,
 } from "../vfs/kernel/endpoint-holds.js"
@@ -37,11 +38,14 @@ class ClosingDescription implements HeldDescription {
 function closingProcess(holds: EndpointHolds<ClosingDescription>, end: ClosingDescription) {
   const failure = new Error("the second close failed")
   const fds = {
-    releasing: (held: boolean, run: () => void) => holds.releasing(held, run),
+    releasing: (held: boolean, run: () => void): CloseReleases => ({
+      lane: holds.releasing(held, run),
+      started: [],
+    }),
     closeIfCurrent(fd: number): boolean {
       if (fd !== HELD_FD) throw failure
       end.bound = 0
-      holds.unbound(end)
+      void holds.unbound(end)
       return true
     },
   }

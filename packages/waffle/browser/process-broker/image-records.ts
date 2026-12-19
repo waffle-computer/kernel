@@ -27,6 +27,7 @@ import type {
   ThreadAttachmentProvider,
 } from "./threads/attachments.js"
 import type { ThreadParkHold } from "./threads/park.js"
+import type { ThreadWorkerRecord } from "./threads/worker-record.js"
 import type { StopDrain, WorkerImage } from "./worker-image.js"
 import type { SharedGuestAlias, SharedGuestBacking } from "../../memory/shared-guest.js"
 
@@ -101,7 +102,8 @@ export interface RuntimeChild {
 
 /**
  * The shared memory of a threaded process's epoch and the images that map it. The main image
- * (tid 1) is the `RuntimeChild` that holds this record; every other thread image is in `threads`.
+ * (tid 1) is the `RuntimeChild` that holds this record; every other thread image is in `threads`,
+ * and the Worker each runs on in `workers`.
  */
 export interface SharedGuestImages {
   rooted?: boolean
@@ -112,7 +114,7 @@ export interface SharedGuestImages {
   readonly backing: SharedGuestBacking
   /** The main image's alias. */
   readonly alias: SharedGuestAlias
-  /** The memory the aliases map, once the main image's alias transferred it. */
+  /** The memory the aliases map, from the main image's transfer until the backing retires. */
   memory?: WebAssembly.Memory
   /** Detaches `waffle-fs`'s mapper reference and copies out active `MAP_SHARED` bytes. */
   vfsDetach?: () => Promise<void>
@@ -123,6 +125,12 @@ export interface SharedGuestImages {
   /** Main wait attachment only, never inherited by a secondary or an exec successor. */
   wakeSignalWait?: () => void
   readonly threads: Map<number, ThreadImageRecord>
+  /** Every secondary Worker that may still map the memory, with or without a thread. */
+  readonly workers: Set<ThreadWorkerRecord>
+  /** The most that one ended thread added to its Worker's `mappedBytes`. */
+  largestThread: number
+  /** Names the next Worker's alias. The main image's alias is `MAIN_THREAD_ID`. */
+  nextWorker: number
   /**
    * The providers of a secondary thread's attachments, installed by the thread component when
    * it loads; the epoch's attachments ask it for every tid but the main image's.
@@ -141,16 +149,14 @@ export interface SharedGuestImages {
   ended: boolean
 }
 
-/** A secondary thread image of a threaded process, from its launch to its physical stop. */
+/** A secondary thread image of a threaded process, from its launch until its thread ended. */
 export interface ThreadImageRecord {
   readonly startArg: number
   readonly tid: number
   /** The `thread-spawn` whose reservation the image binds. */
   readonly spawnTicket: number
   readonly creator: number
-  readonly ticket: Ticket
-  readonly alias: SharedGuestAlias
-  readonly workerImage: WorkerImage
+  readonly worker: ThreadWorkerRecord
   readonly threadPark: ThreadParkHold
   readonly memory: BigInt64Array<SharedArrayBuffer>
   readonly claim: Int32Array<SharedArrayBuffer>
@@ -165,13 +171,12 @@ export interface ThreadImageRecord {
   /** The image's operation diagnostics row, while it has one. */
   operationCapture?: number
   revocation?: Promise<void>
-  stopping?: Promise<void>
   /** Settles true once the image reported its start section ran, false when it stops first. */
   readonly started: ReturnType<typeof Promise.withResolvers<boolean>>
-  /** Settles once the image's stop began: its place on the page frees at `stopped`. */
+  /** Settles once the thread returned or its stop began: it is on its way out. */
   readonly stopBegan: ReturnType<typeof Promise.withResolvers<void>>
-  /** Settles once the image's Worker stopped, proven or not. */
-  readonly stopped: ReturnType<typeof Promise.withResolvers<void>>
+  /** Settles once the thread is over and its Worker stopped or waits for another thread. */
+  readonly over: ReturnType<typeof Promise.withResolvers<void>>
 }
 
 export interface ImageLaunch {
@@ -219,7 +224,7 @@ export interface ImageHost {
   processOwnerImageStopped(key: number, unmapped: boolean): void
   notifyExecutionStopped(key: number): void
   /** What its Worker's terminate waits for on the image's attachment port. */
-  processOwnerImageDrain(key: number, fenced: () => boolean): StopDrain
+  processOwnerImageDrain(key: number, fenced: () => boolean, processRuns?: () => boolean): StopDrain
   launchState(context: ProcessContext): ImageLaunch
   nativeReturn(pid: number): (() => void) | undefined
   takeController(pid: number): ImageControllerBindings
@@ -231,7 +236,7 @@ export interface ImageHost {
     join: MemoryGroupLaunch,
     ticket: Headroom | null,
   ): MemberLease
-  sealExec(pid: number, generation: number, key: number): Promise<void>
+  sealExec(pid: number, generation: number, key: number, threadCpuMicros: number): Promise<void>
   checkGroupIntents(pid: number, directory: string, buffer: SharedArrayBuffer): void
   collect(pid: number): void
   closeObservation(pid: number): void

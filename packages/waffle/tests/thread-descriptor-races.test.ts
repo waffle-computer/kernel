@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { EBADF } from "../core/control/errno.js"
 import {
+  RIGHT_FD_FDSTAT_SET_FLAGS,
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_READ,
   RIGHT_FD_SEEK,
@@ -67,6 +68,10 @@ const LETTER_A = "a".charCodeAt(0)
 const SEEK_SET = 0
 /** Descriptors the open count probes: every one the test opens is below this. */
 const PROBED_FDS = 64
+/** Where the thread's `dup2` and `F_DUPFD` put their copy, above every other descriptor. */
+const DUPLICATE_FD = 40
+/** `fd_dup`'s flag for an exact target. */
+const DUP_EXACT = 2
 
 const FILE_RIGHTS =
   RIGHT_FD_READ |
@@ -105,6 +110,14 @@ const tally = `(if (i32.eqz (local.get $r)) (then ${bump(SUCCEEDED)}))
   (if (i32.and (i32.ne (local.get $r) (i32.const 0)) (i32.ne (local.get $r) (i32.const ${EBADF})))
     (then (i32.store (i32.const ${answer(OTHER_ERRNO)}) (local.get $r))))`
 
+/** The descriptor calls `threaded` does not import. */
+const IMPORTS = `
+  (import "runtime_proc" "dup" (func $dup (param i32) (result i32)))
+  (import "runtime_proc" "fd_dup" (func $fd_dup (param i32 i32 i32) (result i32)))
+  (import "runtime_proc" "fd_cloexec" (func $fd_cloexec (param i32 i32) (result i32)))
+  (import "runtime_proc" "write" (func $proc_write (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))`
+
 interface Family {
   readonly name: string
   readonly oflags: number
@@ -115,7 +128,60 @@ interface Family {
   readonly call: string
 }
 
+/** Sets `$r` to the errno of `call`, which returns a descriptor the thread closes or a negative errno. */
+const duplicating = (call: string) => `(local.set $r ${call})
+      (if (i32.ge_s (local.get $r) (i32.const 0))
+        (then (local.set $r (call $fd_close (local.get $r))))
+        (else (local.set $r (i32.sub (i32.const 0) (local.get $r)))))`
+
 const FAMILIES: readonly Family[] = [
+  {
+    name: "dup",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS,
+    prelude: "",
+    call: duplicating("(call $dup (local.get $arg))"),
+  },
+  {
+    name: "F_DUPFD",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS,
+    prelude: "",
+    call: duplicating(`(call $fd_dup (local.get $arg) (i32.const ${DUPLICATE_FD}) (i32.const 0))`),
+  },
+  {
+    name: "dup2",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS,
+    prelude: "",
+    call: duplicating(
+      `(call $fd_dup (local.get $arg) (i32.const ${DUPLICATE_FD}) (i32.const ${DUP_EXACT}))`,
+    ),
+  },
+  {
+    name: "F_SETFD",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS,
+    prelude: "",
+    call: `(local.set $r (i32.sub (i32.const 0)
+      (call $fd_cloexec (local.get $arg) (i32.and (local.get $i) (i32.const 1)))))`,
+  },
+  {
+    name: "F_SETFL",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS | RIGHT_FD_FDSTAT_SET_FLAGS,
+    prelude: "",
+    call: `(local.set $r (call $fd_fdstat_set_flags (local.get $arg) (i32.const 0)))`,
+  },
+  {
+    name: "runtime_proc.write",
+    oflags: O_CREAT,
+    rights: FILE_RIGHTS,
+    prelude: "",
+    call: `(local.set $r (call $proc_write (local.get $arg) (i32.const ${BUFFER}) (i32.const 2)))
+      (local.set $r (select (i32.const 0) (i32.sub (i32.const 0) (local.get $r))
+        (i32.eq (local.get $r) (i32.const 2))))`,
+  },
   {
     name: "fd_write",
     oflags: O_CREAT,
@@ -218,6 +284,8 @@ for (const family of FAMILIES) {
           (br_if $stopped (i32.atomic.load (i32.const ${GO})))
           (br $call)))`,
       ].join("\n"),
+      [],
+      IMPORTS,
     )
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
     const [mainFailed, succeeded, badDescriptor, other, opened] = guests.answers(5)

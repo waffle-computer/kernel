@@ -61,9 +61,9 @@ function withPublisherFilesystemWorker(expected: string[]) {
 function withExecutionObservation(expected: string[]) {
   const oldDirectory = '"initial":720928,"maximum":720928,"growable":false'
   expect(expected.filter((event) => event.includes(oldDirectory))).toHaveLength(2)
-  // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU counters and one secondary task id per thread the process may run.
+  // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU times and one secondary task id per thread the process may run.
   const directoryBytes =
-    HEADER_BYTES + 1024 * (109 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8
+    HEADER_BYTES + 1024 * (110 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8
   const events = expected.map((event) =>
     event.replace(
       oldDirectory,

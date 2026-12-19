@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -22,7 +23,7 @@ static pthread_key_t key;
 static atomic_int destructors, concurrent;
 static int detached_done[2];
 static pid_t original;
-enum { explicit_status = 37 };
+enum { explicit_status = 37, SEMAPHORE_FORKS = 8 };
 static int child_status = explicit_status;
 
 __attribute__((constructor)) static void init(void) { ++initialized; }
@@ -89,6 +90,20 @@ static void *creator(void *arg) {
   return arg;
 }
 
+// Takes libc's lock of named semaphores again and again, so a fork that did not hold it would
+// soon give a child a locked one.
+static void *opener(void *arg) {
+  char name[64];
+  snprintf(name, sizeof name, "/waffle-threaded-%d", (int)getpid());
+  do {
+    sem_t *sem = sem_open(name, O_CREAT, 0600, 0);
+    check(sem != SEM_FAILED && !sem_close(sem), "open and close");
+    atomic_store(&ready, 1);
+  } while (!atomic_load(&finish));
+  check(!sem_unlink(name), "unlink");
+  return arg;
+}
+
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static void *sleeper(void *arg) {
@@ -128,6 +143,7 @@ static void change_mask(int block) {
 }
 
 #include "continuation-threaded-git.h"
+#include "continuation-threaded-exec.h"
 
 static int order, escape;
 static jmp_buf jump;
@@ -321,17 +337,41 @@ static void *compete(void *arg) {
   return arg;
 }
 
+// Each child uses the parent's semaphore. Only the Waffle build also opens and closes one there:
+// glibc's fork leaves the lock of sem_open as the peer had it, and the child can hang.
+static void share_semaphores(void) {
+  char name[64];
+  snprintf(name, sizeof name, "/waffle-shared-%d", (int)getpid());
+  sem_t *shared = sem_open(name, O_CREAT | O_EXCL, 0600, 0);
+  check(shared != SEM_FAILED, "create shared");
+  for (int forks = 0; forks < SEMAPHORE_FORKS; forks++) {
+    pid_t pid = fork();
+    if (!pid) {
+#ifdef __wasm__
+      check(sem_open(name, 0) == shared && !sem_close(shared), "child open");
+#endif
+      check(!sem_post(shared), "child post");
+      _exit(child_status);
+    }
+    check(!sem_wait(shared), "wait for child");
+    reap(pid);
+  }
+  check(!sem_close(shared) && !sem_unlink(name), "close shared");
+}
+
 static void primary(void) {
   void *(*peer)(void *) = waiting;
   if (is("contention")) peer = busy;
   if (is("creation")) peer = creator;
   if (is("futex")) peer = sleeper;
+  if (is("semaphores")) peer = opener;
   if (is("deferred")) check(signal(SIGUSR1, count_signal) != SIG_ERR, "handler");
   pthread_t id = create(peer, &original);
   while (!atomic_load(&ready)) sched_yield();
   if (is("futex")) check(!pthread_mutex_lock(&mutex), "waiter released mutex");
   if (is("handlers")) hooks();
   else if (is("main-indirect")) callback();
+  else if (is("semaphores")) share_semaphores();
   else do_fork();
   if (is("deferred")) check(received == 1, "deferred handler after reserve");
   atomic_store(&finish, 1);
@@ -455,6 +495,7 @@ static void explicit_exits(void) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[0], later)) return exec_arrived(argv[1]);
   check(argc == 2 || (argc == 3 && !strcmp(argv[2], "./script")), "case");
   program = argv[0];
   original = getpid();
@@ -470,6 +511,7 @@ int main(int argc, char **argv) {
     return child_status;
   }
   if (is("index-pack") || is("index-pack-pipe")) return git_successor();
+  if (starts("exec-wait-")) return exec_waits();
   if (starts("exit-")) explicit_exits();
   else if (is("compete")) {
     pthread_t other = create(compete, &key);

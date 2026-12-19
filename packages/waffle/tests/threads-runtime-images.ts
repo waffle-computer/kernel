@@ -19,6 +19,31 @@ function bootstrapRequest(message: unknown): Partial<RuntimeWorkerRequest> | und
   return request
 }
 
+/** One shared buffer a start message carried. Equal ids are the same buffer. */
+interface PostedBuffer {
+  /** Where the message had it, such as `filesystem.sab`. */
+  readonly path: string
+  readonly id: number
+  readonly bytes: number
+}
+
+/** One thread start, without its buffers: holding them would look like a leak of the page's. */
+interface ThreadLaunch {
+  readonly worker: Worker
+  readonly entry: NonNullable<RuntimeWorkerRequest["threadEntry"]>
+  readonly buffers: readonly PostedBuffer[]
+}
+
+/** The shared buffers `value` reaches, as a message would carry them, by their path in it. */
+function sharedBuffers(value: unknown, path = "", found = new Map<SharedArrayBuffer, string>()) {
+  if (value instanceof SharedArrayBuffer) return found.has(value) ? found : found.set(value, path)
+  if (ArrayBuffer.isView(value)) return sharedBuffers(value.buffer, path, found)
+  if (typeof value !== "object" || value === null) return found
+  for (const [key, part] of Object.entries(value))
+    sharedBuffers(part, path ? `${path}.${key}` : key, found)
+  return found
+}
+
 /**
  * Watches the Workers a page creates while a threaded program runs: which carry the process's
  * shared memory, which are thread images and with what tid, which thread images started and
@@ -40,6 +65,14 @@ export class ThreadImageWorkers {
   readonly #postedAt = new Map<Worker, number>()
   readonly started = new Set<number>()
   readonly returned = new Set<number>()
+  /** Thread ids whose Worker proved them over; the Worker may then run another thread. */
+  readonly ended = new Set<number>()
+  /** Every thread start the page posted, in order. One Worker can be in it more than once. */
+  readonly launches: ThreadLaunch[] = []
+  /** The bytes of shared buffers each thread Worker's guests allocated while they ran. */
+  readonly allocated = new Map<Worker, number>()
+  readonly #bufferIds = new WeakMap<SharedArrayBuffer, number>()
+  #nextBuffer = 0
   /** Every native memory an image Worker received; a process maps exactly one. */
   readonly memories = new Set<WebAssembly.Memory>()
   /** Each image's park lane, which holds its job-stop acknowledgement. */
@@ -67,6 +100,12 @@ export class ThreadImageWorkers {
   /** A test can hold one page message at the boundary, then forward it unchanged. */
   intercept?: (message: unknown, send: () => void) => void
 
+  /** Keep a Worker's message from the page until the returned promise settles. */
+  hold?: (data: unknown) => Promise<void> | undefined
+
+  /** Let an image run on after the page stopped it, until the returned promise settles. */
+  holdStop?: (image: Worker) => Promise<void>
+
   /** Interpose a message queue on a thread's attachment port. */
   interceptAttachments?: (port: MessagePort) => MessagePort
 
@@ -85,7 +124,14 @@ export class ThreadImageWorkers {
       this.refusedConstructions--
       throw new Error("Worker construction refused")
     }
-    const received = (worker: Worker, data: unknown) => this.#received(worker, data)
+    // This listener is the first one, so a held message reaches no handler of the page.
+    const received = (worker: Worker, event: MessageEvent) => {
+      this.#received(worker, event.data)
+      const held = this.hold?.(event.data)
+      if (!held) return
+      event.stopImmediatePropagation()
+      void held.finally(() => worker.onmessage!(event))
+    }
     const refusePost = (message: unknown) => {
       if (bootstrapRequest(message)?.threadEntry === undefined || this.refusedThreadPosts === 0)
         return
@@ -106,14 +152,18 @@ export class ThreadImageWorkers {
       const tid = this.tids.get(worker)
       if (tid !== undefined) this.onThreadBootstrap?.(tid)
     }
-    const stopped = (worker: Worker) => this.stopped.add(worker)
+    const stopped = (worker: Worker, stop: () => void) => {
+      this.stopped.add(worker)
+      if (!this.holdStop || !this.images.has(worker)) return stop()
+      void this.holdStop(worker).finally(stop)
+    }
     return swapGlobalWorker(
       class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
           refuse()
           super(url, options)
           created(this)
-          this.addEventListener("message", ({ data }: MessageEvent) => received(this, data))
+          this.addEventListener("message", (event: MessageEvent) => received(this, event))
         }
         override postMessage(
           message: unknown,
@@ -130,8 +180,7 @@ export class ThreadImageWorkers {
           afterPost(this)
         }
         override terminate(): void {
-          stopped(this)
-          super.terminate()
+          stopped(this, () => super.terminate())
         }
       },
     )
@@ -167,16 +216,20 @@ export class ThreadImageWorkers {
     return Atomics.notify(words, address / BigInt64Array.BYTES_PER_ELEMENT, 1)
   }
 
-  /** Whether the thread image with `tid` returned and its Worker was stopped. */
+  /** Whether the thread image with `tid` returned and ended, or its Worker was stopped. */
   retired(tid: number): boolean {
     if (!this.returned.has(tid)) return false
+    if (this.ended.has(tid)) return true
     return Array.from(this.tids).some(
       ([worker, owned]) => owned === tid && this.stopped.has(worker),
     )
   }
 
+  /** The most thread Workers that were alive at once. Only Bun reports a Worker's exit. */
+  peakThreadImages = 0
+
   get threadImages(): number {
-    return this.tids.size
+    return this.launches.length
   }
 
   #words(): Int32Array {
@@ -197,14 +250,26 @@ export class ThreadImageWorkers {
     this.memories.add(request.sharedMemory)
     this.images.add(worker)
     if (request.parkLane) this.parkLanes.set(worker, request.parkLane)
-    const tid = request.threadEntry?.tid
-    if (tid === undefined) return
+    const entry = request.threadEntry
+    if (entry === undefined) return
+    const { tid } = entry
     this.tids.set(worker, tid)
+    this.launches.push({ worker, entry, buffers: this.#postedBuffers(request) })
+    const alive = Array.from(this.tids.keys()).filter((image) => !this.closed.has(image))
+    this.peakThreadImages = Math.max(this.peakThreadImages, alive.length)
     this.#postedAt.set(worker, performance.now())
     const claim = request.filesystem?.bootstrapClaim
     if (!claim) return
     this.claims.set(tid, claim)
     this.#unclaimed.set(claim, Atomics.load(new Int32Array(claim), 0))
+  }
+
+  #postedBuffers(request: Partial<RuntimeWorkerRequest>): PostedBuffer[] {
+    return Array.from(sharedBuffers(request), ([buffer, path]) => {
+      const id = this.#bufferIds.get(buffer) ?? this.#nextBuffer++
+      this.#bufferIds.set(buffer, id)
+      return { path, id, bytes: buffer.maxByteLength }
+    })
   }
 
   #received(worker: Worker, data: unknown): void {
@@ -217,7 +282,12 @@ export class ThreadImageWorkers {
       this.lifetimeReportMs.push(performance.now() - posted)
       this.#postedAt.delete(worker)
     }
+    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
+      const { buffer } = data as unknown as { readonly buffer: SharedArrayBuffer }
+      this.allocated.set(worker, (this.allocated.get(worker) ?? 0) + buffer.maxByteLength)
+    }
     if (data.type === WorkerMessageType.THREAD_STARTED) this.started.add(tid)
     if (data.type === WorkerMessageType.THREAD_RETURNED) this.returned.add(tid)
+    if (data.type === WorkerMessageType.THREAD_ENDED) this.ended.add(tid)
   }
 }

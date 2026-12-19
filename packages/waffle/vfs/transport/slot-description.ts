@@ -1,10 +1,11 @@
 import type { WasiGrantRequest } from "../../core/filesystem.js"
 import type { PathTargetValue } from "../../core/node-kinds.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
+import { SLOT_CLOSED } from "../../core/slot-closed.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { SlotGrant } from "../kernel/grant.js"
 import type { GenerationStep, SlotDescription } from "../kernel/ofd.js"
-import type { SlotKindValue } from "../kernel/slot-table.js"
+import type { SharedSlotSnapshot, SlotKindValue } from "../kernel/slot-table.js"
 import type { VfsGuestClient } from "./guest-client.js"
 import { encodeBytePath } from "../bytes.js"
 import { decodeNodeKind, encodeNodeKind } from "./codec.js"
@@ -261,6 +262,27 @@ export function describeSlot(
     0n,
   )
   return decodeSlotReply(fd, reply)
+}
+
+/** What both the slot table and a slot's description report; a description has no status flags. */
+export type OpenSlot = Omit<SharedSlotSnapshot, "nonBlock" | "append">
+
+/**
+ * The open slot at `fd`, or `undefined` when it is closed or outside the slot table. The kernel
+ * Worker can be descheduled partway through publishing a slot, which no lock-free read outlasts.
+ * An unsettled slot is not a closed one, so the kernel answers for it.
+ */
+export function readOpenSlot(client: VfsGuestClient, fd: number): OpenSlot | undefined {
+  const status = client.readSlotStatus(fd)
+  if (status === SLOT_CLOSED) return undefined
+  if (status !== undefined) return status
+  if (client.slotGeneration(fd) === undefined) return undefined
+  try {
+    return describeSlot(client, fd)
+  } catch (error) {
+    if (error instanceof VfsErrnoError && error.errno === Errno.EBADF) return undefined
+    throw error
+  }
 }
 
 /**

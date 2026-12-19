@@ -2,6 +2,7 @@ import { Glob } from "bun"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
+  appendFileSync,
   chmodSync,
   createWriteStream,
   existsSync,
@@ -16,7 +17,12 @@ import { constants, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { Writable } from "node:stream"
 import manifest from "../package.json" with { type: "json" }
-import { CommandCleanupError, startOwned, type OwnedCommand } from "./owned-command.ts"
+import {
+  CommandCleanupError,
+  confirmsRetirement,
+  startOwned,
+  type OwnedCommand,
+} from "./owned-command.ts"
 import { defaultSteps, runQualitySteps } from "./quality.ts"
 import { CHILD_LIMIT_MS, testCap } from "../tests/subprocess-caps.ts"
 
@@ -233,11 +239,45 @@ test("failing standards report record never alters the child exit code", async (
   }
 })
 
+// A nested runner cannot kill its shared group. Check containment while the fixture is
+// live. The outer source-step test checks these same PIDs after the group has retired.
+function expectLiveDescendant(pid: number): void {
+  expect(processRunning(pid)).toBe(true)
+  if (confirmsRetirement()) return
+  const group = Bun.spawnSync(["/bin/ps", "-p", `${process.pid},${pid}`, "-o", "pgid="])
+  expect(group.exitCode).toBe(0)
+  const groups = group.stdout.toString().trim().split(/\s+/)
+  expect(groups).toHaveLength(2)
+  expect(groups[0]).toBe(groups[1])
+  const audit = process.env.WAFFLE_QUALITY_PID_LOG
+  if (audit) appendFileSync(audit, `${pid}\n`)
+}
+
+function expectDescendantRetired(pid: number): void {
+  if (confirmsRetirement() || process.platform === "linux") expect(processRunning(pid)).toBe(false)
+}
+
+function expectRecorderProcesses(pids: string, running: boolean): void {
+  const pair = pids.trim().split(" ").map(Number)
+  expect(pair).toHaveLength(2)
+  const [leader, child] = pair
+  expect(leader).toBeGreaterThan(0)
+  expect(child).toBeGreaterThan(0)
+  expect(processRunning(leader!)).toBe(running)
+  if (running) return expectLiveDescendant(child!)
+  expectDescendantRetired(child!)
+}
+
+function recorderReady(path: string): () => Promise<void> {
+  return async () => expectRecorderProcesses(await waitForFile(path, CHILD_LIMIT_MS), true)
+}
+
 test("hanging standards report record is terminated, warns, preserves exit codes, and runs later steps", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "waffle-quality-record-hang-"))
   const reportDir = join(scratch, "report")
   const tempRoot = join(scratch, "tmp")
   const pidFile = join(scratch, "recorder.pids")
+  const ignoringPidFile = join(scratch, "ignoring-recorder.pids")
   const excerptLog = join(scratch, "excerpt-path.txt")
   const nextStepMarker = join(scratch, "next-step.txt")
   const hangingBin = join(scratch, "standards-hang.sh")
@@ -248,7 +288,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
       hangingBin,
       [
         "#!/usr/bin/env bash",
-        "sleep 300 &",
+        "sleep 60 </dev/null >/dev/null 2>&1 &",
         `printf '%s %s\\n' "$$" "$!" > "${pidFile}"`,
         "wait",
         "",
@@ -263,6 +303,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
       env: { ...baseEnv(reportDir), TMPDIR: tempRoot },
       standardsBin: hangingBin,
       recordTimeoutMs: 200,
+      recordTimeoutStartsAfter: recorderReady(pidFile),
       stdout: sink().stream,
       stderr: passErr.stream,
       steps: [
@@ -273,6 +314,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
         },
         {
           gate: "step-after-hung-recorder",
+          exclusive: true,
           command: [
             process.execPath,
             "-e",
@@ -285,11 +327,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
     expect(passExit).toBe(0)
     expect(passErr.text()).toContain("quality: warning: timed out recording")
     expect(existsSync(nextStepMarker)).toBe(true)
-    const [recorderPid, childPid] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number)
-    expect(recorderPid).toBeGreaterThan(0)
-    expect(childPid).toBeGreaterThan(0)
-    expect(processRunning(recorderPid!)).toBe(false)
-    expect(processRunning(childPid!)).toBe(false)
+    expectRecorderProcesses(readFileSync(pidFile, "utf8"), false)
 
     writeFileSync(
       termIgnoringBin,
@@ -303,8 +341,8 @@ test("hanging standards report record is terminated, warns, preserves exit codes
         "  fi",
         "  shift",
         "done",
-        "sleep 300 &",
-        `printf '%s %s\\n' "$$" "$!" > "${pidFile}"`,
+        "sleep 60 </dev/null >/dev/null 2>&1 &",
+        `printf '%s %s\\n' "$$" "$!" > "${ignoringPidFile}"`,
         "wait",
         "",
       ].join("\n"),
@@ -318,6 +356,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
       env: { ...baseEnv(reportDir), TMPDIR: tempRoot },
       standardsBin: termIgnoringBin,
       recordTimeoutMs: 200,
+      recordTimeoutStartsAfter: recorderReady(ignoringPidFile),
       stdout: sink().stream,
       stderr: failErr.stream,
       steps: [
@@ -334,12 +373,7 @@ test("hanging standards report record is terminated, warns, preserves exit codes
     expect(excerptPath).toContain("waffle-quality-excerpt-")
     expect(existsSync(excerptPath)).toBe(false)
     expect(existsSync(dirname(excerptPath))).toBe(false)
-    const [ignoredPid, ignoredChildPid] = readFileSync(pidFile, "utf8")
-      .trim()
-      .split(" ")
-      .map(Number)
-    expect(processRunning(ignoredPid!)).toBe(false)
-    expect(processRunning(ignoredChildPid!)).toBe(false)
+    expectRecorderProcesses(readFileSync(ignoringPidFile, "utf8"), false)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -664,8 +698,10 @@ function processRunning(pid: number): boolean {
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "utf8")
   } catch (error) {
-    // Only a missing entry proves the process is gone; any other read failure is surfaced.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    // A process reaped before the open is a missing entry, and one reaped before the read is
+    // ESRCH; any other read failure is surfaced.
+    const { code } = error as NodeJS.ErrnoException
+    if (code === "ENOENT" || code === "ESRCH") return false
     throw error
   }
   // The state follows the parenthesized command name, which may itself contain ") ".
@@ -1311,7 +1347,7 @@ function writeNestedTermIgnoringFixture(
       "#!/usr/bin/env bash",
       "trap '' TERM",
       `printf '%s\\n' "$$" > "${leafPidFile}"`,
-      "while true; do sleep 60; done",
+      "exec sleep 60 </dev/null >/dev/null 2>&1",
       "",
     ].join("\n"),
     "utf8",
@@ -1345,7 +1381,7 @@ async function waitForActiveGrandchildAndSpool(
   expect(leafPid).toBeGreaterThan(0)
   expect(peerPid).toBeGreaterThan(0)
   expect(readdirSync(tempRoot).some((name) => name.startsWith("waffle-quality-output-"))).toBe(true)
-  expect(processRunning(leafPid)).toBe(true)
+  expectLiveDescendant(leafPid)
   expect(processRunning(peerPid)).toBe(true)
   return { leafPid, peerPid }
 }
@@ -1391,7 +1427,6 @@ test("SIGTERM on an outer quality runner retires a nested runQualitySteps TERM-i
       output: "pipe",
       timeoutMs: CHILD_LIMIT_MS,
       signal: stopOuter.signal,
-      marker: "WAFFLE_QUALITY_TEST_MARKER",
     })
 
     ;({ leafPid, peerPid } = await waitForActiveGrandchildAndSpool(
@@ -1405,8 +1440,7 @@ test("SIGTERM on an outer quality runner retires a nested runQualitySteps TERM-i
     outerSettled = true
     expect(result.exitCode).toBe(128 + constants.signals.SIGTERM)
     expect(existsSync(phase2Marker)).toBe(false)
-    // Both the TERM-ignoring grandchild and peer must already be retired before the runner returns.
-    expect(processRunning(leafPid!)).toBe(false)
+    expectDescendantRetired(leafPid!)
     expect(processRunning(peerPid!)).toBe(false)
     expect(readdirSync(tempRoot)).toEqual([])
   } catch (error) {
@@ -1419,7 +1453,7 @@ test("SIGTERM on an outer quality runner retires a nested runQualitySteps TERM-i
       if (err instanceof CommandCleanupError) cleanupError ??= err
       outerSettled = true
     }
-    killIgnoreMissing(leafPid)
+    if (confirmsRetirement()) killIgnoreMissing(leafPid)
     killIgnoreMissing(peerPid)
     if (outerSettled && cleanupError === undefined) {
       rmSync(scratch, { recursive: true, force: true })
@@ -1489,7 +1523,7 @@ test("aborting runQualitySteps retires a nested TERM-ignoring grandchild, cleans
     settled = true
     expect(exitCode).not.toBe(0)
     expect(existsSync(phase2Marker)).toBe(false)
-    expect(processRunning(leafPid!)).toBe(false)
+    expectDescendantRetired(leafPid!)
     expect(processRunning(peerPid!)).toBe(false)
     expect(readdirSync(tempRoot)).toEqual([])
   } catch (error) {
@@ -1502,7 +1536,7 @@ test("aborting runQualitySteps retires a nested TERM-ignoring grandchild, cleans
       if (err instanceof CommandCleanupError) cleanupError ??= err
       settled = true
     }
-    killIgnoreMissing(leafPid)
+    if (confirmsRetirement()) killIgnoreMissing(leafPid)
     killIgnoreMissing(peerPid)
     if (settled && cleanupError === undefined) {
       rmSync(scratch, { recursive: true, force: true })

@@ -1,3 +1,4 @@
+import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import type { PipeSharedHandle } from "../../proc/pipes.js"
 import type { FifoPipe, FifoPipes } from "../kernel/fifo.js"
 import type { PipeRing } from "../../core/filesystem.js"
@@ -15,6 +16,13 @@ import {
   type KernelEventSink,
   type ServedPipe,
 } from "./protocol.js"
+
+/** The process a pipe end's reference ends with; none for a terminal or the kernel's own reference. */
+function referencePid(retirement: EndpointRetirement): number | undefined {
+  if (retirement.kind === HeldEndpointKind.TERMINAL) return undefined
+  const { pid } = retirement.ring
+  return pid === KERNEL_FIFO_HOLDER_PID ? undefined : pid
+}
 
 /**
  * The fs kernel's endpoint holds. Once the page serves the kernel's endpoint requests, lanes hand
@@ -52,7 +60,7 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
           })
         : this.server().then((relay) => relay.retire(retirement))
     // Ordinary closes report faults asynchronously. Staged rollback also needs the rejection.
-    void release.catch((error: unknown) => this.fault(error))
+    void release.catch((error: unknown) => this.fault(error, referencePid(retirement)))
     return release
   }
 
@@ -65,7 +73,7 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">> {
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined> {
     const relay = await this.server()
     const { ring, installer, direction } = source
     return relay.reserve({ ring, installer, direction }, pid, holdId)
@@ -108,20 +116,27 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   }
 
   /** A release that cannot happen leaks a ring reference or a terminal hold: the page reports it. */
-  private fault(error: unknown): void {
+  private fault(error: unknown, pid?: number): void {
     const message = error instanceof Error ? error.message : String(error)
-    this.emit()?.({ type: PipeRingEventType.FAULT, message })
+    this.emit()?.({ type: PipeRingEventType.FAULT, message, pid })
   }
 
   private source(): PipeRingSource {
     return {
       map: (pipeId, installer) => this.request(pipeId, installer),
+      release: (reservation, installer) =>
+        this.page.askOrThrow<true>((request) => ({
+          type: PipeRingEventType.RELEASE_END,
+          reservation,
+          installer,
+          request,
+        })),
       unmap: (pipeId) => this.emit()?.({ type: PipeRingEventType.RELEASED, pipeId }),
     }
   }
 
   private request(pipeId: string, installer: number): Promise<ServedPipe | undefined> {
-    return this.page.ask<ServedPipe>((request) => ({
+    return this.page.askOrThrow<ServedPipe>((request) => ({
       type: PipeRingEventType.REQUEST,
       pipeId,
       installer,

@@ -1,11 +1,17 @@
 import { EBADF } from "../../core/control/errno.js"
-import { FilesystemError, type FileHandle, type ProbeKind } from "../../core/filesystem.js"
+import {
+  FilesystemError,
+  InterruptedDownload,
+  type FileHandle,
+  type ProbeKind,
+} from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import { decodePathStat } from "../transport/codec.js"
 import type { SyncWaitControl, VfsGuestClient } from "../transport/guest-client.js"
+import type { TerminalReply } from "../transport/guest-client-encoding.js"
 import {
   guestFdAddSealsSync,
   guestFdGetSealsSync,
@@ -246,6 +252,12 @@ export function accessInodeViaClient(client: VfsGuestClient, fd: number, amode: 
   return posixToWasiErrno(reply.errno)
 }
 
+/** A returned DOWNLOAD reply has already passed the guest's download restart check. */
+export function openFailure(reply: TerminalReply): { error: number } {
+  if (reply.replyFlags & ReplyFlagBit.DOWNLOAD) return new InterruptedDownload()
+  return { error: posixToWasiErrno(reply.errno) }
+}
+
 export function openRelativeViaClient(
   client: VfsGuestClient,
   dirFd: number,
@@ -270,7 +282,11 @@ export function openRelativeViaClient(
     if (err instanceof VfsErrnoError) throw new FilesystemError(posixToWasiErrno(err.errno))
     throw err
   }
-  if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
+  if (reply.errno !== 0) {
+    const failure = openFailure(reply)
+    if (failure instanceof InterruptedDownload) throw failure
+    throw new FilesystemError(failure.error)
+  }
   const fd = Number(reply.res)
   if (grant === undefined && (flags & OpenFlagBit.RUNTIME) === 0) return { fd }
   return { fd, description: decodeSlotReply(fd, reply) }

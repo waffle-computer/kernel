@@ -1,4 +1,5 @@
 import type { Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { invoke, pixels, assertTrianglePixels, assertRetired } from "./gpu-browser-shared.js"
 import { qualificationRecord as record } from "./fixtures/gpu/qualification-contract.js"
@@ -277,12 +278,15 @@ export function stableRetirement(
 }
 function heapCreditProof(
   phases: readonly Record<string, unknown>[],
+  peerId: unknown,
   victim: Record<string, unknown>,
   mode: Mode,
 ) {
   const heap = phases.map((phase) => number(record(phase.service).heapBytes))
   if (heap.some((bytes) => !Number.isSafeInteger(bytes)))
     throw new Error("Invalid service heap credit byte count")
+  if (phases.some((phase) => !atRest(owner(record(phase.service), peerId, "peer"))))
+    throw new Error("Service heap credit compared while the peer held a command")
   const peer = heap[1]!
   if (heap[0] !== peer || heap[3] !== peer || heap[4] !== peer)
     throw new Error("Victim service heap credit did not return to the stable peer baseline")
@@ -329,7 +333,7 @@ export function validateOwnershipResult(value: unknown) {
   })
   const blockedVictim = owner(blockedService, result.victim, "victim")
   blockedProof(blockedService, blockedVictim, mode)
-  heapCreditProof(phases, blockedVictim, mode)
+  heapCreditProof(phases, result.peer, blockedVictim, mode)
   const released = record(phases[4]!.service)
   if (
     released.released !== true ||
@@ -430,7 +434,7 @@ async function phase(
   )
   const image = await pixels(page, 1, false)
   assertTrianglePixels(image, "green")
-  const service = await current(page)
+  const service = await until(page, (value) => atRest(owner(value, peer, "peer")))
   if (service.token !== token || service.mode !== mode)
     throw new Error("Ownership phase selection missing")
   const guest =
@@ -572,7 +576,7 @@ export async function ownershipCases(source: Page, url: string, available: boole
       await navigateTestPage(page, url)
       results.push(await ownershipCase(page, mode))
     } finally {
-      await context.close()
+      await closeWithinLimit(context)
     }
   }
   return results
@@ -621,6 +625,14 @@ export function progress(service: Record<string, unknown>, peer: unknown) {
       0,
     ),
   }
+}
+/** A command that is read but not finished still holds service credit, however far its replay got. */
+function atRest(native: Record<string, unknown>): boolean {
+  return native.partial === false && native.replayBusy === false
+}
+/** Total service credit is comparable between two snapshots only when this holds in both. */
+export function liveAtRest(service: Record<string, unknown>): boolean {
+  return entries(service.owners).every((native) => native.state === "terminal" || atRest(native))
 }
 export function peerAdvanced(
   service: Record<string, unknown>,

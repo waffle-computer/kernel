@@ -32,23 +32,12 @@ export async function withEngineContext(
     }
     await body(context, browser)
   } finally {
-    await closeContext(lifecycle, context, Boolean(profile))
-    if (profile && context) await lifecycle.removeDirectory(profile)
+    if (profile && context) {
+      await lifecycle.closeContext(context)
+      await lifecycle.removeDirectory(profile)
+    }
     if (browser) await lifecycle.closeBrowser(browser)
     if (previousTmp === undefined) delete process.env.TMPDIR
     else process.env.TMPDIR = previousTmp
   }
-}
-
-async function closeContext(
-  lifecycle: BrowserRunnerLifecycle,
-  context: BrowserContext | undefined,
-  persistent: boolean,
-): Promise<void> {
-  if (!context) return
-  if (persistent) {
-    await lifecycle.closeContext(context)
-    return
-  }
-  await context.close()
 }

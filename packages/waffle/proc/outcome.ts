@@ -26,7 +26,12 @@ import {
   type TaggedCellsTransfer,
 } from "./control.ts"
 import { OUTCOME_TAG_MASK } from "./directory/admission.ts"
-import { arbiterSelection, SELECTION_LIMIT, selectArbiterExit } from "./directory/arbiter.ts"
+import {
+  arbiterSelection,
+  SELECTION_LIMIT,
+  selectArbiterExit,
+  execOutlives,
+} from "./directory/arbiter.ts"
 import {
   START_DIAGNOSTIC_TEXT_WORD,
   START_DIAGNOSTIC_WORDS,
@@ -297,6 +302,18 @@ export function readOutcome(word: OutcomeWord): ProcessExit | null {
   const encoded = load(word)
   return (encoded & OUTCOME_TAG_MASK) === 0n ? null : decodeOutcome(encoded)
 }
+/** The tag lies in the low half of the word, so `settledCheck` reads no BigInt. */
+const OUTCOME_TAG_BITS = NumberConstructor(OUTCOME_TAG_MASK)
+/**
+ * Whether the process of `word` has a result, for a caller that asks after every failing import.
+ * Only the Worker that runs one of the process's images may keep it: its row is not free for another
+ * process before that Worker has stopped, so this never reads a later process's result.
+ */
+export function settledCheck(word: OutcomeWord): () => boolean {
+  const view = cells(word)
+  const low = new Int32ArrayConstructor(typedArrayBuffer(view), typedArrayByteOffset(view), 1)
+  return () => (atomicsLoad(low, 0) & OUTCOME_TAG_BITS) !== 0
+}
 /** True when the winning outcome is a row-local signaled thread death. */
 export function readOutcomeLocalSignal(word: OutcomeWord): boolean {
   const encoded = load(word)
@@ -442,6 +459,7 @@ export function publishSelected(word: OutcomeWord): boolean {
  * Select `result` as the row's terminal result without publishing it, for a terminal writer
  * that must finish cleanup and drain output before observers see the outcome (`proc_exit`).
  * The first selection wins; returns the selected result, or null for a word without an arbiter.
+ * Undefined when another thread's accepted exec outlives permitted thread `tid`.
  * Its codes fit the selection (`proc_exit` keeps the low byte), so no claimant waits out the
  * cleanup for an oversized one.
  */
@@ -449,13 +467,16 @@ export function selectOutcome(
   word: OutcomeWord,
   result: Pick<ProcessExit, "kind" | "code">,
   onClaim?: () => void,
-): ProcessExit | null {
+  tid?: number,
+): ProcessExit | null | undefined {
   const arbiter = arbiterOf(word)
   if (!arbiter) return null
   const current = load(word)
   if ((current & OUTCOME_TAG_MASK) !== 0n) return decodeOutcome(current)
   const value = terminalValue(result, false)
-  const { selection, own } = selectArbiterExit(arbiter, selectionOf(value))
+  const selected = selectArbiterExit(arbiter, selectionOf(value), tid)
+  if (!selected) return undefined
+  const { selection, own } = selected
   if (own) {
     onClaim?.()
     return decodeOutcome(value)
@@ -480,13 +501,47 @@ export function claimOutcome(
   diagnostic?: string,
   localSignal = false,
 ): ProcessExit {
+  return claimTerminal(word, result, { onClaim, diagnostic, localSignal })!
+}
+/**
+ * `claimOutcome` for the end of permitted thread `tid`. Undefined when another thread's accepted
+ * exec outlives it: the process then keeps running. A signal still ends it, as does the failure of
+ * a thread that was never permitted (no `tid`).
+ */
+export function claimThreadOutcome(
+  word: OutcomeWord,
+  result: Pick<ProcessExit, "kind" | "code">,
+  tid: number | undefined,
+  onClaim?: () => void,
+  diagnostic?: string,
+): ProcessExit | undefined {
+  const exiting = result.kind === ProcessExitKind.SIGNALED ? undefined : tid
+  return claimTerminal(word, result, { tid: exiting, onClaim, diagnostic, localSignal: false })
+}
+/** `execOutlives` for the process `word` belongs to. */
+export function execOutlivesThread(word: OutcomeWord, tid: number): boolean {
+  const arbiter = arbiterOf(word)
+  return arbiter !== undefined && execOutlives(arbiter, tid)
+}
+interface TerminalClaim {
+  readonly tid?: number
+  readonly onClaim: (() => void) | undefined
+  readonly diagnostic: string | undefined
+  readonly localSignal: boolean
+}
+function claimTerminal(
+  word: OutcomeWord,
+  result: Pick<ProcessExit, "kind" | "code">,
+  { tid, onClaim, diagnostic, localSignal }: TerminalClaim,
+): ProcessExit | undefined {
   const value = terminalValue(result, localSignal)
   const current = load(word)
   if ((current & OUTCOME_TAG_MASK) !== 0n) return decodeOutcome(current)
   if (result.kind === ProcessExitKind.START_FAILED && current & STARTED)
     throw new ProcessError(ProcessErrno.INVAL, "startup failure after executable entry")
   const arbiter = arbiterOf(word)
-  const selection = arbiter ? selectArbiterExit(arbiter, selectionOf(value)) : undefined
+  const selection = arbiter ? selectArbiterExit(arbiter, selectionOf(value), tid) : undefined
+  if (arbiter && !selection) return undefined
   if (selection && !selection.own && selection.selection === OVERSIZED_SELECTION)
     return decodeOutcome(awaitOversized(word))
   const { encoded, published } = publishTerminal(

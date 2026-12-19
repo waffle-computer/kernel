@@ -26,12 +26,15 @@ const runners = [
   "storage",
   "workspace-delete",
   "workspace-presence",
+  "cleared-site-data",
   "browser-navigation",
   "network",
   "network-listener",
   "n1-runtime-net",
   "threads-runtime",
   "thread-limits",
+  "idle-thread-worker",
+  "thread-last-notice",
   "link",
   "display-shm",
   "guest-watch",
@@ -53,13 +56,18 @@ const runners = [
   "s2-event-fds",
   "s3-epoll",
   "masked-poll",
+  "guest-exit",
+  "sleeping-workers",
+  "handler-errors",
   "boot-clock",
   "operation-diagnostics",
   "gpu",
 ]
 const networkControls = "network-controls"
 const nativeGpu = "gpu-native"
+const presentGpu = "gpu-present"
 const asyncGpu = "gpu-async"
+const memoryLimit = "memory-limit"
 const bootstrapArrival = "bootstrap-arrival"
 const memoryGroup = "memory-group"
 const isolatedBase = [networkControls, memoryGroup]
@@ -138,8 +146,10 @@ function expectedFailureMessage(entry: string): string {
 function expectedFullMatrixCommands(): string[] {
   const entries: string[] = [
     `${nativeGpu}:chromium`,
+    `${presentGpu}:chromium`,
     `${asyncGpu}:chromium,firefox`,
     `${asyncGpu}:webkit`,
+    `${memoryLimit}:chromium,firefox`,
     `${bootstrapArrival}:webkit`,
   ]
   for (const runner of runners) {
@@ -281,6 +291,20 @@ writeFileSync("bootstrap-arrival.finished", engines);
 if (process.env.MATRIX_FAIL.split("|").includes("bootstrap-arrival:" + engines)) throw Error("bootstrap arrival fixture failure");
 `
 
+const memoryLimitFixture = `
+import { appendFileSync, existsSync } from "node:fs";
+${parallelFinishedHelper}
+if (!${JSON.stringify(runners)}.every(parallelFinished)) throw Error("early memory limit");
+appendFileSync("memory-limit.invocations", process.argv.slice(2).join(",") + "\\n");
+`
+
+const presentGpuFixture = `
+import { appendFileSync, existsSync } from "node:fs";
+${parallelFinishedHelper}
+if (!${JSON.stringify(runners)}.every(parallelFinished)) throw Error("early GPU present suite");
+appendFileSync("gpu-present.invocations", process.argv.slice(2).join(",") + "\\n");
+`
+
 const matrixEntry = `
 import { writeFileSync } from "node:fs";
 let failures = [];
@@ -332,7 +356,9 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
         fixture,
       )
     await writeFile(join(root, "tests/gpu-native-browser-runner.ts"), nativeGpuFixture)
+    await writeFile(join(root, "tests/gpu-present-browser-runner.ts"), presentGpuFixture)
     await writeFile(join(root, "tests/gpu-async-browser-runner.ts"), asyncGpuFixture)
+    await writeFile(join(root, "tests/memory-limit-browser-runner.ts"), memoryLimitFixture)
     await writeFile(
       join(root, "tests/bootstrap-arrival-browser-runner.ts"),
       bootstrapArrivalFixture,
@@ -396,6 +422,10 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
     expect(await readFile(join(root, "gpu-async.invocations"), "utf8")).toBe(
       "chromium,firefox\nwebkit\n",
     )
+    expect(await readFile(join(root, `${memoryLimit}.invocations`), "utf8")).toBe(
+      "chromium,firefox\n",
+    )
+    expect(await readFile(join(root, `${presentGpu}.invocations`), "utf8")).toBe("chromium\n")
     expect(await readFile(join(root, `${bootstrapArrival}.invocations`), "utf8")).toBe("webkit\n")
     for (const runner of runners) {
       for (const [marker, expected] of expectedParallelMarkers(runner))
@@ -639,6 +669,9 @@ async function nativeDiscovery(
   expect(commands.filter((command) => command[0] === "tests/gpu-native-browser-runner.ts")).toEqual(
     group === "parallel" ? [["tests/gpu-native-browser-runner.ts", "chromium"]] : [],
   )
+  expect(
+    commands.filter((command) => command[0] === "tests/gpu-present-browser-runner.ts"),
+  ).toEqual(group === "parallel" ? [["tests/gpu-present-browser-runner.ts", "chromium"]] : [])
   expect(commands.filter((command) => command[0] === "tests/gpu-async-browser-runner.ts")).toEqual(
     group === "parallel"
       ? [["tests/gpu-async-browser-runner.ts", "chromium", "firefox"]]
@@ -728,6 +761,26 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
     JSON.stringify([maskedPollRunner, "chromium", "firefox"]),
     JSON.stringify([maskedPollRunner, "webkit"]),
   ])
+  const guestExitRunner = "tests/guest-exit-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(guestExitRunner))).toEqual([
+    JSON.stringify([guestExitRunner, "chromium", "firefox"]),
+    JSON.stringify([guestExitRunner, "webkit"]),
+  ])
+  const sleepingWorkersRunner = "tests/sleeping-workers-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(sleepingWorkersRunner))).toEqual([
+    JSON.stringify([sleepingWorkersRunner, "chromium", "firefox"]),
+    JSON.stringify([sleepingWorkersRunner, "webkit"]),
+  ])
+  const handlerErrorsRunner = "tests/handler-errors-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(handlerErrorsRunner))).toEqual([
+    JSON.stringify([handlerErrorsRunner, "chromium", "firefox"]),
+    JSON.stringify([handlerErrorsRunner, "webkit"]),
+  ])
+  const idleThreadRunner = "tests/idle-thread-worker-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(idleThreadRunner))).toEqual([
+    JSON.stringify([idleThreadRunner, "chromium", "firefox"]),
+    JSON.stringify([idleThreadRunner, "webkit"]),
+  ])
   const bootClockRunner = "tests/boot-clock-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(bootClockRunner))).toEqual([
     JSON.stringify([bootClockRunner, "chromium", "firefox"]),
@@ -742,6 +795,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(presenceRunner))).toEqual([
     JSON.stringify([presenceRunner, "chromium", "firefox"]),
     JSON.stringify([presenceRunner, "webkit"]),
+  ])
+  const clearedRunner = "tests/cleared-site-data-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(clearedRunner))).toEqual([
+    JSON.stringify([clearedRunner, "chromium", "firefox"]),
+    JSON.stringify([clearedRunner, "webkit"]),
   ])
   const listenerRunner = "tests/network-listener-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(listenerRunner))).toEqual([

@@ -10,11 +10,14 @@ import {
   isSharedArrayBuffer,
   objectKeys,
   typedArrayFill,
+  typedArrayLength,
   typedArraySet,
   typedArraySubarray,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  wasmMemoryBytes,
   wasmModuleImports,
+  isInstance,
 } from "../../proc/intrinsics.ts"
 import {
   copyForkChildSignals,
@@ -173,9 +176,9 @@ export class WorkerForkController {
     try {
       childPid = context.runtimeProcess.forkReserve()
     } catch (error) {
-      if (error instanceof ExecutionUnwind) throw error
+      if (isInstance(error, ExecutionUnwind)) throw error
       this.options.checkActive()
-      return error instanceof ProcessError ? -error.errno : -WASI_EAGAIN
+      return isInstance(error, ProcessError) ? -error.errno : -WASI_EAGAIN
     }
     return this.enterChild(context, childPid)
   }
@@ -201,9 +204,8 @@ export class WorkerForkController {
     if (!memory || !wasi || !process || !signalView) {
       throw new ErrorConstructor("fork_restore missing worker runtime bindings")
     }
-    const currentBuffer = wasmMemoryBuffer(memory)
-    const currentLength = wasmMemoryByteLength(memory)
-    const dst = new Uint8ArrayConstructor(currentBuffer)
+    const dst = wasmMemoryBytes(memory)
+    const currentLength = typedArrayLength(dst)
     typedArraySet(dst, new Uint8ArrayConstructor(active.snapshot))
     if (currentLength > active.snapshotLength) {
       typedArrayFill(typedArraySubarray(dst, active.snapshotLength, currentLength), 0)
@@ -298,10 +300,7 @@ export class WorkerForkController {
     try {
       const length = wasmMemoryByteLength(memory)
       const snapshot = new ArrayBufferConstructor(length)
-      typedArraySet(
-        new Uint8ArrayConstructor(snapshot),
-        new Uint8ArrayConstructor(wasmMemoryBuffer(memory)),
-      )
+      typedArraySet(new Uint8ArrayConstructor(snapshot), wasmMemoryBytes(memory))
       this.options.setSnapshotBytes(length)
       charged = true
       const childSignals = createLocalSignalTransport()
@@ -338,9 +337,9 @@ export class WorkerForkController {
       if (charged) this.options.setSnapshotBytes(0)
       this.active = undefined
       this.rollbackReservation(runtimeProcess, childPid)
-      if (error instanceof ExecutionUnwind) throw error
+      if (isInstance(error, ExecutionUnwind)) throw error
       this.options.checkActive()
-      return error instanceof ProcessError ? -error.errno : -WASI_ENOMEM
+      return isInstance(error, ProcessError) ? -error.errno : -WASI_ENOMEM
     }
   }
 
@@ -365,7 +364,7 @@ export class WorkerForkController {
       process.markLandingPending()
       return 1
     } catch (error) {
-      if (error instanceof ExecutionUnwind) throw error
+      if (isInstance(error, ExecutionUnwind)) throw error
       // Physical cancellation (e.g. closing parent job SIGKILL + -ESRCH): recheck checkActive
       // so the parent Worker unwinds physically instead of returning into a retired child context.
       this.options.checkActive()

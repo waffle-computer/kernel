@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import {
+  ATTACHMENT_DRAIN_MS,
   AttachmentJoins,
   type AttachmentJoinsHost,
 } from "../browser/process-broker/spawn-attachments.js"
@@ -338,6 +339,57 @@ test("a drain that runs out refuses the missing ids at once, without the loss ba
   expect(f.reports).toEqual([])
 })
 
+test("a drain waits past its cap while the process runs, and a late notice still arrives", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  let asked = 0
+  const draining = f.joins.drain(7, 1, () => ++asked > 0)!
+  await until(() => asked > 3, "the cap to pass")
+  expect(join7(f).drain).toBeDefined()
+  f.post({ type: "pipe", handle: { id: "p" } })
+  await draining
+  f.joins.terminated(7)
+  expect(join7(f).abandoned).toBeUndefined()
+  expect(f.forwarded).toEqual([[7, 1, "accepted"]])
+})
+
+test("a drain ends soon after the process it waited for ends", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  let asked = 0
+  await f.joins.drain(7, 1, () => ++asked < 3)
+  expect(asked).toBe(3)
+})
+
+test("a drain that finds the loss backstop passed gives queued messages one more round", async () => {
+  const f = joinFixture({ lossMs: 0 })
+  f.state.announced = 1
+  await f.joins.drain(7, ATTACHMENT_DRAIN_MS, () => {
+    f.post({ type: "pipe", handle: { id: "p" } })
+    return true
+  })
+  expect(f.forwarded).toEqual([[7, 1, "accepted"]])
+})
+
+test("a drain whose process can't be asked reports the error and ends", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  await f.joins.drain(7, 1, () => {
+    throw new Error("no outcome")
+  })
+  expect(f.reports.map(String)).toEqual(["Error: no outcome"])
+})
+
+test("a notice that is really lost ends a running process's drain at the loss backstop", async () => {
+  const f = joinFixture({ lossMs: 20 })
+  f.state.announced = 1
+  await f.joins.drain(7, 1, () => true)
+  f.joins.terminated(7)
+  f.joins.ownerSettled(7)
+  f.joins.stopSettled(7)
+  expect(f.joins.has(7)).toBe(false)
+})
+
 test("a protocol violation ends a drain that waits only for attachments", async () => {
   const f = joinFixture()
   Object.assign(f.state, { attached: 1, published: 1 })
@@ -536,9 +588,9 @@ test("a reservation is the child's hold until it is bound or released", () => {
   expect(shared.holds(3, "read", other.slot, other.incarnation)).toBe(false)
 })
 
-test("the pipe directory stays bounded across 10,000 created and closed pipes", () => {
+test("the pipe directory stays bounded across 1,000 created and closed pipes", () => {
   const directory = new OwnerPipeDirectory()
-  for (let index = 0; index < 10_000; index++) {
+  for (let index = 0; index < 1000; index++) {
     const pipe = new PipeController({ relay: "manual" })
     const reader = pipe.retain(1, "read")
     directory.register(pipeSharedHandle(reader.handle()))

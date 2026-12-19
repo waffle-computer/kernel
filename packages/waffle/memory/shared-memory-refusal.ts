@@ -16,7 +16,10 @@ export type SharedMemoryRefusal =
       readonly requested: ReservedBytes
       readonly available: ReservedBytes
       readonly budget: ReservedBytes
+      /** Still charged, until the engine collects it. */
       readonly awaitingRelease: ReservedBytes
+      /** No longer charged, but not collected yet either. */
+      readonly uncollected: ReservedBytes
     }
   | {
       readonly kind: "configuration"
@@ -30,13 +33,13 @@ export type SharedMemoryRefusal =
       readonly cause: RangeError
     }
 export class SharedMemoryAdmissionError extends ProcessError {
+  override readonly name = "SharedMemoryAdmissionError"
   readonly code = "ENOMEM"
   readonly refusal: SharedMemoryRefusal
   // An explicit field, not a parameter property: repository tools load this module under Node's
   // type stripping (tools/runtime-source.ts).
   constructor(refusal: SharedMemoryRefusal) {
     super(ProcessErrno.NOMEM, describeRefusal(refusal))
-    this.name = "SharedMemoryAdmissionError"
     this.refusal = refusal
   }
 }
@@ -48,5 +51,5 @@ function describeRefusal(refusal: SharedMemoryRefusal): string {
     refusal.kind === SharedMemoryRefusalKind.UNCOUNTED_PLATFORM
   )
     return `Shared memory platform refused ${refusal.label}: ${refusal.cause.message}`
-  return `Shared memory budget refused ${refusal.requested} bytes: ${refusal.available} available of ${refusal.budget}; ${refusal.awaitingRelease} awaiting release`
+  return `Shared memory budget refused ${refusal.requested} bytes: ${refusal.available} available of ${refusal.budget}; ${refusal.awaitingRelease} awaiting release, ${refusal.uncollected} released but not collected`
 }

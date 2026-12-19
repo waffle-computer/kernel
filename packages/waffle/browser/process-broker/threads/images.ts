@@ -3,20 +3,17 @@ import {
   THREAD_EXIT_STOP_GRACE_MS,
   THREAD_IMAGE_STOP_WAIT_MS,
 } from "../../../core/control/thread-limits.ts"
-import {
-  SharedMemoryAdmissionError,
-  SharedMemoryRefusalKind,
-} from "../../../memory/shared-memory-refusal.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
+import { HOST_CLOCK, type ThreadImageClock } from "./clock.ts"
+import { noRoom } from "./memory-room.ts"
 
-/** A thread image the page built but has not yet bound to its owner reservation. */
+/** A thread image the page built and bound to its owner reservation, but has not started yet. */
 export interface BuiltThreadImage {
   readonly key: number
   /**
-   * Bind the owner reservation (`ADMIT_THREAD` with the payload's ticket) and post the Worker its
-   * start. From here the image is the owner's: a failure stops it, and its retirement answers the
-   * spawn. Throws when the image cannot be admitted; nothing is bound then.
+   * Post the Worker its start. Throws when the image cannot be admitted. The image is the owner's
+   * already, so its retirement answers the spawn, and the launch is not tried again.
    */
   admit(): void
   /** Ends an image that was never admitted: no Worker runs guest code and its charges return. */
@@ -25,9 +22,21 @@ export interface BuiltThreadImage {
   readonly started: Promise<boolean>
   /** Settles once the image's stop began; an image aborted before its start never settles it. */
   readonly stopping: Promise<void>
-  /** The image's stop witness. */
+  /** The thread is over: its Worker stopped, or waits for the process's next thread. */
   readonly stopped: Promise<void>
+  /** The exit of the image's own new Worker. Absent when it runs on one that was idle. */
+  readonly workerExited?: Promise<void>
 }
+
+/** The Workers that ended threads left for the next ones. Each still has its place on the page. */
+export interface IdleThreadWorkers {
+  /** Whether `build` will run `payload` on one, so that the launch needs no new place. */
+  serves(payload: ThreadLaunchPayload): boolean
+  /** Begin to stop one to make room. False without one. */
+  evict(): boolean
+}
+
+const NO_IDLE_WORKERS: IdleThreadWorkers = { serves: () => false, evict: () => false }
 
 /**
  * How the page builds a thread image. `ProcessImages` supplies the production steps through its
@@ -36,10 +45,12 @@ export interface BuiltThreadImage {
 export interface ThreadImageSteps {
   /**
    * Attach the image's park lane, wait cells, sockets, filesystem sibling lane and owner request
-   * area, ticket the shared memory alias, and construct its Worker through the image launcher.
-   * Binds nothing.
+   * area, ticket the shared memory alias, and construct its Worker through the image launcher. The
+   * owner's attachment binds the reservation (`ADMIT_THREAD` with the payload's ticket), which
+   * happens once. So a build throws that it found no room only while nothing is bound.
    */
   build(payload: ThreadLaunchPayload): Promise<BuiltThreadImage>
+  readonly idle?: IdleThreadWorkers
 }
 
 /** The owner messages a thread launch answers with. */
@@ -62,21 +73,6 @@ const PRODUCTION_WAITS: ThreadImageWaits = {
   exitGraceMs: THREAD_EXIT_STOP_GRACE_MS,
 }
 
-/** The time the waits run on; tests drive it by hand. */
-export interface ThreadImageClock {
-  now(): number
-  /** Run `fire` once after `ms`; the returned function cancels it. */
-  after(ms: number, fire: () => void): () => void
-}
-
-const HOST_CLOCK: ThreadImageClock = {
-  now: () => performance.now(),
-  after(ms, fire) {
-    const timer = setTimeout(fire, ms)
-    return () => clearTimeout(timer)
-  },
-}
-
 /** A launch that found no room while an image was leaving, waiting for that image to stop. */
 interface QueuedLaunch {
   readonly payload: ThreadLaunchPayload
@@ -89,13 +85,8 @@ interface QueuedLaunch {
 interface Launch {
   readonly payload: ThreadLaunchPayload
   readonly deadline?: number
-}
-
-/** The ledger or the platform had no room for the image's memory; a stop can make room. */
-function noRoom(error: unknown): boolean {
-  if (error instanceof RangeError) return true
-  if (!(error instanceof SharedMemoryAdmissionError)) return false
-  return error.refusal.kind !== SharedMemoryRefusalKind.CONFIGURATION
+  /** It takes an idle Worker, whose place on the page is already counted. */
+  readonly reuses?: boolean
 }
 
 /** The spawn's process, epoch or reservation went away first: the owner already answered it. */
@@ -107,12 +98,12 @@ function gone(error: unknown): boolean {
  * The page side of `thread-spawn`. Every reservation the owner hands over is either bound to an
  * image or reported failed, so the owner never holds a thread id nothing will run.
  *
- * An image holds a Worker, a filesystem lane and charged memory from its launch until its stop
- * witness, so the runtime cap and the memory ledger count it until then. An image is leaving once
- * its stop began, or for `THREAD_EXIT_STOP_GRACE_MS` after its thread announced its exit. A launch
- * with no room waits, in order, only while an image is leaving, and for at most
- * `THREAD_IMAGE_STOP_WAIT_MS` from when it first found no room, since a stop can hang; with nothing
- * leaving it fails at once.
+ * A Worker holds memory from its launch until its exit, whether or not a thread has it, so the
+ * runtime cap and the memory ledger count it until then. An image is leaving once its stop began,
+ * or for `THREAD_EXIT_STOP_GRACE_MS` after its thread announced its exit; a Worker without a thread
+ * is leaving once its stop began. A launch with no room stops an idle Worker if nothing is leaving.
+ * It waits, in order, only while something is leaving, and for at most `THREAD_IMAGE_STOP_WAIT_MS`
+ * from when it first found no room, since a stop can hang; with nothing leaving it fails at once.
  */
 export class ProcessThreadImages {
   #running = 0
@@ -124,6 +115,8 @@ export class ProcessThreadImages {
   readonly #announced = new Set<number>()
   /** The grace of each announced image whose stop has not begun. */
   readonly #graces = new Map<number, () => void>()
+  /** Workers without a thread whose stop began. */
+  #workersLeaving = 0
   #queued: QueuedLaunch[] = []
   #disposed = false
 
@@ -134,7 +127,7 @@ export class ProcessThreadImages {
     private readonly clock: ThreadImageClock = HOST_CLOCK,
   ) {}
 
-  /** Thread images counted against the runtime cap. */
+  /** Thread Workers counted against the runtime cap, idle ones included. */
   get running(): number {
     return this.#running
   }
@@ -148,8 +141,17 @@ export class ProcessThreadImages {
     if (this.#disposed) return
     const launch = { payload }
     if (this.#queued.length) this.#enqueue(launch)
-    else if (this.#running < MAX_RUNTIME_THREADS) this.#start(launch)
+    else if (this.#hasPlace(payload)) this.#start(launch)
     else this.#refuse(launch)
+  }
+
+  /** The stop of a Worker without a thread began; `exited` settles once it is gone. */
+  workerLeaving(exited: Promise<void>): void {
+    this.#workersLeaving++
+    void exited.then(() => {
+      this.#workersLeaving--
+      this.#serveQueue()
+    })
   }
 
   /** Image `key`'s thread announced its exit: its stop should begin within the grace. */
@@ -185,13 +187,27 @@ export class ProcessThreadImages {
     this.#announced.clear()
   }
 
-  #start(launch: Launch): void {
-    this.#running++
-    void this.#launch(launch)
+  #hasPlace(payload: ThreadLaunchPayload): boolean {
+    return this.#running < MAX_RUNTIME_THREADS || this.#idle.serves(payload)
+  }
+
+  get #idle(): IdleThreadWorkers {
+    return this.steps.idle ?? NO_IDLE_WORKERS
+  }
+
+  get #anyLeaving(): boolean {
+    return this.#leaving.size > 0 || this.#workersLeaving > 0
+  }
+
+  #start({ payload, deadline }: Launch): void {
+    // The build takes the idle Worker in this same turn.
+    const reuses = this.#idle.serves(payload)
+    if (!reuses) this.#running++
+    void this.#launch({ payload, deadline, reuses })
   }
 
   #refuse(launch: Launch): void {
-    if (this.#leaving.size) this.#enqueue(launch)
+    if (this.#anyLeaving || this.#idle.evict()) this.#enqueue(launch)
     else this.#failed(launch.payload)
   }
 
@@ -226,8 +242,13 @@ export class ProcessThreadImages {
     this.#leaving.add(key)
   }
 
-  #stopped(key: number): void {
+  /** A Worker is gone: its place on the page is free. */
+  #vacate(): void {
     this.#running--
+    this.#serveQueue()
+  }
+
+  #stopped(key: number): void {
     this.#live.delete(key)
     this.#leaving.delete(key)
     this.#announced.delete(key)
@@ -238,12 +259,12 @@ export class ProcessThreadImages {
 
   /** Room may have freed: start queued launches while there is room, or fail them if none can. */
   #serveQueue(): void {
-    while (this.#queued.length && this.#running < MAX_RUNTIME_THREADS) {
+    while (this.#queued.length && this.#hasPlace(this.#queued[0]!.payload)) {
       const { payload, deadline, cancel } = this.#queued.shift()!
       cancel()
       this.#start({ payload, deadline })
     }
-    if (this.#leaving.size || !this.#queued.length) return
+    if (!this.#queued.length || this.#anyLeaving || this.#idle.evict()) return
     const failed = this.#queued
     this.#queued = []
     for (const entry of failed) entry.cancel()
@@ -254,6 +275,7 @@ export class ProcessThreadImages {
     const image = await this.#admitted(launch)
     if (!image) return
     const key = image.key
+    void image.workerExited?.then(() => this.#vacate())
     this.#live.add(key)
     void image.stopping.then(() => this.#stopping(key))
     const stopped = () => this.#stopped(key)
@@ -267,31 +289,29 @@ export class ProcessThreadImages {
     try {
       image = await this.steps.build(launch.payload)
       // A runtime disposed while the image was built admits nothing more.
-      if (this.#disposed) return this.#discard(image)
+      if (this.#disposed) return this.#discard(launch, image)
       image.admit()
       return image
     } catch (error) {
-      if (image) this.#discard(image)
-      else this.#running--
-      this.#buildFailed(launch, error)
+      if (image) this.#discard(launch, image)
+      else if (!launch.reuses) this.#running--
+      this.#buildFailed(launch, error, image !== undefined)
       return undefined
     }
   }
 
-  /** End an image that was never admitted and free its place. */
-  #discard(image: BuiltThreadImage): undefined {
-    this.#running--
+  /** End an image that was never admitted and free its place. A reused Worker frees its own. */
+  #discard(launch: Launch, image: BuiltThreadImage): undefined {
+    if (!launch.reuses) this.#running--
     this.#abort(image)
     return undefined
   }
 
-  #buildFailed(launch: Launch, error: unknown): void {
+  #buildFailed(launch: Launch, error: unknown, bound: boolean): void {
     if (this.#disposed) return
-    if (noRoom(error)) {
-      this.#refuse(launch)
-      return
-    }
-    if (!gone(error)) this.replies.report(error)
+    const full = noRoom(error)
+    if (full && !bound) return this.#refuse(launch)
+    if (!full && !gone(error)) this.replies.report(error)
     this.#failed(launch.payload)
   }
 

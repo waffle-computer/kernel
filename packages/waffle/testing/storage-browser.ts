@@ -4,14 +4,19 @@ import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_RESERVE,
+  DISKFS_OPFS_ROOT,
+  findStorageRoot,
+} from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
 } from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
-import type { RootedFilesystem } from "../vfs/public/types.js"
+import type { RootedFilesystem, WorkspacesApi } from "../vfs/public/types.js"
 import { OwnerLossReason, VfsError, type OwnerLoss, VfsErrorCode } from "../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
@@ -20,6 +25,7 @@ import {
   StorageParkPolicy,
   type PageLifecycleSource,
 } from "../vfs/ownership/page-lifecycle.js"
+import { listed } from "../vfs/diskfs/storage-availability.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
@@ -28,6 +34,7 @@ import {
   encodeOpfsDirectory,
   OPFS_TEST_PREFIX,
   afterHandoff,
+  disksDirectory,
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
   withStorageCleanup,
@@ -35,12 +42,21 @@ import {
 } from "./storage-allocation.js"
 import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
 import {
+  breakSite,
+  clearAtEveryLookup,
+  clearBeforeCleanup,
+  clearDuringDiagnosis,
+  clearUnderNewPage,
+} from "./storage-cleared-lookup.js"
+import {
   clearWhileExtentReclaimWaits,
   clearWhileVolumeRemovalWaits,
 } from "./storage-cleared-removal.js"
 import { startGuestWriter } from "./storage-guest-writer.js"
-import { clearSiteData } from "./storage-runner-request.js"
+import { clearAll, clearSiteData } from "./storage-runner-request.js"
 import { firstMessage, holdOpfsFile } from "./storage-sync-hold.js"
+
+export { saveWorkspace } from "./storage-cleared-lookup.js"
 
 /** One browser storage case. `run()` owns every workspace it allocates. */
 export interface BrowserStorageTest {
@@ -51,6 +67,8 @@ export interface BrowserStorageTest {
 }
 
 interface WorkspaceCase {
+  /** Requires the runner to clear all site data under an open page. */
+  readonly requiresClear?: boolean
   readonly label: string
   /** Number of independent workspaces the case opens, suffixed `-0`, `-1`, ... */
   readonly workspaces: number
@@ -208,14 +226,14 @@ function expectUnsupported(message: string): (error: unknown) => void {
   }
 }
 
-/** Bytes a closed OPFS diskfs volume occupies across its files. */
+/** Bytes a closed OPFS diskfs volume occupies across its files, without the room it holds back. */
 async function physicalBytes(workspace: string): Promise<number> {
   const dir = await opfsVolumeDirectory(workspace)
   if (!dir) throw new Error(`No OPFS volume for ${workspace}`)
   let total = 0
-  for await (const handle of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    if (handle[1].kind === "file") {
-      total += (await (handle[1] as FileSystemFileHandle).getFile()).size
+  for await (const { kind, name } of listed(dir)) {
+    if (kind === "file" && name !== DISKFS_OPFS_RESERVE) {
+      total += (await (await dir.getFileHandle(name)).getFile()).size
     }
   }
   return total
@@ -366,7 +384,8 @@ async function remountAfterOpfsExit(
 
     releaseMeta = await holdOpfsFile(workspace(0), DISKFS_OPFS_META)
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
-    const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
+    const { disks } = (await findStorageRoot("OPFS test storage"))!
+    const metaPath = `${disks}/${workspace(0)}/${DISKFS_OPFS_META}`
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
       contention instanceof VfsError &&
@@ -480,8 +499,8 @@ async function raceReplacements(filesystem: SharedFilesystem): Promise<void> {
 /** The names in an OPFS directory, sorted, with a trailing slash on directories. */
 async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
   const names: string[] = []
-  for await (const [name, handle] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    names.push(handle.kind === "directory" ? `${name}/` : name)
+  for await (const { kind, name } of listed(dir)) {
+    names.push(kind === "directory" ? `${name}/` : name)
   }
   names.sort()
   return names
@@ -554,6 +573,23 @@ const PEER_COUNT = 8
 // Each writable catalog mount spawns one transient catalog durability-proof worker and one isolated volume worker.
 const WORKERS_PER_CATALOG_MOUNT = 2
 
+/** Enough for a create in WebKit to find every handle held, mostly by a stopping I/O Worker. */
+const CREATE_ROUNDS = 5
+const CREATES_TOGETHER = 2
+
+/** Create several workspaces at once, fail with every refusal, and remove what was created. */
+async function createTogether(api: WorkspacesApi): Promise<void> {
+  const results = await Promise.allSettled(
+    Array.from({ length: CREATES_TOGETHER }, (_, index) => api.create({ name: `peer-${index}` })),
+  )
+  const refusals: string[] = []
+  for (const result of results) {
+    if (result.status === "fulfilled") await api.remove(result.value.id)
+    else refusals.push(String(result.reason))
+  }
+  check(refusals.length === 0, `Creating workspaces together failed: ${refusals.join("; ")}`)
+}
+
 async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Promise<void> {
   let launches = 0
   const fs = new SharedFilesystem({
@@ -615,14 +651,10 @@ async function removeAfterDispose(worker: string | URL): Promise<void> {
     await fs.sync()
     await fs.dispose()
     await api.remove(info.id)
-    const disks = await (
-      await navigator.storage.getDirectory()
-    ).getDirectoryHandle(DISKFS_OPFS_ROOT)
-    const left = await disks.getDirectoryHandle(info.id).then(
-      () => true,
-      () => false,
+    check(
+      !(await opfsVolumeDirectory(info.id)),
+      "Removal right after disposal left the volume directory",
     )
-    check(!left, "Removal right after disposal left the volume directory")
   } finally {
     await removeOpfsDirectoryEntry(info.id).catch(() => {})
   }
@@ -653,6 +685,16 @@ const workspaceCases: readonly WorkspaceCase[] = [
       } finally {
         for (const id of created) await api.remove(id).catch(() => {})
       }
+    },
+  },
+  {
+    label: "workspaces created together wait for each other's handles",
+    workspaces: 0,
+    async run(_open, _measure, _workspace, fixture) {
+      const api = createOpfsWorkspacesApi({
+        opfsSource: { worker: fixture(0).filesystemWorkerURL },
+      })
+      for (let round = 0; round < CREATE_ROUNDS; round++) await createTogether(api)
     },
   },
   {
@@ -890,6 +932,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
       "clearing all site data under a live runtime is storage-lost and leaves the site's OPFS working",
     workspaces: 1,
     profileOnDisk: true,
+    requiresClear: true,
     run: clearAllUnderLiveRuntime,
   },
   {
@@ -897,6 +940,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
       "a create through a handle from before clearing all site data is STORAGE_RESTART_REQUIRED",
     workspaces: 1,
     profileOnDisk: true,
+    requiresClear: true,
     run: staleCreateAfterClearAll,
   },
   {
@@ -911,6 +955,34 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     profileOnDisk: true,
     run: (_open, _physical, workspace) => clearWhileExtentReclaimWaits(workspace(0)),
+  },
+  {
+    label: "clearing all site data before a lookup of the storage root leaves OPFS working",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearAtEveryLookup(workspace(0)),
+  },
+  {
+    label: "a clear that a new page followed asks for no second clear",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearUnderNewPage(workspace(0)),
+  },
+  {
+    label: "candidate cleanup after a clear preserves a new page's files and storage root",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearBeforeCleanup(workspace(0)),
+  },
+  {
+    label: "a second clear during diagnosis preserves the new page's files and storage root",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearDuringDiagnosis(workspace(0)),
   },
 ]
 
@@ -1030,7 +1102,7 @@ async function parkWhileGuestWrites(
  * engine refuses, as Chromium, Firefox and WebKit do while a sync handle is open under it.
  */
 async function removeLiveVolume(workspace: string): Promise<boolean> {
-  const disks = await (await navigator.storage.getDirectory()).getDirectoryHandle(DISKFS_OPFS_ROOT)
+  const disks = (await disksDirectory())!
   try {
     await disks.removeEntry(workspace, { recursive: true })
     return true
@@ -1089,7 +1161,7 @@ const CLEARED_WRITE_BYTES = 256 * 1024
 /**
  * Clear every storage type under a live runtime, then keep writing as a busy page does: each new
  * extent it would open is checked first, so the runtime hears `storage-lost` and never creates
- * through its old handles, which in Chromium breaks the site's OPFS until the browser restarts.
+ * through its old handles, which in Chromium breaks the site's OPFS until it is cleared again.
  * The site's next directory create then succeeds. Reopening in this page is not the check:
  * Chromium splits Web Locks between contexts from before and after the clear, so a runtime this
  * page starts cannot see its own Workers' lifetime locks. A reloaded page has no such split.
@@ -1100,7 +1172,7 @@ async function clearAllUnderLiveRuntime(open: OpenWorkspace): Promise<void> {
   await filesystem.sync()
   const lost = Promise.withResolvers<OwnerLoss>()
   filesystem.onOwnershipLost = (loss) => lost.resolve(loss)
-  if (!(await clearSiteData(ClearStorageTypes.All))) return
+  await clearAll()
   const bytes = new Uint8Array(CLEARED_WRITE_BYTES).fill(1)
   for (let file = 0; file < CLEARED_WRITES; file++) {
     await filesystem.writeFile(`/after-${file}.bin`, bytes).catch(() => {})
@@ -1114,35 +1186,31 @@ async function clearAllUnderLiveRuntime(open: OpenWorkspace): Promise<void> {
   check(loss.reason === OwnerLossReason.StorageLost, `The clear reported ${loss.reason}`)
   await filesystem.dispose().catch(() => {})
 
+  const created = await createDisksRoot()
+  check(created === "created", `The site's OPFS broke after the clear: ${created}`)
+}
+
+/** Whether the site can still create a directory: "created", or the browser's error. */
+async function createDisksRoot(): Promise<string> {
   const root = await navigator.storage.getDirectory()
-  const created = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true }).then(
+  return root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true }).then(
     () => "created",
     (error: unknown) => String(error),
   )
-  check(created === "created", `The site's OPFS broke after the clear: ${created}`)
 }
 
 /**
  * Chromium's recipe for a broken origin: one create through a handle from before clearing every
  * storage type, as a closing page's Worker can make. Every directory create in the origin then
- * fails `InvalidStateError` until the browser restarts, and opening a workspace says so with
- * `STORAGE_RESTART_REQUIRED` instead of a retryable failure.
+ * fails `InvalidStateError` until the site is cleared again, and opening a workspace says so with
+ * `STORAGE_RESTART_REQUIRED` instead of a retryable failure. A second clear repairs the site.
  */
 async function staleCreateAfterClearAll(
   open: OpenWorkspace,
   _physical: (index: number) => Promise<number>,
   workspace: (index: number) => string,
 ): Promise<void> {
-  const disks = await (
-    await navigator.storage.getDirectory()
-  ).getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
-  const stale = await disks.getDirectoryHandle(workspace(0), { create: true })
-  if (!(await clearSiteData(ClearStorageTypes.All))) return
-  const probe = await stale.getFileHandle("probe", { create: true }).then(
-    () => "created",
-    (error: unknown) => (error instanceof DOMException ? error.name : String(error)),
-  )
-  check(probe === "NotFoundError", `A create into cleared storage gave ${probe}`)
+  await breakSite(workspace(0))
 
   const error: unknown = await open(0).catch((reason: unknown) => reason)
   check(
@@ -1151,6 +1219,10 @@ async function staleCreateAfterClearAll(
       error.detail?.name === "InvalidStateError",
     `Expected STORAGE_RESTART_REQUIRED with the browser's InvalidStateError, got ${String(error)}`,
   )
+
+  await clearAll()
+  const created = await createDisksRoot()
+  check(created === "created", `The site's OPFS stayed broken after a second clear: ${created}`)
 }
 
 const CHURN_FILES = 32
@@ -1207,9 +1279,11 @@ export function listStorageTests(opfs: readonly BrowserStorageTest[]): ListedTes
 export function opfsStorageTests(
   filesystemWorkerURL?: string | URL,
   allocation?: StorageAllocationHooks,
+  canClear = false,
 ): BrowserStorageTest[] {
   if (filesystemWorkerURL === undefined) return []
-  return workspaceCases.map(({ label, workspaces, profileOnDisk, run }) => ({
+  const cases = workspaceCases.filter((test) => canClear || !test.requiresClear)
+  return cases.map(({ label, workspaces, profileOnDisk, run }) => ({
     label: `OPFS ${label}`,
     profileOnDisk: profileOnDisk === true,
     async run() {

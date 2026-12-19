@@ -7,19 +7,29 @@ import {
   type SignalDispatcherHandle,
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
-import { workerWrites } from "../intrinsics/core.js"
-import { controlLoad } from "../control.js"
+import { exitReason } from "../../core/control/guest-exit.js"
+import { forgetHandlerError, recordHandlerError } from "../../core/control/handler-error.js"
+import { atomicsLoad, Int32ArrayConstructor, workerWrites } from "../intrinsics/core.js"
+import { controlLoad, controlValueWord } from "../control.js"
 import {
+  asksToEnd,
   claimedSignalPending,
-  deliverableSignalSet,
+  claimedSignalSet,
+  endRequestPending,
   mayHoldPendingSignal,
   SignalClaim,
+  retireSignalHint,
   threadSignalPending,
-  threadSignalSet,
+  type SignalTransport,
   type SignalView,
 } from "../signals.js"
 
 const MAX_EMPTY_DISPATCH_ITERATIONS = 64
+const NO_SIGNAL = 0
+/** The value of a hint word that names no signal. */
+const NOT_HINTED = 0
+/** The hint of an image that has no signals to take. */
+const NEVER_HINTED = new Int32ArrayConstructor(1)
 
 interface WaitAttempt {
   readonly sequence: number
@@ -49,8 +59,14 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   private emptyWait: WaitAttempt | undefined
   private criticalDepth = 0
   private hostDispatchDepth = 0
+  /** The signal the running dispatch claimed for its handler. A nested dispatch has its own. */
+  private claimedSignal = NO_SIGNAL
   private deferredRestartClass: RestartClassValue | undefined
   private readonly claim: SignalClaim
+  /** The view whose hint imports ask, from the first one on, and the word of its signals. */
+  private hintView: SignalView | undefined
+  private hintedSignals: SignalTransport | undefined
+  private hint: Int32Array = NEVER_HINTED
 
   constructor(private readonly options: SignalDispatcherOptions) {
     this.claim = options.signalClaim ?? SignalClaim.MAIN
@@ -61,6 +77,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     const takesSignals = this.claim !== SignalClaim.MEMBER
     this.guestDispatch =
       takesSignals && typeof exportFn === "function" ? (exportFn as () => number) : undefined
+    this.hintView = undefined
   }
 
   /** Nonconsuming readiness of the signals this image's handlers take. */
@@ -76,12 +93,31 @@ export class SignalDispatcher implements SignalDispatcherHandle {
 
   /** The exact deliverable set two wait attempts compare. */
   private deliverable(view: SignalView): bigint {
-    if (this.claim === SignalClaim.MAIN) return deliverableSignalSet(view.signals.signalState)
-    return threadSignalSet(view.signals)
+    return claimedSignalSet(this.claim, view.signals)
   }
 
   get hasDispatcher(): boolean {
     return this.guestDispatch !== undefined && this.options.signalView() !== undefined
+  }
+
+  get endRequestPending(): boolean {
+    const view = this.options.signalView()
+    return view !== undefined && endRequestPending(this.claim, view.signals)
+  }
+
+  get deliveryHinted(): boolean {
+    if (this.guestDispatch === undefined) return false
+    const view = (this.hintView ??= this.options.signalView())
+    if (view === undefined) return false
+    // A fork child's mode puts its own signals in the view, and the parent's back.
+    if (view.signals !== this.hintedSignals) this.bindHint(view.signals)
+    return atomicsLoad(this.hint, 0) !== NOT_HINTED
+  }
+
+  private bindHint(signals: SignalTransport): void {
+    const word = this.claim === SignalClaim.MAIN ? signals.interrupt : signals.threadSignal
+    this.hint = word ? controlValueWord(word) : NEVER_HINTED
+    this.hintedSignals = signals
   }
 
   get dispatching(): boolean {
@@ -104,6 +140,11 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   exitCritical(): void {
     if (this.criticalDepth > 0) this.criticalDepth--
     if (this.criticalDepth === 0) this.deferredRestartClass = undefined
+  }
+
+  /** The guest's dispatch claims one signal, then runs its handler. */
+  noteClaimed(signal: number): void {
+    if (this.dispatching && this.claimedSignal === NO_SIGNAL) this.claimedSignal = signal
   }
 
   recordDeferredRestartClass(cls: RestartClassValue): void {
@@ -139,7 +180,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
    * interrupt hint indicates a signal may be deliverable.
    */
   canDispatchAtCheckpoint(): boolean {
-    // Checkpoint delivery is the main image's only: a secondary takes its signals at waits.
+    // Checkpoint delivery is the main image's only: a secondary takes its signals at imports and waits.
     if (this.claim !== SignalClaim.MAIN) return false
     const view = this.checkpointView()
     if (!view) return false
@@ -175,7 +216,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   }
 
   /**
-   * Post-effect delivery epilogue for committed blocking imports: always enforces physical kills
+   * Final delivery check for completed imports: always enforces physical kills
    * (`checkFatal`), explicitly bypasses dispatch during pending Phase 1 fork landings so `EPIPE`
    * reaches libc's landing hook, and otherwise drains pending handled signals before returning.
    */
@@ -184,7 +225,14 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.options.hasPendingLanding?.()) return
     if (!this.guestDispatch || this.criticalDepth > 0) return
     const view = this.options.signalView()
-    if (!view || !this.pending(view)) return
+    if (!view) return
+    if (!this.pending(view)) {
+      if (this.claim !== SignalClaim.MAIN) return
+      if (!retireSignalHint(view.signals.signalState, view.signals.interrupt)) return
+      this.options.checkFatal()
+      // One may have come since the first look, and the caller asks only once.
+      if (!this.pending(view)) return
+    }
     this.dispatchPendingSignals()
   }
 
@@ -206,7 +254,8 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.criticalDepth > 0) return { kind: SignalDispatchKind.deferred }
     if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) return { kind: SignalDispatchKind.capped }
     let handlersRun = 0
-    let allRestart = true
+    let restart = false
+    let endsDownload = false
     let emptyIterations = 0
     for (;;) {
       this.options.checkFatal()
@@ -214,26 +263,31 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       this.options.checkFatal()
       if (this.options.hasPendingLanding?.()) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
       if (this.criticalDepth > 0) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.deferred }
       }
       if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING) {
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
       const view = this.options.signalView()
       if (!view || !this.pending(view)) break
-      const flags = this.invokeOnce(dispatch)
+      const { flags, signal } = this.invokeOnce(dispatch, view)
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined
+        if (handlersRun === 0) restart = (flags & DispatchFlags.SA_RESTART) !== 0
+        // A cancel can come during any handler of the delivery, after the first chose to restart.
+        const cancels = (flags & DispatchFlags.NO_RESTART) !== 0
+        if (cancels) restart = false
+        if (cancels || ((flags & DispatchFlags.SA_RESTART) === 0 && asksToEnd(signal)))
+          endsDownload = true
         handlersRun++
-        if ((flags & DispatchFlags.SA_RESTART) === 0) allRestart = false
         emptyIterations = 0
         continue
       }
@@ -241,26 +295,38 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       if (emptyIterations >= MAX_EMPTY_DISPATCH_ITERATIONS) {
         if (attempt && handlersRun === 0) this.emptyWait = attempt
         return handlersRun > 0
-          ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+          ? { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
           : { kind: SignalDispatchKind.capped }
       }
     }
-    return { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
+    return { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
   }
 
-  private invokeOnce(dispatch: () => number): number {
+  private invokeOnce(dispatch: () => number, view: SignalView): { flags: number; signal: number } {
+    // The interrupted code may not have read it yet, and the handler can spawn a program itself.
+    const { spawnDiagnostic } = view
     const savedCritical = this.criticalDepth
+    const savedSignal = this.claimedSignal
     // Libc's __waffle_signal_dispatch calls CRITICAL_EXIT right before invoking the user handler,
     // so the prelude (claim_signal, SA_RESETHAND, sa_mask block) stays non-reentrant while user
     // handlers still allow nested signals up to MAX_SIGNAL_NESTING.
     this.criticalDepth = savedCritical + 1
     this.hostDispatchDepth++
+    this.claimedSignal = NO_SIGNAL
     try {
       workerWrites?.checkpoint()
-      return dispatch() | 0
+      const flags = dispatch() | 0
+      forgetHandlerError()
+      view.spawnDiagnostic = spawnDiagnostic
+      return { flags, signal: this.claimedSignal }
+    } catch (error) {
+      const reason = exitReason(error)
+      recordHandlerError(reason)
+      throw reason
     } finally {
       this.hostDispatchDepth--
       this.criticalDepth = savedCritical
+      this.claimedSignal = savedSignal
     }
   }
 }

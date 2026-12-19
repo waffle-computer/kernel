@@ -78,7 +78,6 @@ function readRawSiginfo(view: DataView, ptr: number) {
     valLo: view.getUint32(ptr + RawSiginfoOffset.VAL_LO, true),
     valHi: view.getUint32(ptr + RawSiginfoOffset.VAL_HI, true),
     overrun: view.getInt32(ptr + RawSiginfoOffset.OVERRUN, true),
-    uid: view.getUint32(ptr + RawSiginfoOffset.UID, true),
   }
 }
 
@@ -170,7 +169,7 @@ function secondaryWait(options: {
       if (options.lateReplyWake) owedWakes++
       else Atomics.add(fixture.park, 0, 1)
       if (!found) return undefined
-      const info = { code: SiCode.SI_USER, pid: 0, status: 0 }
+      const info = { code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 }
       return { signal: Signal.SIGUSR1, info }
     },
     nowNs: () => now,
@@ -327,7 +326,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
     expect(blockedPendingSignals(transport.signalState)).toBe(0n)
 
@@ -469,15 +467,15 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
     expect(readRawSiginfo(dataView, infoPtr)).toMatchObject({
       code: SiCode.SI_QUEUE,
       pid: 4,
-      uid: 1000,
       valLo: 9,
+      // The sender's uid shares the word of a timer value's high half.
+      valHi: 1000,
     })
     expect(sigtimedwait!(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EAGAIN)
     // SIGKILL never reaches the owner's set.
@@ -630,7 +628,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
 
     writeTimespec(dataView, timeoutPtr, 1n, 0)
@@ -705,7 +702,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0,
       valHi: 0,
       overrun: 0,
-      uid: 0,
     })
 
     // 2. Blocked POSIX timer on SIGALRM via real OwnerTimerStore + allowBlocked flag.
@@ -783,7 +779,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       valLo: 0x1234_5678,
       valHi: 0x9abc_def0,
       overrun: 3,
-      uid: 0,
     })
   })
 

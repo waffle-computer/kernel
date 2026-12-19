@@ -9,10 +9,12 @@ import {
 import { openedDescriptor, withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
+import { hostWaitMs } from "../control/wait-timeout.js"
 import {
   RestartClass,
   RestartError,
   runInterruptibleImport,
+  signalsEndDownload,
   type InterruptibleImportOptions,
 } from "../control/signal-restart.js"
 import { PollEvent } from "./poll-event.js"
@@ -205,14 +207,23 @@ export function wasiWaitControl(opts: WasiOptions): LockWaitControl | undefined 
     !opts.wait
   )
     return undefined
+  const dispatcher = opts.signalDispatcher
+  const interruptPending = () =>
+    opts.interruptPending?.() ??
+    (opts.interrupt !== undefined && controlLoad(opts.interrupt, 0) !== 0)
   return {
+    ...(dispatcher
+      ? {
+          downloadInterruptPending: () =>
+            dispatcher.hasDispatcher ? interruptPending() : dispatcher.endRequestPending,
+          signalsEndDownload: () => signalsEndDownload(dispatcher),
+        }
+      : {}),
     checkActive: opts.checkActive,
     ...(opts.checkFatal ? { checkFatal: opts.checkFatal } : {}),
     ...(opts.isJobStopped ? { isJobStopped: opts.isJobStopped } : {}),
     ...(opts.parkIfJobStopped ? { parkIfJobStopped: opts.parkIfJobStopped } : {}),
-    interruptPending: () =>
-      opts.interruptPending?.() ??
-      (opts.interrupt !== undefined && controlLoad(opts.interrupt, 0) !== 0),
+    interruptPending,
     wait: opts.wait ? (word, expected, ms) => opts.wait!(word, expected, ms) : undefined,
   }
 }
@@ -665,7 +676,7 @@ function scanPollOneoff(
       })
       continue
     }
-    waitMs = Math.min(waitMs, Number(remaining) / 1e6)
+    waitMs = Math.min(waitMs, hostWaitMs(remaining))
   }
   for (let i = 0; i < subscriptions.length; i++) {
     const event = pollFdEvent(state, subscriptions[i]!, watched, watchedMap)
@@ -813,7 +824,10 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
 }
 
 export interface PreparedPollOptions extends InterruptibleImportOptions {
-  /** Ready descriptors win over a pending signal, as under `ppoll`'s temporary mask. */
+  /**
+   * Ready descriptors win over a pending signal though the guest has no dispatcher, as under
+   * `ppoll`'s temporary mask. With a dispatcher they always do.
+   */
   readonly readyBeforeSignal?: boolean
 }
 
@@ -827,6 +841,8 @@ export function waitPreparedPoll(
   prepared: PreparedPoll,
   options?: PreparedPollOptions,
 ): number {
+  const readyBeforeSignal =
+    options?.readyBeforeSignal === true || state.opts.signalDispatcher?.hasDispatcher === true
   return runInterruptibleImport(
     state.opts.signalDispatcher,
     () => {
@@ -839,7 +855,7 @@ export function waitPreparedPoll(
         prepared.clocks,
         prepared.subscriptions,
         attemptReady,
-        options?.readyBeforeSignal === true,
+        readyBeforeSignal,
       )
       // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
       // a handler (EINTR) and resuming the wait, even when another thread took the signal first.

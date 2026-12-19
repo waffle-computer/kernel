@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test"
+import { requireWorkerSignal } from "./fixtures/process-worker-signal.js"
+import { sharedPageLabels } from "./fixtures/process-recycling-wasi-cases.js"
 import {
-  installClientWorker,
   ProcessWorker,
   processBrowserCases,
-  type ProcessWorkerBootstrapHost,
+  processBrowserPages,
 } from "./process-recycling-browser.js"
+import { installClientWorker, type ProcessWorkerBootstrapHost } from "./process-test-worker.js"
 
 test("process browser suite retains process, bootstrap and pipe intrinsic authority regressions", () => {
   const labels = processBrowserCases().filter((label) => label.startsWith("intrinsics:"))
@@ -12,6 +14,13 @@ test("process browser suite retains process, bootstrap and pipe intrinsic author
   expect(labels.some((label) => label.includes("recycled rows"))).toBe(true)
   expect(labels.some((label) => label.includes("bootstrap checkActive"))).toBe(true)
   expect(labels.some((label) => label.includes("pipe registry"))).toBe(true)
+})
+test("every process browser case runs on exactly one page, and only fd_reopen cases share one", () => {
+  const pages = processBrowserPages()
+  expect(pages.flat().toSorted()).toEqual(processBrowserCases().toSorted())
+  const shared = pages.filter((labels) => labels.length > 1)
+  expect(shared).toEqual([Array.from(sharedPageLabels)])
+  expect(sharedPageLabels.every((label) => label.startsWith("fd_reopen: "))).toBe(true)
 })
 import {
   closeBrowserResources,
@@ -106,6 +115,19 @@ test("Worker bootstrap reports rejected import immediately instead of losing ear
       },
     },
   ])
+})
+
+test("memory growth and pipe recovery reject a failed bootstrap before entering the case", async () => {
+  const { host, messages } = hostFixture()
+  const failure = new TypeError("could not import the test module")
+  await emittedBootstrap()(host, () => Promise.reject(failure))
+  for (const expected of ["ready", "paused"] as const) {
+    const check = () => requireWorkerSignal(messages[0], expected)
+    expect(check).toThrow(`Process Worker bootstrap failed: ${failure.message}`)
+    expect(() => requireWorkerSignal(expected, expected)).not.toThrow()
+  }
+  expect(() => requireWorkerSignal("paused", "ready")).toThrow("received paused")
+  expect(() => requireWorkerSignal("ready", "paused")).toThrow("received ready")
 })
 
 test("Worker bootstrap reports fixture installation exception", async () => {

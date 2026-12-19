@@ -10,6 +10,7 @@ import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
 import { BootOutcomeKind, type BootOutcome } from "../proc/directory/boot-state.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { waitTaskTurn } from "../proc/supervisor/task-turn.js"
 import {
   checkedProcessCwd,
   CommandPrograms,
@@ -63,7 +64,10 @@ export interface BootedSystem {
   readonly initImageGeneration: number
   /** Open an additional host PTY master inside PID 1's shared `TtyTable` (`/dev/pts/N`). */
   openTerminal(options?: OpenTerminalOptions): BootedTerminal
-  /** Resolves once PID 1 and all descendants have terminated and retired. */
+  /**
+   * Resolves once PID 1 and all descendants have terminated and retired. The terminals' `output`
+   * streams then hold everything the programs wrote, and their end.
+   */
   readonly result: Promise<BootOutcome>
   /** Forced firmware stop (host SIGKILL with `force: true`, bypassing PID 1 immunity). */
   forceStop(): Promise<BootOutcome>
@@ -132,18 +136,26 @@ async function waitForBootCleanup(
     if (runtime.disposed) return
     const expected = Atomics.load(wake, 0)
     if (broker.checkBootCleanup(root)) return
-    const wait = atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS)
-    if (wait.async) await wait.value
+    await waitTaskTurn(atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS))
   }
 }
 
-function closeBootTerminals(
+/**
+ * End the system's terminals as Linux does when their programs are gone: output the programs wrote
+ * stays readable, then the stream ends. The rest of each queue (at most `TTY_OUTPUT_CAP` bytes)
+ * moves to the page's stream, so this never waits for the host to read. A stopped process owner
+ * rejects the reads, which ends the stream after what the page already has. A terminal that fails
+ * to drain reports it through its own `closeAndDrain()`: it neither keeps the others from ending
+ * nor replaces the system's outcome or the process owner's fault.
+ */
+async function endBootTerminals(
   consoleTerminal: BootedTerminal | undefined,
   extraTerminals: Set<BootedTerminal>,
-): void {
-  consoleTerminal?.close()
-  for (const extra of Array.from(extraTerminals)) extra.close()
+): Promise<void> {
+  const terminals = Array.from(extraTerminals)
+  if (consoleTerminal) terminals.push(consoleTerminal)
   extraTerminals.clear()
+  await Promise.allSettled(terminals.map((terminal) => terminal.closeAndDrain()))
 }
 
 async function runBootTeardown(
@@ -155,13 +167,13 @@ async function runBootTeardown(
 ): Promise<void> {
   const initialFault = broker.processFault()
   if (initialFault) {
-    closeBootTerminals(consoleTerminal, extraTerminals)
+    await endBootTerminals(consoleTerminal, extraTerminals)
     releaseCommandRoot(root)
     await broker.processFaultSettled()
     throw initialFault.error
   }
   if (runtime.disposed) {
-    closeBootTerminals(consoleTerminal, extraTerminals)
+    await endBootTerminals(consoleTerminal, extraTerminals)
     releaseCommandRoot(root)
     await runtime.dispose()
     return
@@ -171,12 +183,12 @@ async function runBootTeardown(
     await waitForBootCleanup(runtime, broker, root)
   } catch (error) {
     // Keep unproven root/image resources retained on the broker instead of calling retireBootRoot.
-    closeBootTerminals(consoleTerminal, extraTerminals)
+    await endBootTerminals(consoleTerminal, extraTerminals)
     releaseCommandRoot(root)
     if (runtime.disposed) await runtime.dispose().catch(() => {})
     throw error
   }
-  closeBootTerminals(consoleTerminal, extraTerminals)
+  await endBootTerminals(consoleTerminal, extraTerminals)
   const faultAfterCleanup = broker.processFault()
   if (faultAfterCleanup) {
     releaseCommandRoot(root)
@@ -352,18 +364,18 @@ export async function bootRuntimeSystem(
     }
     cleanupSubscriptions = unsubscribeAll
 
+    const settleFailure = async (joinFaultTeardown: boolean): Promise<unknown> => {
+      await endBootTerminals(consoleTerminal, extraTerminals)
+      releaseCommandRoot(root)
+      return joinFaultTeardown ? owner.broker.processFaultSettled() : undefined
+    }
     const failTeardown = (error: unknown, joinFaultTeardown: boolean): void => {
       if (teardownStarted) return
       teardownStarted = true
       unsubscribeAll()
-      closeBootTerminals(consoleTerminal, extraTerminals)
-      releaseCommandRoot(root)
-      const waitTeardown = joinFaultTeardown
-        ? owner.broker.processFaultSettled().catch(() => {})
-        : Promise.resolve()
-      void waitTeardown.finally(() => {
-        resultDeferred.reject(error)
-      })
+      // A failure during cleanup must not replace the original failure.
+      const reject = resultDeferred.reject.bind(undefined, error)
+      void settleFailure(joinFaultTeardown).then(reject, reject)
     }
 
     const finishTeardown = (outcome: BootOutcome): void => {

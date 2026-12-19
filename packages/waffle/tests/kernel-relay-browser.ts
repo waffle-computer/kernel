@@ -4,7 +4,7 @@ import {
   MappedDirectories,
 } from "../browser/process-broker/mapped-directories.js"
 import { ServedCells } from "../browser/process-broker/served-cells.js"
-import { ServedPipes } from "../browser/process-broker/served-pipes.js"
+import { ServedPipes } from "../browser/process-broker/pipes/served.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { TerminalOutputBudget } from "../browser/terminal-output.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
@@ -121,6 +121,7 @@ export async function cursorAcrossLanes(): Promise<CursorAnswerReport> {
     await fs.serveKernelEndpoints({
       map: () => Promise.resolve(undefined),
       create: () => undefined,
+      release: () => Promise.resolve(undefined),
       unmap() {},
       fault() {},
       cell: (cursor) => {
@@ -238,7 +239,10 @@ export async function fifoAcrossWorkers(): Promise<FifoReport> {
   )
   const server = kernelEndpointServer(
     {
-      pipes: new ServedPipes({ sharedHandle: () => undefined, rootOf: () => undefined }, roots),
+      pipes: new ServedPipes(
+        { sharedHandle: () => undefined, rootOf: () => undefined, release: () => {} },
+        roots,
+      ),
       cells: new ServedCells(roots),
     },
     ledger,
@@ -258,6 +262,7 @@ export async function fifoAcrossWorkers(): Promise<FifoReport> {
         created++
         return server.create(opener)
       },
+      release: (reservation, installer) => server.release(reservation, installer),
       unmap: (id) => server.unmap(id),
       fault: (error) => server.fault(error),
       cell: (id, installer) => server.cell(id, installer),

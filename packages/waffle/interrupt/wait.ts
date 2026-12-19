@@ -1,4 +1,5 @@
 import {
+  atomicsLoad,
   atomicsStore,
   atomicsWait,
   numberIsInteger,
@@ -23,8 +24,8 @@ import {
   WaitCell,
   type WaitRegistration,
 } from "../core/control/park-lane.ts"
+import { hostWaitMs } from "../core/control/wait-timeout.ts"
 
-const number = Number
 /** `memory.atomic.wait` results the rewritten wait wrappers return, and the trap sentinel. */
 const WaitResult = {
   OK: 0,
@@ -113,6 +114,12 @@ export function createSupervisedWaitImports(
     const effective = (address >>> 0) + (offset >>> 0)
     if (effective % width !== 0 || effective + width > sharedArrayBufferByteLength(buffer))
       return TRAP
+    // A wait whose value already changed never sleeps: no waker needs its registration, and the
+    // image goes on running.
+    if (load(buffer, effective, expected) !== expected) {
+      const writer = workerWrites
+      return leaveWait(WaitResult.NOT_EQUAL, writer?.park() ? writer : undefined)
+    }
     const current = (generation = nextWaitGeneration(generation))
     atomicsStore(cells, WaitCell.Address, effective)
     atomicsStore(cells, WaitCell.Width, width)
@@ -142,7 +149,11 @@ export function createSupervisedWaitImports(
       atomicsStore(cells, WaitCell.Generation, NO_WAIT_GENERATION)
       lifecycle.cleared(current)
     }
-    result = resumeWait(result, parked ? writer : undefined)
+    return leaveWait(result, parked ? writer : undefined)
+  }
+
+  function leaveWait(waited: number, writer: typeof workerWrites): number {
+    const result = resumeWait(waited, writer)
     if (result === TRAP) return TRAP
     // Guest reentry can itself wait, stop or unwind. Only a stop at the native boundary
     // overrides the result. A later stop still parks before we return to the caller.
@@ -172,27 +183,27 @@ export function createSupervisedWaitImports(
     }
   }
 
+  function load(
+    buffer: SharedArrayBuffer,
+    address: number,
+    expected: number | bigint,
+  ): number | bigint {
+    return typeof expected === "bigint"
+      ? atomicsLoad(new BigInt64ArrayConstructor(buffer, address, 1), 0)
+      : atomicsLoad(new Int32ArrayConstructor(buffer, address, 1), 0)
+  }
+
   function nativeWait(
     buffer: SharedArrayBuffer,
     address: number,
     expected: number | bigint,
     timeout: bigint,
   ): number {
-    const milliseconds = timeout < 0n ? Infinity : number(timeout) / 1_000_000
+    const milliseconds = hostWaitMs(timeout)
     const result =
       typeof expected === "bigint"
-        ? atomicsWait(
-            new BigInt64ArrayConstructor(buffer),
-            address / WAIT64_BYTES,
-            expected,
-            milliseconds,
-          )
-        : atomicsWait(
-            new Int32ArrayConstructor(buffer),
-            address / WAIT32_BYTES,
-            expected,
-            milliseconds,
-          )
+        ? atomicsWait(new BigInt64ArrayConstructor(buffer, address, 1), 0, expected, milliseconds)
+        : atomicsWait(new Int32ArrayConstructor(buffer, address, 1), 0, expected, milliseconds)
     if (result === "ok") return WaitResult.OK
     return result === "not-equal" ? WaitResult.NOT_EQUAL : WaitResult.TIMED_OUT
   }

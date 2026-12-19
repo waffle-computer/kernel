@@ -4,6 +4,8 @@ import { OpenAccess } from "../core/open-access.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { FifoTable, type FifoAccess, type FifoEnd } from "../vfs/kernel/fifo.js"
+import { fifoInstallOptions, openFifoDescription } from "../vfs/kernel/fifo-open.js"
+import { ProcessFdTable } from "../vfs/kernel/ofd.js"
 import type { VfsOpenFile } from "../vfs/ofd.js"
 
 // The kernel's FIFO nodes against real pipes, with a page that makes them on request: the open
@@ -47,7 +49,7 @@ function fifo() {
   const holdNextClose = (until: Promise<void>) => {
     heldClose = until
   }
-  return { page, table, open, closed: () => closed, holdNextClose }
+  return { page, table, inode, open, closed: () => closed, holdNextClose }
 }
 
 async function settled<T>(promise: Promise<T>): Promise<"pending" | T> {
@@ -84,8 +86,8 @@ test("a blocking reader parks until a writer arrives, and the last close returns
   expect(committed.ring(PipeDirection.WRITE)).toBeUndefined()
   expect(writer.ring(PipeDirection.WRITE)).toBeDefined()
   expect(page.created).toBe(1)
-  close(writer)
-  close(committed)
+  void close(writer)
+  void close(committed)
   await eventually(() => page.endedUsers.length === 1 && table.size === 0)
   // The node kept one inode reference and closed the duplicate at once.
   expect(closed()).toBe(2)
@@ -118,7 +120,7 @@ test("an opener cancelled during CREATE returns at once, and the pipe it started
   page.gate = undefined
   const both = await open(OpenAccess.READWRITE)
   expect(page.created).toBe(2)
-  close(both)
+  void close(both)
   await eventually(() => page.endedUsers.length === 2)
 })
 
@@ -135,8 +137,8 @@ test("a nonblocking reader commits alone and hides its hangup until a writer arr
   expect(reader.hidesHangup()).toBe(true)
   const writer = await open(OpenAccess.WRITE, true)
   expect(reader.hidesHangup()).toBe(false)
-  close(writer)
-  close(reader)
+  void close(writer)
+  void close(reader)
 })
 
 test("O_RDWR never parks and releases readers and writers parked on either side", async () => {
@@ -148,7 +150,7 @@ test("O_RDWR never parks and releases readers and writers parked on either side"
   expect(both.ring(PipeDirection.WRITE)).toBeDefined()
   const parkedReader = await reader
   const writer = await open(OpenAccess.WRITE)
-  for (const end of [both, parkedReader, writer]) close(end)
+  for (const end of [both, parkedReader, writer]) void close(end)
   await eventually(() => page.endedUsers.length === 1)
 })
 
@@ -157,16 +159,16 @@ test("a peer that opens and closes again still releases a parked opener", async 
   const writer = open(OpenAccess.WRITE)
   expect(await settled(writer)).toBe("pending")
   const reader = await open(OpenAccess.READ, true)
-  close(reader)
+  void close(reader)
   const committed = await writer
-  close(committed)
+  void close(committed)
 })
 
 test("after every end closes, the next open gets a fresh pipe", async () => {
   const { page, open } = fifo()
-  close(await open(OpenAccess.READWRITE))
+  void close(await open(OpenAccess.READWRITE))
   await eventually(() => page.endedUsers.length === 1)
-  close(await open(OpenAccess.READWRITE))
+  void close(await open(OpenAccess.READWRITE))
   expect(page.created).toBe(2)
   await eventually(() => page.endedUsers.length === 2)
 })
@@ -175,8 +177,8 @@ test("a release the page cannot make ends the mapping once and reports one fault
   const { page, table, open } = fifo()
   const both = await open(OpenAccess.READWRITE)
   page.failRelease = true
-  close(both)
-  close(both)
+  void close(both)
+  void close(both)
   await eventually(() => page.endedUsers.length === 1 && table.size === 0)
   expect(page.faults).toHaveLength(1)
 })
@@ -188,7 +190,7 @@ test("ends that close after a failed release report no further fault", async () 
   const both = await open(OpenAccess.READWRITE)
   const parked = await reader
   page.failRelease = true
-  for (const end of [writer, parked, both]) close(end)
+  for (const end of [writer, parked, both]) void close(end)
   await eventually(() => page.endedUsers.length === 1 && table.size === 0)
   expect(page.faults).toHaveLength(1)
 })
@@ -197,7 +199,7 @@ test("an opener that joins while the last end's release finishes meets the next 
   const { page, table, open, holdNextClose } = fifo()
   const both = await open(OpenAccess.READWRITE)
   const unpinned = Promise.withResolvers<void>()
-  both.release(unpinned.promise)
+  void both.release(unpinned.promise)
   // The next reader's own inode reference closes only after the release has finished.
   const duplicate = Promise.withResolvers<void>()
   holdNextClose(duplicate.promise)
@@ -209,8 +211,8 @@ test("an opener that joins while the last end's release finishes meets the next 
   const writer = open(OpenAccess.WRITE)
   const [read, write] = await within(Promise.all([reader, writer]), "the reader and writer met")
   expect(table.size).toBe(1)
-  close(read)
-  close(write)
+  void close(read)
+  void close(write)
   await eventually(() => table.size === 0 && page.pipes.size === 0)
 })
 
@@ -221,7 +223,7 @@ test("a nonblocking writer whose reader leaves while it reserves fails ENXIO and
   page.writerReserveGate = reserving.promise
   // A reader is there, so the writer passes the first check and waits in its reservation.
   const writer = open(OpenAccess.WRITE, true).catch(errnoOf)
-  close(reader)
+  void close(reader)
   await eventually(() => page.endedUsers.length === 1)
   reserving.resolve()
   expect(await within(writer, "the writer settled")).toBe(Errno.ENXIO)
@@ -242,7 +244,48 @@ test("a parked writer loses its grant before rendezvous and cannot release a rea
   expect(await within(writer, "denied writer")).toBe(Errno.ENOTCAPABLE)
   const replacement = await within(open(OpenAccess.WRITE, true), "replacement writer")
   const peer = await within(reader, "reader met replacement")
-  close(replacement)
-  close(peer)
+  void close(replacement)
+  void close(peer)
   await eventually(() => table.size === 0)
+})
+
+/** A process's only descriptor of a FIFO's read end, whose release the page holds until `release`. */
+async function heldReadEnd() {
+  const { page, table, inode } = fifo()
+  const gate = Promise.withResolvers<void>()
+  page.releaseGate = gate.promise
+  const ofd = await openFifoDescription({
+    table,
+    file: inode(),
+    options: { access: OpenAccess.READ },
+    contextKey: 1,
+    nonBlock: true,
+    signal: new AbortController().signal,
+  })
+  const fds = new ProcessFdTable(undefined, { lockOwnerPid: 1 })
+  const fd = fds.install(ofd, fifoInstallOptions(ofd, undefined, false))
+  const close = () => fds.releasing(false, () => fds.close(fd)).started
+  return { page, ofd, fds, close, release: gate.resolve }
+}
+
+test("closing a FIFO's last descriptor waits for the end's release", async () => {
+  const { page, close, release } = await heldReadEnd()
+  const started = close()
+  expect(started).toHaveLength(1)
+  expect(await settled(Promise.all(started))).toBe("pending")
+  expect(page.released).toBe(0)
+  release()
+  await within(Promise.all(started), "the release")
+  expect(page.released).toBe(1)
+})
+
+test("closing a FIFO end that a running call uses waits for nothing", async () => {
+  const { page, ofd, fds, close, release } = await heldReadEnd()
+  ofd.pinIo()
+  expect(close()).toEqual([])
+  release()
+  expect(page.released).toBe(0)
+  await ofd.unpinIo()
+  await within(fds.reclaimed(), "the release")
+  expect(page.released).toBe(1)
 })

@@ -16,7 +16,7 @@ import {
   EpollEventFlag,
 } from "../../core/wasi/event-fd-constants.js"
 import { PollEvent } from "../../core/wasi/poll-event.js"
-import type { PipeEpollReadiness } from "../../proc/pipes.js"
+import type { PipeEpollReadiness } from "../../proc/pipe/epoll.js"
 import { ttyEpollState, type TtyTableView } from "../../proc/tty/table.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey } from "../types.js"
@@ -253,7 +253,6 @@ function buildPipeRelayTargets(
         direction,
         user: fifo.fifo.mappingUser,
         adopted: true,
-        writerOpen: () => fifo.fifo.node.present(PipeDirection.WRITE),
       })
     }
     return targets.length > 0 ? targets : undefined

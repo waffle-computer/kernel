@@ -13,12 +13,31 @@ function cloneSource(name: string, salt: number): string {
   return `export function ${name}(input: number): number {\n  let ${name}Value = input;\n${steps}\n  return ${name}Value;\n}\n`
 }
 
+async function restrictedPropertyProbes({ shippedSeeds }: ProbeWorkspace): Promise<void> {
+  const { runtime, hostfs, relay } = shippedSeeds
+  const probe = async (label: string, seed: string, args: string[]) => {
+    for (const call of [
+      "(stream: ReadableStream) => stream.getReader().releaseLock()",
+      "(word: Int32Array) => Atomics.wait(word, 0, 0)",
+      "(word: Int32Array) => globalThis.Atomics.wait(word, 0, 0)",
+    ]) {
+      await writeFile(seed, `export const qualityProbe = ${call};\n`)
+      await mustFail(`${label} ${call}`, args, "no-restricted-properties")
+    }
+    await rm(seed)
+  }
+  await probe("runtime", runtime, ["lint"])
+  await probe("host directory", hostfs, ["lint"])
+  await probe("relay", relay, ["--cwd", "../waffle-relay", "lint"])
+}
+
 export async function gateProbes(workspace: ProbeWorkspace): Promise<void> {
   const { directory, probe, entry, javascript, site, orphanWorker } = workspace
   await writeFile(probe, "var qualityProbe = 1;\nconsole.log(qualityProbe);\n")
   await mustFail("lint", ["lint"], "no-var")
   await writeFile(probe, "console.log(name);\n")
   await mustFail("accidental browser-global name", ["lint"], "no-restricted-globals")
+  await restrictedPropertyProbes(workspace)
   await writeFile(probe, "export const qualityProbe: number = 'not a number';\n")
   await mustFail("strict tooling type check", ["check:tooling"], "TS2322")
   await rm(probe)

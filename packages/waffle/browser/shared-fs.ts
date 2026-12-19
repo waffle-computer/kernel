@@ -85,6 +85,7 @@ import {
   type SyncResult,
   type VolumeId,
   StorageBackend,
+  type PendingHandler,
 } from "../vfs/types.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
@@ -628,6 +629,8 @@ export class SharedFilesystem {
       park: () => this.admit(() => this.parkStorage()),
       reattach: () => this.admit(() => this.reattachStorage()),
       checkpoint: () => this.sync(),
+      check: () => this.admit(() => this.checkStorage()),
+      stopped: this.kernelRetirement.promise,
     }
     if (lifecycle) {
       this.enterLifecycle(() => lifecycle.watch(participant))
@@ -669,6 +672,11 @@ export class SharedFilesystem {
     await this.readyPromise
     await this.host.reattachStorage()
     this.markParked(false)
+  }
+
+  private async checkStorage(): Promise<void> {
+    await this.readyPromise
+    await this.host.checkStorage()
   }
 
   /** `parked` is a flag on a ready filesystem: its status stays `Ready`. */
@@ -1049,10 +1057,20 @@ export class SharedFilesystem {
     return this.track(this.host.detachGuestLane(identity.laneId, { releasePin: false }))
   }
 
-  /** Every predecessor image has stopped. Retire the context with same-task lock semantics. */
-  async retirePredecessor(identity: VfsIdentity, successor: number): Promise<void> {
+  /**
+   * Every predecessor image has stopped. Retire the context with same-task lock semantics. A
+   * process that ends first aborts `cancelled`, and only then releases the successor. Nothing may
+   * wait between the check here and the request, so the kernel always sees the handover first.
+   */
+  async retirePredecessor(
+    identity: VfsIdentity,
+    successor: number,
+    cancelled: AbortSignal,
+  ): Promise<void> {
     reapVfsIdentity(identity)
     if (this.lanes.has(identity.laneId)) await this.detachLane(identity)
+    // Without a successor this context exits with its process: see `quiesce`.
+    if (cancelled.aborted) return
     this.staged.drop(identity.laneId)
     await this.track(
       this.kernelReleasing(
@@ -1062,17 +1080,27 @@ export class SharedFilesystem {
     )
   }
 
-  /** Only a physical stop can release this image's pin, even when it is the former main. */
+  /** The image's Worker is gone: its lane, pin and bytes return, even when it is the former main. */
   detachLane(identity: VfsIdentity): Promise<void> {
-    const lane = this.siblingLanes.forget(identity) ?? identity
-    wakeVfsLaneLost(lane, this.parks.viewFor(lane.laneId))
-    const detach = this.track(this.host.detachGuestLane(lane.laneId, { releasePin: true }))
-    const settled = detach.then(() => {
-      if (!this.lanes.delete(lane.laneId)) this.charges.unpin(lane.contextKey, lane.laneId, true)
-      this.parks.releaseForLane(lane.laneId)
-    })
+    const settled = this.endLane(identity).then((unmapped) => unmapped())
     void settled.catch(() => {})
     return settled
+  }
+
+  /**
+   * The lane's thread ended, so the kernel lets go of the lane and its pin. Its Worker may still map
+   * the lane: call the result once that Worker's exit is proven, which returns the bytes.
+   */
+  async endLane(identity: VfsIdentity): Promise<() => void> {
+    const lane = this.siblingLanes.forget(identity) ?? identity
+    wakeVfsLaneLost(lane, this.parks.viewFor(lane.laneId))
+    await this.track(this.host.detachGuestLane(lane.laneId, { releasePin: true }))
+    const primary = this.lanes.delete(lane.laneId)
+    if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, false)
+    this.parks.releaseForLane(lane.laneId)
+    return () => {
+      if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, true)
+    }
   }
 
   fork(): VfsConnection {
@@ -1622,8 +1650,15 @@ export class SharedFilesystem {
     return this.hostOps.probeExecutable(path, cwd, signal)
   }
 
+  /** Share one download per pending file across guest opens and executable leases. */
+  servePending(handler: PendingHandler): { dispose(): void } {
+    if (this.sealed || this.ownershipLost || this.disposed)
+      throw new FilesystemError(ECANCELED, "Filesystem is disposed")
+    return this.host.servePending(handler)
+  }
+
   /**
-   * Register exact normalized paths and optional directory prefixes that materialize lazily on
+   * Register directory prefixes that materialize lazily on
    * `ENOENT` across guest path lookups and executable probes/leases, outside serialized mutations.
    */
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {

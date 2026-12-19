@@ -1,4 +1,5 @@
 import { FileSeal, MMAP_SHARED_PAGE_MASK } from "../../core/wasi/memfd-seals.js"
+import { memoryViews } from "../../core/memory-views.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import type { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -132,7 +133,7 @@ class ManagedSharedMapping implements TmpfsActiveMapping {
   private currentView(): Uint8Array {
     const memory = this.memoryRef()
     if (!memory) throw new VfsErrnoError(Errno.EIO, "Shared mapping backing memory is detached")
-    const bytes = new Uint8Array(memory.buffer)
+    const bytes = memoryViews(memory).bytes()
     if (this.addr + this.length > bytes.byteLength) {
       throw new VfsErrnoError(Errno.EINVAL, "Shared mapping exceeds guest linear memory")
     }
@@ -200,7 +201,7 @@ export class SharedMappingManager {
       throw new VfsErrnoError(Errno.ECANCELED, "Producer process is retiring")
     }
     const memory = await this.ensureProducerMemory(contextKey, producer)
-    const view = new Uint8Array(memory.buffer)
+    const view = memoryViews(memory).bytes()
     if (addr + length > view.byteLength) {
       throw new VfsErrnoError(Errno.EINVAL, "Shared mapping range exceeds guest linear memory")
     }
@@ -365,7 +366,7 @@ export class SharedMappingManager {
       if (latest.activeMapping !== existing) {
         throw new VfsErrnoError(Errno.EAGAIN, "Shared mapping changed concurrently")
       }
-      const view = new Uint8Array(producer.memory.buffer)
+      const view = memoryViews(producer.memory).bytes()
       if (addr + length > view.byteLength) {
         throw new VfsErrnoError(Errno.EINVAL, "Shared mapping range exceeds guest linear memory")
       }
@@ -562,6 +563,9 @@ function inspectAttachTarget(driver: TmpfsDriver, inode: InodeId) {
   }
   if ((inspected.fileSeals & (FileSeal.WRITE | FileSeal.FUTURE_WRITE)) !== 0) {
     throw new VfsErrnoError(Errno.EPERM, "File is sealed against writable MAP_SHARED mappings")
+  }
+  if (inspected.semaphore) {
+    throw new VfsErrnoError(Errno.EBUSY, "A named semaphore already holds the file")
   }
   return inspected
 }

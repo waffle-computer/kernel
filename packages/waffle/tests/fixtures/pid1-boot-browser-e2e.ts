@@ -1,7 +1,8 @@
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.js"
 import { createRuntime, type Runtime, type WorkerSource } from "../../runtime.js"
 import { ProcessExitKind } from "../../proc/types.js"
-import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
+import { disksDirectory } from "../../testing/storage-allocation.js"
+import { expected, QUEUE } from "./console-writer.js"
 import { openLocalServiceSession } from "./local-listener-session.js"
 import {
   BOOT_GUEST_PATHS,
@@ -25,11 +26,14 @@ export interface Pid1BootBrowserReport {
   readonly lifecycleAndReboot: string
   readonly haltAction: string
   readonly crashAndTerminalDrain: string
+  readonly lastConsoleOutput: string
   readonly localSocketCredentials: string
   readonly libraryModeEnosys: string
 }
 
 const DECODER = new TextDecoder()
+/** Boots per kind of reader: the end of the output used to go missing in some runs only. */
+const OUTPUT_ROUNDS = 5
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -85,9 +89,7 @@ function drainTerminal(terminal: { readonly output: ReadableStream<Uint8Array> }
 
 async function removeOpfsNamespace(name: string): Promise<void> {
   try {
-    const root = await navigator.storage.getDirectory()
-    const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
-    await disks.removeEntry(name, { recursive: true })
+    await (await disksDirectory())?.removeEntry(name, { recursive: true })
   } catch (error) {
     if (error instanceof DOMException && error.name === "NotFoundError") return
     throw error
@@ -194,6 +196,29 @@ async function runCrashAndTerminalDrain(options: Pid1BootBrowserOptions): Promis
   }
 }
 
+/** PID 1 writes a whole terminal queue and exits; the host reads during the run or after it. */
+async function runLastConsoleOutput(options: Pid1BootBrowserOptions): Promise<string> {
+  const text = DECODER.decode(expected(QUEUE))
+  const check = async (readsLate: boolean): Promise<void> => {
+    const runtime = await createBootRuntime(options, { storage: "memory" })
+    try {
+      const booted = await runtime.boot(BOOT_GUEST_PATHS.initConsoleOutput)
+      if (readsLate) await booted.result
+      const received = await drainTerminal(booted.console).promise
+      const reader = readsLate ? "late" : "constant"
+      assert(received === text, `a ${reader} reader got ${received.length} of ${QUEUE} bytes`)
+      await booted.result
+    } finally {
+      await runtime.dispose()
+    }
+  }
+  for (let round = 0; round < OUTPUT_ROUNDS; round++) {
+    await check(false)
+    await check(true)
+  }
+  return "ok"
+}
+
 async function runLocalSocketCredentials(options: Pid1BootBrowserOptions): Promise<string> {
   const runtime = await createBootRuntime(options, { storage: "memory" })
   try {
@@ -267,6 +292,7 @@ async function runPid1BootBrowserScenarios(
     lifecycleAndReboot: await runLifecycleAndReboot(options),
     haltAction: await runHaltAction(options),
     crashAndTerminalDrain: await runCrashAndTerminalDrain(options),
+    lastConsoleOutput: await runLastConsoleOutput(options),
     localSocketCredentials: await runLocalSocketCredentials(options),
     libraryModeEnosys: await runLibraryModeEnosys(options),
   }

@@ -75,7 +75,14 @@ The runtime holds the workspace lock, but an OPFS file stayed held by another ha
 
 ## `VfsError` with code `STORAGE_RESTART_REQUIRED`
 
-The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page still used OPFS, and keeps doing it until the browser restarts. `error.detail` names the path and carries the browser's error. Retrying, reloading and opening a new tab do not help: close every tab of the site and restart the browser. See [Storage cleared under a live runtime](storage.md#storage-cleared-under-a-live-runtime).
+Chromium can refuse to list the site's OPFS root after someone clears site data with a workspace
+open. Waffle reports this error when the failed root still matches the browser's current root.
+`error.detail` includes the path and browser error.
+
+Save any work you can outside the site. Close the site's other tabs and reopen the workspace.
+If the error persists, restart the browser. **Never clear site data automatically.** Another tab
+may already have restored storage and saved files. Clearing again deletes those files and all
+other data for the site. See [Storage cleared under a live runtime](storage.md#storage-cleared-under-a-live-runtime).
 
 ## `VfsError` with code `CORRUPT_DISK`
 

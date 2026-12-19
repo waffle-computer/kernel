@@ -2722,7 +2722,7 @@
         "height": "positive-u32",
         "view_formats": "enum-array",
         "alpha_mode": "auto-to-opaque",
-        "present_mode": "undefined-or-fifo-only",
+        "present_mode": "undefined-to-fifo;fifo-or-mailbox-only",
         "validation": "create-and-destroy-guest-texture;private-present-scopes-balanced",
         "presentation": "stable-texture-to-private-canvas-to-staged-bitmap"
       }
@@ -3012,7 +3012,7 @@
       "fifo": "fifo",
       "fifo_relaxed": null,
       "immediate": null,
-      "mailbox": null
+      "mailbox": "mailbox"
     },
     "enum.vertex_step_mode": {
       "undefined": "@omit",

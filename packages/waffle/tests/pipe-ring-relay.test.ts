@@ -4,10 +4,15 @@ import { PageRequests } from "../vfs/worker/page-request.js"
 import { expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
-import { PipeController, type PipeSharedHandle } from "../proc/pipes.js"
-import { Errno } from "../vfs/errno.js"
+import { PipeController, type PipeReservation, type PipeSharedHandle } from "../proc/pipes.js"
+import { HeldEndpointKind, type PipeEndRetirement } from "../vfs/kernel/endpoint-holds.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { EndpointIoOp, EndpointReadiness } from "../vfs/transport/lane-layout.js"
-import { PipeRingRelay, type PipeRelayTarget } from "../vfs/worker/pipe-ring-relay.js"
+import {
+  PipeRingRelay,
+  type InstalledPipeTarget,
+  type PipeRelayTarget,
+} from "../vfs/worker/pipe-ring-relay.js"
 
 const PID = 1
 /** The installer of the pipe's own root, which the page serves. */
@@ -16,7 +21,10 @@ const OWN_INSTALLER = 1
 const FOREIGN_INSTALLER = 2
 
 /** A page that serves `handle` only to `OWN_INSTALLER`, recording every map it is asked for. */
-function rootCheckingSource(handle: PipeSharedHandle) {
+function rootCheckingSource(
+  handle: PipeSharedHandle,
+  releaseEnd: (reservation: PipeReservation) => void = () => {},
+) {
   const maps: number[] = []
   const unmaps: string[] = []
   return {
@@ -27,6 +35,13 @@ function rootCheckingSource(handle: PipeSharedHandle) {
         maps.push(installer)
         const served = pipeId === handle.id && installer === OWN_INSTALLER
         return Promise.resolve(served ? handle : undefined)
+      },
+      async release(reservation: PipeReservation, installer: number): Promise<true | undefined> {
+        if (reservation.pipeId !== handle.id) return undefined
+        if (installer !== OWN_INSTALLER)
+          throw new VfsErrnoError(Errno.ENOTSUP, "The pipe belongs to another root")
+        releaseEnd(reservation)
+        return true
       },
       unmap(pipeId: string) {
         unmaps.push(pipeId)
@@ -39,7 +54,7 @@ function writerTarget(
   controller: PipeController,
   user: bigint,
   installer: number,
-): PipeRelayTarget {
+): InstalledPipeTarget {
   const end = controller.retain(PID, PipeDirection.WRITE).handle()
   return {
     ring: {
@@ -89,6 +104,60 @@ test("a refused map is not kept, so the pipe's own root still maps it afterwards
   }
 })
 
+/** A page that answers one map only when told to. */
+function lateSource(handle: PipeSharedHandle) {
+  const answer = Promise.withResolvers<void>()
+  const source = {
+    map: () => answer.promise.then(() => handle),
+    release: async () => undefined,
+    unmap() {},
+  }
+  return { source, answer: () => answer.resolve() }
+}
+
+/** The kernel unmaps a pipe when its last hold ends. Its buffer may then serve another pipe. */
+const lateUses: readonly {
+  readonly use: string
+  run(relay: PipeRingRelay, target: InstalledPipeTarget): Promise<unknown>
+}[] = [
+  { use: "serves no transfer", run: poll },
+  {
+    use: "reserves nothing",
+    run: (relay, { user, ...source }) => relay.reserve(source, PID, user),
+  },
+  // The kernel maps the pipe for a release only while a call still uses the end.
+  {
+    use: "releases nothing",
+    run: (relay, { user, ...source }) =>
+      relay.retire({
+        ...source,
+        kind: HeldEndpointKind.PIPE_RING,
+        holdId: user,
+        pinned: true,
+        unpinned: Promise.resolve(),
+      }),
+  },
+]
+for (const { use, run } of lateUses) {
+  test(`a hold that ended while its pipe was being mapped ${use}`, async () => {
+    const controller = new PipeController({ capacity: 8 })
+    try {
+      const page = lateSource(controller.sharedHandle())
+      const relay = new PipeRingRelay(page.source)
+      const target = writerTarget(controller, 1n, OWN_INSTALLER)
+      const words = () => new Uint8Array(controller.sharedHandle().buffer.slice(0))
+      const before = words()
+      const result = run(relay, target)
+      relay.ended(target.user)
+      page.answer()
+      await expect(result).rejects.toThrow("not served to the kernel")
+      expect(words()).toEqual(before)
+    } finally {
+      controller.dispose()
+    }
+  })
+}
+
 test("descriptions that name a mapped pipe share its mapping without another map", async () => {
   const controller = new PipeController({ capacity: 8 })
   try {
@@ -104,6 +173,93 @@ test("descriptions that name a mapped pipe share its mapping without another map
     expect(page.unmaps).toEqual([])
     relay.ended(second.user)
     expect(page.unmaps).toEqual([controller.sharedHandle().id])
+  } finally {
+    controller.dispose()
+  }
+})
+
+/** The kernel's release of a write end of `controller`, installed by `installer`. */
+function retirement(
+  controller: PipeController,
+  holdId: bigint,
+  pin: { readonly pinned: boolean; readonly unpinned: Promise<void> },
+  installer = OWN_INSTALLER,
+): PipeEndRetirement {
+  const { ring, direction } = writerTarget(controller, holdId, installer)
+  return { kind: HeldEndpointKind.PIPE_RING, ring, direction, holdId, installer, ...pin }
+}
+const UNPINNED = { pinned: false, unpinned: Promise.resolve() }
+
+test("the page releases the end of a pipe the kernel does not map", async () => {
+  const controller = new PipeController({ capacity: 8 })
+  try {
+    const reader = controller.retain(PID, PipeDirection.READ)
+    const released: PipeReservation[] = []
+    const page = rootCheckingSource(controller.sharedHandle(), (reservation) => {
+      released.push(reservation)
+      controller.release(reservation)
+    })
+    const relay = new PipeRingRelay(page.source)
+    await relay.retire(retirement(controller, 1n, UNPINNED))
+    expect(released.length).toBe(1)
+    expect(reader.tryRead([new Uint8Array(1)])).toBe(0)
+    expect(page.maps).toEqual([])
+    expect(relay.mapped).toBe(0)
+  } finally {
+    controller.dispose()
+  }
+})
+
+test("an end of a pipe the page does not serve leaks, which the caller reports", async () => {
+  const controller = new PipeController({ capacity: 8 })
+  try {
+    const relay = new PipeRingRelay(rootCheckingSource(controller.sharedHandle()).source)
+    const foreign = retirement(controller, 1n, UNPINNED, FOREIGN_INSTALLER)
+    await expect(relay.retire(foreign)).rejects.toMatchObject({
+      name: "PipeRingFault",
+      cause: { errno: Errno.ENOTSUP },
+      message: expect.stringContaining("leaked: The pipe belongs to another root"),
+    })
+  } finally {
+    controller.dispose()
+  }
+})
+
+test("an end in use maps its pipe at once, so its release outlives the page's service", async () => {
+  const controller = new PipeController({ capacity: 8 })
+  try {
+    const reader = controller.retain(PID, PipeDirection.READ)
+    const page = rootCheckingSource(controller.sharedHandle())
+    const relay = new PipeRingRelay(page.source)
+    const { promise: unpinned, resolve } = Promise.withResolvers<void>()
+    const released = relay.retire(retirement(controller, 1n, { pinned: true, unpinned }))
+    expect(page.maps).toEqual([OWN_INSTALLER])
+    page.source.release = () => Promise.reject(new Error("the page stopped serving"))
+    expect(reader.tryRead([new Uint8Array(1)])).toBeLessThan(0)
+    resolve()
+    await released
+    expect(reader.tryRead([new Uint8Array(1)])).toBe(0)
+    expect(page.unmaps).toEqual([controller.sharedHandle().id])
+  } finally {
+    controller.dispose()
+  }
+})
+
+test("a release on a pipe the kernel maps uses that mapping", async () => {
+  const controller = new PipeController({ capacity: 8 })
+  try {
+    const reader = controller.retain(PID, PipeDirection.READ)
+    const page = rootCheckingSource(controller.sharedHandle(), () => {
+      throw new Error("the page was asked")
+    })
+    const relay = new PipeRingRelay(page.source)
+    const used = writerTarget(controller, 1n, OWN_INSTALLER)
+    await poll(relay, used)
+    await relay.retire(retirement(controller, 2n, UNPINNED))
+    expect(page.maps).toEqual([OWN_INSTALLER])
+    // The other writer still holds the pipe open and mapped.
+    expect(reader.tryRead([new Uint8Array(1)])).toBeLessThan(0)
+    expect(relay.mapped).toBe(1)
   } finally {
     controller.dispose()
   }
@@ -290,6 +446,7 @@ test("shared WakePump does not sleep through a concurrent write arriving during 
   ])
   const relay = new PipeRingRelay({
     map: async (pipeId) => handles.get(pipeId),
+    release: () => Promise.resolve(undefined),
     unmap: () => {},
   })
   const readerA = ctrlA.retain(PID, PipeDirection.READ)

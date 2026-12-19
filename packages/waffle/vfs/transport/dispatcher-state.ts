@@ -1,3 +1,4 @@
+import { LaneDownloads } from "./pending-wait.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
 import type { FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
@@ -43,6 +44,7 @@ import {
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
 import type { CanonicalOfd, CanonicalOfdResource, ProcessFdTable } from "../kernel/ofd.js"
+import type { InodeSemaphore } from "../shared/tmpfs-semaphore.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
 
@@ -69,14 +71,18 @@ export interface SlotWatchTarget {
   readonly slotId: bigint
 }
 
+/** What a lane waits on: an event description, or a named semaphore's file. */
+export type EventWaitSource = CanonicalOfd | InodeSemaphore
+
 interface RegisteredEventWait {
-  readonly ofd: CanonicalOfd
+  readonly source: EventWaitSource
   readonly token: EventWaitToken
   readonly slotWatch?: SlotWatchTarget | undefined
   readonly unwatch: () => void
 }
 
 export interface AttachedLaneState {
+  readonly downloads: LaneDownloads
   rootPid?: number | undefined
   /** Latest incarnation sent for each fd on this attachment only. */
   readonly sentPipeMaps: Map<number, number>
@@ -269,6 +275,7 @@ export function idleLane(
     authority,
     descriptors: new LaneDescriptors(view.ctrl),
     sentPipeMaps: new Map(),
+    downloads: new LaneDownloads(),
     eventWaitTokens: new Map(),
     eventNotifySlot: EVENT_NOTIFY_SLOT_UNASSIGNED,
     baseContextKey: contextKey,

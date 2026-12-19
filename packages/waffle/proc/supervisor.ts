@@ -1,6 +1,6 @@
 import { omittedOr } from "../core/control/omitted.js"
 import { admitProcessObservation } from "./observation.js"
-import { wakeDirectory, type DirectoryHandle } from "./directory.js"
+import { wakeDirectory, type DirectoryHandle, type WaitedProcess } from "./directory.js"
 import {
   canProbeJobTarget,
   canProbeTarget,
@@ -23,6 +23,9 @@ import {
   registerSupervisorFatalPruner,
   terminateSignal,
 } from "./signals.js"
+import { execWithdrawn, isExecWithdrawal } from "./exec.js"
+import { KeptDownloads, releaseKeptDownloads } from "./supervisor/kept-downloads.js"
+import { KeptImages } from "./supervisor/kept-images.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import {
   ExecutableLeaseHolder,
@@ -61,12 +64,14 @@ import {
   type ProcessReplacement,
   type ExecCaller,
   ReplacementPhase,
+  ResolutionPhase,
   createProcessImage,
   retainReplacementCleanup,
 } from "./table.js"
 import {
   OutcomeCell,
   claimWaitEvent,
+  execOutlivesThread,
   hasWaitContEvent,
   hasWaitStopEvent,
   outcomeWord,
@@ -110,13 +115,19 @@ import { NodeKinds } from "../core/node-kinds.js"
 
 export type { RootProcessOptions, SupervisorOptions }
 
+/**
+ * Observe a child, or with `consume` claim its collection. Returns the CPU time that the claim
+ * credited to the parent, in microseconds, or null if the child was already collected.
+ */
+type ChildAccessCheck = (pid: number, consume: boolean) => number | null
+
 /** Responsive control plane. launch must hand execution to a worker, never run a guest inline. */
 export class ProcessSupervisor {
   readonly table: ProcessTable
   private readonly options: SupervisorOptions
   private readonly jobReadiness = new Set<(job: number) => boolean>()
   private readonly jobReapListeners = new Set<(job: number) => void>()
-  private readonly childAccess = new Set<(pid: number, consume: boolean) => boolean>()
+  private readonly childAccess = new Set<ChildAccessCheck>()
   private readonly jobReapClaims = new Set<(job: number) => boolean>()
   private readonly retirement: ProcessRetirement
   private readonly accesses: SupervisorExecAccess
@@ -302,7 +313,7 @@ export class ProcessSupervisor {
     }
   }
   /** Shared adapters observe retained child authority or atomically claim its collection. */
-  registerChildAccess(check: (pid: number, consume: boolean) => boolean): () => void {
+  registerChildAccess(check: ChildAccessCheck): () => void {
     this.childAccess.add(check)
     return () => {
       this.childAccess.delete(check)
@@ -626,7 +637,7 @@ export class ProcessSupervisor {
           record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
           image.request!.searchPath,
           image.request!.cwdContext,
-          { signal: abort.signal, graphicsEligible: record.commandGraphics?.active },
+          { signal: abort.signal },
         ))
       if (!prepared && executable.lease) leaseHolder = new ExecutableLeaseHolder(executable.lease)
       if (record.result || record.revoked || !this.imageActive(record, image)) return
@@ -676,7 +687,9 @@ export class ProcessSupervisor {
         return this.imageFailure(record, image, error)
       // A launcher refused to acquire the successor. Errors from a running program
       // still arrive through its ProcessContext and follow the normal image path.
-      this.options.replacementFailed(record.pid, error)
+      // A process that ended during the launch is no failure to report.
+      if (!record.revoked && !readOutcome(record.outcome))
+        this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
     }
   }
@@ -712,7 +725,7 @@ export class ProcessSupervisor {
         if (image.phase === ImagePhase.CURRENT && this.imageActive(record, image))
           this.exit(record.pid, code)
       },
-      fail: (error) => this.failImage(record, image, error),
+      fail: (error, tid) => this.failImage(record, image, error, tid),
       startFailed: (error) => {
         if (this.imageActive(record, image)) this.imageFailure(record, image, error)
       },
@@ -727,20 +740,36 @@ export class ProcessSupervisor {
       this.failStart(record.pid, error)
     else this.failImage(record, image, error)
   }
-  private failImage(record: ProcessRecord, image: ProcessImage, error: unknown): void {
+  private failImage(
+    record: ProcessRecord,
+    image: ProcessImage,
+    error: unknown,
+    tid?: number,
+  ): void {
     if (!this.imageActive(record, image) || record.revoked) return
     const selected = readOutcome(record.outcome)
     if (selected?.kind === ProcessExitKind.SIGNALED) {
       this.retirement.finish(record.pid, selected)
       return
     }
-    if (image.phase === ImagePhase.RETIRING) {
+    if (this.execCommitted(record, image)) {
+      // The exec stops this thread's Worker next, and kills the process if that fails.
+      if (tid !== undefined && execOutlivesThread(record.outcome, tid))
+        return this.options.onError(error)
       this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
       return
     }
     if (image.generation > FIRST_IMAGE_GENERATION) this.options.replacementFailed(record.pid, error)
-    this.retirement.finish(record.pid, { kind: ProcessExitKind.EXITED, code: 126 }, undefined, true)
+    const failed = { kind: ProcessExitKind.EXITED, code: 126 } as const
+    // The owner can commit an exec between the check above and this claim.
+    const outlived = () => this.options.onError(error)
+    this.retirement.finish(record.pid, failed, undefined, { tid, outlived })
+  }
+  /** Whether an exec of `image` can no longer be refused, though its acknowledgement may be late. */
+  private execCommitted({ replacement }: ProcessRecord, image: ProcessImage): boolean {
+    if (image.phase === ImagePhase.RETIRING) return true
+    return replacement?.image === image && replacement.admission?.sealed() === true
   }
   /**
    * Reserve the replacement of `pid`'s current image for one exec, before its staging first
@@ -763,11 +792,19 @@ export class ProcessSupervisor {
     pid: number,
     staged: {
       caller?: ExecCaller
+      /** The guest's call, whose earlier attempts may have been withdrawn. */
+      call?: string
+      /** The caller's CPU time; a caller without a CPU clock leaves none. */
+      threadCpuMicros: number
       request: ExecRequest
       bindsBeforeSeal?: boolean
       populate(): Promise<string | null | undefined>
       descriptors: DescriptorTable
       complete(result: number, error?: unknown): void
+      /** Whether the caller withdrew the exec. */
+      withdrawn?(): boolean
+      /** Ends the caller's chance to withdraw it. False if it did. */
+      claim?(): boolean
       publish?(): void | Promise<void>
       install(): void
       discard(descriptors: DescriptorTable): void | Promise<void>
@@ -789,18 +826,23 @@ export class ProcessSupervisor {
     let publication: Promise<void> | undefined
     let transferred = false
     const abort = new AbortController()
+    const stopResolving = () =>
+      abort.abort(new ProcessError(ProcessErrno.SRCH, "replacement cancelled"))
     let replacementLease: ExecutableLeaseHandle | undefined
     const releaseReplacementLease = () => {
-      abort.abort(new ProcessError(ProcessErrno.SRCH, "replacement cancelled"))
+      if (replacement.resolution !== ResolutionPhase.KEPT) stopResolving()
       const held = replacementLease
       replacementLease = undefined
       held?.release()
     }
     const discardReservedImage = async () => {
+      const stopped = replacement.preloaded?.stop()
       // Resolution reports the snapshot failure. Cancellation still joins it before cleanup.
       await (publication ?? population)?.catch(() => {})
       try {
         await replacement.releaseImage?.()
+        // A caller that asks again after a refusal finds this program's memory free.
+        await stopped
       } finally {
         await staged.discard(staged.descriptors)
       }
@@ -814,6 +856,20 @@ export class ProcessSupervisor {
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
       caller: staged.caller,
+      ...(staged.call === undefined ? {} : { call: staged.call }),
+      threadCpuMicros: staged.threadCpuMicros,
+      withdrawn: () => staged.withdrawn?.() ?? false,
+      claim: () => staged.claim?.() ?? true,
+      resolution: ResolutionPhase.RUNNING,
+      keepDownload: () => {
+        if (replacement.resolution !== ResolutionPhase.RUNNING) return false
+        replacement.resolution = ResolutionPhase.KEPT
+        return true
+      },
+      releaseDownload: () => {
+        replacement.resolution = ResolutionPhase.SETTLED
+        stopResolving()
+      },
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
         staged.install()
@@ -831,12 +887,18 @@ export class ProcessSupervisor {
       cancel: async (error = new ProcessError(ProcessErrno.SRCH, "replacement cancelled")) => {
         if (replacement.state.phase === ReplacementPhase.DONE) return
         if (replacement.state.phase === ReplacementPhase.CANCELLED) return replacement.discard()
+        if (isExecWithdrawal(error) && replacement.withdrawn())
+          this.keepWithdrawn(record, replacement)
         releaseReplacementLease()
         const refused =
           replacement.state.phase === ReplacementPhase.RESOLVING &&
           !record.revoked &&
           !replacement.admission?.sealed()
-        if (refused) replacement.admission?.rollback()
+        if (refused) {
+          replacement.admission?.rollback()
+          // The resolution can still run. Another exec's seal, or an exit, is not this one's.
+          replacement.admission = undefined
+        }
         replacement.state = { phase: ReplacementPhase.CANCELLED }
         const discarding = replacement.discard()
         // A discard that fails while the source lives stays owed to the source's retirement.
@@ -868,6 +930,32 @@ export class ProcessSupervisor {
     }).catch((error) => this.report(error))
     return replacement
   }
+  /** The caller of `pid`'s exec withdrew it to run a handler or to stop: roll it back and answer. */
+  withdrawReplacement(pid: number): Promise<void> {
+    const replacement = this.table.get(pid)?.replacement
+    if (!replacement?.withdrawn()) return Promise.resolve()
+    return replacement.cancel(execWithdrawn())
+  }
+  /**
+   * The caller of a withdrawn exec usually asks again, so its download goes on, or the Worker that
+   * gets the new program's memory.
+   */
+  private keepWithdrawn(record: ProcessRecord, replacement: ProcessReplacement): void {
+    const { call, preloaded } = replacement
+    if (call === undefined) return
+    if (record.revoked || this.disposed) return
+    const downloads = (record.keptDownloads ??= new KeptDownloads())
+    downloads.keep(call, replacement)
+    if (!preloaded) return
+    const images = (record.keptImages ??= new KeptImages())
+    if (images.keep(call, preloaded)) replacement.preloaded = undefined
+  }
+  /** The exec `call` returned, so nothing waits any more for the program it asked for. */
+  releaseExecCall(pid: number, call: string): void {
+    const record = this.table.get(pid)
+    record?.keptDownloads?.release(call)
+    record?.keptImages?.release(call)
+  }
   private replacementActive(record: ProcessRecord, replacement: ProcessReplacement): boolean {
     return (
       !this.disposed &&
@@ -888,32 +976,48 @@ export class ProcessSupervisor {
       if (!this.replacementActive(record, replacement))
         throw new ProcessError(ProcessErrno.SRCH, "process exited during replacement")
     }
+    const resolving = () => {
+      if (replacement.resolution !== ResolutionPhase.KEPT) active()
+    }
+    const { call } = replacement
+    const settle = (found: boolean) => {
+      const kept = replacement.resolution === ResolutionPhase.KEPT
+      replacement.resolution = ResolutionPhase.SETTLED
+      if (call === undefined) return
+      if (kept) record.keptDownloads?.ended(call, replacement)
+      else if (found && this.replacementActive(record, replacement))
+        record.keptDownloads?.found(call)
+    }
     try {
       active()
-      const resolved = await this.options.registry.resolve(
+      if (call !== undefined) record.keptDownloads?.attempt(call, replacement.request)
+      const resolution = this.options.registry.resolve(
         replacement.request.executable,
         replacement.request.unresolvedCwd ? null : replacement.request.cwd,
-        active,
+        resolving,
         replacement.request.argv,
         record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
         undefined,
         replacement.request.cwdContext,
-        { signal: abortSignal, graphicsEligible: record.commandGraphics?.active },
+        { signal: abortSignal },
       )
+      const resolved = await resolution.catch((error: unknown) => {
+        settle(false)
+        throw error
+      })
+      settle(true)
       adoptLease(resolved.lease)
       active()
       if (record.processKind === "thread")
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-      replacement.releaseImage = this.options.reserveReplacement(
-        record.pid,
-        replacement.request.executable,
-        resolved,
-      )
+      await this.reserveProgram(record, replacement, resolved, active)
+      active()
       const admission = this.options.commitReplacement(
         record.pid,
         replacement.image.generation,
         resolved,
         replacement.caller,
+        replacement.threadCpuMicros,
       )
       replacement.admission = admission
       if (this.retirement.hasProcessSibling(record.pid))
@@ -923,9 +1027,17 @@ export class ProcessSupervisor {
         await replacement.populate()
         active()
       }
+      // While the old program can still carry on, make sure that the new one has its memory.
+      if (replacement.preloaded) {
+        await replacement.preloaded.ready()
+        active()
+      }
+      if (!replacement.claim()) throw execWithdrawn()
       await admission.seal()
       active()
       replacement.state = { phase: ReplacementPhase.COMMITTED }
+      releaseKeptDownloads(record, replacement.request)
+      void record.keptImages?.releaseAll()
       replacement.admission = undefined
       replacement.image.phase = ImagePhase.RETIRING
       await admission.stopSiblings()
@@ -967,6 +1079,44 @@ export class ProcessSupervisor {
     }
   }
 
+  /** Charge the new program and start its Worker, unless an earlier attempt of the exec left one. */
+  private async reserveProgram(
+    record: ProcessRecord,
+    replacement: ProcessReplacement,
+    resolved: ResolvedExecutable,
+    active: () => void,
+  ): Promise<void> {
+    const { call } = replacement
+    const { keptImages } = record
+    const module = resolved.kind === "module" ? resolved.module : undefined
+    replacement.preloaded = call === undefined ? undefined : keptImages?.take(call, module)
+    if (keptImages && !replacement.preloaded) {
+      await keptImages.released()
+      active()
+    }
+    const reserve = () => {
+      const reservation = this.options.reserveReplacement(
+        record.pid,
+        replacement.request.executable,
+        resolved,
+        replacement.preloaded,
+      )
+      if (!reservation) return
+      // Register cleanup before yielding so a withdrawal can keep the preload.
+      replacement.preloaded = reservation.preloaded
+      replacement.releaseImage = () => reservation.release()
+    }
+    try {
+      reserve()
+    } catch (error) {
+      const room = this.options.replacementRoom?.(error)
+      if (!room) throw error
+      await room
+      active()
+      reserve()
+    }
+  }
+
   private adoptReplacementOutcome(record: ProcessRecord): void {
     if (record.revoked || this.table.get(record.pid) !== record) return
     const selected = readOutcome(record.outcome)
@@ -995,6 +1145,7 @@ export class ProcessSupervisor {
       await successor.starting
     } finally {
       await replacement.releaseImage?.()
+      await replacement.preloaded?.stop()
     }
   }
   private stopReplacementImage(
@@ -1254,7 +1405,7 @@ export class ProcessSupervisor {
             throw error
           }
         },
-        reap: (pid) => this.reap(parentPid, pid),
+        reap: (pid) => this.collect(parentPid, pid),
       },
       parentPid,
       idtype,
@@ -1321,11 +1472,14 @@ export class ProcessSupervisor {
     return new Promise((resolve) => record.waiters.add(resolve))
   }
   reap(parentPid: number, pid: number): ProcessExit {
+    return this.collect(parentPid, pid).exit
+  }
+  private collect(parentPid: number, pid: number): WaitedProcess {
     const record = this.child(parentPid, pid)
     if (!record.result) throw new ProcessError(ProcessErrno.AGAIN, "child has not exited")
-    this.checkChildAccess(pid, true)
+    const cpuMicros = this.checkChildAccess(pid, true)
     this.table.remove(pid)
-    return record.result
+    return { exit: record.result, cpuMicros }
   }
   private child(parentPid: number, pid: number): ProcessRecord {
     const record = this.table.get(pid)
@@ -1334,12 +1488,18 @@ export class ProcessSupervisor {
     this.checkChildAccess(pid, false)
     return record
   }
-  private checkChildAccess(pid: number, consume: boolean): void {
+  /** Returns the CPU time that a consuming check credited to the parent, in microseconds. */
+  private checkChildAccess(pid: number, consume: boolean): number {
+    let credited = 0
     for (const check of this.childAccess) {
-      if (check(pid, consume)) continue
-      this.table.remove(pid)
-      throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      const cpuMicros = check(pid, consume)
+      if (cpuMicros === null) {
+        this.table.remove(pid)
+        throw new ProcessError(ProcessErrno.CHILD, "child was already collected")
+      }
+      credited += cpuMicros
     }
+    return credited
   }
   onChildExit(listener: (event: ChildExitEvent) => void): () => void {
     return this.retirement.onChildExit(listener)

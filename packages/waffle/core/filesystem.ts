@@ -1,3 +1,4 @@
+import { EINTR } from "./control/errno.js"
 import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
@@ -11,6 +12,18 @@ export class FilesystemError extends Error {
     message = `filesystem errno ${errno}`,
   ) {
     super(message)
+  }
+}
+
+/**
+ * The download wait already decided this open's interruption. Retain throws it and create
+ * returns it as an error result. Neither should dispatch the same signal again as a FIFO open.
+ */
+export class InterruptedDownload extends FilesystemError {
+  readonly error = this.errno
+
+  constructor() {
+    super(EINTR)
   }
 }
 
@@ -452,6 +465,11 @@ export interface FileSystem {
   seek(handle: FileHandle, offset: bigint, whence: SeekWhence): bigint
   /** Read live open-file-description flags (`FDFLAG_APPEND | FDFLAG_NONBLOCK`), or `undefined` if unmanaged. */
   getFileFlags?(handle: FileHandle): number | undefined
+  /**
+   * Have the kernel keep `handle`'s description open until the current grant scope ends, even if
+   * another thread replaces the descriptor. Throws `FilesystemError` when that already happened.
+   */
+  holdDescriptor?(handle: FileHandle): void
   /** Update live open-file-description flags (`FDFLAG_APPEND | FDFLAG_NONBLOCK`). Zero on success, positive WASI errno on failure. */
   setFileFlags?(handle: FileHandle, flags: number): number
   /** Select EOF and write all chunks atomically. Success includes the resulting description offset;
@@ -512,6 +530,8 @@ export interface FileSystem {
   readonly descriptorControl?: DescriptorControl
   /** Kernel event FDs (`eventfd`, `timerfd`, `signalfd`) and dedicated `EventNotify` wake word. */
   readonly events?: EventFdFileSystem
+  /** Named semaphores of this process (`runtime_fs.sem_*`). Their waits use `events`. */
+  readonly semaphores?: SemaphoreFileSystem
   /** Stable 32-char lowercase hex machine identifier served as synthetic `/etc/machine-id`. */
   readonly machineId?: string
   /** Create an anonymous sealable tmpfs file (`runtime_fs.memfd_create`). Returns handle or `{ error: wasiErrno }`. */
@@ -543,7 +563,6 @@ export interface SlotCacheSnapshot {
   readonly slotKind?: number
   readonly endpointId?: number
   readonly cloexec: boolean
-  readonly nonBlock?: boolean
   /** The kernel published the slot's socket endpoint as a datagram socket. */
   readonly datagram?: boolean
   readonly access: number
@@ -753,6 +772,12 @@ export interface DescriptorControl {
    * table never bound. Negative = -WASI errno.
    */
   adoptSlot(fd: number): AdoptedSlot | number
+  /**
+   * How this lane gives back the process's hold of a terminal endpoint another lane installed.
+   * From now on its closes and replacements of terminal slots release the hold here, before they
+   * return, when the kernel says so.
+   */
+  releaseTerminalsWith?(release: (endpointId: number) => void): void
   /** Close kernel slot `fd`, which no handle here names. False when no slot is open there. */
   closeSlot(fd: number, expectedSlotIncarnation?: number): boolean
   /**
@@ -849,6 +874,10 @@ export interface FileLockConflict {
 }
 
 export interface LockWaitControl {
+  /** Probe a resumed download without running handlers while the VFS lane is busy. */
+  downloadInterruptPending?(): boolean
+  /** Run pending handlers once the interrupted open has released its VFS lane. */
+  signalsEndDownload?(): boolean
   /** Checks for fatal signals / process termination before sleeping; throws ExecutionUnwind if fatal. */
   checkActive?(): void
   /** Fatal-only check (never parks on job stop); used while a lock RPC is live on the lane. */
@@ -969,6 +998,17 @@ export interface EpollWaitPollResult {
   readonly errno: number
   readonly count: number
   readonly payload: Uint8Array
+}
+
+/** Named semaphores the filesystem kernel counts. Every method returns a WASI errno on failure. */
+export interface SemaphoreFileSystem {
+  /** Open the tmpfs file `handle` names as a semaphore; the id is this process's own. */
+  attach(handle: FileHandle): { readonly id: number } | { readonly error: number }
+  detach(id: number): number
+  /** Take one unit, or fail with `EAGAIN` (`watchToken > 0` enrolls for the next post). */
+  take(id: number, watchToken: number): number
+  post(id: number): number
+  value(id: number): { readonly value: number } | { readonly error: number }
 }
 
 /** Kernel-owned event FD operations (`eventfd`, `timerfd`, `signalfd`, `epoll`) exposed over the VFS lane. */

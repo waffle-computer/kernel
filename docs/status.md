@@ -3,11 +3,11 @@
 On 2026-12-14, the npm packages and the source tree had different host
 interfaces. Use the [version matrix](reference/compatibility.md) to match a program release and sysroot to a runtime.
 
-| Component | Published on npm | Source on `main` at [0b055c5a3](https://github.com/waffle-computer/kernel/commit/0b055c5a3) |
+| Component | Published on npm | This checkout |
 | --- | --- | --- |
 | Runtime | [0.0.179](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179), host interface 6 | Host interface 8 |
 | Base commands | [0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands | Interface 8, 36 commands including threaded `dd` |
-| C library | Waffle libc 0.4.10 | [0.4.29](wasi-libc.md) with WASI SDK 35.0 |
+| C library | Waffle libc 0.4.10 | [0.4.32](wasi-libc.md) with WASI SDK 35.0 |
 | Storage | Includes IndexedDB and automatic selection | Memory or OPFS only. [Export before upgrading](storage.md#before-you-upgrade). |
 
 The [Vite example](getting-started.md) printed `hello from waffle` and exited

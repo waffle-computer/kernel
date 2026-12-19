@@ -49,13 +49,14 @@ import { CommandLaunch } from "./process-broker/command-launch.js"
 import { requestSignalIfPresent, SignalDispatch } from "./process-broker/signal-dispatch.js"
 import { commandJobCollected } from "./process-broker/retirement/command-leader.js"
 import { CommandScopes } from "./process-broker/command-scopes.js"
-import { ExecStaging } from "./process-broker/exec-staging.js"
+import { ExecStaging } from "./process-broker/exec/staging.js"
 import { ForkPrecommitCache } from "./process-broker/fork-precommit.js"
 import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
+import { idleRoom } from "./process-broker/threads/memory-room.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
-import { yieldTask } from "./yield-task.js"
+import { yieldTask } from "../proc/supervisor/task-turn.js"
 import { type ProcessStartState } from "./process-start.js"
 import { snapshotHostIdentity, type RuntimeHostIdentity } from "./process-context.js"
 import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state.js"
@@ -112,6 +113,7 @@ import { NativeObservationOwner, type NativeStopHandle } from "./process-broker/
 import { ProcessControllers } from "./process-broker/process-controllers.js"
 import { AdapterLaunches } from "./process-broker/adapter-launches.js"
 import { kernelEndpointServer } from "./process-broker/mapped-directories.js"
+import { PipeReturns } from "./process-broker/pipes/returns.js"
 import { ServedAttachments } from "./process-broker/served-attachments.js"
 import type {
   BrowserProcessBrokerOptions,
@@ -193,6 +195,8 @@ export class BrowserProcessBroker {
   private activation?: Promise<ProcessSupervisor>
   private supervisor?: ProcessSupervisor
   private readonly pipes: WorkerPipeBroker
+  /** Gives the buffers of closed pipes back to the programs that made them. */
+  private readonly pipeReturns = new PipeReturns()
   private readonly workers = new ReadyWorkerPool()
   private readonly rootDirectories: RootDirectories
   private readonly signals: SignalDispatch
@@ -296,6 +300,7 @@ export class BrowserProcessBroker {
         register: (rootPid, pipe) => this.owners.pipeRegistered(rootPid, pipe),
         retire: (rootPid, id) => this.owners.pipeRetired(rootPid, id),
       },
+      returns: this.pipeReturns,
       onReleaseTtyTransfer: (transferId) => this.owners.releaseTtyTransfer(transferId),
     })
     this.served = new ServedAttachments(this.pipes, {
@@ -323,6 +328,7 @@ export class BrowserProcessBroker {
       bindPipe: (reservation, fdflags, descriptionId) =>
         this.pipes.bind(reservation, fdflags, descriptionId),
       releasePipe: (reservation) => this.pipes.release(reservation),
+      ownerDroppedPipe: (id) => this.pipeReturns.ownerRetired(id),
       settlePorts: (key) => this.images.settleOwnerPorts(key),
       launchThread: (payload) => this.images.launchThread(payload),
       threadExiting: (key) => this.images.threadExiting(key),
@@ -386,6 +392,7 @@ export class BrowserProcessBroker {
       onAdmitted: (transport) => this.acquireProcess(transport),
       quiesce: (_pid, transport) => this.quiesceUnstarted(transport),
       beforeAdmit: (transport) => this.commands.checkAdmission(transport),
+      commandStopped: (transport) => this.commands.stopped(transport),
       transferCleanup: (transport, cleanup) => this.commands.trackTransfer(transport, cleanup),
       retireRejected: (transport) => this.retireRejectedCommand(transport),
       canExec: (transport, caller) => this.images.canExec(transport, caller),
@@ -464,6 +471,7 @@ export class BrowserProcessBroker {
         sharedGuests: this.sharedGuests,
         workers: this.workers,
         pipes: this.pipes,
+        pipeReturns: this.pipeReturns,
         rootDirectories: this.rootDirectories,
         terminalOutputs: this.terminalOutputs,
         admission: this.admission,
@@ -488,7 +496,8 @@ export class BrowserProcessBroker {
         processOwnerImageStopSettled: (key) => this.owners.host.imageStopSettled(key),
         processOwnerImageStopped: (key, unmapped) => this.owners.host.imageStopped(key, unmapped),
         notifyExecutionStopped: (key) => this.owners.host.notifyImageStopped(key),
-        processOwnerImageDrain: (key, fenced) => this.owners.host.imageDrain(key, fenced),
+        processOwnerImageDrain: (key, fenced, processRuns) =>
+          this.owners.host.imageDrain(key, fenced, processRuns),
         launchState: (context) => this.launches.state(context),
         nativeReturn: (pid) => this.nativeLaunchReturns.get(pid),
         takeController: (pid) => this.controllers.takeForImage(pid),
@@ -496,7 +505,8 @@ export class BrowserProcessBroker {
         neverConstructed: (error, pid) => this.launches.markNeverConstructed(error, pid),
         admitGroupMember: (pid, transport, join, ticket) =>
           this.membership.admitMember(pid, transport, join, ticket),
-        sealExec: (pid, generation, key) => this.owners.sealExec(pid, generation, key),
+        sealExec: (pid, generation, key, threadCpuMicros) =>
+          this.owners.sealExec(pid, generation, key, threadCpuMicros),
         checkGroupIntents: (pid, directory, buffer) =>
           this.membership.checkReplacement(pid, directory, buffer),
         collect: (pid) => this.collectRuntimeProcess(pid),
@@ -523,7 +533,7 @@ export class BrowserProcessBroker {
           this.pipes,
           (contextKey) => this.images.rootPidForContextKey(contextKey),
           (endpointId, installer) => this.owners.host.releaseTtyHold(installer, endpointId),
-          (error) => this.report(error),
+          (error, pid) => this.reportEndpointFault(error, pid),
         ),
       )
       .catch((error: unknown) => this.report(error))
@@ -611,7 +621,8 @@ export class BrowserProcessBroker {
           quiesce: (pid) => this.retirementFence(pid),
           retire: (pid) => this.retireProcess(pid),
           stopImage: (...args) => this.images.stopReplacing(...args),
-          reserveReplacement: (...args) => this.images.reserveReplacement(...args),
+          reserveReplacement: (...args) => this.images.execs.reserve(...args),
+          replacementRoom: (error) => idleRoom(error, this.workers),
           commitReplacement: (...args) => this.images.commitReplacement(...args),
           commitExec: (...args) => this.owners.commitExec(...args),
           imageResolved: (pid, generation, argv, exePath) =>
@@ -694,6 +705,7 @@ export class BrowserProcessBroker {
       this.served.cells.rootRetired(pid)
       // Before the registry lookup ends: the holder row keeps the registry it was enrolled in.
       this.images.kernelPipes.rootRetired(pid)
+      this.pipeReturns.rootRetired(pid)
       this.rootDirectories.forgetRegistry(pid)
       this.releaseAcquiredProcess(pid)
       try {
@@ -1157,7 +1169,6 @@ export class BrowserProcessBroker {
           sourceImage: this.images.ownerImageKey(senderPid) ?? this.owners.imageKey(senderPid),
           registry: this.options.registry,
           executableName: (pid, name) => this.images.executableName(pid, name),
-          graphicsEligible: this.options.table.get(senderPid)?.commandGraphics?.active,
           commandPrograms: (rootPid) =>
             this.options.table.get(senderPid)?.commandPrograms ??
             this.commands.programsFor(rootPid),
@@ -1266,12 +1277,27 @@ export class BrowserProcessBroker {
   ): RootMemoryGroupMember {
     return this.membership.admitRoot(pid, program, join)
   }
+  /**
+   * Revoking a process ends its pipe references, and a pipe closes with its last one. So the kernel
+   * can find the pipe gone when it releases a reference for `pid`, and nothing leaked.
+   */
+  private reportEndpointFault(error: unknown, pid: number | undefined): void {
+    if (pid !== undefined && this.pipeReferencesEnded(pid)) return
+    this.report(error)
+  }
+  private pipeReferencesEnded(pid: number): boolean {
+    for (const [rootPid] of this.rootDirectories.entries())
+      if (this.rootDirectories.registryFor(rootPid)?.isRevoked(pid) === false) return false
+    return true
+  }
   private collectFromRoots(pid: number, directory?: string): void {
     for (const [rootPid, transport] of this.rootDirectories.entries()) {
       if (directory !== undefined && workerProcessDirectoryId(transport) !== directory) continue
       const root = this.options.table.get(pid)?.rootPid
       if (root !== undefined && root !== rootPid) continue
       this.rootDirectories.registryFor(rootPid)?.collectProcess(pid)
+      // Before the owner lets a parent learn of the exit: its next `pipe()` may need the buffer.
+      this.pipeReturns.processEnded(rootPid)
       this.owners.notifyProcessExit(rootPid, pid, transport, this.images.has(pid))
     }
   }

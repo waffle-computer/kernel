@@ -1,12 +1,7 @@
-import {
-  IMAGE_INACTIVE,
-  ParkLaneWord,
-  parkLaneUserTicks,
-  parkLaneStopAck,
-} from "../../core/control/park-lane.js"
+import { parkLaneStopAck } from "../../core/control/park-lane.js"
 import { epochAdmits } from "../../proc/directory/arbiter.js"
 import { WorkerCopyFence } from "./copy-fence.js"
-import { clockTicks, MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
+import { enterHeldGuest } from "./held-guest.js"
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import type { GroupMember, GroupMemberHooks } from "../../group/member.js"
 import {
@@ -20,11 +15,9 @@ import {
 } from "../../proc/control.js"
 import {
   atomicsAdd,
-  atomicsStore,
   atomicsLoad,
   atomicsNotify,
   atomicsWait,
-  observeWorkerParks,
   observeWorkerWrites,
   Int32ArrayConstructor,
   postCoalescedPortKick,
@@ -70,6 +63,7 @@ export function bindImageParks(
   park: Int32Array | undefined,
   checkFatal: () => void,
   unwindRetired: () => never,
+  isPermitted: () => boolean,
 ): void {
   const { processOwner: owner, parkLane, copyControl } = request
   stop.bind(
@@ -83,11 +77,10 @@ export function bindImageParks(
   const bell = new Int32ArrayConstructor(owner.doorbell)
   const check = () => {
     checkFatal()
-    if (
-      isOwnerFaulted(owner.fault) ||
-      !epochAdmits(row.signals.arbiter, row.imageAdmission, generation)
-    )
-      unwindRetired()
+    // Until its permit, a new image can wake while the exec that launched it is being finished.
+    const epochEnded =
+      isPermitted() && !epochAdmits(row.signals.arbiter, row.imageAdmission, generation)
+    if (epochEnded || isOwnerFaulted(owner.fault)) unwindRetired()
   }
   const resume = () => {
     check()
@@ -112,71 +105,35 @@ function ringDoorbell(doorbell: Int32Array | undefined, kickPort: MessagePort | 
   postCoalescedPortKick(doorbell, OWNER_DOORBELL_KICK_ARMED, kickPort)
 }
 
-const min = Math.min
-
-/** Charge only time between resume and the next park. Keep fractions across short runs. */
-export function startWorkerClock(
-  lane: SharedArrayBuffer,
-  laneId: number,
-  doorbellBuffer: SharedArrayBuffer,
-  kickPort: MessagePort | undefined,
-  now: () => number,
-): () => void {
-  const ticks = parkLaneUserTicks(lane)
-  const words = new Int32ArrayConstructor(lane)
-  atomicsStore(words, ParkLaneWord.ACTIVITY, laneId)
-  const doorbell = new Int32ArrayConstructor(doorbellBuffer)
-  let entered = now()
-  let elapsed = 0
-  let published = 0
-  const report = () => {
-    elapsed += now() - entered
-    const next = min(MAX_USER_TICKS, clockTicks(elapsed))
-    if (next <= published) return
-    published = next
-    atomicsStore(ticks, 0, next)
-    ringDoorbell(doorbell, kickPort)
-  }
-  observeWorkerParks({
-    park: () => {
-      report()
-      atomicsStore(words, ParkLaneWord.ACTIVITY, -laneId)
-    },
-    resume: () => {
-      entered = now()
-      atomicsStore(words, ParkLaneWord.ACTIVITY, laneId)
-    },
-  })
-  return () => {
-    observeWorkerParks(undefined)
-    report()
-    atomicsStore(words, ParkLaneWord.ACTIVITY, IMAGE_INACTIVE)
-  }
+/** What a stop acknowledgement needs from its image. */
+interface StopAcknowledger {
+  readonly doorbell: Int32Array | undefined
+  readonly kickPort: MessagePort | undefined
+  /**
+   * Charge the image's running stretch before it reports itself stopped, so a parent that sees the
+   * stop reads the child's CPU time including it.
+   */
+  readonly settle: () => void
 }
 
-function ackStopToken(
-  jobStopAck: ControlCells,
-  token: number,
-  doorbell: Int32Array | undefined,
-  kickPort: MessagePort | undefined,
-): void {
+function ackStopToken(jobStopAck: ControlCells, token: number, ack: StopAcknowledger): void {
   if (controlLoad(jobStopAck, 0) === token) return
+  ack.settle()
   controlStore(jobStopAck, 0, token)
-  ringDoorbell(doorbell, kickPort)
+  ringDoorbell(ack.doorbell, ack.kickPort)
 }
 
 function stepStopPark(
   jobStop: ControlCells,
   jobStopAck: ControlCells,
   waitWord: Int32Array | undefined,
-  doorbell: Int32Array | undefined,
-  kickPort: MessagePort | undefined,
+  ack: StopAcknowledger,
   checkFatal: () => void,
   word: number,
 ): number {
   const token = jobStopToken(word)
   const wakeSeq = waitWord ? atomicsLoad(waitWord, 0) : 0
-  ackStopToken(jobStopAck, token, doorbell, kickPort)
+  ackStopToken(jobStopAck, token, ack)
   checkFatal()
   const latest = controlLoad(jobStop, 0)
   if (latest === 0 || latest !== word) return latest
@@ -190,15 +147,14 @@ function parkOneStopCycle(
   jobStop: ControlCells,
   jobStopAck: ControlCells,
   waitWord: Int32Array | undefined,
-  doorbell: Int32Array | undefined,
-  kickPort: MessagePort | undefined,
+  ack: StopAcknowledger,
   checkFatal: () => void,
 ): void {
   let word = controlLoad(jobStop, 0)
   if (word === 0) return
   try {
     while (word !== 0) {
-      word = stepStopPark(jobStop, jobStopAck, waitWord, doorbell, kickPort, checkFatal, word)
+      word = stepStopPark(jobStop, jobStopAck, waitWord, ack, checkFatal, word)
     }
   } finally {
     controlStore(jobStopAck, 0, 0)
@@ -210,8 +166,13 @@ export function createJobStopController(
   canAcknowledgeStop: () => boolean,
   checkFatal: () => void,
   kickPort?: MessagePort,
+  settleCpu: () => void = () => {},
 ): JobStopController {
-  const doorbell = doorbellBuffer ? new Int32ArrayConstructor(doorbellBuffer) : undefined
+  const ack: StopAcknowledger = {
+    doorbell: doorbellBuffer ? new Int32ArrayConstructor(doorbellBuffer) : undefined,
+    kickPort,
+    settle: settleCpu,
+  }
   const state: JobStopState = {}
   return {
     bind(jobStop, jobStopAck, directoryWake, parkWord) {
@@ -231,7 +192,7 @@ export function createJobStopController(
     acknowledgeDrain() {
       if (!canAcknowledgeStop() || !state.jobStop || !state.jobStopAck) return
       const word = controlLoad(state.jobStop, 0)
-      if (word !== 0) ackStopToken(state.jobStopAck, jobStopToken(word), doorbell, kickPort)
+      if (word !== 0) ackStopToken(state.jobStopAck, jobStopToken(word), ack)
       else controlStore(state.jobStopAck, 0, 0)
     },
     isStopped() {
@@ -243,7 +204,7 @@ export function createJobStopController(
       if (!canAcknowledgeStop() || !state.jobStop || !state.jobStopAck) return
       const waitWord = state.parkWord ?? state.directoryWake
       while (controlLoad(state.jobStop, 0) !== 0) {
-        parkOneStopCycle(state.jobStop, state.jobStopAck, waitWord, doorbell, kickPort, checkFatal)
+        parkOneStopCycle(state.jobStop, state.jobStopAck, waitWord, ack, checkFatal)
         checkFatal()
       }
       // Continue may have arrived after the last drain acknowledgement, before
@@ -252,6 +213,8 @@ export function createJobStopController(
     },
     onFutexWaitEnter() {
       if (!state.jobStop || !state.jobStopAck) return true
+      // A futex-parked image counts as stopped at once, so its stretch ends before it says so.
+      ack.settle()
       controlStore(state.jobStopAck, 0, JOB_STOP_ACK_FUTEX)
       if (controlLoad(state.jobStop, 0) === 0) return true
       controlStore(state.jobStopAck, 0, 0)
@@ -365,7 +328,7 @@ export function instantiateGuestModule<R extends RuntimeWorkerRequest>(
 ): Promise<WebAssembly.Instance> | WebAssembly.Instance {
   if (!executor.instantiate) {
     validateDirectModuleExports(module, groupMemory)
-    return new WebAssembly.Instance(module, instanceImports)
+    return enterHeldGuest(instanceImports) ?? new WebAssembly.Instance(module, instanceImports)
   }
   return Promise.race([
     executor.instantiate(instanceImports, { ...bindingsContext, bindMemory, enterGuest }),

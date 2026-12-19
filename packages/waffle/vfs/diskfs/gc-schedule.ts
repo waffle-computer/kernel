@@ -1,13 +1,22 @@
-import { Errno, VfsErrnoError } from "../errno.js"
 import { EXTENT_STATE_ACTIVE, type DiskInode, type ExtentStateRecord } from "./codec.js"
-import { GcPacer, type GcPacerOptions } from "./gc-pacer.js"
+import { isNoSpace } from "./commit/failed-commit.js"
+import { GcMode, GcPacer, type GcPacerOptions } from "./gc-pacer.js"
+import type { SpaceReserve } from "./commit/space-reserve.js"
+
+/** How long after a commit landed the volume takes what its reserve still lacks. */
+const RESERVE_DELAY_MS = 1_000
+/** The longest wait after attempts that found no more room to hold. */
+const MAX_RESERVE_DELAY_MS = 30_000
+
+/** An inode counts its blocks in 512-byte units. */
+const SECTORS_PER_BLOCK = 8n
 
 /** What the schedule needs from a writable diskfs volume. */
 export interface DiskfsGcScheduleHost {
   readonly maxBlocks: bigint
   usedBlocks(): bigint
   listExtents(): readonly ExtentStateRecord[]
-  /** Writes or stage appends a failed commit would roll back (rollback closes dirty stages). */
+  /** Writes or stage appends no commit holds yet: a collection that failed would drop them. */
   hasUncommittedWork(): boolean
   /** Open and not faulted, after syncing the disk's fault latch. */
   isHealthy(): boolean
@@ -19,7 +28,7 @@ export interface DiskfsGcScheduleHost {
    * it stops pinning the latest commit's garbage, then trace and collect.
    */
   collect(reclaimEmptyExtents: boolean): Promise<void>
-  /** Start an empty commit chain turn; its tail runs `collectIfDue()`. */
+  /** Start an empty commit chain turn; its tail runs `runDue()`. */
   wake(): void
 }
 
@@ -34,9 +43,18 @@ export class DiskfsGcSchedule {
   private readonly pacer: GcPacer
   /** Data blocks deletes and truncations dropped from cached inodes: a pacing hint only. */
   private droppedBlocks = 0n
+  private readonly reserve: SpaceReserve | undefined
+  private reserveTimer: ReturnType<typeof setTimeout> | undefined
+  private reserveDue = false
+  private reserveDelayMs = RESERVE_DELAY_MS
 
-  constructor(host: DiskfsGcScheduleHost, options: GcPacerOptions | undefined) {
+  constructor(
+    host: DiskfsGcScheduleHost,
+    reserve: SpaceReserve | undefined,
+    options: GcPacerOptions | undefined,
+  ) {
     this.host = host
+    this.reserve = reserve
     this.pacer = new GcPacer(
       {
         usedBlocks: () => host.usedBlocks(),
@@ -56,12 +74,14 @@ export class DiskfsGcSchedule {
 
   stop(): void {
     this.pacer.stop()
+    clearTimeout(this.reserveTimer)
+    this.reserveDue = false
   }
 
   /** Count blocks a file lost (`blocks` is in 512-byte units). Uncached inodes go uncounted. */
   noteDroppedBlocks(previous: DiskInode | undefined, nextBlocks: bigint): void {
     if (!previous || previous.blocks <= nextBlocks) return
-    this.droppedBlocks += (previous.blocks - nextBlocks) / 8n
+    this.droppedBlocks += (previous.blocks - nextBlocks) / SECTORS_PER_BLOCK
   }
 
   /**
@@ -70,26 +90,54 @@ export class DiskfsGcSchedule {
    */
   noteLandedCommit(): void {
     this.pacer.noteCommit()
+    this.scheduleReserve()
     if (this.pacer.due) this.host.wake()
   }
 
-  /** At the tail of every commit chain turn. A busy collection stays due; a quiet one is owed. */
-  async collectIfDue(): Promise<void> {
+  private scheduleReserve(): void {
+    if (this.reserveTimer !== undefined || this.host.isClosing() || !this.reserve?.wanting) return
+    this.reserveTimer = setTimeout(() => {
+      this.reserveTimer = undefined
+      this.reserveDue = true
+      this.host.wake()
+    }, this.reserveDelayMs)
+    ;(this.reserveTimer as { unref?: () => void }).unref?.()
+  }
+
+  /** At the tail of every commit chain turn: what came due and may run now. */
+  async runDue(): Promise<void> {
+    await this.collectIfDue()
+    if (!this.reserve || !this.reserveDue || !this.canRun()) return
+    this.reserveDue = false
+    // Without all of it, the next commit that lands asks again.
+    const more = await this.reserve.take().catch(() => false)
+    this.reserveDelayMs = more
+      ? RESERVE_DELAY_MS
+      : Math.min(2 * this.reserveDelayMs, MAX_RESERVE_DELAY_MS)
+  }
+
+  /** On the chain, right after a commit landed: free what it left behind. */
+  collectNow(): Promise<void> {
+    return this.collect(GcMode.QUIET)
+  }
+
+  private canRun(): boolean {
+    const { host } = this
+    if (host.hasUncommittedWork() || !host.isHealthy()) return false
+    return !host.isClosing() && !host.barrierInFlight()
+  }
+
+  /** A busy collection stays due; a quiet one is owed. */
+  private async collectIfDue(): Promise<void> {
     const mode = this.pacer.due
     if (!mode) return
     if (this.host.hasUncommittedWork()) {
       this.pacer.deferQuiet()
       return
     }
-    if (!this.host.isHealthy() || this.host.isClosing() || this.host.barrierInFlight()) return
-    this.pacer.collectionStarted()
-    try {
-      await this.host.collect(mode === "quiet")
-    } catch {
-      // A failed collection leaves the committed state as it was; the next goal retries.
-    } finally {
-      this.pacer.collectionFinished(mode)
-    }
+    if (!this.canRun()) return
+    // A failed collection leaves the committed state as it was; the next goal retries.
+    await this.collect(mode).catch(() => undefined)
   }
 
   /**
@@ -101,15 +149,22 @@ export class DiskfsGcSchedule {
    * once it lands).
    */
   async collectBeforeRetry(error: unknown): Promise<boolean> {
-    if (!(error instanceof VfsErrnoError) || error.errno !== Errno.ENOSPC) return false
+    if (!isNoSpace(error)) return false
     if (!this.host.isHealthy() || this.host.hasUncommittedWork()) return false
+    await this.collect(GcMode.QUIET)
+    return true
+  }
+
+  private async collect(mode: GcMode): Promise<void> {
     this.pacer.collectionStarted()
     try {
-      await this.host.collect(true)
+      await this.host.collect(mode === GcMode.QUIET)
+      // It may have used the reserve, and may have freed what that was missing.
+      await this.reserve?.take().catch(() => undefined)
+      this.reserveDelayMs = RESERVE_DELAY_MS
     } finally {
-      this.pacer.collectionFinished("quiet")
+      this.pacer.collectionFinished(mode)
     }
-    return true
   }
 
   /** Live blocks the last collection found, as persisted per extent. */

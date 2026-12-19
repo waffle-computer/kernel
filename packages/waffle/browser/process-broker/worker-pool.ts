@@ -18,7 +18,7 @@ export class ReadyWorkerPool {
       return createModuleWorker(source)
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error
-      if (!this.threads?.discard()) throw error
+      if (!this.threads?.discard() && !this.threads?.evict()) throw error
       return createModuleWorker(source)
     }
   }

@@ -9,14 +9,17 @@ import { requireWebLocks } from "../diskfs/storage-availability.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { RuntimeStartupObserver } from "../runtime-bridge.js"
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
-  isAbortError,
   holdLock,
+  isAbortError,
   LeaderLiveness,
   LIVENESS_RETRY_MS,
+  lockFree,
   nobodyRuns,
 } from "./leader-liveness.js"
+import { ledBefore, rememberLed } from "./led-marker.js"
 import type { JsonValue, RuntimeView } from "../public/types.js"
 import { pageLifecycle, StorageChange, type PageLifecycle } from "./page-lifecycle.js"
 import {
@@ -45,7 +48,10 @@ export const PresenceRole = Object.freeze({
   Leader: "leader",
   /** This page leads, but its runtime let go of storage while the page is hidden. */
   Parked: "parked",
-  /** Presence ended: `leave()`, a failed start, a faulted runtime, or the app disposed it. */
+  /**
+   * Presence ended: `leave()`, a failed start, a faulted runtime, or the app disposed it. After a
+   * loss of the site's storage only a reload of the page can join again.
+   */
   Ended: "ended",
 } as const)
 export type PresenceRole = (typeof PresenceRole)[keyof typeof PresenceRole]
@@ -61,6 +67,12 @@ export const PresenceWait = Object.freeze({
   SuspendedLeader: "suspended-leader",
   /** Follower: the leader runs another version of Waffle. */
   OtherVersion: "other-version",
+  /**
+   * Joining: a page that was open when the site's data was cleared still holds the workspace's
+   * files, which go when that page closes them. Ask the user to close the site's other tabs. This
+   * page starts once that page has been silent for 5 seconds.
+   */
+  OldPage: "old-page",
 } as const)
 export type PresenceWait = (typeof PresenceWait)[keyof typeof PresenceWait]
 
@@ -95,7 +107,7 @@ export interface LeaderRuntime {
 export interface JoinWorkspaceOptions {
   /**
    * Start this page's runtime for the workspace, with `onBusy: "wait"`. Presence calls it when
-   * no other page leads, and again after this page's runtime was superseded or its storage lost.
+   * no other page leads, and again after this page's runtime was superseded.
    * A start that fails or is aborted disposes what it created before it rejects.
    */
   readonly start: (startup: PresenceStartup) => Promise<LeaderRuntime>
@@ -139,7 +151,14 @@ export type PresenceChannel<Message = PresenceMessage> = PageChannel<Message>
 /** What presence uses of the page. Tests pass their own; `joinWorkspace` passes the page's. */
 export interface PresenceHost {
   readonly locks: Pick<LockManager, "request" | "query">
-  readonly lifecycle: Pick<PageLifecycle, "visible" | "observe">
+  readonly lifecycle: Pick<
+    PageLifecycle,
+    "visible" | "observe" | "checkStorage" | "stopped" | "outdated" | "outdate"
+  >
+  /** Whether a page led the workspace since the site's data was last cleared. */
+  ledBefore(workspace: string): boolean
+  /** Remember that this page led the workspace. */
+  rememberLed(workspace: string): void
   /** Open the channel named `name`, calling `receive` with every message another page posts. */
   channel<Message = PresenceMessage>(
     name: string,
@@ -149,13 +168,27 @@ export interface PresenceHost {
   readonly revision: number
   /** How long a joining page waits for a leader to answer while the workspace's locks are held. */
   readonly probeWindowMs: number
-  /** How long a starting page waits on held storage before it says the leader is suspended. */
+  /**
+   * How long a joining page listens for a page whose locks it cannot see, where none is known to
+   * have led the workspace since the site's data was last cleared.
+   */
+  readonly quietWindowMs: number
+  /**
+   * How long another page may stay silent before this one counts it as suspended or gone: a page
+   * that holds storage while starting, or a page from before a clear that held the files.
+   */
   readonly suspendedLeaderMs: number
   /** First wait before asking again for a liveness lock the browser refused. */
   readonly livenessRetryMs: number
 }
 
 const PROBE_WINDOW_MS = 250
+/**
+ * A live page answers a message once its current task ends: measured in Chromium 159 and WebKit
+ * 27.2 one task late, and in Firefox 159 two. One second hears pages whose tasks stay under half a
+ * second in every engine, and costs only the first start after a clear or on a new workspace.
+ */
+const QUIET_WINDOW_MS = 1_000
 const SUSPENDED_LEADER_MS = 5_000
 
 /** The page's own locks, channels, lifecycle and the protocol's windows. */
@@ -163,6 +196,8 @@ export function pagePresenceHost(): PresenceHost {
   return {
     locks: requireWebLocks("Web Locks API is required for workspace presence"),
     lifecycle: pageLifecycle(),
+    ledBefore,
+    rememberLed,
     channel<Message>(name: string, receive: (data: unknown) => void) {
       const channel = new BroadcastChannelConstructor(name)
       channel.onmessage = (event) => receive(event.data)
@@ -174,6 +209,7 @@ export function pagePresenceHost(): PresenceHost {
     newId: () => crypto.randomUUID(),
     revision: PRESENCE_REVISION,
     probeWindowMs: PROBE_WINDOW_MS,
+    quietWindowMs: QUIET_WINDOW_MS,
     suspendedLeaderMs: SUSPENDED_LEADER_MS,
     livenessRetryMs: LIVENESS_RETRY_MS,
   }
@@ -240,28 +276,81 @@ interface Tenure {
 
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
+const OLD_PAGE = "A page from before the site's data was cleared still holds the workspace's files"
 const PARKED = "The leader parked its storage"
 const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's storage"
+const RELOAD = "Reload the page to open the workspace again."
+const OUTDATED = `The site's data was cleared or replaced while this page was open. ${RELOAD}`
+
+/** Why presence ends on a document from before the site's data was cleared. */
+function outdated(): VfsOwnerLostError {
+  return new VfsOwnerLostError(OUTDATED)
+}
+
+function lossError(loss: OwnerLoss): Error {
+  return loss.reason === OwnerLossReason.StorageLost ? outdated() : new Error(loss.message)
+}
+
+/**
+ * What presence ends with when a start failed. A kernel Worker that is lost before it takes the
+ * workspace may be one this page's locks do not show: an old document that nobody told of a clear.
+ */
+function startError(error: unknown, loss: OwnerLoss | undefined): unknown {
+  if (loss?.reason === OwnerLossReason.StorageLost) return outdated()
+  if (!(error instanceof VfsOwnerLostError)) return error
+  return new VfsOwnerLostError(`${error.message}. ${RELOAD}`)
+}
 
 /** Only a leadership whose runtime holds storage, and which is not over, holds the liveness lock. */
 function holdsStorage(leadership: Leadership): boolean {
   return !leadership.over && leadership.storage === LeaderStorage.Held
 }
 
+/** One wait of a joining page for an answer, and what tells it from a later one. */
+interface Discovery {
+  /** When the probe went out: every window counts from it. */
+  readonly since: number
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/** A probe a page sends itself, and the channel it sent it on. */
+interface LastProbe {
+  readonly probeId: string
+  readonly channel: PresenceChannel
+}
+
+/** What a returning parked page asked last. Only an answer that names this probe counts. */
+interface Question {
+  readonly probeId: string
+  /** The question before was answered too, and the lock that leader should hold was free. */
+  readonly doubted: boolean
+}
+
 /**
  * One page's part in a workspace's presence, as a state machine over `PresenceRole`.
  *
  * Joining probes and asks the browser whether the workspace or leader liveness lock is held. If
- * neither is, nobody runs the workspace and the wait ends there; otherwise it lasts a window for
- * `here`. A visible page that heard nothing then starts its runtime; a hidden one waits until
- * shown. The query only decides when to start: the workspace lock decides who owns storage. Any
- * `here` makes a joining or starting page a follower, aborting its start. A follower waits for the leader liveness lock in shared mode: the grant means
- * the leader page is gone or suspended, so it lets go at once and joins again. A starting page
- * leads from the moment its runtime holds the workspace lock. The liveness lock is held, and `here`
- * said, only while that runtime holds storage: parking lets the lock go after storage, and a
- * reattach in place takes it back before announcing. A lost runtime is disposed before its
- * liveness lock goes, and `superseded` or `storage-lost` joins again. `leave()` settles once every
- * runtime is disposed and every lock request is gone.
+ * one is, the page waits a short window for `here`. If neither is and a page led the workspace
+ * since the site's data was last cleared, nobody runs it and the page starts at once. If none is
+ * known to have led it, the page listens for a longer quiet window first: Chromium gives pages opened after the site's data was cleared other
+ * locks and an empty storage, and a page from before the clear that still holds the old files
+ * would delete everything the new one writes once those files close. A visible page that heard
+ * nothing then starts its runtime; a hidden one waits until shown. The workspace lock decides who
+ * owns storage.
+ *
+ * A `here` whose liveness lock shows makes a joining or starting page a follower, aborting its
+ * start, and the follower waits on that lock. A `here` whose lock does not show is from a page of
+ * the other half of a cleared site: the hearer ignores it if a page led the workspace since the
+ * clear, and otherwise waits until that page has been silent for `suspendedLeaderMs`. A page says `here`
+ * while its runtime holds storage, and goes on saying it, as `ending`, until the Workers of a
+ * runtime that ended are proven stopped. A leader asked by a probe checks its storage, and one
+ * whose storage is gone says `lost`: every page that heard it say `intact` is from before the clear.
+ *
+ * A starting page leads from the moment its runtime holds the workspace lock. Parking lets the
+ * liveness lock go after storage, and a reattach in place takes it back before announcing. A
+ * `superseded` page joins again. `storage-lost` ends presence for the whole document: its locks
+ * may no longer be the origin's, so only a reload leads or follows again. `leave()` settles once
+ * every runtime is disposed and every lock request is gone.
  */
 export class PagePresence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
@@ -269,21 +358,26 @@ export class PagePresence implements WorkspacePresence {
   private readonly id: string
   private readonly liveness: string
   private readonly channel: PresenceChannel
+  private channelClosed = false
   private readonly stopObserving: () => void
-  /** The window of the probe this page waits on, and what tells that probe from a later one. */
-  private probe: ReturnType<typeof setTimeout> | undefined
-  /**
-   * A `here` reached this page after it had started, so a lock query may have missed that leader.
-   * Chromium gives a page opened after the site's data was cleared a lock manager of its own, which
-   * never shows the old leader: such a page waits the window from then on.
-   */
-  private contradicted = false
+  /** The wait of the probe this page sent last, until it ends. */
+  private probe: Discovery | undefined
+  /** Asks a page from before a clear again, then gives up on it once it went silent. */
+  private oldPage: ReturnType<typeof setTimeout> | undefined
+  /** The probe this page sent itself, to read every answer before it starts. */
+  private lastProbe: LastProbe | undefined
   private attempt: StartAttempt | undefined
   /** The last start, settled once its runtime is ready or disposed. */
   private starts: Promise<void> = Promise.resolve()
   private leadership: Leadership | undefined
   /** Leaderships being retired: `leave()` waits for all of them. */
   private readonly retirements = new Set<Promise<void>>()
+  /** Leaderships whose runtime may still hold the workspace's files: this page says `ending`. */
+  private readonly closing = new Set<Leadership>()
+  /** Every leader whose storage was intact while this page was open: its `lost` outdates this page. */
+  private readonly intactLeaders = new Set<string>()
+  /** What this page asked since it was shown while parked. */
+  private question: Question | undefined
   /** Aborts the follower's wait on the liveness lock. */
   private following: AbortController | undefined
   /** The view of the leader this page follows, and whether that leader announced it is ready. */
@@ -337,21 +431,52 @@ export class PagePresence implements WorkspacePresence {
     const message = decodePresenceMessage(data, this.host.revision)
     if (!message) return
     if (message.kind === PresenceMessageKind.Probe) {
-      this.answer()
+      if (this.lastProbe && message.probeId === this.lastProbe.probeId) {
+        void this.answersRead(this.lastProbe)
+        return
+      }
+      this.answer(message.probeId)
       return
     }
     if (message.kind === PresenceMessageKind.Ready) {
       this.viewReady(message.leaderId, message.viewerId)
       return
     }
-    if (message.leaderId !== this.id) this.heard(message)
+    if (message.leaderId === this.id) return
+    if (message.kind === PresenceMessageKind.Intact) this.intactLeaders.add(message.leaderId)
+    else if (message.kind === PresenceMessageKind.Lost) this.lost(message.leaderId)
+    else this.heard(message)
   }
 
-  /** A leader whose runtime holds storage and who holds the liveness lock says `here`. */
-  private answer(): void {
+  /**
+   * A leader whose runtime holds storage and who holds the liveness lock says `here`. A page whose
+   * runtime ended says `here` as `ending` until its Workers are proven stopped, also while the
+   * app's start has yet to answer with that runtime.
+   */
+  private answer(probeId?: string): void {
     const leadership = this.leadership
-    if (leadership && holdsStorage(leadership) && leadership.liveness.holds)
-      this.announce(leadership)
+    if (leadership && this.leads()) this.announce(leadership, probeId)
+    else if (this.closing.size > 0 || leadership?.storage === LeaderStorage.Ended)
+      this.sayHere(LeaderPhase.Ending, probeId)
+  }
+
+  private leads(): boolean {
+    const leadership = this.leadership
+    return leadership !== undefined && holdsStorage(leadership) && leadership.liveness.holds
+  }
+
+  /**
+   * A page's storage is gone. If this page was open while that storage was intact, it is from before
+   * the clear too, even if its presence already ended, so that nothing in this document joins
+   * again. A page opened since the clear waits for that page's locks to go and starts.
+   */
+  private lost(leaderId: string): void {
+    if (this.intactLeaders.has(leaderId)) this.endOutdated()
+  }
+
+  private endOutdated(): void {
+    this.host.lifecycle.outdate()
+    void this.end(outdated())
   }
 
   /** A follower's view of this page's runtime listens: serve it while storage is held. */
@@ -361,21 +486,146 @@ export class PagePresence implements WorkspacePresence {
     leadership.tenure.views.ready(viewerId)
   }
 
-  /** A joining or starting page follows; a follower moves to the leader it heard. */
+  /** Another page says it leads, or that its runtime ended and its files may still be open. */
   private heard(message: HereMessage): void {
     const { role } = this.current
     if (role === PresenceRole.Follower) {
-      this.follow(message)
+      // Its own leader, or one that took over while this page's request for the lock was queued.
+      if (message.phase !== LeaderPhase.Ending) this.follow(message)
       return
     }
-    if (role !== PresenceRole.Joining && role !== PresenceRole.Starting) return
+    if (this.isParked) {
+      void this.parkedHeard(message)
+      return
+    }
     if (this.leadership) return
-    if (role === PresenceRole.Starting) this.contradicted = true
-    clearTimeout(this.probe)
-    this.probe = undefined
+    if (role === PresenceRole.Joining || role === PresenceRole.Starting)
+      void this.joiningHeard(message)
+  }
+
+  /** Whether the liveness lock is free in this page's locks, although a leader just spoke. */
+  private leaderHidden(): Promise<boolean> {
+    return lockFree(this.host.locks, this.liveness, "shared").catch(() => false)
+  }
+
+  /** Whether this page still joins or starts, with no runtime of its own holding storage. */
+  private get seeking(): boolean {
+    const { role } = this.current
+    return !this.leadership && (role === PresenceRole.Joining || role === PresenceRole.Starting)
+  }
+
+  /**
+   * A joining or starting page follows a leader whose lock shows; a page whose runtime ended is
+   * not followed, and the workspace lock decides. A page whose lock does not show is from the
+   * other half of a cleared site. If a page led the workspace since the clear, this page's own
+   * start decides. If none did, that page may still hold the old files, and this page waits for it
+   * to go.
+   */
+  private async joiningHeard(message: HereMessage): Promise<void> {
+    if (!(await this.leaderHidden())) {
+      if (this.seeking && message.phase !== LeaderPhase.Ending) this.yieldTo(message)
+      return
+    }
+    if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
+  }
+
+  private yieldTo(message: HereMessage): void {
+    this.stopListening()
     this.abortStart(ANOTHER_LEADER)
-    this.follow(message)
+    if (this.ending) return
+    // Watch before the app hears it follows: a `leave()` in its `onChange` ends the watch.
     this.watchLeader()
+    this.follow(message)
+  }
+
+  /**
+   * Wait for a page from before a clear to go: ask it again a quiet window after each answer, and
+   * go on as though nobody answered once it has been silent for `suspendedLeaderMs`. The rest of
+   * that time starts only when the question is out, so a page that stalls never counts silence it
+   * did not ask for.
+   */
+  private heardOldPage(): void {
+    this.stopListening()
+    this.abortStart(OLD_PAGE)
+    if (this.ending) return
+    const { quietWindowMs, suspendedLeaderMs } = this.host
+    this.oldPage = setTimeout(() => {
+      this.sayProbe()
+      this.oldPage = setTimeout(() => this.readAnswers(), suspendedLeaderMs - quietWindowMs)
+    }, quietWindowMs)
+    if (this.current.wait !== PresenceWait.OldPage)
+      this.update({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  }
+
+  /**
+   * The time to hear a page from before a clear is over. Answers may still wait to be read if this
+   * page was stalled, so it sends itself a last probe on the same channel, which arrives after
+   * every message that came before it. The time can end twice, as when a slow lock query answers
+   * after the window, and one last probe is enough.
+   */
+  private readAnswers(): void {
+    if (this.lastProbe) return
+    const probeId = this.host.newId()
+    const channel = this.host.channel(presenceChannelName(this.workspace), ignore)
+    this.lastProbe = { probeId, channel }
+    channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision, probeId })
+  }
+
+  /**
+   * The last probe came back. An answer read just before it may still look its speaker's lock up,
+   * and this page's own lookup is answered after that one. Go on if neither ended this wait.
+   */
+  private async answersRead(last: LastProbe): Promise<void> {
+    await this.leaderHidden()
+    if (this.lastProbe === last) this.silence()
+  }
+
+  /** End the probe's wait and any wait for a page from before a clear. */
+  private stopListening(): void {
+    clearTimeout(this.probe?.timer)
+    this.probe = undefined
+    clearTimeout(this.oldPage)
+    this.oldPage = undefined
+    this.lastProbe?.channel.close()
+    this.lastProbe = undefined
+  }
+
+  /**
+   * A parked page shown again asks who leads, since its reattach would wait for files that a leader
+   * in the other half of a cleared site holds open. That leader answers although its lock does not
+   * show. One of this half does too if it closed, parked or was suspended after it answered, so this
+   * page asks again once it found the lock free. If that is answered as well and the lock still does
+   * not show, this page is outdated either way: it is from before the clear, or its files go when
+   * that older page closes. A page whose runtime ended holds no lock to show, so it is not heard.
+   *
+   * Every leader announces itself, without naming a question, once it holds the lock. It may not
+   * have heard the question before, so this page starts over: both answers come from a leader that
+   * held its lock throughout, and what waited while this page was stalled is no answer. A leader of
+   * another version never names a question, so starting over for it would never end.
+   */
+  private async parkedHeard(message: HereMessage): Promise<void> {
+    const { question } = this
+    if (!question) return
+    if (message.answers === undefined && message.rev === this.host.revision) {
+      this.ask()
+      return
+    }
+    if (message.answers !== question.probeId) return
+    if (message.phase === LeaderPhase.Ending || !(await this.leaderHidden())) return
+    if (this.question !== question || !this.isParked) return
+    if (question.doubted) this.endOutdated()
+    else this.ask(true)
+  }
+
+  /** Ask who leads, so that only an answer to this counts. */
+  private ask(doubted = false): void {
+    const probeId = this.host.newId()
+    this.question = { probeId, doubted }
+    this.sayProbe(probeId)
+  }
+
+  private get isParked(): boolean {
+    return this.leadership?.storage === LeaderStorage.Parked
   }
 
   private follow(message: HereMessage): void {
@@ -427,6 +677,7 @@ export class PagePresence implements WorkspacePresence {
 
   /** Wait for the leader liveness lock: granted, the leader page is gone or suspended. */
   private watchLeader(): void {
+    this.following?.abort()
     const control = new AbortController()
     this.following = control
     holdLock(this.host.locks, this.liveness, "shared", control.signal).then(
@@ -448,33 +699,62 @@ export class PagePresence implements WorkspacePresence {
     this.join()
   }
 
+  private sayProbe(probeId?: string): void {
+    this.channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision, probeId })
+  }
+
   private join(): void {
     if (this.current.role === PresenceRole.Ended) return
-    clearTimeout(this.probe)
-    const probe = setTimeout(() => this.silence(), this.host.probeWindowMs)
+    if (this.host.lifecycle.outdated) {
+      void this.end(outdated())
+      return
+    }
+    this.stopListening()
+    const probe: Discovery = { since: performance.now(), timer: undefined }
     this.probe = probe
-    this.channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision })
-    if (!this.contradicted) void this.startIfFree(probe)
+    this.sayProbe()
+    probe.timer = setTimeout(() => this.settle(probe), this.host.probeWindowMs)
+    void this.startIfFree(probe)
+    // A page already joining keeps its wait: the app may be asking the user to close other tabs.
     if (this.current.role !== PresenceRole.Joining) this.update({ role: PresenceRole.Joining })
   }
 
-  /** End `probe`'s window if no page holds the workspace, unless something else ended it first. */
-  private async startIfFree(probe: ReturnType<typeof setTimeout>): Promise<void> {
-    const free = await nobodyRuns(this.host.locks, this.workspace)
-    if (free && this.probe === probe) this.silence()
+  /** End `probe`'s window early if no page holds the workspace's locks. */
+  private async startIfFree(probe: Discovery): Promise<void> {
+    if (await nobodyRuns(this.host.locks, this.workspace)) this.settle(probe)
+  }
+
+  /**
+   * Nobody answered `probe` within its window, or nobody holds the workspace's locks. If a page led
+   * the workspace since the site's data was last cleared, this page starts now. If not, it listens
+   * until the quiet window from the probe has passed, since a page from before a clear holds locks
+   * this page cannot see.
+   */
+  private settle(probe: Discovery): void {
+    if (this.probe !== probe) return
+    clearTimeout(probe.timer)
+    if (this.host.ledBefore(this.workspace)) {
+      this.silence()
+      return
+    }
+    const left = Math.max(0, probe.since + this.host.quietWindowMs - performance.now())
+    probe.timer = setTimeout(() => {
+      if (this.probe === probe) this.readAnswers()
+    }, left)
   }
 
   /** No page leads: a visible page starts; a hidden one waits until shown. */
   private silence(): void {
-    clearTimeout(this.probe)
-    this.probe = undefined
+    this.stopListening()
     if (this.current.role !== PresenceRole.Joining) return
     if (this.host.lifecycle.visible) this.start()
   }
 
   /**
-   * Shown again: a leader says `here`, since a frozen page may have missed probes; joining asks.
-   * A follower's view detaches while hidden and attaches on the leader's next `here`.
+   * Shown again: a leader says `here` and checks its storage, since a frozen page may have missed
+   * probes and a clear; joining asks, and so does a parked page, which may have missed the leader
+   * that replaced it. A follower's view detaches while hidden and attaches on the leader's next
+   * `here`.
    */
   private visibility(visible: boolean): void {
     if (!visible) {
@@ -483,7 +763,8 @@ export class PagePresence implements WorkspacePresence {
     }
     if (this.followed?.ready) this.followed.view.attach()
     if (this.current.role === PresenceRole.Leader) this.answer()
-    else if (this.current.role === PresenceRole.Joining && !this.probe) this.join()
+    else if (this.isParked) this.ask()
+    else if (this.current.role === PresenceRole.Joining && !this.probe && !this.oldPage) this.join()
   }
 
   private start(): void {
@@ -542,6 +823,7 @@ export class PagePresence implements WorkspacePresence {
     if (this.attempt === attempt) this.attempt = undefined
   }
 
+  /** Runs the app's abort listeners, which may call `leave()`: check `ending` before going on. */
   private abortStart(reason: string): void {
     const attempt = this.attempt
     if (!attempt) return
@@ -563,7 +845,7 @@ export class PagePresence implements WorkspacePresence {
       await this.retire(leadership, error)
     }
     if (attempt.abandoned) this.join()
-    else void this.end(error)
+    else void this.end(startError(error, leadership?.loss))
   }
 
   /** The start answered with its runtime. */
@@ -581,8 +863,12 @@ export class PagePresence implements WorkspacePresence {
     if (leadership.over) return
     this.finishStart(attempt)
     leadership.phase = LeaderPhase.Ready
-    if (leadership.storage === LeaderStorage.Ended) void this.storageEnded(leadership)
-    else this.answer()
+    if (leadership.storage === LeaderStorage.Ended) {
+      void this.storageEnded(leadership)
+      return
+    }
+    this.host.rememberLed(this.workspace)
+    this.answer()
   }
 
   /** This page's runtime holds the workspace's storage: lead. */
@@ -624,15 +910,36 @@ export class PagePresence implements WorkspacePresence {
     if (holdsStorage(leadership)) this.announce(leadership)
   }
 
-  private announce(leadership: Leadership): void {
+  /**
+   * Say `here` at once, so that a page from after a clear hears this one in time, then check the
+   * storage: it is gone if the site's data was cleared while this page did not look.
+   */
+  private announce(leadership: Leadership, probeId?: string): void {
+    this.sayHere(leadership.phase, probeId)
+    void this.confirm(leadership)
+    if (this.current.role === PresenceRole.Leader) return
+    this.update({ role: PresenceRole.Leader, leaderId: this.id })
+  }
+
+  /** Say `intact` once this page read that its storage is still its own. */
+  private async confirm(leadership: Leadership): Promise<void> {
+    const intact = await this.host.lifecycle.checkStorage()
+    if (!intact || this.leadership !== leadership || !this.leads()) return
+    this.channel.post({
+      kind: PresenceMessageKind.Intact,
+      rev: this.host.revision,
+      leaderId: this.id,
+    })
+  }
+
+  private sayHere(phase: LeaderPhase, answers?: string): void {
     this.channel.post({
       kind: PresenceMessageKind.Here,
       rev: this.host.revision,
       leaderId: this.id,
-      phase: leadership.phase,
+      phase,
+      answers,
     })
-    if (this.current.role === PresenceRole.Leader) return
-    this.update({ role: PresenceRole.Leader, leaderId: this.id })
   }
 
   private storage(change: StorageChange, loss: OwnerLoss | undefined): void {
@@ -656,6 +963,7 @@ export class PagePresence implements WorkspacePresence {
       ViewRevokeReason.Parked,
       new VfsErrnoError(Errno.ECANCELED, PARKED),
     )
+    if (this.ending) return
     leadership.liveness.release()
     this.update({ role: PresenceRole.Parked, leaderId: this.id })
   }
@@ -675,21 +983,33 @@ export class PagePresence implements WorkspacePresence {
     leadership.liveness.take()
   }
 
-  /** The runtime's storage is gone. Before the start answers, its answer decides what follows. */
+  /**
+   * The runtime's storage is gone. Before the start answers, its answer decides what follows,
+   * unless the site's storage is gone: that is said at once, for the pages that share this page's
+   * locks, and presence ends, aborting the start.
+   */
   private storageGone(leadership: Leadership, loss: OwnerLoss | undefined): void {
     leadership.storage = LeaderStorage.Ended
     leadership.loss = loss
-    if (leadership.runtime) void this.storageEnded(leadership)
+    const lost = loss?.reason === OwnerLossReason.StorageLost
+    if (lost) {
+      this.channel.post({
+        kind: PresenceMessageKind.Lost,
+        rev: this.host.revision,
+        leaderId: this.id,
+      })
+    }
+    if (leadership.runtime || lost) void this.storageEnded(leadership)
   }
 
   /**
-   * The runtime lost its storage, or the app disposed it. A loss to another owner or of the
-   * storage itself retires it and joins again; a fault, or an app's own disposal, ends presence.
+   * The runtime lost its storage, or the app disposed it. A loss to another owner retires it and
+   * joins again; any other, or an app's own disposal, ends presence.
    */
   private async storageEnded(leadership: Leadership): Promise<void> {
     const { loss } = leadership
-    if (!loss || loss.reason === OwnerLossReason.Fault) {
-      await this.end(loss && new Error(loss.message))
+    if (loss?.reason !== OwnerLossReason.Superseded) {
+      await this.end(loss && lossError(loss))
       return
     }
     if (this.leadership === leadership) this.leadership = undefined
@@ -708,7 +1028,9 @@ export class PagePresence implements WorkspacePresence {
 
   /**
    * End `leadership` once: its lease aborts, its liveness request stops, its runtime is disposed
-   * (awaiting a start still under way), and only then does its liveness lock go.
+   * (awaiting a start still under way), and only then does its liveness lock go. Until every
+   * Worker that could hold the workspace's files is proven stopped, which never happens after a
+   * disposal that fails, the page goes on saying `here` as `ending`.
    */
   private retire(
     leadership: Leadership,
@@ -717,16 +1039,32 @@ export class PagePresence implements WorkspacePresence {
   ): Promise<void> {
     if (leadership.retired) return leadership.retired
     leadership.over = true
+    this.closing.add(leadership)
     const retired = Promise.resolve().then(async () => {
       endTenure(leadership.tenure, revoke, reason)
       const runtime = leadership.runtime ?? (await leadership.started.promise)
       await runtime?.dispose().catch(ignore)
       leadership.liveness.release()
+      void this.host.lifecycle.stopped().then(() => this.closed(leadership), ignore)
     })
     leadership.retired = retired
     this.retirements.add(retired)
     void retired.finally(() => this.retirements.delete(retired))
     return retired
+  }
+
+  /** No Worker of this page holds the workspace's files any more. */
+  private closed(leadership: Leadership): void {
+    this.closing.delete(leadership)
+    this.closeChannel()
+  }
+
+  /** An ended page keeps its channel until it has nothing left to say. */
+  private closeChannel(): void {
+    if (this.current.role !== PresenceRole.Ended || this.channelClosed) return
+    if (this.retirements.size > 0 || this.closing.size > 0) return
+    this.channelClosed = true
+    this.channel.close()
   }
 
   /** Stop taking part, once: every caller waits for the same teardown. */
@@ -738,10 +1076,12 @@ export class PagePresence implements WorkspacePresence {
     return ending.promise
   }
 
-  /** Abort a start, retire leadership, and let every lock, request and the channel go. */
+  /**
+   * Abort a start, retire leadership, and let every lock and request go. The channel goes once the
+   * page has nothing left to say.
+   */
   private async shutdown(error: unknown): Promise<void> {
-    clearTimeout(this.probe)
-    this.probe = undefined
+    this.stopListening()
     this.abortStart(LEFT)
     this.following?.abort(new VfsErrnoError(Errno.ECANCELED, LEFT))
     this.following = undefined
@@ -757,7 +1097,7 @@ export class PagePresence implements WorkspacePresence {
     )
     await this.starts
     while (this.retirements.size > 0) await Promise.all(Array.from(this.retirements))
-    this.channel.close()
+    this.closeChannel()
   }
 
   private update(next: PresenceState): void {
@@ -773,7 +1113,10 @@ export class PagePresence implements WorkspacePresence {
   }
 }
 
-/** End a tenure: its follower views are revoked first, then its signal aborts. */
+/**
+ * End a tenure: its follower views are revoked first, then its signal aborts. That runs the app's
+ * listeners, which may call `leave()`.
+ */
 function endTenure(tenure: Tenure, revoke: ViewRevokeReason, reason: unknown): void {
   tenure.views.end(revoke, asError(reason).message)
   tenure.abort.abort(reason)
@@ -781,7 +1124,7 @@ function endTenure(tenure: Tenure, revoke: ViewRevokeReason, reason: unknown): v
 
 function followerWait(message: HereMessage, revision: number): PresenceWait | undefined {
   if (message.rev !== revision) return PresenceWait.OtherVersion
-  if (message.phase === LeaderPhase.Starting) return PresenceWait.Leader
+  if (message.phase !== LeaderPhase.Ready) return PresenceWait.Leader
   return undefined
 }
 

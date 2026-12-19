@@ -190,11 +190,20 @@ export interface ProcessFilesystem {
     park?: ParkKernelHold,
     creator?: CreatorLane,
   ): FilesystemConnection
-  detachLane?(sibling: FilesystemIdentity): void | Promise<void>
+  /** The lane's thread ended: the result returns its bytes, on proof that its Worker exited. */
+  endLane?(lane: FilesystemIdentity): Promise<() => void>
   /** Settle one lane, retaining its direct-plane pins until physical stop. */
   revokeLane?(identity: FilesystemIdentity): Promise<void>
-  /** Every image stopped. Release the predecessor without exiting its task. */
-  retirePredecessor?(identity: FilesystemIdentity, successor: number): Promise<void>
+  /**
+   * Every image stopped. Release the predecessor without exiting its task. Once `cancelled` aborts,
+   * the successor is being released: leave the predecessor to `quiesce`, which ends it with the
+   * process.
+   */
+  retirePredecessor?(
+    identity: FilesystemIdentity,
+    successor: number,
+    cancelled: AbortSignal,
+  ): Promise<void>
   revoke(identity: FilesystemIdentity): void
   reap(identity: FilesystemIdentity): void | Promise<void>
   quiesce(identity: FilesystemIdentity): Promise<void>
@@ -273,6 +282,11 @@ export interface BrowserProcessBrokerOptions {
   onProcessAdmission?: ProcessAdmissionObserver
   observeOperations?: boolean
   notificationWorker?: WorkerSource
+  /**
+   * The Worker that runs the runtime's own programs. With it, an `exec` gets the new program's
+   * memory before it gives up the old one.
+   */
+  preview1Worker?: () => WorkerSource
   /** The process-owner Worker; the default resolves the package's own entry. */
   processOwnerWorker?: WorkerSource
   /** Memory group policy (W1-W3). Groups are created only by a launch that asks for one. */

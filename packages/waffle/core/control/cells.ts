@@ -10,6 +10,7 @@ import {
   atomicsAdd,
   atomicsExchange,
   BigInt64ArrayConstructor,
+  Int32ArrayConstructor,
   BigIntConstructor,
   bigIntAsIntN,
   NumberConstructor,
@@ -171,6 +172,16 @@ export function reviveTaggedCells(source: TaggedCellsTransfer): TaggedCells {
 export type ControlCells = Int32Array | TaggedCells
 export function controlLoad(word: ControlCells, index = 0): number {
   return isInstance(word, TaggedCells) ? word.load(index) : atomicsLoad(word, index)
+}
+/**
+ * The value half of a one-value word, for a check that every import makes: loading it makes no
+ * BigInt. It skips the identity check, so only the Worker that runs one of the process's images may
+ * keep it. Its row is not free for another process before that Worker has stopped.
+ */
+export function controlValueWord(word: ControlCells): Int32Array {
+  if (!isInstance(word, TaggedCells)) return word
+  const { cells } = word
+  return new Int32ArrayConstructor(typedArrayBuffer(cells), typedArrayByteOffset(cells), 1)
 }
 export function controlStore(word: ControlCells, index: number, value: number): number {
   return isInstance(word, TaggedCells) ? word.store(index, value) : atomicsStore(word, index, value)

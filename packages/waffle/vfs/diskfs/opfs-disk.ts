@@ -361,6 +361,30 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
+  async extentLengths(extents: readonly number[]): Promise<readonly number[]> {
+    this.assertOpen()
+    const { lengths } = await this.send({ kind: OpfsIoKind.EXTENT_LENGTHS, extents })
+    if (lengths?.length !== extents.length) throw new Error("OPFS extent lengths missing")
+    return lengths
+  }
+
+  async holdReserve(bytes?: number): Promise<number> {
+    this.assertWritable()
+    const { reserved } = await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
+    if (reserved === undefined) throw new Error("OPFS reserve length missing")
+    return reserved
+  }
+
+  /**
+   * Read that the volume's storage is still its own. Report a loss as any request that finds the
+   * storage gone does, and reject too when the storage could not be read, as while it is parked.
+   * The check does not wait at a closed gate: a volume about to park may be what a clear waits for.
+   */
+  async check(): Promise<void> {
+    this.assertOpen()
+    await this.post({ kind: OpfsIoKind.CHECK }, [])
+  }
+
   private notice(msg: OpfsNotice): void {
     if (msg.type === OpfsMessage.FAULTED) {
       this._faulted = true
@@ -522,7 +546,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this.gate.pass(() => this.post(body, transfer))
   }
 
-  /** Send now, past the gate: opens and detaches. */
+  /** Send now, past the gate: opens, detaches and storage checks. */
   private async post(
     body: OpfsIoBody,
     transfer: Transferable[],

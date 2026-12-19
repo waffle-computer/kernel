@@ -52,6 +52,7 @@ import {
   encodeOwnerTtyOpenpt,
   encodeOwnerTtyRead,
   encodeOwnerTtyWrite,
+  TtyWait,
 } from "../proc/tty/endpoint.js"
 import {
   TERMIOS_BYTES,
@@ -73,6 +74,7 @@ import {
   makeS2a2OwnerEnv,
   mountS2a2OwnerService,
 } from "./fixtures/s2a2-harness.js"
+import { callGuest } from "./fixtures/publication-wasm.js"
 
 const ECHILD = ProcessErrno.CHILD
 const EPERM = ProcessErrno.PERM
@@ -241,7 +243,7 @@ test("Gate 6: SignalView physical-vs-local split across ProcessABI, Wasi poll_on
   const pollOneoff = (
     wasi.imports(pollProbeMod).wasi_snapshot_preview1 as Record<string, (...a: number[]) => number>
   ).poll_oneoff!
-  expect(() => pollOneoff(0, 64, 1, 128)).toThrow(ProcessSignalExit)
+  expect(() => callGuest(() => pollOneoff(0, 64, 1, 128))).toThrow(ProcessSignalExit)
   expect(pollCheckCalls).toBeGreaterThan(0)
 
   // Restore parent view: parent's handled SIGUSR1 is still pending and visible!
@@ -1024,7 +1026,7 @@ test("Gate 6 (P2 #8): runtime_proc.poll checks physical fatal mid-scan on direct
   const pollOneoff = (
     wasi.imports(pollProbeMod).wasi_snapshot_preview1 as Record<string, (...a: number[]) => number>
   ).poll_oneoff!
-  expect(() => pollOneoff(0, 64, 1, 128)).toThrow(ProcessSignalExit)
+  expect(() => callGuest(() => pollOneoff(0, 64, 1, 128))).toThrow(ProcessSignalExit)
   expect(readinessCalls).toBe(1)
   expect(pollCheckCalls).toBeGreaterThanOrEqual(2)
   expect(interruptPendingCalls).toBe(1)
@@ -1153,7 +1155,7 @@ test("Gate 6 (P1 #3): parked child TTY wait ignores parent handler, interrupts o
         outcome: c1.state.signals.outcome.buffer,
         outcomeOffset: c1.state.signals.outcome.byteOffset,
       })
-      const reply = c1.client.ttyTransport().read(1, 16, false)
+      const reply = c1.client.ttyTransport().read(1, 16, TtyWait.BLOCK)
       expect(reply.result).toBe(4)
       expect(new TextDecoder().decode(reply.payload)).toBe("ok!\n")
     } finally {
@@ -1165,7 +1167,7 @@ test("Gate 6 (P1 #3): parked child TTY wait ignores parent handler, interrupts o
     requestSignal(c2.childSignals, Signal.SIGUSR1)
     let err2: unknown
     try {
-      c2.client.ttyTransport().read(1, 16, false)
+      c2.client.ttyTransport().read(1, 16, TtyWait.BLOCK)
     } catch (error) {
       err2 = error
     }
@@ -1185,7 +1187,7 @@ test("Gate 6 (P1 #3): parked child TTY wait ignores parent handler, interrupts o
         outcome: c3.state.signals.outcome.buffer,
         outcomeOffset: c3.state.signals.outcome.byteOffset,
       })
-      expect(() => c3.client.ttyTransport().read(1, 16, false)).toThrow()
+      expect(() => c3.client.ttyTransport().read(1, 16, TtyWait.BLOCK)).toThrow()
     } finally {
       w3.terminate()
     }
@@ -1330,9 +1332,10 @@ test("Gate 6 (P1 #4): child mode blocks TIOCSCTTY, TIOCNOTTY, TIOCSPGRP, and imp
     // Shared terminal I/O still works in child mode!
     const enc = new TextEncoder()
     expect(
-      (await sendFrame(encodeOwnerTtyWrite(master2.endpointId, enc.encode("hi\n"), false))).res,
+      (await sendFrame(encodeOwnerTtyWrite(master2.endpointId, enc.encode("hi\n"), TtyWait.BLOCK)))
+        .res,
     ).toBe(3)
-    const read2 = await sendFrame(encodeOwnerTtyRead(slave2.endpointId, 16, true))
+    const read2 = await sendFrame(encodeOwnerTtyRead(slave2.endpointId, 16, TtyWait.NONBLOCK))
     expect(read2.res).toBe(3)
 
     // Confirm parent's ctty & PTY1 session foreground group are completely untouched and no SIGHUP sent!
@@ -1655,7 +1658,7 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
       () => {},
     )
     const encodeClientWrite = (bytes: Uint8Array): Uint8Array => {
-      ttyClient.write(slave.endpointId, bytes, false)
+      ttyClient.write(slave.endpointId, bytes, TtyWait.BLOCK)
       return capturedFrame
     }
     const encodeClientIoctl = (request: number, payload: Uint8Array): Uint8Array => {
@@ -1665,7 +1668,8 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
 
     // Non-fork parent ignores the wire flag: with parent SIGTTOU default/unblocked, wire=true still fails EIO.
     expect(
-      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("x"), false, true))).res,
+      (await sendFrame(encodeOwnerTtyWrite(slave.endpointId, enc.encode("x"), TtyWait.BLOCK, true)))
+        .res,
     ).toBe(-EIO)
 
     // Enter fork child mode and switch the client's SignalView to childSignals.

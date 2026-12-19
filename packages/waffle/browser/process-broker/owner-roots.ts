@@ -1,4 +1,4 @@
-import type { TtySourceImage } from "./exec-staging.js"
+import type { TtySourceImage } from "./exec/staging.js"
 import { bytes } from "../../memory/reservations.js"
 import { controlLoad } from "../../proc/control.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"
@@ -94,6 +94,8 @@ export interface OwnerRootsHost {
     descriptionId?: string,
   ): PipeEndpointHandle
   releasePipe(reservation: PipeReservation): void
+  /** The process owner dropped a pipe the broker retired. */
+  ownerDroppedPipe?(id: string): void
   /** The page's pipe registry of the served root `rootPid`. */
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
   /** The image's `settlePorts` step, by owner image key. */
@@ -323,6 +325,7 @@ export class OwnerRoots {
       settlePorts: (key) => broker.settlePorts(key),
       onRefused: (key, id) => broker.forkPrecommit?.evictOnRequest(key, id),
       onForkDisposed: (key, pid) => broker.forkPrecommit?.evictReservation(key, pid),
+      onPipeRetired: (id) => broker.ownerDroppedPipe?.(id),
       onImageSettled: (key) => {
         broker.forkPrecommit?.evictImage(key)
         broker.releaseEgress(key)
@@ -426,9 +429,15 @@ export class OwnerRoots {
     return { root, transport }
   }
 
-  sealExec(pid: number, generation: number, key: number): Promise<void> {
+  sealExec(pid: number, generation: number, key: number, threadCpuMicros: number): Promise<void> {
     const { root, transport } = this.execSource(pid)
-    return this.host.sealExec(root.key, transport.slot, pid, generation, key)
+    return this.host.sealExec(root.key, {
+      slot: transport.slot,
+      pid,
+      generation,
+      key,
+      threadCpuMicros,
+    })
   }
 
   async commitExec(pid: number, generation: number, guest: boolean): Promise<number> {

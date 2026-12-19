@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib"
 import wabt from "wabt"
 import type { Browser, BrowserContext, Page } from "playwright"
 import { OperationPageLog, runOperation } from "./operation-page-log.js"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
 
@@ -203,11 +204,13 @@ async function run(
     assert.deepEqual(errors, [])
     await workersRetired(closes)
     assert.equal(workers.closed, workers.created, "native Worker close events")
-    await page.close()
+    await closeWithinLimit(page)
     return { result, ...workers, requested: Array.from(requested).toSorted() }
   }
-  return runOperation(runPage, [() => context?.close(), () => server.stop(true)], () =>
-    log.report(page),
+  return runOperation(
+    runPage,
+    [() => context && closeWithinLimit(context), () => server.stop(true)],
+    () => log.report(page),
   )
 }
 
