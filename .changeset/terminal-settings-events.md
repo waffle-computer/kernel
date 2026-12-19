@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-An `EPOLLET` watch on a terminal slave now gets another input event when `tcsetattr` leaves input readable, even if the settings stayed the same. As on Linux, flushing the input with `TCSAFLUSH` leaves the watch quiet.
+After `tcsetattr`, an `EPOLLET` watch on a terminal slave now reports readable input and writable output again, even when the settings stay the same. As on Linux, `TCSAFLUSH` drops pending input, so an input-only watch stays quiet.

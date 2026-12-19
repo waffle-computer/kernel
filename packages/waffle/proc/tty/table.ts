@@ -436,6 +436,7 @@ export interface TtySlotPublish {
   readonly masterArrivals?: number
   /** The same for input the slave can read. */
   readonly slaveArrivals?: number
+  /** Settings took effect since the previous publication. */
   readonly termiosApplied?: boolean
   readonly masterEndpointId?: number
   readonly slaveEndpointId?: number
@@ -505,11 +506,13 @@ export class TtyTableWriter {
     const slaveNbytes = (state.slave.nbytes ?? 0) | 0
     const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
     const masterArrived = this.arrived(this.arrivals.master, slot, state.masterArrivals)
-    // Linux wakes slave readers even for identical settings. Keep this out of the
+    // Linux wakes slave readers and writers even for identical settings. Keep this out of the
     // input epoch that restarts interbyte timers on blocking reads.
+    const settingsWake = state.termiosApplied === true && !state.slave.hangup
+    const slaveOutputWake = settingsWake && state.slave.writable
     const slaveInputEdge =
       this.arrived(this.arrivals.slave, slot, state.slaveArrivals) ||
-      (state.termiosApplied === true && state.slave.readable && !state.slave.hangup)
+      (settingsWake && state.slave.readable)
 
     const seq = atomicsLoad(this.words, base + W_SEQ)
     atomicsStore(this.words, base + W_SEQ, (seq + 1) | 0)
@@ -538,6 +541,7 @@ export class TtyTableWriter {
       nextSlaveBits,
       masterArrived,
       slaveInputEdge,
+      slaveOutputWake,
     )
     atomicsStore(this.words, base + W_SEQ, (seq + 2) | 0)
 
@@ -550,6 +554,7 @@ export class TtyTableWriter {
     const slaveChanged =
       slotChanged ||
       slaveInputEdge ||
+      slaveOutputWake ||
       prevSlaveBits !== nextSlaveBits ||
       prevSlaveNbytes !== slaveNbytes
     this.notifyPublished(slot, base, masterChanged, slaveChanged)
@@ -573,6 +578,7 @@ export class TtyTableWriter {
     nextSlaveBits: number,
     masterArrived: boolean,
     slaveInputEdge: boolean,
+    slaveOutputWake: boolean,
   ): void {
     const masterInEdge =
       slotChanged ||
@@ -590,6 +596,7 @@ export class TtyTableWriter {
       becameSet(prevSlaveBits, nextSlaveBits, READY_HANGUP)
     const slaveOutEdge =
       slotChanged ||
+      slaveOutputWake ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_WRITABLE) ||
       (masterNbytes < prevMasterNbytes && (nextSlaveBits & READY_WRITABLE) !== 0)
     const masterErrHupEdge =

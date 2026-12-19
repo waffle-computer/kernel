@@ -423,6 +423,32 @@ describe("IXON writer admission and master visibility", () => {
     },
   )
 
+  test.each(["applied", "cancelled", "interrupted"])(
+    "a delayed TCSAFLUSH leaves no extra input edge when %s",
+    (outcome) => {
+      const { controller, table, c, m, s, apply, input } = flowPair()
+      input("x\n")
+      const before = table.readSlot(s.slot)
+      expect(before.slave.readable).toBe(true)
+      const setter = makeParkHarness()
+      expect(apply(TtyIoctl.TCSETSF, setter.park)).toEqual({ kind: "parked" })
+      expect(table.readSlot(s.slot).slaveInSeq).toBe(before.slaveInSeq)
+      if (outcome === "cancelled") setter.cancel()
+      if (outcome === "interrupted") {
+        controller.onProcessContinued(c.logicalPid, new Set([c.imageKey]))
+        expect(setter.completed?.result).toBe(-EINTR)
+      }
+      expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: 3 })
+      if (outcome === "applied") expect(setter.completed?.result).toBe(0)
+      if (outcome === "cancelled") expect(setter.completed).toBeUndefined()
+      const after = table.readSlot(s.slot)
+      expect(after.slaveInSeq).toBe(before.slaveInSeq)
+      expect(after.slave.readable).toBe(outcome !== "applied")
+      expect(after.slave.nbytes).toBe(outcome === "applied" ? 0 : 2)
+      controller.dispose()
+    },
+  )
+
   test("hidden feedback survives a drain, last slave close and reopen", () => {
     const { controller, table, c, m, s, input, apply } = flowPair()
     const empty = new Uint8Array()

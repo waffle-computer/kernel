@@ -94,6 +94,8 @@ function terminal(masterReads: boolean) {
     const waiting = side.nbytes ?? 0
     return {
       readable: side.readable,
+      writable: side.writable,
+      outSeq: masterReads ? slot.masterOutSeq : slot.slaveOutSeq,
       seq: masterReads ? slot.masterInSeq : slot.slaveInSeq,
       /** Every byte that arrived so far. */
       arrived: taken + waiting,
@@ -183,10 +185,22 @@ describe("edge-triggered events during reads, writes and flushes", () => {
     })
 })
 
+test("tcsetattr repeats a writable slave edge even without input", () => {
+  const tty = terminal(false)
+  for (const request of [TtyIoctl.TCSETS, TtyIoctl.TCSETSW, TtyIoctl.TCSETSF]) {
+    const before = tty.look()
+    expect(before.writable).toBe(true)
+    tty.set(RAW, request)
+    expect(tty.notified).toBe(true)
+    expect(tty.look().outSeq).toBe(before.outSeq + 1)
+    expect(tty.look().seq).toBe(before.seq)
+    expect(tty.edge()).toBe(false)
+  }
+})
+
 test("tcsetattr repeats a slave input edge only while input is readable", () => {
   const tty = terminal(false)
   tty.set()
-  expect(tty.notified).toBe(false)
   expect(tty.edge()).toBe(false)
   tty.write(new Uint8Array(3))
   expect(tty.edge()).toBe(true)

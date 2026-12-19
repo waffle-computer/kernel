@@ -173,6 +173,25 @@ static void check_edge(const struct terminal *terminal, int expected) {
   CHECK(wait_event(terminal, 0) == 0);
 }
 
+static void output_edges(void) {
+  struct terminal t = open_terminal("slave", 0, 0);
+  struct termios settings;
+  CHECK(tcgetattr(t.reader, &settings) == 0);
+  const unsigned masks[] = {EPOLLOUT, EPOLLIN | EPOLLOUT};
+  const int actions[] = {TCSANOW, TCSADRAIN, TCSAFLUSH};
+  for (size_t i = 0; i < sizeof masks / sizeof masks[0]; i++) {
+    struct epoll_event event = {.events = masks[i] | EPOLLET};
+    CHECK(epoll_ctl(t.queue, EPOLL_CTL_MOD, t.reader, &event) == 0);
+    check_edge(&t, 1);
+    for (size_t j = 0; j < sizeof actions / sizeof actions[0]; j++) {
+      CHECK(tcsetattr(t.reader, actions[j], &settings) == 0);
+      CHECK(epoll_wait(t.queue, &event, 1, 0) == 1 && event.events == EPOLLOUT);
+      CHECK(wait_event(&t, 0) == 0);
+    }
+  }
+  close_terminal(&t);
+}
+
 static void child_settings(char *path, int slave) {
   posix_spawn_file_actions_t actions;
   char *args[] = {path, "settings", NULL};
@@ -227,9 +246,10 @@ int main(int argc, char **argv) {
     CHECK(tcsetattr(STDIN_FILENO, TCSANOW, &settings) == 0);
     return 0;
   }
+  output_edges();
   settings_edges(argv[0], 0);
   settings_edges(argv[0], 1);
-  puts("tcsetattr: only readable slave input gives another event");
+  puts("tcsetattr: readable and writable slave watches get another event");
   setvbuf(stdout, NULL, _IOLBF, 256);
   for (int master_reads = 0; master_reads < 2; master_reads++) {
     struct terminal terminal = open_terminal(master_reads ? "master" : "slave", master_reads, 0);
