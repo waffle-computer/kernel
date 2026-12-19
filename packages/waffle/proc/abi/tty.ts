@@ -1,4 +1,5 @@
 import { EIO, ENOSYS } from "../../core/control/errno.js"
+import { isStream } from "../../core/descriptor-binding.js"
 import { describeResource, type DescriptorTable } from "../../core/descriptors.js"
 import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import {
@@ -78,6 +79,12 @@ function ttyEndpoint(descriptors: DescriptorTable, fd: number): TtyEndpoint {
   return entry.resource
 }
 
+/** `FIONREAD` on a pipe or FIFO end, or `undefined` for any other descriptor. */
+function pipeUnreadBytes(descriptors: DescriptorTable, fd: number): number | undefined {
+  const resource = openedDescriptor(descriptors, fd >>> 0)?.resource
+  return resource && isStream(resource) ? resource.unreadBytes?.() : undefined
+}
+
 export function runTtyOpenpt(host: TtyAbiHost, flags: number, outPtr: number): number {
   if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) return -ProcessErrno.INVAL
   host.span(outPtr, 4)
@@ -120,8 +127,15 @@ export function runTtyOpenPeer(
 }
 
 export function runTtyIoctl(host: TtyAbiHost, fd: number, request: number, argPtr: number): number {
-  const endpoint = ttyEndpoint(host.descriptors, fd)
   const req = request >>> 0
+  const unread = req === TtyIoctl.FIONREAD ? pipeUnreadBytes(host.descriptors, fd) : undefined
+  if (unread !== undefined) {
+    const out = host.view(argPtr, 4)
+    if (unread < 0) return unread
+    dataViewSetUint32(out, 0, unread, true)
+    return 0
+  }
+  const endpoint = ttyEndpoint(host.descriptors, fd)
   const outLen = ttyIoctlOutputLength(req)
   if (outLen !== 0) {
     host.span(argPtr, outLen)

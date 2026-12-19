@@ -1418,6 +1418,10 @@ export class PipeEndpoint implements Stream {
     if (nbytes < 0) return this.closedReadiness()
     return { readable: nbytes > 0 || ended, writable: false, hangup: ended, nbytes }
   }
+  unreadBytes(): number {
+    const { nbytes } = this.state.contents(this)
+    return nbytes < 0 ? -PipeErrno.BADF : nbytes
+  }
   private closedReadiness(): Readiness {
     return { readable: this.mode === PipeDirection.READ, writable: false, hangup: true, nbytes: 0 }
   }
