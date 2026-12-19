@@ -3,8 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { checkNotificationResult, notificationSources } from "../notification-command.js"
 import { mixedNotificationCases } from "../notification-mixed-cases.js"
-import { commandControlModes } from "./command-controls.js"
+import { checkNotificationAssertion, commandControlModes } from "./command-controls.js"
 import { commandAdapter } from "./command-suites.js"
+import { ControlRun } from "./control-run.js"
 import { FakeDriver } from "./fake-driver.js"
 import { nativeMain } from "../../testing/page-runner/native.js"
 import { runPageSuite } from "../../testing/page-runner/suite-host.js"
@@ -261,4 +262,28 @@ test("notification broker results reject an unrequested idle Worker", () => {
     fenced: false,
   })
   expect(() => checkNotificationResult(actual)).toThrow()
+})
+
+test("notification controls retain the scenario and cause that preempted an injected assertion", async () => {
+  const controls = new ControlRun()
+  const detail =
+    "Error: Notification scenario mixed failed\nCause:\nError: absolute deadline restarted after an early wake"
+  try {
+    await controls.check("webkit", "command-notification-revoked", async () => {
+      checkNotificationAssertion("revoked", detail)
+    })
+    const verdict = controls.results[0]
+    expect(verdict?.status).toBe("fail")
+    expect(verdict?.error).toContain(detail)
+    expect(verdict?.error).toContain("host cleanup did not run exactly once after physical stop")
+  } finally {
+    controls.close()
+  }
+})
+
+test("a shared cleanup assertion must fail in the targeted notification scenario", () => {
+  const message = "host cleanup did not run exactly once after physical stop"
+  const terminated = `Notification scenario terminated failed\nCause:\nError: ${message}`
+  expect(() => checkNotificationAssertion("revoked", terminated)).toThrow(terminated)
+  expect(() => checkNotificationAssertion("terminated", terminated)).not.toThrow()
 })

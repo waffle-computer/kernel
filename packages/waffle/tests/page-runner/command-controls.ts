@@ -320,9 +320,7 @@ async function notificationControl(
   if (passed) adapter.policy.check?.(id, actual)
   if (mode === "snapshot" && !copiedBeforeRetirement)
     throw new Error("Notification result was not copied before document teardown")
-  const failure = notificationFailure(mode)
-  if (failure && (outcome?.status !== "fail" || !outcome.detail.includes(failure.message)))
-    throw new Error(`Original notification assertion was lost for ${mode}`)
+  if (outcome.status === "fail") checkNotificationAssertion(mode, outcome.detail)
   if (
     mode === "invalid-result" &&
     (!record(actual) || !record(actual.startupReject) || actual.startupReject.entries !== 1)
@@ -337,6 +335,16 @@ async function notificationControl(
       retainedScenarios: record(actual) ? Object.keys(actual) : [],
       cleanup: result.cleanup,
     }),
+  )
+}
+
+export function checkNotificationAssertion(mode: NotificationControl, detail: string): void {
+  const failure = notificationFailure(mode)
+  if (!failure) return
+  if (detail.includes(`Notification scenario ${mode} failed`) && detail.includes(failure.message))
+    return
+  throw new Error(
+    `Expected notification ${mode} to fail with "${failure.message}". Received:\n${detail}`,
   )
 }
 
