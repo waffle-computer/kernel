@@ -353,7 +353,10 @@ async function loadVerifiedTarballBytes(
       env,
       fetch: options.fetch,
     })
-    assert.ok(response.ok, `Failed to download ${archive.asset} (${response.status}): ${archive.url}`)
+    assert.ok(
+      response.ok,
+      `Failed to download ${archive.asset} (${response.status}): ${archive.url}`,
+    )
     bytes = new Uint8Array(await response.arrayBuffer())
   }
   const actual = sha256(bytes)
@@ -370,7 +373,7 @@ export async function readWasiLibcSource(
   waffleRoot: string,
   path: string,
   env: NodeJS.ProcessEnv = process.env,
-  options: InstallWasiLibcOptions = {},
+  options: Pick<InstallWasiLibcOptions, "fetch"> = {},
 ): Promise<Uint8Array> {
   const { sourceAsset, sourceSha256, sourceUrl, tag } = readWasiLibcPin(waffleRoot)
   const source = { asset: sourceAsset, sha256: sourceSha256, url: sourceUrl }

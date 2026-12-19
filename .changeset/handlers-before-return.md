@@ -2,4 +2,6 @@
 "@waffle-os/runtime": patch
 ---
 
-A signal handler that is due now runs before a system call returns to the program, as on Linux. Before, `stat`, `open`, `close`, `getpid` and most other calls returned first, and the handler ran a little later. A program that made such a call and then checked whether its handler had run could miss the signal: pressing Ctrl-C in bash while it looked up a command sometimes left the shell without a new prompt. Calls keep their results, and none of them fails with `EINTR` because of this.
+The kernel now checks for pending signal handlers as system calls such as `stat` and `open` return, on both the main thread and workers. This lets a shell notice Ctrl-C while looking up a command. Completed calls keep their results. Signals arriving after the check may wait for the next delivery point.
+
+Rebuild guests that install handlers with Waffle libc 0.4.32. It retries deferred delivery after the outermost unlock so a handler can call `close` without waiting on its own thread's lock.

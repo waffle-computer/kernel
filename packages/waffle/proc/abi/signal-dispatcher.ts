@@ -180,7 +180,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
    * interrupt hint indicates a signal may be deliverable.
    */
   canDispatchAtCheckpoint(): boolean {
-    // Checkpoint delivery is the main image's only: a secondary takes its signals at waits.
+    // Checkpoint delivery is the main image's only: a secondary takes its signals at imports and waits.
     if (this.claim !== SignalClaim.MAIN) return false
     const view = this.checkpointView()
     if (!view) return false
@@ -216,7 +216,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   }
 
   /**
-   * Post-effect delivery epilogue for committed blocking imports: always enforces physical kills
+   * Final delivery check for completed imports: always enforces physical kills
    * (`checkFatal`), explicitly bypasses dispatch during pending Phase 1 fork landings so `EPIPE`
    * reaches libc's landing hook, and otherwise drains pending handled signals before returning.
    */

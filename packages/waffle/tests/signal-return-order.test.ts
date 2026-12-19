@@ -349,7 +349,11 @@ for (const [thread, claim] of [
     test("when the signal arrives as the time is up", async () => {
       const { parts, send, time } = sleeper(claim)
       let runs = 0
-      const { sleepSecond } = await image({ ...parts, time: time(send), handler: () => void runs++ })
+      const { sleepSecond } = await image({
+        ...parts,
+        time: time(send),
+        handler: () => void runs++,
+      })
       sleepSecond()
       expect(runs).toBe(1)
     })

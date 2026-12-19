@@ -24,13 +24,7 @@ const threadExec = "exec"
 const signalWait = "sigwait"
 const maskedWait = "maskwait"
 /** Programs that call `pthread_exit` or `siglongjmp` link libc's unwinding. */
-const unwinding: readonly string[] = [
-  explicitExit,
-  threadExec,
-  signalWait,
-  maskedWait,
-  signalLocks,
-]
+const unwinding: readonly string[] = [explicitExit, threadExec, signalWait, maskedWait, signalLocks]
 const cancelProbe = "cancel"
 const blockedWrites = "writes"
 const writeHandlers = "write-handlers"

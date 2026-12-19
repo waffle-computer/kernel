@@ -1990,24 +1990,27 @@ and `ppoll`.
 
 #### Handlers run before a call returns
 
-As on Linux, a handler that is due runs before a system call returns to the program, whether the call
-succeeded or failed. So a program that calls `stat` and then tests the flag its handler sets sees a
-signal that arrived during the `stat`. The call keeps its result: nothing is repeated or turned into
-`EINTR`, with or without `SA_RESTART`. The handler runs after the call has written its answer. If the
-handler jumps out with `siglongjmp`, what the call did stays done, so a descriptor it opened stays open.
+On the main image and on secondaries, the kernel checks for a due handler as a system call
+returns, whether it succeeded or failed. For example, a signal pending at the final check in
+`path_filestat_get` can set a handler's flag before the program tests it after `stat`.
+The kernel attempts delivery after writing the result. It neither repeats the call nor changes
+the result to `EINTR`, with or without `SA_RESTART`. If a handler leaves with `siglongjmp`,
+a descriptor the call opened stays open.
 
-The check for a due handler is the last thing a call does, and only a signal that is pending by then is
-covered. One that arrives later waits for the next delivery point: the next system call or wait or, on
-the main thread, a checkpoint in the guest's code. The call here is the import, not the C function
-around it. A signal can arrive after `fd_close` has returned to libc and before `close` has returned
-to its caller, and its handler then runs at the next delivery point.
+The check belongs to the import. A signal that arrives after it may wait until another
+delivery point, even if libc has yet to return to the caller. That can be another import,
+a wait or, on the main image, a checkpoint in guest code.
 
-This holds for the `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
-`runtime_shm` imports, on the main image and on secondaries. Handlers run until none is due, so a
-program that keeps sending itself signals can run many before one call returns, as on Linux. A call
-that was refused because the process died or another thread's `exec` replaced it ends the image
-without running a handler. The check is one shared load when no signal
-is waiting. Nothing is delivered inside a critical section or while a Phase 1 fork landing is pending.
+[Waffle libc](wasi-libc.md) can defer a delivery attempt while it holds a lock. For example,
+`close` can hold the preopen lock across `fd_close`. Libc leaves the signal pending and retries
+delivery after the outermost protected section releases its lock. The handler can then call
+`close` itself or jump out without stranding the lock.
+
+This check covers `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
+`runtime_shm`. When no signal is waiting it costs one shared load. Handlers run until none
+is due, so a program that keeps sending itself signals can run many before one call returns.
+A refusal because the process died or another thread's `exec` replaced it ends the image
+without running a handler. Critical sections and pending Phase 1 fork landings defer delivery.
 These imports do not deliver as they return:
 
 - `signal` (except as point 3 says), `signal_mask` with `NO_DISPATCH`, `claim_signal`,
