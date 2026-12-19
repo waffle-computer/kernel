@@ -5,6 +5,7 @@
  * See docs/storage.md and ADR 013.
  */
 import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.js"
+import { runtimeAvailability, RuntimeAvailabilityState } from "../../core/control/page-owner.js"
 import { requireWebLocks } from "../diskfs/storage-availability.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { RuntimeStartupObserver } from "../runtime-bridge.js"
@@ -58,6 +59,8 @@ export type PresenceRole = (typeof PresenceRole)[keyof typeof PresenceRole]
 
 /** What a starting page or a follower waits for. */
 export const PresenceWait = Object.freeze({
+  /** Starting: this page still owns an earlier runtime. The start callback has not run. */
+  Retirement: "retirement",
   /** Follower: the leader's runtime is still starting. */
   Leader: "leader",
   /**
@@ -234,6 +237,8 @@ type LeaderStorage = (typeof LeaderStorage)[keyof typeof LeaderStorage]
 /** One start of this page's runtime. */
 interface StartAttempt {
   readonly abort: AbortController
+  /** Once the callback runs, its filesystem handles hiding and abandonment. */
+  launched: boolean
   /** The page lifecycle abandoned this start because the page hid. */
   abandoned: boolean
   suspended: ReturnType<typeof setTimeout> | undefined
@@ -274,6 +279,7 @@ interface Tenure {
   readonly lease: LeaderLease
 }
 
+const HIDDEN = "The page hid before its runtime could start"
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
 const OLD_PAGE = "A page from before the site's data was cleared still holds the workspace's files"
@@ -759,6 +765,7 @@ export class PagePresence implements WorkspacePresence {
   private visibility(visible: boolean): void {
     if (!visible) {
       this.followed?.view.detach()
+      if (this.attempt && !this.attempt.launched) this.deferStart()
       return
     }
     if (this.followed?.ready) this.followed.view.attach()
@@ -770,6 +777,7 @@ export class PagePresence implements WorkspacePresence {
   private start(): void {
     const attempt: StartAttempt = {
       abort: new AbortController(),
+      launched: false,
       abandoned: false,
       suspended: undefined,
       leadership: undefined,
@@ -779,14 +787,40 @@ export class PagePresence implements WorkspacePresence {
     this.starts = this.starts.then(() => this.run(attempt))
   }
 
-  /** Run one start once the one before it settled, unless the page hid meanwhile. */
+  /** No filesystem exists to report abandonment yet. The next visibility change rejoins. */
+  private deferStart(): void {
+    this.abortStart(HIDDEN)
+    if (!this.ending) this.update({ role: PresenceRole.Joining })
+  }
+
+  /** A wake refers only to the old owner. Check again in the turn that calls start. */
   private async run(attempt: StartAttempt): Promise<void> {
-    if (attempt !== this.attempt) return
-    if (!this.host.lifecycle.visible) {
-      this.finishStart(attempt)
-      this.join()
-      return
+    while (attempt === this.attempt) {
+      if (!this.host.lifecycle.visible) return this.deferStart()
+      if (this.host.lifecycle.outdated) return this.endOutdated()
+      const owner = runtimeAvailability()
+      if (owner.state === RuntimeAvailabilityState.Unavailable) {
+        const failure =
+          owner.error instanceof Error
+            ? owner.error
+            : new Error("The previous runtime could not stop", { cause: owner.error })
+        void this.end(failure)
+        return
+      }
+      if (owner.state === RuntimeAvailabilityState.Held) {
+        if (this.current.wait !== PresenceWait.Retirement)
+          this.update({ role: PresenceRole.Starting, wait: PresenceWait.Retirement })
+        await owner.changed(attempt.abort.signal).catch(ignore)
+        continue
+      }
+      if (this.current.wait !== PresenceWait.Retirement) return this.launch(attempt)
+      // An observer of the new state can leave, hide the page or claim it synchronously.
+      this.update({ role: PresenceRole.Starting })
     }
+  }
+
+  private async launch(attempt: StartAttempt): Promise<void> {
+    attempt.launched = true
     let runtime: LeaderRuntime
     try {
       runtime = await this.options.start({
