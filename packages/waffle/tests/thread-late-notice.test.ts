@@ -5,6 +5,8 @@ import {
 } from "../browser/process-broker/spawn-attachments.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { AttachmentPortType } from "../proc/owner/attachment.js"
+import { WaitIdOptions, WaitIdType } from "../proc/types.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
   awaitWord,
@@ -132,6 +134,54 @@ test.each([
     } finally {
       notice.restore()
     }
+  },
+  TEST_CAP_MS,
+)
+
+const CHILD = "/bin/child"
+const REQUEST = 512
+const WAITED = 256
+const CANNOT_SPAWN = 10
+const CANNOT_WAIT = 11
+
+/** Starts the child, and collects it as soon as it exited. */
+async function collectingParent() {
+  const fds = [{ parent: 1, child: 1 }]
+  const request = { executable: CHILD, argv: [CHILD], env: {}, cwd: "/", job: -1, pgroup: 0, fds }
+  const json = JSON.stringify(request)
+  return compileWat(
+    "collecting-parent",
+    `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start") (local $child i32)
+        ${bytes(REQUEST, json)}
+        (local.set $child (call $spawn (i32.const ${REQUEST}) (i32.const ${json.length})))
+        (if (i32.le_s (local.get $child) (i32.const 0))
+          (then (call $proc_exit (i32.const ${CANNOT_SPAWN}))))
+        (if (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $child)
+              (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${WAITED}))
+          (then (call $proc_exit (i32.const ${CANNOT_WAIT}))))))`,
+  )
+}
+
+test(
+  "a process whose parent collects it ends its thread's wait for a notice that never comes",
+  async () => {
+    const source = await threaded(
+      [awaitWord(GO), spawnThread(), awaitWord(DONE)].join("\n"),
+      makePipe,
+    )
+    const child = { path: CHILD, source: async () => source }
+    const command = await guests.start(await collectingParent(), [child])
+    // Nothing of this port reaches the page.
+    guests.workers.interceptAttachments = () => new MessageChannel().port2
+    await eventually(() => guests.workers.memories.size, 1)
+    guests.workers.signal(GO)
+    expect((await guests.program.settled(command)).exit).toMatchObject({ code: 0 })
+    expect(errors.mock.calls.map(String)).toEqual([])
   },
   TEST_CAP_MS,
 )

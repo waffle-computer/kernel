@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import {
+  ATTACHMENT_DRAIN_MS,
   AttachmentJoins,
   type AttachmentJoinsHost,
 } from "../browser/process-broker/spawn-attachments.js"
@@ -358,6 +359,25 @@ test("a drain ends soon after the process it waited for ends", async () => {
   let asked = 0
   await f.joins.drain(7, 1, () => ++asked < 3)
   expect(asked).toBe(3)
+})
+
+test("a drain that finds the loss backstop passed gives queued messages one more round", async () => {
+  const f = joinFixture({ lossMs: 0 })
+  f.state.announced = 1
+  await f.joins.drain(7, ATTACHMENT_DRAIN_MS, () => {
+    f.post({ type: "pipe", handle: { id: "p" } })
+    return true
+  })
+  expect(f.forwarded).toEqual([[7, 1, "accepted"]])
+})
+
+test("a drain whose process can't be asked reports the error and ends", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  await f.joins.drain(7, 1, () => {
+    throw new Error("no outcome")
+  })
+  expect(f.reports.map(String)).toEqual(["Error: no outcome"])
 })
 
 test("a notice that is really lost ends a running process's drain at the loss backstop", async () => {

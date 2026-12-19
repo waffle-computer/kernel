@@ -347,7 +347,10 @@ export class AttachmentJoins {
       this.release(join)
       return
     }
-    join.deadline ??= setTimeout(() => this.lost(join), this.lossMs)
+    // The second timer lets a page that was suspended handle the messages that came meanwhile.
+    join.deadline ??= setTimeout(() => {
+      join.deadline = setTimeout(() => this.lost(join), ATTACHMENT_DRAIN_MS)
+    }, this.lossMs)
   }
 
   private lost(join: Join): void {
@@ -383,8 +386,10 @@ export class AttachmentJoins {
    * request admitted. Waits for the attachments and pipe notices it had counted so far; nothing it
    * counts later is waited for. The wait lasts at most `capMs`, or, while `processRuns` still
    * answers true, until the loss backstop: the rest of the process may use a pipe the image made,
-   * and a message that is only late must reach it. Returns undefined, with no wait and no timer,
-   * when nothing counted is missing or `capMs` is 0. Call `terminated` after the Worker ends.
+   * and a message that is only late must reach it. A page that was suspended can find the backstop
+   * passed before it handles the messages that came meanwhile, so one more round follows. Returns
+   * undefined, with no wait and no timer, when nothing counted is missing or `capMs` is 0. Call
+   * `terminated` after the Worker ends.
    */
   drain(key: number, capMs: number, processRuns = () => false): Promise<void> | undefined {
     const join = this.joins.get(key)
@@ -394,8 +399,10 @@ export class AttachmentJoins {
     this.endDrain(join)
     const { promise, resolve } = Promise.withResolvers<void>()
     const lostAt = performance.now() + this.lossMs
+    let lastRound = false
     const expire = () => {
-      if (!processRuns() || performance.now() >= lostAt) return this.endDrain(join)
+      if (lastRound || !this.answers(processRuns)) return this.endDrain(join)
+      lastRound = performance.now() >= lostAt
       drain.timer = setTimeout(expire, capMs)
     }
     const drain: Drain = { target, done: resolve, timer: setTimeout(expire, capMs) }
@@ -420,6 +427,16 @@ export class AttachmentJoins {
       waiting.reject(lost())
     }
     this.settle(join)
+  }
+
+  /** Only the timer that asks this bounds the drain, so an error has to end the wait too. */
+  private answers(processRuns: () => boolean): boolean {
+    try {
+      return processRuns()
+    } catch (error) {
+      this.host.report(error)
+      return false
+    }
   }
 
   /** What the image has counted so far: posted attachments and pipe notices. */
