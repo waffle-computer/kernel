@@ -6,6 +6,7 @@ export const intrinsicModules: Readonly<Record<string, string>> = {
   "proc/intrinsics/channels.ts": "Native channel constructors captured before guest execution.",
   "proc/intrinsics/core.ts":
     "Initialization-time core collection, typed-array and atomic captures, before guest execution.",
+  "proc/intrinsics/sleep.ts": "The native wait, clock and allocation, captured before guest execution.",
   "proc/intrinsics/host.ts":
     "Initialization-time shared-buffer, DataView, identity, timer and collection captures, before guest execution.",
 }

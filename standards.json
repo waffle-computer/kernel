@@ -69,9 +69,26 @@
           "name": "name",
           "message": "Use an explicit local name, not the browser worker/window global."
         }
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          "object": "Atomics",
+          "property": "wait",
+          "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
+        }
       ]
     },
     "overrides": [
+      {
+        "files": [
+          "packages/waffle/proc/intrinsics/sleep.ts",
+          "packages/*/tests/**",
+          "packages/*/testing/**",
+          "packages/*/tooling/**"
+        ],
+        "rules": { "no-restricted-properties": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {
@@ -126,6 +143,11 @@
           ],
           "no-restricted-properties": [
             "error",
+            {
+              "object": "Atomics",
+              "property": "wait",
+              "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
+            },
             {
               "object": "globalThis",
               "property": "Bun",
@@ -225,7 +247,7 @@
           "tests/page-runner/process-recycling-{error,fs}-control-worker.ts",
           "tests/page-runner/{consumer-control-chunk,process-recycling-storage-control}.ts",
           "tests/fixtures/busy-exit-{fs,guest,opfs}-worker.ts",
-          "tests/fixtures/{fast-exit,kernel-node,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
+          "tests/fixtures/{fast-exit,heavy-heap,kernel-node,link-relay,lock-attacker,memory-group,memory-hog}-worker.ts",
           "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
           "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
           "tests/fixtures/interrupt-browser-worker.ts",

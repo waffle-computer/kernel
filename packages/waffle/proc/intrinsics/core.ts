@@ -2,6 +2,8 @@
  * JavaScript in the same worker realm. Never pass private shared views through
  * a later global/prototype lookup, even when that lookup normally names a native. */
 
+import { sleep } from "./sleep.js"
+
 export const atomicsLoad = Atomics.load
 export const atomicsStore = Atomics.store
 export const atomicsCompareExchange = Atomics.compareExchange
@@ -9,13 +11,6 @@ export const atomicsAdd = Atomics.add
 export const atomicsAnd = Atomics.and
 export const atomicsExchange = Atomics.exchange
 export const atomicsNotify = Atomics.notify
-const nativeWait = Atomics.wait as (
-  view: Int32Array | BigInt64Array,
-  index: number,
-  expected: number | bigint,
-  timeout?: number,
-) => ReturnType<typeof Atomics.wait>
-
 interface ParkObserver {
   park(): void
   resume(): void
@@ -64,7 +59,7 @@ export const atomicsWait: typeof Atomics.wait = (
   timeout?: number,
 ) => {
   const writer = workerWrites
-  if (!parks && !writer) return nativeWait(view, index, expected, timeout)
+  if (!parks && !writer) return sleep(view, index, expected, timeout)
   const polls = timeout === 0
   // Decided by this one read. The native wait would compare again, and a value that changed back by
   // then would put the image to sleep without an observer.
@@ -74,7 +69,7 @@ export const atomicsWait: typeof Atomics.wait = (
   observer?.park()
   const parked = writer?.park()
   try {
-    return differs ? "not-equal" : nativeWait(view, index, expected, timeout)
+    return differs ? "not-equal" : sleep(view, index, expected, timeout)
   } finally {
     observer?.resume()
     if (parked) writer?.resume()

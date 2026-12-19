@@ -1,3 +1,4 @@
+import { sleep } from "../proc/intrinsics/sleep.js"
 import type { NotificationWord } from "./notification-relay.js"
 
 export interface NotificationBlockingRequest {
@@ -50,5 +51,5 @@ export function createNotificationWaiters(url: string) {
 
 /** The worker repeats this handler only when the relay rearms it, never on a timer. */
 export function notificationBlockingWait({ word, seen }: NotificationBlockingRequest): void {
-  globalThis.postMessage(Atomics.wait(word.cells, word.index, seen))
+  globalThis.postMessage(sleep(word.cells, word.index, seen))
 }

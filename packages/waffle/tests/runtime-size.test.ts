@@ -65,7 +65,7 @@ test("the full core keeps all exports without loading the process service", asyn
     .map((path) => relative(root, resolve(path)))
     .filter((path) => path.startsWith("proc/"))
   processInputs.sort()
-  expect(processInputs).toEqual(["proc/intrinsics/core.ts"])
+  expect(processInputs).toEqual(["proc/intrinsics/core.ts", "proc/intrinsics/sleep.ts"])
 })
 
 for (const entry of ["core/index.ts", "proc/index.ts"]) {

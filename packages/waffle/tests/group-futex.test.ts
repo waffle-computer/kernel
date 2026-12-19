@@ -7,7 +7,8 @@ import {
   WAIT_EPOCH,
   WAIT_WIDTH,
 } from "../group/protocol.ts"
-import { MemoryGroups, type MemberLease } from "../group/state.ts"
+import { CLOSED_WAIT_NOTIFIES, MemoryGroups, type MemberLease } from "../group/state.ts"
+import { FIRST_SLEEP_MS } from "../proc/intrinsics/sleep.ts"
 import type { FutexFixtureRequest } from "./fixtures/group-futex-worker.ts"
 import {
   SharedMemoryLedger,
@@ -236,7 +237,8 @@ for (const width of [4, 8] as const) {
     const f = launch(reserve(), { width, mode: "statuses" })
     f.start()
     expect((await f.next("result")).values).toEqual([1, 2])
-    expect((await f.next("native-entry")).timeout).toBe(Infinity)
+    // An endless wait is several native ones in JavaScriptCore, and this is the first.
+    expect((await f.next("native-entry")).timeout).toBe(FIRST_SLEEP_MS)
     expect((await f.next("native-entry")).timeout).toBe(1)
     expect(Atomics.load(f.cells, WAIT_EPOCH)).toBe(4)
   })
@@ -282,12 +284,16 @@ async function completionAfterSeal(
     await injectedCompletion(f)
     return
   }
-  // Destructive diagnostic, deliberately after sealing without a native termination flag.
-  // A positive count proves the later native park; it is not passive release evidence.
-  expect(
-    await notifyWaiter(() => notify(new Int32Array(f.request.memory.buffer), f.addr / 4, 1)),
-  ).toBe(1)
-  await stoppedOutcome(f)
+  // Destructive diagnostic, deliberately after sealing without a native termination flag. The
+  // member can park after the seal's notify. Another one ends that wait, ours or the seal's next.
+  let stopped = false
+  const outcome = stoppedOutcome(f).finally(() => {
+    stopped = true
+  })
+  await notifyWaiter(() =>
+    stopped ? 1 : notify(new Int32Array(f.request.memory.buffer), f.addr / 4, 1),
+  )
+  await outcome
   expect(Atomics.load(f.cells, WAIT_EPOCH)).toBe(2)
 }
 
@@ -319,15 +325,19 @@ async function wholeGroupSeal(width: 4 | 8, kind: "source" | "diagnostic"): Prom
     ])
     expect(await Promise.all([first, second])).toEqual(["ok", "ok"])
     expect(() => groups.admit(99, "futex", a.group)).toThrow("admission is closed")
+    const before = observed.calls.length
     a.stopRequested()
     b.stopRequested()
-    expect(observed.calls).toHaveLength(2)
+    expect(observed.calls).toHaveLength(before)
+    // Both members are still in their waits, so the seal notifies again for whoever missed it.
+    const missed = [rawWait(buffer, 64, width), rawWait(buffer, 80, width)]
+    expect(await Promise.all(missed)).toEqual(["ok", "ok"])
     pause.release()
     await completionAfterSeal(f, kind, observed.native)
     await completionAfterSeal(g, kind, observed.native)
     a.stopped()
     b.stopped()
-    expect(observed.calls).toHaveLength(2)
+    expect(observed.calls.length).toBeLessThanOrEqual(2 * CLOSED_WAIT_NOTIFIES)
     expect(groups.snapshot()).toEqual([])
     expect(observed.native(new Int32Array(buffer), 24, 1)).toBe(1)
     expect(await unrelated).toBe("ok")
@@ -609,7 +619,7 @@ async function staggeredSeal(width: 4 | 8, kind: "source" | "diagnostic"): Promi
     a.failed()
     a.stopped()
     c.stopped()
-    expect(observed.calls).toHaveLength(3)
+    expect(observed.calls.length).toBeLessThanOrEqual(3 * CLOSED_WAIT_NOTIFIES)
     expect(groups.snapshot()).toEqual([])
     expect(Reflect.get(owner, "retiredWaits")).toEqual([])
   } finally {
