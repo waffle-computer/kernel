@@ -30,17 +30,18 @@ test("fixed pipe, local wake and endpoint controls charge exact allocations", ()
     capacity: 8,
     maxWriters: 2,
     maxReaders: 1,
-    relay: "manual",
     allocateShared: allocation.allocateShared,
   })
   try {
-    expect(allocation.calls).toEqual([4, TINY])
+    const local = pipe.sharedHandle().registry.buffer
+    expect(local.byteLength).toBe(24 + 12 * 16)
+    expect(allocation.calls).toEqual([4, TINY, local.byteLength])
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(2, "write")
-    expect(allocation.calls).toEqual([4, TINY, 4, 4, 4, 4])
+    expect(allocation.calls).toEqual([4, TINY, local.byteLength, 4, 4, 4, 4])
     const alias = pipe.duplicate(writer),
       child = writer.forProcess(3)
-    expect(allocation.calls).toEqual([4, TINY, 4, 4, 4, 4, 4, 4])
+    expect(allocation.calls).toEqual([4, TINY, local.byteLength, 4, 4, 4, 4, 4, 4])
     expect(alias.handle().fdflags).toBe(writer.handle().fdflags)
     expect(child.handle().fdflags).toBe(writer.handle().fdflags)
     expect(writer.tryWrite([new Uint8Array([9])])).toBe(1)
@@ -53,13 +54,13 @@ test("fixed pipe, local wake and endpoint controls charge exact allocations", ()
 })
 
 test("attached backings are not charged twice and new controls use the receiving allocator", () => {
-  const pipe = new PipeController({ capacity: 8, maxWriters: 2, relay: "manual" })
+  const pipe = new PipeController({ capacity: 8, maxWriters: 2 })
   const reader = pipe.retain(1, "read"),
     writer = pipe.retain(2, "write")
   const allocation = allocator()
   const handle = structuredClone(writer.handle())
   const endpoint = attachPipeEndpoint(handle, allocation)
-  const attached = attachPipeController(handle, { ...allocation, relay: "manual" })
+  const attached = attachPipeController(handle, allocation)
   try {
     expect(allocation.calls).toEqual([])
     const child = endpoint.forProcess(3)
@@ -86,7 +87,6 @@ test("fixed backing allocation failure propagates before creating a pipe", () =>
         maxWriters: 2,
         maxReaders: 1,
         wake: new Int32Array(new SharedArrayBuffer(4)),
-        relay: "manual",
         allocateShared(length) {
           calls.push(length)
           throw failure
@@ -96,7 +96,7 @@ test("fixed backing allocation failure propagates before creating a pipe", () =>
   expect(calls).toEqual([TINY])
 })
 
-for (const failAt of [2, 3]) {
+for (const failAt of [3, 4]) {
   test(`endpoint control allocation ${failAt} failure creates no reservation`, () => {
     const failure = new Error("endpoint control denied")
     let count = 0,
@@ -106,7 +106,6 @@ for (const failAt of [2, 3]) {
       maxWriters: 2,
       maxReaders: 1,
       wake: new Int32Array(new SharedArrayBuffer(4)),
-      relay: "manual",
       allocateShared(length) {
         if (++count === failAt && fail) throw failure
         return new SharedArrayBuffer(length)
@@ -155,7 +154,7 @@ test("worker host and imported codec endpoints retain their realm-local allocato
   })
   const pair = host.createPipe()
   if (!announced) throw new Error("pipe was not announced")
-  const controller = attachPipeController(pair[0].handle(), { relay: "manual" })
+  const controller = attachPipeController(pair[0].handle())
   try {
     expect(allocation.calls).toEqual([TINY, 4, 4, 4, 4])
     expect(announced).toEqual(structuredClone(pair[0].handle()))

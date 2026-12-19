@@ -35,7 +35,7 @@ export class FifoPage implements FifoPipes {
     this.onCreate?.()
     await this.gate
     this.created++
-    const controller = new PipeController({ registry: this.registry, reopenable: true })
+    const controller = new PipeController({ registry: this.registry })
     const shared = new SharedPipe(controller.sharedHandle())
     this.pipes.set(user, { controller, shared })
     const pipe = fifoPipe(shared)

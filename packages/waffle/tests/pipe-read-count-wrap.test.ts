@@ -18,7 +18,7 @@ afterEach(() => {
 
 /** Two processes write to a pipe whose watch took the event of `seen` bytes from the first. */
 async function watched(seen: number) {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   pipes.push(pipe)
   const reader = pipe.retain(10, READ)
   const writer = pipe.retain(20, WRITE)

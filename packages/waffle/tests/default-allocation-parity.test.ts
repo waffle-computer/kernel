@@ -203,7 +203,7 @@ function withReusableRegistryCells(expected: string[]) {
   expect(expected.filter((event) => event.includes(oldRegistry))).toHaveLength(2)
   return expected
     .map((event) =>
-      event.replace(oldRegistry, '"initial":1056784,"maximum":1056784,"growable":true'),
+      event.replace(oldRegistry, '"initial":1056792,"maximum":1056792,"growable":true'),
     )
     .toSorted()
 }

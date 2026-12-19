@@ -261,7 +261,7 @@ function assertDistinctPipeAttachments(
   second: ReturnType<PipeController["retain"]> | undefined,
 ): void {
   if (!first || !second) return
-  const broker = new WorkerPipeBroker({ relay: "manual" })
+  const broker = new WorkerPipeBroker()
   try {
     const a = broker.attach(first.handle()),
       b = broker.attach(second.handle())
@@ -285,7 +285,6 @@ function exercisePrivatePipes(): IntrinsicsReport {
     maxReaders: 2,
     maxWriters: 2,
     registry,
-    relay: "manual",
   })
   const reader = pipe.retain(1, "read"),
     writer = pipe.retain(2, "write")
@@ -309,8 +308,8 @@ function exercisePrivatePipes(): IntrinsicsReport {
     secondReader: ReturnType<PipeController["retain"]> | undefined
   try {
     // Identity must come from the pre-guest native, not the constant replacement.
-    first = new PipeController({ relay: "manual" })
-    second = new PipeController({ relay: "manual" })
+    first = new PipeController()
+    second = new PipeController()
     firstReader = first.retain(1, "read")
     secondReader = second.retain(1, "read")
     assert(

@@ -141,7 +141,7 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
       send({ type: "pipe-register", root: 1, pipe }),
     retire: (_root: number, id: string) => send({ type: "pipe-retire", root: 1, id }),
   }
-  const pipes = options.pipes ?? new WorkerPipeBroker({ relay: "manual", forward: pipeForward })
+  const pipes = options.pipes ?? new WorkerPipeBroker({ forward: pipeForward })
   const lanes = new Map<number, OwnerLaneView>()
   let rootLive = true
   const joins = new AttachmentJoins({

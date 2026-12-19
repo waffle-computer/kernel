@@ -13,12 +13,14 @@ import {
   atomicsLoad,
   atomicsOr,
   atomicsStore,
+  pipePause,
   sharedArrayBufferByteLength,
   sharedArrayBufferGrow,
   sharedArrayBufferMaxByteLength,
   typedArrayBuffer,
   typedArrayLength,
 } from "../intrinsics.ts"
+import { allocateSharedControl } from "../../memory/allocator.js"
 import { ProcessError } from "../types.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
 import { allocatePipeBuffer, defaultPipeWake, notify, PipeErrno, validLimit } from "./control.js"
@@ -48,9 +50,13 @@ const CELL_HOLDS = 0xffff
 export const CELL_TAG_SHIFT = 16
 const LAST_CELL_TAG = 0x7ffe
 const MAX_CELLS = 1 << 16
-// Header: the allocated-cell count at byte 0, the free-stack head, then one owner word per slot.
+// Fixed standalone arenas have no owner table. Their pipe invalidates slots locally.
+const LOCAL = 0
+const PIPE_OWNER = -1
+const RENEWAL_RESERVE = 194
 const FREE_OFFSET = BigInt64ArrayConstructor.BYTES_PER_ELEMENT
-const OWNERS_OFFSET = FREE_OFFSET + BigInt64ArrayConstructor.BYTES_PER_ELEMENT
+const CHARGED_OFFSET = FREE_OFFSET + BigInt64ArrayConstructor.BYTES_PER_ELEMENT
+export const OWNERS_OFFSET = CHARGED_OFFSET + BigInt64ArrayConstructor.BYTES_PER_ELEMENT
 /** A cell in int32 words: the word indexes within it, then its length. An `enum`, so bundlers
  * inline the members into the ring's read and write paths. */
 export enum CellWord {
@@ -62,6 +68,23 @@ export enum CellWord {
   Stride = 4,
 }
 const CELL_BYTES = CellWord.Stride * Int32ArrayConstructor.BYTES_PER_ELEMENT
+/** One publication and consumption per writer, one marker per reader, plus room
+ * for replacing slots and renewing stopped cursors. No growth or process directory. */
+export function localPipeRegistry(
+  writers: number,
+  readers: number,
+  wake: Int32Array,
+  allocate = allocateSharedControl,
+): PipePublicationRegistryHandle {
+  const cells = mathMin(MAX_CELLS, 2 * (2 * writers + readers + 1))
+  return {
+    buffer: allocate(OWNERS_OFFSET + cells * CELL_BYTES),
+    processCapacity: LOCAL,
+    cellsPerProcess: cells,
+    wake,
+  }
+}
+
 /** Host-only service capability: never expose this control buffer as guest WASM memory.
  * Authorization (parent chain/job ownership) belongs to the process service, BEFORE revoke.
  * The service enrolls each newly issued, never-reused PID before exporting any endpoints.
@@ -77,7 +100,7 @@ const CELL_BYTES = CellWord.Stride * Int32ArrayConstructor.BYTES_PER_ELEMENT
  * stale reference can never act on another pipe's cursor: either it still holds the old
  * incarnation (which therefore is not reused), or its enter and tag checks fail. A Worker
  * that dies holding a cell quarantines that one cell. A tag that reaches LAST_CELL_TAG
- * retires its cell. Revocation scans the allocated cells for the owner PID.
+ * retires its cell. Revocation stops the PID's cells and every pipe-owned consumption cursor.
  * Bounds: 1024 simultaneous enrolled processes and 65536 simultaneous cells by default, and
  * at most 65536 cells (the declared maximum is ~1 MiB). Each cell can be reused 32767 times,
  * so a root's lifetime cell capacity is about 2^31. Exhaustion is ENFILE.
@@ -87,6 +110,9 @@ export class PipePublicationRegistry {
   readonly wake: Int32Array
   private readonly owners: BigInt64Array
   private readonly allocated: Int32Array
+  private readonly charged: Int32Array
+  private readonly admissionLimit: number
+  readonly local: boolean
   /** Tagged free-stack head: low word is index + 1 (0 when empty), high word an ABA count. */
   private readonly free: BigInt64Array
   /** The cells this Worker has seen, `CellWord.Stride` words each. `cellWords` extends it. */
@@ -110,7 +136,8 @@ export class PipePublicationRegistry {
     requireBootstrapClaim(attached)
     const processCapacity = attached?.processCapacity ?? options.processCapacity ?? 1024
     const cellsPerProcess = attached?.cellsPerProcess ?? options.cellsPerProcess ?? 128
-    if (!validLimit(processCapacity) || !validLimit(cellsPerProcess))
+    this.local = attached?.processCapacity === LOCAL
+    if ((!this.local && !validLimit(processCapacity)) || !validLimit(cellsPerProcess))
       throw new RangeError("invalid pipe registry capacity")
     this.wake = attached?.wake ?? options.wake ?? defaultPipeWake()
     if (!isSharedArrayBuffer(typedArrayBuffer(this.wake)) || typedArrayLength(this.wake) !== 1)
@@ -121,6 +148,8 @@ export class PipePublicationRegistry {
       : (options.maxCells ?? MAX_CELLS)
     if (!numberIsInteger(this.maxCells) || this.maxCells <= 0 || this.maxCells > MAX_CELLS)
       throw new RangeError("invalid pipe registry cell limit")
+    const reserve = mathMax(1, mathMin(RENEWAL_RESERVE, mathFloor(this.maxCells / 4)))
+    this.admissionLimit = this.maxCells - reserve
     const initialCells = mathMin(processCapacity * cellsPerProcess, this.maxCells)
     const bytes = this.cellBase + initialCells * CELL_BYTES
     const maximum = this.cellBase + this.maxCells * CELL_BYTES
@@ -129,6 +158,7 @@ export class PipePublicationRegistry {
       (options.allocate ? options.allocate(bytes, maximum) : allocatePipeBuffer(bytes, maximum))
     this.data = { buffer, processCapacity, cellsPerProcess, wake: this.wake }
     this.allocated = new Int32ArrayConstructor(buffer, 0, 1)
+    this.charged = new Int32ArrayConstructor(buffer, CHARGED_OFFSET, 1)
     this.free = new BigInt64ArrayConstructor(buffer, FREE_OFFSET, 1)
     this.owners = new BigInt64ArrayConstructor(buffer, OWNERS_OFFSET, processCapacity)
     this.cells = this.mapCells()
@@ -195,8 +225,26 @@ export class PipePublicationRegistry {
     throw new ProcessError(PipeErrno.NFILE, "pipe process registry is full")
   }
   isRevoked(pid: number): boolean {
+    if (this.local) return false
     const owner = this.process(pid)
     return !owner || (owner.value & OWNER_REVOKED) !== 0n
+  }
+  /** A charge covers an in-flight allocation until recycling finishes, including
+   * any time a stopped Worker or scanner holds a displaced cell. Final tags stay charged. */
+  private claim(limit: number): number {
+    for (;;) {
+      const used = atomicsLoad(this.charged, 0)
+      if (used >= limit)
+        throw new ProcessError(PipeErrno.NFILE, "pipe cursor registry limit reached")
+      if (atomicsCompareExchange(this.charged, 0, used, used + 1) === used) break
+    }
+    pipePause("cell.charged")
+    try {
+      return this.reserveCell()
+    } catch (error) {
+      atomicsAdd(this.charged, 0, -1)
+      throw error
+    }
   }
   /** Pop a released cell, or take a never-used one. Its hold count is zero. */
   private reserveCell(): number {
@@ -235,8 +283,11 @@ export class PipePublicationRegistry {
     for (;;) {
       const head = atomicsLoad(this.free, 0)
       atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Owner, low(head))
-      if (atomicsCompareExchange(this.free, 0, head, pack(index + 1, high(head) + 1)) === head)
-        return
+      if (atomicsCompareExchange(this.free, 0, head, pack(index + 1, high(head) + 1)) !== head)
+        continue
+      pipePause("cell.recycled")
+      atomicsAdd(this.charged, 0, -1)
+      return
     }
   }
   private ensureCell(index: number): void {
@@ -260,9 +311,22 @@ export class PipePublicationRegistry {
   /** Internal cursor allocation. Returns a cell reference holding one hold, which the caller
    * owns: a ring keeps it while its mapping names the cell, then drops it with `leave`. */
   allocate(pid: number): number {
+    if (this.local) return this.createCell(pid, this.admissionLimit)
     const owner = this.process(pid)
     if (!owner || owner.value & OWNER_REVOKED) throw new Error("pipe process is revoked")
-    const index = this.reserveCell()
+    const ref = this.createCell(pid, this.admissionLimit)
+    // Publish the fixed owner before rechecking enrollment. Revoke marks the row before scanning.
+    const value = atomicsLoad(this.owners, owner.slot)
+    if (registryPid(value) === pid && !(value & OWNER_REVOKED)) return ref
+    atomicsOr(this.canonical(ref), 0, STOP)
+    this.leave(ref)
+    throw new Error("pipe process is revoked")
+  }
+  allocateConsumption(renewing: boolean): number {
+    return this.createCell(PIPE_OWNER, renewing ? this.maxCells : this.admissionLimit)
+  }
+  private createCell(pid: number, limit: number): number {
+    const index = this.claim(limit)
     const tag =
       atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) >>>
       CELL_TAG_SHIFT
@@ -276,15 +340,6 @@ export class PipePublicationRegistry {
       index * CellWord.Stride + CellWord.Epoch,
       (tag << CELL_TAG_SHIFT) | 1,
     )
-    // Dekker pair with revocation: the owner store above precedes this row load, and a
-    // killer's revoked-row CAS precedes its scan. Either this load sees the revocation or
-    // the scan sees this cell.
-    const value = atomicsLoad(this.owners, owner.slot)
-    if (registryPid(value) !== pid || value & OWNER_REVOKED) {
-      atomicsOr(cell, 0, STOP)
-      this.leave(ref)
-      throw new Error("pipe process is revoked")
-    }
     return ref
   }
   /** Take one hold on this incarnation of a cell. False once it was released. */
@@ -335,6 +390,9 @@ export class PipePublicationRegistry {
     // Per-cell views remain valid after growth, including in a handle cloned before growth.
     return new BigInt64ArrayConstructor(this.data.buffer, offset, 1)
   }
+  get charges(): number {
+    return atomicsLoad(this.charged, 0)
+  }
   /** Cells currently held, for diagnostics and tests. */
   get cellsInUse(): number {
     let count = 0
@@ -356,7 +414,7 @@ export class PipePublicationRegistry {
         return { slot: owner.slot, value: revoked }
     }
   }
-  /** Freeze every held cell this PID owns. A hold pins the owner word while it is checked.
+  /** Stop even a read prepared against a closed writer or an already reused reader slot. A hold pins the owner word while it is checked.
    * A cell at its hold limit cannot be held; the scan still freezes every other cell, then
    * reports that one. */
   private freezeCells(pid: number): void {
@@ -373,16 +431,18 @@ export class PipePublicationRegistry {
   }
   private freezeCell(index: number, pid: number): void {
     const epoch = atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch)
-    if (
-      !(epoch & CELL_HOLDS) ||
-      atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Owner) !== pid
-    )
-      return
+    if (!(epoch & CELL_HOLDS)) return
+    const at = index * CellWord.Stride + CellWord.Owner
+    const owner = atomicsLoad(this.cellWords(index), at)
+    if (owner !== pid && owner !== PIPE_OWNER) return
     const ref = (epoch & ~CELL_HOLDS) | index
     if (!this.enter(ref)) return
-    if (atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Owner) === pid)
-      atomicsOr(this.canonical(ref), 0, STOP)
-    this.leave(ref)
+    try {
+      const held = atomicsLoad(this.cellWords(index), at)
+      if (held === pid || held === PIPE_OWNER) atomicsOr(this.canonical(ref), 0, STOP)
+    } finally {
+      this.leave(ref)
+    }
   }
   revoke(pid: number): void {
     try {

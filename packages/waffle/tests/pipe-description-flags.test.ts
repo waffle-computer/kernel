@@ -8,7 +8,7 @@ import { setFdFlags } from "../core/wasi/fdstat.js"
 import { PipeController, attachPipeEndpoint } from "../proc/pipes.js"
 
 test("pipe open-description flags survive inheritance, duplication and structured cloning", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   try {
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(1, "write")
@@ -35,7 +35,7 @@ test("pipe open-description flags survive inheritance, duplication and structure
 })
 
 test("flags the kernel stores are not stored again, when the word may be another pipe's", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   try {
     const end = pipe.retain(1, "read")
     end.kernelEndpoint.pipeFlags!.kernelWrites = true

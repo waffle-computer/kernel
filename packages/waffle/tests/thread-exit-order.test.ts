@@ -158,7 +158,7 @@ test.each([
     await eventually(() => launch.pipes.length, 1)
     const ring = launch.pipes[0]!
     await eventually(() => Atomics.load(ring.sources.sequence, 0) >= 2n, true)
-    expect(ring.queued()).toBe(CAPACITY)
+    expect(ring.contents().nbytes).toBe(CAPACITY)
     launch.images.signal(GO)
     await eventually(() => word(READY), 1)
     expect(Array.from({ length: 5 }, (_, i) => word(answer(i)))).toEqual([0, 0, 0, 0, 0])

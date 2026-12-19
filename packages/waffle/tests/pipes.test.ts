@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
+import { OWNERS_OFFSET } from "../proc/pipe/registry.js"
 import { RING_HEADER } from "../proc/pipe/ring.js"
 import { ProcessError } from "../proc/types.js"
 import type { PipeController as ProductionPipeController } from "../proc/pipes.js"
@@ -27,13 +28,13 @@ function pipe(capacity = 8) {
   return { controller, reader, writer }
 }
 /**
- * Registry-published manual relay: process 1 reads, process 2 writes, and process 4 inherits
- * the reader so `first` can die while `active` keeps receiving the relayed bytes.
+ * Shared pipe: process 1 reads, process 2 writes, and process 4 inherits
+ * the reader so `first` can die while `active` keeps receiving the remaining bytes.
  */
-function inheritedRelayPipe() {
+function inheritedPipe() {
   const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 32 })
   for (const pid of [1, 2, 4]) registry.registerProcess(pid)
-  const controller = new PipeController({ capacity: 8, registry, relay: "manual" })
+  const controller = new PipeController({ capacity: 8, registry })
   controllers.push(controller)
   const first = controller.retain(1, "read")
   return {
@@ -292,42 +293,31 @@ describe("process pipe endpoints", () => {
   })
 })
 
-describe("supervisor-owned multi-reader relay", () => {
+describe("competing readers", () => {
   test("switches without replaying bytes already read directly and distributes each byte once", () => {
-    const { controller, reader, writer } = pipe(16)
+    const { reader, writer } = pipe(16)
     writer.tryWrite([encode.encode("0123456789")])
     expect(output(reader, 2)).toBe("01")
     const inherited = reader.forProcess(4)
-    expect(controller.mode).toBe("relay")
-    expect(output(reader)).toBe(-PipeErrno.AGAIN)
-    expect(output(inherited)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
-    let received = ""
-    for (const endpoint of [reader, inherited]) {
-      const value = output(endpoint)
-      if (typeof value === "string") received += value
-    }
-    expect(received.split("").toSorted().join("")).toBe("23456789")
+    expect(output(inherited, 3)).toBe("234")
+    expect(output(reader)).toBe("56789")
     writer.close()
-    controller.pumpRelay()
     expect(output(reader)).toBe("")
     expect(output(inherited)).toBe("")
   })
 
-  test("revocation during a relay chunk does not deliver bytes to a dead reader", () => {
+  test("revocation during a shared read does not deliver bytes to a dead reader", () => {
     const { controller, reader, writer } = pipe()
     const inherited = reader.forProcess(4)
     controller.revoke(1)
     writer.tryWrite([encode.encode("alive")])
-    expect(output(inherited)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(reader)).toBe(-PipeErrno.BADF)
     expect(output(inherited)).toBe("alive")
     controller.revoke(4)
     expect(writer.tryWrite([encode.encode("x")])).toBe(-PipeErrno.PIPE)
   })
 
-  test("relay is serviced automatically for async readers and closes after every producer drains", async () => {
+  test("async readers wake after every producer drains", async () => {
     const { reader, writer } = pipe()
     const inherited = reader.forProcess(4)
     const firstReady = reader.waitReadable(),
@@ -342,16 +332,14 @@ describe("supervisor-owned multi-reader relay", () => {
     expect(output(inherited)).toBe("")
   })
 
-  test("bounded reader delivery buffers backpressure writers without data loss", () => {
-    const { controller, reader, writer } = pipe()
+  test("full writer rings backpressure writers without data loss", () => {
+    const { reader, writer } = pipe()
     const inherited = reader.forProcess(4)
     let received = ""
     for (let round = 0; round < 8; round++) {
       const value = String(round).repeat(8)
       expect(writer.tryWrite([encode.encode(value)])).toBe(8)
-      output(reader)
-      output(inherited)
-      controller.pumpRelay()
+      expect(writer.tryWrite([encode.encode("x")])).toBe(-PipeErrno.AGAIN)
       for (const endpoint of [reader, inherited]) {
         const chunk = output(endpoint)
         if (typeof chunk === "string") received += chunk
@@ -395,7 +383,6 @@ test("readiness and transfer load whole 64-bit payload and record page entries",
 function publication(endpoint: ReturnType<PipeController["retain"]>): BigInt64Array {
   const handle = endpoint.handle()
   const at = ringOffset(handle)
-  if (!handle.registry) return new BigInt64Array(handle.buffer, at + 8, 1)
   const mapped = Atomics.load(new Int32Array(handle.buffer, at + 24, 1), 0)
   return attachPipePublicationRegistry(handle.registry).canonical(mapped - 1)
 }
@@ -465,45 +452,7 @@ describe("canonical publication revocation", () => {
     expect(output(reader)).toBe("")
   })
 
-  test("direct-reader handoff revokes an already copied but not consumed read", () => {
-    const { controller, reader, writer } = pipe()
-    writer.tryWrite([encode.encode("safe")])
-    const handle = writer.handle()
-    const consumed = pipes.pipeRingOffset(handle) + 16
-    const original = Atomics.compareExchange
-    let inherited: typeof reader | undefined
-    Atomics.compareExchange = ((
-      array: BigInt64Array,
-      index: number,
-      expected: bigint,
-      replacement: bigint,
-    ) => {
-      if (
-        !inherited &&
-        array instanceof BigInt64Array &&
-        array.buffer === handle.buffer &&
-        array.byteOffset === consumed &&
-        (replacement & 0xffffffffn) === 4n
-      )
-        inherited = reader.forProcess(4)
-      return original(array, index, expected, replacement)
-    }) as typeof Atomics.compareExchange
-    const bytes = new Uint8Array(8)
-    try {
-      expect(reader.tryRead([bytes])).toBe(-PipeErrno.AGAIN)
-    } finally {
-      Atomics.compareExchange = original
-    }
-    expect(inherited).toBeDefined()
-    expect(bytes).toEqual(new Uint8Array(8))
-    output(reader)
-    output(inherited!)
-    controller.pumpRelay()
-    const values = [output(reader), output(inherited!)].filter((value) => typeof value === "string")
-    expect(values.join("")).toBe("safe")
-  })
-
-  test("registry-only reader kill freezes its lease and wakes writers with EPIPE", async () => {
+  test("registry-only reader kill freezes the shared cursor and wakes writers with EPIPE", async () => {
     const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 16 })
     registry.registerProcess(1)
     registry.registerProcess(2)
@@ -519,7 +468,7 @@ describe("canonical publication revocation", () => {
     expect(output(reader)).toBe(-PipeErrno.BADF)
   })
 
-  test("registry-only writer kill wakes supervisor relay and delivers EOF to inherited readers", async () => {
+  test("registry-only writer kill reports EOF to inherited readers", async () => {
     const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 16 })
     registry.registerProcess(1)
     registry.registerProcess(2)
@@ -529,7 +478,7 @@ describe("canonical publication revocation", () => {
     const reader = controller.retain(1, "read"),
       writer = controller.retain(2, "write"),
       second = reader.forProcess(4)
-    // Let the relay enter its asynchronous wait first, then revoke from a registry-only client.
+    // Let the reader enter its asynchronous wait first, then revoke from a registry-only client.
     await Promise.resolve()
     const firstReady = reader.waitReadable(),
       secondReady = second.waitReadable()
@@ -580,7 +529,7 @@ describe("canonical publication revocation", () => {
     expect(output(reader)).toBe("")
   })
 
-  test("cloned handles preserve stable pipe identity and supervisor relay ownership", () => {
+  test("cloned handles preserve stable pipe identity and controller attachment", () => {
     const { controller, reader } = pipe()
     const cloned = attachPipeEndpoint(structuredClone(reader.handle()))
     expect(cloned.handle().id).toBe(reader.handle().id)
@@ -588,7 +537,7 @@ describe("canonical publication revocation", () => {
     const duplicate = controller.duplicate(cloned)
     reader.close()
     expect(duplicate.tryRead([])).toBe(0)
-    expect(() => attachPipeController(cloned.handle())).toThrow("relay supervisor")
+    expect(attachPipeController(cloned.handle()).sharedHandle().id).toBe(reader.handle().id)
   })
 })
 
@@ -686,49 +635,6 @@ describe("worker-backed synchronous pipe waits", () => {
   })
 })
 
-test("relay redirects a chunk when its selected reader is killed at the source claim CAS", () => {
-  const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 16 })
-  registry.registerProcess(1)
-  registry.registerProcess(2)
-  registry.registerProcess(4)
-  const controller = new PipeController({ capacity: 8, registry })
-  controllers.push(controller)
-  const reader = controller.retain(1, "read"),
-    writer = controller.retain(2, "write"),
-    inherited = reader.forProcess(4)
-  writer.tryWrite([encode.encode("safe")])
-  expect(output(reader)).toBe(-PipeErrno.AGAIN)
-  const original = Atomics.compareExchange
-  let killed = false
-  Atomics.compareExchange = ((
-    array: BigInt64Array,
-    index: number,
-    expected: bigint,
-    replacement: bigint,
-  ) => {
-    if (
-      !killed &&
-      array instanceof BigInt64Array &&
-      (expected & (1n << 32n)) !== 0n &&
-      (replacement & 0xffffffffn) === 4n
-    ) {
-      killed = true
-      registry.revoke(1)
-    }
-    return original(array, index, expected, replacement)
-  }) as typeof Atomics.compareExchange
-  try {
-    controller.pumpRelay()
-  } finally {
-    Atomics.compareExchange = original
-  }
-  expect(killed).toBe(true)
-  expect(output(reader)).toBe(-PipeErrno.BADF)
-  expect(output(inherited)).toBe(-PipeErrno.AGAIN)
-  controller.pumpRelay()
-  expect(output(inherited)).toBe("safe")
-})
-
 test("a registry-only kill wakes fd_read blocked in another worker with EOF", async () => {
   const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 16 })
   registry.registerProcess(1)
@@ -754,7 +660,7 @@ test("a registry-only kill wakes fd_read blocked in another worker with EOF", as
   }
 })
 
-test("concurrent first reader and writer reservation cannot omit the canonical reader lease", () => {
+test("concurrent first reader and writer reservation cannot omit the consumption cursor", () => {
   const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 16 })
   registry.registerProcess(1)
   registry.registerProcess(2)
@@ -783,7 +689,7 @@ test("concurrent first reader and writer reservation cannot omit the canonical r
   expect(writer!.tryWrite([encode.encode("x")])).toBe(-PipeErrno.PIPE)
 })
 
-test("failed canonical lease allocation does not leave an unpublished writer holding EOF open", () => {
+test("failed publication allocation does not leave an unpublished writer holding EOF open", () => {
   const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 2 })
   registry.registerProcess(1)
   registry.registerProcess(2)
@@ -792,7 +698,7 @@ test("failed canonical lease allocation does not leave an unpublished writer hol
   const reader = controller.retain(1, "read"),
     allocate = PipePublicationRegistry.prototype.allocate
   PipePublicationRegistry.prototype.allocate = function (pid: number) {
-    if (pid === 1) throw new Error("injected cursor allocation failure")
+    if (pid === 2) throw new Error("injected cursor allocation failure")
     return allocate.call(this, pid)
   }
   try {
@@ -803,67 +709,49 @@ test("failed canonical lease allocation does not leave an unpublished writer hol
   expect(output(reader)).toBe("")
 })
 
-describe("relay shared-queue regressions", () => {
+describe("shared queue regressions", () => {
   test("an idle reader and readiness observers do not reserve another reader's bytes", () => {
-    const controller = new PipeController({ capacity: 8, relay: "manual" })
+    const controller = new PipeController({ capacity: 8 })
     controllers.push(controller)
     const idle = controller.retain(1, "read"),
       active = idle.forProcess(4),
       writer = controller.retain(2, "write")
     writer.tryWrite([encode.encode("abc")])
     expect(idle.readiness().readable).toBe(true)
-    controller.pumpRelay()
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(active)).toBe("abc")
     expect(idle.readiness().nbytes).toBe(0)
     idle.close()
     writer.close()
-    controller.pumpRelay()
     expect(output(active)).toBe("")
   })
 
   for (const death of ["close", "registry"] as const) {
-    test(`unconsumed delivery survives reader ${death} and precedes later source bytes`, () => {
-      const { registry, controller, first, active, writer } = inheritedRelayPipe()
+    test(`unread data survives reader ${death} and precedes later source bytes`, () => {
+      const { registry, first, active, writer } = inheritedPipe()
       writer.tryWrite([encode.encode("abc")])
-      expect(output(first, 3)).toBe(-PipeErrno.AGAIN)
-      controller.pumpRelay()
       if (death === "close") first.close()
       else registry.revoke(1)
       writer.tryWrite([encode.encode("def")])
       writer.close()
-      expect(output(active)).toBe(-PipeErrno.AGAIN)
-      controller.pumpRelay()
-      let received = String(output(active))
-      if (received.length < 6) {
-        expect(output(active)).toBe(-PipeErrno.AGAIN)
-        controller.pumpRelay()
-        received += output(active)
-      }
+      const received = output(active)
       expect(received).toBe("abcdef")
-      controller.pumpRelay()
       expect(output(active)).toBe("")
     })
   }
 
   test("a one-byte read cannot reserve the rest of the pipe", () => {
-    const controller = new PipeController({ capacity: 8, relay: "manual" })
+    const controller = new PipeController({ capacity: 8 })
     controllers.push(controller)
     const first = controller.retain(1, "read"),
       active = first.forProcess(4),
       writer = controller.retain(2, "write")
     writer.tryWrite([encode.encode("abcdef")])
-    expect(output(first, 1)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(first, 1)).toBe("a")
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(active)).toBe("bcdef")
   })
 
-  test("a pending inherited writer prevents irreversible relay EOF", () => {
-    const controller = new PipeController({ capacity: 8, relay: "manual" })
+  test("a pending inherited writer prevents premature EOF", () => {
+    const controller = new PipeController({ capacity: 8 })
     controllers.push(controller)
     const first = controller.retain(1, "read"),
       active = first.forProcess(4),
@@ -879,7 +767,6 @@ describe("relay shared-queue regressions", () => {
       ) {
         interleaved = true
         writer.close()
-        controller.pumpRelay()
       }
       return original(array, index, value)
     }) as typeof Atomics.store
@@ -891,8 +778,6 @@ describe("relay shared-queue regressions", () => {
     }
     expect(interleaved).toBe(true)
     expect(inherited!.tryWrite([encode.encode("later")])).toBe(5)
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(active)).toBe("later")
   })
 })
@@ -943,17 +828,14 @@ describe("causal write ordering and small-write atomicity", () => {
   })
 
   test("an abandoned EAGAIN request cannot hide bytes from another live reader", () => {
-    const controller = new PipeController({ capacity: 8, relay: "manual" })
+    const controller = new PipeController({ capacity: 8 })
     controllers.push(controller)
     const abandoned = controller.retain(1, "read"),
       active = abandoned.forProcess(4),
       writer = controller.retain(2, "write")
-    writer.tryWrite([encode.encode("abc")])
     expect(output(abandoned)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
+    writer.tryWrite([encode.encode("abc")])
     expect(active.readiness()).toMatchObject({ readable: true, nbytes: 3 })
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(active)).toBe("abc")
     expect(abandoned.readiness().nbytes).toBe(0)
   })
@@ -999,8 +881,8 @@ describe("ordered record adversarial boundaries", () => {
       Atomics.load = original
     }
     expect(inserted).toBe(true)
-    expect(first!).toBe(-PipeErrno.AGAIN)
-    expect(output(reader)).toBe("firstsecond")
+    expect(first!).toBe("firstsecond")
+    expect(output(reader)).toBe(-PipeErrno.AGAIN)
   })
 
   test("another observer moves on from a record that a stopped reader consumed", () => {
@@ -1055,8 +937,9 @@ describe("ordered record adversarial boundaries", () => {
     const handle = writer.handle(),
       at = ringOffset(handle),
       before = ((1n << 29n) - 1n) << 34n
-    Atomics.store(new BigInt64Array(handle.buffer, at + 8, 1), 0, before)
-    Atomics.store(new BigInt64Array(handle.buffer, at + 16, 1), 0, before)
+    const ref = Atomics.load(new Int32Array(handle.buffer, at + 28, 1), 0) - 1
+    Atomics.store(publication(writer), 0, before)
+    Atomics.store(attachPipePublicationRegistry(handle.registry).canonical(ref), 0, before)
     expect(writer.tryWrite([encode.encode("a")])).toBe(1)
     expect(output(reader)).toBe("a")
     expect(Atomics.load(publication(writer), 0)).toBe(1n)
@@ -1110,66 +993,19 @@ describe("ordered record adversarial boundaries", () => {
   })
 })
 
-describe("relay recovery exactness and scheduling", () => {
-  test("only the exact unread suffix of a partially consumed dead delivery is recovered", () => {
-    const { registry, controller, first, active, writer } = inheritedRelayPipe()
+describe("reader revocation exactness and scheduling", () => {
+  test("only the exact unread suffix of a stopped reader remains", () => {
+    const { registry, first, active, writer } = inheritedPipe()
     writer.tryWrite([encode.encode("abcdef")])
-    expect(output(first)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(first, 2)).toBe("ab")
     registry.revoke(1)
     writer.tryWrite([encode.encode("XYZ")])
     writer.close()
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
     expect(output(active)).toBe("cdefXYZ")
-    controller.pumpRelay()
     expect(output(active)).toBe("")
   })
 
-  test("guest and dead-delivery reclaimer compete on the same canonical consumed CAS", () => {
-    const { registry, controller, first, active, writer } = inheritedRelayPipe()
-    writer.tryWrite([encode.encode("abcdef")])
-    expect(output(first)).toBe(-PipeErrno.AGAIN)
-    controller.pumpRelay()
-    expect(output(active)).toBe(-PipeErrno.AGAIN)
-    const handle = first.handle(),
-      at = ringOffset(handle)
-    const mapped = Atomics.load(new Int32Array(handle.buffer, at + 28, 1), 0) - 1,
-      cursor = registry.canonical(mapped)
-    const original = Atomics.compareExchange
-    let killed = false
-    Atomics.compareExchange = ((
-      array: BigInt64Array,
-      index: number,
-      expected: bigint,
-      replacement: bigint,
-    ) => {
-      if (
-        !killed &&
-        array instanceof BigInt64Array &&
-        array.buffer === cursor.buffer &&
-        array.byteOffset === cursor.byteOffset
-      ) {
-        killed = true
-        registry.revoke(1)
-        controller.pumpRelay()
-      }
-      return original(array, index, expected, replacement)
-    }) as typeof Atomics.compareExchange
-    const bytes = new Uint8Array(2).fill(90)
-    try {
-      expect(first.tryRead([bytes])).toBe(-PipeErrno.AGAIN)
-    } finally {
-      Atomics.compareExchange = original
-    }
-    expect(killed).toBe(true)
-    expect(Array.from(bytes)).toEqual([90, 90])
-    expect(output(active)).toBe("abcdef")
-    expect(active.readiness().nbytes).toBe(0)
-  })
-
-  test("async read/readiness retry loops yield tasks and still complete relay reads", async () => {
+  test("async read/readiness retry loops complete inherited reads", async () => {
     const { reader, writer } = pipe()
     const inherited = reader.forProcess(4)
     writer.tryWrite([encode.encode("abc")])
@@ -1179,7 +1015,7 @@ describe("relay recovery exactness and scheduling", () => {
     expect(await asynchronousOutput(reader)).toBe("")
   })
 
-  test("continuous real-worker relay traffic cannot starve a timer kill task", async () => {
+  test("continuous real-worker pipe traffic cannot starve a timer kill task", async () => {
     const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 32 })
     registry.registerProcess(1)
     registry.registerProcess(2)
@@ -1227,7 +1063,7 @@ describe("relay recovery exactness and scheduling", () => {
 
 describe("terminal controller lifecycle", () => {
   test("EOF is not terminal while a reader or inherited writer remains", () => {
-    const controller = new PipeController({ capacity: 8, relay: "manual" })
+    const controller = new PipeController({ capacity: 8 })
     controllers.push(controller)
     expect(controller.closed).toBe(false)
     const reader = controller.retain(1, "read"),
@@ -1279,7 +1115,7 @@ describe("terminal controller lifecycle", () => {
 for (const check of ["read", "readiness"] as const)
   for (const closeChild of [false, true])
     test(`EOF ${check} ${closeChild ? "sees the end when a writer handoff during its scan closes too" : "rejects a writer handoff during its scan"}`, () => {
-      const controller = new PipeController({ capacity: 8, relay: "manual" })
+      const controller = new PipeController({ capacity: 8 })
       controllers.push(controller)
       const reader = controller.retain(1, "read"),
         writer = controller.retain(15, "write")
@@ -1324,7 +1160,7 @@ for (const check of ["read", "readiness"] as const)
     })
 
 test("terminal lifecycle commit loses to a newly admitted writer after its scan passed writer slots", () => {
-  const controller = new PipeController({ capacity: 8, relay: "manual" })
+  const controller = new PipeController({ capacity: 8 })
   controllers.push(controller)
   const reader = controller.retain(15, "read"),
     handle = reader.handle()
@@ -1360,7 +1196,7 @@ test("terminal lifecycle commit loses to a newly admitted writer after its scan 
 })
 
 test("standalone reservation cannot overwrite a concurrent revocation tombstone", () => {
-  const controller = new PipeController({ capacity: 8, relay: "manual" })
+  const controller = new PipeController({ capacity: 8 })
   controllers.push(controller)
   const reader = controller.retain(1, "read"),
     writer = controller.retain(2, "write"),
@@ -1406,7 +1242,7 @@ test("standalone reservation cannot overwrite a concurrent revocation tombstone"
 })
 
 test("a reservation paused after claiming its negative owner cannot publish after terminal commit", () => {
-  const controller = new PipeController({ capacity: 8, relay: "manual" })
+  const controller = new PipeController({ capacity: 8 })
   controllers.push(controller)
   const reader = controller.retain(15, "read"),
     handle = reader.handle(),
@@ -1467,7 +1303,6 @@ describe("growable canonical registry", () => {
         maxWriters: 2,
         maxReaders: 2,
         registry: index % 2 ? registry : cloned,
-        relay: "manual",
       })
       try {
         const reader = controller.retain(1, "read"),
@@ -1482,10 +1317,10 @@ describe("growable canonical registry", () => {
         controller.dispose()
       }
     }
-    // Four cells per pipe, 40000 in all, through 64: each retired pipe returned its cells.
+    // Three cells per pipe, 30000 in all, through 64: each retired pipe returned its cells.
     expect(completed).toBe(10000)
     expect(registry.cellsInUse).toBe(1)
-    // The held cell and one live pipe's four never outgrew the 8-cell initial backing.
+    // The held cell and one live pipe's three never outgrew the 8-cell initial backing.
     expect(Atomics.load(new Int32Array(registry.handle().buffer, 0, 1), 0)).toBeLessThanOrEqual(8)
     expect(registry.handle().buffer.byteLength).toBe(initial)
     expect(cloned.handle().buffer.byteLength).toBe(registry.handle().buffer.byteLength)
@@ -1503,8 +1338,8 @@ for (const killAt of ["before-owner-store", "before-final-check", "after-final-c
     const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 1 })
     registry.registerProcess(2)
     const buffer = registry.handle().buffer
-    // Cells follow the 16-byte header and eight 8-byte owner rows.
-    const cellBase = 16 + 8 * 8
+    // Cells follow the 24-byte header and eight 8-byte owner rows.
+    const cellBase = OWNERS_OFFSET + 8 * 8
     const store = Atomics.store,
       load = Atomics.load
     let killed = false,
@@ -1527,7 +1362,7 @@ for (const killAt of ["before-owner-store", "before-final-check", "after-final-c
       const row =
         array instanceof BigInt64Array &&
         array.buffer === buffer &&
-        array.byteOffset === 16 &&
+        array.byteOffset === OWNERS_OFFSET &&
         index === 2
       // The first row load finds the owner, the second is the final check.
       if (row) ownerLoads++
@@ -1640,7 +1475,7 @@ for (const maxCells of [2, 3]) {
     })
     registry.registerProcess(1)
     registry.registerProcess(2)
-    const controller = new PipeController({ capacity: 8, registry, relay: "manual" })
+    const controller = new PipeController({ capacity: 8, registry })
     controllers.push(controller)
     const reader = controller.retain(1, "read")
     try {
@@ -1654,7 +1489,7 @@ for (const maxCells of [2, 3]) {
     expect(controller.closed).toBe(false)
     reader.close()
     expect(controller.closed).toBe(true)
-    if (maxCells === 3) expect(Atomics.load(registry.canonical(2), 0) & (1n << 32n)).toBe(1n << 32n)
+    expect(registry.charges).toBe(0)
   })
 }
 

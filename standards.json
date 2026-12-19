@@ -288,7 +288,6 @@
           "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
           "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
           "tests/fixtures/interrupt-browser-worker.ts",
-          "tests/fixtures/pipe-{scan,supervisor}-worker.ts",
           "tests/fixtures/operation-page.ts",
           "tests/fixtures/gpu/measurement-{page,worker}.ts",
           "tests/fixtures/{preopen-node,signal-step,wasi-command}-host.ts",

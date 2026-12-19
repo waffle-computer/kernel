@@ -128,7 +128,7 @@ test("a receipt whose second pipe bind throws closes the bound end and releases 
   const releasedTtys: number[] = []
   const reports: unknown[] = []
   // The first end binds to a real endpoint, which the failed bind of the second must close.
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const bound = pipe.retain(pid, "read").handle()
   const receipts = new SpawnReceipts({
     ...receiptHostDefaults(),

@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
-import { PipeControl } from "../proc/pipe/control.js"
+import { WRITER_MASK_AT } from "../proc/pipe/ring.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
-import { PipeController, PipeErrno, pipeRingOffset, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 import { PipeRealm, plainRealm } from "./fixtures/pipe-interleave.ts"
 
 const controllers: PipeController[] = []
@@ -16,7 +16,7 @@ const again = -PipeErrno.AGAIN
 /** A second process inherits both ends before releasing its reservations without binding. */
 function inheritedPipe() {
   const page = new PipeRealm()
-  const pipe = new page.pipes.PipeController({ relay: "manual" })
+  const pipe = new page.pipes.PipeController()
   controllers.push(pipe)
   const reader = plainRealm.adopt(pipe.retain(2, PipeDirection.READ))
   const writer = plainRealm.adopt(pipe.retain(2, PipeDirection.WRITE))
@@ -25,8 +25,7 @@ function inheritedPipe() {
   const childWriter = kernel.reserve(3, PipeDirection.WRITE)
   kernel.release(childWriter)
   kernel.release(childReader)
-  expect(pipe.mode).toBe("relay")
-  return { pipe, page, reader, writer, kernel }
+  return { pipe, reader, writer, kernel }
 }
 
 function expectDrained(reader: PipeEndpoint) {
@@ -38,34 +37,35 @@ function expectDrained(reader: PipeEndpoint) {
   })
 }
 
-/** Run another realm once, just before this reader samples the selected word. */
-function interleave(reader: PipeEndpoint, offset: number, index: number, run: () => void) {
+/** Open a writer after the reader chose the slots to count. A read also
+ * scans the writer mask once before the count, looking for a record. */
+function duringCount(reader: PipeEndpoint, scans: number, run: () => void) {
   const guest = new PipeRealm()
   const endpoint = guest.adopt(reader)
   const { buffer } = endpoint.handle()
   const { load } = guest.atomics
   guest.atomics.load = ((array: Int32Array, at: number) => {
-    if (array.buffer === buffer && array.byteOffset === offset && at === index) {
+    const mask = array.buffer === buffer && array.byteOffset === WRITER_MASK_AT
+    const value = load(array, at)
+    if (mask && --scans === 0) {
       guest.atomics.load = load
       run()
     }
-    return load(array, at)
+    return value
   }) as typeof load
   return endpoint
 }
 
-test("the last writer closes an empty relay before the first pump", () => {
+test("the last writer closes an empty inherited pipe", () => {
   const { reader, writer } = inheritedPipe()
   writer.close()
   expectDrained(reader)
 })
 
-test("the last writer closes a drained relay without another pump", () => {
-  const { pipe, reader, writer } = inheritedPipe()
+test("the last writer closes a drained inherited pipe", () => {
+  const { reader, writer } = inheritedPipe()
   const output = new Uint8Array(1)
   expect(writer.tryWrite([byte])).toBe(1)
-  expect(reader.tryRead([output])).toBe(again)
-  pipe.pumpRelay()
   expect(reader.tryRead([output])).toBe(1)
   expect(output).toEqual(byte)
   expect(reader.tryRead([output])).toBe(again)
@@ -74,7 +74,7 @@ test("the last writer closes a drained relay without another pump", () => {
   expectDrained(reader)
 })
 
-test("an unbound writer reservation keeps a relayed reader waiting", () => {
+test("an unbound writer reservation keeps a shared reader waiting", () => {
   const { kernel, reader, writer } = inheritedPipe()
   const reservation = kernel.reserve(4, PipeDirection.WRITE)
   writer.close()
@@ -85,14 +85,13 @@ test("an unbound writer reservation keeps a relayed reader waiting", () => {
 })
 
 test("reads and polls recheck the writer slot across last close and reuse", () => {
-  const pipe = new PipeController({ relay: "manual", maxWriters: 2 })
+  const pipe = new PipeController({ maxWriters: 2 })
   controllers.push(pipe)
   const reader = pipe.retain(1, PipeDirection.READ)
   pipe.retain(2, PipeDirection.READ).close()
   const first = pipe.retain(2, PipeDirection.WRITE)
   const second = pipe.retain(3, PipeDirection.WRITE)
   const output = new Uint8Array(1)
-  expect(pipe.mode).toBe("relay")
   expect(reader.tryRead([output])).toBe(again)
   first.close()
   expect(reader.readiness()).toMatchObject({ readable: false, hangup: false, nbytes: 0 })
@@ -108,69 +107,25 @@ test("reads and polls recheck the writer slot across last close and reuse", () =
   expectDrained(reader)
 })
 
-// A read waits out a byte in flight, so pipe-relay-inflight-readiness.test.ts covers that from
-// another thread.
-test("the last byte prevents EOF in the source, staged and in another reader", () => {
-  const { pipe, page, reader, writer } = inheritedPipe()
-  const other = reader.forProcess(4)
-  const output = new Uint8Array(1)
-  const pending = { readable: true, hangup: true, nbytes: 1 }
-  expect(writer.tryWrite([byte])).toBe(1)
-  writer.close()
-  expect(reader.readiness()).toMatchObject(pending)
-  expect(reader.tryRead([output])).toBe(again)
-  page.pause("relay.deliver", () => {
-    expect(reader.readiness()).toMatchObject(pending)
-    expect(reader.tryRead([output])).toBe(again)
-  })
-  pipe.pumpRelay()
-  expect(page.settled).toBe(true)
-  expect(other.readiness()).toMatchObject(pending)
-  expect(other.tryRead([output])).toBe(again)
-  expect(reader.tryRead([output])).toBe(1)
-  expect(output).toEqual(byte)
-  expectDrained(other)
-})
-
-test("an empty read overlapping a complete delivery transfer cannot lose the byte to EOF", () => {
-  const { pipe, reader, writer } = inheritedPipe()
-  const other = reader.forProcess(4)
-  const output = new Uint8Array(1)
-  expect(writer.tryWrite([byte])).toBe(1)
-  writer.close()
-  expect(other.tryRead([output])).toBe(again)
-  pipe.pumpRelay()
-  expect(reader.tryRead([output])).toBe(again)
-
-  // Move the byte from the later slot to the already scanned one. Both slots look empty.
-  const endpoint = interleave(reader, pipeRingOffset(other.handle()), 0, () => pipe.pumpRelay())
-  expect(endpoint.tryRead([output])).toBe(again)
-  expect(endpoint.tryRead([output])).toBe(1)
-  expect(output).toEqual(byte)
-  expectDrained(endpoint)
-})
-
 test("readiness rechecks bytes when a writer writes and closes during the first count", () => {
   const { reader, writer } = inheritedPipe()
-  const endpoint = interleave(reader, 0, PipeControl.STAGED, () => {
+  const endpoint = duringCount(reader, 1, () => {
     expect(writer.tryWrite([byte])).toBe(1)
     writer.close()
   })
-  expect(endpoint.readiness().hangup).toBe(false)
+  expect(endpoint.readiness().nbytes).toBe(1)
   expect(endpoint.readiness()).toMatchObject({ readable: true, hangup: true, nbytes: 1 })
 })
 
-test("a writer admitted after the source scan invalidates an empty read", () => {
+test("a writer admitted during the count invalidates an empty read", () => {
   const { pipe, reader, writer } = inheritedPipe()
   writer.close()
-  const endpoint = interleave(reader, 0, PipeControl.STAGED, () => {
+  const endpoint = duringCount(reader, 2, () => {
     const next = pipe.retain(4, PipeDirection.WRITE)
     expect(next.tryWrite([byte])).toBe(1)
     next.close()
   })
   const output = new Uint8Array(1)
-  expect(endpoint.tryRead([output])).toBe(again)
-  pipe.pumpRelay()
   expect(endpoint.tryRead([output])).toBe(1)
   expect(output).toEqual(byte)
   expectDrained(endpoint)

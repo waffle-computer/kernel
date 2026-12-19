@@ -34,19 +34,18 @@ async function waitForSweep(reader: PipeEndpoint) {
   }
 }
 
-for (const relay of [false, true]) {
+for (const sharedReader of [false, true]) {
   for (const exitFirst of [false, true]) {
-    test(`${relay ? "relay" : "direct"} pipe sweeps when exit proof comes ${exitFirst ? "before" : "after"} registry revocation`, async () => {
+    test(`${sharedReader ? "shared" : "direct"} pipe sweeps when exit proof comes ${exitFirst ? "before" : "after"} registry revocation`, async () => {
       const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
       for (const pid of [1, 2, 3, 4]) registry.registerProcess(pid)
-      const pipe = new PipeController({ registry, maxWriters: 1, relay: "manual" })
+      const pipe = new PipeController({ registry, maxWriters: 1 })
       const reader = pipe.retain(1, "read")
       const writer = pipe.retain(2, "write")
-      if (relay) pipe.retain(3, "read")
+      if (sharedReader) pipe.retain(3, "read")
       const pipes = new WorkerPipeBroker()
       pipes.attach(reader.handle())
       try {
-        expect(pipe.mode).toBe(relay ? "relay" : "direct")
         await killPipeWorker(pipes, writer, (imageId) => {
           expect(Number(epoch(writer) & BigInt(EPOCH_WRITING))).toBe(EPOCH_WRITING)
           expect(pipe.acknowledgeWorkerStopped(imageId + 1)).toBe(false)
@@ -72,11 +71,11 @@ for (const relay of [false, true]) {
 }
 
 test("a live sibling can write with a pending sweep and stale proof cannot clear its successor", async () => {
-  const pipe = new PipeController({ maxWriters: 1, relay: "manual" })
+  const pipe = new PipeController({ maxWriters: 1 })
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
   const other = sibling(writer)
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipes = new WorkerPipeBroker()
   pipes.attach(reader.handle())
   const bytes = Uint8Array.of(10, 11, 12)
   const out = new Uint8Array(bytes.length)
@@ -107,9 +106,9 @@ test("a live sibling can write with a pending sweep and stale proof cannot clear
 }, 15000)
 
 test("twenty proven writer deaths return all sixteen default slots and their mapped pages", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipes = new WorkerPipeBroker()
   pipes.attach(reader.handle())
   try {
     for (let pid = 2; pid < 22; pid++) {
@@ -130,10 +129,10 @@ test("twenty proven writer deaths return all sixteen default slots and their map
 }, 30000)
 
 test("sweeping a borrowed record page preserves the committed prefix", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipes = new WorkerPipeBroker()
   pipes.attach(reader.handle())
   try {
     // Fill the two private record pages. The interrupted write borrows the third.

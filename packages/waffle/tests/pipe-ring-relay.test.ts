@@ -313,7 +313,7 @@ test("failed page answers refuse FIFO creation and let a later hold remap the sa
 })
 
 test("idle pipe watch/unwatch 100 times leaves zero parked Atomics.waitAsync waiters and zero mappings", async () => {
-  const controller = new PipeController({ capacity: 64, relay: "manual" })
+  const controller = new PipeController({ capacity: 64 })
   const handle = controller.sharedHandle()
   const page = rootCheckingSource(handle)
   const relay = new PipeRingRelay(page.source)
@@ -365,7 +365,7 @@ function withHangCap<T>(promise: Promise<T>, label: string, ms = 5_000): Promise
 
 test("unrelated notification on a shared wake word causes zero feedback wakes; a real write wakes with POLLIN", async () => {
   const sharedWake = new Int32Array(new SharedArrayBuffer(4))
-  const controller = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
+  const controller = new PipeController({ capacity: 64, wake: sharedWake })
   const handle = controller.sharedHandle()
   const page = rootCheckingSource(handle)
   const relay = new PipeRingRelay(page.source)
@@ -436,8 +436,8 @@ test("unrelated notification on a shared wake word causes zero feedback wakes; a
 
 test("shared WakePump does not sleep through a concurrent write arriving during another subscriber's callback", async () => {
   const sharedWake = new Int32Array(new SharedArrayBuffer(4))
-  const ctrlA = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
-  const ctrlB = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
+  const ctrlA = new PipeController({ capacity: 64, wake: sharedWake })
+  const ctrlB = new PipeController({ capacity: 64, wake: sharedWake })
   const handleA = ctrlA.sharedHandle()
   const handleB = ctrlB.sharedHandle()
   const handles = new Map([

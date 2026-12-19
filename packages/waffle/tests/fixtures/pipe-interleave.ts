@@ -1,4 +1,5 @@
 import * as production from "../../proc/pipes.js"
+import { OWNERS_OFFSET } from "../../proc/pipe/registry.js"
 import { RING_HEADER } from "../../proc/pipe/ring.js"
 import { isolatedPipes } from "./pipes-intrinsics.ts"
 
@@ -19,11 +20,12 @@ export const PIPE_PAUSE_POINTS = [
   "sweep.entry",
   "sweep.retag",
   "scavenge.ring",
-  "relay.recover",
-  "relay.head",
-  "relay.staged",
-  "relay.deliver",
+  "renew.allocated",
+  "renew.swapped",
+  "cell.charged",
+  "cell.recycled",
   "reclaim.advanced",
+  "reclaim.bound",
   "pool.given",
 ] as const
 export type PipePausePoint = (typeof PIPE_PAUSE_POINTS)[number]
@@ -130,13 +132,13 @@ interface Kind {
   pool: production.PoolLayout
   position: (cursor: bigint) => number
 }
-/** Check a quiescent pipe (nobody paused mid-operation, relay pumped) against the page
+/** Check a quiescent pipe (nobody paused mid-operation) against the page
  * invariant: every mapped page touches its ring's unread window, except the partly used page
  * at a writer ring's own position; each page has one owner; the pools' counts and bitmaps
  * match the pages the tables reference. Returns one line per violation. */
 export function auditPipePages(handle: production.PipeEndpointHandle): string[] {
   const layout = production.pipeLayoutOf(handle)
-  const { buffer, maxWriters, maxReaders, capacity } = handle
+  const { buffer, maxWriters, capacity } = handle
   const problems: string[] = []
   const ring = (index: number) =>
     production.pipeRingOffset({ ...handle, mode: "write", slot: index })
@@ -161,15 +163,11 @@ export function auditPipePages(handle: production.PipeEndpointHandle): string[] 
       position: (cursor) => (halves(cursor)[1] >>> 2) & RECORD_MASK,
     },
   ]
-  // The relay keeps at most one delivery outstanding; every other delivery ring is retired.
-  const delivering = new Set<number>()
   for (const kind of kinds) {
     const audit = new KindAudit(kind, problems)
-    for (let index = 0; index < maxWriters + maxReaders; index++) {
+    for (let index = 0; index < maxWriters; index++) {
       const cursor = (at: number) => ringCursor(handle, ring(index), at)
-      const writer = index < maxWriters
-      if (audit.ring(index, writer, kind.position(cursor(16)), kind.position(cursor(8))) && !writer)
-        delivering.add(index)
+      audit.ring(index, kind.position(cursor(16)), kind.position(cursor(8)))
     }
     const used = new Int32Array(buffer, kind.pool.control, 1)[0]!
     const bits = new Int32Array(buffer, kind.pool.control + 4, Math.ceil(kind.pool.shared / 32))
@@ -186,8 +184,6 @@ export function auditPipePages(handle: production.PipeEndpointHandle): string[] 
     }
     if (used !== mapped) problems.push(`${kind.name} pool counts ${used} used, ${mapped} mapped`)
   }
-  if (delivering.size > 1)
-    problems.push(`delivery rings ${Array.from(delivering).join(", ")} all hold pages`)
   return problems
 }
 /** A ring's cursor at header offset 8 (published) or 16 (consumed): its local copy, or the
@@ -195,10 +191,9 @@ export function auditPipePages(handle: production.PipeEndpointHandle): string[] 
 function ringCursor(handle: production.PipeEndpointHandle, ring: number, at: number): bigint {
   const local = new BigInt64Array(handle.buffer, ring + at, 1)[0]!
   const registry = handle.registry
-  if (!registry) return local
   const word = new Int32Array(handle.buffer, ring + 24 + (at === 8 ? 0 : 4), 1)[0]!
   if (word <= 0) return local
-  const cells = 16 + registry.processCapacity * 8
+  const cells = OWNERS_OFFSET + registry.processCapacity * 8
   return new BigInt64Array(registry.buffer, cells + ((word - 1) & 0xffff) * 16 + 8, 1)[0]!
 }
 /** One page kind's audit across every ring of a pipe. */
@@ -220,27 +215,23 @@ class KindAudit {
   owns(id: number): boolean {
     return this.owners.has(id)
   }
-  /** Audit one ring's entries; returns whether it maps any page. */
-  ring(index: number, writer: boolean, consumed: number, published: number): boolean {
+  ring(index: number, consumed: number, published: number): void {
     const entries = this.kind.entries(index)
-    let mapped = false
     for (let page = 0; page < entries.length; page++) {
       const [id, tag] = halves(Atomics.load(entries, page))
       if (!id) continue
-      mapped = true
       const where = `ring ${index} ${this.kind.name} page ${page} (id ${id - 1}, lap ${tag})`
-      this.own(where, id - 1, index, writer)
-      const problem = this.place({ page, pages: entries.length, tag, writer, consumed, published })
+      this.own(where, id - 1, index)
+      const problem = this.place({ page, pages: entries.length, tag, consumed, published })
       if (problem) this.problems.push(`${where} ${problem}`)
     }
-    return mapped
   }
-  private own(where: string, id: number, index: number, writer: boolean): void {
+  private own(where: string, id: number, index: number): void {
     if (this.owners.has(id))
       this.problems.push(`${where} also mapped by ring ${this.owners.get(id)}`)
     this.owners.set(id, index)
     const reserved = id - this.kind.pool.shared
-    if (reserved >= 0 && (!writer || reserved >> 1 !== index))
+    if (reserved >= 0 && reserved >> 1 !== index)
       this.problems.push(`${where} is another slot's reserved page`)
   }
   /** Why this entry may not be mapped where it is, or undefined if it may. */
@@ -248,11 +239,10 @@ class KindAudit {
     page: number
     pages: number
     tag: number
-    writer: boolean
     consumed: number
     published: number
   }): string | undefined {
-    const { page, pages, tag, writer, consumed, published } = entry
+    const { page, pages, tag, consumed, published } = entry
     const unit = this.kind.unit
     const base = this.wrap(consumed - (consumed % unit))
     const window = consumed === published ? 0 : this.wrap(published - base)
@@ -264,7 +254,6 @@ class KindAudit {
       return `holds unread data under lap ${expected}`
     }
     const idle =
-      writer &&
       published % unit !== 0 &&
       page === Math.floor(published / unit) % pages &&
       tag === this.lap(published)
@@ -272,10 +261,27 @@ class KindAudit {
   }
 }
 
+interface ReadResult {
+  bytes: Uint8Array
+  committed: boolean
+  count: number
+}
+
 /** Tracks every writer's stream. Each byte names its writer (top two bits) and that writer's
  * byte counter (low six), so `take` proves a read holds each writer's bytes in order, and
  * `pending` counts committed bytes nobody has read. */
 export class PipeStreams {
+  private current?: ReadResult
+  private readonly commits: ReadResult[] = []
+
+  /** A competing read may return before a paused reader that committed first.
+   * All records of one call are consecutive, so its first CAS orders its whole result. */
+  committed(): void {
+    if (!this.current || this.current.committed) return
+    this.current.committed = true
+    this.commits.push(this.current)
+  }
+
   readonly written = [0, 0, 0, 0]
   readonly read = [0, 0, 0, 0]
   /** Write `length` bytes as `writer`; a missing endpoint counts as closed (EBADF). */
@@ -290,17 +296,29 @@ export class PipeStreams {
   }
   take(endpoint: Endpoint | undefined, length: number): number {
     if (!endpoint) return -8
-    const buffer = new Uint8Array(length)
-    const count = endpoint.tryRead([buffer])
-    if (count <= 0) return count
-    for (const byte of buffer.subarray(0, count)) {
+    const outer = this.current
+    const bytes = new Uint8Array(length)
+    const call = { bytes, committed: false, count: 0 }
+    this.current = call
+    const count = endpoint.tryRead([bytes])
+    this.current = outer
+    if (call.committed !== count > 0) throw new Error("read count disagrees with commit")
+    call.count = count
+    if (!outer) this.checkReads()
+    return count
+  }
+  private checkReads(): void {
+    for (const { bytes, count } of this.commits) this.check(bytes.subarray(0, count))
+    this.commits.length = 0
+  }
+  private check(bytes: Uint8Array): void {
+    for (const byte of bytes) {
       const writer = byte >> 6
       const expected = (writer << 6) | (this.read[writer]! & 63)
       if (byte !== expected)
         throw new Error(`writer ${writer} byte ${this.read[writer]!} is ${byte}`)
       this.read[writer]!++
     }
-    return count
   }
   get pending(): number {
     return this.written.reduce((total, count, writer) => total + count - this.read[writer]!, 0)

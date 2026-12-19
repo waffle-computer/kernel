@@ -1,5 +1,6 @@
 import {
   BigInt64ArrayConstructor,
+  isInstance,
   Int32ArrayConstructor,
   mathCeil,
   mathMin,
@@ -7,7 +8,6 @@ import {
   Uint8ArrayConstructor,
   Uint32ArrayConstructor,
   atomicsAdd,
-  atomicsAnd,
   atomicsCompareExchange,
   atomicsLoad,
   atomicsOr,
@@ -20,9 +20,10 @@ import {
   typedArrayFill,
   typedArrayLength,
 } from "../intrinsics.ts"
+import { ProcessError } from "../types.js"
 import type { PipeEndpointHandle, PipeOptions, PipeSharedHandle } from "./handles.js"
 import { PipeDirection } from "../../core/slot-kind.js"
-import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs, allocatePipeBuffer } from "./control.js"
+import { PipeErrno, RingRefs, allocatePipeBuffer } from "./control.js"
 import {
   ALLOCATED,
   HIGH,
@@ -39,18 +40,18 @@ import {
 import { BUFFER_USE_AT } from "./reuse.js"
 import { CELL_INDEX, CELL_TAG_SHIFT, CellWord, type PipePublicationRegistry } from "./registry.js"
 
-// Pipe control words (0-23), write sequence (24), source selection (32), relay handoff
-// generation (40), layout word (44), writer mask (48) and which pipe the buffer serves
+// Pipe control words (0-23), write sequence (24), source selection (32), short-read
+// counter (40), layout word (44), writer mask (48) and which pipe the buffer serves
 // (52, see reuse.ts).
 export const WRITER_MASK_AT = 48
 export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 9
+const PIPE_LAYOUT_VERSION = 10
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
-export const RING_HEADER = 56
-export const RING_EPOCH_AT = 48
+export const RING_HEADER = 48
+export const RING_EPOCH_AT = 40
 // A single CAS fences both the incarnation and the image whose sections can be recovered.
 // Low half: anonymous sections, contention, producer, incarnation and pending sweep.
 export const OTHER_SECTION_MASK = 0x3f
@@ -125,8 +126,6 @@ const RESERVED_PAGES = 2
 /** Bytes of one page map's reserved-page hints. A ring has two maps: payload and records. */
 const HINT_BYTES = RESERVED_PAGES * Int32ArrayConstructor.BYTES_PER_ELEMENT
 const PAGE_MAPS = 2
-/** Shared pages writers leave free, so relay deliveries always make progress. */
-const DELIVERY_RESERVE = 2
 const PAGE_IDS = 0xfffe
 function records(capacity: number): number {
   return mathMin(capacity, 1024)
@@ -174,14 +173,14 @@ function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): P
   const ringBytes = align8(
     RING_HEADER + PAGE_ENTRY_BYTES * (pages + recordPages) + PAGE_MAPS * HINT_BYTES,
   )
-  let at = HEADER + (maxWriters + maxReaders) * ringBytes
+  let at = HEADER + maxWriters * ringBytes + maxReaders * RING_HEADER
   const pool = (shared: number): PoolLayout => {
     const control = at
     at += Int32ArrayConstructor.BYTES_PER_ELEMENT * (1 + mathCeil(shared / 32))
     return { control, shared, ids: shared + RESERVED_PAGES * maxWriters, base: 0 }
   }
-  const bytePool = pool(pages + DELIVERY_RESERVE),
-    recordPool = pool(recordPages + DELIVERY_RESERVE)
+  const bytePool = pool(pages),
+    recordPool = pool(recordPages)
   if (bytePool.ids > PAGE_IDS || recordPool.ids > PAGE_IDS)
     throw new RangeError("pipe page directory limit exceeded")
   recordPool.base = align8(at)
@@ -218,8 +217,12 @@ export function resetPipeBuffer(
 ): boolean {
   const layout = pipeLayout(capacity, maxWriters, maxReaders)
   const rings = maxWriters + maxReaders
+  const offset = (slot: number) =>
+    HEADER +
+    mathMin(slot, maxWriters) * layout.ringBytes +
+    mathMax(0, slot - maxWriters) * RING_HEADER
   const epoch = (ring: number): BigInt64Array =>
-    new BigInt64ArrayConstructor(buffer, HEADER + ring * layout.ringBytes + RING_EPOCH_AT, 1)
+    new BigInt64ArrayConstructor(buffer, offset(ring) + RING_EPOCH_AT, 1)
   for (let ring = 0; ring < rings; ring++)
     if (incarnationOf(low(atomicsLoad(epoch(ring), 0))) === LAST_INCARNATION) return false
   for (let ring = 0; ring < rings; ring++) {
@@ -230,11 +233,11 @@ export function resetPipeBuffer(
   clearBytes(buffer, 0, LAYOUT_AT)
   clearBytes(buffer, WRITER_MASK_AT, BUFFER_USE_AT)
   for (let ring = 0; ring < rings; ring++) {
-    const at = HEADER + ring * layout.ringBytes
+    const at = offset(ring)
     clearBytes(buffer, at, at + RING_EPOCH_AT)
-    clearBytes(buffer, at + RING_HEADER, at + layout.ringBytes)
+    clearBytes(buffer, at + RING_HEADER, offset(ring + 1))
   }
-  clearBytes(buffer, HEADER + rings * layout.ringBytes, layout.recordPool.base)
+  clearBytes(buffer, offset(rings), layout.recordPool.base)
   return true
 }
 function clearBytes(buffer: SharedArrayBuffer, from: number, to: number): void {
@@ -272,10 +275,9 @@ export function pipeRingOffset(
   handle: Pick<PipeEndpointHandle, "capacity" | "maxWriters" | "maxReaders" | "mode" | "slot">,
 ): number {
   const layout = pipeLayout(handle.capacity, handle.maxWriters, handle.maxReaders)
-  return (
-    HEADER +
-    (handle.slot + (handle.mode === PipeDirection.READ ? handle.maxWriters : 0)) * layout.ringBytes
-  )
+  if (handle.mode === PipeDirection.READ)
+    return HEADER + handle.maxWriters * layout.ringBytes + handle.slot * RING_HEADER
+  return HEADER + handle.slot * layout.ringBytes
 }
 
 /** Test-only: the buffer layout, for audits that decode page tables directly. */
@@ -319,9 +321,9 @@ class PagePool {
   get available(): number {
     return this.shared - atomicsLoad(this.used, 0)
   }
-  /** Claim one shared page, leaving at least `floor` free. Returns its id or -1. */
-  take(floor: number): number {
-    if (!this.admit(floor) && !(this.scavenge() && this.admit(floor))) return -1
+  /** Claim one shared page, returning its id or -1. */
+  take(): number {
+    if (!this.admit() && !(this.scavenge() && this.admit())) return -1
     pipePause("pool.admitted")
     // The count admitted us, so some bit is clear or about to be cleared by a returning page.
     for (;;)
@@ -330,10 +332,10 @@ class PagePool {
         if (id >= 0) return id
       }
   }
-  private admit(floor: number): boolean {
+  private admit(): boolean {
     for (;;) {
       const used = atomicsLoad(this.used, 0)
-      if (this.shared - used <= floor) return false
+      if (used >= this.shared) return false
       if (atomicsCompareExchange(this.used, 0, used, used + 1) === used) return true
     }
   }
@@ -382,9 +384,8 @@ class PageMap {
     private readonly entries: BigInt64Array,
     private readonly hints: Int32Array,
     private readonly pool: PagePool,
-    /** First writer-reserved physical id, or -1 for a delivery ring. */
+    /** First writer-reserved physical id,. */
     private readonly reserved: number,
-    private readonly floor: number,
     private readonly unitShift: number,
     private readonly spanShift: number,
     counterBits: number,
@@ -447,7 +448,7 @@ class PageMap {
   /** The page a write ends in prefers a reserved page, so an idle writer holds no shared page. */
   private allocate(page: number, lap: number, last: boolean): boolean {
     let id = last ? this.takeReserved(page) : -1
-    if (id < 0) id = this.pool.take(this.floor)
+    if (id < 0) id = this.pool.take()
     // A failed take may have scavenged this ring's own reserved pages; look again.
     if (id < 0) id = this.takeReserved(page)
     if (id < 0) return false
@@ -455,7 +456,6 @@ class PageMap {
     return true
   }
   private takeReserved(page: number): number {
-    if (this.reserved < 0) return -1
     for (let slot = 0; slot < RESERVED_PAGES; slot++) {
       if (this.reservedBusy(slot)) continue
       atomicsStore(this.hints, slot, page + 1)
@@ -576,8 +576,8 @@ class PageMap {
     return this.pool.scavenge() && this.hasRoom()
   }
   private hasRoom(): boolean {
-    if (this.pool.available > this.floor) return true
-    return this.reserved >= 0 && (!this.reservedBusy(0) || !this.reservedBusy(1))
+    if (this.pool.available > 0) return true
+    return !this.reservedBusy(0) || !this.reservedBusy(1)
   }
   /** Whether the page at `position` stays mapped until the producer writes there: it is tagged for
    * that lap, or holds the unread unit at `consumed`. A scavenge may free any other. */
@@ -639,9 +639,6 @@ export function length(chunks: readonly Uint8Array[]): number {
   for (let index = 0; index < chunks.length; index++) total += typedArrayLength(chunks[index]!)
   return total
 }
-/** `Ring.readWhole`: the ring holds some bytes, but fewer than asked for. No errno. */
-export const HELD_LESS = -0x4000_0000
-
 /**
  * Where the last `copyInto` stopped. A read that crosses records fills the same buffers again
  * from there, so a vector of many small buffers is not walked from its start for every record.
@@ -690,8 +687,6 @@ function distance(written: bigint, read: bigint): number {
 
 /** Ring mapping word after its pipe retired: the ring's local cursors hold the frozen copy. */
 const RETIRED = -1
-/** Relay owns the local consumed cursor. A delayed direct-reader bind must lose. */
-const RELAY_LOCAL = -2
 /** Ring mapping word before any pipe cell is mapped for the cursor. */
 const UNMAPPED = 0
 /** Page-table entry and process-reservation words while nothing occupies them. */
@@ -706,18 +701,13 @@ export interface PipeRecord {
   remaining: number
 }
 
-/** Which endpoint of a ring a process binds: its publisher or its consumer. */
-export const RingBindKind = objectFreeze({ PUBLISHED: "published", CONSUMED: "consumed" } as const)
-export type RingBindKind = (typeof RingBindKind)[keyof typeof RingBindKind]
-
-export class Ring {
+/** A reader slot uses its PID cell as a close marker. Only writer slots have page maps. */
+export class PipeSlot {
   readonly refs: Int32Array
   readonly pid: Int32Array
-  /** Bytes this reader asks the relay for, `NO_DEMAND`, or a negative `answer`. */
-  readonly demand: Int32Array
   private readonly localPublished: BigInt64Array
   private readonly localConsumed: BigInt64Array
-  private readonly mapping: Int32Array
+  protected readonly mapping: Int32Array
   // Cached raw views of the mapped registry cells, keyed by mapping word (reference + 1).
   private publicationMapped = 0
   private publicationCell?: BigInt64Array
@@ -728,75 +718,20 @@ export class Ring {
   private cellWords?: Int32Array
   readonly epoch: BigInt64Array
   private readonly reservation: BigInt64Array
-  readonly capacity: number
-  private readonly recordCapacity: number
-  /** The most bytes one write puts in whole or not at all. */
-  private readonly atomicBytes: number
-  private readonly bytes: PageMap
-  private readonly records: PageMap
-  /** Writer rings keep reserved pages; delivery rings borrow shared pages only. */
-  private readonly writer: boolean
   constructor(
-    private readonly space: PipeSpace,
+    buffer: SharedArrayBuffer,
     offset: number,
-    /** Writer slot whose reserved pages this ring owns, or -1 for a delivery ring. */
-    writerSlot: number,
-    /** Wake waiting endpoints; called whenever this ring returns a page outside a read. */
-    private readonly wake: () => void,
-    private readonly registry?: PipePublicationRegistry,
+    protected readonly wake: () => void,
+    protected readonly registry: PipePublicationRegistry,
+    private readonly writer = false,
   ) {
-    const buffer = space.buffer,
-      layout = space.layout
     this.pid = new Int32ArrayConstructor(buffer, offset, 1)
     this.refs = new Int32ArrayConstructor(buffer, offset + 4, 1)
     this.localPublished = new BigInt64ArrayConstructor(buffer, offset + 8, 1)
     this.localConsumed = new BigInt64ArrayConstructor(buffer, offset + 16, 1)
     this.mapping = new Int32ArrayConstructor(buffer, offset + 24, 2)
-    this.demand = new Int32ArrayConstructor(buffer, offset + 32, 1)
     this.epoch = new BigInt64ArrayConstructor(buffer, offset + RING_EPOCH_AT, 1)
-    this.reservation = new BigInt64ArrayConstructor(buffer, offset + 40, 1)
-    this.capacity = space.capacity
-    this.recordCapacity = records(space.capacity)
-    this.atomicBytes = mathMin(PIPE_BUF, space.capacity)
-    this.writer = writerSlot >= 0
-    let at = offset + RING_HEADER
-    const table = (count: number): BigInt64Array => {
-      const entries = new BigInt64ArrayConstructor(buffer, at, count)
-      at += count * PAGE_ENTRY_BYTES
-      return entries
-    }
-    const hints = (): Int32Array => {
-      const view = new Int32ArrayConstructor(buffer, at, RESERVED_PAGES)
-      at += HINT_BYTES
-      return view
-    }
-    const byteTable = table(layout.pages),
-      recordTable = table(layout.recordPages)
-    const byteHints = hints(),
-      recordHints = hints()
-    const floor = this.writer ? DELIVERY_RESERVE : 0
-    const reserved = (pool: PoolLayout) =>
-      this.writer ? pool.shared + writerSlot * RESERVED_PAGES : -1
-    this.bytes = new PageMap(
-      byteTable,
-      byteHints,
-      space.bytePool,
-      reserved(layout.bytePool),
-      floor,
-      log2(layout.pageBytes),
-      log2(this.capacity),
-      32,
-    )
-    this.records = new PageMap(
-      recordTable,
-      recordHints,
-      space.recordPool,
-      reserved(layout.recordPool),
-      floor,
-      log2(layout.recordPage),
-      log2(this.recordCapacity),
-      29,
-    )
+    this.reservation = new BigInt64ArrayConstructor(buffer, offset + 32, 1)
   }
   get incarnation(): number {
     return incarnationOf(low(atomicsLoad(this.epoch, 0)))
@@ -823,7 +758,7 @@ export class Ring {
     }
   }
   /** Publish a wake request against the exact lock we saw. A failed CAS must resample it. */
-  private contend(epoch: bigint, lo: number, hi: number): boolean {
+  protected contend(epoch: bigint, lo: number, hi: number): boolean {
     if (lo & EPOCH_CONTENDED) return true
     return atomicsCompareExchange(this.epoch, 0, epoch, pack(lo | EPOCH_CONTENDED, hi)) === epoch
   }
@@ -849,7 +784,7 @@ export class Ring {
   leave(mode: HeldSection): void {
     this.releaseSection(mode, false)
   }
-  private leaveWrite(mode: HeldSection): void {
+  protected leaveWrite(mode: HeldSection): void {
     this.releaseSection(mode, true)
   }
   private releaseSection(mode: HeldSection, writing: boolean): void {
@@ -914,7 +849,7 @@ export class Ring {
     return atomicsLoad(this.reservation, 0) === ABANDONED_RESERVATION
   }
   /** Called only after the exact reserving image's native stop has returned. */
-  recoverReservation(owner: number, reader: boolean): boolean {
+  recoverReservation(owner: number): boolean {
     const reservation = atomicsLoad(this.reservation, 0)
     if (high(reservation) !== owner) return false
     if (this.owner >= 0) {
@@ -927,43 +862,45 @@ export class Ring {
     )
       return false
     // Keep any committed bytes and mappings. An interrupted reopen may still hold an old pin.
-    this.freezeWriter()
-    if (reader) this.freezeReader()
     atomicsStore(this.refs, 0, RingRefs.FROZEN)
+    this.freezeOwner()
     atomicsStore(this.pid, 0, RECLAIMING)
     return true
   }
-  reopen(pid: number, kind: RingBindKind): void {
-    const at = kind === RingBindKind.PUBLISHED ? 0 : 1
-    if (this.registry && atomicsLoad(this.mapping, at) === RETIRED)
-      throw new Error("pipe endpoint is closed")
-    const local = at ? this.localConsumed : this.localPublished
-    const value = this.load(at) & ~(STOP | ALLOCATED)
-    atomicsStore(local, 0, value)
-    if (!this.registry) return
+  /** Only the slot reservation changes a publication or close marker. Preserve
+   * the writer's committed position and leave an existing consumption cell in place. */
+  bind(pid: number): void {
+    const old = atomicsLoad(this.mapping, 0)
+    if (old === RETIRED) throw new Error("pipe endpoint is closed")
+    const value = this.load(0) & ~(STOP | ALLOCATED)
     const ref = this.registry.allocate(pid)
-    atomicsOr(this.registry.canonical(ref), 0, value)
-    // The slot's advanced incarnation fences its own operations; other parties holding the
-    // old cell keep it until they drop it, so it is never reused under them.
-    for (;;) {
-      const old = atomicsLoad(this.mapping, at)
-      if (old === RETIRED) {
-        this.registry.leave(ref)
+    try {
+      atomicsOr(this.registry.canonical(ref), 0, value)
+      if (this.writer && atomicsLoad(this.mapping, CONSUMED_CURSOR) === UNMAPPED)
+        this.bindConsumption()
+      if (atomicsCompareExchange(this.mapping, 0, old, ref + 1) !== old)
         throw new Error("pipe endpoint is closed")
-      }
-      if (atomicsCompareExchange(this.mapping, at, old, ref + 1) !== old) continue
-      this.drop(old)
-      return
+    } catch (error) {
+      this.registry.leave(ref)
+      throw error
     }
+    this.drop(old)
+  }
+  private bindConsumption(): void {
+    const ref = this.registry.allocateConsumption(false)
+    const seen = atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, UNMAPPED, ref + 1)
+    if (seen === UNMAPPED) return
+    this.registry.leave(ref)
+    throw new Error("pipe endpoint is closed")
   }
   /** Map a registry cell: its cursor, and cell words that reach it. */
   private mapCell(ref: number): BigInt64Array {
-    const cell = this.registry!.canonical(ref)
-    this.cellWords = this.registry!.cellWords(ref & CELL_INDEX)
+    const cell = this.registry.canonical(ref)
+    this.cellWords = this.registry.cellWords(ref & CELL_INDEX)
     return cell
   }
   /** Raw cursor for a mapping word from `hold`: the registry cell, or the local cursor. */
-  private cursor(at: 0 | 1, mapped: number): BigInt64Array {
+  protected cursor(at: 0 | 1, mapped: number): BigInt64Array {
     if (mapped <= 0) return at ? this.localConsumed : this.localPublished
     if (at === 0) {
       if (this.publicationMapped !== mapped) {
@@ -999,57 +936,32 @@ export class Ring {
     }
   }
   /** Hold the mapped cell across a mutation. Returns the mapping word for cursor/drop. */
-  private hold(at: 0 | 1): number {
+  protected hold(at: 0 | 1): number {
     for (;;) {
       const mapped = atomicsLoad(this.mapping, at)
-      if (mapped <= 0 || this.registry!.enter(mapped - 1)) return mapped
+      if (mapped <= 0 || this.registry.enter(mapped - 1)) return mapped
       if (atomicsLoad(this.mapping, at) === mapped) return RETIRED
     }
   }
-  private drop(mapped: number): void {
-    if (mapped > 0) this.registry!.leave(mapped - 1)
+  protected drop(mapped: number): void {
+    if (mapped > 0) this.registry.leave(mapped - 1)
   }
-  bind(pid: number, kind: RingBindKind): void {
-    if (!this.registry) return
-    const at = kind === RingBindKind.PUBLISHED ? 0 : 1
-    if (atomicsLoad(this.mapping, at)) return
-    let ref: number
-    try {
-      ref = this.registry.allocate(pid)
-    } catch (error) {
-      if (kind === RingBindKind.CONSUMED && this.registry.isRevoked(pid)) {
-        this.freezeReader()
-        return
-      }
-      throw error
-    }
-    const local = at ? this.localConsumed : this.localPublished
-    const cell = this.registry.canonical(ref)
-    // One hold for the mapping, one for the copy after publishing it: a retiring pipe may
-    // drop the mapping's hold as soon as the mapping names this cell.
-    this.registry.enter(ref)
-    atomicsOr(cell, 0, atomicsLoad(local, 0))
-    if (atomicsCompareExchange(this.mapping, at, UNMAPPED, ref + 1) === UNMAPPED)
-      atomicsOr(cell, 0, atomicsLoad(local, 0))
-    else this.registry.leave(ref)
-    this.registry.leave(ref)
-  }
-  /** The pipe retired: keep each cursor's frozen value locally and release its cells. */
   retire(): void {
-    if (!this.registry) return
     this.retireCursor(0)
-    this.retireCursor(1)
+    if (this.writer) this.retireCursor(CONSUMED_CURSOR)
   }
-  /** Whether retirement reached this ring's consumed cursor, the last one it retires. */
   get retired(): boolean {
-    return atomicsLoad(this.mapping, CONSUMED_CURSOR) === RETIRED
+    return atomicsLoad(this.mapping, this.writer ? CONSUMED_CURSOR : 0) === RETIRED
   }
+  /** A concurrent renewal may have replaced the held cell. Freeze the replacement
+   * too before unlinking. Only the winning CAS releases the mapping hold. */
   private retireCursor(at: 0 | 1): void {
-    const local = at ? this.localConsumed : this.localPublished
     for (;;) {
-      const mapped = atomicsLoad(this.mapping, at)
+      const mapped = this.hold(at)
       if (mapped === RETIRED) return
-      atomicsStore(local, 0, this.load(at) | STOP)
+      const value = atomicsOr(this.cursor(at, mapped), 0, STOP)
+      this.drop(mapped)
+      atomicsStore(at ? this.localConsumed : this.localPublished, 0, value | STOP)
       if (atomicsCompareExchange(this.mapping, at, mapped, RETIRED) !== mapped) continue
       this.drop(mapped)
       return
@@ -1064,9 +976,72 @@ export class Ring {
   get closed(): boolean {
     return stopped(this.load(0))
   }
-  get available(): number {
-    const consumed = this.load(1)
-    return mathMin(this.capacity, distance(this.load(0), consumed))
+  protected freeze(at: 0 | 1): void {
+    const mapped = this.hold(at)
+    atomicsOr(this.cursor(at, mapped), 0, STOP)
+    this.drop(mapped)
+  }
+  freezeOwner(): void {
+    this.freeze(0)
+  }
+}
+
+export class Ring extends PipeSlot {
+  readonly capacity: number
+  private readonly recordCapacity: number
+  /** The most bytes one write puts in whole or not at all. */
+  private readonly atomicBytes: number
+  private readonly bytes: PageMap
+  private readonly records: PageMap
+  constructor(
+    private readonly space: PipeSpace,
+    offset: number,
+    writerSlot: number,
+    wake: () => void,
+    registry: PipePublicationRegistry,
+  ) {
+    super(space.buffer, offset, wake, registry, true)
+    const { buffer, layout } = space
+    this.capacity = space.capacity
+    this.recordCapacity = records(space.capacity)
+    this.atomicBytes = mathMin(PIPE_BUF, space.capacity)
+    let at = offset + RING_HEADER
+    const table = (count: number): BigInt64Array => {
+      const entries = new BigInt64ArrayConstructor(buffer, at, count)
+      at += count * PAGE_ENTRY_BYTES
+      return entries
+    }
+    const hints = (): Int32Array => {
+      const view = new Int32ArrayConstructor(buffer, at, RESERVED_PAGES)
+      at += HINT_BYTES
+      return view
+    }
+    const byteTable = table(layout.pages),
+      recordTable = table(layout.recordPages)
+    const byteHints = hints(),
+      recordHints = hints()
+    const reserved = (pool: PoolLayout) => pool.shared + writerSlot * RESERVED_PAGES
+    this.bytes = new PageMap(
+      byteTable,
+      byteHints,
+      space.bytePool,
+      reserved(layout.bytePool),
+      log2(layout.pageBytes),
+      log2(this.capacity),
+      32,
+    )
+    this.records = new PageMap(
+      recordTable,
+      recordHints,
+      space.recordPool,
+      reserved(layout.recordPool),
+      log2(layout.recordPage),
+      log2(this.recordCapacity),
+      29,
+    )
+  }
+  freezeConsumption(): void {
+    this.freeze(CONSUMED_CURSOR)
   }
   /** Whether a write of `atomicBytes` would go in now, if nobody else writes first. */
   get writable(): boolean {
@@ -1091,65 +1066,6 @@ export class Ring {
       this.bytes.canMap(low(published) + this.atomicBytes - 1, low(consumed))
     )
   }
-  private freeze(at: 0 | 1): void {
-    atomicsOr(at ? this.localConsumed : this.localPublished, 0, STOP)
-    const mapped = this.hold(at)
-    atomicsOr(this.cursor(at, mapped), 0, STOP)
-    this.drop(mapped)
-  }
-  freezeWriter(): void {
-    this.freeze(0)
-  }
-  /**
-   * Clear the published cursor's STOP by one CAS from `stoppedAt`, the exact stopped word the
-   * caller found the ring empty against. The local copy behind a mapped cell follows the win.
-   */
-  restartWriter(stoppedAt: bigint): boolean {
-    const mapped = this.hold(0)
-    try {
-      if (mapped === RETIRED) return false
-      const cursor = this.cursor(0, mapped)
-      if (atomicsCompareExchange(cursor, 0, stoppedAt, stoppedAt & ~STOP) !== stoppedAt)
-        return false
-      if (mapped > 0) atomicsAnd(this.localPublished, 0, ~STOP)
-      return true
-    } finally {
-      this.drop(mapped)
-    }
-  }
-  freezeReader(): void {
-    this.freeze(1)
-  }
-  freezeForRelay(): void {
-    // Pin the choice of cursor before the supervisor can advance it. If a bind won,
-    // freeze its cell instead. Neither cursor can be replaced by a late bind.
-    if (this.registry) atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, UNMAPPED, RELAY_LOCAL)
-    this.freezeReader()
-  }
-  /**
-   * Ask the relay for `count` bytes, or raise an earlier ask it has not taken up. Returns whether the
-   * ask changed. A delivery that came since the caller found none answers the ask it would repeat:
-   * a second one would outlive the read and take later writes in pieces of its own size. Only a
-   * `swap` asks although a delivery is there. The look comes after the load, so an answer between
-   * the two changes the word.
-   */
-  request(count: number, swap: boolean): boolean {
-    const wanted = mathMin(count, this.capacity)
-    for (;;) {
-      const asked = atomicsLoad(this.demand, 0)
-      if (asked >= wanted || (!swap && this.available)) return false
-      if (atomicsCompareExchange(this.demand, 0, asked, wanted) === asked) return true
-    }
-  }
-  /** The relay's answer to an ask. A `count` says those bytes were all it could deliver after the
-   * last close, though the pipe holds more. */
-  answer(count: number): void {
-    atomicsStore(this.demand, 0, NO_DEMAND - count)
-  }
-  /** Whether the relay said the `held` unread bytes were all it could deliver. */
-  deliveredAll(held: number): boolean {
-    return atomicsLoad(this.demand, 0) === NO_DEMAND - held
-  }
   head(): PipeRecord | undefined {
     for (;;) {
       const consumed = this.load(1)
@@ -1172,10 +1088,6 @@ export class Ring {
       ticket: atomicsLoad(this.space.tickets, slot * RecordStride.Tickets),
     }
   }
-  /** Whether any byte of `record`, a head this view read, was consumed since. */
-  readPast(record: PipeRecord): boolean {
-    return low(this.load(1)) !== (record.end - record.remaining) >>> 0
-  }
   private recordSlot(record: number): number {
     const id = this.records.find(record)
     if (id < 0) return -1
@@ -1185,7 +1097,7 @@ export class Ring {
   write(
     chunks: readonly Uint8Array[],
     valid: () => boolean,
-    ticket: bigint | BigInt64Array,
+    sequence: BigInt64Array,
     incarnation: number,
     imageOwner = 0,
     wholes: WholeWrite = WholeWrite.ATOMIC,
@@ -1198,8 +1110,7 @@ export class Ring {
     let mapped = 0
     try {
       mapped = this.hold(0)
-      // Issue a source ticket only after ordering this PID's producers. Deliveries keep theirs.
-      if (typeof ticket !== "bigint") ticket = atomicsAdd(ticket, 0, 1n) + 1n
+      const ticket = atomicsAdd(sequence, 0, 1n) + 1n
       return this.writeEntered(chunks, valid, ticket, wholes, this.cursor(0, mapped))
     } finally {
       this.drop(mapped)
@@ -1232,7 +1143,7 @@ export class Ring {
     if (usedRecords >= this.recordCapacity || (whole && free < requested)) return -PipeErrno.AGAIN
     pipePause("write.loaded")
     let idle = false
-    if (!usedRecords && free === this.capacity && this.writer) {
+    if (!usedRecords && free === this.capacity) {
       idle = this.bytes.releaseIdle(position, true)
       idle = this.records.releaseIdle(record, true) || idle
     }
@@ -1268,25 +1179,8 @@ export class Ring {
     if (this.sweep(true)) this.wake()
     return 0
   }
-  /** A closed writer ring's fenced sweep, for the relay once it has read the ring empty: the
-   * section keeps a reopen from starting, and a closed ring admits no write. */
-  sweepEnded(imageOwner: number): void {
-    if (!this.closed) return
-    const section = this.enter(this.incarnation, imageOwner)
-    if (section === Section.NONE) return
-    try {
-      // A reopen past its advance is not kept out: it has the slot until it stores its pid. One
-      // that died there never stores it, and then nobody else can have the slot.
-      if (this.owner <= RING_UNOWNED && !this.abandoned) return
-      if (!this.closed || this.available || low(atomicsLoad(this.epoch, 0)) & EPOCH_WRITING) return
-      if (this.sweep(true)) this.wake()
-    } finally {
-      this.leave(section)
-    }
-  }
   /** Return every page outside this ring's unread window. `fenced` asserts that no producer
-   * can write the ring now: its own producer calling, the relay on a delivery ring it is
-   * recovering, or a slot reclaim that advanced the incarnation. Returns whether it freed;
+   * can write the ring now: its own producer calling or a slot reclaim that advanced the incarnation. Returns whether it freed;
    * the caller wakes waiters. */
   sweep(fenced: boolean): boolean {
     // Published first: a consumer cursor read after it never passes it.
@@ -1337,64 +1231,60 @@ export class Ring {
    */
   read(
     chunks: readonly Uint8Array[],
-    supervisor = false,
-    expected?: PipeRecord,
-    filled = 0,
-    wanted = length(chunks),
-  ): number {
-    // Hold the consumed cell from its load to the consuming CAS.
-    const mapped = this.hold(1)
-    try {
-      const cursor = this.cursor(1, mapped)
-      if (!expected) return this.readHead(chunks, wanted, supervisor, cursor)
-      const consumed = atomicsLoad(cursor, 0)
-      return this.readHeld(chunks, wanted, supervisor, cursor, consumed, expected, filled)
-    } finally {
-      this.drop(mapped)
-    }
-  }
-  /**
-   * `read` without a record in mind, or `HELD_LESS` if it would return fewer than `least` bytes.
-   * `wanted` is the length of `chunks`.
-   */
-  readWhole(chunks: readonly Uint8Array[], wanted: number, least: number): number {
-    const mapped = this.hold(1)
-    try {
-      return this.readHead(chunks, wanted, false, this.cursor(1, mapped), least)
-    } finally {
-      this.drop(mapped)
-    }
-  }
-  /** Read whatever record is at the head, again if another consumer was faster. */
-  private readHead(
-    chunks: readonly Uint8Array[],
+    reader: { readonly live: boolean },
+    expected: PipeRecord,
+    filled: number,
     wanted: number,
-    supervisor: boolean,
-    cursor: BigInt64Array,
-    least = 0,
   ): number {
     for (;;) {
-      const consumed = atomicsLoad(cursor, 0)
-      const count = this.readHeld(chunks, wanted, supervisor, cursor, consumed, undefined, 0, least)
-      if (count !== -PipeErrno.AGAIN || atomicsLoad(cursor, 0) === consumed) return count
+      const mapped = this.hold(CONSUMED_CURSOR)
+      let consumed: bigint
+      try {
+        const cursor = this.cursor(CONSUMED_CURSOR, mapped)
+        consumed = atomicsLoad(cursor, 0)
+        // Recheck after every load, including a successor a killer's scan missed.
+        if (!reader.live || mapped <= UNMAPPED) return -PipeErrno.BADF
+        if (!stopped(consumed))
+          return this.readHeld(chunks, wanted, cursor, consumed, expected, filled)
+      } finally {
+        this.drop(mapped)
+      }
+      if (!this.renew(mapped, consumed, reader))
+        return reader.live ? -PipeErrno.NFILE : -PipeErrno.BADF
     }
+  }
+  /** Renew exactly the frozen snapshot. A scan may stop the candidate even
+   * before the swap, so merge the position with OR and always load again. */
+  private renew(mapped: number, consumed: bigint, reader: { readonly live: boolean }): boolean {
+    let ref: number
+    try {
+      ref = this.registry.allocateConsumption(true)
+    } catch (error) {
+      if (!isInstance(error, ProcessError) || error.errno !== PipeErrno.NFILE) throw error
+      return reader.live && atomicsLoad(this.mapping, CONSUMED_CURSOR) !== mapped
+    }
+    pipePause("renew.allocated")
+    atomicsOr(this.registry.canonical(ref), 0, consumed & ~STOP)
+    const previous = atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, mapped, ref + 1)
+    if (previous === mapped) {
+      pipePause("renew.swapped")
+      this.drop(mapped)
+    } else this.registry.leave(ref)
+    return true
   }
   private readHeld(
     chunks: readonly Uint8Array[],
     wanted: number,
-    supervisor: boolean,
     consumption: BigInt64Array,
     consumed: bigint,
-    expected: PipeRecord | undefined,
+    expected: PipeRecord,
     filled: number,
-    least = 0,
   ): number {
     const consumedWords = splitWord(consumed)
     const position = consumedWords[LOW]!,
       flags = consumedWords[HIGH]!
-    if (!supervisor && flags & 1) return -PipeErrno.AGAIN
     const record = (flags >>> 2) & RECORD_MASK
-    if (expected && record !== expected.index) return -PipeErrno.AGAIN
+    if (record !== expected.index) return -PipeErrno.AGAIN
     const publishedWords = splitWord(this.load(0))
     const written = publishedWords[LOW]!,
       writtenFlags = publishedWords[HIGH]!
@@ -1404,11 +1294,10 @@ export class Ring {
     if (slot < 0) return -PipeErrno.AGAIN
     const remaining =
       (this.space.ends[slot * RecordStride.Words + RecordWord.End]! - position) >>> 0
-    if (filled && remaining !== expected!.remaining) return -PipeErrno.AGAIN
+    if (filled && remaining !== expected.remaining) return -PipeErrno.AGAIN
     // A stale view can read a reused record; clamp so it never copies past committed bytes.
     const count = mathMin(wanted - filled, remaining, (written - position) >>> 0)
     if (!count) return -PipeErrno.AGAIN
-    if (count < least) return HELD_LESS
     pipePause("read.loaded")
     // Copy before the CAS: a consumer that loses the race must leave the caller's buffer alone.
     const copy = scratchFor(count)
@@ -1424,8 +1313,6 @@ export class Ring {
     this.bytes.release(position, count)
     if (complete) this.records.release(record, 1)
     copyInto(chunks, filled, copy, count)
-    // Only a read pinned to a record goes on to another one.
-    if (!expected) endScatter()
     return count
   }
 }

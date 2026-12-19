@@ -15,8 +15,6 @@ export interface PipeOptions extends BootstrapClaimed {
   maxReaders?: number
   /** Share this word across a process service so one poll can wait on unrelated descriptors. */
   wake?: Int32Array
-  /** Worker-created pipes leave relay ownership to the supervisor. */
-  relay?: "auto" | "manual"
   /** Service-wide canonical cursors let an authorized killer revoke unknown descendant pipes. */
   registry?: PipePublicationRegistry
   /** Supervisor lifecycle callback after every reference/reservation is gone. */
@@ -36,15 +34,6 @@ export interface PipeOptions extends BootstrapClaimed {
    * no ring and release their own references on close.
    */
   realmLocal?: boolean
-  /** How an automatic relay yields one task after its own progress. Defaults to
-   * setTimeout(0), which browsers clamp to 4 ms when nested; page relays pass a
-   * message-channel yield so a pipeline is not paced at 4 ms per write. */
-  relayYield?: () => Promise<void>
-  /**
-   * Writers may return after every writer has closed, as on a FIFO: the relay restarts a held
-   * reader's stopped delivery when one does. Without it, a stopped delivery is final.
-   */
-  reopenable?: boolean
 }
 /** Structured-cloneable capability. Transfer preserves one reference; forProcess/duplicate
  * reserve new references. Slot incarnations fence supported operations after reuse.
@@ -66,7 +55,7 @@ export interface PipeEndpointHandle extends BootstrapClaimed {
   fdflags: SharedArrayBuffer
   /** Stable open-description id minted once per new `fdflags` cell and preserved on transfer. */
   descriptionId?: string
-  registry?: PipePublicationRegistryHandle
+  registry: PipePublicationRegistryHandle
   /** Which of the buffer's pipes this is: a program uses the buffer of a closed pipe again. */
   use: number
 }

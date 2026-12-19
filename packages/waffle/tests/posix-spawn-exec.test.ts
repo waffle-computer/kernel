@@ -521,7 +521,6 @@ describe("S1c exact-table staging, preopen compaction, signals, and rollback", (
       const pipeA = new PipeController({
         capacity: 4096,
         registry: h.pipeRegistry,
-        relay: "manual",
       })
       const readAEnd = pipeA.retain(h.rootTransport.pid, "read")
       const writeAEnd = pipeA.retain(h.rootTransport.pid, "write")
@@ -532,7 +531,6 @@ describe("S1c exact-table staging, preopen compaction, signals, and rollback", (
       const pipeB = new PipeController({
         capacity: 4096,
         registry: h.pipeRegistry,
-        relay: "manual",
       })
       const readBEnd = pipeB.retain(h.rootTransport.pid, "read")
       const writeBEnd = pipeB.retain(h.rootTransport.pid, "write")
@@ -2206,7 +2204,6 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
       const pipe = new PipeController({
         capacity: 4096,
         registry: h.pipeRegistry,
-        relay: "manual",
       })
       const pipeRead = pipe.retain(h.rootTransport.pid, "read")
       const pipeWrite = pipe.retain(h.rootTransport.pid, "write")
@@ -3033,7 +3030,6 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
       const pipe = new PipeController({
         capacity: 4096,
         registry: h.pipeRegistry,
-        relay: "manual",
       })
       const pipeRead = pipe.retain(h.rootTransport.pid, "read")
       const pipeWrite = pipe.retain(h.rootTransport.pid, "write")

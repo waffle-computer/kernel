@@ -14,15 +14,12 @@ import { WRITER_MASK_AT, endScatter, type PipeRecord, type Ring } from "./ring.j
 const SEQUENCE_AT = 24
 const SELECTION_AT = 32
 // The selection word: bits 0 to 16 hold a writer slot + 1 and bits 17 to 45 that ring's record
-// index, which together pin one record. Bit 62 says the relay reads.
+// index, which together pin one record.
 const SLOT_MASK = 0x1ffff
 const RECORD_SHIFT = 17
 const RECORD_LOW_BITS = 15
 const RECORD_LOW_MASK = (1 << RECORD_LOW_BITS) - 1
 const RECORD_HIGH_MASK = RECORD_MASK >>> RECORD_LOW_BITS
-const RELAY_HIGH = 1 << 30
-const RELAY = 1n << 62n
-
 const WRITER_MASK_BITS = 31
 const WRITER_MASK_OVERFLOW = 1 << WRITER_MASK_BITS
 
@@ -58,22 +55,13 @@ export class PipeSources {
    * is taken before its bytes can be read, so the ticket count would announce them too early.
    */
   published = 0
-  /** `relayed` runs when a direct read finds that the pipe switched to the relay. */
   constructor(
     buffer: SharedArrayBuffer,
     private readonly writers: readonly Ring[],
-    private readonly relayed: () => void,
   ) {
     this.sequence = new BigInt64ArrayConstructor(buffer, SEQUENCE_AT, 1)
     this.selection = new BigInt64ArrayConstructor(buffer, SELECTION_AT, 1)
     this.writerMask = new Int32ArrayConstructor(buffer, WRITER_MASK_AT, 1)
-  }
-  /** Whether the pipe switched to the relay, perhaps by a reader that stopped halfway. */
-  get relaying(): boolean {
-    return (high(atomicsLoad(this.selection, 0)) & RELAY_HIGH) !== 0
-  }
-  startRelaying(): void {
-    atomicsOr(this.selection, 0, RELAY)
   }
   /** A writer slot is in use from now on. */
   admitWriter(slot: number): void {
@@ -104,59 +92,45 @@ export class PipeSources {
    * because another one was faster tries again, since an edge-triggered watch reports the bytes
    * that are left only once. `wanted` is the length of `chunks`.
    */
-  take(chunks: readonly Uint8Array[], wanted: number, supervisor: boolean): number {
-    for (;;) {
-      const source = this.pin(supervisor)
-      if (!source) return -PipeErrno.AGAIN
-      const taken = this.takeFrom(source, chunks, wanted, supervisor)
-      if (taken > 0 || !source.ring.readPast(source.record)) return taken
-    }
-  }
-  /** `take`, from the record `pin` returned on. */
-  takeFrom(
-    first: PipeSource,
-    chunks: readonly Uint8Array[],
-    wanted: number,
-    supervisor: boolean,
-  ): number {
-    let source: PipeSource | undefined = first
+  take(chunks: readonly Uint8Array[], wanted: number, reader: { readonly live: boolean }): number {
+    let source = this.pin()
+    if (!source) return -PipeErrno.AGAIN
     let taken = 0
-    while (source) {
-      const count: number = source.ring.read(chunks, supervisor, source.record, taken, wanted)
-      if (count <= 0) break
-      taken += count
-      if (taken === wanted || count !== source.record.remaining || this.isNewest(source)) break
-      source = this.pinOldest(source.pin, atomicsLoad(this.sequence, 0))
+    try {
+      while (source) {
+        const count = source.ring.read(chunks, reader, source.record, taken, wanted)
+        if (count <= 0) return taken || count
+        taken += count
+        if (taken === wanted || count !== source.record.remaining || this.isNewest(source)) break
+        source = this.pinOldest(source.pin, atomicsLoad(this.sequence, 0))
+      }
+      return taken
+    } finally {
+      endScatter()
     }
-    endScatter()
-    return taken || -PipeErrno.AGAIN
   }
   /**
    * Nothing was written after `source`, so it is all the writer rings hold. A ticket is issued
    * before its record is published, so this holds only while one writer slot was ever used: that
    * ring's writes are serialized, so no older ticket can still be on its way.
    */
-  isNewest(source: PipeSource): boolean {
+  private isNewest(source: PipeSource): boolean {
     if (source.record.ticket !== atomicsLoad(this.sequence, 0)) return false
     const mask = atomicsLoad(this.writerMask, 0)
     return mask !== WRITER_MASK_OVERFLOW && mask !== 0 && (mask & (mask - 1)) === 0
   }
   /** Pin the oldest record, or return the one pinned already. */
-  pin(supervisor: boolean): PipeSource | undefined {
+  private pin(): PipeSource | undefined {
     for (;;) {
       const selection = atomicsLoad(this.selection, 0)
-      const source = this.pinFrom(selection, supervisor)
+      const source = this.pinFrom(selection)
       // Nothing found, though another reader moved the word meanwhile: look from where it is now.
       if (source || atomicsLoad(this.selection, 0) === selection) return source
     }
   }
-  private pinFrom(selection: bigint, supervisor: boolean): PipeSource | undefined {
+  private pinFrom(selection: bigint): PipeSource | undefined {
     const selectionLow = low(selection),
       selectionHigh = high(selection)
-    if (!supervisor && selectionHigh & RELAY_HIGH) {
-      this.relayed()
-      return undefined
-    }
     const ceiling = atomicsLoad(this.sequence, 0)
     const slot = selectionLow & SLOT_MASK
     if (!slot) return this.pinOldest(selection, ceiling)
@@ -200,7 +174,7 @@ export class PipeSources {
     if (!chosen || !chosenRecord) return undefined
     const pin = pack(
       (chosenIndex + 1) | ((chosenRecord.index & RECORD_LOW_MASK) << RECORD_SHIFT),
-      (chosenRecord.index >>> RECORD_LOW_BITS) | (high(selection) & RELAY_HIGH),
+      chosenRecord.index >>> RECORD_LOW_BITS,
     )
     if (atomicsCompareExchange(this.selection, 0, selection, pin) !== selection) return undefined
     return { ring: chosen, record: chosenRecord, pin }

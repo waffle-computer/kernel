@@ -1,3 +1,4 @@
+import { OWNERS_OFFSET } from "../proc/pipe/registry.js"
 import { RING_EPOCH_AT } from "../proc/pipe/ring.js"
 import { expect, test } from "bun:test"
 import * as production from "../proc/pipes.js"
@@ -25,7 +26,6 @@ function tinyPipe(pipes: Pipes, registry: Registry) {
     capacity: 8,
     maxWriters: 1,
     maxReaders: 1,
-    relay: "manual",
   })
 }
 
@@ -72,6 +72,7 @@ test("an allocator that stops while growing the registry leaves kills and collec
   expect(() => registry.revoke(2)).not.toThrow()
   expect(() => registry.collectProcess(2)).not.toThrow()
   expect(registry.cellsInUse).toBe(4)
+  expect(registry.charges).toBe(4)
   expect(registry.processCount).toBe(2)
   expect(registry.allocate(1) & 0xffff).toBe(4)
 })
@@ -103,7 +104,7 @@ test("a Worker that stops while retiring a pipe leaves the rest of its retiremen
   }
   expect(() => guestReader.close()).toThrow(died)
   expect(dead).toBe(true)
-  expect(registry.cellsInUse).toBe(4)
+  expect(registry.cellsInUse).toBe(3)
   // The page's next look at the pipe finishes the retirement.
   expect(pipe.closed).toBe(true)
   expect(registry.cellsInUse).toBe(0)
@@ -146,7 +147,7 @@ test("an unheld cursor load rejects a cell reused between its mapping and cursor
 
 /** Set a cell's hold count to its limit; returns a function restoring the original word. */
 function saturate(registry: Registry, index: number, processes: number): () => void {
-  const epochs = new Int32Array(registry.handle().buffer, 16 + processes * 8)
+  const epochs = new Int32Array(registry.handle().buffer, OWNERS_OFFSET + processes * 8)
   const original = Atomics.load(epochs, index * 4)
   Atomics.store(epochs, index * 4, original | 0xffff)
   return () => Atomics.store(epochs, index * 4, original)

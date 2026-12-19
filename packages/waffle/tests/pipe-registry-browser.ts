@@ -37,7 +37,6 @@ export function browserPipeRegistryReuse(): void {
       capacity: 8,
       maxWriters: 1,
       maxReaders: 1,
-      relay: "manual",
     })
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(2, "write")
@@ -91,8 +90,8 @@ export async function holdPipeWrite({
 export async function browserPipeStop(): Promise<void> {
   const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
   for (const pid of [1, 2, 3]) registry.registerProcess(pid)
-  const pipe = new PipeController({ registry, maxWriters: 1, relay: "manual" })
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipe = new PipeController({ registry, maxWriters: 1 })
+  const pipes = new WorkerPipeBroker()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
   pipes.attach(reader.handle())
