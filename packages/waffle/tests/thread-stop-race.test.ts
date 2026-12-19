@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { RuntimeChild, ThreadImageRecord } from "../browser/process-broker/image-records.js"
+import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import type { ThreadLaunchHost } from "../browser/process-broker/threads/launch.js"
 import { stopThreadWorker, threadReturned } from "../browser/process-broker/threads/stop.js"
 import {
@@ -67,6 +68,7 @@ function returningThread() {
   threads.set(record.tid, record)
   const host = {
     images: { report: (error: unknown) => void steps.push(String(error)) },
+    pipeReturns: new PipeReturns(),
     terminalOutputs: { service() {} },
     workers: {},
   } as unknown as ThreadLaunchHost
