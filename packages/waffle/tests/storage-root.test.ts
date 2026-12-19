@@ -194,7 +194,7 @@ test("a broken site is reported, until another page clears it", async () => {
 
 test("InvalidStateError in a site that works ends with that error, not a call to clear it", async () => {
   let refused = 0
-  storage.hooks.onGetDirectory = (path, create) => {
+  storage.hooks.onGetDirectory = (_, create) => {
     if (!create) return
     refused += 1
     throw new DOMException("the disk failed", "InvalidStateError")
