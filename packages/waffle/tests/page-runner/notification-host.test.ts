@@ -287,3 +287,19 @@ test("a shared cleanup assertion must fail in the targeted notification scenario
   expect(() => checkNotificationAssertion("revoked", terminated)).toThrow(terminated)
   expect(() => checkNotificationAssertion("terminated", terminated)).not.toThrow()
 })
+
+test("the invalid-result control requires the intended host rejection and its retained result", async () => {
+  const actual = originalResult()
+  actual.startupReject.entries = 1
+  const result = await control(actual)
+  const outcome = result.outcomes[id]
+  if (outcome?.status !== "fail") throw new Error("The host accepted the invalid result")
+  const check = (detail: string, value: unknown) =>
+    checkNotificationAssertion("invalid-result", detail, value)
+  expect(() => check(outcome.detail, result.results[id])).not.toThrow()
+  const earlier = "Error: Notification scenario mixed failed\nCause:\nError: deadline restarted"
+  expect(() => check(earlier, undefined)).toThrow(earlier)
+  expect(() => check(earlier, actual)).toThrow(earlier)
+  expect(() => check(outcome.detail, undefined)).toThrow(outcome.detail)
+  expect(() => check(outcome.detail, originalResult())).toThrow(outcome.detail)
+})

@@ -320,12 +320,7 @@ async function notificationControl(
   if (passed) adapter.policy.check?.(id, actual)
   if (mode === "snapshot" && !copiedBeforeRetirement)
     throw new Error("Notification result was not copied before document teardown")
-  if (outcome.status === "fail") checkNotificationAssertion(mode, outcome.detail)
-  if (
-    mode === "invalid-result" &&
-    (!record(actual) || !record(actual.startupReject) || actual.startupReject.entries !== 1)
-  )
-    throw new Error("The failed actual notification result was discarded")
+  if (outcome.status === "fail") checkNotificationAssertion(mode, outcome.detail, actual)
   console.log(
     JSON.stringify({
       engine,
@@ -338,7 +333,18 @@ async function notificationControl(
   )
 }
 
-export function checkNotificationAssertion(mode: NotificationControl, detail: string): void {
+export function checkNotificationAssertion(
+  mode: NotificationControl,
+  detail: string,
+  actual?: unknown,
+): void {
+  if (mode === "invalid-result") {
+    if (detail !== "Host assertion: Error: Incomplete notification bootstrap reject")
+      throw new Error(`Expected the host to reject startupReject.entries. Received:\n${detail}`)
+    if (!record(actual) || !record(actual.startupReject) || actual.startupReject.entries !== 1)
+      throw new Error(`The invalid notification result was not retained. Received:\n${detail}`)
+    return
+  }
   const failure = notificationFailure(mode)
   if (!failure) return
   if (detail.includes(`Notification scenario ${mode} failed`) && detail.includes(failure.message))
