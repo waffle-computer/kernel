@@ -58,7 +58,7 @@ import {
   type ThreadDelivery,
   ThreadSignalFate,
 } from "./thread-signals/pending.ts"
-import { routeProcessSignals, routeRowSignals } from "./thread-signals/shared.ts"
+import { holdStoppedDefault, routeProcessSignals } from "./thread-signals/shared.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -570,14 +570,26 @@ export function cancelIncompleteCatchableStop(root: OwnerRoot, logicalPid: numbe
   store.pendingStops.delete(logicalPid)
   publishRunState(root, logicalPid)
   const rows = directoryLogicalMembers(root.directory, logicalPid)
-  for (let i = 0; i < rows.length; i++) safeWriteJobStop(root, rows[i]!, 0)
+  releaseStoppedRows(root, rows)
   const anchor = findRetainedAnchor(root.directory, logicalPid)
   safeUpdateAnchorOutcome(anchor, (outcome) => clearWaitStopEvent(outcome))
   root.threads?.settleLogical(logicalPid)
   wakeDirectory(root.directory)
   root.ttys.onProcessContinued(logicalPid, new Set())
   store.onResume?.(logicalPid)
-  for (const row of rows) routeRowSignals(root, row.pid)
+}
+
+/** Resolve pending defaults before waking any member, even one in a different execution row. */
+function releaseStoppedRows(root: OwnerRoot, rows: readonly DirectoryProcess[]): void {
+  const leader = rows.find((row) => row.processKind === "process")
+  if (leader && rowUnexited(leader)) {
+    try {
+      routeProcessSignals(root, leader, { resuming: true })
+    } catch (error) {
+      if (!isCollectedProcess(error)) throw error
+    }
+  }
+  for (const row of rows) safeWriteJobStop(root, row, 0)
 }
 
 const EMPTY_IMAGE_KEYS: ReadonlySet<number> = new Set()
@@ -624,7 +636,6 @@ export function resumeLogicalStop(
     store.logicalStops.delete(logicalPid)
     store.pendingStops.delete(logicalPid)
     publishRunState(root, logicalPid)
-    for (let i = 0; i < liveRows.length; i++) safeWriteJobStop(root, liveRows[i]!, 0)
     const anchor = findRetainedAnchor(root.directory, logicalPid)
     safeUpdateAnchorOutcome(anchor, (outcome) => {
       if (wasCompleted) publishWaitContEvent(outcome)
@@ -633,6 +644,7 @@ export function resumeLogicalStop(
     if (wasCompleted) {
       notifyParentChildState(root, anchor, SigchldCode.CLD_CONTINUED, Signal.SIGCONT)
     }
+    releaseStoppedRows(root, liveRows)
     // Permits deferred by the stop are decided now that it is over.
     root.threads?.settleLogical(logicalPid)
   }
@@ -640,8 +652,6 @@ export function resumeLogicalStop(
   root.ttys.onProcessContinued(logicalPid, interruptedImageKeys)
   if (!existing) return false
   store.onResume?.(logicalPid)
-  // The stop held back the signals no handler catches.
-  for (const row of liveRows) routeRowSignals(root, row.pid)
   return true
 }
 
@@ -734,12 +744,14 @@ export function deliverLogicalJobControlSignal(
 
   const pids = liveRows.map((m) => m.pid)
   discardLogicalPending(root, [Signal.SIGCONT], liveRows)
+  const leader = liveRows.find((row) => row.processKind === "process")
+  if (leader && holdStoppedDefault(root, leader, signal))
+    return { delivered: true, stopped: true, handled: false, pids }
   if (signal === Signal.SIGSTOP) {
     const stopped = requestLogicalStop(root, logicalPid, Signal.SIGSTOP, liveRows)
     return { delivered: stopped, stopped, handled: false, pids }
   }
 
-  const leader = liveRows.find((row) => row.processKind === "process")
   const action = leader && safePublishSignal(leader, signal)
   if (action === SignalAction.IGNORE)
     return { delivered: true, stopped: false, handled: false, pids }

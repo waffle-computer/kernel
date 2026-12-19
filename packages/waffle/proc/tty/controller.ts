@@ -230,6 +230,8 @@ export class TtyController {
   private readonly transfers = new Map<number, TtyTransferRecord>()
   /** Per-logical-process controlling terminal slot (inherited on spawn; cleared by TIOCNOTTY). */
   private readonly processCtty = new Map<number, number>()
+  /** Linux tty_old_pgrp belongs to the session leader and survives reuse of the PTY slot. */
+  private readonly hungUpForeground = new Map<number, number>()
   private nextEndpointId = 1
   private nextTransferId = 1
 
@@ -602,11 +604,18 @@ export class TtyController {
     this.setControllingTty(logicalPid, undefined)
   }
 
-  /** Linux `disassociate_ctty`: session leader exit detaches ctty and signals foreground group. */
+  /** An attached PTY sends HUP on leader exit. After hangup the saved group also gets CONT. */
   onSessionLeaderExit(
     sessionId: number,
   ): { readonly sid: number; readonly pgid: number } | undefined {
     this.setControllingTty(sessionId, undefined)
+    const previous = this.hungUpForeground.get(sessionId)
+    if (previous !== undefined) {
+      this.hungUpForeground.delete(sessionId)
+      this.host.signalGroup(sessionId, previous, Signal.SIGHUP)
+      this.host.signalGroup(sessionId, previous, Signal.SIGCONT)
+      return { sid: sessionId, pgid: previous }
+    }
     let signalled: { readonly sid: number; readonly pgid: number } | undefined
     for (let i = 0; i < MAX_PTYS; i++) {
       const pair = this.slots[i]
@@ -615,7 +624,6 @@ export class TtyController {
       this.detachSessionFromPair(pair)
       if (fg > 0) {
         this.host.signalGroup(sessionId, fg, Signal.SIGHUP)
-        this.host.signalGroup(sessionId, fg, Signal.SIGCONT)
         signalled = { sid: sessionId, pgid: fg }
       }
       this.publish(pair)
@@ -623,9 +631,9 @@ export class TtyController {
     return signalled
   }
 
-  /** Session IDs currently attached to any live PTY controlling terminal. */
-  attachedSessionIds(): number[] {
-    const sids: number[] = []
+  /** Sessions whose leader exit still has terminal work, even after the last master closed. */
+  trackedSessionIds(): number[] {
+    const sids = Array.from(this.hungUpForeground.keys())
     for (let i = 0; i < MAX_PTYS; i++) {
       const pair = this.slots[i]
       if (pair && pair.sid > 0) sids.push(pair.sid)
@@ -1045,6 +1053,7 @@ export class TtyController {
     this.holds.clear()
     this.transfers.clear()
     this.processCtty.clear()
+    this.hungUpForeground.clear()
   }
 
   private handleTcsets(
@@ -1201,6 +1210,7 @@ export class TtyController {
   }
 
   private attachSessionToPair(pair: TtyPair, sid: number, pgid: number): void {
+    this.hungUpForeground.delete(sid)
     pair.sid = sid
     this.setForeground(pair, pgid)
     this.setControllingTty(sid, pair.slot)
@@ -1625,11 +1635,9 @@ export class TtyController {
     const prevFg = pair.foregroundPgid
     this.detachSessionFromPair(pair)
     if (prevSid > 0) {
+      if (prevFg > 0) this.hungUpForeground.set(prevSid, prevFg)
       this.host.signalSessionLeader(prevSid, Signal.SIGHUP)
       this.host.signalSessionLeader(prevSid, Signal.SIGCONT)
-      if (prevFg > 0) {
-        this.host.signalGroup(prevSid, prevFg, Signal.SIGHUP)
-      }
     }
     this.wakeWaiters(pair)
     pair.discipline.discardSlaveInput()
