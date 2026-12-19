@@ -1347,6 +1347,8 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** On the chain, after a fault such as a lost disk: nothing that did not land stays readable. */
   private async settleFault(): Promise<void> {
+    // A reserve query can break the disk before the operation's savepoint exists.
+    this.syncDiskFault()
     if (!this.faultRollbackPending) return
     if (this.barrier) await this.whenBarrierSettled()
     this.rollbackIfFaulted()

@@ -429,6 +429,36 @@ class BreakingDisk extends FaultingMemoryDisk {
   }
 }
 
+test("a fatal first reserve query rolls back an unsaved rename before sync answers", async () => {
+  const disk = new FaultingMemoryDisk()
+  const saved = await open(disk)
+  await write(saved.root, "a", 1)
+  await saved.close()
+
+  const broken = Object.assign(disk.cloneAfterCrash(), {
+    faulted: false,
+    async holdReserve(): Promise<number> {
+      this.faulted = true
+      throw new VfsErrnoError(Errno.EIO, "reserve query failed")
+    },
+  })
+  const { driver, root, close } = await open(broken)
+  let rollbacks = 0
+  driver.onRollback(() => {
+    rollbacks++
+  })
+  try {
+    await root.rename("a", "unsaved")
+    await expect(root.sync()).rejects.toThrow("reserve query failed")
+    expect(rollbacks).toBe(1)
+    expect(await names(root)).toEqual(["a"])
+    await expect(root.sync()).rejects.toMatchObject({ errno: Errno.EIO })
+    expect(rollbacks).toBe(1)
+  } finally {
+    await close()
+  }
+})
+
 test("a disk that breaks during a stage append takes unsaved writes back at once", async () => {
   const disk = new BreakingDisk()
   const { driver, root } = await open(disk)
