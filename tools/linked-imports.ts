@@ -605,7 +605,8 @@ const kernelContracts: readonly LinkedImportContract[] = [
       runtime_fs: "fd_add_seals fd_get_seals",
       runtime_net:
         "accept4 bind connect getsockname getsockopt listen send setsockopt shutdown socket socketpair",
-      runtime_proc: "claim_signal clock_nanosleep fd_cloexec fd_dup pipe2 signal signal_mask write",
+      runtime_proc:
+        "claim_signal clock_nanosleep fd_cloexec fd_dup pipe2 process_id signal signal_mask write",
       wasi_snapshot_preview1:
         "fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write poll_oneoff proc_exit",
     },
