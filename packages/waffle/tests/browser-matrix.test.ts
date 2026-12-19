@@ -34,6 +34,7 @@ const runners = [
   "threads-runtime",
   "thread-limits",
   "idle-thread-worker",
+  "thread-last-notice",
   "link",
   "display-shm",
   "guest-watch",
