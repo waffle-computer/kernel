@@ -69,6 +69,13 @@ export const defaultSteps: readonly QualityStep[] = [
   { gate: "check:source", command: ["bun", "run", "check:source"], standardsNative: false },
   { gate: "check:exports", command: ["bun", "run", "check:exports"], standardsNative: false },
   { gate: "oxlint", command: ["bun", "run", "lint"], standardsNative: true },
+  {
+    gate: "oxlint-relay",
+    command: ["bun", "run", "--cwd", "../waffle-relay", "lint"],
+    standardsNative: false,
+    // Its own report would overwrite the one the gate above writes.
+    isolateReportDir: true,
+  },
   { gate: "check:owners", command: ["bun", "run", "check:owners"], standardsNative: false },
   { gate: "structure", command: ["bun", "run", "lint:structure"], standardsNative: true },
   { gate: "oxfmt", command: ["bun", "run", "format:check"], standardsNative: true },
