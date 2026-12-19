@@ -13,20 +13,34 @@ export interface OverflowCatch {
 }
 
 /**
- * What the scan takes for granted about a function that is given the error. `OVERFLOW` and `OTHER`
- * are its answer for a stack overflow; `SAME` returns what a `throw` needs to let the guest end.
+ * What the scan takes for granted about a function that is given the error. `OVERFLOW` is true for a
+ * stack overflow; `SAME` returns what a `throw` needs to let the guest end.
  * Everything else the scan reads from the functions' own code.
  */
-const Given = { OVERFLOW: "overflow", OTHER: "other", SAME: "same" } as const
+const Given = { OVERFLOW: "overflow", SAME: "same" } as const
 const given: ReadonlyMap<string, (typeof Given)[keyof typeof Given]> = new Map([
   ["isStackExhaustion", Given.OVERFLOW],
-  ["isInstance", Given.OTHER],
-  ["errorInstance", Given.OTHER],
-  ["isFailedAllocation", Given.OTHER],
   ["exitReason", Given.SAME],
   ["leave", Given.SAME],
   ["reason", Given.SAME],
 ])
+
+/** Functions that ask whether their first argument is an instance of their second one. */
+const instanceChecks: ReadonlySet<string> = new Set(["isInstance", "errorInstance"])
+/**
+ * Classes that a stack overflow can be an instance of: a `RangeError` in JavaScriptCore and V8, an
+ * `InternalError` in SpiderMonkey. It also looks like a failed allocation, so nothing is taken for
+ * granted about `isFailedAllocation` either.
+ */
+const overflowClasses: ReadonlySet<string> = new Set([
+  "RangeError",
+  "RangeErrorConstructor",
+  "Error",
+  "ErrorConstructor",
+  "Object",
+])
+/** A class by its name. Anything else, such as a parameter, could be one of `overflowClasses`. */
+const CLASS_NAME = /^(?:WebAssembly\.)?[A-Z]\w*$/
 
 /** What a piece of code does with a stack overflow. */
 const Path = { LEAVES: "leaves", STAYS: "stays", GOES_ON: "goes on" } as const
@@ -81,7 +95,7 @@ class Functions {
       reader: new ErrorReader(node.parameters[index]!.name.getText(), this),
       statements: statementsOf(node.body!),
     }))
-    if (bodies.every(({ reader, statements }) => reader.block(statements) === Path.LEAVES))
+    if (bodies.every(({ reader, statements }) => reader.read(statements) === Path.LEAVES))
       this.throwing.add(at)
     const answers = new Set(
       bodies.map(({ reader, statements }) => {
@@ -127,16 +141,41 @@ function calledName(node: ast.CallExpression): string {
   return ast.isPropertyAccessExpression(expression) ? expression.name.text : ""
 }
 
+/** Statements that run and go on to the next one, unless something in them throws. */
+const goesOn = (node: ast.Statement): boolean =>
+  ast.isExpressionStatement(node) ||
+  ast.isVariableStatement(node) ||
+  ast.isFunctionDeclaration(node) ||
+  ast.isEmptyStatement(node)
+
+const isAssignment = ({ operatorToken }: ast.BinaryExpression): boolean =>
+  operatorToken.kind >= ast.SyntaxKind.FirstAssignment &&
+  operatorToken.kind <= ast.SyntaxKind.LastAssignment
+
 /** Reads code as if the variable `error` held a stack overflow. */
 class ErrorReader {
   readonly #errors = new Set<string>()
   readonly #known = new Map<string, boolean>()
 
   constructor(
-    error: string | undefined,
+    private readonly error: string | undefined,
     private readonly functions: Functions,
   ) {
     if (error !== undefined) this.#errors.add(error)
+  }
+
+  /** The whole body that has the error. */
+  read(statements: readonly ast.Statement[]): Path {
+    const replaced = statements.some((statement) => this.#replaces(statement))
+    return replaced ? Path.STAYS : this.block(statements)
+  }
+
+  /** Whether `node` gives the error's name to something else. */
+  #replaces(node: ast.Node): boolean {
+    if (ast.isVariableDeclaration(node) && node.name.getText() === this.error) return true
+    if (ast.isBinaryExpression(node) && isAssignment(node) && node.left.getText() === this.error)
+      return true
+    return ast.forEachChild(node, (child) => this.#replaces(child) || undefined) ?? false
   }
 
   block(statements: readonly ast.Statement[]): Path {
@@ -156,8 +195,10 @@ class ErrorReader {
     if (ast.isIfStatement(node)) return this.#branch(node)
     if (ast.isReturnStatement(node))
       return node.expression && this.#passes(node.expression) ? Path.LEAVES : Path.STAYS
-    if (ast.isContinueStatement(node) || ast.isBreakStatement(node)) return Path.STAYS
     if (ast.isTryStatement(node)) return this.#attempt(node)
+    if (ast.isIterationStatement(node, false)) return this.#loop(node)
+    // A statement that is not known here could do anything, so it counts as one that keeps the error.
+    if (!goesOn(node)) return Path.STAYS
     if (ast.isVariableStatement(node)) this.#remember(node.declarationList)
     return this.#passes(node) ? Path.LEAVES : Path.GOES_ON
   }
@@ -170,6 +211,11 @@ class ErrorReader {
       const value = this.condition(initializer)
       if (value !== undefined) this.#known.set(name.getText(), value)
     }
+  }
+
+  /** A loop can run no round at all, so it never counts as one that lets the error out. */
+  #loop(node: ast.IterationStatement): Path {
+    return this.#statement(node.statement) === Path.STAYS ? Path.STAYS : Path.GOES_ON
   }
 
   #branch(node: ast.IfStatement): Path {
@@ -243,7 +289,8 @@ class ErrorReader {
 
   #answer(node: ast.CallExpression): boolean | undefined {
     if (this.#givenTo(node, Given.OVERFLOW)) return true
-    if (this.#givenTo(node, Given.OTHER)) return false
+    if (instanceChecks.has(calledName(node)))
+      return this.#instance(node.arguments[0]!, node.arguments[1]!)
     for (const at of this.#argumentKeys(node)) {
       const answer = this.functions.answers.get(at)
       if (answer !== undefined) return answer
@@ -251,10 +298,16 @@ class ErrorReader {
     return undefined
   }
 
+  /** Whether `value` is an instance of `type`: never when it holds the error and `type` cannot. */
+  #instance(value: ast.Expression, type: ast.Expression): boolean | undefined {
+    const name = type.getText()
+    const other = CLASS_NAME.test(name) && !overflowClasses.has(name)
+    return other && this.#isSame(value) ? false : undefined
+  }
+
   #binary(node: ast.BinaryExpression): boolean | undefined {
     const { kind } = node.operatorToken
-    if (kind === ast.SyntaxKind.InstanceOfKeyword)
-      return this.#isSame(node.left) ? false : undefined
+    if (kind === ast.SyntaxKind.InstanceOfKeyword) return this.#instance(node.left, node.right)
     const decides = kind === ast.SyntaxKind.BarBarToken
     if (!decides && kind !== ast.SyntaxKind.AmpersandAmpersandToken) return undefined
     const left = this.condition(node.left)
@@ -266,7 +319,7 @@ class ErrorReader {
 
 function catchPath(node: ast.CatchClause, functions: Functions): Path {
   const reader = new ErrorReader(node.variableDeclaration?.name.getText(), functions)
-  return reader.block(node.block.statements)
+  return reader.read(node.block.statements)
 }
 
 function scopeName(node: ast.Node): string | undefined {

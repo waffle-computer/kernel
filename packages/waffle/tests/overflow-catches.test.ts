@@ -11,11 +11,11 @@ import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 
 const sources = await guestWorkerSources()
 
-/** Every line of the guest Worker's code that lets an overflow through. */
+/** Every line of the guest Worker's code that asks for an overflow or lets one through. */
 const rethrows = sources.flatMap((source) =>
   Array.from(
     source.text.matchAll(
-      /^ *(?!import|export).*\b(?:rethrowStackExhaustion|leavesImport)\((?!.*: ).*$/gm,
+      /^ *(?!import|export).*\b(?:rethrowStackExhaustion|leavesImport|isStackExhaustion)\((?!.*: ).*$/gm,
     ),
     (match) => ({ source, at: match.index, line: match[0] }),
   ),
@@ -24,7 +24,6 @@ const rethrows = sources.flatMap((source) =>
 /** Lines whose `catch` lets an overflow out without them, and what else they are for. */
 const ALSO_LEAVES: readonly (readonly [string, string, string])[] = [
   ["browser/worker.ts", "rethrowStackExhaustion(error)", "keeps the error out of the report"],
-  ["browser/worker/continuation.ts", "if (leavesImport(error)) throw error", "a handler's errors"],
   ["core/descriptors.ts", "rethrowStackExhaustion(cause)", "skips the rollback"],
   [
     "proc/abi.ts",
@@ -32,11 +31,17 @@ const ALSO_LEAVES: readonly (readonly [string, string, string])[] = [
     "skips a signal",
   ],
   [
+    "proc/abi.ts",
+    "if (isStackExhaustion(error) || errorInstance(error, ExecutionUnwind)) ticket.cancel()",
+    "withdraws the request",
+  ],
+  [
     "proc/abi/host-error.ts",
     "if (leavesImport(caught)) throw caught",
     "the notice is checked next",
   ],
   ["proc/abi/host-error.ts", "rethrowStackExhaustion(error)", "an exit notice's own overflow"],
+  ["vfs/transport/lane-use.ts", "if (isStackExhaustion(error)) return true", "keeps the lane shut"],
 ]
 
 const keeps = (body: string, helpers = "") =>
@@ -77,6 +82,18 @@ for (const body of [
   "throw new Error('failed')",
   "unknown(error)",
   "const run = () => rethrowStackExhaustion(error); return -EIO",
+  "if (isFailedAllocation(error)) return -ENOMEM; throw error",
+  "if (isInstance(error, RangeErrorConstructor)) return -EMFILE; throw error",
+  "if (error instanceof RangeError) return -EMFILE; throw error",
+  "if (error instanceof Error) return -EIO; throw error",
+  "if (error instanceof type) return -EIO; throw error",
+  "for (const entry of entries) { return 1 } throw error",
+  "while (ready()) { if (done) return 1 } throw error",
+  "for (const entry of entries) throw error",
+  "switch (kind) { case 1: return 2 } throw error",
+  "out: { break out } throw error",
+  "error = other; throw error",
+  "{ const error = other; throw error }",
 ])
   test(`notices: ${body}`, () => expect(keeps(body)).toBe(true))
 
@@ -88,6 +105,7 @@ for (const body of [
   "if (error instanceof ProcessError) return error.errno; throw error",
   "const reason = exitReason(error); throw reason",
   "throw exit.leave(error)",
+  "for (const entry of entries) entry.close(); throw error",
   "return passes(error)",
 ])
   test(`accepts: ${body}`, () => {

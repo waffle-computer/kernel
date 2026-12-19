@@ -2047,7 +2047,8 @@ in its own code, catches the error, and goes on. Chromium, Firefox, WebKit and B
 guest catch such an error in any test.
 
 A JavaScript import of the embedder that recurses without end looks the same to the engine, and ends
-the guest the same way.
+the guest the same way. So does one that passes too many arguments in one call, as in
+`String.fromCharCode(...bytes)` with a huge array, because engines report that as the same error.
 
 Two places differ, because the program has not begun there. An overflow in the code of a module's
 Wasm start section is a failure to start, not a signal. Inside an import that the start section
@@ -2059,7 +2060,8 @@ Every `catch` in the code that a guest Worker loads has to let the overflow out,
 `rethrowStackExhaustion` as its first line. `tests/overflow-catches.test.ts` reads each of them and
 fails for one that could turn the error into an errno, collect it or drop it. A `catch` that may
 keep it, for example one that runs only after the guest has left, needs an entry with the reason in
-`tests/overflow-catches/waivers.ts`.
+`tests/overflow-catches/waivers.ts`. The test reads `catch` clauses only. Check by hand that a
+`finally` block, a promise's `.catch(…)` or the second argument of its `then` keeps no overflow.
 
 ### Kernel-internal waits are killable only
 

@@ -251,6 +251,7 @@ export class PipePublicationRegistry {
     try {
       sharedArrayBufferGrow(buffer, target)
     } catch (error) {
+      rethrowStackExhaustion(error)
       // Another allocator can grow beyond our target between reading length and grow().
       // That operation cannot shrink the buffer, but its RangeError is not an allocation
       // failure if the cell we actually need is already available.

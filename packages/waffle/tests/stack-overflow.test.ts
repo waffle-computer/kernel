@@ -1,3 +1,4 @@
+import { noInline } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
 import { EIO } from "../core/control/errno.js"
 import { ExitCompletionError } from "../core/control/errors.js"
@@ -15,7 +16,7 @@ import { Signal } from "../proc/types.js"
 import { wasiErrnoFromError } from "../vfs/wasi/errno-map.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { overflows } from "./fixtures/stack-depths.js"
+import { CallEnd, inSmallSteps } from "./fixtures/stack-depths.js"
 import {
   overflowingGuests,
   overflowOutcome,
@@ -30,6 +31,11 @@ import { TestVfs } from "./vfs-test-fs.js"
 // A guest that runs out of stack ends by SIGSEGV, wherever the stack ran out. No import answers
 // with an errno for it, and the programs that share a pipe or a file with it go on.
 
+declare module "bun:jsc" {
+  /** Keep the engine from compiling `func` into its callers. Bun has it, but does not declare it. */
+  function noInline(func: (...args: never[]) => unknown): void
+}
+
 useGlobalWorkerRestore(afterEach)
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
@@ -39,8 +45,6 @@ afterEach(async () => {
 const EXIT_CODE = 7
 /** Above the sweep's own hang cap, so a hang fails there and the run still disposes its runtime. */
 const SWEEP_TEST_CAP_MS = 100_000
-/** More frames than a brand check needs. */
-const BRAND_CHECK_FRAMES = 40
 
 /** What this engine really throws when its stack runs out. */
 function engineOverflow(): unknown {
@@ -82,34 +86,37 @@ test("recognises each engine's stack error and nothing else", () => {
   for (const other of others) expect(isStackExhaustion(other)).toBe(false)
 })
 
-test(
-  "no brand check answers for a value when the stack ends inside it",
-  () => {
-    const shared = new SharedArrayBuffer(4)
-    const plain = new ArrayBuffer(4)
-    const failed = new RangeError()
-    const overflow = new RangeError("Maximum call stack size exceeded.")
-    const wrong: number[] = []
-    let ended = 0
-    for (let free = 0; free < BRAND_CHECK_FRAMES; free++) {
-      let answers: unknown[] = []
-      const ran = overflows(free, () => {
-        answers = [
-          isSharedArrayBuffer(shared),
-          arrayBufferLength(plain),
-          isFailedAllocation(failed),
-          isStackExhaustion(overflow),
-        ]
-      })
-      if (ran) ended++
-      else if (!answers.every(Boolean)) wrong.push(free)
-    }
-    expect(wrong).toEqual([])
-    expect(ended).toBeGreaterThan(0)
-    expect(ended).toBeLessThan(BRAND_CHECK_FRAMES)
-  },
-  TEST_CAP_MS,
-)
+const brandChecks: readonly (readonly [(value: unknown) => unknown, unknown])[] = [
+  [isSharedArrayBuffer, new SharedArrayBuffer(4)],
+  [arrayBufferLength, new ArrayBuffer(4)],
+  [isFailedAllocation, new RangeError()],
+  [isStackExhaustion, new RangeError("Maximum call stack size exceeded.")],
+]
+for (const [check, value] of brandChecks)
+  test(
+    `${check.name} never answers wrongly when the stack ends inside it`,
+    () => {
+      // Compiled into its caller, a check needs no stack of its own, and the stack cannot end in it.
+      noInline(check)
+      const ends = new Map<CallEnd, number>()
+      let answer: unknown
+      let wrong = 0
+      inSmallSteps(
+        () => {
+          answer = undefined
+          answer = check(value)
+        },
+        (end) => {
+          ends.set(end, (ends.get(end) ?? 0) + 1)
+          if (end === CallEnd.RETURNED && !answer) wrong++
+        },
+      )
+      expect(wrong).toBe(0)
+      expect(ends.get(CallEnd.RETURNED)).toBeGreaterThan(0)
+      expect(ends.get(CallEnd.OVERFLOWED)).toBeGreaterThan(0)
+    },
+    TEST_CAP_MS,
+  )
 
 test("an import that runs out of stack ends the guest by SIGSEGV for good", () => {
   const overflow = engineOverflow()
