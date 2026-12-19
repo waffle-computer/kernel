@@ -59,17 +59,52 @@ connection. Dispose it before rebinding a resized window. A direct grant lists i
 surfaces through `runtime_window`. It can also add a commit-aligned window with
 `grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
 
-Each binding starts with one frame credit. While its last frame is pending,
+`surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
+`fifo`, and any other is refused.
+
+With `fifo` a binding holds one frame. While that frame is pending,
 `surface.get_current_texture` completes with status `timeout` (3). Release the unusable
 result handle and retry that surface on `frame-credit`. Other commands keep running.
+
+With `mailbox` a new frame replaces one that waits, so the last frame a program presents is the
+one that stays. The binding holds at most two images: the oldest, and the newest, which a third
+frame replaces. The oldest gives way once the newer frame is valid and committed. Both count towards
+the limits on surface images and display pixels. The image on screen is counted when the surface is
+configured. If the page later puts a larger one there, that isn't counted again.
+
+Every frame owes the guest one `frame-credit` from its present on. With `fifo` it comes when the
+frame is published, abandoned or fails. With `mailbox` it comes when that has happened or the frame
+was replaced, and its commit and its GPU validation are in as well. While 64 `mailbox` frames owe
+their credit, `surface.get_current_texture` answers `timeout` as with `fifo`. Each credit then makes
+room for exactly one frame, and a ticket can be committed however late.
+
+Configuring the same surface handle again returns all its credits at once, and so does unmapping the
+window. Late commits of those frames are refused. There are no credits for the frames a surface
+still holds when
+
+- its binding is disposed, its device is lost, or another surface handle configures the same binding,
+  on this or another connection: `surface-lost` comes in their place;
+- the guest itself unconfigures or releases the surface, or closes the connection: nothing comes.
+
+If a validation never settles, its frame keeps its credit and its commit gets no answer. A
+compositor that waits for each answer then commits nothing more, and the guest meets `timeout` once
+64 frames owe their credit. Configuring the surface again ends this: the guest gets every credit
+back, the waiting commit is refused, and the surface takes frames again.
+
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
-The page calls `binding.commit(ticket)` once. Its promise resolves after publication.
+The page calls `binding.commit(ticket)` once for every ticket. Its promise resolves after
+publication. With `mailbox` it also resolves once the frame was replaced, or is valid and a newer
+one was presented after it, even on a hidden page and even if that newer one is gone. From then on
+the frame is shown or gives way, so a compositor can release the buffer, answer its frame callbacks
+and commit the next one. The promise rejects for a frame that failed, was abandoned or was cancelled.
 The worker keeps the previous visible size and image until a page frame tick finds both
-the ready image and its matching commit. Direct frames carry page authorization already.
-Publication restores credit. Use `binding.abandon(ticket)` to discard a frame without
+the ready image and its matching commit. Direct frames carry page authorization already, and count
+as valid from the start: a late validation error is reported with `present-failed`, but the frame may
+have been shown or have replaced another by then.
+Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
 
@@ -624,6 +659,9 @@ terminal subsystem (`proc/tty/`):
   integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
+  `FIONREAD` also works on a pipe or FIFO. As on Linux, both ends give the pipe's unread bytes,
+  also while the pipe is full or its other end is closed. Any other request on a descriptor that is
+  not a terminal returns `-ENOTTY`.
   Returns `0` (or the new fd for `TIOCGPTPEER`) on success, or `-errno`.
 
 Both master and slave endpoints report `fd_kind === 2` (`terminal`), WASI `fd_fdstat_get`
