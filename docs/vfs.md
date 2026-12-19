@@ -292,9 +292,8 @@ call returns, so for a moment a thread can still see it open. A release that fai
 the close still succeeds. A signal does not end the wait, so a close never fails with `EINTR`. The
 descriptor number is free before the close returns, so a program must never close it twice.
 
-The page itself releases the end of a pipe the kernel does not map, so such a release never delays
-[the next use of the pipe's buffer](shared-memory.md). While the kernel maps a pipe, its buffer
-serves no other one.
+When the page releases an end itself, the kernel acquires no mapping of the pipe. An existing kernel
+mapping keeps the pipe's buffer from [being used again](shared-memory.md) until the kernel drops it.
 
 An embedder that uses the filesystem client directly must not run a lane on the thread that answers
 the kernel's requests, which is the page's. A close there would wait for an answer that only its own

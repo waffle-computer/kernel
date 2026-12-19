@@ -188,3 +188,21 @@ test("a late release for a retired pipe leaves the pipe that has its buffer now 
   expect(next.writer.tryWrite([new Uint8Array(1)])).toBe(1)
   broker.dispose()
 })
+
+test("of two waiting requests for a pipe's last reference, only the first releases it", async () => {
+  const { program, broker, retired } = reusingProgram()
+  const served = new ServedPipes(broker, { rootOf: () => LANES_ROOT, noticesArrived: () => false })
+  const controller = program.open()
+  const reader = controller.retain(PIPE_PID, PipeDirection.READ)
+  const handle = controller.retain(PIPE_PID, PipeDirection.WRITE).handle()
+  const { id: pipeId, pid, mode, slot, incarnation } = handle
+  const reservation = { pipeId, pid, mode, slot, incarnation }
+  reader.close()
+  const requests = [1, 2].map(() => served.release(reservation, LANES_ROOT))
+  // Both wait for the pipe's notice, so both go on once it is attached.
+  broker.attach(handle, LANES_ROOT)
+  served.attached(pipeId)
+  expect(await Promise.all(requests)).toEqual([true, undefined])
+  expect(retired).toEqual([pipeId])
+  broker.dispose()
+})

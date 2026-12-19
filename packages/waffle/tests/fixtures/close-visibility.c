@@ -15,7 +15,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define FIFO "/tmp/close-visibility.fifo"
+// In the working directory, which each run has to itself: two runs must not share the FIFO.
+#define FIFO "close-visibility.fifo"
 // A stale answer is a race: one round rarely shows it.
 #define ROUNDS 100
 #define SETTLE_US 2000
