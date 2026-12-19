@@ -48,6 +48,8 @@ export interface ThreadWorkerRecord {
   readonly charges: WorkerCharge[]
   /** The bytes of every buffer its threads were given, which its realm may hold until it exits. */
   mappedBytes: number
+  /** `mappedBytes` before the thread that has it, or had it last. */
+  earlierBytes: number
   /** It failed outside any thread, so no other thread may run on it. */
   failed: boolean
   /** Settles `true` on `THREAD_ENDED`, and `false` when the page stops waiting for it. */

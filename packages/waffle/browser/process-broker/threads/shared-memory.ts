@@ -87,6 +87,7 @@ export function createSharedGuest(
       threads: new Map(),
       workers: new Set(),
       nextWorker: MAIN_THREAD_ID + 1,
+      largestThread: 0,
       sealed: false,
       ended: false,
     }

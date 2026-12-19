@@ -66,12 +66,15 @@ export function keepWorker(
 ): boolean {
   const shared = main.sharedGuest
   if (!shared || worker.state !== ThreadWorkerState.ENDING || worker.failed) return false
+  shared.largestThread = Math.max(shared.largestThread, worker.mappedBytes - worker.earlierBytes)
   if (shared.sealed || main.stopping || readOutcome(main.context.outcome)) return false
   if (pool.disposed || !worker.image.exitProvable) return false
   const limits = reuseLimits(reservations)
   if (pool.idleOf(shared) >= limits.idleWorkers) return false
-  const perThread = worker.mappedBytes / worker.launch
-  if (worker.mappedBytes + perThread > limits.mappedBytes) return false
+  // Threads that run the same code differ: one that gets used pipe buffers back makes few of its own.
+  // Expect the largest so far, but let no single thread end all reuse.
+  const expected = Math.min(shared.largestThread, limits.mappedBytes / 2)
+  if (worker.mappedBytes + expected > limits.mappedBytes) return false
   worker.state = ThreadWorkerState.IDLE
   pool.keep(shared, worker, stop)
   return true
@@ -85,6 +88,7 @@ export function takeWorker(
   const worker = pool.takeIdle(shared)
   if (!worker) return undefined
   worker.launch++
+  worker.earlierBytes = worker.mappedBytes
   worker.state = ThreadWorkerState.RUNNING
   worker.ended = Promise.withResolvers<boolean>()
   worker.ending = undefined

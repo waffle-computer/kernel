@@ -28,7 +28,7 @@ const BOUNDED = ledger(300 * MIB)
 
 /** A pool with a process image in it, and Workers whose thread just ended. */
 function setup(clock?: ThreadImageClock) {
-  const shared = { sealed: false } as unknown as SharedGuestImages
+  const shared = { sealed: false, largestThread: 0 } as unknown as SharedGuestImages
   const main = { sharedGuest: shared, context: { outcome: outcomeWord() } }
   const pool = new ThreadWorkerPool(
     (error) => {
@@ -43,6 +43,7 @@ function setup(clock?: ThreadImageClock) {
       state: ThreadWorkerState.ENDING,
       launch: 1,
       mappedBytes: THREAD_BYTES,
+      earlierBytes: 0,
       failed: false,
       image: { exitProvable: true, exitProof: () => new Promise(() => {}) },
       ...changes,
@@ -52,9 +53,13 @@ function setup(clock?: ThreadImageClock) {
   return { ended, keep, main, pool, shared }
 }
 
-/** How many threads one Worker runs before the page stops it for what its realm may hold. */
-function threadsPerWorker(reservations: RuntimeReservations): number {
+/**
+ * The bytes one Worker holds when the page stops it for what its realm may hold. Each of its
+ * threads leaves `THREAD_BYTES`. One on another Worker left `elsewhere` bytes before.
+ */
+function heldAtStop(reservations: RuntimeReservations, elsewhere = 0): number {
   const { ended, keep, pool, shared } = setup()
+  if (elsewhere) keep(ended({ mappedBytes: elsewhere }))
   const worker = ended()
   while (keep(worker, reservations)) {
     expect(takeWorker(shared, pool)).toBe(worker)
@@ -62,8 +67,11 @@ function threadsPerWorker(reservations: RuntimeReservations): number {
     worker.state = ThreadWorkerState.ENDING
     Object.assign(worker, { mappedBytes: worker.mappedBytes + THREAD_BYTES })
   }
-  return worker.launch
+  return worker.mappedBytes
 }
+
+/** The whole threads that fit in `bytes`, in bytes. */
+const threadsIn = (bytes: number) => Math.floor(bytes / THREAD_BYTES) * THREAD_BYTES
 
 describe("a process image keeps", () => {
   test.each([
@@ -80,7 +88,16 @@ describe("a process image keeps", () => {
     ["16 MiB", UNBOUNDED, 16 * MIB],
     ["2 MiB on a page with a memory budget", BOUNDED, 2 * MIB],
   ])("a Worker until its threads' buffers would pass %s", (_name, reservations, most) => {
-    expect(threadsPerWorker(reservations)).toBe(Math.floor(most / THREAD_BYTES))
+    expect(heldAtStop(reservations)).toBe(threadsIn(most))
+  })
+
+  test("a Worker until the largest thread of any Worker would no longer fit", () => {
+    const largest = 10 * THREAD_BYTES
+    expect(heldAtStop(UNBOUNDED, largest)).toBe(threadsIn(16 * MIB - largest) + THREAD_BYTES)
+  })
+
+  test("a Worker for half the limit after a thread that alone passed it", () => {
+    expect(heldAtStop(UNBOUNDED, 20 * MIB)).toBe(threadsIn(8 * MIB) + THREAD_BYTES)
   })
 
   test.each([

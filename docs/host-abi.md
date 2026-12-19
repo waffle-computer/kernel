@@ -3517,7 +3517,9 @@ the rest. They use no [CPU time](#cpu-time), have no row in `/proc` and do not c
 - An image keeps as many idle Workers as the CPUs the kernel reports. On a page with a memory
   budget, such as an iPhone's, it keeps one.
 - A Worker stops once the buffers of its threads, which its realm may still hold, would pass
-  16 MiB, or 2 MiB on a page with a budget. All of them stay charged until it exits. They are the
+  16 MiB, or 2 MiB on a page with a budget. The page expects the next thread to need as much as
+  the process's largest one so far, but at most half the limit. Only a thread that needs more than
+  that can pass the limit. All of the buffers stay charged until the Worker exits. They are the
   buffers each thread started with and the ones it allocated, such as the rings of the pipes it
   made. A ring that another thread or process made does not count for a Worker that only uses it.
 - A Worker that no thread took for 30 seconds stops. A page in the background may stop it later.

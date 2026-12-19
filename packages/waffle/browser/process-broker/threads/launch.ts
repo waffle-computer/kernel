@@ -266,6 +266,7 @@ function admitWorker(
     late: [],
     charges: [],
     mappedBytes: 0,
+    earlierBytes: 0,
     failed: false,
     ended: Promise.withResolvers<boolean>(),
     exited: Promise.withResolvers<void>(),

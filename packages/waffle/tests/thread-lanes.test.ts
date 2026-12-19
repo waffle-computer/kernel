@@ -6,7 +6,6 @@ import {
   awaitWord,
   DONE,
   GO,
-  loaded,
   MAIN_READY,
   PIPE,
   READY,
@@ -148,13 +147,14 @@ async function collect() {
 }
 
 const PIPING_THREADS = 12
-const PIPES = 20
-/** Make and close `PIPES` pipes, whose rings the thread's own Worker allocates. */
+const PIPES = 10
+/**
+ * Make `PIPES` pipes, whose rings the thread's own Worker allocates. They stay open: a closed
+ * pipe's ring may serve a later one, and then the threads would not all need the same.
+ */
 const piping = `(local.set $i (i32.const ${PIPES}))
   (loop $next
     (drop (call $pipe (i32.const ${PIPE})))
-    (drop (call $fd_close ${loaded(PIPE)}))
-    (drop (call $fd_close ${loaded(PIPE + Int32Array.BYTES_PER_ELEMENT)}))
     (br_if $next (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))`
 
 test(

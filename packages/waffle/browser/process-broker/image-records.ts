@@ -127,6 +127,8 @@ export interface SharedGuestImages {
   readonly threads: Map<number, ThreadImageRecord>
   /** Every secondary Worker that may still map the memory, with or without a thread. */
   readonly workers: Set<ThreadWorkerRecord>
+  /** The most that one ended thread added to its Worker's `mappedBytes`. */
+  largestThread: number
   /** Names the next Worker's alias. The main image's alias is `MAIN_THREAD_ID`. */
   nextWorker: number
   /**
