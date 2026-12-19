@@ -231,7 +231,7 @@ for (const [image, guest] of Object.entries({
     `a killed guest's ${image} never sees the errno of a request that the kernel refused because it died`,
     async () => {
       const worker = new URL("./fixtures/refused-hold-worker.ts", import.meta.url)
-      const { exit, ranOn } = await runSwallowingGuest(guest, true, worker)
+      const { exit, ranOn } = await runSwallowingGuest(guest, true, { refused: worker })
       expect(exit).toMatchObject(guest.exit)
       expect(ranOn).toBe(false)
     },

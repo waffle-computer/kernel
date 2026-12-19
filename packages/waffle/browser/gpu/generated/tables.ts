@@ -6130,7 +6130,7 @@ export const gpuStream = {
       fifo: "fifo",
       fifo_relaxed: null,
       immediate: null,
-      mailbox: null,
+      mailbox: "mailbox",
     },
     "enum.vertex_step_mode": { undefined: "@omit", vertex: "vertex", instance: "instance" },
     "enum.vertex_format": {
@@ -6767,7 +6767,7 @@ export const gpuStreamSources = {
     "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
   "browser/gpu/upstream/webgpu.h":
     "0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed",
-  "browser/gpu/stream.json": "18621f6923bf2f5308ca46e746e8734d5d84233ed5b0c946cb73a1f63f7f21ee",
+  "browser/gpu/stream.json": "e8f5720034845cf6e1770913eb7e5fa025b86e8e8750971ce5466cf5b9b68211",
   "tooling/gpu-stream.ts": "c98258f21e2e477fa3f902f869f6f146870af57c3c01bbeec36a155299fa993f",
   "tooling/gpu/c-wire.ts": "7a317e2290302a4324758c8df523e5cf75ac79dd3d1f679c35fed599b9a52f8c",
   "tooling/gpu-stream-model.ts": "f1a46134ac696c97c509694e6d9c65f4e3f1ef5eff9d9f4a0180ca6f6b127faa",
@@ -6836,7 +6836,7 @@ export const gpuDescriptorAdapters = {
       height: "positive-u32",
       view_formats: "enum-array",
       alpha_mode: "auto-to-opaque",
-      present_mode: "undefined-or-fifo-only",
+      present_mode: "undefined-to-fifo;fifo-or-mailbox-only",
       validation: "create-and-destroy-guest-texture;private-present-scopes-balanced",
       presentation: "stable-texture-to-private-canvas-to-staged-bitmap",
     },

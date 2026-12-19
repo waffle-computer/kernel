@@ -1,5 +1,22 @@
 # @waffle-os/runtime
 
+## 0.0.206
+
+### Patch Changes
+
+- 0d72008: In Chromium, a page with a small declared memory budget can keep starting programs one after another. Such a page could fill its budget with finished programs' memory, and every later start then failed with `ENOMEM`, because Chromium had no reason to collect that memory. The runtime now makes Chromium collect before that point. This blocks the page for about 40 to 120 ms each time. Pages without a budget and other engines are not affected.
+- ca6c131: A program killed by a signal, or ended by another of its threads, no longer sees an error from a call that failed because it had already ended. Such a call could return `EIO`, and a program that ignored it ran on until its next checkpoint. The call now never returns, as on Linux.
+- 84c49e7: GPU surfaces support WebGPU's `mailbox` present mode, and `wgpuSurfaceGetCapabilities` lists it. A new frame replaces the one that still waits for the screen, so the last frame a program presents is always the one that stays, even if the page was hidden. `fifo` presents as before. It now also reports the validation error of a frame already on screen when the next frame failed first, which used to be lost.
+- 6d307f2: A download that `exec` no longer needs now always stops. When a handler changed which program `exec` wants, just as the earlier program had been found, the download of the new one could run to its end even after the process was killed.
+- 22e2832: A pipe that a thread makes just before it returns stays usable by the rest of its process, even when the page is too busy to hear of the pipe within 50 milliseconds. Before, another thread's read or write could fail with `ENOTSUP`.
+- 4ac6f3c: Disposing a runtime, or ending its start, no longer crashes the page now and then in WebKit 27.2. The browser crashed when a Worker was stopped while it waited for the next `entries()` result of an OPFS directory. Waffle now lists directories with `values()`, which does not crash.
+- 9ae49a6: A tab from before the site's data was cleared, which still has a file open in the old storage, no longer keeps new tabs from finding or making storage. A clear at the moment a new tab passes over such a directory no longer breaks the site's storage in Chromium.
+- 75a519a: `leave()` now ends a workspace's presence for good when the app calls it from an abort listener, on the start's signal or on the lease's. The page used to go on as a follower, a parked page or a joining one, and could keep a lock request it never let go.
+- b45576a: Return all waiting bytes from a read of a pipe that several processes share, when the read before it was answered just as it asked again
+- d0cd02f: Let a long-running program keep opening pipes under a memory budget. Each pipe a program made counted against its 64 MiB quota for as long as it ran, so a shell stopped with "Out of memory" after 251 command substitutions or pipelines. A program now uses the buffer of a closed pipe for its next one. The pipe layout version is 8.
+- d8a50b2: In Safari, a page could stand still while a program slept in a blocking call, for as long as the program slept. A sleeping program now wakes briefly from time to time, every ten seconds at most, so that garbage collection can go on.
+- 54b2697: A program that waits for a terminal with `EPOLLET` no longer hangs while a blocked write has more for it. When a read made room and the waiting bytes filled it at once, the terminal held as much as before, so the watch got no event. Both sides of a terminal now give an event for every arrival, as on Linux, also for an end of file typed behind an unread line.
+
 ## 0.0.205
 
 ### Patch Changes

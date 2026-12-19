@@ -67,6 +67,8 @@ export interface Stream {
   tryRead?(chunks: readonly Uint8Array[]): number
   tryWrite?(chunks: readonly Uint8Array[]): number
   readiness(): Readiness
+  /** `FIONREAD` on either end of a pipe: the bytes nobody has read yet, or a negative WASI errno. */
+  unreadBytes?(): number
   /** Optional cleanup hook called when a poll loop finishes observing this stream. */
   unwatchReadiness?(): void
   /** Shared sequence incremented and notified after readiness changes. */

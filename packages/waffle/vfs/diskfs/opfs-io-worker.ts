@@ -32,7 +32,7 @@ import {
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
 import { closedByBrowser, fileGone, MetaImage } from "./opfs-identity.js"
-import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import { hasExtentFile } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
   classifyOpenFailure,
@@ -48,6 +48,7 @@ import {
   requireSyncAccessHandleCapable,
   resolveForOpen,
   storageErrorDetail,
+  type ListedDirectory,
 } from "./storage-availability.js"
 import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
@@ -560,7 +561,7 @@ export class OpfsIoWorkerEngine {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
