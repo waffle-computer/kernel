@@ -213,6 +213,12 @@ runtime instance.
   initial `(slot, generation)` (returning `ENXIO` once closed). `BootedTerminal.closeAndDrain()`
   hangs up the slave side immediately while letting the master reader drain finite buffered output
   to EOF without retiring the shared boot root.
+  When the system stops (PID 1 exits or crashes, `reboot`, `forceStop()`), every terminal the host
+  opened ends the same way before `result` settles: all output that a `write` accepted stays
+  readable, followed by the end of the stream, also for a host that starts to read later. The stop
+  never waits for the host. The unread rest of a terminal, at most 64 KiB, stays in its `output`
+  stream until the host reads it or drops the terminal. As when the master closes on Linux,
+  `close()` discards unread output; `runtime.dispose()` keeps only what already reached the stream.
 - **`runtime_fs.sync() -> i32`:** Flushes all persistent mounts through `VfsOpcode.SYNC` with
   `fd = -1` (`engine.syncAll()`).
 - **`runtime_proc.reboot(cmd: i32) -> i32`:** Returns `-ENOSYS` in library mode, `-EINVAL` for any
