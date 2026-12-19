@@ -727,6 +727,8 @@ export const FcntlFdCmd = objectFreeze({
   F_GETFL: 3,
   F_SETFL: 4,
   F_DUPFD_CLOEXEC: 5,
+  /** Private F_GETFD for stderr. The lane must be back in the image context named by arg1. */
+  DIAGNOSTIC_GETFD: 6,
 } as const)
 
 export const FcntlLockCmd = objectFreeze({

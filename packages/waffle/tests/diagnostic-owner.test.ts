@@ -6,7 +6,11 @@ import {
   OWNER_DOORBELL_BYTES,
 } from "../proc/owner/lane.js"
 import { diagnosticFrame, terminalDiagnostic } from "../proc/owner/tty/codec.js"
-import { decodeOwnerRequestFrame } from "../proc/owner/request-codec.js"
+import {
+  OwnerRequestKind,
+  REQUEST_VERSION,
+  decodeOwnerRequestFrame,
+} from "../proc/owner/request-codec.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
 import { SlotKind } from "../vfs/kernel/slot-table.js"
 import { ContextLaneCharges, FilesystemBuffers } from "../browser/shared-fs-lanes.js"
@@ -25,18 +29,32 @@ const slot = {
   append: false,
 }
 const payload = Uint8Array.of(65, 66)
+test("the private diagnostic codec round trips its identity and payload", () => {
+  const frame = diagnosticFrame(slot, payload)
+  expect(frame[0]).toBe(REQUEST_VERSION)
+  expect(frame[1]).toBe(OwnerRequestKind.TTY_DIAGNOSTIC)
+  expect(decodeOwnerRequestFrame(frame)).toEqual({
+    kind: OwnerRequestKind.TTY_DIAGNOSTIC,
+    endpointId: slot.endpointId,
+    slotIncarnation: slot.slotIncarnation,
+    descId: slot.descId,
+    generation: slot.generation,
+    bytes: payload,
+  })
+})
 test("diagnostic frames reject invalid identities and malformed byte spans", () => {
   for (const bad of [{ descId: 0 }, { slotIncarnation: 0 }, { endpointId: 0 }]) {
     expect(() => decodeOwnerRequestFrame(diagnosticFrame({ ...slot, ...bad }, payload))).toThrow()
   }
   const frame = diagnosticFrame(slot, payload)
   expect(() => decodeOwnerRequestFrame(frame.slice(0, -1))).toThrow()
-  expect(() => decodeOwnerRequestFrame(new Uint8Array([...frame, 0]))).toThrow()
+  expect(() => decodeOwnerRequestFrame(Uint8Array.from(Array.from(frame).concat(0)))).toThrow()
   expect(() => decodeOwnerRequestFrame(diagnosticFrame(slot, new Uint8Array()))).toThrow()
 })
 
-for (const race of ["pending", "claimed", "done", "invalid", "revoked"]) {
-  test("owner reply at diagnostic expiry is " + race, () => {
+test.each(["pending", "claimed", "done", "invalid", "revoked"])(
+  "owner reply at diagnostic expiry is %s",
+  (race) => {
     const area = allocateOwnerRequestArea()
     const owner = {
       ...area,
@@ -81,8 +99,8 @@ for (const race of ["pending", "claimed", "done", "invalid", "revoked"]) {
     }
     expect(read.pending()).toBeUndefined()
     expect(claimed).toBeLessThanOrEqual(1)
-  })
-}
+  },
+)
 
 function charge() {
   const events: string[] = []

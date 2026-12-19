@@ -155,7 +155,9 @@ async function mountOwner() {
   const thread = new OwnerRequestLane(threadArea, doorbell)
   const root = (service as unknown as { roots: Map<number, OwnerRoot> }).roots.get(ROOT_KEY)!
   return {
+    service,
     leader,
+    master: 0,
     leaderLane,
     child,
     main,
@@ -176,6 +178,7 @@ async function mountOwner() {
 async function backgroundChildCtty(owner: Awaited<ReturnType<typeof mountOwner>>): Promise<number> {
   const { leader, leaderLane, child, main, root } = owner
   const master = decodeTtyEndpointReply((await send(leaderLane, encodeOwnerTtyOpenpt(0))).payload)
+  owner.master = master.endpointId
   const unlock = encodeOwnerTtyIoctl(master.endpointId, TtyIoctl.TIOCSPTLCK, 0, EMPTY)
   expect((await send(leaderLane, unlock)).res).toBe(0)
   const slaveOpen = await send(leaderLane, encodeOwnerTtyOpenPeer(master.endpointId, 0))
@@ -373,3 +376,39 @@ test("the row job stop still denies a selected writer after logical reconciliati
   expect((await send(main, frame)).res).toBeLessThan(0)
   expect(root.ttys.parkedWaiterCount).toBe(0)
 })
+
+test("a pending background denial survives the actual controlling session detach", async () => {
+  const { main, frame, root, child, leader, service } = await exitingJob(false)
+  const pid = directoryState(child).processIdentity.pid
+  expect(root.ttys.controllingSlotOf(pid)).toBeDefined()
+  const pending = main.publish(frame)
+  const session = directoryState(leader)
+  claimOutcome(session.signals.outcome, { kind: "exited", code: 0 })
+  service.handle({
+    type: OwnerControlType.TTY_SESSION_LEADER_EXIT,
+    root: ROOT_KEY,
+    sessionId: session.processIdentity.pid,
+  })
+  expect(root.ttys.controllingSlotOf(pid)).toBeUndefined()
+  await waitUntil(() => main.result(pending) !== undefined)
+  expect(main.result(pending)).toBeLessThan(0)
+  expect(root.ttys.parkedWaiterCount).toBe(0)
+})
+
+test("the owner refuses even a held master as diagnostic stderr", async () => {
+  const { root, main, master, slot, data, writer } = await exitingJob(false, true)
+  const transfer = root.ttys.retainTransfer(LEADER_IMAGE, master)
+  root.ttys.adoptTransfer(MAIN_IMAGE, transfer.transferId)
+  writer.writeSlot(2, { ...slot, endpointId: master })
+  const current = readSharedSlot(writer.cells, 2)!
+  expect((await send(main, diagnosticFrame(current, data))).res).toBe(-EIO)
+})
+for (const loss of ["hold", "hangup"]) {
+  test("the owner refuses a matching diagnostic after " + loss, async () => {
+    const { main, root, slot, master, frame } = await exitingJob(false, true)
+    if (loss === "hold") root.ttys.closeHold(MAIN_IMAGE, slot.endpointId)
+    else root.ttys.closeHold(LEADER_IMAGE, master)
+    expect((await send(main, frame)).res).toBeLessThan(0)
+    expect(root.ttys.parkedWaiterCount).toBe(0)
+  })
+}

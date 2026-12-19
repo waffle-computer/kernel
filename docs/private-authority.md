@@ -200,8 +200,13 @@ or an earlier successful claim does not grant it. The Worker snapshots fd 2 befo
 formatting guest-controlled text. Ordinary stream guards remain in force during
 formatting, delivery and reentry.
 
-For each attempt the filesystem kernel checks the exact base write right and the
-original slot incarnation together. A file write uses that borrowed description.
+Each attempt uses a private form of `F_GETFD` to confirm the image's filesystem
+context, the original slot incarnation and the exact base write right. After a
+child exits or commits exec, the kernel must confirm the parent context before
+a pending landing can report a trap. The local child cache stays off limits.
+A file write rechecks the borrowed entry's grant immediately before mutation.
+The driver still receives the opener's credentials. Relayed pipes use the same
+immediate operation whether or not the Worker has cached the endpoint.
 A terminal write releases the borrow before waiting. The process owner matches the
 request against its own view of fd 2, the live epoch, the winning thread and the
 held slave. A private request carries only the slot identity and payload. It cannot

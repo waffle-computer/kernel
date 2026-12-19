@@ -35,19 +35,21 @@ export function drainWithin(
     throw new ProcessError(errno, `${reason}; ${detail}`)
   }
 
+  const offer = (): number => {
+    try {
+      deadline.checkProgress()
+      return write(typedArraySubarray(bytes, offset))
+    } catch (error) {
+      if (error instanceof ProcessError) return fail(error.errno, error.message)
+      return fail(
+        ProcessErrno.IO,
+        `diagnostic write threw (${error instanceof Error ? error.message : String(error)})`,
+      )
+    }
+  }
   const step = (): boolean => {
     while (offset < size) {
-      let written: number
-      try {
-        deadline.checkProgress()
-        written = write(typedArraySubarray(bytes, offset))
-      } catch (error) {
-        if (error instanceof ProcessError) return fail(error.errno, error.message)
-        return fail(
-          ProcessErrno.IO,
-          `diagnostic write threw (${error instanceof Error ? error.message : String(error)})`,
-        )
-      }
+      const written = offer()
       if (written === -ProcessErrno.AGAIN && !deadline.uncertain) return false
       if (!numberIsInteger(written) || written <= 0 || written > size - offset)
         fail(written < 0 ? -written : ProcessErrno.IO, `diagnostic write failed (${written})`)

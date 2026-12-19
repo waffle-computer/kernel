@@ -825,24 +825,13 @@ export class OwnerRoots {
     if (rootData?.ttyTable?.buffer) {
       this.broker.options.filesystem.setTtyTable?.(filesystem.contextKey, rootData.ttyTable.buffer)
     }
-    let settleSlots: ((proven: boolean) => void) | undefined
-    const registered = this.host.registerImage(
+    const registered = registerGuestImage(
+      this.host,
+      this.broker.options.filesystem,
       root.key,
       transport,
       filesystem,
-      ImageHolder.GUEST,
-      undefined,
-      {
-        ...extra,
-        onAccepted: () => {
-          extra?.onAccepted?.()
-          settleSlots = this.broker.options.filesystem[retainOwnerSlots]?.(filesystem.contextKey)
-        },
-        onSettled: (proven) => {
-          settleSlots?.(proven)
-          extra?.onSettled?.(proven)
-        },
-      },
+      extra,
     )
     for (const resource of transport.resources) {
       if (isWorkerTtyDescriptorToken(resource) && resource.transferId !== undefined) {
@@ -1059,4 +1048,27 @@ export class OwnerRoots {
         this.faultTeardown.resolve(error)
       })
   }
+}
+
+/** The owner's settlement of this image drops its interest in the epoch's slot table. */
+export function registerGuestImage(
+  host: ProcessOwnerHost,
+  service: Pick<BrowserProcessBrokerOptions["filesystem"], typeof retainOwnerSlots>,
+  root: number,
+  transport: WorkerProcessTransport,
+  filesystem: FilesystemIdentity,
+  extra?: OwnerImageRegistration,
+) {
+  let settleSlots: ((proven: boolean) => void) | undefined
+  return host.registerImage(root, transport, filesystem, ImageHolder.GUEST, undefined, {
+    ...extra,
+    onAccepted: () => {
+      extra?.onAccepted?.()
+      settleSlots = service[retainOwnerSlots]?.(filesystem.contextKey)
+    },
+    onSettled: (proven) => {
+      settleSlots?.(proven)
+      extra?.onSettled?.(proven)
+    },
+  })
 }

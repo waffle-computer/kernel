@@ -324,6 +324,7 @@ export function connectTestVfsIdentity(
   backend: "tmpfs" | "diskfs" = "tmpfs",
   cwd?: string,
   park?: SharedArrayBuffer,
+  shortThenLate?: Int32Array,
 ): { readonly client: VfsConnection; dispose(): void } {
   const rootRev = identity.revocations[0]!
   let instanceId = rootRev.byteLength >= 8 ? Atomics.load(new Int32Array(rootRev), 1) : 0
@@ -340,6 +341,7 @@ export function connectTestVfsIdentity(
         type: "create-instance",
         instanceId,
         backend,
+        shortThenLate,
         laneId: identity.laneId,
         contextKey: identity.contextKey,
         sab: identity.sab,

@@ -83,6 +83,7 @@ import {
   ReplyFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneState,
+  EndpointIoOp,
   WriteFlag,
   MAX_FUSED_READ_BYTES,
   OpenFlagBit,
@@ -1086,8 +1087,10 @@ export class VfsGuestClient {
   }
 
   private withLaneSync<T>(fn: (inc: number) => T, control?: SyncWaitControl): T {
-    const inc = this.acquireLane()
+    let acquired = false
     try {
+      const inc = this.acquireLane()
+      acquired = true
       this.waitForAttachSync(control)
       return fn(inc)
     } catch (error) {
@@ -1095,9 +1098,11 @@ export class VfsGuestClient {
         this.finishing.quarantine("diagnostic attachment lost")
       throw error
     } finally {
-      this.inFlight = false
-      // Framed transfers can drain their lane while a copy is in progress.
-      workerWrites?.resume()
+      if (acquired) {
+        this.inFlight = false
+        // Framed transfers can drain their lane while a copy is in progress.
+        workerWrites?.resume()
+      }
     }
   }
 
@@ -1345,8 +1350,12 @@ export class VfsGuestClient {
       auxLen,
       this.calls.requirementsFor(opcode),
     )
-    if (this.finishing && opcode === VfsOpcode.WRITE && flags === WriteFlag.DIAGNOSTIC)
-      this.finishing.submitting(NumberConstructor(arg2))
+    if (this.finishing) {
+      if (opcode === VfsOpcode.WRITE && flags === WriteFlag.DIAGNOSTIC)
+        this.finishing.submitting(NumberConstructor(arg2))
+      if (opcode === VfsOpcode.ENDPOINT_IO && flags === EndpointIoOp.WRITE)
+        this.finishing.submitting(frameLen)
+    }
     this.ringDoorbell()
     this.onRequest(opcode)
   }

@@ -493,7 +493,12 @@ async function handleFcntlFd(
     host.finishOk(BigInt(res), 0)
     return
   }
-  if (cmd === FcntlFdCmd.F_GETFD) {
+  if (cmd === FcntlFdCmd.F_GETFD || cmd === FcntlFdCmd.DIAGNOSTIC_GETFD) {
+    if (
+      cmd === FcntlFdCmd.DIAGNOSTIC_GETFD &&
+      (fd !== 2 || !expectedIncarnation || req.arg1 !== BigInt(contextKey))
+    )
+      throw new VfsErrnoError(Errno.EBADF, "unconfirmed diagnostic context")
     const flags = proc.fds.getFdFlags(fd, expectedIncarnation, host.descriptors)
     host.finishOk(BigInt(flags), 0)
     return

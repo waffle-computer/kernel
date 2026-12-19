@@ -168,3 +168,54 @@ test(
   },
   testCap(),
 )
+
+for (const turn of ["exit", "exec"]) {
+  test(
+    "a trap after child " + turn + " uses parent stderr even before local restore",
+    async () => {
+      const runtime = checkedRuntime()
+      const child = "/bin/done"
+      const request = JSON.stringify({
+        executable: child,
+        argv: [child],
+        cwd: "/",
+        env: {},
+        exactDescriptors: true,
+      })
+      await runtime.filesystem.writeFile(
+        child,
+        await compileWat(
+          "done.wat",
+          '(module (memory (export "memory") 1) (func (export "_start")))',
+        ),
+        { mode: 0o755 },
+      )
+      const commit =
+        turn === "exit"
+          ? "(call $exit (i32.const 0))"
+          : `(call $exec (i32.const 1024)(i32.const ${request.length}))`
+      const source = await compileWat(
+        "landing.wat",
+        `(module
+    (import "runtime_proc" "fork_begin" (func $begin (result i32)))
+    (import "runtime_proc" "fork_exit" (func $exit (param i32)(result i32)))
+    (import "runtime_proc" "fork_restore" (func $restore (result i32)))
+    (import "runtime_proc" "exec" (func $exec (param i32 i32)(result i32)))
+    (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32)(result i32)))
+    (memory (export "memory") 1 1)
+    (data (i32.const 1024) "${request.replaceAll('"', "\\22")}")
+    (tag $error)
+    (func (export "_start")
+      (if (call $begin) (then unreachable))
+      (if (call $close (i32.const 2)) (then unreachable))
+      (if (i32.ne ${commit} (i32.const 1)) (then unreachable))
+      (throw $error)))`,
+      )
+      await runtime.filesystem.writeFile(PROGRAM, source, { mode: 0o755 })
+      const result = await runtime.run(PROGRAM, [], { deadlineMs: CHILD_LIMIT_MS })
+      expect(result.exit).toMatchObject({ kind: "exited", code: 1 })
+      expect(new TextDecoder().decode(result.stderr.bytes)).toBe(DIAGNOSTIC + "\n")
+    },
+    testCap(),
+  )
+}

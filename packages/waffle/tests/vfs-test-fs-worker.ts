@@ -1,3 +1,5 @@
+import { MutationKind } from "../vfs/types.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
 import { DevfsDriver } from "../vfs/devfs.js"
 import type { TaskBinding } from "../vfs/kernel/task-binding.js"
@@ -29,6 +31,7 @@ type WorkerMsg =
       readonly type: "create-instance"
       readonly instanceId: number
       readonly backend?: "tmpfs" | "diskfs"
+      readonly shortThenLate?: Int32Array
       readonly laneId: number
       readonly contextKey: number
       readonly sab: SharedArrayBuffer
@@ -101,6 +104,19 @@ type WorkerMsg =
       readonly ms: number
     }
 
+/** Accept a short prefix once, then fail after the next mutation, before its reply. */
+class ShortThenLate extends TmpfsDriver {
+  attempts!: Int32Array
+  override async apply(...args: Parameters<TmpfsDriver["apply"]>) {
+    const [caller, tx] = args
+    if (tx.kind !== MutationKind.WRITE) return super.apply(caller, tx)
+    const previous = Atomics.add(this.attempts, 0, 1)
+    if (!previous) return super.apply(caller, { ...tx, bytes: tx.bytes.subarray(0, 3) })
+    await super.apply(caller, tx)
+    throw new VfsErrnoError(Errno.EAGAIN, "failed after apply")
+  }
+}
+
 function startInstance(msg: Extract<WorkerMsg, { type: "create-instance" }>): void {
   const budget = new TmpfsBudget(128 * 1024 * 1024)
   const engine = new VfsEngine({ tmpfsBudget: budget })
@@ -122,17 +138,17 @@ function startInstance(msg: Extract<WorkerMsg, { type: "create-instance" }>): vo
       })
       await engine.mount({ at: "/", driver, type: "diskfs" })
     } else {
-      await engine.mount({
-        at: "/",
-        driver: new TmpfsDriver({
-          volumeId: `test-tmpfs-${msg.instanceId}`,
-          budget,
-          rootMode: 0o755,
-          uid: 1000,
-          gid: 1000,
-        }),
-        type: "tmpfs",
-      })
+      const opts = {
+        volumeId: `test-tmpfs-${msg.instanceId}`,
+        budget,
+        rootMode: 0o755,
+        uid: 1000,
+        gid: 1000,
+      }
+      const driver = msg.shortThenLate
+        ? Object.assign(new ShortThenLate(opts), { attempts: msg.shortThenLate })
+        : new TmpfsDriver(opts)
+      await engine.mount({ at: "/", driver, type: "tmpfs" })
     }
     if (msg.readOnlyBindAt) {
       const source = await engine.openRoot("/")

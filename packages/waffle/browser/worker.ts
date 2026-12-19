@@ -118,6 +118,7 @@ import {
   closeDiscardedStdio,
   disposeProcessDescriptors,
   hostOutputWriter,
+  defaultDiagnosticOutput,
   initialStdio,
   ownedStreams,
   type PosixTeardownMode,
@@ -421,6 +422,30 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
     if (isSettled?.()) checkFatal()
   }
+  const claimPublished = (
+    outcome: OutcomeWord,
+    result: Pick<ProcessExit, "kind" | "code">,
+    diagnostic?: string,
+    won?: () => void,
+  ) => {
+    const winner = claimThreadOutcome(
+      outcome,
+      result,
+      permit.tid,
+      () => {
+        onClaim()
+        won?.()
+      },
+      diagnostic,
+    )
+    if (!winner) {
+      leaveReplaced()
+      return undefined
+    }
+    localOutcome = winner
+    if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
+    return localOutcome
+  }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
     result: Pick<ProcessExit, "kind" | "code">,
@@ -430,25 +455,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     const selected = observedOutcome()
     if (selected) return selected
     try {
-      if (outcome) {
-        const winner = claimThreadOutcome(
-          outcome,
-          result,
-          permit.tid,
-          () => {
-            onClaim()
-            won?.()
-          },
-          diagnostic,
-        )
-        if (!winner) {
-          leaveReplaced()
-          return undefined
-        }
-        localOutcome = winner
-        if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
-        return localOutcome
-      }
+      if (outcome) return claimPublished(outcome, result, diagnostic, won)
     } catch (error) {
       detachCollectedProcess(error)
     }
@@ -512,6 +519,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // Import/capture before executor hooks or guest entry can poison builtins.
   let boundMemory: WebAssembly.Memory | undefined
   let graphics: GraphicsGuest | undefined
+  let defaultOutput: ReturnType<typeof defaultDiagnosticOutput> | undefined
   let offerOutput: TerminalOutputWriter["tryWrite"] | undefined
   let pendingFinish: Promise<void> | undefined
   const finish = (result: WorkerResult): void => {
@@ -713,6 +721,33 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
   }
+  const deliverFailure = async (error: unknown, report: ReturnType<typeof cleanupReport>) => {
+    try {
+      deadline = new DiagnosticDeadline(
+        () => !wasi?.descriptors.kernelAttached || !revoked(),
+        loads.diagnosticClock,
+      )
+      fs.client.finishWithin(deadline)
+      const terminal =
+        req.processOwner && req.runtimeProcess
+          ? terminalDiagnostic(req.processOwner, req.runtimeProcess, threadPark, deadline, () =>
+              fs.client.diagnosticAdmitted(),
+            )
+          : undefined
+      if (wasi)
+        await writeRuntimeDiagnostic(error, {
+          fs,
+          table: wasi.descriptors,
+          deadline,
+          terminal,
+          output: offerOutput,
+          defaultOutput,
+          pendingLanding: forkController?.hasPendingLanding === true,
+        })
+    } catch (failure) {
+      report.diagnostic(failure)
+    }
+  }
   const finishOwned = async (result: WorkerResult): Promise<void> => {
     if (req.threadEntry && ("threadReturned" in result || !started)) {
       finishThreadImage(result)
@@ -725,31 +760,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(() => notifications?.dispose())
     // The page reclaims group memory only after this agent physically stops.
     attempt(() => groupMember.dispose())
-    if (runtimeDiagnostic && "error" in result) {
-      try {
-        deadline = new DiagnosticDeadline(
-          () => !wasi?.descriptors.kernelAttached || !revoked(),
-          loads.diagnosticClock,
-        )
-        fs.client.finishWithin(deadline)
-        const terminal =
-          req.processOwner && req.runtimeProcess
-            ? terminalDiagnostic(req.processOwner, req.runtimeProcess, threadPark, deadline, () =>
-                fs.client.diagnosticAdmitted(),
-              )
-            : undefined
-        if (wasi)
-          await writeRuntimeDiagnostic(result.error, {
-            fs,
-            table: wasi.descriptors,
-            deadline,
-            terminal,
-            output: offerOutput,
-          })
-      } catch (error) {
-        report.diagnostic(error)
-      }
-    }
+    if (runtimeDiagnostic && "error" in result) await deliverFailure(result.error, report)
     attempt(() => executor.beforeFinish?.())
     attempt(() => forkController?.dispose())
     attempt(() => memorySampler?.sample())
@@ -1245,6 +1256,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         raiseSigpipe,
         cpuClock: () => cpuClock,
       })
+      if (!hostOutput) defaultOutput = defaultDiagnosticOutput(wasi.descriptors, stdio, postToHost)
       installRelays(
         wasi.descriptors,
         relayedPipeWait(runtimeState, allocateShared, checkActive, workerInterrupted, threaded),

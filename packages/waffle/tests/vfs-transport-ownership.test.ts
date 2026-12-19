@@ -1,3 +1,4 @@
+import { MutationKind } from "../vfs/types.js"
 import { writeRequestHeader } from "../vfs/transport/guest-request.js"
 import { RIGHT_FD_WRITE } from "../core/rights.js"
 import { PROCFS_OPTIONS } from "./fixtures/ephemeral-mounts.js"
@@ -1739,15 +1740,45 @@ describe("VFS Phase 1 Transport & Ownership", () => {
   })
 })
 
-test("a diagnostic must reserve the entire prefix before it can mutate, and detach settles its staging", async () => {
+class DiagnosticDriver extends TmpfsDriver {
+  attempts = 0
+  pause = false
+  readonly waiting = Promise.withResolvers<void>()
+  readonly resume = Promise.withResolvers<void>()
+  override async apply(...args: Parameters<TmpfsDriver["apply"]>) {
+    if (args[1].kind !== MutationKind.WRITE) return super.apply(...args)
+    if (!this.pause) {
+      this.attempts++
+      return super.apply(...args)
+    }
+    this.pause = false
+    this.waiting.resolve()
+    await this.resume.promise
+    return super.apply(...args)
+  }
+}
+interface DiagnosticLane {
+  ctrl: Int32Array
+  guest: VfsGuestClient
+  peer: VfsGuestClient
+  driver: DiagnosticDriver
+  raw: ReturnType<LaneSupervisor["admitLane"]>
+  disp: VfsKernelDispatcher
+  fd: number
+  publish(inc: number, total: number): void
+  finishFrame(): void
+}
+async function withDiagnosticLane(run: (lane: DiagnosticLane) => Promise<void>) {
   const engine = new VfsEngine()
+  const driver = new DiagnosticDriver({ budget: engine.tmpfsBudget })
   const mount = await engine.mount({
     at: "/",
-    driver: new TmpfsDriver({ budget: engine.tmpfsBudget }),
+    driver,
   })
   const sup = new LaneSupervisor({ ownerEpoch: 7 })
   const disp = new VfsKernelDispatcher(engine, sup, { maxFramedWriteBytes: LANE_PAYLOAD_BYTES })
   const { guest, laneId } = attachGuest(sup, disp, ROOT_CALLER)
+  const peer = attachGuest(sup, disp, ROOT_CALLER)
   const raw = sup.admitLane()
   const ch = new MessageChannel()
   disp.attachLane(raw.view, ch.port1, { caller: ROOT_CALLER })
@@ -1771,6 +1802,29 @@ test("a diagnostic must reserve the entire prefix before it can mutate, and deta
       )
       ringRawDoorbell(ctrl, ch.port2)
     }
+
+    const finishFrame = () => {
+      payload[0] = 66
+      Atomics.store(ctrl, WORD_FRAME_LEN, 1)
+      Atomics.store(ctrl, WORD_GUEST_FRAME_SEQ, 2)
+      Atomics.store(ctrl, WORD_STATE, LaneState.FRAME_FROM_GUEST)
+      ringRawDoorbell(ctrl, ch.port2)
+    }
+    await run({ peer: peer.guest, publish, ctrl, guest, disp, raw, driver, fd, finishFrame })
+  } finally {
+    driver.resume.resolve()
+    peer.guest.close()
+    disp.detachLane(peer.laneId)
+    ch.port2.close()
+    guest.close()
+    disp.detachLane(raw.view.laneId)
+    disp.detachLane(laneId)
+    await closeProcess(disp, ROOT_CALLER.contextKey)
+    await engine.unmount(mount.id)
+  }
+}
+test("a diagnostic must reserve the entire prefix before it can mutate, and detach settles its staging", () =>
+  withDiagnosticLane(async ({ publish, ctrl, guest, disp, raw }) => {
     publish(1, LANE_PAYLOAD_BYTES + 1)
     await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.DONE)
     expect(Atomics.load(ctrl, WORD_ERRNO)).toBe(Errno.EAGAIN)
@@ -1783,12 +1837,38 @@ test("a diagnostic must reserve the entire prefix before it can mutate, and deta
     await disp.detachLaneSettled(raw.view.laneId)
     expect(activeScratchBytes(disp)).toBe(0)
     expect((await guest.stat("/diagnostic")).size).toBe(0n)
-  } finally {
-    ch.port2.close()
-    guest.close()
-    disp.detachLane(raw.view.laneId)
-    disp.detachLane(laneId)
-    await closeProcess(disp, ROOT_CALLER.contextKey)
-    await engine.unmount(mount.id)
+  }))
+
+async function narrowDiagnostic(lane: DiagnosticLane, queued: boolean) {
+  const { driver, ctrl, publish, guest, fd, finishFrame } = lane
+  const other = await guest.open("/other", { access: "readwrite", create: true })
+  publish(1, 2)
+  await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.FRAME_TO_GUEST)
+  let write: Promise<number> | undefined
+  if (queued) {
+    driver.pause = true
+
+    const file = await lane.guest.stat("/other")
+    expect(file.size).toBe(0n)
+    write = lane.peer.write(other, Uint8Array.of(7))
+    await driver.waiting.promise
+    finishFrame()
+    await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.IN_PROGRESS)
+    await flushPortTurn()
   }
-})
+  const denied = await guest.invokeAsync(VfsOpcode.NARROW_GRANT, 0, 2n, 0n, 0n)
+  expect(denied.errno).toBe(0)
+  if (!queued) finishFrame()
+  driver.resume.resolve()
+  await write
+  await waitUntil(() => Atomics.load(ctrl, WORD_STATE) === LaneState.DONE)
+  expect(driver.attempts).toBe(0)
+  expect(Atomics.load(ctrl, WORD_ERRNO)).toBe(Errno.ENOTCAPABLE)
+  expect((await guest.stat("/diagnostic")).size).toBe(0n)
+  expect(await guest.seek(fd, 0n, "current")).toBe(0n)
+}
+for (const queued of [false, true]) {
+  test("staged diagnostic rechecks the borrowed grant at mutation, queued=" + queued, () =>
+    withDiagnosticLane((lane) => narrowDiagnostic(lane, queued)),
+  )
+}

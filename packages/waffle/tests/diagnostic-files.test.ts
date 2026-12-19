@@ -118,22 +118,20 @@ test("multi-frame append places once and advances a short result by the accepted
   expect(bytes).toEqual(Uint8Array.of(1, 2, 3, 4, 1, 2))
 })
 
-for (const failure of ["watch", "durability"]) {
-  test(
-    "late " + failure + " EAGAIN leaves the mutation in place and the normal cursor policy intact",
-    async () => {
-      const { file, driver, watches, other } = await setup(failure === "durability")
-      driver.failSync = failure === "durability"
-      watches.fail = failure === "watch"
-      await expect(diagnostic(file, 4, [chunk])).rejects.toThrow("late")
-      expect(driver.attempts).toBe(1)
-      const bytes = new Uint8Array(4)
-      expect(await other.read(bytes)).toBe(4)
-      expect(bytes).toEqual(chunk)
-      expect(await file.seek(0n, "current")).toBe(failure === "watch" ? 4n : 0n)
-    },
-  )
-}
+test.each(["watch", "durability"])(
+  "late %s EAGAIN leaves the mutation in place and the normal cursor policy intact",
+  async (failure) => {
+    const { file, driver, watches, other } = await setup(failure === "durability")
+    driver.failSync = failure === "durability"
+    watches.fail = failure === "watch"
+    await expect(diagnostic(file, 4, [chunk])).rejects.toThrow("late")
+    expect(driver.attempts).toBe(1)
+    const bytes = new Uint8Array(4)
+    expect(await other.read(bytes)).toBe(4)
+    expect(bytes).toEqual(chunk)
+    expect(await file.seek(0n, "current")).toBe(failure === "watch" ? 4n : 0n)
+  },
+)
 
 test("only the proven suffix is retried, even on a late EAGAIN", () => {
   const budget = new DiagnosticDeadline(() => true)

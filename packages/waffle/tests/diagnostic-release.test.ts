@@ -19,99 +19,98 @@ import {
 import { preview1CommandModule } from "./fixtures/preview1-command.js"
 import { testCap } from "./subprocess-caps.js"
 
-for (const stop of ["authorization", "close", "none", "closed"]) {
-  test(
-    "nonthreaded diagnostic release with " + stop + " stalled or refused",
-    async () => {
-      const connection = createTestVfsConnection()
-      const sibling = connectTestVfsIdentity(createSiblingVfsIdentity(connection.client))
-      const peer = new VfsRuntimeClient(sibling.client)
-      let resume: (() => void) | undefined
-      onTestFinished(() => {
-        resume?.()
-        peer.dispose()
-        sibling.dispose()
-        connection.dispose()
-      })
-      const messages: RuntimeWorkerMessage[] = []
-      const requests: number[] = []
-      let active = false
-      let now = 0
-      const ctrl = new Int32Array(connection.client.sab)
-      await bootstrap(
-        {
-          module: preview1CommandModule,
-          controlGrant: { kind: "unbounded" },
-          args: ["test"],
-          env: {},
-          filesystem: connection.client,
+test.each(["authorization", "close", "none", "closed"])(
+  "nonthreaded diagnostic release with %s stalled or refused",
+  async (stop) => {
+    const connection = createTestVfsConnection()
+    const sibling = connectTestVfsIdentity(createSiblingVfsIdentity(connection.client))
+    const peer = new VfsRuntimeClient(sibling.client)
+    let resume: (() => void) | undefined
+    onTestFinished(() => {
+      resume?.()
+      peer.dispose()
+      sibling.dispose()
+      connection.dispose()
+    })
+    const messages: RuntimeWorkerMessage[] = []
+    const requests: number[] = []
+    let active = false
+    let now = 0
+    const ctrl = new Int32Array(connection.client.sab)
+    await bootstrap(
+      {
+        module: preview1CommandModule,
+        controlGrant: { kind: "unbounded" },
+        args: ["test"],
+        env: {},
+        filesystem: connection.client,
+      },
+      {
+        run({ fs, wasi }) {
+          const fd = fs.client.openSync("log", { access: "readwrite", create: true })
+          fs.client.dup2Sync(fd, 2)
+          wasi.descriptors.get(2)
+          if (stop === "closed") fs.client.closeFdSync(2)
+          if (stop === "authorization") resume = holdTestVfsWorker()
+          active = true
+          throw "failed"
         },
-        {
-          run({ fs, wasi }) {
-            const fd = fs.client.openSync("log", { access: "readwrite", create: true })
-            fs.client.dup2Sync(fd, 2)
-            wasi.descriptors.get(2)
-            if (stop === "closed") fs.client.closeFdSync(2)
-            if (stop === "authorization") resume = holdTestVfsWorker()
-            active = true
-            throw "failed"
-          },
+      },
+      {
+        crossOriginIsolated: true,
+        postMessage(message) {
+          messages.push(message)
         },
-        {
-          crossOriginIsolated: true,
-          postMessage(message) {
-            messages.push(message)
-          },
+      },
+      {
+        diagnosticClock() {
+          if (
+            stop === "close" &&
+            !resume &&
+            requests.at(-1) === VfsOpcode.CLOSE &&
+            Atomics.load(ctrl, WORD_STATE) === LaneState.IDLE
+          )
+            resume = holdTestVfsWorker()
+          return now
         },
-        {
-          diagnosticClock() {
-            if (
-              stop === "close" &&
-              !resume &&
-              requests.at(-1) === VfsOpcode.CLOSE &&
-              Atomics.load(ctrl, WORD_STATE) === LaneState.IDLE
-            )
-              resume = holdTestVfsWorker()
-            return now
-          },
-          onFilesystemRequest(op) {
-            if (!active) return
-            requests.push(op)
-            if (resume) now = DIAGNOSTIC_STALL_TIMEOUT_MS
-          },
+        onFilesystemRequest(op) {
+          if (!active) return
+          requests.push(op)
+          if (resume) now = DIAGNOSTIC_STALL_TIMEOUT_MS
         },
+      },
+    )
+    const stalled = stop === "authorization" || stop === "close"
+    const reports = messages.filter(
+      (m) => m.type === "cleanup-error" || m.type === "error" || m.type === "exit",
+    )
+    expect(reports).toMatchObject([{ type: stalled ? "cleanup-error" : "error", code: 1 }])
+    if (stalled) {
+      expect(resume).toBeDefined()
+      expect(requests.at(-1)).toBe(
+        stop === "authorization" ? VfsOpcode.FCNTL_FD : VfsOpcode.CLOSE_MANY,
       )
-      const stalled = stop === "authorization" || stop === "close"
-      const reports = messages.filter(
-        (m) => m.type === "cleanup-error" || m.type === "error" || m.type === "exit",
-      )
-      expect(reports).toMatchObject([{ type: stalled ? "cleanup-error" : "error", code: 1 }])
-      if (stalled) {
-        expect(resume).toBeDefined()
-        expect(requests.at(-1)).toBe(
-          stop === "authorization" ? VfsOpcode.FCNTL_FD : VfsOpcode.CLOSE_MANY,
-        )
-        expect(Atomics.load(ctrl, WORD_STATE)).toBe(LaneState.IDLE)
-        expect(reports[0]).toMatchObject({ message: expect.stringContaining("withdrawn") })
-        resume!()
-        resume = undefined
-        await startTestVfsWorker()
-      }
-      if (stop === "none") expect(reports[0]).not.toHaveProperty("cleanupErrors")
-      const fd = peer.client.openSync("log", { access: "read" })
-      const bytes = new Uint8Array(128)
-      const n = peer.client.readvSync(fd, [bytes])
-      expect(new TextDecoder().decode(bytes.subarray(0, n))).toBe(
-        stop === "authorization" || stop === "closed" ? "" : "failed\n",
-      )
-      peer.client.closeFdSync(fd)
-    },
-    testCap(),
-  )
-}
+      expect(Atomics.load(ctrl, WORD_STATE)).toBe(LaneState.IDLE)
+      expect(reports[0]).toMatchObject({ message: expect.stringContaining("withdrawn") })
+      resume!()
+      resume = undefined
+      await startTestVfsWorker()
+    }
+    if (stop === "none") expect(reports[0]).not.toHaveProperty("cleanupErrors")
+    const fd = peer.client.openSync("log", { access: "read" })
+    const bytes = new Uint8Array(128)
+    const n = peer.client.readvSync(fd, [bytes])
+    expect(new TextDecoder().decode(bytes.subarray(0, n))).toBe(
+      stop === "authorization" || stop === "closed" ? "" : "failed\n",
+    )
+    peer.client.closeFdSync(fd)
+  },
+  testCap(),
+)
 
-for (const state of ["claimed", "late", "replaced", "lost-wake"]) {
-  test("expiration leaves the original VFS request " + state, () => {
+test.each(["claimed", "late", "replaced", "lost-wake"])(
+  "expiration leaves the original VFS request %s",
+  (state) => {
     const ctrl = new Int32Array(new SharedArrayBuffer(4096))
     Atomics.store(ctrl, WORD_STATE, LaneState.IN_PROGRESS)
     Atomics.store(ctrl, WORD_REQUEST_INCARNATION, 7)
@@ -153,8 +152,8 @@ for (const state of ["claimed", "late", "replaced", "lost-wake"]) {
       expect(Atomics.load(ctrl, WORD_STATE)).toBe(LaneState.IN_PROGRESS)
     }
     expect(cancel).toBe(state === "claimed" || state === "late" ? 1 : 0)
-  })
-}
+  },
+)
 
 test(
   "cold fd 2 lookup expires before a first stable slot, with no later publication",

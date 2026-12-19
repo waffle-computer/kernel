@@ -2745,3 +2745,45 @@ test("started continuation failures can report 126 without opening ordinary writ
   expect(output).toContain("failed continuation")
   expect(messages.at(-1)).toMatchObject({ code: 126 })
 })
+
+test("catching the actual proc_exit unwind cannot donate its winning callback", async () => {
+  const guest = await compileWat(
+    "exit.wat",
+    `(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (func (export "_start"))
+  (func (export "done") (call $exit (i32.const 1))))`,
+  )
+  const runtimeProcess = createWorkerProcessTransport()
+  let caught = false
+  let writes = 0
+  const { messages } = await fixture(
+    {
+      stdio: {
+        2: {
+          kind: "terminal",
+          read: () => 0,
+          write: () => 0,
+          tryWrite() {
+            writes++
+            return 1
+          },
+          readiness: () => ({ readable: false, writable: true, hangup: false }),
+        },
+      },
+      run({ instance }) {
+        try {
+          ;(instance.exports.done as () => void)()
+        } catch (error) {
+          caught = error instanceof WebAssembly.RuntimeError
+        }
+        throw new Error("late error after exit")
+      },
+    },
+    { runtimeProcess, module: new WebAssembly.Module(guest) },
+  )
+  expect(caught).toBe(true)
+  expect(writes).toBe(0)
+  expect(messages.at(-1)).toMatchObject({ type: "exit", code: 1 })
+})

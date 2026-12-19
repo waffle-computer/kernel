@@ -192,6 +192,12 @@ export interface SharedOfdState {
 /** Only an admission refusal, never an error from a driver. */
 export class DiagnosticBusy extends Error {}
 
+/** The borrow belongs to the writing request. The driver still receives the opener. */
+interface DiagnosticMutation {
+  signal: AbortSignal
+  authority: CallerContext
+}
+
 /** Per-inode write serializer so multi-frame writes/appends never interleave on the same inode. */
 export class InodeWriteSerializer {
   private readonly chains = new Map<string, Promise<void>>()
@@ -435,6 +441,7 @@ export function createOpenFileHandle(
       }
       const writer = shared.mount.driver.writeControl ? (opts?.writer ?? caller) : caller
       const stageBuf = opts?.stageBuffer
+      let diagnostic: DiagnosticMutation | undefined
       if (opts?.diagnostic) {
         if (
           !stageBuf ||
@@ -448,6 +455,7 @@ export function createOpenFileHandle(
         )
           throw new VfsErrnoError(Errno.EINVAL, "diagnostic requires a staged regular file")
         if (shared.inFlightOps) throw new DiagnosticBusy()
+        diagnostic = { signal: opts.signal, authority: opts.writer ?? caller }
       }
       if (opts?.offset !== undefined) {
         return withInFlight(() =>
@@ -471,7 +479,7 @@ export function createOpenFileHandle(
                 undefined,
                 stageBuf,
                 append,
-                opts?.diagnostic ? opts.signal : undefined,
+                diagnostic,
               )
               opts?.placed?.(shared.offset)
               return written
@@ -866,7 +874,7 @@ async function streamWriteToOfd(
   explicitOffset: bigint | undefined,
   stageBuffer: Uint8Array | undefined,
   forceAppend = false,
-  diagnostic?: AbortSignal,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice) {
     return writeDeviceFramed(
@@ -1012,7 +1020,7 @@ async function stageAndPublishRegularWrite(
   explicitOffset: bigint | undefined,
   staged: Uint8Array,
   forceAppend: boolean,
-  diagnostic?: AbortSignal,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   const cap = staged.byteLength
   let stagedLen = 0
@@ -1027,7 +1035,7 @@ async function stageAndPublishRegularWrite(
     }
     stagedLen += take
   }
-  if (diagnostic && (diagnostic.aborted || stagedLen !== cap))
+  if (diagnostic && (diagnostic.signal.aborted || stagedLen !== cap))
     throw new VfsErrnoError(Errno.EINTR, "incomplete diagnostic write")
   if (stagedLen === 0) return 0
   return writeToOfd(
@@ -1037,6 +1045,7 @@ async function stageAndPublishRegularWrite(
     staged.subarray(0, stagedLen),
     explicitOffset,
     forceAppend,
+    diagnostic,
   )
 }
 
@@ -1130,6 +1139,7 @@ async function writeToOfd(
   bytes: Uint8Array,
   explicitOffset: bigint | undefined,
   forceAppend = false,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice)
     return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
@@ -1144,6 +1154,11 @@ async function writeToOfd(
   const offset = explicitOffset ?? shared.offset
 
   const applied = await host.runSerializedMutation(async () => {
+    if (diagnostic) {
+      if (diagnostic.signal.aborted)
+        throw new VfsErrnoError(Errno.EINTR, "diagnostic cancelled before mutation")
+      authorizeMutation(diagnostic.authority)
+    }
     const applied = await shared.mount.driver.apply(caller, {
       kind: MutationKind.WRITE,
       inode: shared.inode,

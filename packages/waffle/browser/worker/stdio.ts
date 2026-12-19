@@ -1,5 +1,15 @@
+import type { Descriptor, DescriptorTable } from "../../core/descriptors.js"
+import { OutputStream } from "./message-types.js"
+import type { RuntimeWorkerMessage } from "./contracts.js"
 import type { Stream, Wasi } from "../../core/index.js"
-import { SetConstructor, arrayAppend, objectFreeze, setAdd, setHas } from "../../proc/intrinsics.ts"
+import {
+  typedArrayLength,
+  SetConstructor,
+  arrayAppend,
+  objectFreeze,
+  setAdd,
+  setHas,
+} from "../../proc/intrinsics.ts"
 import { isSyntheticRootRow } from "../../proc/directory.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { guardedStream } from "../guarded-stream.js"
@@ -162,4 +172,20 @@ export function disposeProcessDescriptors(
     errors.push(error)
   }
   if (errors.length) throw new AggregateError(errors, "descriptor release failed")
+}
+
+/** Record only the callback terminals created by this Wasi, before an executor can rebind them. */
+export function defaultDiagnosticOutput(
+  table: DescriptorTable,
+  stdio: ReturnType<typeof initialStdio>["stdio"],
+  post: (message: RuntimeWorkerMessage) => void,
+) {
+  const out = stdio?.[1] === undefined ? table.peek(1)?.resource : undefined
+  const err = stdio?.[2] === undefined ? table.peek(2)?.resource : undefined
+  return (entry: Descriptor, data: Uint8Array) => {
+    if (entry.resource !== out && entry.resource !== err) return undefined
+    const count = typedArrayLength(data)
+    post({ type: entry.resource === err ? OutputStream.STDERR : OutputStream.STDOUT, data })
+    return count
+  }
 }
