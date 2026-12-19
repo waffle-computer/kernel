@@ -70,6 +70,8 @@ export interface FakeOpfsHooks {
   /** The error a second handle on a held file meets, as an engine other than Chromium raises it. */
   contentionError?(name: string): DOMException | undefined
   onRemoveEntry?(path: string): void
+  /** A listing of the directory at `path` starts. */
+  onList?(path: string): void
 }
 
 /**
@@ -211,12 +213,17 @@ export class FakeOpfsDirectory {
    * no path reaches again. A create, a sync handle open or a remove through a handle made before
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
    * `InvalidStateError` until the site is cleared again. Lookups and reads through such a handle only
-   * fail. The root stands for a fresh `getDirectory()`, which reaches the new bucket.
+   * fail. Calls on the root itself always reach the new bucket; `handle()` is what a page gets.
    */
   clearBucket(): void {
+    this.clearFiles()
+    this.bucket++
+  }
+
+  /** Clear only the site's files, as Chromium can: handles from before keep working. */
+  clearFiles(): void {
     this.files.clear()
     this.directories.clear()
-    this.bucket++
   }
 
   /**
@@ -246,6 +253,14 @@ export class FakeOpfsDirectory {
     return this.root.broken
   }
 
+  /** What `getDirectory()` answers now: a handle on the root that a clear makes stale. */
+  handle(): FakeOpfsDirectory {
+    const handle = Object.create(this.root) as FakeOpfsDirectory
+    handle.bucket = this.root.bucket
+    handlePaths.set(handle, this.prefix)
+    return handle
+  }
+
   /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
   private reach(name: string, writes: boolean): void {
     if (this !== this.root && this.severed(this.bucket)) throw severedError()
@@ -257,7 +272,7 @@ export class FakeOpfsDirectory {
 
   /** Fail unless this directory's path still leads to it: nothing is found in, or added to, one removed. */
   private requireAttached(): void {
-    if (this === this.root) return
+    if (this.prefix === "") return
     const names = this.prefix.split("/")
     let dir: FakeOpfsDirectory | undefined = this.root
     for (const name of names) dir = dir?.directories.get(name)
@@ -416,6 +431,8 @@ export class FakeOpfsDirectory {
   }
 
   async *entries(): AsyncIterableIterator<[string, { readonly kind: "file" | "directory" }]> {
+    this.hooks.onList?.(this.prefix)
+    this.reach(this.prefix, false)
     if (this.root.broken) throw brokenOriginError()
     for (const name of this.directories.keys()) {
       yield [name, { kind: "directory" }]

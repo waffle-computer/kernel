@@ -1175,6 +1175,28 @@ test("a page that is parking lets go of a clear that waits for its file open", a
   expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
 })
 
+test("a park that waits for a commit lets go of a clear that starts meanwhile", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, io, losses } = open(storage, "park-late-clear")
+  await fs.ready()
+  const checked = Promise.withResolvers<void>()
+  const checks = spyOn(OpfsExtentDisk.prototype, "check").mockImplementation(async () =>
+    checked.resolve(),
+  )
+  try {
+    const held = io[0]!.hold(WRITES)
+    void fs.writeFileDurable("/pending.txt", enc.encode("pending")).catch(() => {})
+    await held.entered
+    page.emit(PageSignal.Hidden)
+    await checked.promise
+  } finally {
+    checks.mockRestore()
+  }
+  storage.opfs.stallClear()
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+})
+
 test("a storage check without a mounted volume read nothing, so it fails", async () => {
   await expect(checkDisks([])).rejects.toThrow("No OPFS volume is mounted")
 })

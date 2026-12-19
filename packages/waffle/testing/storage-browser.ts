@@ -35,6 +35,7 @@ import {
   type StorageAllocationHooks,
 } from "./storage-allocation.js"
 import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
+import { clearAtEveryLookup } from "./storage-cleared-lookup.js"
 import {
   clearWhileExtentReclaimWaits,
   clearWhileVolumeRemovalWaits,
@@ -936,6 +937,12 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     profileOnDisk: true,
     run: (_open, _physical, workspace) => clearWhileExtentReclaimWaits(workspace(0)),
+  },
+  {
+    label: "clearing all site data before a lookup of the storage root leaves OPFS working",
+    workspaces: 1,
+    profileOnDisk: true,
+    run: (_open, _physical, workspace) => clearAtEveryLookup(workspace(0)),
   },
 ]
 

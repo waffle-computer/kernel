@@ -116,6 +116,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
     onSyncHandleOpened: (path) => hooks.onSyncHandleOpened?.(path),
     contentionError: (name) => hooks.contentionError?.(name),
     onRemoveEntry: (path) => hooks.onRemoveEntry?.(path),
+    onList: (path) => hooks.onList?.(path),
   })
   if (!empty) opfs.addDirectory(DISKFS_OPFS_ROOT)
   const locks = new FakeLocks()
@@ -127,7 +128,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
   /** Each settles once a root lookup has its answer. */
   const lookups = new Set<Promise<void>>()
   const getDirectory = (): Promise<FakeOpfsDirectory> => {
-    const lookup = getDirectoryOverride?.() ?? Promise.resolve(opfs)
+    const lookup = getDirectoryOverride?.() ?? Promise.resolve(opfs.handle())
     const answered = lookup.then(ignore, ignore)
     lookups.add(answered)
     void answered.then(() => lookups.delete(answered))

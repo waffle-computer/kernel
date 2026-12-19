@@ -65,17 +65,32 @@ removed candidate back. Pages that get in each other's way try again after a ran
 it.
 
 An election also gives way to an earlier version. If the plain directories appear by the time a page
-lists the other candidates, it drops its own and uses them, so work saved there stays visible. Only
-the moment between that listing and the mark is left, which no check can close: an earlier version
-takes no part in the election.
+lists the other candidates, it drops its own and uses them. A page of this version that settles on
+the plain directories first removes every candidate. One it lists can then no longer be marked, and
+the page of one made later lists the plain directories and drops it. So from the first page of this
+version that uses the plain directories on, no election can hide them.
+
+One case is left. A page lists, finds no plain directories and stops before its mark. A page of an
+earlier version then makes them, and no page of this version opens storage before the mark lands.
+What that earlier page saves is hidden, not deleted. The electing page could list once more after
+its mark, but by then another page may have saved work under the suffix, so it cannot take the mark
+back.
+
+In Chromium, after a clear of every storage type, a create or a removal through a handle from before
+it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
+through a fresh OPFS root, and each removal and each mark follows a lookup, through that root, of a
+directory that must still be there. If a clear took it, the election starts again from a fresh root,
+and nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
+call after it can still break the site, because no call checks and acts at once. Clearing the data
+once more repairs that.
 
 Opening a root never creates a directory that existed when the page found the root. If a clear
 removed it meanwhile, the open fails. Creating it again would save files where no later page looks,
-or, without a suffix, use the paths that may be locked. Only the half of the pair that was missing is
-created, and it is removed again if the other half has gone by then. In WebKit, creating a volume's
-directory also creates a missing parent, so a volume open that a clear overtakes could still bring
-the parent back without its mark. Only the page that opened it would then use it. This did not happen
-in 250 rounds of clearing WebKit and Firefox during an open.
+or, without a suffix, use the paths that may be locked. Only the half of the pair that was missing
+is created, and it is removed again if the other half has gone by then and it is itself still there.
+In WebKit, creating a volume's directory also creates a missing parent, so a volume open that a
+clear overtakes could still bring the parent back without its mark. Only the page that opened it
+would then use it. This did not happen in 250 rounds of clearing WebKit and Firefox during an open.
 
 An election removes only empty directories. One with files but no mark is never used, and it stays
 until the next clear.

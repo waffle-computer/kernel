@@ -140,6 +140,36 @@ test("an election gives way to storage an older page makes while it runs", async
   expect(await directories()).toEqual([DISKFS_OPFS_ROOT])
 })
 
+test("a page that uses storage without a suffix stops a stalled election from hiding it", async () => {
+  const stalled = Promise.withResolvers<void>()
+  const listed = Promise.withResolvers<void>()
+  let lists = 0
+  const { entries } = FakeOpfsDirectory.prototype
+  // The election's second listing is done, and its answer waits.
+  FakeOpfsDirectory.prototype.entries = async function* () {
+    const found = await Array.fromAsync(entries.call(this))
+    lists += 1
+    if (lists === 2) {
+      listed.resolve()
+      await stalled.promise
+    }
+    yield* found
+  }
+  try {
+    const electing = ensureStorageRoot(CONTEXT)
+    await listed.promise
+    storage.opfs.addDirectory(DISKFS_OPFS_ROOT)
+    const found = await findStorageRoot(CONTEXT)
+    expect(found?.disks).toBe(DISKFS_OPFS_ROOT)
+    stalled.resolve()
+    expect((await electing).disks).toBe(DISKFS_OPFS_ROOT)
+    expect(await directories()).toEqual([DISKFS_OPFS_ROOT])
+  } finally {
+    stalled.resolve()
+    FakeOpfsDirectory.prototype.entries = entries
+  }
+})
+
 /** The two directories of a root, and how each is opened. */
 const HALVES = [
   ["volumes", (root: StorageRoot) => root.openDisks(true)],
@@ -155,7 +185,7 @@ describe.each(HALVES)("the %s directory", (half, open) => {
       storage.opfs.clearBucket()
       for (const dir of plain) storage.opfs.addDirectory(dir)
       const root = await ensureStorageRoot(CONTEXT)
-      storage.opfs.clearBucket()
+      storage.opfs.clearFiles()
       await expect(open(root)).rejects.toThrow("not found")
       expect(await directories()).toEqual([])
     }
@@ -175,7 +205,7 @@ describe.each(HALVES)("the %s directory", (half, open) => {
     storage.opfs.clearBucket()
     storage.opfs.addDirectory(other)
     const root = await ensureStorageRoot(CONTEXT)
-    storage.opfs.clearBucket()
+    storage.opfs.clearFiles()
     await expect(open(root)).rejects.toThrow("not found")
     expect(await directories()).toEqual([])
   })

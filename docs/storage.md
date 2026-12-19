@@ -458,8 +458,8 @@ clears did. A runtime that opens in a broken site fails with `VfsError` code
 Firefox does not finish a clear while a Worker of the site waits for a file to open, and that open
 never returns. Until the Worker stops, pages cannot reach the site's OPFS. A check that finds the
 `meta` handle closed does not wait for the volume's other requests, so the page that blocks the
-clear lets go once its window gets the focus, another tab asks who leads, or it parks. Reloading or closing that
-page also ends it.
+clear lets go once its window gets the focus or another tab asks who leads. A page that is parking
+checks every second while it waits for a commit. Reloading or closing the page also ends it.
 
 Chromium also splits Web Locks when it clears every storage type: code that ran before the clear
 and Workers started after it see different locks. A runtime the same page creates after such a

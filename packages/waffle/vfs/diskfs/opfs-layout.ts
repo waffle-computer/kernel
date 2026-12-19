@@ -132,13 +132,13 @@ export class StorageRoot {
       await this.opfs.getDirectoryHandle(other)
       return made
     } catch (error) {
-      await this.opfs.removeEntry(name).catch(() => {})
+      await takeBack(this.opfs, name)
       throw error
     }
   }
 }
 
-/** The site's storage root, or undefined while it has none. Writes nothing. */
+/** The site's storage root, or undefined while it has none. Creates nothing. */
 export function findStorageRoot(context: string): Promise<StorageRoot | undefined> {
   return pastRaces(async () => {
     const opfs = await requireOpfsRoot(context)
@@ -157,12 +157,18 @@ export function findStorageRoot(context: string): Promise<StorageRoot | undefine
  * listing. It can mark its own only after removing the earlier one, which then can never be marked.
  * So no two candidates are ever both marked. A page that finds storage without a suffix in that
  * listing gives up its candidate: a page still running an older Waffle made it, and may save there.
+ *
+ * In Chromium, a create or a removal through a handle from before a clear breaks the site's OPFS,
+ * while a lookup only fails. So a candidate is created through a fresh OPFS root, and every later
+ * one of these calls follows a lookup, through that root, of a directory that only a clear or
+ * another page's removal takes away.
  */
 export function ensureStorageRoot(context: string): Promise<StorageRoot> {
   return pastRaces(async () => {
     const opfs = await requireOpfsRoot(context)
-    const root = (await electedRoot(opfs, await listRoots(opfs))) ?? (await proposeRoot(opfs))
-    return { value: root }
+    const elected = await electedRoot(opfs, await listRoots(opfs))
+    // A clear during the search looks like a root without a mark, so a new one starts afresh.
+    return { value: elected ?? (await proposeRoot(await requireOpfsRoot(context))) }
   })
 }
 
@@ -214,7 +220,9 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
 
 /**
  * The marked root. One with a suffix wins over one without: only a page still running an older
- * Waffle makes the latter beside it.
+ * Waffle makes the latter beside it. Before settling on one without, every candidate is removed, so
+ * that no page can mark one later and hide what is saved here. A candidate that is not listed yet
+ * is made after this storage, and its page finds it and gives up.
  */
 async function electedRoot(
   opfs: FileSystemDirectoryHandle,
@@ -223,7 +231,10 @@ async function electedRoot(
   for (const suffix of suffixes) {
     if (await isMarked(opfs, suffix)) return new StorageRoot(opfs, suffix, names)
   }
-  return unsuffixed ? new StorageRoot(opfs, "", names) : undefined
+  if (!unsuffixed) return undefined
+  const kept = names.has(DISKFS_OPFS_ROOT) ? DISKFS_OPFS_ROOT : WORKSPACE_CATALOG_DIR
+  for (const suffix of suffixes) await removeCandidate(opfs, suffix, kept)
+  return new StorageRoot(opfs, "", names)
 }
 
 async function isMarked(opfs: FileSystemDirectoryHandle, suffix: string): Promise<boolean> {
@@ -246,23 +257,43 @@ async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot
     const { unsuffixed, suffixes } = await listRoots(opfs)
     if (unsuffixed)
       throw new DOMException("Another page made storage meanwhile", "InvalidModificationError")
-    for (const other of suffixes) if (other !== suffix) await removeCandidate(opfs, other)
+    for (const other of suffixes)
+      if (other !== suffix) await removeCandidate(opfs, other, proposed.disks)
+    await opfs.getDirectoryHandle(proposed.disks)
     await dir.getFileHandle(STORAGE_ROOT_MARK, { create: true })
     if (await isMarked(opfs, suffix)) return proposed
     throw new DOMException("Another page removed this candidate", "NotFoundError")
   } catch (error) {
     // Out of the others' way. A candidate that is marked after all stays, and the next try finds it.
-    await opfs.removeEntry(proposed.disks).catch(() => {})
+    await takeBack(opfs, proposed.disks)
     throw error
   }
 }
 
 /**
- * Remove another page's candidate. Fails when it is marked or its page is using it. One that holds
- * something but no mark is what a page left that wrote after a clear took its root: no page elects
- * that again, so it stays and is ignored.
+ * Remove the empty directory `name` this page made, if it is still there. A failed lookup means it
+ * went with a clear, or another page removed it: then nothing is left to remove.
  */
-async function removeCandidate(opfs: FileSystemDirectoryHandle, suffix: string): Promise<void> {
+async function takeBack(opfs: FileSystemDirectoryHandle, name: string): Promise<void> {
+  try {
+    await opfs.getDirectoryHandle(name)
+    await opfs.removeEntry(name)
+  } catch {
+    // It is gone, or holds something and stays.
+  }
+}
+
+/**
+ * Remove another page's candidate, if the directory `kept` is still there. Fails when the candidate
+ * is marked or its page is using it. One that holds something but no mark is what a page left that
+ * wrote after a clear took its root: no page elects that again, so it stays and is ignored.
+ */
+async function removeCandidate(
+  opfs: FileSystemDirectoryHandle,
+  suffix: string,
+  kept: string,
+): Promise<void> {
+  await opfs.getDirectoryHandle(kept)
   try {
     await opfs.removeEntry(`${DISKFS_OPFS_ROOT}${suffix}`)
   } catch (error) {
