@@ -63,6 +63,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // Events of an EPOLLET watch on both sides of a terminal, with a blocked writer and without.
+  {
+    name: "tty-edge-events",
+    programPath: "/bin/tty-edge-events",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   {
     name: "libc-device",
     programPath: "/bin/device",
