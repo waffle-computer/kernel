@@ -18,6 +18,7 @@ import {
   sharedArrayBufferMaxByteLength,
   typedArrayBuffer,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { ProcessError } from "../types.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
@@ -366,6 +367,7 @@ export class PipePublicationRegistry {
       try {
         this.freezeCell(index, pid)
       } catch (error) {
+        rethrowStackExhaustion(error)
         failure ??= error
       }
     }

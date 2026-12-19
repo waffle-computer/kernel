@@ -902,6 +902,7 @@ export class KernelSocketClient {
       if (this.checkFatal) this.checkFatal()
       else if (!this.isJobStopped) this.checkActive()
     } catch (error) {
+      rethrowStackExhaustion(error)
       fatalError = error
       hasFatal = true
     }

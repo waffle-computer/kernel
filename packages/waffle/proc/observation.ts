@@ -304,6 +304,7 @@ export function acquireObservedProcess<T>(observer: ProcessObserver, acquire: ()
   try {
     return acquire()
   } catch (error) {
+    rethrowStackExhaustion(error)
     let observed: ProcessObservation
     try {
       observed = observer.read()

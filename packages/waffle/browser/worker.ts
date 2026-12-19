@@ -727,7 +727,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       finishThreadImage(result)
       return
     }
-    if (faultedResult(result) && !executor.complete) {
+    if (faultedResult(result)) {
       finishFaulted(result)
       return
     }
@@ -786,8 +786,12 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       attempt,
     )
   }
-  /** What `error` stands for. Before entry nothing the guest did can have ended it. */
-  const endedBy = (error: unknown): unknown => (started ? guestOutcome(error) : exitReason(error))
+  /**
+   * What `error` stands for. Before entry nothing the guest did can have ended it. A fork child
+   * resumes deep in its parent's calls, so there its stack can run out from the grant on.
+   */
+  const endedBy = (error: unknown): unknown =>
+    started || (granted && req.continuation?.restore) ? guestOutcome(error) : exitReason(error)
   const terminalResult = (error: unknown): Extract<WorkerResult, { code: number }> | null => {
     if (isInstance(error, WasiExit)) return { code: error.code }
     if (isInstance(error, GuestFault))

@@ -245,6 +245,7 @@ function releaseTrackedWake(release: (() => void) | undefined): {
     release()
     return { failed: false, error: undefined }
   } catch (error) {
+    rethrowStackExhaustion(error)
     return { failed: true, error }
   }
 }

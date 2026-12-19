@@ -188,6 +188,7 @@ export function pollActive(control: SyncWaitControl): { readonly error: unknown 
     }
     return undefined
   } catch (error) {
+    rethrowStackExhaustion(error)
     return { error }
   }
 }

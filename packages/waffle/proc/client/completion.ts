@@ -5,7 +5,13 @@
 import { NodeKinds } from "../../core/node-kinds.js"
 import { controlLoad } from "../control.js"
 import { isCollectedProcess, settleDirectoryJobLifetimes } from "../directory.js"
-import { isInstance, objectFreeze, objectHasOwn, reflectApply } from "../intrinsics.ts"
+import {
+  isInstance,
+  objectFreeze,
+  objectHasOwn,
+  reflectApply,
+  rethrowStackExhaustion,
+} from "../intrinsics.ts"
 import {
   captureProcessObserver,
   type ProcessObservation,
@@ -108,12 +114,14 @@ function revokeProcessTargets(
   try {
     revokeProcess(pid, source)
   } catch (error) {
+    rethrowStackExhaustion(error)
     first = { error }
   }
   for (let index = 0; index < siblings.length; index++) {
     try {
       revokeProcess(siblings[index]!, source)
     } catch (error) {
+      rethrowStackExhaustion(error)
       first ??= { error }
     }
   }
@@ -215,6 +223,7 @@ export function completeSelectedOutcome(
   try {
     announceExit(completion)
   } catch (error) {
+    rethrowStackExhaustion(error)
     throw new ExitCompletionError(revocation.error, error)
   }
   throw revocation.error
@@ -234,7 +243,8 @@ function collectedOutcome(completion: CompletionContext, error: unknown): Proces
   let observed: ProcessObservation
   try {
     observed = captureProcessObserver(observation).read()
-  } catch {
+  } catch (failure) {
+    rethrowStackExhaustion(failure)
     throw error
   }
   if (observed.kind !== "selected") throw error

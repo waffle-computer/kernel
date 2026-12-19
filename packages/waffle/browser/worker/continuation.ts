@@ -2,7 +2,7 @@ import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
-import { GuestExit } from "../../core/control/guest-exit.js"
+import { GuestExit, GuestFault, guestOutcome } from "../../core/control/guest-exit.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -301,9 +301,13 @@ export class CommandContinuation {
     throw this.fatal
   }
 
-  /** Reject a lost rewind or a failed capture even when Wasm caught an import exception. */
+  /**
+   * Reject a lost rewind or a failed capture even when Wasm caught an import exception. A stack that
+   * ran out in either stays what it is: it ends the guest by a signal, as it does anywhere else.
+   */
   failure(error: unknown): unknown {
     if (this.fatal) return this.fatal
+    if (isInstance(guestOutcome(error), GuestFault)) return error
     if (isInstance(error, ContinuationFailure)) return error
     if (this.result !== undefined || this.hidden) return new ContinuationFailure(ForkError.Lost)
     if (this.id !== undefined) return new ContinuationFailure(ForkError.Capture)

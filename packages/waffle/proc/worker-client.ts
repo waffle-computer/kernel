@@ -515,7 +515,8 @@ export class WorkerProcessClient {
         operation: ProcOperation.EXEC_ACCESS_CANCEL,
         transport: this.options.transport,
       })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // Best-effort cancellation notice; broker teardown revokes remaining queries.
     }
   }
@@ -542,7 +543,6 @@ export class WorkerProcessClient {
         throw error
       }
     } catch (error) {
-      rethrowStackExhaustion(error)
       throw spawnError(error)
     }
   }
@@ -1202,6 +1202,7 @@ export class WorkerProcessClient {
     try {
       sig = checkedKillSignal(signal)
     } catch (error) {
+      rethrowStackExhaustion(error)
       return Promise.reject(error)
     }
     if (!Number.isInteger(pgid) || pgid < 0) return Promise.resolve(-ProcessErrno.INVAL)

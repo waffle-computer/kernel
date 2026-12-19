@@ -314,7 +314,10 @@ export interface WorkerExecutor<R extends RuntimeWorkerRequest = RuntimeWorkerRe
   terminalSignal?(error: unknown): number | undefined
   beforeFinish?(): void
   diagnostic?(message: string): void
-  /** Runs after descriptors/filesystem have been released, before the exit acknowledgement. */
+  /**
+   * Runs after descriptors/filesystem have been released, before the exit acknowledgement. It does
+   * not run for an image that released nothing, such as one whose stack ran out.
+   */
   complete?(code: number, signal?: number): ProcessExit
   instantiated?(context: WorkerExecutionContext<R>): void | Promise<void>
   run(context: WorkerExecutionContext<R>, exited: number | null): number | Promise<number>

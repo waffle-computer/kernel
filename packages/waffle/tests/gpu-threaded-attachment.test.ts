@@ -521,6 +521,30 @@ describe("Multi-threaded GPU attachment & admission", () => {
     expect(worker.service()!.snapshot().connections).toBe(0)
   })
 
+  test("a stack that ends in one thread's open ends the program, its waiting thread and the connection", async () => {
+    const { runtime, graphics, install, worker, gpuLoaded } = await setupThreadedGpuRuntime({
+      preview1: () =>
+        new Worker(new URL("./fixtures/gpu/open-overflow-worker.ts", import.meta.url), {
+          type: "module",
+        }),
+    })
+    const wasm = compileThreadedWat({
+      startBody: `
+        (if (i32.lt_s (call $thread_spawn (i32.const 1)) (i32.const 0)) (then unreachable))
+        ;; Wait for the sibling's open without a timeout.
+        (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))`,
+      threadBody: `
+        (drop (call $gpu_open (i32.const 0) (i32.const 16)))
+        (i32.atomic.store (i32.const 0) (i32.const 1))
+        (drop (memory.atomic.notify (i32.const 0) (i32.const 1)))`,
+    })
+    await install("/bin/open-overflow", wasm)
+    const { exit } = await runtime.spawn("/bin/open-overflow", [], { graphics }).result
+    expect(exit).toMatchObject({ kind: "signaled", code: Signal.SIGSEGV })
+    expect(gpuLoaded()).toBe(true)
+    expect(worker.service()!.snapshot()).toMatchObject({ connections: 0, gpuBindings: 0 })
+  })
+
   test("reader exclusion returns -EBUSY to contender while sleeping reader receives reply, and drains queued replies under guard on close", async () => {
     const { runtime, graphics, install, worker } = await setupThreadedGpuRuntime()
     const adapterCmd = encodeCommandHex(requestAdapterRecord(1))

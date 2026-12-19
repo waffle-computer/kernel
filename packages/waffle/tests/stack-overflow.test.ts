@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { EIO } from "../core/control/errno.js"
+import { ExitCompletionError } from "../core/control/errors.js"
 import { isStackExhaustion } from "../proc/intrinsics/core.js"
 import { exitReason, GuestExit, GuestFault } from "../core/control/guest-exit.js"
 import { Wasi, WasiExit } from "../core/index.js"
@@ -191,7 +192,9 @@ test("a stack overflow inside an import never becomes an errno", () => {
   const stderr = (bytes: Uint8Array) => void reports.push(bytes)
   expect(thrownBy(() => importFailureErrno({ stderr }, "fd_write", overflow))).toBe(overflow)
   expect(reports).toEqual([])
-  expect(hostErrorErrno(overflow)).toBeUndefined()
+  expect(thrownBy(() => hostErrorErrno(overflow))).toBe(overflow)
+  const notice = new ExitCompletionError(new Error("revoked"), overflow)
+  expect(thrownBy(() => hostErrorErrno(notice))).toBe(overflow)
   expect(thrownBy(() => wasiErrnoFromError(overflow))).toBe(overflow)
   expect(exitReason(overflow)).toBe(overflow)
   expect(wasiErrnoFromError(new Error("another host error"))).toBe(EIO)

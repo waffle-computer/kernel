@@ -841,9 +841,7 @@ export class ProcessABI {
     try {
       return operation()
     } catch (error) {
-      const errno = hostErrorErrno(error)
-      if (errno === undefined) throw error
-      return -errno
+      return -hostErrorErrno(error)
     }
   }
   private memory(): WebAssembly.Memory {

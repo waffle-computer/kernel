@@ -8,8 +8,8 @@ import { encoder, type WasiOptions } from "./constants.js"
 
 /**
  * The positive WASI errno for an error thrown by import `name`. Guest exit, a default signal
- * action, a stack overflow and whatever left a signal handler rethrow. A filesystem error keeps its errno. Anything
- * else is reported on the diagnostic stream and becomes `EIO`.
+ * action, a stack overflow and whatever left a signal handler rethrow. A filesystem error keeps its
+ * errno. Anything else is reported on the diagnostic stream and becomes `EIO`.
  */
 export function importFailureErrno(
   opts: Pick<WasiOptions, "diagnostic" | "stderr">,
