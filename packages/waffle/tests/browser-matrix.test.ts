@@ -26,6 +26,7 @@ const runners = [
   "storage",
   "workspace-delete",
   "workspace-presence",
+  "cleared-site-data",
   "browser-navigation",
   "network",
   "network-listener",
@@ -773,6 +774,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(presenceRunner))).toEqual([
     JSON.stringify([presenceRunner, "chromium", "firefox"]),
     JSON.stringify([presenceRunner, "webkit"]),
+  ])
+  const clearedRunner = "tests/cleared-site-data-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(clearedRunner))).toEqual([
+    JSON.stringify([clearedRunner, "chromium", "firefox"]),
+    JSON.stringify([clearedRunner, "webkit"]),
   ])
   const listenerRunner = "tests/network-listener-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(listenerRunner))).toEqual([

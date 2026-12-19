@@ -71,6 +71,28 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
   return { name: "Error", message: String(error), file }
 }
 
+/**
+ * Resolve the directory or file at `path`, or fail `STORAGE_RESTART_REQUIRED` when the browser
+ * answers `InvalidStateError`. Chromium does that for the whole site once a handle from before a
+ * clear created, opened or removed something, until the site is cleared again. No handle contention
+ * looks like this, so no wait or retry ends it.
+ */
+export async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
+  try {
+    return await resolve()
+  } catch (error) {
+    if (domErrorName(error) !== "InvalidStateError") throw error
+    const detail = storageErrorDetail(error, path)
+    throw new VfsError(
+      VfsErrorCode.StorageRestartRequired,
+      OPFS_VFS,
+      `OPFS ${path} could not be opened (${detail.name}: ${detail.message}); ` +
+        "the browser's storage for this site fails until the site's data is cleared again",
+      { detail },
+    )
+  }
+}
+
 /** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */
 export function classifySyncAccessHandleError(
   error: unknown,

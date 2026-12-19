@@ -182,7 +182,7 @@ class RelayConnector {
     }
   }
   private async open(target: TcpTarget, token: string, signal: AbortSignal) {
-    const available = this.options.webTransport || typeof WebTransport === "function"
+    const available = this.options.webTransport ?? typeof WebTransport === "function"
     const probe =
       available && this.carriers[0] === "webtransport" && Date.now() >= this.fallbackUntil
     if (probe) {

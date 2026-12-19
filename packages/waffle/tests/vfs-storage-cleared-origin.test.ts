@@ -1,13 +1,16 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
-import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
+import {
+  attachOpfsIoWorkerPort,
+  OpfsIoWorkerEngine,
+  type OpfsIoRequest,
+} from "../vfs/diskfs/opfs-io-worker.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
   opfsExtentFileName,
-  WORKSPACE_CATALOG_DIR,
 } from "../vfs/diskfs/opfs-layout.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
@@ -19,6 +22,7 @@ import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import {
   breakOrigin,
+  CLEARS,
   clearAfterFirstRemoval,
   clearOnFirstContention,
   holdFile,
@@ -70,111 +74,140 @@ async function openEngine(dir: string) {
   return request
 }
 
-test("a live volume after Clear site data is storage-lost, never breaks the origin, and opens again", async () => {
-  const storage = withBrowserStorage()
-  const first = open("cleared-live")
-  await first.fs.ready()
-  await first.fs.writeFile("/kept.txt", "kept")
-  await first.fs.sync()
-  const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
-  const [[dir] = []] = disks ? await Array.fromAsync(disks.entries()) : []
-  if (!dir) throw new Error("No volume was created")
-  storage.opfs.clearBucket()
+describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
+  test("a live volume after Clear site data is storage-lost, never breaks the origin, and opens again", async () => {
+    const storage = withBrowserStorage()
+    const first = open("cleared-live")
+    await first.fs.ready()
+    await first.fs.writeFile("/kept.txt", "kept")
+    await first.fs.sync()
+    const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
+    const [[dir] = []] = disks ? await Array.fromAsync(disks.entries()) : []
+    if (!dir) throw new Error("No volume was created")
+    clear(storage.opfs)
 
-  await first.fs.writeFile("/after.txt", "after").catch(() => {})
-  const error = await rejection(first.fs.sync())
-  expect(error).toBeInstanceOf(VfsOwnerLostError)
-  await failedState(first.fs)
-  expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
-  expect(storage.opfs.originBroken).toBe(false)
-  await first.fs.dispose()
-  // The lost volume closes its handles on the old files, then lets the lock go, on its own.
-  await lockReleased(storage, workspaceLockName(dir))
+    await first.fs.writeFile("/after.txt", "after").catch(() => {})
+    const error = await rejection(first.fs.sync())
+    expect(error).toBeInstanceOf(VfsOwnerLostError)
+    await failedState(first.fs)
+    expect(first.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+    expect(storage.opfs.originBroken).toBe(false)
+    await first.fs.dispose()
+    // The lost volume closes its handles on the old files, then lets the lock go, on its own.
+    await lockReleased(storage, workspaceLockName(dir))
 
-  const next = open("cleared-live")
-  await next.fs.ready()
-  await next.fs.writeFile("/fresh.txt", "fresh")
-  await next.fs.sync()
-  expect(dec.decode(await next.fs.readFile("/fresh.txt"))).toBe("fresh")
-  expect(storage.opfs.originBroken).toBe(false)
+    const next = open("cleared-live")
+    await next.fs.ready()
+    await next.fs.writeFile("/fresh.txt", "fresh")
+    await next.fs.sync()
+    expect(dec.decode(await next.fs.readFile("/fresh.txt"))).toBe("fresh")
+    expect(storage.opfs.originBroken).toBe(false)
+  })
+
+  test.each([
+    ["an uncached extent provisioned", { kind: OpfsIoKind.PROVISION, extent: 3 }],
+    ["an uncached extent read", { kind: OpfsIoKind.READ, extent: 2, block: 0 }],
+    ["an extent reclaimed", { kind: OpfsIoKind.RECLAIM_EXTENT, extent: 0 }],
+    ["a detach", { kind: OpfsIoKind.DETACH, stamp: true }],
+    ["a storage check", { kind: OpfsIoKind.CHECK }],
+    [
+      "a checkpoint",
+      {
+        kind: OpfsIoKind.PUBLISH_ROOT,
+        expectedSequence: "0",
+        slot: 0,
+        bytes: new Uint8Array(BLOCK_SIZE).buffer,
+      },
+    ],
+  ])("%s after Clear site data is storage-lost and leaves the origin working", async (_, body) => {
+    const storage = withBrowserStorage()
+    const request = await openEngine("cleared-engine")
+    // The handle cap keeps two extents open, so provisioning 0 last closes extent 2's handle.
+    for (const extent of [2, 4, 0]) {
+      expect(await request({ kind: OpfsIoKind.PROVISION, extent })).toMatchObject({ ok: true })
+    }
+    clear(storage.opfs)
+    let closed = 0
+    storage.hooks.close = () => (closed += 1)
+
+    expect(await request(body)).toMatchObject(LOST)
+    expect(storage.opfs.originBroken).toBe(false)
+    // In a Chromium profile on disk, closing a handle on cleared storage never returns.
+    expect(closed).toBe(0)
+  })
+
+  test("Clear site data during an extent's handoff wait ends it storage-lost without opening into the old storage", async () => {
+    const storage = withBrowserStorage()
+    const dir = "cleared-extent-wait"
+    const request = await openEngine(dir)
+    await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
+    clearOnFirstContention(storage, clear)
+
+    expect(await request({ kind: OpfsIoKind.PROVISION, extent: HELD_EXTENT })).toMatchObject(LOST)
+    expect(storage.opfs.originBroken).toBe(false)
+  })
+
+  test("Clear site data during meta's handoff wait ends the open storage-lost without opening into the old storage", async () => {
+    const storage = withBrowserStorage()
+    const dir = "cleared-meta-wait"
+    await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
+    clearOnFirstContention(storage, clear)
+
+    expect(await engineRequests()(openRequest(dir))).toMatchObject(LOST)
+    expect(storage.opfs.originBroken).toBe(false)
+  })
+
+  test("Clear site data while an extent reclaim waits ends it storage-lost without removing through the old storage", async () => {
+    const storage = withBrowserStorage()
+    const dir = "cleared-reclaim-wait"
+    const request = await openEngine(dir)
+    await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
+    const removalsSinceClear = clearAfterFirstRemoval(storage, clear)
+
+    expect(await request({ kind: OpfsIoKind.RECLAIM_EXTENT, extent: HELD_EXTENT })).toMatchObject(
+      LOST,
+    )
+    expect(removalsSinceClear()).toBe(0)
+    expect(storage.opfs.originBroken).toBe(false)
+  })
+
+  test("Clear site data while a volume removal waits ends it without removing through the old storage", async () => {
+    const storage = withBrowserStorage()
+    const dir = "cleared-removal-wait"
+    await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
+    const removalsSinceClear = clearAfterFirstRemoval(storage, clear)
+
+    await removeOpfsVolumeDirectory(dir, HANDOFF_MS)
+    expect(removalsSinceClear()).toBe(0)
+    expect(storage.opfs.originBroken).toBe(false)
+  })
 })
 
-test.each([
-  ["an uncached extent provisioned", { kind: OpfsIoKind.PROVISION, extent: 3 }],
-  ["an uncached extent read", { kind: OpfsIoKind.READ, extent: 2, block: 0 }],
-  ["an extent reclaimed", { kind: OpfsIoKind.RECLAIM_EXTENT, extent: 0 }],
-  ["a detach", { kind: OpfsIoKind.DETACH, stamp: true }],
-  ["a storage check", { kind: OpfsIoKind.CHECK }],
-  [
-    "a checkpoint",
-    {
-      kind: OpfsIoKind.PUBLISH_ROOT,
-      expectedSequence: "0",
-      slot: 0,
-      bytes: new Uint8Array(BLOCK_SIZE).buffer,
-    },
-  ],
-])("%s after Clear site data is storage-lost and leaves the origin working", async (_, body) => {
+test("a storage check ends a volume at once while a clear that waits for it blocks a file open", async () => {
   const storage = withBrowserStorage()
-  const request = await openEngine("cleared-engine")
-  // The handle cap keeps two extents open, so provisioning 0 last closes extent 2's handle.
-  for (const extent of [2, 4, 0]) {
-    expect(await request({ kind: OpfsIoKind.PROVISION, extent })).toMatchObject({ ok: true })
+  const { port1: port, port2 } = new MessageChannel()
+  cleanup.push(() => port.close())
+  const answers = new Map<number, unknown>()
+  const answered = async (id: number) => {
+    while (!answers.has(id)) await Bun.sleep(1)
+    return answers.get(id)
   }
-  storage.opfs.clearBucket()
-  let closed = 0
-  storage.hooks.close = () => (closed += 1)
-
-  expect(await request(body)).toMatchObject(LOST)
-  expect(storage.opfs.originBroken).toBe(false)
-  // In a Chromium profile on disk, closing a handle on cleared storage never returns.
-  expect(closed).toBe(0)
-})
-
-test("Clear site data during an extent's handoff wait ends it storage-lost without opening into the old storage", async () => {
-  const storage = withBrowserStorage()
-  const dir = "cleared-extent-wait"
-  const request = await openEngine(dir)
-  await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
-  clearOnFirstContention(storage)
-
-  expect(await request({ kind: OpfsIoKind.PROVISION, extent: HELD_EXTENT })).toMatchObject(LOST)
-  expect(storage.opfs.originBroken).toBe(false)
-})
-
-test("Clear site data during meta's handoff wait ends the open storage-lost without opening into the old storage", async () => {
-  const storage = withBrowserStorage()
-  const dir = "cleared-meta-wait"
-  await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
-  clearOnFirstContention(storage)
-
-  expect(await engineRequests()(openRequest(dir))).toMatchObject(LOST)
-  expect(storage.opfs.originBroken).toBe(false)
-})
-
-test("Clear site data while an extent reclaim waits ends it storage-lost without removing through the old storage", async () => {
-  const storage = withBrowserStorage()
-  const dir = "cleared-reclaim-wait"
-  const request = await openEngine(dir)
-  await holdFile(cleanup, await volumeDir(storage, dir), opfsExtentFileName(HELD_EXTENT))
-  const removalsSinceClear = clearAfterFirstRemoval(storage)
-
-  expect(await request({ kind: OpfsIoKind.RECLAIM_EXTENT, extent: HELD_EXTENT })).toMatchObject(
-    LOST,
-  )
-  expect(removalsSinceClear()).toBe(0)
-  expect(storage.opfs.originBroken).toBe(false)
-})
-
-test("Clear site data while a volume removal waits ends it without removing through the old storage", async () => {
-  const storage = withBrowserStorage()
-  const dir = "cleared-removal-wait"
-  await holdFile(cleanup, await volumeDir(storage, dir), DISKFS_OPFS_META)
-  const removalsSinceClear = clearAfterFirstRemoval(storage)
-
-  await removeOpfsVolumeDirectory(dir, HANDOFF_MS)
-  expect(removalsSinceClear()).toBe(0)
-  expect(storage.opfs.originBroken).toBe(false)
+  port.onmessage = ({ data }) => answers.set(data.id, data)
+  attachOpfsIoWorkerPort(port2)
+  const send = (id: number, body: object) => port.postMessage({ id, incarnation: 1, ...body })
+  send(1, openRequest("stalled-clear"))
+  expect(await answered(1)).toMatchObject({ ok: true })
+  const opening = Promise.withResolvers<void>()
+  storage.hooks.onGetFile = (path) => {
+    if (!path.endsWith(opfsExtentFileName(0))) return
+    storage.opfs.stallClear()
+    opening.resolve()
+  }
+  send(2, { kind: OpfsIoKind.PROVISION, extent: 0 })
+  await opening.promise
+  send(3, { kind: OpfsIoKind.CHECK })
+  expect(await answered(3)).toMatchObject(LOST)
+  expect(answers.has(2)).toBe(false)
 })
 
 test("opening a volume in an origin a stale handle broke is STORAGE_RESTART_REQUIRED at the disks root", async () => {
@@ -222,7 +255,7 @@ test("a catalog write in an origin a stale handle broke is STORAGE_RESTART_REQUI
   ).toMatchObject({
     ok: false,
     code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED,
-    detail: { name: "InvalidStateError", file: WORKSPACE_CATALOG_DIR },
+    detail: { name: "InvalidStateError", file: DISKFS_OPFS_ROOT },
   })
 })
 

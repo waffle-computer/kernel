@@ -2620,7 +2620,7 @@ test("mid-open dispose cancels a hung OPFS open and frees the workspace for a re
   let held = false
   const origGetDir = storage.opfs.getDirectoryHandle.bind(storage.opfs)
   storage.opfs.getDirectoryHandle = async (name, options) => {
-    if (name === "waffle-disks" && options?.create && !held) {
+    if (name === "waffle-disks" && !held) {
       held = true
       return new Promise(() => {})
     }

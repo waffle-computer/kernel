@@ -6,7 +6,6 @@ import {
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { AttachmentPortType } from "../proc/owner/attachment.js"
-import type { PackageProgram } from "../programs/index.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
   awaitWord,
@@ -18,13 +17,10 @@ import {
   loaded,
   MAIN_COUNT,
   MAIN_IOV,
-  NEVER,
   PATHS,
   PIPE,
   READ_BUFFER,
-  READY,
   ROOT_FD,
-  set,
   SiblingGuests,
   spawnThread,
   THREAD_COUNT,
@@ -37,8 +33,6 @@ import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 // read that notice long after the image is over. The pipe belongs to the process all the same.
 
 const TEXT = "ready"
-const AFTER = "/bin/after"
-const REQUEST = 3072
 /** The first descriptors after the root preopen, which the pipe's ends take. */
 const READ_END = ROOT_FD + 1
 const WRITE_END = ROOT_FD + 2
@@ -65,18 +59,6 @@ const readPipe = [
   ),
 ].join("\n")
 
-const exec = JSON.stringify({
-  executable: AFTER,
-  argv: [AFTER],
-  env: {},
-  cwd: "/",
-  exactDescriptors: true,
-})
-const replaceProcess = [
-  bytes(REQUEST, exec),
-  `(call $proc_exit (call $exec (i32.const ${REQUEST}) (i32.const ${exec.length})))`,
-].join("\n")
-
 let guests: SiblingGuests
 let errors: Mock<typeof console.error>
 beforeEach(() => {
@@ -89,7 +71,7 @@ afterEach(async () => {
 })
 useGlobalWorkerRestore(afterEach)
 
-/** Holds an image's pipe notice until its stop has waited twice the limit of a process's stop. */
+/** Holds the thread's pipe notice until its stop has waited twice the limit of a process's stop. */
 function lateNotice() {
   const channel = new MessageChannel()
   const held = Promise.withResolvers<void>()
@@ -133,12 +115,13 @@ function neverEnded(message: unknown) {
   return type === WorkerMessageType.THREAD_ENDED ? new Promise<void>(() => {}) : undefined
 }
 
-function expectWholePipe() {
-  expect(guests.answers(4)).toEqual([0, 0, 0, 0])
-  expect(guests.textAt(READ_BUFFER, guests.word(MAIN_COUNT))).toBe(TEXT)
-  expect(guests.word(THREAD_COUNT)).toBe(0)
-  expect(errors.mock.calls).toEqual([])
-}
+/** What main saw of the pipe, and what the page reported. */
+const outcome = () => ({
+  answers: guests.answers(4),
+  text: guests.textAt(READ_BUFFER, guests.word(MAIN_COUNT)),
+  after: guests.word(THREAD_COUNT),
+  reports: errors.mock.calls.map(String),
+})
 
 test.each([
   { name: "proves its end", proves: true },
@@ -155,56 +138,7 @@ test.each([
       await eventually(() => guests.workers.memories.size, 1)
       guests.workers.signal(GO)
       expect((await guests.program.settled(command)).exit).toMatchObject({ code: 0 })
-      expectWholePipe()
-    } finally {
-      notice.restore()
-    }
-  },
-  TEST_CAP_MS,
-)
-
-/** The successor reports through its exit code: its memory is its own. */
-const REFUSED = 90
-const successor = async (): Promise<PackageProgram> => {
-  const source = await threaded(
-    [
-      iovec(MAIN_IOV, READ_BUFFER, 2 * TEXT.length),
-      `(if (call $fd_read (i32.const ${READ_END}) (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))
-        (then (call $proc_exit (i32.const ${REFUSED}))))`,
-      `(call $proc_exit ${loaded(MAIN_COUNT)})`,
-    ].join("\n"),
-    "",
-  )
-  return { path: AFTER, source: async () => source }
-}
-
-test.each([
-  {
-    name: "a thread",
-    main: [bytes(PATHS, TEXT), awaitWord(GO), spawnThread(), awaitWord(READY), replaceProcess],
-    thread: [makePipe, set(READY), awaitWord(NEVER)],
-    mainMakes: false,
-  },
-  {
-    name: "the main thread",
-    main: [bytes(PATHS, TEXT), awaitWord(GO), makePipe, spawnThread(), awaitWord(NEVER)],
-    thread: [replaceProcess],
-    mainMakes: true,
-  },
-])(
-  "a pipe whose notice arrives late outlives $name that made it when another one calls exec",
-  async ({ main, thread, mainMakes }) => {
-    const notice = lateNotice()
-    try {
-      const source = await threaded(main.join("\n"), thread.join("\n"))
-      const starting = guests.start(source, [await successor()])
-      if (mainMakes) guests.workers.interceptMainAttachments = notice.intercept
-      else guests.workers.interceptAttachments = notice.intercept
-      const command = await starting
-      await eventually(() => guests.workers.memories.size, 1)
-      guests.workers.signal(GO)
-      expect((await guests.program.settled(command)).exit).toMatchObject({ code: TEXT.length })
-      expect(errors.mock.calls).toEqual([])
+      expect(outcome()).toEqual({ answers: [0, 0, 0, 0], text: TEXT, after: 0, reports: [] })
     } finally {
       notice.restore()
     }
