@@ -22,7 +22,29 @@ const repositoryRoot = resolve(packageRoot, "../..")
 export const GPU_FIXTURE_WASM = "triangle.wasm"
 export const GPU_SCENE_FIXTURE_WASM = "scene.wasm"
 export const GPU_ASYNC_FIXTURE_WASM = "async.wasm"
-const fixtures = [GPU_FIXTURE_WASM, GPU_SCENE_FIXTURE_WASM, GPU_ASYNC_FIXTURE_WASM]
+export const GPU_PRESENT_FIXTURE_WASM = "present.wasm"
+const fixtures = [
+  GPU_FIXTURE_WASM,
+  GPU_SCENE_FIXTURE_WASM,
+  GPU_ASYNC_FIXTURE_WASM,
+  GPU_PRESENT_FIXTURE_WASM,
+]
+const gpuImports = [
+  "runtime_gpu.append",
+  "runtime_gpu.close",
+  "runtime_gpu.completions",
+  "runtime_gpu.open",
+]
+const windowImports = [
+  "runtime_gpu.payload",
+  "runtime_window.surface_info",
+  "runtime_window.surfaces",
+]
+const extraImports: Readonly<Record<string, readonly string[]>> = {
+  [GPU_FIXTURE_WASM]: windowImports,
+  [GPU_SCENE_FIXTURE_WASM]: windowImports,
+  [GPU_ASYNC_FIXTURE_WASM]: ["runtime_gpu.payload"],
+}
 const target = "wasm32-wasip1"
 const flags = [
   `--target=${target}`,
@@ -46,6 +68,7 @@ export const GPU_FIXTURE_INPUTS = [
   "tests/fixtures/gpu/triangle.c",
   "tests/fixtures/gpu/scene.c",
   "tests/fixtures/gpu/async.c",
+  "tests/fixtures/gpu/present.c",
   "tests/fixtures/gpu/async_encode.h",
   "tests/fixtures/gpu/async-expected.json",
   "browser/gpu/upstream/webgpu.h",
@@ -147,17 +170,8 @@ async function outputDirectory(
 function inspectImports(wasm: Uint8Array<ArrayBuffer>, name: string): void {
   const module = new WebAssembly.Module(wasm)
   const imports = WebAssembly.Module.imports(module)
-  const expected = [
-    "runtime_gpu.append",
-    "runtime_gpu.close",
-    "runtime_gpu.completions",
-    "runtime_gpu.open",
-    "runtime_gpu.payload",
-  ].concat(
-    name === GPU_ASYNC_FIXTURE_WASM
-      ? []
-      : ["runtime_window.surface_info", "runtime_window.surfaces"],
-  )
+  const expected = gpuImports.concat(extraImports[name] ?? [])
+  expected.sort()
   const custom = imports
     .filter((entry) => entry.module !== "wasi_snapshot_preview1")
     .map((entry) => `${entry.module}.${entry.name}`)
@@ -277,6 +291,13 @@ export function verifiedGpuAsyncFixture(
   return verifiedFixture(directory, GPU_ASYNC_FIXTURE_WASM, sourceRoot)
 }
 
+export function verifiedGpuPresentFixture(
+  directory: string,
+  sourceRoot = packageRoot,
+): Uint8Array<ArrayBuffer> {
+  return verifiedFixture(directory, GPU_PRESENT_FIXTURE_WASM, sourceRoot)
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2)
   const verify = args.includes("--verify")
@@ -292,6 +313,7 @@ if (import.meta.main) {
         triangle: verifiedGpuFixture(directory).length,
         scene: verifiedGpuSceneFixture(directory).length,
         async: verifiedGpuAsyncFixture(directory).length,
+        present: verifiedGpuPresentFixture(directory).length,
       }),
     )
   else {
