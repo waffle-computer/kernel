@@ -88,6 +88,7 @@ import {
   processOutcome,
   readOutcome,
   markStarted,
+  settledCheck,
   waitStatus,
 } from "../proc/outcome.js"
 // Process bootstrap shared by preview1 commands and injected guest executors.
@@ -357,6 +358,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // A delayed physical Worker can start after its process incarnation was collected.
   // Acquire shared authority inside the cleanup boundary, not after opening fs but before try.
   let outcome: OutcomeWord | null = null
+  let isSettled: (() => boolean) | undefined
+  const bindOutcome = (word: OutcomeWord | null) => {
+    outcome = word
+    isSettled = word ? settledCheck(word) : undefined
+  }
   let observer: ProcessObserver | undefined
   let terminated = false
   let replaced = false
@@ -443,11 +449,12 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   }
   /**
    * The owner refuses an image's requests only after the arbiter names the exec that replaces it,
-   * and a dead process's only after its outcome is published.
+   * and a dead process's only after its outcome is published: whoever ends a process publishes the
+   * outcome first and only then revokes what its images use. So one read of the outcome decides.
    */
   const checkRefusal = () => {
     if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
-    checkFatal()
+    if (isSettled?.()) checkFatal()
   }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
@@ -859,7 +866,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     checkActive()
     const sharedOutcome = initialProcessOutcome(req, executor, acquire)
-    outcome = sharedOutcome || isolated ? outcomeWord(sharedOutcome) : null
+    bindOutcome(sharedOutcome || isolated ? outcomeWord(sharedOutcome) : null)
     if (observation && outcome) validateObservationOutcome(observation, outcome)
     if (req.memoryObservation) {
       const publish = req.runtimeProcess ? memoryPublisher(req.runtimeProcess) : undefined
@@ -885,7 +892,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (runtimeState) {
       arbiter = runtimeState.signals.arbiter
       isThreadMember = runtimeState.processKind === "thread"
-      outcome = runtimeState.signals.outcome
+      bindOutcome(runtimeState.signals.outcome)
       requestedSignal = runtimeState.signals.requestedSignal
       bindImageParks(
         req,

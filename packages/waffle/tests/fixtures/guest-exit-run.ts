@@ -38,14 +38,19 @@ const BUFFER = 112
 /** Where a dispatcher has `claim_signal` write the signal's `siginfo_t`. */
 const SIGINFO = 512
 const STDIN = 0
+/** The root directory, the first descriptor after the three streams. */
+const ROOT = 3
+/** How long a stopped image may still run on when nothing says that its guest ended. */
+const RUN_ON_MS = 1_000
 
-const Import = { SPAWN: 0, EXIT: 1, READ: 2, SIGNAL: 3, CLAIM_SIGNAL: 4 } as const
+const Import = { SPAWN: 0, EXIT: 1, READ: 2, SIGNAL: 3, CLAIM_SIGNAL: 4, CHDIR: 5 } as const
 const imports = [
   spawnImport,
   { name: "proc_exit", params: [0x7f], result: false },
   { name: "fd_read", params: [0x7f, 0x7f, 0x7f, 0x7f] },
   { module: "runtime_proc", name: "signal", params: [0x7f, 0x7f] },
   { module: "runtime_proc", name: "claim_signal", params: [0x7f] },
+  { module: "runtime_fs", name: "fchdir", params: [0x7f] },
 ]
 
 const exit = (code: number) => i32(code).concat(call(Import.EXIT))
@@ -90,6 +95,21 @@ export interface SwallowingGuest {
 export const signaledReader: SwallowingGuest = {
   name: "a fatal signal that ends a blocking read",
   source: guestModule({ imports, initial: swallow(block).concat(runOn) }),
+  send: Signal.SIGTERM,
+  exit: { kind: "signaled", code: Signal.SIGTERM },
+}
+
+/**
+ * A secondary thread, whose Worker has a filesystem lane of its own, asks the kernel to change the
+ * directory. The read above gets the refusal as an error, this import as a result.
+ */
+export const signaledThreadChdir: SwallowingGuest = {
+  name: "a fatal signal during a secondary thread's filesystem request",
+  source: guestModule({
+    imports,
+    initial: i32(0).concat(call(Import.SPAWN), DROP, wait32(PARKED)),
+    secondary: swallow(signal(READY).concat(i32(ROOT), call(Import.CHDIR), DROP)).concat(runOn),
+  }),
   send: Signal.SIGTERM,
   exit: { kind: "signaled", code: Signal.SIGTERM },
 }
@@ -154,10 +174,33 @@ export const swallowingGuests: readonly SwallowingGuest[] = [
   },
 ]
 
+/**
+ * Holds every stop of an image until its guest ran on, or its Worker reported the guest's end, or
+ * neither happened for a while. A stop that came first would hide a guest that was about to run on.
+ */
+function holdStops(images: ThreadImageWorkers): () => Promise<void> {
+  const stops = new Map<Worker, Promise<void>>()
+  const settled = async (image: Worker) => {
+    const end = performance.now() + RUN_ON_MS
+    while (images.word(RAN_ON) !== 1 && !images.finished.has(image) && performance.now() < end)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+  }
+  images.holdStop = (image) => {
+    const stop = stops.get(image) ?? settled(image)
+    stops.set(image, stop)
+    return stop
+  }
+  return async () => {
+    await until(() => stops.size === images.images.size, "every image to be stopped")
+    await Promise.all(stops.values())
+  }
+}
+
 /** Run `guest` in `preview1` Workers; `local` runs load the Worker sources directly. */
 export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean, preview1?: URL) {
   const images = new ThreadImageWorkers()
   const restore = images.install()
+  const stopped = preview1 ? holdStops(images) : undefined
   const errors: string[] = []
   const runtime = createThreadRuntime(local, errors, undefined, preview1)
   try {
@@ -170,6 +213,7 @@ export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean,
       await command.signal(guest.send)
     }
     const { exit: ended, stderr } = await deadline(command.result, "the guest did not end")
+    await stopped?.()
     return {
       exit: { kind: ended?.kind, code: ended && "code" in ended ? ended.code : undefined },
       ranOn: images.word(RAN_ON) === 1,

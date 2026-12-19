@@ -1,17 +1,17 @@
 import type { ObservedPreview1Bootstrap } from "../../browser/operations/protocol.js"
 import { THREAD_PRELOAD, type ThreadPreload } from "../../browser/worker/preload.js"
 import type { RuntimeWorkerRequest } from "../../browser/worker.js"
-import { isRevoked } from "../../core/filesystem-section.js"
+import { LaneState, WORD_STATE } from "../../vfs/transport/lane-layout.js"
 import { VfsWasiFileSystem } from "../../vfs/wasi/adapter.js"
 import "../../browser/preview1-worker.js"
 
-// A guest Worker whose blocked pipe read asks the kernel to hold its descriptor only once the
-// process has died, so the kernel refuses. In a normal read the signal must land between the read's
-// last look at the signals and that request.
+// A guest Worker that sends two kernel requests only once the process has died, so the kernel
+// refuses them: the one by which a blocked pipe read holds its descriptor, and `fchdir`. Normally
+// the signal must land between the import's last look at the signals and its request.
 
 const POLL_MS = 1
 const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-const holdDescriptor = VfsWasiFileSystem.prototype.holdDescriptor
+const { holdDescriptor, fchdir } = VfsWasiFileSystem.prototype
 let filesystem: RuntimeWorkerRequest["filesystem"] | undefined
 
 addEventListener(
@@ -23,7 +23,19 @@ addEventListener(
   },
 )
 
+/** Until the kernel marked this image's own lane. A request sent earlier would first wait in it. */
+function untilDead(): void {
+  if (!filesystem) return
+  const lane = new Int32Array(filesystem.sab)
+  while (Atomics.load(lane, WORD_STATE) !== LaneState.OWNER_LOST) Atomics.wait(pause, 0, 0, POLL_MS)
+}
+
 VfsWasiFileSystem.prototype.holdDescriptor = function (handle) {
-  while (filesystem && !isRevoked(filesystem)) Atomics.wait(pause, 0, 0, POLL_MS)
+  untilDead()
   holdDescriptor.call(this, handle)
+}
+
+VfsWasiFileSystem.prototype.fchdir = function (handle) {
+  untilDead()
+  return fchdir.call(this, handle)
 }
