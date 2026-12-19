@@ -122,17 +122,13 @@ static void small_writes(int writer) {
   }
 }
 
-// Fill the pipe from two processes, so that on Waffle it holds more than one read returns. On Linux it
-// may hold less than 64 KiB.
+// Fill the pipe from two processes. Returns the bytes it holds then.
 static int fill(const int ends[2]) {
   int held, writer = ends[1];
   CHECK(fcntl(writer, F_SETFL, O_NONBLOCK) == 0);
   while (write(writer, bytes, PIPE_BYTES) > 0) continue;
   CHECK(errno == EAGAIN && join_child(spawn_self("fill", writer, -1)) == 0);
   CHECK(ioctl(ends[0], FIONREAD, &held) == 0 && held > 0);
-#ifdef __wasi__
-  CHECK(held > PIPE_BYTES);
-#endif
   return held;
 }
 
@@ -154,7 +150,13 @@ static void one_reader(const char *name, void (*open_ends)(int[2], int), int sha
   CHECK(read_until_short(ends[0], 4096) == 0);
   small_writes(ends[1]);
   int lost = drain(watch, 4096, ROUNDS);
-  lost += drain(watch, sizeof bytes, fill(ends));
+  int held = fill(ends);
+#ifdef __wasi__
+  // Each process has its own 64 KiB of an anonymous pipe, so this is more than one read returns. All
+  // writers of a FIFO share one such part, and a pipe on Linux can be smaller.
+  if (open_ends == open_pipe) CHECK(held > PIPE_BYTES);
+#endif
+  lost += drain(watch, sizeof bytes, held);
   CHECK(fcntl(ends[1], F_SETFL, 0) == 0);
   static const int sizes[] = {512, PIPE_BYTES, sizeof bytes};
   for (int index = 0; index < 3 && !lost; index++) {
