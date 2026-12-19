@@ -284,6 +284,8 @@ export class WorkerImage {
   /** A preload already owns its exit proof, even if the later guest post fails. */
   #preloaded = false
   #retiredUnstarted = false
+  /** Its thread's end was proven: only the Worker is left to stop. */
+  #threadEnded = false
   #grouped = false
   #exit = new WorkerExitObserver()
   readonly #reservationOwner: number
@@ -475,6 +477,21 @@ export class WorkerImage {
     this.retireUnstarted()
   }
 
+  /**
+   * The image's thread ended for good while its Worker lives on: release now what only a thread can
+   * hold, so nothing of it waits for the Worker's exit. Nothing is left running to leave a section.
+   * What the thread posted on its attachment port is only late, not lost, until the Worker stops.
+   */
+  endThread(): void {
+    if (this.#threadEnded) return
+    const claim = this.#claim!
+    const pipes = this.#pipes!
+    closeStopAdmission(claim)
+    this.#threadEnded = true
+    this.releaseSections(claim, pipes)
+    pipes.acknowledgeWorkerStopped(this.#reservationOwner)
+  }
+
   async terminate(
     replacing: boolean,
     group: MemberLease | undefined,
@@ -489,11 +506,12 @@ export class WorkerImage {
     }
     const claim = this.#claim!
     const pipes = this.#pipes!
+    const running = !this.#threadEnded
     let ended: Promise<void> | undefined
     // A busy Wasm thread cannot reliably be terminated on iOS Safari. Select SIGKILL
     // and allow bounded unwind first. Exec replacement stops the image without ending
     // the process. See "Stop polling" in docs/host-abi.md.
-    if (!replacing) {
+    if (!replacing && running) {
       signalStop()
       const unwinding = this.guestUnwound(group)
       if (unwinding) await unwinding
@@ -506,7 +524,7 @@ export class WorkerImage {
     if (identifying) await identifying
     try {
       // A Worker inside neither section is ended in this same turn.
-      const inSection = closeStopAdmission(claim)
+      const inSection = running ? closeStopAdmission(claim) : undefined
       if (inSection !== undefined) await leaveStopSections(claim, inSection, this.#stopUnwindMs)
       const draining = attachments?.drain()
       if (draining) await draining
@@ -516,17 +534,25 @@ export class WorkerImage {
     }
     await ended
     attachments?.terminated()
-    if (clearPipeReservation(claim)) pipes.recoverReservations(this.#reservationOwner)
     worker.onmessage = null
     worker.onerror = null
     this.#worker = undefined
-    // A lost release is reported on its own; the Worker's exit proof still frees its memory.
-    if (releasesClaimed(claim)) this.#releasesLost?.()
+    if (running) this.releaseSections(claim, pipes)
     if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
     else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
-    if (this.#posted && this.#reservationOwner > 0)
+    if (running && this.#posted && this.#reservationOwner > 0)
       this.#exit.whenExited(pipeExitHandler(new WeakRef(pipes), this.#reservationOwner))
     this.clearLiveState()
+  }
+
+  /**
+   * Give back what the thread held when it stopped inside one of its two sections. A stop that
+   * overlaps another one brings its own `claim` and `pipes`, which the image may have cleared.
+   */
+  private releaseSections(claim: Int32Array<SharedArrayBuffer>, pipes: ImagePipes): void {
+    if (clearPipeReservation(claim)) pipes.recoverReservations(this.#reservationOwner)
+    // A lost release is reported on its own; the Worker's exit proof still frees its memory.
+    if (releasesClaimed(claim)) this.#releasesLost?.()
   }
 
   private armLifetime(

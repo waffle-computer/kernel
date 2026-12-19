@@ -15,7 +15,7 @@ export interface ProbeWorkspace {
   readonly orphanWorker: string
   /** A filesystem-kernel file: ownership probes need production paths. */
   readonly kernelSeed: string
-  /** Shipped sources whose `releaseLock()` calls lint must reject, whatever override applies. */
+  /** Shipped sources where lint must reject restricted properties under each override. */
   readonly shippedSeeds: {
     readonly runtime: string
     readonly hostfs: string

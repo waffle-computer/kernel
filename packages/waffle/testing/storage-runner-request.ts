@@ -1,4 +1,4 @@
-import { RunnerRequest, type ClearStorageTypes } from "./page-runner/storage-worker.js"
+import { RunnerRequest, ClearStorageTypes } from "./page-runner/storage-worker.js"
 
 /** Clearing an origin takes well under a second; reaching this means the browser hangs. */
 const CLEAR_CAP_MS = 30_000
@@ -53,4 +53,16 @@ export async function clearSiteData(storageTypes: ClearStorageTypes): Promise<bo
 export async function freshPageOpfsError(directory: string): Promise<string | undefined> {
   const error = await askRunner(RunnerRequest.FRESH_PAGE_OPFS, directory, FRESH_PAGE_CAP_MS)
   return error as string | undefined
+}
+
+/** The directory a new page elected and saved a workspace file in. */
+export async function saveInFreshPage(volume: string): Promise<string> {
+  const disks = await askRunner(RunnerRequest.SAVE_WORKSPACE, volume, FRESH_PAGE_CAP_MS)
+  if (typeof disks !== "string") throw new Error("The new page did not save the workspace")
+  return disks
+}
+
+/** A clear-dependent case was explicitly selected, so a missing binding is a test failure. */
+export async function clearAll(): Promise<void> {
+  if (!(await clearSiteData(ClearStorageTypes.All))) throw new Error("The site was not cleared")
 }

@@ -11,7 +11,7 @@ const quiet = { sequence: 4, filesystem: 7, network: 2, process: 1 }
 
 function call(
   startedAt: number,
-  waits: readonly [timeout: number, returnedAt: number][],
+  waits: readonly (readonly [timeout: number, returnedAt: number])[],
   result: DeadlineCall["result"],
   returnedAt: number,
   seen: Partial<Pick<DeadlineCall, "after" | "disposed">> = {},
@@ -23,7 +23,11 @@ function call(
     returnedAt,
     after: seen.after ?? quiet,
     disposed: seen.disposed ?? false,
-    waits: Array.from(waits, ([timeout, at]) => ({ timeout, returnedAt: at })),
+    waits: waits.map(([timeout, at], index) => ({
+      timeout,
+      enteredAt: waits[index - 1]?.[1] ?? startedAt + 0.1,
+      returnedAt: at,
+    })),
   }
 }
 
@@ -37,6 +41,29 @@ test("an early wake followed by a wait for the rest of the deadline passes", () 
 
 test("a correct wait the OS wakes 90 ms after the deadline passes", () => {
   expect(deadlineFailure(deadline, [call(0.2, [[139.7, 230]], "ok", 230.1)])).toBeNull()
+})
+
+test("one wait in several sleeps passes, each for no more than the rest of the deadline", () => {
+  const sleeps = [
+    [16, 16.4],
+    [32, 48.7],
+    [64, 112.9],
+    [28, 141.2],
+  ] as const
+  expect(deadlineFailure(deadline, [call(0.2, sleeps, "timed-out", 141.3)])).toBeNull()
+})
+
+test("a sleep that returns after the deadline may be followed by one for 0 only", () => {
+  const thenFor = (timeout: number) => {
+    const sleeps = [
+      [16, 16.4],
+      [32, 230],
+      [timeout, 230.1 + timeout],
+    ] as const
+    return deadlineFailure(deadline, [call(0.2, sleeps, "timed-out", 230.2 + timeout)])
+  }
+  expect(thenFor(0)).toBeNull()
+  expect(thenFor(1)).toBe(restarted)
 })
 
 test("a guest first scheduled after the deadline may make no call", () => {

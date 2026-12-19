@@ -19,7 +19,8 @@ export function storageRunBudget(
   filter: string | undefined,
   repeat: number,
 ): number {
-  const selected = storageInventory().filter(
+  // Allow for the full Chromium inventory, including cases which need a CDP clear.
+  const selected = storageInventory(true).filter(
     (item) => !filter || item.label.includes(filter),
   ).length
   const caseAllowance = storageCaseDeadlineMs + storageCaseMarginMs

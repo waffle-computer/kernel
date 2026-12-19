@@ -32,7 +32,7 @@ import {
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
 import { closedByBrowser, fileGone, MetaImage } from "./opfs-identity.js"
-import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import { hasExtentFile } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
   classifyOpenFailure,
@@ -48,6 +48,7 @@ import {
   requireSyncAccessHandleCapable,
   resolveForOpen,
   storageErrorDetail,
+  type ListedDirectory,
 } from "./storage-availability.js"
 import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
@@ -281,8 +282,12 @@ function workerFailure(
   if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
-  if (error instanceof VfsError && error.code === VfsErrorCode.StorageRestartRequired) {
-    return { code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED, detail: error.detail }
+  if (error instanceof VfsError) {
+    const code =
+      error.code === VfsErrorCode.StorageRestartRequired
+        ? OpfsIoErrorCode.STORAGE_RESTART_REQUIRED
+        : OpfsIoErrorCode.EIO
+    return { code, detail: error.detail }
   }
   if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
     return { code: OpfsIoErrorCode.CORRUPT_DISK }
@@ -560,7 +565,7 @@ export class OpfsIoWorkerEngine {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
@@ -593,12 +598,11 @@ export class OpfsIoWorkerEngine {
     this.closeAll()
     const root = await storageRoot(create, "OPFS storage is unavailable")
     const volumePath = `${root.disks}/${dirName}`
-    const disksDir = await resolveForOpen(root.disks, () => root.openDisks(create))
-    const dir = await resolveForOpen(volumePath, () =>
-      disksDir.getDirectoryHandle(dirName, { create }),
-    )
+    const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
+    const dir = await resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create }))
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await resolveForOpen(`${volumePath}/${DISKFS_OPFS_META}`, () =>
+    const metaFile = await resolveForOpen(
+      `${volumePath}/${DISKFS_OPFS_META}`,
       this.openMetaFile(dir, dirName, create),
     )
     requireSyncAccessHandleCapable(metaFile)
@@ -980,10 +984,10 @@ export class OpfsIoWorkerEngine {
   ): Promise<OpfsSyncAccessHandle> {
     checkHandoffBudget(handoffMs)
     const root = await storageRoot(create, "OPFS workspace catalog is unavailable")
-    const dir = await resolveForOpen(root.catalog, () => root.openCatalog(create))
+    const dir = await resolveForOpen(root.catalog, root.openCatalog(create))
     const name = workspaceCatalogSlotName(slot)
     const path = `${root.catalog}/${name}`
-    const file = await resolveForOpen(path, () => dir.getFileHandle(name, { create }))
+    const file = await resolveForOpen(path, dir.getFileHandle(name, { create }))
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>

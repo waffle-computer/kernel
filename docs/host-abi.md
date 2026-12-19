@@ -59,17 +59,56 @@ connection. Dispose it before rebinding a resized window. A direct grant lists i
 surfaces through `runtime_window`. It can also add a commit-aligned window with
 `grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
 
-Each binding starts with one frame credit. While its last frame is pending,
+`surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
+`fifo`, and any other is refused.
+
+With `fifo` a binding holds one frame. While that frame is pending,
 `surface.get_current_texture` completes with status `timeout` (3). Release the unusable
 result handle and retry that surface on `frame-credit`. Other commands keep running.
+
+With `mailbox` a new frame replaces one that waits, so the last frame a program presents is the
+one that stays. The binding holds at most two images: the oldest, and the newest, which a third
+frame replaces. The oldest gives way once the newer frame is valid and committed. Both count towards
+the limits on surface images and display pixels. The image on screen is counted when the surface is
+configured. If the page later puts a larger one there, that isn't counted again.
+
+Every frame owes the guest one `frame-credit` from its present on. With `fifo` it comes when the
+frame is published, abandoned or fails. With `mailbox` it comes when that has happened or the frame
+was replaced, and its commit and its GPU validation are in as well. While 64 `mailbox` frames owe
+their credit, `surface.get_current_texture` answers `timeout` as with `fifo`. Each credit then makes
+room for exactly one frame, and a ticket can be committed however late.
+
+Configuring the same surface handle again returns all its credits at once, and so does unmapping the
+window. Late commits of those frames are refused. There are no credits for the frames a surface
+still holds when
+
+- its binding is disposed, its device is lost, or another surface handle configures the same binding,
+  on this or another connection: `surface-lost` comes in their place;
+- the guest itself unconfigures or releases the surface, or closes the connection: nothing comes.
+
+A `mailbox` frame keeps its credit until validation settles. Its commit waits for validation
+only while the binding holds the image. A replaced frame's commit succeeds immediately.
+If validation stalls on a held frame and the compositor waits for its commit, the guest can reach
+`timeout` at 64 frames. Reconfiguring the surface returns all credits and rejects pending commits.
+
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
-The page calls `binding.commit(ticket)` once. Its promise resolves after publication.
+The page calls `binding.commit(ticket)` once per ticket it wants to publish. The promise resolves
+after publication. With `mailbox` it also resolves on replacement or once the frame is valid and
+a newer frame has been staged, even on a hidden page or if the newer frame is gone.
+The compositor can then release the buffer, answer frame callbacks and commit the next frame.
+If a held frame fails, is abandoned or is cancelled, the binding rejects its commit,
+even if the compositor sends it later. An early success stands even if publication fails
+or the window is unmapped.
+
 The worker keeps the previous visible size and image until a page frame tick finds both
-the ready image and its matching commit. Direct frames carry page authorization already.
-Publication restores credit. Use `binding.abandon(ticket)` to discard a frame without
+the ready image and its matching commit. Direct frames already have page authorization and can
+appear before validation finishes. A late validation error triggers `present-failed` if the frame
+is still pending or was shown. A direct frame replaced before display reports no such error.
+
+Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
 
@@ -418,10 +457,11 @@ against [the thread limits](#thread-limits) and its task leaves `/proc`. Its sig
 with the announcement: `thread_id_of` and `thread_kill` no longer find it, process-directed
 signals no longer reach it, and the owner drops every signal still pending on it, so a handler
 for a signal queued before the announcement never runs after it. Its own `thread_spawn`, mask,
-pending and claim requests return `-ESRCH`. Its image keeps its Worker, its memory, its place in
-a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
-code that depends on being a member of the process, and libc runs none. The kernel trusts the
-announcement only with its counts and its signals, never with memory or Workers.
+pending and claim requests return `-ESRCH`. Its image keeps its place in a job stop's quorum and
+its fork fence until [the thread has ended](#when-a-thread-ends), and its memory until its Worker
+stops. The thread must run no more guest code that depends on being a member of the process, and
+libc runs none. The kernel trusts the announcement only with its counts and its signals, never
+with memory or Workers.
 
 | Condition                                                                  | Result                      |
 | -------------------------------------------------------------------------- | --------------------------- |
@@ -624,6 +664,9 @@ terminal subsystem (`proc/tty/`):
   integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
+  `FIONREAD` also works on a pipe or FIFO. As on Linux, both ends give the pipe's unread bytes,
+  also while the pipe is full or its other end is closed. Any other request on a descriptor that is
+  not a terminal returns `-ENOTTY`.
   Returns `0` (or the new fd for `TIOCGPTPEER`) on success, or `-errno`.
 
 Both master and slave endpoints report `fd_kind === 2` (`terminal`), WASI `fd_fdstat_get`
@@ -705,6 +748,10 @@ Job control on controlling terminals follows POSIX semantics:
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
   ignored or blocked).
+- Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
+  exits, the former foreground group gets both signals. Acquiring another controlling terminal
+  clears the saved group. If the leader exits with a PTY still attached, its foreground group
+  gets `SIGHUP`. A newly orphaned stopped group also gets `SIGCONT`.
 - A process group becomes newly orphaned when its last member whose parent lives in a different
   process group of the same session exits or leaves the group. If the newly orphaned group contains
   at least one stopped logical process, the process owner sends `SIGHUP` followed by `SIGCONT` to
@@ -1675,8 +1722,15 @@ in the row's `jobStopAck`.
   logical stop, advances `jobStop` to the next even token, wakes all parked workers, and publishes
   an unconsumed `CONTINUED` event if the process had completed a stop (while also delivering
   `SIGCONT` to a registered handler if caught and unblocked).
-- `SIGKILL` (and fatal unblocked signals on continue or teardown) always wins over a parked stop:
-  workers exit the stop park immediately once a fatal outcome is selected.
+- During a logical stop, `SIGKILL` ends the process immediately. Other fatal defaults stay pending,
+  including signals sent to the process group and timer expiries. The owner applies pending
+  defaults before releasing the parked workers on `SIGCONT`. A signal every thread blocks stays
+  pending. Ignored signals are discarded at send unless blocked. A stop signal discards pending
+  `SIGCONT`, and even a blocked or ignored `SIGCONT` resumes the process.
+- A caught signal and a fatal default can both be pending at continue. On Linux, a handler
+  selected first can run before termination if its `sa_mask` blocks the fatal signal. In
+  Waffle only libc knows that mask. The process owner applies the fatal default before any
+  handler can run.
 
 `runtime_proc.kill(pid, 0)` and `runtime_proc.kill_job(job, 0)` perform the POSIX
 null-signal probe on execution handles and job IDs: they validate the signal number
@@ -1779,8 +1833,12 @@ outside a send (a timer expiry, a child's exit, or a terminal job-control signal
 chosen thread. A process-directed signal whose disposition ignores it, or whose default does, is
 discarded as soon as any thread leaves it unblocked, so a handler installed later never sees it.
 While every thread blocks it, it stays pending. A thread that waits for such a signal in
-`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises. Signals
-that become deliverable together act lowest first, and a stop holds the rest back until `SIGCONT`.
+`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises.
+When resuming a stopped process or routing shared defaults to secondary threads, the owner
+takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
+signals. Within each set the lowest number goes first. A stop holds the rest back until
+`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
+signal number still wins.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
@@ -2588,7 +2646,7 @@ shm_publication_open(token, kind, out{primary, primary_addr, primary_len,
 shm_withdraw(token) -> 0                              publishing incarnation only, once
 futex_wait32(addr, expected: i32, timeout_ns: i64) -> 0 ok, 1 not-equal, 2 timed-out
 futex_wait64(addr, expected: i64, timeout_ns: i64) -> same
-futex_wake(addr, count) -> number woken (sync waiters, then watches in registration order)
+futex_wake(addr, count) -> native waiters notified plus pending watches hit
 futex_watch(addr, expected: i32, out{id}) -> 0
 futex_unwatch(id) -> 0
 parallelism() -> the group's reported parallelism
@@ -2602,20 +2660,29 @@ group ends. Fixed backing is reserved separately at group creation. See
 profile's bounds and their limits.
 
 `group_grow` chunks need not be contiguous with earlier ones. A negative `timeout_ns` waits
-forever; `count` `0xffffffff` wakes every waiter. Waits must be 4- or 8-byte aligned.
-Both widths wait natively on the guest address. Raw JavaScript `Atomics.notify` and Wasm
-`memory.atomic.notify` interoperate with them; `futex_wake` also wakes raw waiters.
+forever. Both widths require natural alignment and use the guest address. JavaScript
+`Atomics.notify` and Wasm `memory.atomic.notify` can wake a parked member. `futex_wake` spends
+`count` first on native waiters, including raw JS and Wasm waiters, then on pending watches
+in registration order. Use `0xffffffff` to wake all.
+
+In JavaScriptCore, waits longer than 16 ms use successive native waits with one deadline.
+The waiter loses its place in the queue at each step. A bare notify between steps is lost.
+Change the word before notifying and recheck the condition on return. If the word still
+differs at the next step, the wait returns `0` even if `futex_wake` returned zero or used
+the count for a watch. More waiters can therefore make progress than the return value indicates.
 
 After every admitted agent has had native termination attempted, with no reserved member
 or earlier unresolved admission, the owner irreversibly seals the group to new members.
-Only then it closes each current or retired incarnation's private wait record and notifies
-every waiter on each recorded pending address. A raw non-member waiter on that same cell may
-receive a teardown-only spurious `ok`; callers must recheck their condition. Normal operation
-and stopping one member with live siblings add no wakes or deadline changes. On WebKit,
-an individually terminated worker can stay parked until a normal notify reaches it, and
-Chromium can leave one parked, or still running, briefly after `terminate()` returns. Releasing a member
-therefore closes its record without a wake: if a later notify wakes it, typically from the
-member that reused its pages, its wait throws instead of returning to guest code.
+It closes each current or retired incarnation's private wait record before notifying all
+waiters once on its pending address. A raw waiter on the same cell may receive a spurious
+`ok` during teardown. Releasing one member with live siblings closes its record without
+notifying the address.
+
+A member checks for closure before waiting, before each further step and on return. A closed
+wait throws instead of resuming guest code on pages another member may now own. A notify
+between the check and the native wait can miss. A stepped waiter can then sleep for one more
+step, at most 10 s. On engines that use a single native wait, closure alone cannot end that
+sleep. It needs Worker termination, a later notify or a timeout.
 
 An external root's embedder calls its exact `RootMemoryGroupMember.terminating()` in
 `finally` immediately after invoking native terminate, before awaiting its result, including
@@ -3480,16 +3547,17 @@ detached thread has no joiner: like on Linux, it holds its place until its exit 
 kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
 then.
 
-A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
-counts against the page limit and the memory ledger until then. An image is leaving once its
-stop began, and for 1 second after its thread announced its exit, since the Worker stops just
-after the announcement. A thread that announces and keeps running stops counting as leaving after
-that second. A spawn that finds no room for its image, under the page limit or in the ledger,
-waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
-since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
-is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
-when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
-refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
+A thread image holds its Worker and its charged memory until its Worker stops, so it counts
+against the page limit and the memory ledger until then. Its filesystem lane goes back as soon as
+[the thread has ended](#when-a-thread-ends). An image is leaving once its stop began, and for 1
+second after its thread announced its exit, since the Worker stops just after the announcement. A
+thread that announces and keeps running stops counting as leaving after that second. A spawn that
+finds no room for its image, under the page limit or in the ledger, waits for a leaving image to
+stop, in order. Its wait is at most 5 seconds from its first refusal, since a stop can hang: when
+a stop frees room another spawn takes, it waits again only for what is left of those 5 seconds.
+With no image leaving it returns `-EAGAIN` at once. A spawn still waiting when its process exits,
+is killed or replaced by `exec`, or when the runtime is disposed, is refused with `-EAGAIN`. After
+an `exec` the caller [ends instead](#process-image-replacement).
 
 A pool that joins all its threads and starts as many again briefly holds both sets of images,
 so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
@@ -3497,6 +3565,25 @@ whose budget does not cover that, the new spawns wait for the stops instead of f
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
+
+### When a thread ends
+
+A thread and its Worker end at two different moments. After `wasi_thread_start` returns, the
+bootstrap finishes what it started for the thread and posts `thread-ended`. The page then frees
+everything that was the thread's: its ids, its filesystem lane and that lane's pin, its sockets'
+lane, its park registration and its place in the process owner. The bytes its Worker maps stay
+charged, and the image keeps its place under the page limit, until the Worker's exit is proven.
+
+Messages the thread counted on its attachment port may still arrive after that. Only the Worker's
+stop waits for them and gives up on those that never came. The page closes the port, and only once
+they all arrived or it gave up on them. The Worker never does: Firefox drops a message that carries
+shared memory when its sender closes the port before the message was read.
+
+The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
+with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped
+by its process, or uses graphics. A miss concerns that thread only: the page waits for the next one
+again. A Worker script of an embedder's own that imports Waffle's bootstrap sends the message
+without further work.
 
 ### Resource limits
 

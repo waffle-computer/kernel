@@ -135,7 +135,15 @@ const cases = {
     "exec-thread": 0,
   },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
-  io: { pipe: 0, nonblock: 0, pipe2: 0, replace: 0, offsets: 0, append: 0 },
+  io: {
+    pipe: 0,
+    leave: 0,
+    nonblock: 0,
+    pipe2: 0,
+    replace: 0,
+    offsets: 0,
+    append: 0,
+  },
   pipes: {
     loop: 0,
     "at-once": 0,

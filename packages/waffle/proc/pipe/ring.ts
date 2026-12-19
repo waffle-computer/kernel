@@ -46,7 +46,7 @@ export const WRITER_MASK_AT = 48
 export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 8
+const PIPE_LAYOUT_VERSION = 9
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
 export const RING_HEADER = 56
@@ -1126,13 +1126,18 @@ export class Ring {
     if (this.registry) atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, UNMAPPED, RELAY_LOCAL)
     this.freezeReader()
   }
-  /** Ask the relay for `count` bytes, or raise an earlier ask it has not taken up. Returns
-   * whether the ask changed. */
-  request(count: number): boolean {
+  /**
+   * Ask the relay for `count` bytes, or raise an earlier ask it has not taken up. Returns whether the
+   * ask changed. A delivery that came since the caller found none answers the ask it would repeat:
+   * a second one would outlive the read and take later writes in pieces of its own size. Only a
+   * `swap` asks although a delivery is there. The look comes after the load, so an answer between
+   * the two changes the word.
+   */
+  request(count: number, swap: boolean): boolean {
     const wanted = mathMin(count, this.capacity)
     for (;;) {
       const asked = atomicsLoad(this.demand, 0)
-      if (asked >= wanted) return false
+      if (asked >= wanted || (!swap && this.available)) return false
       if (atomicsCompareExchange(this.demand, 0, asked, wanted) === asked) return true
     }
   }

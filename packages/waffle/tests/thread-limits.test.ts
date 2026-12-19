@@ -12,4 +12,6 @@ test("threads fill the process and page caps, storm at the cap, and the CPU coun
   expect(report.pageCap.tasks).toBe(MAX_PROCESS_THREADS + 1)
   expect(report.pageCap.threadImages).toBe(MAX_RUNTIME_THREADS + 1)
   expect(report.storm.threadImages).toBe(2 * MAX_PROCESS_THREADS * STORM_ROUNDS)
+  // The page limit counts Workers until they are gone, not threads until they end.
+  expect(report.storm.peakThreadImages).toBeLessThanOrEqual(MAX_RUNTIME_THREADS)
 })

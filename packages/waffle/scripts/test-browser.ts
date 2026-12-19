@@ -41,6 +41,7 @@ const runners = [
   "tests/n1-runtime-net-browser-runner.ts",
   "tests/threads-runtime-browser-runner.ts",
   "tests/thread-limits-browser-runner.ts",
+  "tests/thread-last-notice-browser-runner.ts",
   "tests/link-browser-runner.ts",
   "tests/display-shm-browser-runner.ts",
   "tests/guest-watch-browser-runner.ts",
@@ -62,6 +63,7 @@ const runners = [
   "tests/s3-epoll-browser-runner.ts",
   "tests/masked-poll-browser-runner.ts",
   "tests/guest-exit-browser-runner.ts",
+  "tests/sleeping-workers-browser-runner.ts",
   "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   operationDiagnosticsRunner,
@@ -97,6 +99,11 @@ const parallel: SuiteBatch[] = [
     tasks: [
       {
         runner: "tests/gpu-native-browser-runner.ts",
+        engines: ["chromium"],
+        targetEngines: ["chromium"],
+      },
+      {
+        runner: "tests/gpu-present-browser-runner.ts",
         engines: ["chromium"],
         targetEngines: ["chromium"],
       },

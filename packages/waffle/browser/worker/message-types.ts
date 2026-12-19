@@ -17,6 +17,7 @@ export const WorkerMessageType = objectFreeze({
   DEFAULT_SIGNAL: "default-signal",
   THREAD_STARTED: "thread-started",
   THREAD_RETURNED: "thread-returned",
+  THREAD_ENDED: "thread-ended",
 })
 
 /** The two output streams a guest process writes to the host. */

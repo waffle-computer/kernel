@@ -17,9 +17,9 @@ import {
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
-import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
+import { PresenceInbox } from "./fixtures/presence-inbox.js"
 
 /** One page's view of its presence, as the runner reads it. */
 export interface PresenceSnapshot {
@@ -32,8 +32,10 @@ export interface PresenceSnapshot {
   readonly leaseEnded: boolean
   /** The message of the error presence ended with. */
   readonly error: string | undefined
-  /** The `here` messages this page was sent since it joined. */
+  /** The `here` messages delivered since this page joined a named root. */
   readonly answers: number
+  /** The page follows a ready leader of a named root and has heard its storage is intact. */
+  readonly followsIntact: boolean
   /** Every wait this page reported since it joined, in order. */
   readonly waits: readonly PresenceWait[]
 }
@@ -114,7 +116,7 @@ let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
 const waits: PresenceWait[] = []
-let answers = 0
+const inbox = new PresenceInbox()
 let runtimeReady = false
 /** A small scrollback, so a stall costs the leader little output to cause. */
 const SCROLLBACK_BYTES = 4096
@@ -225,9 +227,6 @@ function leading(): SharedFilesystem {
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
-  new BroadcastChannel(presenceChannelName(id)).onmessage = ({ data }) => {
-    if (data.kind === PresenceMessageKind.Here) answers++
-  }
   presence.onChange = (state) => {
     changes++
     if (state.wait) waits.push(state.wait)
@@ -247,7 +246,7 @@ const pageApi: PresencePageApi = {
 
   joinNamed(name) {
     named = true
-    take(name, joinWorkspace(name, { start }))
+    take(name, new PagePresence(name, { start }, inbox.observe(name, pagePresenceHost())))
   },
 
   joinUnaware(name) {
@@ -326,7 +325,8 @@ const pageApi: PresencePageApi = {
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
       error: own.state.error?.message,
-      answers,
+      answers: inbox.answers,
+      followsIntact: inbox.followsIntact(own.state),
       waits: waits.slice(),
     }
   },

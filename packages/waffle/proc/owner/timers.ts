@@ -47,7 +47,11 @@ import {
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
-import { claimRoutedSignal, routeProcessSignals } from "./thread-signals/shared.ts"
+import {
+  holdStoppedDefault,
+  claimRoutedSignal,
+  routeProcessSignals,
+} from "./thread-signals/shared.ts"
 import type { PendingSignals, TimerExpiry } from "./thread-signals/store.ts"
 import {
   claimFatalForLogical,
@@ -379,7 +383,9 @@ export class OwnerTimerStore {
   ): number {
     const target = liveRows[0]!
     if (target.processKind === "thread") return 0
-    const action = publishSignal(target.signals.signalState, Signal.SIGALRM)
+    const action = holdStoppedDefault(root, target, Signal.SIGALRM)
+      ? SignalAction.BLOCKED
+      : publishSignal(target.signals.signalState, Signal.SIGALRM)
     if (action === SignalAction.SEALED) {
       this.cancelProcessTimers(logicalPid)
       return 0
@@ -636,7 +642,7 @@ export class OwnerTimerStore {
     }
     // The store holds the expiry before SIGCONT clears jobStop, so a resumed guest finds it.
     expiry.overrun = missed
-    const action = this.pending.publishExpiry(target, entry.signo, expiry)
+    const action = this.pending.publishExpiry(root, target, entry.signo, expiry)
     if (action === SignalAction.SEALED) {
       this.cancelProcessTimers(logicalPid)
       return
@@ -726,12 +732,15 @@ export class OwnerTimerStore {
         proc.realTimer = null
         this.pruneEmpty(logicalPid, proc)
       }
-      const action = publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
+      const root = this.getRoot()
+      const action =
+        root && holdStoppedDefault(root, targetRow, Signal.SIGALRM)
+          ? SignalAction.BLOCKED
+          : publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
       if (action === SignalAction.HANDLED || action === SignalAction.BLOCKED) {
-        this.getRoot()?.onSignalPublished?.(targetRow.pid, Signal.SIGALRM)
+        root?.onSignalPublished?.(targetRow.pid, Signal.SIGALRM)
       }
       if (action === SignalAction.DEFAULT) {
-        const root = this.getRoot()
         if (root && isProtectedInit(root, logicalPid)) return 0
         const winner = claimOutcome(targetRow.signals.outcome, {
           kind: ProcessExitKind.SIGNALED,

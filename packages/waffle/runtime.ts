@@ -651,7 +651,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           revokeLane: (identity) => filesystem.revokeLane(identity),
           retirePredecessor: (identity, successor, cancelled) =>
             filesystem.retirePredecessor(identity, successor, cancelled),
-          detachLane: (sibling) => filesystem.detachLane(sibling),
+          endLane: (lane) => filesystem.endLane(lane),
           revoke: (identity) => filesystem.revoke(identity),
           reap: (identity) => filesystem.reapProcess(identity),
           quiesce: (identity) => filesystem.quiesce(identity),

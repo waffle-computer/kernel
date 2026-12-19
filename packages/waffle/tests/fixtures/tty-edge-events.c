@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
+#include <sys/wait.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -166,7 +168,88 @@ static void stream(const struct terminal *terminal, int largest, int size) {
   printf("%s: writes up to %d, reads of %d: every byte arrived\n", terminal->name, largest, size);
 }
 
-int main(void) {
+static void check_edge(const struct terminal *terminal, int expected) {
+  CHECK(wait_event(terminal, 0) == expected);
+  CHECK(wait_event(terminal, 0) == 0);
+}
+
+static void output_edges(void) {
+  struct terminal t = open_terminal("slave", 0, 0);
+  struct termios settings;
+  CHECK(tcgetattr(t.reader, &settings) == 0);
+  const unsigned masks[] = {EPOLLOUT, EPOLLIN | EPOLLOUT};
+  const int actions[] = {TCSANOW, TCSADRAIN, TCSAFLUSH};
+  for (size_t i = 0; i < sizeof masks / sizeof masks[0]; i++) {
+    struct epoll_event event = {.events = masks[i] | EPOLLET};
+    CHECK(epoll_ctl(t.queue, EPOLL_CTL_MOD, t.reader, &event) == 0);
+    check_edge(&t, 1);
+    for (size_t j = 0; j < sizeof actions / sizeof actions[0]; j++) {
+      CHECK(tcsetattr(t.reader, actions[j], &settings) == 0);
+      CHECK(epoll_wait(t.queue, &event, 1, 0) == 1 && event.events == EPOLLOUT);
+      CHECK(wait_event(&t, 0) == 0);
+    }
+  }
+  close_terminal(&t);
+}
+
+static void child_settings(char *path, int slave) {
+  posix_spawn_file_actions_t actions;
+  char *args[] = {path, "settings", NULL};
+  pid_t child;
+  int status;
+  CHECK(posix_spawn_file_actions_init(&actions) == 0);
+  CHECK(posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO) == 0);
+  CHECK(posix_spawn(&child, path, &actions, NULL, args, environ) == 0);
+  CHECK(posix_spawn_file_actions_destroy(&actions) == 0);
+  CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void settings_edges(char *path, int master_reads) {
+  struct terminal t = open_terminal(master_reads ? "master" : "slave", master_reads, 0);
+  int slave = master_reads ? t.writer : t.reader;
+  struct termios settings;
+  CHECK(tcgetattr(slave, &settings) == 0);
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, 0);
+  send(&t, "abc", 3);
+  CHECK(wait_event(&t, EVENT_LIMIT_MS) == 1);
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, !master_reads);
+  settings.c_lflag |= ICANON;
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, !master_reads);
+  settings.c_lflag &= ~ICANON;
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, !master_reads);
+  settings.c_cc[VMIN] = 4;
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, 0);
+  settings.c_cc[VMIN] = 1;
+  CHECK(tcsetattr(slave, TCSANOW, &settings) == 0);
+  check_edge(&t, !master_reads);
+  child_settings(path, slave);
+  check_edge(&t, !master_reads);
+  if (!master_reads) {
+    CHECK(tcsetattr(slave, TCSADRAIN, &settings) == 0);
+    check_edge(&t, 1);
+    CHECK(tcsetattr(slave, TCSAFLUSH, &settings) == 0);
+    check_edge(&t, 0);
+    CHECK(read_once(&t, 3) == -1);
+  }
+  close_terminal(&t);
+}
+
+int main(int argc, char **argv) {
+  if (argc == 2) {
+    struct termios settings;
+    CHECK(tcgetattr(STDIN_FILENO, &settings) == 0);
+    CHECK(tcsetattr(STDIN_FILENO, TCSANOW, &settings) == 0);
+    return 0;
+  }
+  output_edges();
+  settings_edges(argv[0], 0);
+  settings_edges(argv[0], 1);
+  puts("tcsetattr: readable and writable slave watches get another event");
   setvbuf(stdout, NULL, _IOLBF, 256);
   for (int master_reads = 0; master_reads < 2; master_reads++) {
     struct terminal terminal = open_terminal(master_reads ? "master" : "slave", master_reads, 0);
