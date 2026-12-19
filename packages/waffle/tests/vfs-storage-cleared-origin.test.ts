@@ -225,18 +225,12 @@ test.each([
   ["the volume directory", "onGetDirectory", (dir: string) => `${DISKFS_OPFS_ROOT}/${dir}`],
   ["meta", "onGetFile", (dir: string) => `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`],
 ] as const)(
-  "InvalidStateError resolving %s during an open is STORAGE_RESTART_REQUIRED naming it if the site is broken, else EIO",
+  "InvalidStateError resolving %s during an open is STORAGE_RESTART_REQUIRED naming it",
   async (_, hook, pathOf) => {
     const storage = withBrowserStorage()
     const dir = "broken-step"
-    let broken = true
     storage.hooks[hook] = (path: string) => {
-      if (path !== pathOf(dir)) return
-      // The site breaks right before this call: every listing fails from here on.
-      storage.hooks.onList = () => {
-        if (broken) throw invalidState()
-      }
-      throw invalidState()
+      if (path === pathOf(dir)) throw invalidState()
     }
 
     expect(await engineRequests()(openRequest(dir))).toMatchObject({
@@ -244,14 +238,19 @@ test.each([
       code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED,
       detail: { name: "InvalidStateError", message: BROKEN_ORIGIN, file: pathOf(dir) },
     })
-    broken = false
-    expect(await engineRequests()(openRequest(dir))).toMatchObject({
-      ok: false,
-      code: OpfsIoErrorCode.EIO,
-      message: expect.stringContaining(pathOf(dir)),
-    })
   },
 )
+
+test("one InvalidStateError during an open in a site that works does not fail the open", async () => {
+  const storage = withBrowserStorage()
+  let met = 0
+  storage.hooks.onGetDirectory = (path: string) => {
+    if (path !== `${DISKFS_OPFS_ROOT}/repaired` || met++ > 0) return
+    throw invalidState()
+  }
+  expect(await engineRequests()(openRequest("repaired"))).toMatchObject({ ok: true })
+  expect(met).toBe(2)
+})
 
 test("a catalog write in an origin a stale handle broke is STORAGE_RESTART_REQUIRED", async () => {
   const storage = withBrowserStorage()

@@ -89,7 +89,8 @@ for it only when the site is broken. `InvalidStateError` alone does not say so. 
 OPFS after the clear, Chromium also answers a listing through an old root with that error, in a site
 that works. So a page that meets it lists the site's OPFS through a fresh root. In Chromium 159 that
 fails with the same error in a broken site, whichever call broke it, and succeeds in one that works.
-If it succeeds, the search or the election starts again.
+If it succeeds, the search or the election starts again. The third such error is reported whatever
+the listing says, so nothing goes round for ever, and a site where only creates fail is reported too.
 
 Opening a root never creates a directory that existed when the page found the root. If a clear
 removed it meanwhile, the open fails. Creating it again would save files where no later page looks,

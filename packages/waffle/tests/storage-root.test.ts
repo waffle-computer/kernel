@@ -192,7 +192,7 @@ test("a broken site is reported, until another page clears it", async () => {
   expect((await ensureStorageRoot(CONTEXT)).disks).toMatch(SUFFIXED)
 })
 
-test("InvalidStateError in a site that works ends with that error, not a call to clear it", async () => {
+test("a site where a listing works and every create fails is reported too", async () => {
   let refused = 0
   storage.hooks.onGetDirectory = (_, create) => {
     if (!create) return
@@ -200,8 +200,10 @@ test("InvalidStateError in a site that works ends with that error, not a call to
     throw new DOMException("the disk failed", "InvalidStateError")
   }
   const error = await ensureStorageRoot(CONTEXT).catch((reason: unknown) => reason)
-  expect(error).toMatchObject({ name: "InvalidStateError" })
-  expect((error as Error).message).toContain("the disk failed")
+  expect(error).toMatchObject({
+    code: VfsErrorCode.StorageRestartRequired,
+    detail: { name: "InvalidStateError", message: "the disk failed" },
+  })
   expect(refused).toBe(3)
 })
 
