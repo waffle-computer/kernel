@@ -9,6 +9,9 @@ type Sources = Map<string, Uint8Array<ArrayBuffer>>
 const executable = (program: string) => "/bin/" + program
 /** A hang cap for one mode; the thread-slot modes start hundreds of thread images. */
 const MODE_DEADLINE_MS = 120_000
+/** Both its modes end in a deadlock when libc runs a handler under a lock the handler needs. */
+export const signalLocks = "signal-locks"
+const SIGNAL_LOCKS_DEADLINE_MS = 30_000
 /**
  * In this mode the page computes in blocks, with a gap after each. Without gaps Firefox gives the
  * page one message per block, and the program's thousand pipes need about four each.
@@ -47,8 +50,9 @@ export async function execute(inputs: Input[], local?: Sources) {
     ])
     const reports = []
     for (const { program, modes } of inputs) {
+      const deadlineMs = program === signalLocks ? SIGNAL_LOCKS_DEADLINE_MS : MODE_DEADLINE_MS
       for (const mode of modes) {
-        const command = runtime.spawn(executable(program), [mode], { deadlineMs: MODE_DEADLINE_MS })
+        const command = runtime.spawn(executable(program), [mode], { deadlineMs })
         const release = mode === busyPage ? occupyPage() : undefined
         const result = await command.result.finally(release)
         reports.push({

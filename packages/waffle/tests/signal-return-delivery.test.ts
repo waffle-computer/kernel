@@ -22,8 +22,9 @@ import {
 import { dispatcherOf, transport, viewOf } from "./fixtures/signal-return-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
-// As on Linux, a handler that is due runs before a system call returns, whatever the call is and
-// whether it succeeds, and the call keeps its result.
+// As on Linux, a handler for a signal that is pending as a system call returns runs first, whatever
+// the call is and whether it succeeds, and the call keeps its result. The call is the import: a
+// signal that arrives after it returned to libc waits for the next delivery point.
 
 const HANG_CAP_MS = 60_000
 let runtime: Runtime | undefined

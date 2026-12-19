@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test"
-import { ENOSYS, ESRCH } from "../core/control/errno.js"
+import { afterEach, describe, expect, test } from "bun:test"
+import { ENOENT, ENOSYS, ESRCH, SUCCESS } from "../core/control/errno.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { Wasi, WasiExit } from "../core/index.js"
-import { ProcessABI, type ProcessService } from "../proc/abi.js"
+import { CLOCK_MONOTONIC } from "../core/wasi/constants.js"
+import { ProcessABI, type ProcessABIOptions, type ProcessService } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
+import { observeWorkerWrites } from "../proc/intrinsics/core.js"
+import { SiCode } from "../proc/owner/timer-codec.js"
 import {
   fenceSignalClaims,
   requestSignal,
@@ -19,6 +22,7 @@ import { TestVfs } from "./vfs-test-fs.js"
 // no handler, and a handler that does run leaves the failed call's own answer in place.
 
 const SIGINFO = 1024
+const DURATION = 1536
 const TEXT = 2048
 const PID = 1
 const UNKNOWN_JOB = 99
@@ -32,6 +36,7 @@ const IMPORTS = {
   spawn_error: "(param i32 i32 i32) (result i32)",
   claim_signal: "(param i32) (result i32)",
   job_of: "(param i32) (result i32)",
+  clock_nanosleep: "(param i32 i32 i32 i32) (result i32)",
 } as const
 
 type Calls = Record<keyof typeof IMPORTS, (...args: number[]) => number>
@@ -43,6 +48,8 @@ const unused = (): never => {
 interface ImageParts {
   readonly signals: SignalTransport
   readonly service?: Partial<ProcessService>
+  /** The waits and the clock of the image. */
+  readonly time?: Pick<ProcessABIOptions, "wait" | "nowNs">
   readonly signalClaim?: SignalClaim
   /** Ends an image whose process has died. */
   readonly checkFatal?: () => void
@@ -83,6 +90,7 @@ async function image(parts: ImageParts) {
     signalDispatcher: dispatcher,
     signalClaim,
     service,
+    ...parts.time,
     wake: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
   })
   const wasi = new Wasi({
@@ -120,7 +128,11 @@ async function image(parts: ImageParts) {
     new Uint8Array(memory.buffer).set(bytes)
     return [0, bytes.length]
   }
-  return { calls, spawnError, request }
+  const sleepSecond = () => {
+    new DataView(memory.buffer).setBigInt64(DURATION, 1n, true)
+    return calls.clock_nanosleep(CLOCK_MONOTONIC, 0, DURATION, 0)
+  }
+  return { calls, spawnError, request, sleepSecond }
 }
 
 /** A program that ends while a call of its own is refused, with a handler due. */
@@ -200,7 +212,7 @@ type Request = Awaited<ReturnType<typeof image>>["request"]
 const PROGRAM = { executable: "program", argv: ["program"], env: {}, cwd: "/", fds: [] }
 
 const CALLS: Readonly<Record<string, (calls: Calls, request: Request) => number>> = {
-  spawn: (calls, request) => calls.spawn(...request(PROGRAM)),
+  spawn: (calls, request) => calls.spawn(...request({ ...PROGRAM, job: 0 })),
   wait_job: (calls) => calls.wait_job(UNKNOWN_JOB, POLL_JOB, TEXT),
   job_of: (calls) => calls.job_of(0),
 }
@@ -221,7 +233,7 @@ for (const { title, start } of ENDINGS) {
           ...parts,
           service: {
             requestSpawn: refuse,
-            waitJob: refuse,
+            jobEmpty: refuse,
             jobOf: refuse,
             claimQueuedSignal: () => {
               throw refused()
@@ -229,7 +241,8 @@ for (const { title, start } of ENDINGS) {
           },
           handler: () => void runs++,
         })
-        expect(() => call(calls, request)).toThrow(WasiExit)
+        // The trap that ends a guest for good, which no `catch_all` sees.
+        expect(() => call(calls, request)).toThrow(WebAssembly.RuntimeError)
         expect(asked).toBe(true)
         expect(runs).toBe(0)
       })
@@ -263,14 +276,96 @@ test("a handler that spawns leaves the message of the exec it interrupted", asyn
       registerRevocation: () => () => {},
       exec: () => {
         requestSignal(signals, Signal.SIGINT, true)
-        throw new ProcessError(ProcessErrno.NOENT, "no such program: missing")
+        throw new ProcessError(ENOENT, "no such program: missing")
       },
     },
     handler: (nested) => {
       inHandler.push(nested.spawn(0, 0), spawnError())
     },
   })
-  expect(calls.exec(...request(PROGRAM))).toBeLessThan(0)
+  expect(calls.exec(...request(PROGRAM))).toBe(-ENOENT)
   expect(inHandler).toEqual([-ENOSYS, expect.stringContaining("spawn requires a process owner")])
   expect(spawnError()).toContain("no such program: missing")
 })
+
+afterEach(() => observeWorkerWrites(undefined))
+
+/**
+ * Runs `step` each time a call has its answer, just before its last check for a due handler. A signal
+ * that arrives after that check waits for the next delivery point, so nothing here sends one there.
+ */
+function beforeReturn(step: () => void): void {
+  observeWorkerWrites({
+    checkpoint: step,
+    park: () => false,
+    acknowledgeDrain() {},
+    leavePark() {},
+    resume() {},
+    tryResume: () => true,
+    refuse() {},
+  })
+}
+
+const SECOND_NS = 1_000_000_000n
+const FROM_THREAD = { code: SiCode.SI_TKILL, pid: PID, uid: 0, value: 0 }
+
+/** A thread that sleeps for a second on a clock of its own, and how a signal reaches it. */
+function sleeper(signalClaim: SignalClaim) {
+  const threadSignal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const signals = transport({ threadSignal })
+  let now = 0n
+  const send = () => {
+    if (signalClaim === SignalClaim.MAIN) requestSignal(signals, Signal.SIGINT, true)
+    else threadSignal[0] = Signal.SIGINT
+  }
+  const parts = {
+    signals,
+    signalClaim,
+    service: {
+      claimQueuedSignal: () => {
+        threadSignal[0] = 0
+        return FROM_THREAD
+      },
+    },
+  }
+  /** The whole sleep passes, and `step` runs as it ends by itself. */
+  const time = (step: () => void = () => {}) => ({
+    nowNs: () => now,
+    wait: () => {
+      now += SECOND_NS
+      step()
+    },
+  })
+  return { parts, send, time }
+}
+
+for (const [thread, claim] of [
+  ["main", SignalClaim.MAIN],
+  ["second", SignalClaim.PROCESS_WIDE],
+] as const) {
+  // The sleep looks for a signal as its time is up, and the call looks once more as it returns. A
+  // signal after that second look runs its handler at the next delivery point.
+  describe(`a sleep on the ${thread} thread that ends by itself runs the handler first`, () => {
+    test("when the signal arrives as the time is up", async () => {
+      const { parts, send, time } = sleeper(claim)
+      let runs = 0
+      const { sleepSecond } = await image({ ...parts, time: time(send), handler: () => void runs++ })
+      sleepSecond()
+      expect(runs).toBe(1)
+    })
+
+    test("when the signal arrives after the sleep's own last look", async () => {
+      const { parts, send, time } = sleeper(claim)
+      let runs = 0
+      const { sleepSecond } = await image({ ...parts, time: time(), handler: () => void runs++ })
+      let sent = false
+      beforeReturn(() => {
+        if (sent) return
+        sent = true
+        send()
+      })
+      expect(sleepSecond()).toBe(SUCCESS)
+      expect(runs).toBe(1)
+    })
+  })
+}

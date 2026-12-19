@@ -1989,6 +1989,12 @@ signal that arrived during the `stat`. The call keeps its result: nothing is rep
 `EINTR`, with or without `SA_RESTART`. The handler runs after the call has written its answer. If the
 handler jumps out with `siglongjmp`, what the call did stays done, so a descriptor it opened stays open.
 
+The check for a due handler is the last thing a call does, and only a signal that is pending by then is
+covered. One that arrives later waits for the next delivery point: the next system call or wait or, on
+the main thread, a checkpoint in the guest's code. The call here is the import, not the C function
+around it. A signal can arrive after `fd_close` has returned to libc and before `close` has returned
+to its caller, and its handler then runs at the next delivery point.
+
 This holds for the `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
 `runtime_shm` imports, on the main image and on secondaries. Handlers run until none is due, so a
 program that keeps sending itself signals can run many before one call returns, as on Linux. A call

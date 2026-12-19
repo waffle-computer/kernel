@@ -17,7 +17,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { pathToFileURL } from "node:url"
 import { releaseDownload } from "./ci-release-download.ts"
-import { readDeterministicTarGzEntries } from "./tar-gz.ts"
+import { readDeterministicTarGzEntries, readUpstreamTarGzFile } from "./tar-gz.ts"
 
 /** The sysroot targets one Waffle wasi-libc tag publishes, built from the same tree. */
 export const WASI_TARGETS = ["wasm32-wasip1", "wasm32-wasip1-threads"] as const
@@ -38,12 +38,16 @@ export function parseWasiTarget(value: string): WasiTarget {
   return value
 }
 
-/** One published sysroot archive of the pinned tag. */
-export interface WasiSysrootAsset {
-  readonly target: WasiTarget
+/** One archive the pinned tag publishes. */
+interface WasiLibcAsset {
   readonly asset: string
   readonly sha256: string
   readonly url: string
+}
+
+/** One published sysroot archive of the pinned tag. */
+export interface WasiSysrootAsset extends WasiLibcAsset {
+  readonly target: WasiTarget
 }
 
 export interface WasiLibcPin {
@@ -335,7 +339,7 @@ export interface InstallWasiLibcOptions {
 }
 
 async function loadVerifiedTarballBytes(
-  sysroot: WasiSysrootAsset,
+  archive: WasiLibcAsset,
   env: NodeJS.ProcessEnv,
   archiveOverride: string | undefined,
   options: InstallWasiLibcOptions,
@@ -344,21 +348,36 @@ async function loadVerifiedTarballBytes(
   if (archiveOverride) {
     bytes = readFileSync(resolve(archiveOverride))
   } else {
-    const response = await releaseDownload(sysroot.url, {
-      expectedSha256: sysroot.sha256,
+    const response = await releaseDownload(archive.url, {
+      expectedSha256: archive.sha256,
       env,
       fetch: options.fetch,
     })
-    assert.ok(response.ok, `Failed to download Waffle sysroot (${response.status}): ${sysroot.url}`)
+    assert.ok(response.ok, `Failed to download ${archive.asset} (${response.status}): ${archive.url}`)
     bytes = new Uint8Array(await response.arrayBuffer())
   }
   const actual = sha256(bytes)
   assert.equal(
     actual,
-    sysroot.sha256,
-    `Waffle sysroot SHA-256 mismatch for ${sysroot.asset}: expected ${sysroot.sha256}, got ${actual}`,
+    archive.sha256,
+    `Waffle libc SHA-256 mismatch for ${archive.asset}: expected ${archive.sha256}, got ${actual}`,
   )
   return bytes
+}
+
+/** Reads one file of the pinned libc's source, which its release publishes with the sysroots. */
+export async function readWasiLibcSource(
+  waffleRoot: string,
+  path: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: InstallWasiLibcOptions = {},
+): Promise<Uint8Array> {
+  const { sourceAsset, sourceSha256, sourceUrl, tag } = readWasiLibcPin(waffleRoot)
+  const source = { asset: sourceAsset, sha256: sourceSha256, url: sourceUrl }
+  const bytes = await loadVerifiedTarballBytes(source, env, undefined, options)
+  const file = readUpstreamTarGzFile(bytes, path, sourceAsset)
+  assert.ok(file, `${tag} has no ${path}`)
+  return file
 }
 
 function prepareStagingDirectory(

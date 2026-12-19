@@ -541,7 +541,7 @@ toolingTest(
 
       // The threads archive's SHA-256 does not authorize it as the default target's sysroot.
       await expect(installWasiLibcSysroot(waffleDir, join(f.root, "wrong"), env)).rejects.toThrow(
-        "Waffle sysroot SHA-256 mismatch",
+        "Waffle libc SHA-256 mismatch",
       )
       expect(existsSync(join(f.root, "wrong"))).toBe(false)
 

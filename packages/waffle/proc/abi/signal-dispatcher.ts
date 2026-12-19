@@ -307,10 +307,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     return { kind: SignalDispatchKind.dispatched, handlersRun, restart, endsDownload }
   }
 
-  private invokeOnce(
-    dispatch: () => number,
-    view: SignalView,
-  ): { flags: number; signal: number } {
+  private invokeOnce(dispatch: () => number, view: SignalView): { flags: number; signal: number } {
     // The interrupted code may not have read it yet, and the handler can spawn a program itself.
     const { spawnDiagnostic } = view
     const savedCritical = this.criticalDepth
