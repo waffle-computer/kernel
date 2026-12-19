@@ -1346,11 +1346,12 @@ export class PipeEndpoint implements Stream {
     if (result > 0) this.state.signal()
     return result
   }
-  /** `asked` is what the program asked for, when `chunks` holds only the part one reply can carry. */
-  tryRead(chunks: readonly Uint8Array[], asked = length(chunks)): number {
+  /** `request` is what the program asked for, when `chunks` holds only the part one reply can carry. */
+  tryRead(chunks: readonly Uint8Array[], request?: number): number {
     if (this.mode !== PipeDirection.READ || !this.live) return -PipeErrno.BADF
     const wanted = length(chunks)
     if (!wanted) return 0
+    const asked = request ?? wanted
     if (this.state.relay) return this.readDelivery(chunks, asked)
     const taken = this.state.sources.take(chunks, wanted, false)
     if (taken > 0) {
