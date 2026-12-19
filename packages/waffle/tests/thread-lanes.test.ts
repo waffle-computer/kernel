@@ -10,6 +10,7 @@ import {
   PIPE,
   READY,
   set,
+  spawnThread,
   threaded,
 } from "./fixtures/sibling-guests.js"
 import { ThreadedProgram } from "./fixtures/threaded-program.js"
@@ -117,19 +118,28 @@ test(
   "a garbage collection returns no byte that a living Worker's ended threads left mapped",
   async () => {
     restore = images.install()
-    const command = await program.start(await threaded(creating(FEW_THREADS), ""), {
+    // DONE precedes the Worker's return to the pool. On one CPU a second Worker could
+    // lose the only idle place and release its bytes during collection.
+    const launch = awaitWord(GO) + clear(GO) + spawnThread()
+    const main = launch.repeat(FEW_THREADS) + awaitWord(MAIN_READY)
+    const command = await program.start(await threaded(main, ""), {
       filesystem: { storage: "memory" },
     })
     await eventually(() => images.memories.size, 1)
+    const service = await program.runtime.processes()
     const charged = () => program.runtime.sharedMemory.snapshot().reservedBytes
     await collect()
     const before = charged()
-    images.signal(GO)
-    await eventually(() => images.word(READY), 1)
+    for (let index = 0; index < FEW_THREADS; index++) {
+      images.signal(GO)
+      await eventually(() => images.launches.length, index + 1)
+      const { worker } = images.launches[index]!
+      await eventually(() => service.isIdleWorker(worker), true)
+    }
     expect(images.launches).toHaveLength(FEW_THREADS)
-    expect(images.tids.size).toBeLessThan(FEW_THREADS)
-    expect(images.closed.size).toBe(0)
+    expect(images.tids.size).toBe(1)
     await collect()
+    expect(images.closed.size).toBe(0)
     const mapped = mappedByWorker().reduce((sum, bytes) => sum + bytes, 0)
     expect(charged() - before).toBeGreaterThanOrEqual(mapped)
     images.signal(MAIN_READY)
