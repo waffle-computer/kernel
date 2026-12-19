@@ -601,6 +601,16 @@ const kernelContracts: readonly LinkedImportContract[] = [
     },
   ],
   [
+    ["libc-pipe-handoff"],
+    {
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
+      runtime_proc:
+        "clock_nanosleep fd_cloexec fd_dup job_of pipe2 poll release_start_status signal spawn start_status tty_ioctl waitid",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
     ["libc-pipe-writable"],
     {
       runtime_fs: "fd_add_seals fd_get_seals",

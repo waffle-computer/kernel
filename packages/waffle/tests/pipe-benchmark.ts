@@ -1,18 +1,20 @@
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
-import { PipeDirection } from "../core/slot-kind.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
-import { PipeController, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeErrno } from "../proc/pipes.js"
+import { benchmarkPipes, median, Readers } from "./fixtures/pipe-benchmark-setup.js"
+import { unrelatedExits } from "./fixtures/pipe-benchmark-exits.js"
 import type { PipeBenchmarkTask } from "./fixtures/pipe-benchmark-worker.js"
 import { PipeBenchmarkGate } from "./fixtures/pipe-benchmark-gate.js"
 
-// What a pipe costs with one reader process (direct) and with several (relay), on Bun.
+// Single-reader controls, a shell handing stdin to a child, and competing processes on Bun.
 // The first group calls one endpoint on one thread, so it measures the code alone, in
 // nanoseconds per call. The second runs each process in its own Worker: the time of a 1-byte
 // message there and back, and the rates of one-way streams of 64 KiB and of 64-byte writes into a
 // reader with a 64 KiB buffer.
 // Reports medians over `--runs` runs. Each Worker row also gives the median CPU time of one run
 // across all threads, and the totals give the CPU time of the whole process beside the wall time.
-//   bun tests/pipe-benchmark.ts [--runs N] [--ops N] [--messages N] [--megabytes N]
+//   bun tests/pipe-benchmark.ts [--runs N] [--ops N] [--messages N] [--megabytes N] [--exits N]
+//   bun tests/pipe-benchmark.ts --browsers [--runs N]  (requires the pinned WASI SDK)
 const args = process.argv.slice(2)
 function count(name: string, fallback: number): number {
   const index = args.indexOf(name)
@@ -22,82 +24,56 @@ function count(name: string, fallback: number): number {
   return value
 }
 const runs = count("--runs", 9)
+if (args.includes("--browsers")) {
+  const { browserPipelines } = await import("./pipe-benchmark-browser.js")
+  await browserPipelines(runs)
+  process.exit(0)
+}
 const ops = count("--ops", 200_000)
 const messages = count("--messages", 2_000)
 const megabytes = count("--megabytes", 64)
+const exits = count("--exits", 1_000)
 const STREAM_BYTES = 65_536
 const SMALL_BYTES = 64
 const SMALL_WRITES = 64
 const started = { wall: performance.now(), cpu: process.cpuUsage() }
 
-function median(values: readonly number[]): number {
-  const sorted = values.toSorted((left, right) => left - right)
-  return sorted[Math.floor(sorted.length / 2)]!
-}
-
-interface Pipe {
-  readonly controller: PipeController
-  readonly reader: PipeEndpoint
-  readonly writer: PipeEndpoint
-}
-function makePipe(relay: boolean, options: ConstructorParameters<typeof PipeController>[0]): Pipe {
-  const controller = new PipeController(options)
-  const reader = controller.retain(1, PipeDirection.READ)
-  const writer = controller.retain(2, PipeDirection.WRITE)
-  // A second reader process makes the pipe relay for good.
-  if (relay) controller.retain(3, PipeDirection.READ).close()
-  return { controller, reader, writer }
-}
-
 /** One call of each operation a program repeats, on a pipe in the state that operation needs. */
-function operations(relay: boolean): Record<string, () => () => unknown> {
-  const manual = { relay: "manual" } as const
+function operations(
+  open: ReturnType<typeof benchmarkPipes>["open"],
+): Record<string, () => () => unknown> {
   const byte = new Uint8Array(1)
   const both = RIGHT_FD_READ | RIGHT_FD_WRITE
-  const open = () => makePipe(relay, manual)
   const ended = () => {
     const pipe = open()
     pipe.writer.close()
     return pipe
   }
+  function transfer(bytes: number, writes: number, capacity: number) {
+    const { controller, reader, writer } = open()
+    const data = new Uint8Array(bytes)
+    const buffer = new Uint8Array(capacity)
+    return () => {
+      for (let index = 0; index < writes; index++) {
+        if (writer.tryWrite([data]) !== bytes) throw new Error("short benchmark write")
+      }
+      let left = bytes * writes
+      while (left > 0) {
+        let got = reader.tryRead([buffer])
+        if (got === -PipeErrno.AGAIN) {
+          controller.pumpRelay()
+          got = reader.tryRead([buffer])
+        }
+        if (got <= 0 || got > left) throw new Error(`read ${got} with ${left} bytes left`)
+        left -= got
+      }
+    }
+  }
   return {
-    "write and read 1 byte": () => {
-      const { controller, reader, writer } = open()
-      if (!relay)
-        return () => {
-          writer.tryWrite([byte])
-          return reader.tryRead([byte])
-        }
-      return () => {
-        reader.tryRead([byte])
-        writer.tryWrite([byte])
-        controller.pumpRelay()
-        return reader.tryRead([byte])
-      }
-    },
-    "write 1 byte, read up to 64 KiB": () => {
-      const { controller, reader, writer } = open()
-      const buffer = new Uint8Array(STREAM_BYTES)
-      return () => {
-        if (relay) reader.tryRead([buffer])
-        writer.tryWrite([byte])
-        if (relay) controller.pumpRelay()
-        return reader.tryRead([buffer])
-      }
-    },
-    "64 writes of 64 bytes, read 4 KiB": () => {
-      const { controller, reader, writer } = open()
-      const small = new Uint8Array(SMALL_BYTES)
-      const buffer = new Uint8Array(SMALL_BYTES * SMALL_WRITES)
-      return () => {
-        for (let index = 0; index < SMALL_WRITES; index++) writer.tryWrite([small])
-        for (let left = buffer.length; left > 0;) {
-          const got = reader.tryRead([buffer])
-          if (got > 0) left -= got
-          else controller.pumpRelay()
-        }
-      }
-    },
+    "write and read 1 byte": () => transfer(1, 1, 1),
+    "write 1 byte, read up to 64 KiB": () => transfer(1, 1, STREAM_BYTES),
+    "64 writes of 64 bytes, read 4 KiB": () =>
+      transfer(SMALL_BYTES, SMALL_WRITES, SMALL_BYTES * SMALL_WRITES),
     "read an empty pipe": () => {
       const { reader } = open()
       return () => reader.tryRead([byte])
@@ -126,90 +102,111 @@ function operations(relay: boolean): Record<string, () => () => unknown> {
   }
 }
 
-function nanosPerCall(call: () => unknown, calls: number): number {
+function sampleCalls(call: () => unknown, calls: number) {
+  const cpu = process.cpuUsage()
   const from = performance.now()
   for (let index = 0; index < calls; index++) call()
-  return ((performance.now() - from) * 1e6) / calls
+  const wallNs = ((performance.now() - from) * 1e6) / calls
+  const used = process.cpuUsage(cpu)
+  return { wallNs, cpuNs: ((used.user + used.system) * 1000) / calls }
 }
 
-function singleThread(relay: boolean): Record<string, number> {
-  const entries = Object.entries(operations(relay)).map(([name, prepare]) => {
-    const call = prepare()
-    const calls = name.startsWith("64 writes") ? Math.ceil(ops / SMALL_WRITES) : ops
-    nanosPerCall(call, calls)
-    const samples = Array.from({ length: runs }, () => nanosPerCall(call, calls))
-    return [name, Math.round(median(samples) * 10) / 10] as const
-  })
-  return Object.fromEntries(entries)
+function singleThread(mode: Readers) {
+  const pipes = benchmarkPipes(mode, true)
+  const nanosPerCall: Record<string, number> = {}
+  const cpuNanosPerCall: Record<string, number> = {}
+  try {
+    for (const [name, prepare] of Object.entries(operations(pipes.open))) {
+      const call = prepare()
+      const calls = name.startsWith("64 writes") ? Math.ceil(ops / SMALL_WRITES) : ops
+      sampleCalls(call, calls)
+      const samples = Array.from({ length: runs }, () => sampleCalls(call, calls))
+      nanosPerCall[name] = median(samples.map((s) => s.wallNs))
+      cpuNanosPerCall[name] = median(samples.map((s) => s.cpuNs))
+    }
+    return { nanosPerCall, cpuNanosPerCall }
+  } finally {
+    pipes.dispose()
+  }
 }
 
-/** Run each task in its own Worker while this thread relays, as a page does; returns the longest
- * time any of them took from the common start. */
-async function inWorkers(tasks: readonly Omit<PipeBenchmarkTask, "gate">[]): Promise<number> {
+/** Time the common start through the final transfer. Exclude Worker creation
+ * and teardown from both clocks. CPU includes the supervisor. */
+async function inWorkers(tasks: readonly Omit<PipeBenchmarkTask, "gate">[]) {
   const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  const workers = tasks.map(
-    () => new Worker(new URL("./fixtures/pipe-benchmark-worker.ts", import.meta.url).href),
-  )
+  const workers: Worker[] = []
+  const deadline = Promise.withResolvers<never>()
+  const timer = setTimeout(() => deadline.reject(new Error("pipe Workers timed out")), 180_000)
   const next = (worker: Worker) =>
     new Promise<unknown>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<unknown>) => resolve(data)
       worker.onerror = (event) => reject(new Error(event.message))
     })
   try {
+    while (workers.length < tasks.length)
+      workers.push(new Worker(new URL("./fixtures/pipe-benchmark-worker.ts", import.meta.url).href))
     const ready = workers.map(next)
     for (const [index, worker] of workers.entries()) worker.postMessage({ ...tasks[index]!, gate })
-    await Promise.all(ready)
+    await Promise.race([Promise.all(ready), deadline.promise])
     const finished = workers.map(next)
+    const cpu = process.cpuUsage()
     Atomics.store(gate, PipeBenchmarkGate.WORD, PipeBenchmarkGate.OPEN)
     Atomics.notify(gate, PipeBenchmarkGate.WORD)
-    return Math.max(...(await Promise.all(finished)).map(Number))
+    const durations = await Promise.race([Promise.all(finished), deadline.promise])
+    const used = process.cpuUsage(cpu)
+    return { ms: Math.max(...durations.map(Number)), cpuMs: (used.user + used.system) / 1000 }
   } finally {
-    for (const worker of workers) worker.terminate()
+    clearTimeout(timer)
+    await Promise.all(workers.map((worker) => worker.terminate()))
   }
 }
 
 /** Microseconds for a 1-byte message and its 1-byte answer between two processes. */
-async function roundTripMicros(relay: boolean): Promise<number> {
-  const there = makePipe(relay, {})
-  const back = makePipe(relay, {})
+async function roundTripMicros(mode: Readers) {
+  const pipes = benchmarkPipes(mode)
   const task = { bytes: 1, count: messages }
   try {
-    const ms = await inWorkers([
+    const there = pipes.open()
+    const back = pipes.open(true)
+    const { ms, cpuMs } = await inWorkers([
       { ...task, steps: [there.writer.handle(), back.reader.handle()] },
       { ...task, steps: [there.reader.handle(), back.writer.handle()] },
     ])
-    return (ms * 1000) / messages
+    return { value: (ms * 1000) / messages, cpuMs }
   } finally {
-    there.controller.dispose()
-    back.controller.dispose()
+    pipes.dispose()
   }
 }
 
-/** MiB per second from one process, writing `bytes` at a time, to another. */
-async function streamRate(relay: boolean, bytes: number, megabytes: number): Promise<number> {
-  const { controller, reader, writer } = makePipe(relay, {})
+/** All readers start together. Each must consume its share before the clock stops. */
+async function streamRate(mode: Readers, bytes: number, megabytes: number) {
+  const pipes = benchmarkPipes(mode)
   const total = megabytes * 1_048_576
   try {
-    const ms = await inWorkers([
-      { bytes, count: total / bytes, steps: [writer.handle()] },
-      { bytes: STREAM_BYTES, count: total / STREAM_BYTES, steps: [reader.handle()] },
-    ])
-    return (megabytes * 1000) / ms
+    const { readers, writer } = pipes.open()
+    const tasks = [{ bytes, count: total / bytes, steps: [writer.handle()] }]
+    for (const end of readers)
+      tasks.push({
+        bytes: STREAM_BYTES,
+        count: total / STREAM_BYTES / readers.length,
+        steps: [end.handle()],
+      })
+    const { ms, cpuMs } = await inWorkers(tasks)
+    return { value: (megabytes * 1000) / ms, cpuMs }
   } finally {
-    controller.dispose()
+    pipes.dispose()
   }
 }
 
 /** The median result of a Worker row, and the median CPU time in milliseconds one run of it
  * takes across every thread of the process. */
-async function medianOf(sample: () => Promise<number>): Promise<{ median: number; cpuMs: number }> {
+async function medianOf(sample: () => Promise<{ value: number; cpuMs: number }>) {
   const values: number[] = []
   const cpuMs: number[] = []
   for (let run = 0; run < runs; run++) {
-    const from = process.cpuUsage()
-    values.push(await sample())
-    const used = process.cpuUsage(from)
-    cpuMs.push((used.user + used.system) / 1000)
+    const result = await sample()
+    values.push(result.value)
+    cpuMs.push(result.cpuMs)
   }
   return {
     median: Math.round(median(values) * 10) / 10,
@@ -217,24 +214,51 @@ async function medianOf(sample: () => Promise<number>): Promise<{ median: number
   }
 }
 
-async function report(relay: boolean) {
+async function streams(mode: Readers) {
   return {
-    nanosPerCall: singleThread(relay),
-    roundTripMicros: await medianOf(() => roundTripMicros(relay)),
-    streamMebibytesPerSecond: await medianOf(() => streamRate(relay, STREAM_BYTES, megabytes)),
+    streamMebibytesPerSecond: await medianOf(() => streamRate(mode, STREAM_BYTES, megabytes)),
     smallWriteMebibytesPerSecond: await medianOf(() =>
-      streamRate(relay, SMALL_BYTES, Math.ceil(megabytes / 8)),
+      streamRate(mode, SMALL_BYTES, Math.ceil(megabytes / 8)),
     ),
   }
 }
 
-const direct = await report(false)
-const relay = await report(true)
+async function report(mode: Readers) {
+  return {
+    ...singleThread(mode),
+    roundTripMicros: await medianOf(() => roundTripMicros(mode)),
+    ...(await streams(mode)),
+  }
+}
+
+const direct = await report(Readers.Direct)
+const relay = await report(Readers.AfterChildExit)
+const registered = await report(Readers.Registered)
+const shellHandoff = await report(Readers.Shell)
+const competing = await streams(Readers.Competing)
+const churn = unrelatedExits(exits, runs)
 const cpu = process.cpuUsage(started.cpu)
 const totals = {
   wallMs: Math.round(performance.now() - started.wall),
   cpuMs: Math.round((cpu.user + cpu.system) / 1000),
 }
 console.log(
-  JSON.stringify({ runtime: `bun ${Bun.version}`, runs, ops, direct, relay, totals }, null, 2),
+  JSON.stringify(
+    {
+      runtime: `bun ${Bun.version}`,
+      runs,
+      ops,
+      messages,
+      megabytes,
+      direct,
+      relay,
+      registered,
+      shellHandoff,
+      competing,
+      churn,
+      totals,
+    },
+    null,
+    2,
+  ),
 )
