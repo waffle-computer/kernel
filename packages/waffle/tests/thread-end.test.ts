@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerMessage } from "../browser/worker/contracts.js"
@@ -128,6 +129,27 @@ describe("a thread that returned", () => {
       expect(written(buffers)).toEqual([])
       await finish(command)
       expect(written(buffers)).toEqual([])
+    },
+    TEST_CAP_MS,
+  )
+
+  test(
+    "no longer holds a closed pipe's buffer, though its Worker still runs",
+    async () => {
+      const stopped = spyOn(PipeReturns.prototype, "imageStopped")
+      try {
+        const { command, worker } = await waitingThread()
+        const termination = holdTermination(worker)
+        expect(stopped).not.toHaveBeenCalled()
+        launch.images.signal(NEVER)
+        await eventually(termination.asked, true)
+        expect(stopped).toHaveBeenCalledTimes(1)
+        expect(launch.images.closed.has(worker)).toBe(false)
+        termination.release()
+        await finish(command)
+      } finally {
+        stopped.mockRestore()
+      }
     },
     TEST_CAP_MS,
   )
@@ -309,33 +331,21 @@ test(
   TEST_CAP_MS,
 )
 
-test("every background task is joined before the thread's last port closes", async () => {
+test("every background task is joined, a failed one too", async () => {
   const tasks = Array.from({ length: 3 }, () => Promise.withResolvers<void>())
-  const { port1, port2 } = new MessageChannel()
-  const received: unknown[] = []
-  port1.onmessage = ({ data }) => received.push(data)
   let settled = false
-  const settling = settleThread(
-    {
-      threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 },
-      processOwner: { attachments: port2 },
-    },
-    [undefined, ...tasks.map(({ promise }) => promise)],
-  )
+  const settling = settleThread({ threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 } }, [
+    undefined,
+    ...tasks.map(({ promise }) => promise),
+  ])
   void settling.then(() => (settled = true))
   for (const [index, task] of tasks.entries()) {
     await Bun.sleep(1)
     expect(settled).toBe(false)
-    port2.postMessage(index)
-    if (index === 1) task.reject(new Error("a failed task is joined too"))
+    if (index === 1) task.reject(new Error("a background task failed"))
     else task.resolve()
   }
   await settling
-  port2.postMessage("after the close")
-  await eventually(() => received.length, tasks.length)
-  await Bun.sleep(1)
-  expect(received).toEqual([0, 1, 2])
-  port1.close()
 })
 
 test("an ended thread's pipe reservation and claimed releases return before its Worker exits", async () => {

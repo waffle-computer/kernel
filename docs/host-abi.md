@@ -1178,10 +1178,10 @@ The same goes for a repeating `SIGALRM`.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
 by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
-keeps its own download, so one that a handler calls neither shares nor ends the download of the call it
-interrupted. The call lets go of it when it returns, when a handler jumps out of it or exits, and
-when another program replaces the process. When signals keep
-coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
+holds on to its own download, so one that a handler calls never ends the download of the call it
+interrupted. If both want the same file, they wait for one download, which stops only when both have let
+go. The call lets go of it when it returns, when a handler jumps out of it or exits, and when another
+program replaces the process. When signals keep coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
 keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
 signal, so there one of the four can wait for the handler of a lower one, up to the same second. A job stop does
 the same, and the `exec` goes on after `SIGCONT`. After `-EINTR` the program is as it was before the
@@ -3488,12 +3488,15 @@ retired.
 ### When a thread ends
 
 A thread and its Worker end at two different moments. After `wasi_thread_start` returns, the
-bootstrap finishes what it started for the thread, closes the thread's last port and posts
-`thread-ended`. The page then frees everything that was the thread's: its ids, its filesystem lane
-and that lane's pin, its sockets' lane, its park registration and its place in the process owner.
-The bytes its Worker maps stay charged, and the image keeps its place under the page limit, until
-the Worker's exit is proven. Messages the thread counted on its attachment port may still arrive
-after that. Only the Worker's stop waits for them and gives up on those that never came.
+bootstrap finishes what it started for the thread and posts `thread-ended`. The page then frees
+everything that was the thread's: its ids, its filesystem lane and that lane's pin, its sockets'
+lane, its park registration and its place in the process owner. The bytes its Worker maps stay
+charged, and the image keeps its place under the page limit, until the Worker's exit is proven.
+
+Messages the thread counted on its attachment port may still arrive after that. Only the Worker's
+stop waits for them and gives up on those that never came. The page closes the port, and only once
+they all arrived: Firefox drops a message that carries shared memory when its sender closes the
+port before the message was read.
 
 The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
 with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped

@@ -202,8 +202,8 @@ export type RuntimeWorkerMessage =
       cleanupErrors?: string[]
     }
   /**
-   * The thread's bootstrap finished its background work and closed its ports: nothing of that
-   * thread runs in this Worker any more, or touches what the page gave it.
+   * The thread's bootstrap finished its background work: nothing of that thread runs in this
+   * Worker any more, or touches what the page gave it.
    */
   | { type: typeof WorkerMessageType.THREAD_ENDED; launch: number }
   /** Something failed in this Worker after `launch` ended and before it runs another thread. */

@@ -61,6 +61,12 @@ import {
   type HostTtyReadReply,
   type OwnerControlRequester,
 } from "./retirement/owner-host-ops.js"
+import {
+  recordSent,
+  type LaunchedBacking,
+  type OwnerBacking,
+  type PageSent,
+} from "./retirement/owner-backings.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 import {
   createModuleWorker,
@@ -167,6 +173,8 @@ export interface ProcessOwnerHostOptions {
   onRefused?(key: number, id: number): void
   /** The owner disposed a fork reservation `(key, pid)` without launch/preset (e.g. `FORK_CANCEL`). */
   onForkDisposed?(key: number, pid: number): void
+  /** The process owner dropped pipe `id`, which the page retired. */
+  onPipeRetired?(id: string): void
   /** The owner settled retirement of image `key` (evicts cached precommit targets). */
   onImageSettled?(key: number): void
   /** The owner latched a terminal boot transition for booted root `root`. */
@@ -183,23 +191,6 @@ export interface ProcessOwnerHostOptions {
 const nativePortPost = globalThis.MessagePort?.prototype.postMessage
 const WASI_EIO = 29
 
-interface LaunchedBacking {
-  readonly aliases: readonly SharedArrayBuffer[]
-  readonly inherited?: LaunchedBacking
-}
-
-interface RegistrationBacking {
-  readonly registration: OwnerControlMessage
-  readonly root?: RegistrationBacking
-  readonly inherited?: LaunchedBacking
-}
-
-interface LaneBacking {
-  readonly buffers: readonly SharedArrayBuffer[]
-}
-
-type OwnerBacking = RegistrationBacking | LaneBacking
-
 /** The authority lane's hold: the owner maps it until its proven exit or its `kernel-released`. */
 const KERNEL_LANE = Symbol("kernel lane")
 
@@ -209,19 +200,6 @@ const stoppingBackings = new Set<Map<number | string | symbol, OwnerBacking>>()
 interface OwnerExitWatch {
   readonly lifetime: LifetimeAnchors
   ready: boolean
-}
-
-/** The originals a page-held attachment port sent: attachments by id, notices by sequence. */
-interface PageSent {
-  readonly attachments: Map<number, SharedArrayBuffer[]>
-  readonly pipes: Map<number, SharedArrayBuffer[]>
-  pipesPosted: number
-  released: boolean
-}
-
-function record(sent: Map<number, SharedArrayBuffer[]>, index: number, value: unknown): void {
-  const buffers = Array.from(sharedSpawnBacking(value))
-  if (buffers.length) sent.set(index, buffers)
 }
 
 function ownerPipeKey(root: number, id: string): string {
@@ -1322,9 +1300,9 @@ export class ProcessOwnerHost {
       Reflect.apply(send, port, Array.of<unknown>(message).concat(args))
       if (sent.released) return
       if (message?.type === AttachmentPortType.PIPE)
-        record(sent.pipes, ++sent.pipesPosted, message.handle)
+        recordSent(sent.pipes, ++sent.pipesPosted, message.handle)
       if (message?.type === AttachmentPortType.ATTACH && Number.isSafeInteger(message.id))
-        record(sent.attachments, message.id, message.attachment)
+        recordSent(sent.attachments, message.id, message.attachment)
     }
   }
 
@@ -1621,6 +1599,7 @@ export class ProcessOwnerHost {
         return
       case OwnerPageType.PIPE_RETIRED:
         this.dropOwnerPipe(message.root, message.id)
+        this.options.onPipeRetired?.(message.id)
         return
       case OwnerPageType.ROOT_RETIRED:
         this.sentRoots.delete(message.key)

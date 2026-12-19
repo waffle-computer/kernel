@@ -1307,6 +1307,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             output,
             cancellation,
             allocateShared,
+            controlGrant: req.controlGrant,
             postMessage: (message) => postToHost(message),
             checkActive,
             checkIoActive,

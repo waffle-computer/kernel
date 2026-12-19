@@ -354,6 +354,14 @@ for (const mode of ["append", "completions"]) {
   })
 }
 
+test("credit is never compared while the peer still holds a command", () => {
+  for (const held of ["partial", "replayBusy"] as const) {
+    const value = proof()
+    value.phases[1]!.service.owners[0]![held] = true
+    expect(() => validateOwnershipResult(value)).toThrow("while the peer held a command")
+  }
+})
+
 test("blocked partial assembly requires its full observed logical credit", () => {
   const uncharged = proof()
   uncharged.phases[2]!.service.heapBytes = uncharged.phases[1]!.service.heapBytes

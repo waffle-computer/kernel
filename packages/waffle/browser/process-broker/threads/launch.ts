@@ -28,6 +28,7 @@ import type { ProcessEgress } from "../network-egress.js"
 import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
 import type { GraphicsConnection, GraphicsGrant } from "../../display/protocol.js"
 import type { TerminalOutputReader } from "../../terminal-output.js"
+import type { PipeReturns } from "../pipes/returns.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
@@ -74,6 +75,8 @@ export interface ThreadLaunchHost {
   readonly filesystem: ProcessFilesystem
   readonly workers: ReadyWorkerPool
   readonly pipes: WorkerPipeBroker
+  /** Counts the Workers that may still run a transfer on a closed pipe. */
+  readonly pipeReturns: PipeReturns
   readonly terminalOutputs: TerminalOutputs
   readonly hostIdentity: RuntimeHostIdentity | null
   /** The boot epoch every thread Worker installs before guest code runs. */
@@ -354,6 +357,8 @@ function publishThreadImage(
   { startArg, rooted }: ThreadLaunchPayload,
 ): void {
   const shared = main.sharedGuest!
+  const { rootPid, pid } = main.identity
+  host.pipeReturns.imageMapped(rootPid, record, pid)
   const owner = posted[AttachmentName.OWNER] as
     | { readonly channel: ProcessOwnerChannel }
     | undefined

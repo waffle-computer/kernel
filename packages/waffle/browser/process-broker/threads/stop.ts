@@ -63,6 +63,7 @@ export function abortThreadImage(
   const { worker } = record
   worker.state = ThreadWorkerState.STOPPING
   try {
+    host.pipeReturns.imageStopped(main.identity.rootPid, record)
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
     record.threadPark.abortUnposted()
     const terminated = worker.image.acquired
@@ -281,6 +282,8 @@ async function stopRunningWorker(
   } finally {
     settleCharges(worker.charges, proven)
     main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
+    if (proven) host.pipeReturns.imageStopped(main.identity.rootPid, record)
+    else host.pipeReturns.imageUnproven(main.identity.rootPid, record)
     threadLeft(host, main, record)
   }
 }
@@ -344,6 +347,8 @@ async function endThread(
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {
     for (const charge of main.attachments?.end(record) ?? []) charges.push(charge)
+    // The proof covers every transfer the thread ran on a pipe.
+    host.pipeReturns.imageStopped(main.identity.rootPid, record)
     threadLeft(host, main, record)
   }
 }

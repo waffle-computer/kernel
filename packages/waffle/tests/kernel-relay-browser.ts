@@ -4,7 +4,7 @@ import {
   MappedDirectories,
 } from "../browser/process-broker/mapped-directories.js"
 import { ServedCells } from "../browser/process-broker/served-cells.js"
-import { ServedPipes } from "../browser/process-broker/served-pipes.js"
+import { ServedPipes } from "../browser/process-broker/pipes/served.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { TerminalOutputBudget } from "../browser/terminal-output.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
