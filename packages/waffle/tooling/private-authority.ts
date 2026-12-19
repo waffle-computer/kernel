@@ -225,6 +225,7 @@ export const enforcedModules = [
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
   "browser/worker/copy-fence.ts",
+  "browser/display/prepare-graphics.ts",
   "browser/worker/cpu-clock.ts",
   "browser/worker/host-hooks.ts",
   "browser/worker/process-bindings.ts",

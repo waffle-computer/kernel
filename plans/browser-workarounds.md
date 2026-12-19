@@ -82,6 +82,24 @@ while the underlying behavior persists.
   grant sealing or service reader shutdown. Alternatively, request a recheck without
   reading the ring.
 
+## A sleeping Worker holds up garbage collection
+
+- **Site.** `sleep` in [core.ts](../packages/waffle/proc/intrinsics/core.ts), which every blocking
+  wait of the runtime and its guests goes through. A lint rule rejects a direct `Atomics.wait`. In
+  JavaScriptCore a wait longer than 16 ms wakes after 16 ms, then after twice as long each time, up
+  to 10 s, and allocates a kilobyte before it sleeps again. Other engines get the native wait.
+- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2). All heaps of a page
+  share the threads that help with a collection. A Worker that blocks while its own heap is being
+  collected keeps them, because only that Worker can end the collection. The next heap that has to
+  collect at once then waits without a limit, and when it is the page's, the page stands still until
+  the Worker wakes. A woken Worker continues its collection when it allocates.
+- **Cost.** An idle Worker wakes every 10 s. A bare `notify` without a change of the word is lost
+  when it falls between two sleeps. A program cannot rely on one anyway, because a waiter can miss
+  it just before it falls asleep. The runtime changes the word first or repeats the notify.
+- **Removal check.** Disable the steps on the WebKit versions in use, and let a dozen programs
+  sleep for seconds at a time while the page keeps creating Wasm memories. Remove them when the page
+  shows no pause as long as a sleep. Bun's engine [has a fix](https://github.com/oven-sh/WebKit/pull/1119).
+
 ## Worker termination and shared-page reuse
 
 - **Site.** For applicable process Workers, the broker selects SIGKILL and waits for a running
