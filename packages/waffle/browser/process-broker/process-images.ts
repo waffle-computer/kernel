@@ -27,7 +27,10 @@ import {
   rememberOriginalGraphicsGrant,
 } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
-import { bytes } from "../../memory/reservations.js"
+import { bytes, type Ticket } from "../../memory/reservations.js"
+import type { PreloadedProgram } from "../../proc/supervisor/kept-images.js"
+import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
+import { PreloadedImage } from "./preloaded-image.js"
 import { WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
@@ -161,6 +164,7 @@ export class ProcessImages {
       | "reservations"
       | "memoryGroups"
       | "notificationWorker"
+      | "preview1Worker"
       | "observeOperations"
       | "processesPrivate"
       | "activateSocketRouter"
@@ -744,15 +748,33 @@ export class ProcessImages {
   }
   /** The default launcher has a complete plan at resolution. The successor transport
    * claims this admission once, or the replacement releases it on every aborted path. */
-  reserveReplacement(pid: number, executable: string, resolved: ResolvedExecutable) {
+  reserveReplacement(
+    pid: number,
+    executable: string,
+    resolved: ResolvedExecutable,
+    kept: PreloadedProgram | undefined,
+  ): ReplacementReservation | undefined {
     if (resolved.kind !== "module" || !resolved.execution?.preview1) return
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
+    const { module } = resolved
     return this.admissions.reserve(
       transport,
       executable,
       filesystemIdentity(transport).laneId,
-      resolved.module,
+      module,
+      kept instanceof PreloadedImage ? kept : undefined,
+      (ticket) => this.preloadImage(module, ticket),
+    )
+  }
+
+  /** Nothing to preload with if the host has no source for the runtime's own program Worker. */
+  private preloadImage(module: WebAssembly.Module, ticket: Ticket): PreloadedImage | undefined {
+    const source = this.options.preview1Worker?.()
+    if (!source) return
+    if (this.host.suspended()) throw new Error("Process broker is disposed")
+    return new PreloadedImage(module, ticket, this.owners.workers.take(source), (error) =>
+      this.host.report(error),
     )
   }
 
@@ -807,7 +829,7 @@ export class ProcessImages {
       const posted = this.main.attach(child, options, admission)
       context.registerRevocation(() => child.output!.close())
       context.registerRevocation(() => revokeMainAttachmentsNow(child))
-      this.main.construct(child, options)
+      this.main.construct(child, options, admission.preloaded)
       this.host.watch()
       this.main.publish(
         child,

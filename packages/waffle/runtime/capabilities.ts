@@ -90,7 +90,7 @@ export type RuntimeSupervisor = Omit<
   | "stageReplacement"
   | "beginReplacement"
   | "withdrawReplacement"
-  | "releaseKeptDownload"
+  | "releaseExecCall"
   | "admitPresetRecord"
   | "finalizePresetRecord"
   | "completeDisposedNoWorkerRetirement"

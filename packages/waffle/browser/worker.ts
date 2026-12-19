@@ -67,6 +67,8 @@ import {
   readArbiter,
 } from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
+import { holdGuest } from "./worker/held-guest.js"
+import type { ImagePreload } from "./worker/preload.js"
 import { ImagePermit } from "./worker/start-permit.js"
 import { captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
 import {
@@ -129,7 +131,7 @@ import {
   loadSupervisedWaits,
   installSupervisedWaits,
   requestedProcessModules,
-  startPreloadedThread,
+  startPreload,
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
@@ -247,7 +249,17 @@ export function preloadThread(
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
   const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreloadedThread(lifetime, postToHost, loadModules)
+  startPreload(lifetime, postToHost, true, loadModules)
+}
+
+/**
+ * Give the program of an `exec` its memory while the old one can still carry on. The bootstrap that
+ * follows enters this instance.
+ */
+export function preloadImage({ lifetime, module }: ImagePreload): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreload(lifetime, postToHost, false)
+  postToHost({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
 }
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {

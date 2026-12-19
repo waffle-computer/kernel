@@ -1151,11 +1151,22 @@ image keeps the same PID, parent, job, children, waiters and cancellation
 authority. The parent observes one result for the whole process.
 
 The runtime resolves the executable and reserves the new filesystem context
-before it stops any thread. The built-in Preview 1 launcher also reserves the
-new image's memory and Worker ticket at this point. Both images count against
-the page budget until the old Workers stop. Near the limit, `exec` can return
-`-ENOMEM` even if the new program would fit on its own. The old program can
-keep running and try again.
+before it stops any thread. The built-in Preview 1 launcher also gets the new
+image's memory at this point. A shared memory is made by the page. A private one
+is made in the new program's Worker, which starts before the commit and receives
+only the compiled module. The new program runs no code until the old one has stopped.
+A program with a Wasm start section is the exception: its memory is tried at this point, then given
+back and made again when the program starts.
+
+Both images count against the page budget, and both hold their memory, until the old
+Workers stop. Near the limit, `exec` can return `-ENOMEM` even if the new program would
+fit on its own. The old program, with all its threads, can keep running and try again.
+`exec` returns `-EIO` if the new Worker fails to start, or if it does not answer
+within 60 seconds.
+
+A child of the [Phase 1 interface](#fork-phase-1) is the exception. It has no process of
+its own to go back to, so its program starts as a spawned one does. Without memory the
+child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 #### Signals during a download
 
@@ -1186,7 +1197,11 @@ signal, so there one of the four can wait for the handler of a lower one, up to 
 the same, and the `exec` goes on after `SIGCONT`. After `-EINTR` the program is as it was before the
 call, and the download stops unless something else waits for it.
 
-This ends once the program is there and the owner is about to commit. From then on only a fatal
+The same rules hold while the new program's Worker gets its memory. The Worker belongs to the `exec`
+call, as the download does: it goes on while a handler runs, and the call takes it over when it goes
+on, unless the file has changed. So the new program's memory stays in use during the handler.
+
+This ends once the program has its memory and the owner is about to commit. From then on only a fatal
 signal ends the wait.
 
 A Phase 1 `fork()` child is not a process of its own until its `exec` commits, so no signal can reach

@@ -12,6 +12,8 @@ import {
 } from "../../memory/reservations.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
 import type { SharedGuestImages } from "./image-records.js"
+import type { PreloadedImage } from "./preloaded-image.js"
+import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { retainGraphicsControls } from "./graphics-launch.js"
 import {
@@ -36,6 +38,8 @@ export interface WorkerAdmission {
   readonly ticket: Ticket
   readonly buffers: ImageControlBuffers
   readonly sharedGuest: SharedGuestImages | undefined
+  /** The Worker of an `exec`, which already has the program's private memory. */
+  readonly preloaded?: PreloadedImage
 }
 
 /** A normal launch admits its image on demand. Exec can reserve the same plan before commit. */
@@ -48,27 +52,59 @@ export class WorkerAdmissions {
     private readonly groupShape: () => GroupMemoryShape,
   ) {}
 
+  /**
+   * The charges come first, then the Worker that `preload` starts. A Worker that an earlier attempt
+   * of the same `exec` started keeps its ticket. The lane's controls belong to this attempt.
+   */
   reserve(
     transport: WorkerProcessTransport,
     executable: string,
     laneId: number,
     module: WebAssembly.Module,
-  ) {
+    kept: PreloadedImage | undefined,
+    preload: (ticket: Ticket) => PreloadedImage | undefined,
+  ): ReplacementReservation {
+    if (kept) {
+      const buffers = allocateImageControlBuffers(this.parks, laneId, transport.pid)
+      const { ticket } = kept
+      this.reserved.set(transport, { ticket, buffers, sharedGuest: undefined, preloaded: kept })
+      const release = () => {
+        this.reserved.delete(transport)
+      }
+      return { preloaded: kept, release }
+    }
     const declaration = sharedMemoryModuleDeclaration(module)
-    const admission = this.admit(
+    const admitted = this.admit(
       transport,
       executable,
       laneId,
       { request: { module } },
       declaration && createSharedGuest(this.host, transport, declaration),
     )
-    this.reserved.set(transport, admission)
-    return () => {
-      if (!this.reserved.delete(transport)) return
-      admission.ticket.abort()
-      if (!admission.sharedGuest) return
-      abandonSharedGuest(this.host, admission.sharedGuest)
-      return admission.sharedGuest.retiring
+    const { ticket, sharedGuest } = admitted
+    const preloaded = sharedGuest ? undefined : this.preload(ticket, preload)
+    this.reserved.set(transport, { ...admitted, preloaded })
+    return {
+      preloaded,
+      release: () => {
+        if (!this.reserved.delete(transport) || preloaded) return
+        ticket.abort()
+        if (!sharedGuest) return
+        abandonSharedGuest(this.host, sharedGuest)
+        return sharedGuest.retiring
+      },
+    }
+  }
+
+  private preload(
+    ticket: Ticket,
+    start: (ticket: Ticket) => PreloadedImage | undefined,
+  ): PreloadedImage | undefined {
+    try {
+      return start(ticket)
+    } catch (error) {
+      ticket.abort()
+      throw error
     }
   }
 

@@ -43,9 +43,9 @@ afterEach(() => {
   for (const step of cleanup.splice(0).toReversed()) step()
 })
 
-function pageWithCaller() {
+function pageWithCaller(options: Partial<Parameters<typeof ownedSupervisor>[0]> = {}) {
   const registry = new HeldRegistry()
-  const owned = ownedSupervisor({ registry, launch: () => ({ terminate() {} }) })
+  const owned = ownedSupervisor({ registry, launch: () => ({ terminate() {} }), ...options })
   cleanup.push(owned.dispose)
   const { supervisor, root } = owned
   /** The next attempt of the one call. */
@@ -106,7 +106,7 @@ async function callThatMovedOn() {
 
 test("a call still lets go of its download after an older search of it ended", async () => {
   const { supervisor, root, second } = await callThatMovedOn()
-  supervisor.releaseKeptDownload(root, CALL)
+  supervisor.releaseExecCall(root, CALL)
   expect(second.signal.aborted).toBe(true)
 })
 
@@ -114,4 +114,41 @@ test("so does a kill", async () => {
   const { supervisor, root, second } = await callThatMovedOn()
   supervisor.kill(root, Signal.SIGKILL)
   await until(() => second.signal.aborted, "the newer search to stop")
+})
+
+test("a withdrawn attempt does not take another exec's commit for its own", async () => {
+  const memory = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const failures: unknown[] = []
+  let sealed = false
+  const { supervisor, root, attempt } = pageWithCaller({
+    replacementFailed: (_pid, error) => void failures.push(error),
+    reserveReplacement: () => ({
+      preloaded: {
+        ready: memory.promise,
+        runs: () => true,
+        stop: async () => memory.reject(new Error("stopped")),
+      },
+      release() {},
+    }),
+    commitReplacement: () => {
+      started.resolve()
+      return {
+        rollback() {},
+        seal: async () => {},
+        stopSiblings: async () => {},
+        sealed: () => sealed,
+      }
+    },
+  })
+  const { search, withdraw } = attempt(FIRST)
+  search.finish()
+  await started.promise
+  await withdraw()
+  // The handler calls `exec` or exits, which closes the image, and the call lets go of its Worker.
+  sealed = true
+  supervisor.releaseExecCall(root, CALL)
+  await Bun.sleep(0)
+  expect(failures).toEqual([])
+  expect(supervisor.get(root)?.revoked).toBe(false)
 })
