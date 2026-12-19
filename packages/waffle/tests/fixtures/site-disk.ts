@@ -36,6 +36,7 @@ export function randomFrom(seed: number): (below: number) => number {
 export class SiteDisk implements ExtentDisk {
   readonly backend = "memory"
   readonly readOnly = false
+  faulted = false
   blocks = Number.POSITIVE_INFINITY
   reserved = 0
   /** Every size the reserve was given. */
@@ -46,7 +47,7 @@ export class SiteDisk implements ExtentDisk {
   /** Set only where the volume can hold room back. */
   readonly holdReserve: ExtentDisk["holdReserve"]
   /** Each is called before such a request, and may throw what the request then fails with. */
-  onReserve: (() => void) | undefined
+  onReserve: (() => void | Promise<void>) | undefined
   onReclaim: (() => void) | undefined
   onWrite: (() => void) | undefined
   onRead: (() => void) | undefined
@@ -61,7 +62,7 @@ export class SiteDisk implements ExtentDisk {
   ) {
     if (!reserving) return
     this.holdReserve = async (bytes) => {
-      this.onReserve?.()
+      if (this.onReserve) await this.onReserve()
       if (bytes !== undefined) this.resizeReserve(bytes / BLOCK_SIZE)
       return this.reserved * BLOCK_SIZE
     }

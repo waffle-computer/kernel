@@ -1001,7 +1001,7 @@ export class DiskfsDriver implements FilesystemDriver {
       if (barrier) {
         const { outcome } = barrier.epoch
         turn.complete = () => awaitEpochOutcome(this.syncHost(), outcome)
-        if (this.room?.owed) await this.settleLoan(barrier)
+        if (this.room?.owed) await this.settlePublicationLoan(barrier)
       }
       // A replay can commit later writes too. Only the watch watermark covers that whole prefix.
       const receipt =
@@ -1472,10 +1472,15 @@ export class DiskfsDriver implements FilesystemDriver {
     }
   }
 
-  /** The collection must see the landed root before another mutation can dirty the volume. */
-  private async settleLoan(barrier: CommitBarrier): Promise<void> {
+  /** Repay before the next mutation. A disk fault here cannot revoke the root that just landed. */
+  private async settlePublicationLoan(barrier: CommitBarrier): Promise<void> {
     await barrier.epoch.outcome
-    await this.room?.settle()
+    try {
+      await this.room?.settle()
+    } catch (error) {
+      if (!this.disk.faulted) throw error
+      await this.settleFault()
+    }
   }
 
   /** On the chain, outside any operation and with no barrier in flight. */
@@ -1484,7 +1489,10 @@ export class DiskfsDriver implements FilesystemDriver {
       const barrier = await this.freezeWithRoom(options, async () => {
         if (this.commitFailure) await this.dropUnreachableBlocks(this.commitFailure)
       })
-      if (this.room?.owed) await this.settleLoan(barrier)
+      if (this.room?.owed) {
+        await barrier.epoch.outcome
+        await this.room.settle()
+      }
       return barrier
     } catch (error) {
       this.rollbackIfFaulted()

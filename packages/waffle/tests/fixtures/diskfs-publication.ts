@@ -33,7 +33,7 @@ export class Gate {
   }
 }
 
-class PublicationDisk extends FaultingMemoryDisk {
+export class PublicationDisk extends FaultingMemoryDisk {
   private readonly gates: Gate[] = []
   private readonly roots: { gate: Gate; afterFlush: boolean }[] = []
   private batch?: Gate
