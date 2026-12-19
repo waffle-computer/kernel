@@ -157,8 +157,10 @@ test.each(stops)(
       await eventually(reported, report)
     }
     launch.images.signal(GO)
-    expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
+    expect((await command.result).exit).toMatchObject({ code: 0 })
     await eventually(reported, report)
+    await launch.dispose()
+    expect(reported()).toBe(report)
   },
   TEST_CAP_MS,
 )
