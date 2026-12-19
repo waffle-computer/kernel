@@ -164,7 +164,8 @@ export interface DiskfsSyncHost {
   readonly faultRollbackPending: () => boolean
   assertSyncable(): void
   durableReceipt(): CommitReceipt
-  rollbackIfFaulted(): void
+  /** On the chain: if the volume faulted, return to the last root that landed. */
+  settleFault(): Promise<void>
   /** Freeze the working epoch and start its barrier; a failure leaves the epoch uncommitted. */
   startCommit(): Promise<CommitBarrier>
   runSerializedCommit<T>(fn: () => Promise<T>): Promise<T>
@@ -209,7 +210,6 @@ async function executeSyncStep(
 ): Promise<SyncStep> {
   const working = host.working()
   if (pending && pending !== working) return { kind: SyncStepKind.JOIN, epoch: pending }
-  host.rollbackIfFaulted()
   // A fault, such as lost storage, answers before the rollback it caused.
   host.assertSyncable()
   const barrier = host.barrier()
@@ -228,7 +228,7 @@ async function awaitEpochOutcome(
     return await outcome
   } catch (err) {
     if (host.faultRollbackPending()) {
-      await host.runSerializedCommit(async () => host.rollbackIfFaulted())
+      await host.runSerializedCommit(() => host.settleFault())
     }
     throw err
   }
