@@ -26,6 +26,8 @@ import {
 
 const MAX_EMPTY_DISPATCH_ITERATIONS = 64
 const NO_SIGNAL = 0
+/** The value of a hint word that names no signal. */
+const NOT_HINTED = 0
 /** The hint of an image that has no signals to take. */
 const NEVER_HINTED = new Int32ArrayConstructor(1)
 
@@ -61,7 +63,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   private claimedSignal = NO_SIGNAL
   private deferredRestartClass: RestartClassValue | undefined
   private readonly claim: SignalClaim
-  /** The view whose hint imports ask, and the hint word of the signals it last held. */
+  /** The view whose hint imports ask, from the first one on, and the word of its signals. */
   private hintView: SignalView | undefined
   private hintedSignals: SignalTransport | undefined
   private hint: Int32Array = NEVER_HINTED
@@ -75,7 +77,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     const takesSignals = this.claim !== SignalClaim.MEMBER
     this.guestDispatch =
       takesSignals && typeof exportFn === "function" ? (exportFn as () => number) : undefined
-    this.hintView = this.guestDispatch && this.options.signalView()
+    this.hintView = undefined
   }
 
   /** Nonconsuming readiness of the signals this image's handlers take. */
@@ -104,11 +106,12 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   }
 
   get deliveryHinted(): boolean {
-    const view = this.hintView
+    if (this.guestDispatch === undefined) return false
+    const view = (this.hintView ??= this.options.signalView())
     if (view === undefined) return false
     // A fork child's mode puts its own signals in the view, and the parent's back.
     if (view.signals !== this.hintedSignals) this.bindHint(view.signals)
-    return atomicsLoad(this.hint, 0) !== 0
+    return atomicsLoad(this.hint, 0) !== NOT_HINTED
   }
 
   private bindHint(signals: SignalTransport): void {

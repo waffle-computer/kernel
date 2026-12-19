@@ -180,7 +180,8 @@ export function controlLoad(word: ControlCells, index = 0): number {
  */
 export function controlValueWord(word: ControlCells): Int32Array {
   if (!isInstance(word, TaggedCells)) return word
-  return new Int32ArrayConstructor(word.buffer, word.byteOffset, 1)
+  const { cells } = word
+  return new Int32ArrayConstructor(typedArrayBuffer(cells), typedArrayByteOffset(cells), 1)
 }
 export function controlStore(word: ControlCells, index: number, value: number): number {
   return isInstance(word, TaggedCells) ? word.store(index, value) : atomicsStore(word, index, value)
