@@ -144,7 +144,7 @@ export function stockRuntimeFs(
     sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) =>
-      writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
+      writeCwd(memoryViews(memory()), () => cwd, buf, capacity, used),
   }
 }
 

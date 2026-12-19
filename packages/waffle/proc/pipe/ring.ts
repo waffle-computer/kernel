@@ -96,6 +96,14 @@ const PAGE_LIMIT = 4096
 /** POSIX's `PIPE_BUF`. A write of at most this many bytes goes in whole or not at all, so a ring is
  * writable only while a write of this many fits. A smaller ring takes its capacity instead. */
 const PIPE_BUF = 4096
+/** Which writes go in whole or not at all. */
+export const WholeWrite = objectFreeze({
+  NONE: 0,
+  /** Up to `PIPE_BUF` bytes, as POSIX asks. */
+  ATOMIC: 1,
+  ALL: 2,
+} as const)
+export type WholeWrite = (typeof WholeWrite)[keyof typeof WholeWrite]
 const PAGE_ENTRY_BYTES = BigInt64ArrayConstructor.BYTES_PER_ELEMENT
 /** A write record: its 64-bit ticket, then its 32-bit end position. */
 const RECORD_BYTES = 16
@@ -668,8 +676,9 @@ export class Ring {
   private publicationCell?: BigInt64Array
   private consumptionMapped = 0
   private consumptionCell?: BigInt64Array
-  /** The registry's cell words, for validating loads without a call into the registry. */
-  private readonly cellWords?: Int32Array
+  /** The registry's cell words, for validating loads without a call into the registry. `cursor`
+   * renews them with each mapping it caches, so they cover every mapped cell. */
+  private cellWords?: Int32Array
   readonly epoch: BigInt64Array
   private readonly reservation: BigInt64Array
   readonly capacity: number
@@ -699,7 +708,6 @@ export class Ring {
     this.demand = new Int32ArrayConstructor(buffer, offset + 32, 1)
     this.epoch = new BigInt64ArrayConstructor(buffer, offset + RING_EPOCH_AT, 1)
     this.reservation = new BigInt64ArrayConstructor(buffer, offset + 40, 1)
-    this.cellWords = registry?.cellWords
     this.capacity = space.capacity
     this.recordCapacity = records(space.capacity)
     this.atomicBytes = mathMin(PIPE_BUF, space.capacity)
@@ -846,7 +854,8 @@ export class Ring {
     const reservation = pack(pid, owner || HOST_RESERVATION)
     const previous = atomicsCompareExchange(this.reservation, 0, NO_RESERVATION, reservation)
     if (previous === NO_RESERVATION) return reservation
-    // Duplicate admission must not try a second slot. A sweep only ever retries this slot.
+    // Two reservations of one process at once must not take two slots. A sweep only ever retries
+    // this slot.
     if (!sweeping && low(previous) === pid)
       throw new Error("pipe process reservation is in progress")
   }
@@ -900,18 +909,24 @@ export class Ring {
       return
     }
   }
+  /** Map a registry cell: its cursor, and cell words that reach it. */
+  private mapCell(ref: number): BigInt64Array {
+    const cell = this.registry!.canonical(ref)
+    this.cellWords = this.registry!.cellWords(ref & CELL_INDEX)
+    return cell
+  }
   /** Raw cursor for a mapping word from `hold`: the registry cell, or the local cursor. */
   private cursor(at: 0 | 1, mapped: number): BigInt64Array {
     if (mapped <= 0) return at ? this.localConsumed : this.localPublished
     if (at === 0) {
       if (this.publicationMapped !== mapped) {
-        this.publicationCell = this.registry!.canonical(mapped - 1)
+        this.publicationCell = this.mapCell(mapped - 1)
         this.publicationMapped = mapped
       }
       return this.publicationCell!
     }
     if (this.consumptionMapped !== mapped) {
-      this.consumptionCell = this.registry!.canonical(mapped - 1)
+      this.consumptionCell = this.mapCell(mapped - 1)
       this.consumptionMapped = mapped
     }
     return this.consumptionCell!
@@ -1121,7 +1136,7 @@ export class Ring {
     ticket: bigint | BigInt64Array,
     incarnation: number,
     imageOwner = 0,
-    atomic = true,
+    wholes: WholeWrite = WholeWrite.ATOMIC,
   ): number {
     const mode = this.enterWrite(incarnation, imageOwner)
     if (mode === Section.NONE) return -PipeErrno.BADF
@@ -1133,17 +1148,21 @@ export class Ring {
       mapped = this.hold(0)
       // Issue a source ticket only after ordering this PID's producers. Deliveries keep theirs.
       if (typeof ticket !== "bigint") ticket = atomicsAdd(ticket, 0, 1n) + 1n
-      return this.writeEntered(chunks, valid, ticket, atomic, this.cursor(0, mapped))
+      return this.writeEntered(chunks, valid, ticket, wholes, this.cursor(0, mapped))
     } finally {
       this.drop(mapped)
       this.leaveWrite(mode)
     }
   }
+  /** Whether a write of `count` bytes goes in whole, by `PIPE_BUF`. */
+  atomic(count: number): boolean {
+    return count <= this.atomicBytes
+  }
   private writeEntered(
     chunks: readonly Uint8Array[],
     valid: () => boolean,
     ticket: bigint,
-    atomic: boolean,
+    wholes: WholeWrite,
     publication: BigInt64Array,
   ): number {
     const published = atomicsLoad(publication, 0)
@@ -1156,7 +1175,8 @@ export class Ring {
     const free = this.capacity - ((position - consumedWords[LOW]!) >>> 0)
     const usedRecords = (record - (consumedWords[HIGH]! >>> 2)) & RECORD_MASK
     const requested = length(chunks)
-    const whole = atomic && requested <= this.atomicBytes
+    const whole =
+      wholes === WholeWrite.ALL || (wholes === WholeWrite.ATOMIC && this.atomic(requested))
     if (usedRecords >= this.recordCapacity || (whole && free < requested)) return -PipeErrno.AGAIN
     pipePause("write.loaded")
     let idle = false

@@ -777,6 +777,12 @@ export class TtyController {
     return { kind: "parked" }
   }
 
+  /** Whether a write of `count` bytes goes in whole now, or fails at once. */
+  takesWhole(caller: TtyCaller, endpointId: number, count: number): boolean {
+    const { role, pair } = this.requireHeldEndpoint(caller.holder, endpointId)
+    return pair.discipline.takesWhole(role, count)
+  }
+
   /** Write to a held master or slave endpoint (supports blocking park + TOSTOP check). */
   write(
     caller: TtyCaller,
@@ -1674,6 +1680,8 @@ export class TtyController {
       master: pair.discipline.masterReadiness(),
       slave: pair.discipline.slaveReadiness(),
       masterIngressSpace: pair.discipline.masterIngress.space,
+      slaveReadsNeverWait: pair.discipline.slaveReadsNeverWait,
+      slaveWriteRoom: pair.discipline.slaveWriteRoom,
       masterEndpointId: pair.masterEndpointId,
       slaveEndpointId: pair.slaveEndpointId,
     })

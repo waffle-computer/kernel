@@ -245,7 +245,8 @@ Shutdown closes that writer after accepted bytes, including when shutdown arrive
 Target EOF produces `Kind.End`, but guest writes remain allowed. Guest close flushes accepted
 writes and cancels reads without aborting an established connector. Closing while pending aborts
 the connect signal. Helper disposal aborts the signal, writer and reader immediately, including
-a graceful close still draining. The connector owns its underlying socket cleanup and drain deadline.
+a graceful close still draining. The connector's streams stay locked after the connection ends.
+The connector owns its underlying socket cleanup and drain deadline.
 
 Loopback connects never invoke this function. Non-loopback listeners remain unsupported. The
 connector resolves names at connect time; `lookup` resolves them through the record's `resolve`.

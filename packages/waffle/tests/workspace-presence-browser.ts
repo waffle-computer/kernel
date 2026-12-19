@@ -14,6 +14,8 @@ import {
   type SharedTerminal,
   type WorkspacePresence,
 } from "../workspaces.js"
+import { RESERVE_BYTES } from "../vfs/diskfs/commit/space-reserve.js"
+import { DISKFS_OPFS_RESERVE, findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
@@ -76,6 +78,11 @@ export interface PresencePageApi {
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
   waitUntilFree(id: string, timeoutMs: number): Promise<void>
   /**
+   * Resolves once the volume this page leads holds its whole space reserve, which it takes in the
+   * background a while after it first saves a file, or rejects after `timeoutMs`.
+   */
+  waitForReserve(timeoutMs: number): Promise<void>
+  /**
    * Resolves once this page settles in `role`, or rejects after `timeoutMs`: a leader once its
    * runtime is ready, a follower once its leader's runtime is (it waits on nothing).
    */
@@ -83,6 +90,8 @@ export interface PresencePageApi {
   snapshot(): PresenceSnapshot
   /** Write a file durably through the runtime this page leads. */
   write(path: string, text: string): Promise<void>
+  /** Keep writing files durably and removing them through this page's runtime, until it fails. */
+  churn(): void
   /** Read a file through the runtime this page leads. */
   read(path: string): Promise<string>
   /** Print `text` on the terminal this page shares while it leads. */
@@ -97,6 +106,10 @@ export interface PresencePageApi {
   pauseMirror(): void
   resumeMirror(): void
 }
+
+/** Files `churn()` writes at once, and their size: enough for the volume to open new extents. */
+const CHURN_FILES = 4
+const CHURN_BYTES = 1 << 20
 
 /** A window for `here` no test outlives. */
 const ENDLESS_MS = 600_000
@@ -216,6 +229,21 @@ function leading(): SharedFilesystem {
   return filesystem
 }
 
+/** The size of the reserve file of the volume this page joined: 0 while there is none. */
+async function reserveBytes(): Promise<number> {
+  try {
+    const root = await findStorageRoot("The reserve cannot be read")
+    if (!root) return 0
+    const volumes = await root.openDisks(false)
+    const volume = await volumes.getDirectoryHandle(joined)
+    const reserve = await volume.getFileHandle(DISKFS_OPFS_RESERVE)
+    return (await reserve.getFile()).size
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return 0
+    throw error
+  }
+}
+
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
@@ -247,7 +275,7 @@ const pageApi: PresencePageApi = {
   joinUnaware(name) {
     named = true
     const host = pagePresenceHost()
-    const lifecycle = Object.create(host.lifecycle, { checkStorage: { value: () => {} } })
+    const lifecycle = Object.create(host.lifecycle, { checkStorage: { value: async () => false } })
     take(name, new PagePresence(name, { start }, { ...host, lifecycle }))
   },
 
@@ -298,11 +326,21 @@ const pageApi: PresencePageApi = {
     }
   },
 
+  async waitForReserve(timeoutMs) {
+    const deadline = performance.now() + timeoutMs
+    while ((await reserveBytes()) < RESERVE_BYTES) {
+      if (performance.now() > deadline) throw new Error(`The volume ${joined} took no full reserve`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  },
+
   async waitForSettled(role, timeoutMs) {
     const deadline = performance.now() + timeoutMs
     while (!settled(role)) {
       if (performance.now() > deadline)
-        throw new Error(`Waited for ${role}, still ${JSON.stringify(current().state)}`)
+        throw new Error(
+          `Waited for ${role}, still ${JSON.stringify(current().state)} ${current().state.error?.message ?? ""}`,
+        )
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     return pageApi.snapshot()
@@ -325,6 +363,18 @@ const pageApi: PresencePageApi = {
 
   async write(path, text) {
     await leading().writeFileDurable(path, new TextEncoder().encode(text))
+  },
+
+  churn() {
+    const filesystem = leading()
+    const bytes = new Uint8Array(CHURN_BYTES)
+    const turn = async (file: number): Promise<void> => {
+      const path = `/churn-${file % CHURN_FILES}`
+      await filesystem.writeFileDurable(path, bytes)
+      await filesystem.remove(path)
+      return turn(file + 1)
+    }
+    for (let first = 0; first < CHURN_FILES; first++) turn(first).catch(() => {})
   },
 
   async read(path) {

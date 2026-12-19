@@ -1,7 +1,12 @@
 import { Errno, VfsErrnoError } from "../../errno.js"
 import { BLOCK_SIZE } from "../../types.js"
 import type { DiskfsAllocator } from "../allocator.js"
-import { EXTENT_GROUP_DATA, EXTENT_GROUP_METADATA, type ExtentLocalityGroup } from "../codec.js"
+import {
+  EXTENT_GROUP_DATA,
+  EXTENT_GROUP_METADATA,
+  EXTENT_STATE_ACTIVE,
+  type ExtentLocalityGroup,
+} from "../codec.js"
 import { crc32 } from "../crc32.js"
 import type { ExtentDisk } from "../disk.js"
 import type { PhysicalRef } from "../format.js"
@@ -17,6 +22,8 @@ export interface EpochBlocksHost {
   readonly maxBlocks: bigint
   /** How many blocks may be in use now; recovery and commits reach further than operations. */
   blockLimit(): bigint
+  /** Whether the site may have no room for longer extents. */
+  siteIsFull(): boolean
   nextIncarnation(): bigint
   /** Whether no read and no revision can reach this page of the working epoch. */
   isPrivatePage(pbn: bigint): boolean
@@ -51,6 +58,11 @@ export class EpochBlocks {
   /** Blocks no landed commit holds. */
   get uncommitted(): readonly ReadonlySet<bigint>[] {
     return [this.frozen, this.allocated]
+  }
+
+  /** Whether the next commit would be the first to hold this block. */
+  isNew(pbn: bigint): boolean {
+    return this.allocated.has(pbn)
   }
 
   /** These blocks were undone or dropped before any commit. */
@@ -88,24 +100,24 @@ export class EpochBlocks {
     this.provisioned.delete(extentId)
   }
 
-  ensureExtent(extentId: number, group: ExtentLocalityGroup): void | Promise<void> {
-    if (!this.provisioned.has(extentId)) return this.provisionExtent(extentId, group)
-    this.host.allocator.registerExtent(extentId, group)
-    return undefined
+  /**
+   * Make the files of extents that were added since the last write. That takes room on the site, so
+   * it belongs to a commit, which may use the reserve, and not to the operation that needed them.
+   */
+  private async provisionExtents(): Promise<void> {
+    for (const { extentId, state, allocatedBlocks } of this.host.allocator.listExtents()) {
+      if (state !== EXTENT_STATE_ACTIVE || allocatedBlocks === 0) continue
+      if (this.provisioned.has(extentId)) continue
+      await this.host.disk.provisionExtent(extentId)
+      this.provisioned.add(extentId)
+    }
   }
 
-  private async provisionExtent(extentId: number, group: ExtentLocalityGroup): Promise<void> {
-    await this.host.disk.provisionExtent(extentId)
-    this.provisioned.add(extentId)
-    this.host.allocator.registerExtent(extentId, group)
-  }
-
-  private reserve(group: ExtentLocalityGroup): bigint | Promise<bigint> {
+  private reserve(group: ExtentLocalityGroup): bigint {
     return this.host.allocator.allocatePbn(
-      { group, excludeExtents: this.excludedExtents },
+      { group, excludeExtents: this.excludedExtents, reuseFirst: this.host.siteIsFull() },
       this.host.blockLimit(),
       this.host.maxBlocks,
-      (extentId, extentGroup) => this.ensureExtent(extentId, extentGroup),
     )
   }
 
@@ -135,27 +147,11 @@ export class EpochBlocks {
     return { pbn, incarnation, crc }
   }
 
-  addNode(
-    bytes: Uint8Array,
-    incarnation: bigint,
-    precomputedCrc?: number,
-  ): PhysicalRef | Promise<PhysicalRef> {
+  addNode(bytes: Uint8Array, incarnation: bigint, precomputedCrc?: number): PhysicalRef {
     if (bytes.byteLength !== BLOCK_SIZE) {
       throw new VfsErrnoError(Errno.EINVAL, "Allocated block must be 4 KiB")
     }
-    const reserved = this.reserve(EXTENT_GROUP_METADATA)
-    if (reserved instanceof Promise) {
-      return reserved.then((pbn) => this.placeNode(pbn, bytes, incarnation, precomputedCrc))
-    }
-    return this.placeNode(reserved, bytes, incarnation, precomputedCrc)
-  }
-
-  private placeNode(
-    pbn: bigint,
-    bytes: Uint8Array,
-    incarnation: bigint,
-    precomputedCrc: number | undefined,
-  ): PhysicalRef {
+    const pbn = this.reserve(EXTENT_GROUP_METADATA)
     this.host.noteOpPage(pbn)
     const stored = precomputedCrc !== undefined ? bytes : new Uint8Array(bytes)
     this.place(pbn, stored)
@@ -167,7 +163,7 @@ export class EpochBlocks {
     if (bytes.byteLength !== BLOCK_SIZE) {
       throw new VfsErrnoError(Errno.EINVAL, "Data block must be 4 KiB")
     }
-    const pbn = await this.reserve(EXTENT_GROUP_DATA)
+    const pbn = this.reserve(EXTENT_GROUP_DATA)
     const stored = owned ? bytes : new Uint8Array(bytes)
     this.place(pbn, stored)
     const crc = crc32(stored, 0, BLOCK_SIZE)
@@ -183,8 +179,10 @@ export class EpochBlocks {
   }
 
   /** Write `pbns`, or everything in memory, in disk order. */
-  write(pbns?: readonly bigint[]): Promise<void> {
+  async write(pbns?: readonly bigint[]): Promise<void> {
+    await this.provisionExtents()
     const items = sortedPendingWriteItems(this.host.pending, compareWriteItems, pbns)
-    return writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+    await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+    this.host.allocator.noteWritten(items.map(({ address }) => address))
   }
 }

@@ -42,7 +42,7 @@ const disposal = runtime.dispose()
 await assert.rejects(disposal, (error) => error === failure)
 assert.equal(await outcome, failure)
 await cancelled.promise
-assert.equal(source.locked, false)
+assert.equal(source.locked, true)
 assert.equal(brokerDisposed, false)
 // Disposal deliberately retains the live runtime on this path. The isolated fixture exits.
 process.exit(0)

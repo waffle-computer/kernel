@@ -4,8 +4,8 @@ import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { Wasi } from "../core/wasi.js"
 import { TestVfs as MemFS } from "./vfs-test-fs.js"
 import { withStrictDecoder } from "./fixtures/buffer-boundaries.js"
+import { makeResizable } from "./fixtures/resizable-memory.js"
 import { countingFs, createPathOpenHost } from "./fixtures/wasi-path-open-host.js"
-import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
 
 const O_CREAT = 1
 const O_DIRECTORY = 2
@@ -149,9 +149,7 @@ test("str uses a zero-copy view on fixed unshared memory and copies resizable or
   const mem = new MemFS()
   mem.writeFile("/fixed.txt", "ok")
 
-  // Force a fixed unshared backing buffer (as on hosts without toResizableBuffer).
   const fixedMemory = new WebAssembly.Memory({ initial: 4 })
-  withoutResizableBuffer(fixedMemory)
   const fixedHost = makeHost(mem, { "/": "/" }, fixedMemory)
   withStrictDecoder((backings) => {
     const opened = fixedHost.openRaw(3, "fixed.txt", { base: RIGHT_FD_READ })
@@ -160,17 +158,18 @@ test("str uses a zero-copy view on fixed unshared memory and copies resizable or
     expect(fixedHost.close(opened.fd)).toBe(0)
   })
 
-  // Default memory (resizable when supported) snapshots into a fixed ArrayBuffer.
-  const defaultMemory = new WebAssembly.Memory({ initial: 4 })
-  const defaultHost = makeHost(mem, { "/": "/" }, defaultMemory)
+  // A memory its embedder made resizable snapshots into a fixed ArrayBuffer.
+  const resizableMemory = new WebAssembly.Memory({ initial: 4, maximum: 4 })
+  makeResizable(resizableMemory)
+  const resizableHost = makeHost(mem, { "/": "/" }, resizableMemory)
   withStrictDecoder((backings) => {
-    const opened = defaultHost.openRaw(3, "fixed.txt", { base: RIGHT_FD_READ })
+    const opened = resizableHost.openRaw(3, "fixed.txt", { base: RIGHT_FD_READ })
     expect(opened.errno).toBe(0)
     expect(backings.length).toBeGreaterThan(0)
     expect(backings.every((b) => b instanceof ArrayBuffer && !Reflect.get(b, "resizable"))).toBe(
       true,
     )
-    expect(defaultHost.close(opened.fd)).toBe(0)
+    expect(resizableHost.close(opened.fd)).toBe(0)
   })
 
   // Shared memory snapshots into a fixed unshared ArrayBuffer.
@@ -205,14 +204,18 @@ test("str uses a zero-copy view on fixed unshared memory and copies resizable or
   })
 })
 
-test("an empty path over detached memory still fails with EIO", () => {
+test("a path still reads after the embedder replaces the memory's buffer", () => {
   const mem = new MemFS()
-  const memory = new WebAssembly.Memory({ initial: 4 })
-  if (typeof Reflect.get(memory, "toFixedLengthBuffer") !== "function") return
+  mem.writeFile("/file.txt", "ok")
+  const memory = new WebAssembly.Memory({ initial: 4, maximum: 4 })
   const host = makeHost(mem, { "/": "/" }, memory)
-  // Detach the resizable buffer WASI cached at start, then decode an empty path at offset 0.
-  Reflect.apply(Reflect.get(memory, "toFixedLengthBuffer"), memory, [])
-  expect(host.pathOpen(3, 1, 0, 0, 0, RIGHT_FD_READ, 0n, 0, 128)).toBe(29)
+  const before = memory.buffer
+  makeResizable(memory)
+  expect(before.byteLength).toBe(0)
+  const opened = host.openRaw(3, "file.txt", { base: RIGHT_FD_READ })
+  expect(opened.errno).toBe(0)
+  expect(host.close(opened.fd)).toBe(0)
+  expect(host.pathOpen(3, 1, 0, 0, 0, RIGHT_FD_READ, 0n, 0, 128)).toBe(44)
 })
 
 test("path_permissions_get reuses its decoder across raw bytes, BOM and valid paths", async () => {

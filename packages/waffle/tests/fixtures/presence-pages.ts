@@ -97,6 +97,11 @@ export class ChannelHub {
     }
   }
 
+  /** How many channels `page` has open. */
+  openChannels(page: ChannelPeer): number {
+    return Array.from(this.subscribers).filter((subscriber) => subscriber.page === page).length
+  }
+
   /** Keep every message to `page` until `release`, as a page busy with a long task does. */
   hold(page: ChannelPeer): void {
     if (!this.held.has(page.name)) this.held.set(page.name, [])
@@ -141,6 +146,8 @@ export interface PageOptions {
 export class PresenceWorld {
   /** The lock manager pages and Workers get now. */
   locks = new FakeLocks()
+  /** Stands for the site's files: another object once they were cleared. */
+  storage: object = {}
   /** Whether a page led the workspace since the site's data was last cleared. */
   led: boolean
   readonly channels = new ChannelHub()
@@ -160,7 +167,16 @@ export class PresenceWorld {
   /** Clear the site's data under the open pages. */
   clearSiteData(): void {
     this.locks = new FakeLocks()
+    this.clearKeepingLocks()
     this.led = false
+  }
+
+  /**
+   * Clear the site's data as Firefox and WebKit do, and as Chromium clears a site's files alone: old
+   * and new pages still share their locks, and closing an old handle deletes nothing.
+   */
+  clearKeepingLocks(): void {
+    this.storage = {}
   }
 
   /** Runtimes whose files Chromium deleted because an older runtime closed its handles. */
@@ -345,6 +361,8 @@ export class FakeRuntime implements LeaderRuntime {
   wiped = false
   /** The origin's lock manager when this runtime's Workers started; its storage is as old. */
   private readonly locks: FakeLocks
+  /** The site's files when this runtime started. */
+  private readonly storage: object
   /** Its I/O Worker holds handles on the workspace's files. */
   private handles = false
   /** Settles once this runtime's Workers are gone, and with them its handles. */
@@ -369,6 +387,7 @@ export class FakeRuntime implements LeaderRuntime {
       stopped: this.stop.promise,
     }
     this.locks = page.world.locks
+    this.storage = page.world.storage
     this.leave = page.lifecycle.watch(participant)
   }
 
@@ -423,7 +442,7 @@ export class FakeRuntime implements LeaderRuntime {
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
     if (!this.handles) return
-    if (this.locks === this.page.world.locks && !this.wiped) return
+    if (this.storage === this.page.world.storage && !this.wiped) return
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
     throw new VfsOwnerLostError("The volume is gone")
   }
@@ -524,6 +543,24 @@ export async function follows(page: TestPage, leader: TestPage, capMs?: number):
     `${page.name} follows ${leader.name}`,
     capMs,
   )
+}
+
+/** Waits until `page` follows `leader` and heard that the leader's storage is still its own. */
+export async function followsIntact(page: TestPage, leader: TestPage): Promise<void> {
+  await follows(page, leader)
+  const { posted } = page.world.channels
+  const asked = posted.findLastIndex(
+    ({ page: from, message }) => from === page.name && message.kind === PresenceMessageKind.Probe,
+  )
+  const confirmed = () =>
+    posted
+      .slice(asked)
+      .some(
+        ({ page: from, message }) =>
+          from === leader.name && message.kind === PresenceMessageKind.Intact,
+      )
+  await until(confirmed, `${leader.name} says its storage is intact`)
+  for (let turn = 0; turn < 10; turn++) await Bun.sleep(1)
 }
 
 /** The runtimes `page` started, aborted ones included. */

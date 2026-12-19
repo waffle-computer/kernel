@@ -133,6 +133,9 @@ interface SurfaceOwner {
   state: SurfaceState
 }
 
+/** Every open connection, plus one closed predecessor each that the service has yet to report. */
+const GRANT_OPEN_RECORD_LIMIT = 2 * GPU_CONNECTION_LIMIT
+
 interface GrantOwner {
   primary?: PrimaryImage
   binding: ServiceOwner | undefined
@@ -141,6 +144,8 @@ interface GrantOwner {
   readonly revocation: Int32Array
   readonly surfaces: SurfaceOwner[]
   readonly opens: Map<number, GraphicsOpen>
+  /** IDs in `opens` the guest has closed and the service has not reported closed yet. */
+  readonly closing: Set<number>
   /** One controller per primary client the page saw, aborted when that connection ends. */
   readonly clients: Map<number, AbortController>
   state: "live" | "revoking" | "retired"
@@ -265,6 +270,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     grant.primary = undefined
     grant.hub.revokeAll(GPU_TERMINAL.revoked)
     grant.opens.clear()
+    grant.closing.clear()
     grants.delete(grant.id)
     grant.retire()
   }
@@ -424,6 +430,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           finish(grant)
         else if (data.type === ServiceMessageType.closed) {
           grant.opens.delete(data.id)
+          grant.closing.delete(data.id)
           revokeClients(grant, data.id)
         }
         return
@@ -655,6 +662,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       surfaces: selected,
       state: "live",
       opens: new Map(),
+      closing: new Set(),
       clients: new Map(),
       retire,
       retired,
@@ -942,14 +950,7 @@ function handleGrantMessage(
   if (grant.state !== "live") return
   if (validGraphicsOpen(data, commandBytes, completionBytes)) {
     const resolved = grant.hub.resolveSharedOpen(data)
-    if (
-      !gpu ||
-      !resolved ||
-      (grant.primary && grant.opens.size) ||
-      (grant.hub.hasSharedOpen && grant.opens.size) ||
-      grant.opens.has(resolved.id) ||
-      grant.opens.size >= GPU_CONNECTION_LIMIT
-    ) {
+    if (!gpu || !resolved || grant.opens.has(resolved.id) || !admitsOpen(grant)) {
       settleGraphicsOpen(data, GPU_ERRNO.invalid, GPU_TERMINAL.protocol)
       return
     }
@@ -978,11 +979,23 @@ function handleGrantMessage(
     typeof data.id !== "number"
   )
     return
+  if (grant.opens.has(data.id)) grant.closing.add(data.id)
   try {
     post({ type: ServiceMessageType.close, grant: grant.id, id: data.id })
   } catch {
     failService(active)
   }
+}
+
+/**
+ * A closed connection stays on record until the service reports it, so that it is still announced
+ * and ended, but it no longer takes the place of the next one. The service retires it before it
+ * admits that one.
+ */
+function admitsOpen(grant: GrantOwner): boolean {
+  if (grant.opens.size >= GRANT_OPEN_RECORD_LIMIT) return false
+  const limit = grant.primary || grant.hub.hasSharedOpen ? 1 : GPU_CONNECTION_LIMIT
+  return grant.opens.size - grant.closing.size < limit
 }
 
 function resolveUpdateOwners(

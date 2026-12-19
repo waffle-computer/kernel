@@ -1,63 +1,35 @@
-import { resolve } from "node:path"
 import type { BrowserContext, Page } from "playwright"
+import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
-import {
-  BrowserRunnerLifecycle,
-  browserBundle,
-  engines,
-} from "../testing/browser-runner-lifecycle.js"
+import { BrowserRunnerLifecycle, engines } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
+import {
+  assert,
+  assertFollows,
+  assertOutdated,
+  electedLeader,
+  joinNamed,
+  openReadyPage,
+  type PageHandle,
+  read,
+  ROLE_CAP_MS,
+  servePresencePages,
+  snapshot,
+  waitFor,
+  waitForModule,
+  waitForReserve,
+  waitForSettled,
+  write,
+} from "./fixtures/presence-browser-pages.js"
 import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
-import type {
-  MirrorSnapshot,
-  PresencePageApi,
-  PresenceSnapshot,
-} from "./workspace-presence-browser.js"
+import type { MirrorSnapshot } from "./workspace-presence-browser.js"
 
 type EngineName = keyof typeof engines
-
-interface PageHandle {
-  readonly __waffleWorkspacePresence: PresencePageApi
-}
-
-const PAGE_HTML =
-  '<!doctype html><meta charset="utf-8"><script type="module" src="/presence-cases.js"></script>'
-/** Hang cap for a role change; the follower's failover includes the storage handoff budget. */
-const ROLE_CAP_MS = 45_000
-
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message)
-}
-
-async function waitForModule(page: Page): Promise<Page> {
-  for (let attempt = 0; attempt < 500; attempt++) {
-    const ready = await page.evaluate(() =>
-      Boolean((globalThis as unknown as Partial<PageHandle>).__waffleWorkspacePresence),
-    )
-    if (ready) return page
-    await page.waitForTimeout(10)
-  }
-  throw new Error("Timed out waiting for workspace-presence-browser module")
-}
-
-async function openReadyPage(context: BrowserContext, origin: string): Promise<Page> {
-  const page = await context.newPage()
-  await navigateTestPage(page, origin)
-  return waitForModule(page)
-}
 
 function join(page: Page, id: string): Promise<void> {
   return page.evaluate(
     (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.join(target),
     id,
-  )
-}
-
-/** Join the workspace of a named persistent root, which needs no catalog row to outlive a clear. */
-function joinNamed(page: Page, name: string): Promise<void> {
-  return page.evaluate(
-    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinNamed(target),
-    name,
   )
 }
 
@@ -79,35 +51,6 @@ async function createFreeWorkspace(page: Page, name: string): Promise<string> {
     [id, ROLE_CAP_MS] as const,
   )
   return id
-}
-
-function waitForSettled(page: Page, role: PresenceRole): Promise<PresenceSnapshot> {
-  return page.evaluate(
-    ([target, cap]) =>
-      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.waitForSettled(target, cap),
-    [role, ROLE_CAP_MS] as const,
-  )
-}
-
-function snapshot(page: Page): Promise<PresenceSnapshot> {
-  return page.evaluate(() =>
-    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.snapshot(),
-  )
-}
-
-function write(page: Page, path: string, text: string): Promise<void> {
-  return page.evaluate(
-    ([target, content]) =>
-      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.write(target, content),
-    [path, text] as const,
-  )
-}
-
-function read(page: Page, path: string): Promise<string> {
-  return page.evaluate(
-    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.read(target),
-    path,
-  )
 }
 
 function createWorkspace(page: Page, name: string): Promise<string> {
@@ -147,34 +90,6 @@ function pauseMirror(page: Page, paused: boolean): Promise<void> {
   }, paused)
 }
 
-/** Poll `read` until `done` holds for its value, or fail with `what` after the role cap. */
-async function waitFor<T>(
-  page: Page,
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  what: string,
-): Promise<T> {
-  const deadline = performance.now() + ROLE_CAP_MS
-  let value = await read()
-  while (!done(value)) {
-    if (performance.now() > deadline)
-      throw new Error(`Timed out waiting until ${what}: ${JSON.stringify(value)}`)
-    await page.waitForTimeout(20)
-    value = await read()
-  }
-  return value
-}
-
-/** `follower` follows `leader`'s ready runtime, so it waits on nothing. */
-function assertFollows(follower: PresenceSnapshot, leader: PresenceSnapshot, what: string): void {
-  assert(
-    follower.state.role === PresenceRole.Follower &&
-      follower.state.wait === undefined &&
-      follower.state.leaderId === leader.state.leaderId,
-    `${what}: expected to follow ${leader.state.leaderId}, saw ${JSON.stringify(follower.state)}`,
-  )
-}
-
 /**
  * A leader and a follower on one workspace: reloading the follower leaves the leader's runtime
  * untouched, and closing the leader lets the follower boot the workspace from disk with every
@@ -210,7 +125,7 @@ async function verifyFailover(context: BrowserContext, origin: string): Promise<
     await write(leader, "/after-reload.txt", "second")
 
     const closedAt = performance.now()
-    await leader.close()
+    await closeWithinLimit(leader)
     const took = await waitForSettled(follower, PresenceRole.Leader)
     const failoverMs = Math.round(performance.now() - closedAt)
     assert(took.starts === 1, `Follower started ${took.starts} runtimes to take over`)
@@ -222,8 +137,8 @@ async function verifyFailover(context: BrowserContext, origin: string): Promise<
     )
     return failoverMs
   } finally {
-    await leader.close()
-    await follower.close()
+    await closeWithinLimit(leader)
+    await closeWithinLimit(follower)
   }
 }
 
@@ -295,7 +210,7 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
       `A stall reset the follower ${after.resets - before.resets} times`,
     )
 
-    await leader.close()
+    await closeWithinLimit(leader)
     const followers = [watcher, stalled]
     let next: Page | undefined
     const deadline = performance.now() + ROLE_CAP_MS
@@ -316,7 +231,7 @@ async function verifyMirroring(context: BrowserContext, origin: string): Promise
       "the follower views the new leader",
     )
   } finally {
-    await Promise.all(pages.map((page) => page.close()))
+    await Promise.all(pages.map((page) => closeWithinLimit(page)))
   }
 }
 
@@ -337,8 +252,8 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
     const followed = await waitForSettled(second, PresenceRole.Follower)
     assertFollows(followed, led, "second page")
     assert(followed.starts === 0, `Second page started ${followed.starts} runtimes`)
-    await second.close()
-    await lone.close()
+    await closeWithinLimit(second)
+    await closeWithinLimit(lone)
     const returning = await openReadyPage(context, origin)
     await returning.evaluate(
       (target) =>
@@ -346,10 +261,10 @@ async function verifyLonePage(context: BrowserContext, origin: string): Promise<
       id,
     )
     await waitForSettled(returning, PresenceRole.Leader)
-    await returning.close()
+    await closeWithinLimit(returning)
   } finally {
-    await lone.close()
-    await second.close()
+    await closeWithinLimit(lone)
+    await closeWithinLimit(second)
   }
 }
 
@@ -379,35 +294,9 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
       `The cold race disturbed its leader: ${JSON.stringify(after)}`,
     )
   } finally {
-    await first.close()
-    await second.close()
+    await closeWithinLimit(first)
+    await closeWithinLimit(second)
   }
-}
-
-/** Wait until one of `pages` leads and the others follow it, and answer the leader. */
-async function electedLeader(pages: readonly Page[]): Promise<Page> {
-  const [first] = pages
-  assert(first, "No page to lead")
-  const states = await waitFor(
-    first,
-    () => Promise.all(pages.map(snapshot)),
-    (seen) => seen.some(({ state }) => state.role === PresenceRole.Leader),
-    "one of the pages leads",
-  )
-  const leader = pages[states.findIndex(({ state }) => state.role === PresenceRole.Leader)]!
-  const led = await waitForSettled(leader, PresenceRole.Leader)
-  for (const page of pages)
-    if (page !== leader)
-      assertFollows(await waitForSettled(page, PresenceRole.Follower), led, "the other new page")
-  return leader
-}
-
-async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {
-  const ended = await waitForSettled(page, PresenceRole.Ended)
-  assert(
-    ended.error?.includes("Reload the page") && ended.starts === starts,
-    `${what} did not end for a reload: ${JSON.stringify(ended)}`,
-  )
 }
 
 /** Wait until `page` has seen `wait`, which shows it heard a page its locks do not show. */
@@ -429,6 +318,7 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await joinNamed(leader, name)
   await waitForSettled(leader, PresenceRole.Leader)
   await write(leader, "/old.txt", "old")
+  await waitForReserve(leader)
   await joinNamed(follower, name)
   await waitForSettled(follower, PresenceRole.Follower)
   const cdp = await context.newCDPSession(leader)
@@ -443,17 +333,17 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await write(elected, "/new.txt", "new")
   await assertOutdated(leader, 1, "The old leader")
   await assertOutdated(follower, 0, "The old follower")
-  for (const page of old) await page.close()
+  for (const page of old) await closeWithinLimit(page)
   await write(elected, "/after.txt", "after")
   assert((await read(elected, "/new.txt")) === "new", "The new leader lost its first file")
 
-  for (const page of fresh) await page.close()
+  for (const page of fresh) await closeWithinLimit(page)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   const kept = [await read(reopened, "/new.txt"), await read(reopened, "/after.txt")]
   assert(kept.join() === "new,after", `The new storage was not kept: ${kept.join()}`)
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Hide or show a page that parks whenever it is hidden. */
@@ -486,13 +376,13 @@ async function verifyClearedWhileParked(context: BrowserContext, origin: string)
   await write(next, "/new.txt", "new")
   await show(old, true)
   await assertOutdated(old, 1, "The parked leader")
-  await old.close()
-  await next.close()
+  await closeWithinLimit(old)
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   assert((await read(reopened, "/new.txt")) === "new", "The parked page cost the new one its file")
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Answers `GET /` from any origin only once `open` is called. */
@@ -550,7 +440,7 @@ async function verifyStalledWhileParked(
     await joinNamed(other, name)
     await waitForSettled(other, PresenceRole.Leader)
     await write(other, "/meanwhile.txt", "kept")
-    if (meanwhile === Meanwhile.Closed) await other.close()
+    if (meanwhile === Meanwhile.Closed) await closeWithinLimit(other)
     else {
       await show(other, false)
       await waitForSettled(other, PresenceRole.Parked)
@@ -570,8 +460,8 @@ async function verifyStalledWhileParked(
     assert((await read(parked, "/meanwhile.txt")) === "kept", "The stalled page misses a file")
   } finally {
     stall.open()
-    await parked.close()
-    await other.close()
+    await closeWithinLimit(parked)
+    await closeWithinLimit(other)
     await stall.stop()
   }
 }
@@ -591,6 +481,7 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await joinNamed(old, name)
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   await old.evaluate(
@@ -605,9 +496,9 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await assertWaited(next, PresenceWait.OldPage, "The new page")
   await write(next, "/new.txt", "new")
   await assertOutdated(old, 1, "The busy old leader")
-  await old.close()
+  await closeWithinLimit(old)
   await write(next, "/after.txt", "after")
-  await next.close()
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
@@ -616,7 +507,7 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
     kept.join() === "new,after",
     `The busy old page cost the new one its files: ${kept.join()}`,
   )
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** One task longer than a new page waits for an old one to go silent. */
@@ -637,6 +528,7 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
   )
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   const busy = (page: Page, totalMs: number, taskMs: number) =>
@@ -663,16 +555,18 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
     ({ starts, answers }) => starts > 0 || answers >= waiting.answers + 2,
     "the new page hears the old one again",
   )
+  const { state } = await snapshot(old)
+  assert(state.role === PresenceRole.Leader, `The old page let go of its files: ${state.role}`)
   assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
-  await old.close()
+  await closeWithinLimit(old)
   await waitForSettled(next, PresenceRole.Leader)
   await write(next, "/new.txt", "new")
-  await next.close()
+  await closeWithinLimit(next)
   const reopened = await openReadyPage(context, origin)
   await joinNamed(reopened, name)
   await waitForSettled(reopened, PresenceRole.Leader)
   assert((await read(reopened, "/new.txt")) === "new", "The stalled page lost its file")
-  await reopened.close()
+  await closeWithinLimit(reopened)
 }
 
 /** Only Chromium lets a test clear the site's data, and only a profile on disk loses files to it. */
@@ -726,16 +620,7 @@ async function main(args: readonly string[]): Promise<void> {
   const lifecycle = new BrowserRunnerLifecycle()
   try {
     await lifecycle.init()
-    const origin = lifecycle.serve({
-      "/": PAGE_HTML,
-      "/presence-cases.js": await browserBundle(
-        resolve(import.meta.dir, "workspace-presence-browser.ts"),
-      ),
-      "/fs-worker.js": await browserBundle(resolve(import.meta.dir, "../browser/fs-worker.ts")),
-      "/browser/opfs-io-worker.ts": await browserBundle(
-        resolve(import.meta.dir, "../browser/opfs-io-worker.ts"),
-      ),
-    })
+    const origin = await servePresencePages(lifecycle)
     for (const engine of selected) {
       await runBrowser(lifecycle, origin, engine)
     }

@@ -703,7 +703,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       if (server) this.inPipeOrder(pipeId, () => isolate(() => server.unmap(pipeId)))
       return
     }
-    if (server) isolate(() => server.fault(new Error(data.message)))
+    if (server) isolate(() => server.fault(new Error(data.message), data.pid))
   }
 
   /** Run `step` once pipe `pipeId`'s earlier events are served. */
@@ -1228,7 +1228,9 @@ export class VfsWorkerHostClient extends HostPathRequests {
     return this.call({ type: KernelRequestType.REATTACH_STORAGE }) as Promise<void>
   }
 
-  /** Check that every OPFS volume's storage is still its own; a lost one ends the runtime. */
+  /**
+   * Read that every OPFS volume's storage is still its own, or reject. A lost one ends the runtime.
+   */
   async checkStorage(): Promise<void> {
     await this.call({ type: KernelRequestType.CHECK_STORAGE })
   }
@@ -1604,8 +1606,11 @@ export interface KernelEndpointServer {
   create(opener: number): PipeSharedHandle | undefined
   /** The kernel no longer maps pipe `pipeId`. */
   unmap(pipeId: string): void
-  /** The kernel could not release a ring reference it held, so the reference leaked. */
-  fault(error: Error): void
+  /**
+   * The kernel could not release a ring reference it held, for process `pid` unless it was the
+   * kernel's own. The reference leaked, unless it ended with that process.
+   */
+  fault(error: Error, pid?: number): void
   /**
    * Description cell `cellId`, once a lane of fs context `installer` posted it;
    * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.

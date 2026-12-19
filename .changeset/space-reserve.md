@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-Deleting a saved file on a full site frees its space, also while other writes wait to be saved. Each OPFS volume holds back up to 16 MiB of the site's quota for the commit that has to land first.
+Deleting saved files on a full site frees their space, also while other writes wait to be saved, and also after the volume was closed or a tab crashed in between. Each OPFS volume holds back up to 16 MiB of the site's quota for the commits that free space, so new writes reach the limit that much earlier.

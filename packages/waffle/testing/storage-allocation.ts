@@ -1,5 +1,5 @@
 import { retryHandoff } from "../vfs/diskfs/opfs-handoff.js"
-import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { domErrorName } from "../vfs/diskfs/storage-availability.js"
 
@@ -115,8 +115,12 @@ async function removeIfPresent(
   }
 }
 
-const disksDirectory = async () =>
-  childDirectory(await navigator.storage.getDirectory(), DISKFS_OPFS_ROOT)
+/** The directory holding every volume, or undefined on a site that has none. */
+export async function disksDirectory(): Promise<FileSystemDirectoryHandle | undefined> {
+  const storage = await findStorageRoot("OPFS test storage")
+  if (!storage) return undefined
+  return childDirectory(await navigator.storage.getDirectory(), storage.disks)
+}
 
 /** The diskfs volume directory an `opfs-directory` entry names, or undefined when absent. */
 export async function opfsVolumeDirectory(
@@ -132,6 +136,5 @@ export async function removeOpfsDirectoryEntry(name: string): Promise<void> {
   await removeIfPresent(root, name)
   await removeIfPresent(disksDirectory, name)
   if (await childDirectory(await root(), name)) throw new Error(`OPFS directory remains: ${name}`)
-  if (await opfsVolumeDirectory(name))
-    throw new Error(`OPFS volume remains: ${DISKFS_OPFS_ROOT}/${name}`)
+  if (await opfsVolumeDirectory(name)) throw new Error(`OPFS volume remains: ${name}`)
 }

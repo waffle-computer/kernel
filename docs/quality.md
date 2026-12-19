@@ -25,9 +25,14 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
 
 - `lint` runs pinned Oxlint correctness rules, unused bindings/parameters, strict
   equality, constant bindings, duplicate imports and import cycles across authored
-  JS/TS, including tests, workers, tooling and site scripts. Warnings and stale
+  JS/TS, including tests, workers, tooling and site scripts. `packages/waffle-relay/src` has its
+  own `lint` script with the same rules, which `quality` also runs. Warnings and stale
   suppression comments fail the command. Unqualified browser-global `name` references
   are forbidden so a misspelled local parameter cannot silently read a worker/window name.
+  Shipped code may not call `releaseLock()` on a stream reader: in WebKit a garbage collection
+  during the call can freeze the page for good
+  ([bug 326046](https://bugs.webkit.org/show_bug.cgi?id=326046)). Read the stream to its end or
+  call `reader.cancel()`, then drop the reader. Tests and Node-only tools are exempt.
 - `check:owners` checks [the owners map](architecture/owners.md) against production imports,
   each resolved to a file, so path spellings, re-exports, namespace and side-effect imports and
   literal dynamic `import()` (with its literal decoded) and inline `import("…").Type` all count. Owner paths must exist; owner modules may be imported

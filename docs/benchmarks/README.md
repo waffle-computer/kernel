@@ -96,7 +96,7 @@ reported separately from the headline. `--session dispose,save` runs only the se
 | `edit`    | 32 scattered 4 KiB writes to a 64 MiB file the reopened kernel has never read, then fsync                                                                         |
 | `hot`     | 2,000 stats and 1 KiB reads and 1,000 appends on files the kernel holds                                                                                           |
 | `save`    | 40 editor saves: write a 16 KiB temporary file, fsync it, rename it over the target, fsync the directory                                                          |
-| `dispose` | Write a 64 MiB file and make it durable, so the I/O Worker holds a handle on every extent, then dispose the kernel                                                 |
+| `dispose` | Write a 64 MiB file and make it durable, so the I/O Worker holds a handle on every extent, then dispose the kernel                                                |
 
 Times are the guest's view of each workload, except `reopen`, which the page times from kernel
 start, and `dispose`, which the page times until `dispose()` settles. `settle` is the time a following whole-runtime sync takes to make the workload durable, and
@@ -114,25 +114,27 @@ their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--session`, `
 ## Filesystem watches
 
 `bun run bench:watch` creates folders one at a time on an in-memory volume while watches are open,
-and records the time spent in the creates alone. It asserts no times. `--runs` sets the number of
-rounds; each round runs every case once.
+and records the wall and CPU time spent in the creates alone. It asserts no times. `--runs` sets the
+number of rounds; each round runs every case once. Each watch opens its folder by path, as the page's
+watches do.
 
-A change visits the watches on its own folder and file, and every recursive watch on the volume.
+A change visits the watches on its own folder and file, and every recursive watch on the volume. It
+also checks the open folders whose path it could have changed, and each newly opened folder once.
 So the cost of a create does not grow with watches on other folders, and grows with the number of
 recursive ones. Bun 1.4.4 on x86-64 Linux, 9 rounds on a shared machine:
 
-| Case                                 | Median   | Range          |
-| ------------------------------------ | -------- | -------------- |
-| 750 folders, no watch                | 7.0 ms   | 3.4–20.5 ms    |
-| 750 folders, each watched            | 7.4 ms   | 4.9–13.6 ms    |
-| 1,500 folders, no watch              | 12.1 ms  | 9.1–18.0 ms    |
-| 1,500 folders, each watched          | 17.4 ms  | 14.8–28.6 ms   |
-| 3,000 folders, no watch              | 27.6 ms  | 22.7–36.4 ms   |
-| 3,000 folders, each watched          | 32.8 ms  | 21.3–44.3 ms   |
-| 1,500 folders, one watch             | 14.1 ms  | 11.3–27.5 ms   |
-| 1,500 folders, one recursive watch   | 13.8 ms  | 10.0–22.6 ms   |
-| 1,500 folders, 300 recursive watches | 415.8 ms | 361.4–519.9 ms |
-| 1,500 folders, each recursive        | 1,123 ms | 866–1,414 ms   |
+| Case                                 | Median | Range        | CPU median |
+| ------------------------------------ | ------ | ------------ | ---------- |
+| 750 folders, no watch                | 7.5 ms | 5.8–8.3 ms   | 8.6 ms     |
+| 750 folders, each watched            | 11 ms  | 8.1–17 ms    | 15 ms      |
+| 1,500 folders, no watch              | 15 ms  | 14–21 ms     | 21 ms      |
+| 1,500 folders, each watched          | 34 ms  | 21–45 ms     | 42 ms      |
+| 3,000 folders, no watch              | 33 ms  | 27–39 ms     | 41 ms      |
+| 3,000 folders, each watched          | 61 ms  | 43–79 ms     | 88 ms      |
+| 1,500 folders, one watch             | 21 ms  | 16–27 ms     | 23 ms      |
+| 1,500 folders, one recursive watch   | 20 ms  | 17–25 ms     | 22 ms      |
+| 1,500 folders, 300 recursive watches | 498 ms | 417–625 ms   | 510 ms     |
+| 1,500 folders, each recursive        | 992 ms | 788–1,138 ms | 1,011 ms   |
 
 ## Large modules
 

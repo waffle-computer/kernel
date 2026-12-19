@@ -83,7 +83,12 @@ async function mappedPipe(lanes: RelayLanes): Promise<ReturnType<RelayLanes["pip
 async function siblingLane(lanes: RelayLanes, client: VfsConnection): Promise<KernelLane> {
   const lane = createKernelLane({ client, dispose() {} }, relayLanePreview1(), { sibling: true })
   const install = await lane.fs.relayedEndpoints()
-  install(lane.wasi.descriptors, { wake: lanes.wake, checkActive() {}, interrupted: () => false })
+  install(lane.wasi.descriptors, {
+    wake: lanes.wake,
+    checkActive() {},
+    interrupted: () => false,
+    threaded: true,
+  })
   return lane
 }
 

@@ -37,11 +37,11 @@ import {
   rejectMagicSymlink,
   resolveMutationParent,
   retainAndVerifyRootDirectory,
-  revalidateEntryRootsForDriver,
   stepMountDotDot,
   traverseMountedChildren,
   SyncCaller,
   walkVirtualDirectory,
+  EntryBoundRoots,
   type DriverAttachment,
   type ExistingTarget,
   type MountNode,
@@ -143,6 +143,7 @@ export interface VfsEngineOptions {
   readonly tmpfsBudget?: TmpfsBudget
   readonly locks?: VfsLockManager
   readonly watches?: VfsWatchManager
+  readonly entryBoundRoots?: EntryBoundRoots
 }
 
 /**
@@ -165,7 +166,7 @@ export class VfsEngine {
    */
   private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
-  private readonly entryBoundRoots = new Set<RootedRegistration>()
+  private readonly entryBoundRoots: EntryBoundRoots
   private readonly namespaceListeners = new Set<() => void>()
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
@@ -181,6 +182,7 @@ export class VfsEngine {
     this.tmpfsBudget = options.tmpfsBudget ?? new TmpfsBudget()
     this.locks = options.locks ?? new VfsLockManager()
     this.watches = options.watches ?? new VfsWatchManager()
+    this.entryBoundRoots = options.entryBoundRoots ?? new EntryBoundRoots()
   }
 
   /** Subscribe to every namespace, mount, or file/metadata change for transport cache invalidation. */
@@ -204,6 +206,7 @@ export class VfsEngine {
   private async emitMutationAndInvalidate(
     event: Parameters<VfsWatchManager["emitMutation"]>[0],
   ): Promise<void> {
+    this.entryBoundRoots.noteChange(event)
     this.notifyNamespaceChange()
     await this.watches.emitMutation(event)
   }
@@ -521,7 +524,7 @@ export class VfsEngine {
       ownerToken,
     )
     this.registeredRoots.set(handle, registration)
-    if (anchors) this.entryBoundRoots.add(registration)
+    this.entryBoundRoots.add(registration)
     return handle
   }
 
@@ -971,8 +974,17 @@ export class VfsEngine {
             parentInode,
             name,
           }),
+      }).catch((error: unknown) => {
+        // It may have changed its target before it failed, without reporting that. A volume that
+        // took more than this back says so through `onRollback`.
+        this.entryBoundRoots.noteChange({
+          driver: target.mount.driver,
+          parentInode: target.parent.ino,
+          name: target.leaf,
+        })
+        throw error
       })
-      await this.revalidateEntryBoundRoots(mount.driver)
+      await this.entryBoundRoots.check(mount.driver)
       return result
     })
   }
@@ -987,10 +999,6 @@ export class VfsEngine {
     const reg = this.registeredRoots.get(handle)
     if (!reg) throw new VfsErrnoError(Errno.EINVAL, "Unrecognized rooted filesystem capability")
     return reg
-  }
-
-  private revalidateEntryBoundRoots(driver: FilesystemDriver): Promise<void> {
-    return revalidateEntryRootsForDriver(this.entryBoundRoots, this.mounts, this.watches, driver)
   }
 
   private ofdHost(): OfdHost {
@@ -1011,7 +1019,8 @@ export class VfsEngine {
       runSerializedMutation: (fn) => this.runSerializedMutation(fn),
       emitWatchMutation: (event) => this.emitMutationAndInvalidate(event),
       emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
-      revalidateEntryBoundRoots: (driver) => this.revalidateEntryBoundRoots(driver),
+      checkEntryBoundRoots: (driver) => this.entryBoundRoots.check(driver),
+      forgetRoot: (root) => this.entryBoundRoots.delete(root),
       resolveRegisteredRoot: (handle) => this.resolveRegisteredRoot(handle),
       resolveRooted: async (mountId, rootInode, rawPath, followFinal, absoluteSymlinks, caller) => {
         const mount = this.requireActiveMount(mountId)
@@ -1132,6 +1141,7 @@ export class VfsEngine {
     if (!attachment) {
       const unsubRollback = driver.onRollback?.(() => {
         this.rollbackSeq++
+        this.entryBoundRoots.suspectAll(driver)
       })
       attachment = {
         fsId: `fs-${this.nextFsSeq++}`,

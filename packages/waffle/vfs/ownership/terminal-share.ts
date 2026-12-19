@@ -280,7 +280,6 @@ export class TerminalShare {
   private end(): void {
     if (this.ended) return
     this.ended = true
-    this.reader.releaseLock()
     for (const listener of Array.from(this.listeners)) listener.ended(this)
     this.listeners.clear()
   }

@@ -198,7 +198,7 @@ export function kernelEndpointServer(
   fifoPipes: FifoPipes,
   rootOf: (contextKey: ContextKey) => number | undefined,
   releaseTerminal: (endpointId: number, installer: number) => void,
-  report: (error: unknown) => void,
+  report: (error: unknown, pid?: number) => void,
 ): KernelEndpointServer {
   return {
     rootOf,

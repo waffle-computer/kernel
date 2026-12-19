@@ -434,6 +434,8 @@ describe("a sync of every filesystem", () => {
     driver.relinquish()
     const closing = heard(file.close())
     const synced = sync(SyncCaller.PAGE)
+    // Long enough for a sync that does not wait for the root to answer too early.
+    await Bun.sleep(5)
     disk.failCommits = row.failCommits
     publish()
     expect(await earlier).toBe(row.earlier)

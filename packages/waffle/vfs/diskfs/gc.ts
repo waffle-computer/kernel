@@ -48,7 +48,7 @@ export interface GcMetrics {
   readonly reclamationDisabled: boolean
 }
 
-interface GcPinnedRevision {
+export interface GcPinnedRevision {
   readonly fileBlocksRoot: DiskfsRoots["fileBlocks"]
   readonly pinnedPending: ReadonlyMap<bigint, Uint8Array>
   readonly btree: CowBTree | undefined
@@ -153,19 +153,23 @@ export class PagedMarkSet {
   }
 }
 
-const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
+/** The trees that operations change. Each commit writes the allocator's own ones anew. */
+export const CONTENT_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
   "inodes",
   "openOrphans",
   "dirEntries",
   "fileBlocks",
   "reverseLinks",
-  "extents",
   "receipts",
   "stages",
   "retiringTrees",
+]
+
+export const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = CONTENT_TREE_KEYS.concat(
+  "extents",
   "freeIntervals",
   "reservedIntervals",
-]
+)
 
 async function traceSingleRootSet(
   host: DiskfsGcHost,
