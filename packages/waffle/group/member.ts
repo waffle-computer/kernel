@@ -249,7 +249,7 @@ export function createGroupMember(
 
   const buffer = (): SharedArrayBuffer => reflectApply(memoryBuffer, memory, [])
   const bytes = () => sharedArrayBufferByteLength(buffer())
-  const words = () => new Int32ArrayConstructor(buffer())
+  const wordAt = (addr: number) => new Int32ArrayConstructor(buffer(), addr, 1)
   const checkFatal = hooks.checkFatal ?? hooks.checkActive
   const call = (op: number, a = 0, b = 0, c = 0, d = 0): number[] => {
     hooks.checkActive()
@@ -281,9 +281,9 @@ export function createGroupMember(
     (out >>> 0) % U32_BYTES === 0 && (out >>> 0) + count * U32_BYTES <= bytes()
   /** Writes values[from..from+count) as little-endian u32 at a span already checked. */
   const write = (out: number, values: readonly number[], from: number, count: number): void => {
-    const data = new DataViewConstructor(buffer())
+    const data = new DataViewConstructor(buffer(), out >>> 0, count * U32_BYTES)
     for (let index = 0; index < count; index++)
-      dataViewSetUint32(data, (out >>> 0) + index * U32_BYTES, values[from + index]! >>> 0, true)
+      dataViewSetUint32(data, index * U32_BYTES, values[from + index]! >>> 0, true)
   }
   /** Validates the output span first, so a bad pointer leaves owner state untouched. */
   const answer = (
@@ -333,16 +333,11 @@ export function createGroupMember(
   }
   const nativeWait = (addr: number, width: WaitWidth, expected: number | bigint, ns: bigint) => {
     if (width === WAIT32_BYTES && typeof expected === "number")
-      return atomicsWait(words(), addr / WAIT32_BYTES, expected | 0, hostWaitMs(ns))
+      return atomicsWait(wordAt(addr), 0, expected | 0, hostWaitMs(ns))
     if (typeof expected !== "bigint" || width !== WAIT64_BYTES)
       throw new TypeError("invalid futex expected value")
-    const cells = new BigInt64ArrayConstructor(buffer())
-    return atomicsWait(
-      cells as never,
-      addr / WAIT64_BYTES,
-      asIntN(64, expected) as never,
-      hostWaitMs(ns),
-    )
+    const cell = new BigInt64ArrayConstructor(buffer(), addr, 1)
+    return atomicsWait(cell as never, 0, asIntN(64, expected) as never, hostWaitMs(ns))
   }
 
   /** The oldest still-pending live watch on addr, or -1. A hit watch is never reselected. */
@@ -439,11 +434,7 @@ export function createGroupMember(
       addr >>>= 0
       count >>>= 0
       if (!inBounds(addr, WAIT32_BYTES)) return -GroupErrno.INVAL
-      const woken = atomicsNotify(
-        words(),
-        addr / WAIT32_BYTES,
-        count === 0xffffffff ? Infinity : count,
-      )
+      const woken = atomicsNotify(wordAt(addr), 0, count === 0xffffffff ? Infinity : count)
       const remaining = count === 0xffffffff ? Infinity : count - woken
       return woken + (remaining > 0 ? wakeWatchers(addr, remaining) : 0)
     },
@@ -549,6 +540,6 @@ export function createGroupMember(
     if (!watch) return undefined
     const at = WATCH_HEADER_WORDS + watch.slot * WATCH_SLOT_WORDS
     if (atomicsLoad(table, at + WatchSlot.Pending) !== watch.tag) return true
-    return atomicsLoad(words(), watch.addr / WAIT32_BYTES) !== watch.expected
+    return atomicsLoad(wordAt(watch.addr), 0) !== watch.expected
   }
 }

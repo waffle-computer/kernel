@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { writeResult } from "../../testing/page-runner/result-file.js"
 import { swiftShaderArgs } from "../gpu-browser-qualification.js"
 import { expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import type { BrowserContext } from "playwright"
 import { BrowserRunnerLifecycle, engines } from "../../testing/browser-runner-lifecycle.js"
 import { PlaywrightDriver } from "../../testing/page-runner/playwright-driver.js"
 import { LocalBrowserDriver } from "../../testing/page-runner/local-browser-driver.js"
@@ -25,6 +26,41 @@ test("browser temporary roots are siblings of host scratch under a CI supervisor
     expect(requested).toBe(root)
   } finally {
     await driver.stop()
+    init.mockRestore()
+  }
+})
+
+test("a started driver's browser has read its cookies, which its first request waits for", async () => {
+  const root = join(tmpdir(), "cold-profile-driver")
+  const cookies = Promise.withResolvers<[]>()
+  const asked = Promise.withResolvers<void>()
+  const context = {
+    cookies: () => {
+      asked.resolve()
+      return cookies.promise
+    },
+    pages: () => [fakePlaywrightPage({ on: () => {} })],
+  }
+  const init = spyOn(BrowserRunnerLifecycle.prototype, "init").mockResolvedValue(undefined)
+  const directory = spyOn(BrowserRunnerLifecycle.prototype, "directory").mockResolvedValue(root)
+  const persistent = spyOn(BrowserRunnerLifecycle.prototype, "persistent").mockResolvedValue(
+    context as unknown as BrowserContext,
+  )
+  const driver = new PlaywrightDriver("chromium", `${root}/host`)
+  try {
+    let started = false
+    const starting = driver.start(AbortSignal.timeout(SUBPROCESS_TEST_MS)).then(() => {
+      started = true
+    })
+    await Promise.race([asked.promise, starting])
+    await Bun.sleep(0)
+    expect(started).toBe(false)
+    cookies.resolve([])
+    await starting
+  } finally {
+    await driver.stop()
+    persistent.mockRestore()
+    directory.mockRestore()
     init.mockRestore()
   }
 })

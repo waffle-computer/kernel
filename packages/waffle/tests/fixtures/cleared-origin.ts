@@ -30,11 +30,19 @@ export async function holdFile(
   cleanup.push(() => handle.close())
 }
 
+/** Clears site data under handles that stay open, as one engine does. */
+export type ClearSite = (opfs: FakeOpfsDirectory) => void
+
+export const CLEARS: readonly (readonly [engine: string, clear: ClearSite])[] = [
+  ["Chromium", (opfs) => opfs.clearBucket()],
+  ["WebKit", (opfs) => opfs.clearAndSever()],
+]
+
 /** Clear site data the first time an open meets contention, so the clear lands mid-wait. */
-export function clearOnFirstContention(storage: FakeBrowserStorage): void {
+export function clearOnFirstContention(storage: FakeBrowserStorage, clear: ClearSite): void {
   storage.hooks.contentionError = () => {
     storage.hooks.contentionError = undefined
-    storage.opfs.clearBucket()
+    clear(storage.opfs)
     return undefined
   }
 }
@@ -43,7 +51,10 @@ export function clearOnFirstContention(storage: FakeBrowserStorage): void {
  * Clear site data once the first removal was refused, so the clear lands while that removal waits.
  * The result counts the removals attempted since the clear, or undefined before it.
  */
-export function clearAfterFirstRemoval(storage: FakeBrowserStorage): () => number | undefined {
+export function clearAfterFirstRemoval(
+  storage: FakeBrowserStorage,
+  clear: ClearSite,
+): () => number | undefined {
   let since: number | undefined
   let scheduled = false
   storage.hooks.onRemoveEntry = () => {
@@ -52,7 +63,7 @@ export function clearAfterFirstRemoval(storage: FakeBrowserStorage): () => numbe
     scheduled = true
     setTimeout(() => {
       since = 0
-      storage.opfs.clearBucket()
+      clear(storage.opfs)
     }, 0)
   }
   return () => since

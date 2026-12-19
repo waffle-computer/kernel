@@ -962,6 +962,7 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     const half = TTY_OUTPUT_CAP / 2
     expect(d.takesWhole(TtyRole.SLAVE, half)).toBe(true)
     expect(d.takesWhole(TtyRole.SLAVE, half + 1)).toBe(false)
+    expect(d.slaveWriteRoom).toBe(half)
     expect(d.writeSlave(new Uint8Array(half).fill(0x0a))).toBe(half)
     expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(false)
     readAllMaster(d)
@@ -972,6 +973,7 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     d.setTermiosNow(termios)
     expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP)).toBe(true)
     expect(d.takesWhole(TtyRole.SLAVE, TTY_OUTPUT_CAP + 1)).toBe(false)
+    expect(d.slaveWriteRoom).toBe(TTY_OUTPUT_CAP)
 
     expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP)).toBe(true)
     expect(d.takesWhole(TtyRole.MASTER, TTY_MASTER_INGRESS_CAP + 1)).toBe(false)
@@ -986,5 +988,22 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
     d.onMasterClose()
     expect(d.takesWhole(TtyRole.SLAVE, 1)).toBe(true)
     expect(d.writeSlave(enc.encode("x"))).toBe(-1)
+  })
+
+  test("a slave read never waits only in raw mode with VMIN and VTIME 0", () => {
+    const d = openDiscipline()
+    const neverWaits = (canonical: boolean, vmin: number, vtime: number) => {
+      const termios = d.getTermios()
+      if (canonical) termios.lflag |= TermiosLFlag.ICANON
+      else termios.lflag &= ~TermiosLFlag.ICANON
+      termios.cc[TermiosCC.VMIN] = vmin
+      termios.cc[TermiosCC.VTIME] = vtime
+      d.setTermiosNow(termios)
+      return d.slaveReadsNeverWait
+    }
+    expect(neverWaits(false, 0, 0)).toBe(true)
+    expect(neverWaits(false, 0, 1)).toBe(false)
+    expect(neverWaits(false, 1, 0)).toBe(false)
+    expect(neverWaits(true, 0, 0)).toBe(false)
   })
 })

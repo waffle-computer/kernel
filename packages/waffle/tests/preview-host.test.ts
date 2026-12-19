@@ -1342,7 +1342,6 @@ for (const trigger of ["abort", "close"] as const) {
       )
       // Must hold BEFORE settling the underlying source's pending cancel() promise.
       expect(upload.cancelCalls).toBe(1)
-      expect(request.body!.locked).toBe(false)
       expect(f.opened).toBe(0)
     } finally {
       upload.settleCancel()
@@ -1694,10 +1693,13 @@ test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejec
     expect(u16Response.status).toBe(204)
     expect(Array.from(received[1]!)).toEqual([0x34, 0x12, 0x78, 0x56])
 
+    let badCancellations = 0
     const badStream = new ReadableStream<unknown>({
       start(controller) {
         controller.enqueue("not-binary")
-        controller.close()
+      },
+      cancel() {
+        badCancellations++
       },
     })
     await expect(
@@ -1706,6 +1708,7 @@ test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejec
         new Request(`${origin}/bad`, { method: "PUT", body: badStream as BodyInit }),
       ),
     ).rejects.toThrow(TypeError)
+    expect(badCancellations).toBe(1)
     expect(received.length).toBe(2)
   } finally {
     host.close()

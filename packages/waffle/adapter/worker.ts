@@ -54,7 +54,7 @@ export {
   type Stream,
   type Readiness,
 } from "../core/descriptors.js"
-export { type MemoryViews, memoryViews } from "../core/memory-views.js"
+export { type MemoryViewOptions, type MemoryViews, memoryViews } from "../core/memory-views.js"
 export { shareDirectoryOfd } from "../core/open-file.js"
 export {
   VfsRuntimeClient as FilesystemClient,

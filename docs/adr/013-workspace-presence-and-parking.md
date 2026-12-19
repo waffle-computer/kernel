@@ -203,9 +203,15 @@ has to close its files before a new page writes anything.
   second, it sends itself a last `probe` on the same channel, and starts once that has arrived. The wait shows until the start begins, so the app can ask the user
   to close the site's other tabs for as long as it matters. With
   the mark, such a `here` is ignored: waiting would not save files already written since the clear.
-- A page that ever followed a leader that says `lost` is from before the clear as well, whether the
-  message or the grant of that leader's liveness lock comes first. Its presence ends without a
-  start. A page that never followed that leader is not affected.
+- A leader answers a `probe` at once and then checks its storage. It says `intact` only once it has
+  read every volume and each is still its own. A check that could not read, as while the leader parks,
+  says nothing. A page that ever heard a leader say `intact` and now hears it say `lost` is from before the
+  clear as well, whether the message or the grant of that leader's liveness lock comes first. Its
+  presence ends without a start. Where old and new pages share their locks, as in Firefox and WebKit, a
+  page opened after the clear can follow the old leader for a moment. It never heard `intact`, so it
+  waits for that leader's locks and starts. An old page that followed a leader which lost its storage
+  before its first check starts too, but after a clear that split the locks its runtime cannot see
+  its own Workers, so that start fails and asks for a reload.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
   a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it

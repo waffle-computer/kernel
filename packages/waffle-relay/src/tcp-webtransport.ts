@@ -1,7 +1,7 @@
 import { StreamTransport } from "./tcp-frame-stream.js"
 import { TcpFlow } from "./tcp-flow.js"
 import { clientFlow } from "./tcp-client-flow.js"
-import { ByteChannel, browserResetReason, type ByteStream } from "./tcp-byte-channel.js"
+import { browserResetReason, type ByteChannel, type ByteStream } from "./tcp-byte-channel.js"
 import { cancellable, deadline } from "./tcp-async.js"
 import {
   DRAIN_MS,
@@ -403,7 +403,6 @@ async function readDiscoveryBody(response: Response, signal: AbortSignal): Promi
     }
   } finally {
     void reader.cancel().catch(() => {})
-    reader.releaseLock()
   }
   const bytes = new Uint8Array(length)
   let offset = 0

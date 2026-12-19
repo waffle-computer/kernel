@@ -80,6 +80,7 @@ const describe = () => {
 }
 const dispatcher = {
   hasDispatcher: true,
+  endRequestPending: false,
   dispatchAfterEffect() {
     dispatches++
   },
@@ -90,6 +91,7 @@ const dispatcher = {
       kind: SignalDispatchKind.dispatched,
       handlersRun: Number(signal !== 0),
       restart: false,
+      endsDownload: false,
     }
   },
 }

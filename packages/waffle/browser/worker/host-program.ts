@@ -50,7 +50,7 @@ export function hostProgramContext<R extends RuntimeWorkerRequest>(
   bindMemory(memory)
   enter()
   const buffer = wasmMemoryBuffer(memory)
-  const view = new DataViewConstructor(buffer)
+  const view = new DataViewConstructor(buffer, 0, HOST_PAYLOAD)
   const payload = new Uint8ArrayConstructor(buffer, HOST_PAYLOAD, HOST_PAYLOAD)
   const write = (fd: number, bytes: Uint8Array): number => {
     const length = typedArrayLength(bytes)

@@ -396,7 +396,7 @@ async function kernelVolume(reply: string, workspace: string) {
     retiring: () => false,
     lost() {},
   }
-  const releaseLock = await acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, undefined)
+  const unlockDisk = await acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, undefined)
   const spec: KernelWorkerMountConfig = {
     at: "/",
     type: DriverKind.DISKFS,
@@ -408,10 +408,10 @@ async function kernelVolume(reply: string, workspace: string) {
     create: true,
     spec,
     openSignal: new AbortController().signal,
-    releaseLock,
+    unlockDisk,
     onHandoffWait: undefined,
   })
-  return { opened, releaseLock }
+  return { opened, unlockDisk }
 }
 
 test("a kernel volume releases its lock once the page proves its I/O Worker stopped", async () => {
@@ -432,7 +432,7 @@ test("a kernel volume whose I/O Worker stop is unproven fails its close and keep
   expect((error as VfsErrnoError).errno).toBe(Errno.EIO)
   expect(String(error)).toContain("stop is unproven")
   // Neither the volume nor the mount that opened it, which releases after a failed open, lets go.
-  volume.releaseLock()
+  volume.unlockDisk()
   await settle()
   expect(storage.locks.held(workspaceLockName("kernel-unproven"))).toBe(true)
 })
