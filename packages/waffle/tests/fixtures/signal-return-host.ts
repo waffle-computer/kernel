@@ -1,3 +1,4 @@
+import { packedControl, TaggedCells } from "../../proc/control.js"
 import { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import { outcomeWord } from "../../proc/outcome.js"
 import {
@@ -38,3 +39,32 @@ export function viewOf(signals: SignalTransport): SignalView {
 
 export const dispatcherOf = (view: SignalView) =>
   new SignalDispatcher({ signalView: () => view, checkFatal: () => {} })
+
+const ROW_ID = 7
+/** A hint word that calls back at each step another thread could see or act between. */
+export class WatchedHint extends TaggedCells {
+  beforeClear?: () => void
+  afterClear?: () => void
+  onWritten: () => void = () => {}
+  onLoad: () => void = () => {}
+  constructor() {
+    const cells = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT))
+    cells[0] = packedControl(ROW_ID, 0)
+    super(cells, ROW_ID)
+  }
+  override load(index = 0): number {
+    this.onLoad()
+    return super.load(index)
+  }
+  override compareExchange(index: number, expected: number, replacement: number): number {
+    const before = replacement === 0 ? this.beforeClear : undefined
+    if (before) {
+      this.beforeClear = undefined
+      before()
+    }
+    const previous = super.compareExchange(index, expected, replacement)
+    if (before) this.afterClear?.()
+    this.onWritten()
+    return previous
+  }
+}

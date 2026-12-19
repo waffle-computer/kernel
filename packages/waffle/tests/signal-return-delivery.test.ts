@@ -58,22 +58,23 @@ async function runWords(bytes: Uint8Array<ArrayBuffer>): Promise<number[]> {
   return Array.from(new Int32Array(output.buffer, output.byteOffset, output.byteLength / 4))
 }
 
-for (const thread of Object.values(CallThread)) {
-  describe(`on the ${thread} thread`, () => {
-    let outcomes: readonly CallOutcome[] = []
-    beforeAll(async () => {
-      outcomes = decodeCallCases(await run(await compileCallCases(thread)))
-    }, HANG_CAP_MS)
+function registerCalls(thread: CallThread) {
+  let outcomes: readonly CallOutcome[] = []
+  beforeAll(async () => {
+    outcomes = decodeCallCases(await run(await compileCallCases(thread)))
+  }, HANG_CAP_MS)
+  for (const { name, result } of CALL_CASES) {
+    test(`the handler runs before ${name} returns`, () => {
+      const outcome = outcomes.find((entry) => entry.name === name)!
+      expect(outcome.runs).toBe(1)
+      if (result === undefined) expect(outcome.result).toBeGreaterThanOrEqual(0)
+      else expect(outcome.result).toBe(result)
+    })
+  }
+}
 
-    for (const { name, result } of CALL_CASES) {
-      test(`the handler runs before ${name} returns`, () => {
-        const outcome = outcomes.find((entry) => entry.name === name)!
-        expect(outcome.runs).toBe(1)
-        if (result === undefined) expect(outcome.result).toBeGreaterThanOrEqual(0)
-        else expect(outcome.result).toBe(result)
-      })
-    }
-  })
+for (const thread of Object.values(CallThread)) {
+  describe(`on the ${thread} thread`, () => registerCalls(thread))
 }
 
 test("a signal that arrives during a successful stat runs its handler before stat returns", async () => {

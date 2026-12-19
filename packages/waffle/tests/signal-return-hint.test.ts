@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test"
+import { runInterruptibleImport } from "../core/control/signal-restart.js"
+import { SIGNAL_STATE_WORDS } from "../proc/directory/admission.js"
 import { Wasi } from "../core/index.js"
 import { packedControl, TaggedCells } from "../proc/control.js"
-import type { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
+import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import {
   changeSignalMask,
   clearSignalPendingBit,
+  clearQueuedPendingBit,
+  publishTimerPendingBit,
+  signalPending,
   requestSignal,
   signalBit,
   SignalMaskHow,
@@ -13,33 +18,13 @@ import {
 } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
-import { dispatcherOf, transport, viewOf } from "./fixtures/signal-return-host.js"
+import { dispatcherOf, transport, viewOf, WatchedHint } from "./fixtures/signal-return-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 // The hint that every returning call asks: it may be raised for nothing, but it is never clear
 // while a handler that was already due has not run.
 
 const ROW_ID = 7
-
-/** A hint word that calls back at each step another thread could see or act between. */
-class WatchedHint extends TaggedCells {
-  onWritten: () => void = () => {}
-  onLoad: () => void = () => {}
-  constructor() {
-    const cells = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT))
-    cells[0] = packedControl(ROW_ID, 0)
-    super(cells, ROW_ID)
-  }
-  override load(index = 0): number {
-    this.onLoad()
-    return super.load(index)
-  }
-  override compareExchange(index: number, expected: number, replacement: number): number {
-    const previous = super.compareExchange(index, expected, replacement)
-    this.onWritten()
-    return previous
-  }
-}
 
 /** As the import wrapper does when a call returns. */
 function returnFromCall(dispatcher: SignalDispatcher): void {
@@ -178,4 +163,100 @@ test("a signal that arrives in a runtime_shm call runs its handler before the ca
   const parallelism = wasi.imports(module).runtime_shm!.parallelism as () => number
   expect(parallelism()).toBe(threads)
   expect(ran).toEqual([Signal.SIGINT])
+})
+
+class CountedSignals extends TaggedCells {
+  peeks = 0
+  override peek(index: number): bigint {
+    this.peeks++
+    return super.peek(index)
+  }
+}
+
+test("a completed blocking import with no hint makes one pending scan and one fatal check", () => {
+  const cells = new BigInt64Array(
+    new SharedArrayBuffer(SIGNAL_STATE_WORDS * BigInt64Array.BYTES_PER_ELEMENT),
+  )
+  const signalState = new CountedSignals(cells.fill(packedControl(ROW_ID, 0)), ROW_ID)
+  const view = viewOf(transport({ signalState }))
+  let fatalChecks = 0
+  const dispatcher = new SignalDispatcher({
+    signalView: () => view,
+    checkFatal: () => void fatalChecks++,
+  })
+  dispatcher.bind(() => {
+    throw new Error("no signal was sent")
+  })
+  expect(
+    runInterruptibleImport(
+      dispatcher,
+      () => 1,
+      () => 0,
+    ),
+  ).toBe(1)
+  expect(signalState.peeks).toBe(SIGNAL_STATE_WORDS - 1)
+  expect(fatalChecks).toBe(1)
+  expect(dispatcher.deliveryHinted).toBe(false)
+  expect(signalState.peeks).toBe(SIGNAL_STATE_WORDS - 1)
+})
+
+test("a concurrent timer publication stays visible through another removal", () => {
+  const interrupt = new WatchedHint()
+  const signals = transport({ interrupt })
+  const dispatcher = dispatcherOf(viewOf(signals))
+  dispatcher.bind(() => 0)
+  const { signalState } = signals
+  publishTimerPendingBit(signalState, Signal.SIGINT, interrupt)
+  let observed = false
+  interrupt.beforeClear = () => {
+    publishTimerPendingBit(signalState, Signal.SIGTERM, interrupt)
+    clearSignalPendingBit(signalState, Signal.SIGINT, interrupt)
+    interrupt.onWritten = () => {
+      expect(dispatcher.deliveryHinted).toBe(true)
+      observed = true
+    }
+  }
+  clearQueuedPendingBit(signalState, Signal.SIGINT, interrupt)
+  expect(observed).toBe(true)
+  expect(signalPending(signals)).toBe(true)
+  interrupt.onWritten = () => {}
+  clearQueuedPendingBit(signalState, Signal.SIGTERM, interrupt)
+  dispatcher.dispatchAfterEffect()
+  expect(dispatcher.deliveryHinted).toBe(false)
+})
+
+test("a second retirement cannot clear a reserved hint or hide a second publication", () => {
+  const interrupt = new WatchedHint()
+  const signals = transport({ interrupt })
+  const dispatcher = dispatcherOf(viewOf(signals))
+  const ran = recordRuns(dispatcher, signals)
+  requestSignal(signals, Signal.SIGINT, true)
+  interrupt.beforeClear = () => {
+    expect(interrupt.load()).toBeLessThan(0)
+    requestSignal(signals, Signal.SIGINT, true)
+    clearSignalPendingBit(signals.signalState, Signal.SIGINT, interrupt)
+    requestSignal(signals, Signal.SIGTERM, true)
+  }
+  interrupt.afterClear = () => {
+    returnFromCall(dispatcher)
+    expect(ran).toEqual([Signal.SIGTERM])
+  }
+  clearSignalPendingBit(signals.signalState, Signal.SIGINT, interrupt)
+  returnFromCall(dispatcher)
+  expect(ran).toEqual([Signal.SIGTERM])
+  expect(dispatcher.deliveryHinted).toBe(false)
+})
+
+test("SIGKILL replaces a reserved hint even after another publication", () => {
+  const interrupt = new WatchedHint()
+  const signals = transport({ interrupt })
+  requestSignal(signals, Signal.SIGINT, true)
+  interrupt.beforeClear = () => {
+    expect(interrupt.load()).toBeLessThan(0)
+    requestSignal(signals, Signal.SIGTERM, true)
+    requestSignal(signals, Signal.SIGKILL, true)
+  }
+  clearSignalPendingBit(signals.signalState, Signal.SIGINT, interrupt)
+  expect(interrupt.load()).toBe(Signal.SIGKILL)
+  expect(signalPending(signals)).toBe(true)
 })

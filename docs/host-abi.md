@@ -2282,8 +2282,10 @@ therefore asks guests to stop through the process outcome, which they poll:
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
   block (`SignalTransport.interrupt` in `proc/signals.ts`, outside guest memory), so Wasm guest
-  code cannot read it. A publisher stores the signal number there and notifies it, and a
-  dequeue may clear it. Nonzero means only "something was published, look again": waits
+  code cannot read it. Positive values name a signal. While a thread scans for a replacement
+  hint, the word stays negative. A concurrent publication marks the scan stale even if it
+  publishes the same signal number. Other threads can still dispatch from the pending cells.
+  A nonzero value asks the reader to check again. Waits
   use it to wake, and an executor's JavaScript may read it, or `WorkerExecutor.interruptPending()`,
   to decide when to poll sooner. Only `signal(0, 4)` decides whether to stop.
 - What the guest must do: nothing in Wasm, where the throw is a trap that no `catch_all` catches

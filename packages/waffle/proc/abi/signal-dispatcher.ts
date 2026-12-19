@@ -227,18 +227,13 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     const view = this.options.signalView()
     if (!view) return
     if (!this.pending(view)) {
-      this.retireHint(view.signals)
+      if (this.claim !== SignalClaim.MAIN) return
+      if (!retireSignalHint(view.signals.signalState, view.signals.interrupt)) return
+      this.options.checkFatal()
       // One may have come since the first look, and the caller asks only once.
       if (!this.pending(view)) return
     }
     this.dispatchPendingSignals()
-  }
-
-  /** The process owner keeps a secondary's hint exact, so only the process's can be stale. */
-  private retireHint(signals: SignalTransport): void {
-    if (this.claim !== SignalClaim.MAIN) return
-    retireSignalHint(signals.signalState, signals.interrupt)
-    this.options.checkFatal()
   }
 
   /**

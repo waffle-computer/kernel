@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { ENOENT, ENOSYS, ESRCH, SUCCESS } from "../core/control/errno.js"
+import { afterEach, expect, test } from "bun:test"
+import { EBADF, ENOENT, ENOSYS, ESRCH, SUCCESS } from "../core/control/errno.js"
+import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { Wasi, WasiExit } from "../core/index.js"
 import { CLOCK_MONOTONIC } from "../core/wasi/constants.js"
@@ -8,14 +9,18 @@ import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { observeWorkerWrites } from "../proc/intrinsics/core.js"
 import { SiCode } from "../proc/owner/timer-codec.js"
 import {
+  clearQueuedPendingBit,
   fenceSignalClaims,
+  publishTimerPendingBit,
+  SignalMaskHow,
+  signalPending,
   requestSignal,
   SignalClaim,
   type SignalTransport,
 } from "../proc/signals.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
-import { transport, viewOf } from "./fixtures/signal-return-host.js"
+import { transport, viewOf, WatchedHint } from "./fixtures/signal-return-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 // What happens as a call returns, in order: a program that died or was replaced ends there and runs
@@ -30,6 +35,9 @@ const POLL_JOB = 1
 const EXIT_CODE = 1
 
 const IMPORTS = {
+  signal: "(param i32 i32) (result i32)",
+  signal_mask: "(param i32 i32 i32) (result i32)",
+  getpid: "(result i32)",
   spawn: "(param i32 i32) (result i32)",
   wait_job: "(param i32 i32 i32) (result i32)",
   exec: "(param i32 i32) (result i32)",
@@ -109,10 +117,14 @@ async function image(parts: ImageParts) {
   const lines = Object.entries(IMPORTS).map(
     ([name, type]) => `(import "runtime_proc" "${name}" (func ${type}))`,
   )
+  wasi.bindMemory(memory)
+  lines.push('(import "wasi_snapshot_preview1" "fd_close" (func (param i32) (result i32)))')
   const module = new WebAssembly.Module(
     await compileWat("return-order.wat", `(module ${lines.join("\n")})`),
   )
-  const calls = wasi.imports(module).runtime_proc as unknown as Calls
+  const imports = wasi.imports(module)
+  const calls = imports.runtime_proc as unknown as Calls
+  const close = imports.wasi_snapshot_preview1!.fd_close as (fd: number) => number
   // As libc's dispatch: a handler runs only for a signal it claimed.
   dispatcher.bind(() => {
     if (calls.claim_signal(SIGINFO) <= 0) return 0
@@ -132,7 +144,7 @@ async function image(parts: ImageParts) {
     new DataView(memory.buffer).setBigInt64(DURATION, 1n, true)
     return calls.clock_nanosleep(CLOCK_MONOTONIC, 0, DURATION, 0)
   }
-  return { calls, spawnError, request, sleepSecond }
+  return { calls, close, spawnError, request, sleepSecond }
 }
 
 /** A program that ends while a call of its own is refused, with a handler due. */
@@ -217,37 +229,37 @@ const CALLS: Readonly<Record<string, (calls: Calls, request: Request) => number>
   job_of: (calls) => calls.job_of(0),
 }
 
-for (const { title, start } of ENDINGS) {
-  describe(`${title} runs no handler`, () => {
-    for (const [name, call] of Object.entries(CALLS)) {
-      test(`when ${name} is refused`, async () => {
-        const { parts, end } = start()
-        let runs = 0
-        const refuse = (): never => {
-          asked = true
-          end()
-          throw refused()
-        }
-        let asked = false
-        const { calls, request } = await image({
-          ...parts,
-          service: {
-            requestSpawn: refuse,
-            jobEmpty: refuse,
-            jobOf: refuse,
-            claimQueuedSignal: () => {
-              throw refused()
-            },
-          },
-          handler: () => void runs++,
-        })
-        // The trap that ends a guest for good, which no `catch_all` sees.
-        expect(() => call(calls, request)).toThrow(WebAssembly.RuntimeError)
-        expect(asked).toBe(true)
-        expect(runs).toBe(0)
-      })
-    }
+async function checkRefusal(start: Ending["start"], call: (typeof CALLS)[string]) {
+  const { parts, end } = start()
+  let runs = 0
+  const refuse = (): never => {
+    asked = true
+    end()
+    throw refused()
+  }
+  let asked = false
+  const { calls, request } = await image({
+    ...parts,
+    service: {
+      requestSpawn: refuse,
+      jobEmpty: refuse,
+      jobOf: refuse,
+      claimQueuedSignal: () => {
+        throw refused()
+      },
+    },
+    handler: () => void runs++,
   })
+  // The trap that ends a guest for good, which no `catch_all` sees.
+  expect(() => call(calls, request)).toThrow(WebAssembly.RuntimeError)
+  expect(asked).toBe(true)
+  expect(runs).toBe(0)
+}
+
+for (const { title, start } of ENDINGS) {
+  for (const [name, call] of Object.entries(CALLS)) {
+    test(`${title} runs no handler when ${name} is refused`, () => checkRefusal(start, call))
+  }
 }
 
 test("a live program's refused call runs its handler and keeps its answer", async () => {
@@ -339,37 +351,81 @@ function sleeper(signalClaim: SignalClaim) {
   return { parts, send, time }
 }
 
+function sendOnce(send: () => void): () => void {
+  let sent = false
+  return () => {
+    if (sent) return
+    sent = true
+    send()
+  }
+}
+
 for (const [thread, claim] of [
   ["main", SignalClaim.MAIN],
   ["second", SignalClaim.PROCESS_WIDE],
 ] as const) {
   // The sleep looks for a signal as its time is up, and the call looks once more as it returns. A
   // signal after that second look runs its handler at the next delivery point.
-  describe(`a sleep on the ${thread} thread that ends by itself runs the handler first`, () => {
-    test("when the signal arrives as the time is up", async () => {
-      const { parts, send, time } = sleeper(claim)
-      let runs = 0
-      const { sleepSecond } = await image({
-        ...parts,
-        time: time(send),
-        handler: () => void runs++,
-      })
-      sleepSecond()
-      expect(runs).toBe(1)
+  const title = `a sleep on the ${thread} thread that ends by itself runs the handler first`
+  test(`${title} when the signal arrives as the time is up`, async () => {
+    const { parts, send, time } = sleeper(claim)
+    let runs = 0
+    const { sleepSecond } = await image({
+      ...parts,
+      time: time(send),
+      handler: () => void runs++,
     })
-
-    test("when the signal arrives after the sleep's own last look", async () => {
-      const { parts, send, time } = sleeper(claim)
-      let runs = 0
-      const { sleepSecond } = await image({ ...parts, time: time(), handler: () => void runs++ })
-      let sent = false
-      beforeReturn(() => {
-        if (sent) return
-        sent = true
-        send()
-      })
-      expect(sleepSecond()).toBe(SUCCESS)
-      expect(runs).toBe(1)
-    })
+    sleepSecond()
+    expect(runs).toBe(1)
   })
+
+  test(`${title} when the signal arrives after the sleep's own last look`, async () => {
+    const { parts, send, time } = sleeper(claim)
+    let runs = 0
+    const { sleepSecond } = await image({ ...parts, time: time(), handler: () => void runs++ })
+    beforeReturn(sendOnce(send))
+    expect(sleepSecond()).toBe(SUCCESS)
+    expect(runs).toBe(1)
+  })
+}
+
+type Image = Awaited<ReturnType<typeof image>>
+const RACING_CALLS = {
+  signal_mask: ({ calls }: Image) =>
+    expect(calls.signal_mask(SignalMaskHow.BLOCK, 0, TEXT)).toBe(SUCCESS),
+  getpid: ({ calls }: Image) => expect(calls.getpid()).toBe(PID),
+  fd_close: ({ close }: Image) => expect(close(999)).toBe(EBADF),
+}
+
+async function checkRepublished(call: (guest: Image) => void) {
+  const interrupt = new WatchedHint()
+  const signals = transport({ interrupt })
+  let runs = 0
+  const guest = await image({ signals, handler: () => void runs++ })
+  const { signal } = guest.calls
+  expect(signal(0, RuntimeSignalMode.CRITICAL_ENTER)).toBe(SUCCESS)
+  publishTimerPendingBit(signals.signalState, Signal.SIGINT, interrupt)
+  interrupt.beforeClear = () => {
+    expect(signal(Signal.SIGINT, RuntimeSignalMode.RAISE)).toBe(SUCCESS)
+    expect(runs).toBe(0)
+  }
+  let returned = false
+  interrupt.afterClear = () => {
+    expect(signal(0, RuntimeSignalMode.CRITICAL_EXIT)).toBe(SUCCESS)
+    expect(signalPending(signals)).toBe(true)
+    expect(runs).toBe(0)
+    call(guest)
+    expect(runs).toBe(1)
+    returned = true
+  }
+  clearQueuedPendingBit(signals.signalState, Signal.SIGINT, interrupt)
+  expect(returned).toBe(true)
+  call(guest)
+  expect(runs).toBe(1)
+  expect(signalPending(signals)).toBe(false)
+}
+
+for (const [name, call] of Object.entries(RACING_CALLS)) {
+  test(`${name} delivers a new SIGINT before timer removal can rearm the hint`, () =>
+    checkRepublished(call))
 }

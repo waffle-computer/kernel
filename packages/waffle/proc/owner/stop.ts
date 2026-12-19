@@ -1,11 +1,5 @@
 import { RuntimeSignalFlags, RuntimeSignalMode } from "../../core/control/signal-restart.js"
-import {
-  controlCas,
-  controlCasCommitted,
-  controlLoad,
-  controlNotify,
-  controlStore,
-} from "../control.js"
+import { controlCasCommitted, controlLoad, controlNotify, controlStore } from "../control.js"
 import { NO_SIGCHLD_INFO, RunState, SigchldCode, SigchldFlags } from "../directory/admission.js"
 import {
   directoryGroupMembers,
@@ -37,6 +31,7 @@ import {
   SignalDisposition,
   signalMask,
   STOP_SIGNALS,
+  armSignalHint,
   wakeParkWord,
   SignalAction,
   SignalDispositionOutcome,
@@ -181,7 +176,7 @@ function safeWriteJobStop(root: OwnerRoot, row: DirectoryProcess, word: number):
 function safeNotifyHandled(root: OwnerRoot, row: DirectoryProcess, signal: number): void {
   try {
     if (readOutcome(row.signals.outcome) !== null) return
-    controlCas(row.signals.interrupt, 0, 0, signal)
+    armSignalHint(row.signals.interrupt, signal)
     controlNotify(row.signals.interrupt, 0)
     wakeRootRowParks(root, row.pid)
   } catch (error) {

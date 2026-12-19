@@ -43,7 +43,7 @@ export function runCommand(
     try {
       if (readOutcome(context.outcome) !== null) return true
       const signal = controlLoad(context.interrupt, 0)
-      return signal !== 0 && defaultSignalTerminates(signal)
+      return signal > 0 && defaultSignalTerminates(signal)
     } catch (error) {
       if (isCollectedProcess(error)) return true
       throw error
@@ -141,7 +141,7 @@ async function watchSignals(context: CommandProcessContext, abort: AbortSignal):
         : atomicsWaitAsync(word, 0, Atomics.load(word, 0))
     const outcome = readOutcome(context.outcome)
     const signal = controlLoad(context.interrupt, 0)
-    if (outcome?.kind === ProcessExitKind.SIGNALED || signal)
+    if (outcome?.kind === ProcessExitKind.SIGNALED || signal > 0)
       context.defaultSignal(outcome?.kind === ProcessExitKind.SIGNALED ? outcome.code : signal)
     if (abort.aborted) return
     await waiting.value
