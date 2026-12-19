@@ -77,6 +77,11 @@
           "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
         },
         {
+          "object": "globalThis",
+          "property": "Atomics",
+          "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
+        },
+        {
           "object": "Atomics",
           "property": "wait",
           "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
@@ -165,6 +170,11 @@
           ],
           "no-restricted-properties": [
             "error",
+            {
+              "object": "globalThis",
+              "property": "Atomics",
+              "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
+            },
             {
               "object": "Atomics",
               "property": "wait",

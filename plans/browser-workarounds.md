@@ -92,10 +92,12 @@ while the underlying behavior persists.
   share the threads that help with a collection. A Worker that blocks while its own heap is being
   collected keeps them, because only that Worker can end the collection. The next heap that has to
   collect at once then waits without a limit, and when it is the page's, the page stands still until
-  the Worker wakes. A woken Worker continues its collection when it allocates.
+  the Worker wakes. A woken Worker continues its collection when it allocates. The allocation
+  can leave a collection in progress, so the page can still pause for one step, up to 10 s.
 - **Cost.** An idle Worker wakes every 10 s. A bare `notify` without a change of the word is lost
   when it falls between two sleeps. A program cannot rely on one anyway, because a waiter can miss
-  it just before it falls asleep. The runtime changes the word first or repeats the notify.
+  it just before it falls asleep. The runtime changes the word first, repeats the notify or
+  checks a private close flag before each further step.
 - **Removal check.** Disable the steps on the WebKit versions in use, and let a dozen programs
   sleep for seconds at a time while the page keeps creating Wasm memories. Remove them when the page
   shows no pause as long as a sleep. Bun's engine [has a fix](https://github.com/oven-sh/WebKit/pull/1119).
