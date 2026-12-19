@@ -63,7 +63,7 @@ class FactoryWorker {
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
-  for (const step of cleanup.splice(0).reverse()) step()
+  for (const step of cleanup.splice(0).toReversed()) step()
   jest.useRealTimers()
 })
 
@@ -80,7 +80,7 @@ function fixture() {
     executable: TARGET,
     guest: {
       kind: "declared",
-      memories: [{ kind: "private", initialPages: pages(1), maximumPages: pages(MAX_PAGES) }],
+      memories: [{ kind: "private", origin: "defined", maximumPages: pages(MAX_PAGES) }],
     },
     group: GroupPlan.NONE,
     controls: false,
