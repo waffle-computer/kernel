@@ -9,7 +9,8 @@ const isolated = await isolatedProcess()
 const Atomics = isolated.atomics
 const { controlLoad } = isolated.load<typeof import("../proc/control.js")>("control")
 const { ProcessABI, ProcessSignalExit } = isolated.load<typeof import("../proc/abi.js")>("abi")
-const { claimOutcome, outcomeWord } = isolated.load<typeof import("../proc/outcome.js")>("outcome")
+const { claimOutcome, outcomeWord, readOutcome } =
+  isolated.load<typeof import("../proc/outcome.js")>("outcome")
 const { createSignalState, requestSignal } =
   isolated.load<typeof import("../proc/signals.js")>("signals")
 
@@ -82,20 +83,27 @@ test("runtime_proc.signal(0,4) preserves handled deliveries, dispositions and wa
 
 test("dequeue preserves a publisher racing after wake-hint clear", () => {
   const f = fixture(),
-    exchange = Atomics.exchange
+    compareExchange = Atomics.compareExchange
   let raced = false
-  const hook = spyOn(Atomics, "exchange").mockImplementation(((
+  const hook = spyOn(Atomics, "compareExchange").mockImplementation(((
     word: Int32Array,
     index: number,
+    expected: number,
     value: number,
   ) => {
-    const previous = exchange(word, index, value)
-    if (word === f.signals.interrupt && !raced) {
+    const previous = compareExchange(word, index, expected, value)
+    if (
+      word === f.signals.interrupt &&
+      expected < 0 &&
+      value === 0 &&
+      previous === expected &&
+      !raced
+    ) {
       raced = true
       requestSignal(f.signals, 15)
     }
     return previous
-  }) as typeof Atomics.exchange)
+  }) as typeof Atomics.compareExchange)
   try {
     f.abi.imports.signal!(2, 2)
     f.abi.imports.signal!(15, 2)
@@ -105,6 +113,8 @@ test("dequeue preserves a publisher racing after wake-hint clear", () => {
     expect(controlLoad(f.signals.interrupt, 0)).toBe(15)
     expect(f.abi.imports.interrupted!()).toBe(15)
     expect(controlLoad(f.signals.interrupt, 0)).toBe(0)
+    expect(controlLoad(f.signals.requestedSignal, 0)).toBe(15)
+    expect(readOutcome(f.signals.outcome)).toBeNull()
   } finally {
     hook.mockRestore()
     f.dispose()
@@ -121,7 +131,7 @@ test("rearming a remaining handled signal never overwrites a racing KILL", () =>
     expected: number,
     value: number,
   ) => {
-    if (word === f.signals.interrupt && expected === 0 && value === 15 && !raced) {
+    if (word === f.signals.interrupt && expected < 0 && value === 15 && !raced) {
       raced = true
       requestSignal(f.signals, 9)
     }
@@ -136,6 +146,7 @@ test("rearming a remaining handled signal never overwrites a racing KILL", () =>
     expect(raced).toBe(true)
     expect(controlLoad(f.signals.interrupt, 0)).toBe(9)
     expect(controlLoad(f.signals.requestedSignal, 0)).toBe(9)
+    expect(readOutcome(f.signals.outcome)).toMatchObject({ kind: "signaled", code: 9 })
   } finally {
     hook.mockRestore()
     f.dispose()
