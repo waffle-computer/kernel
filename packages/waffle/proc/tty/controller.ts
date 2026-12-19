@@ -11,6 +11,7 @@ import {
   EPERM,
 } from "../../core/control/errno.ts"
 import {
+  TtyReplies,
   TtyWaiterKind,
   type DrainWaiter,
   type ReadWaiter,
@@ -142,9 +143,11 @@ interface TtyPair {
   masterHolds: number
   slaveHolds: number
   transferHolds: number
+  closingMaster: boolean
   termiosApplied: boolean
   wakingWaiters: boolean
   readonly waiters: TtyWaiter[]
+  readonly replies: TtyReplies
 }
 
 interface EndpointLookup {
@@ -306,9 +309,11 @@ export class TtyController {
       masterHolds: 0,
       slaveHolds: 0,
       transferHolds: 0,
+      closingMaster: false,
       termiosApplied: false,
       wakingWaiters: false,
       waiters: [],
+      replies: new TtyReplies(),
     }
     this.slots[slot] = pair
     this.endpoints.set(masterEndpointId, { pair, role: TtyRole.MASTER })
@@ -668,11 +673,11 @@ export class TtyController {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
       if (!this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) continue
-      if (pair.wakingWaiters) continue
+      // Last master close drives the waiters after SIGCONT and publishes after
+      // discarding unread input. A later continue must publish its own replies.
+      if (pair.wakingWaiters || pair.closingMaster) continue
       this.wakeWaiters(pair)
-      // Last master close sends SIGCONT before discarding unread input.
-      // That close publishes the final hangup state after the discard.
-      if (pair.discipline.masterOpen) this.publish(pair)
+      this.publish(pair)
     }
   }
 
@@ -1039,7 +1044,7 @@ export class TtyController {
       this.detachSessionFromPair(pair)
       pair.discipline.clearAll()
       this.slots[i] = undefined
-      this.publishCleared(i, pair.generation)
+      this.publishCleared(pair)
     }
     this.endpoints.clear()
     this.holds.clear()
@@ -1432,7 +1437,7 @@ export class TtyController {
       const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
       this.deliverDisciplineSignals(pair, signals)
     }
-    waiter.park.complete(0)
+    pair.replies.add(waiter.park, 0)
     return "removed"
   }
 
@@ -1459,7 +1464,7 @@ export class TtyController {
       return "removed"
     }
     this.deliverDisciplineSignals(pair, outcome.signals)
-    waiter.park.complete(outcome.consumed)
+    pair.replies.add(waiter.park, outcome.consumed)
     return "removed"
   }
 
@@ -1487,7 +1492,7 @@ export class TtyController {
     }
     if (outcome.kind === "data") {
       this.deliverDisciplineSignals(pair, outcome.signals)
-      waiter.park.complete(outcome.bytes.byteLength, outcome.bytes)
+      pair.replies.add(waiter.park, outcome.bytes.byteLength, outcome.bytes)
       return "removed"
     }
     waiter.park.complete(-EAGAIN)
@@ -1620,6 +1625,7 @@ export class TtyController {
   private handleMasterLastClose(pair: TtyPair): void {
     pair.openable = false
     pair.pendingHostAttach = false
+    pair.closingMaster = true
     pair.discipline.onMasterClose()
     const prevSid = pair.sid
     const prevFg = pair.foregroundPgid
@@ -1633,6 +1639,7 @@ export class TtyController {
     }
     this.wakeWaiters(pair)
     pair.discipline.discardSlaveInput()
+    pair.closingMaster = false
     this.publish(pair)
   }
 
@@ -1653,7 +1660,7 @@ export class TtyController {
     this.endpoints.delete(pair.masterEndpointId)
     this.endpoints.delete(pair.slaveEndpointId)
     this.slots[pair.slot] = undefined
-    this.publishCleared(pair.slot, pair.generation)
+    this.publishCleared(pair)
   }
 
   private requireHeldEndpoint(holder: number, endpointId: number): EndpointLookup {
@@ -1672,7 +1679,7 @@ export class TtyController {
   }
 
   private publish(pair: TtyPair): void {
-    if (this.slots[pair.slot] !== pair) return
+    if (this.slots[pair.slot] !== pair) return pair.replies.complete()
     const termiosApplied = pair.termiosApplied
     pair.termiosApplied = false
     this.writer.publish(pair.slot, {
@@ -1693,12 +1700,13 @@ export class TtyController {
       masterEndpointId: pair.masterEndpointId,
       slaveEndpointId: pair.slaveEndpointId,
     })
+    pair.replies.complete()
   }
 
-  private publishCleared(slot: number, generation: number): void {
+  private publishCleared(pair: TtyPair): void {
     const dead = { readable: true, writable: false, hangup: true, nbytes: 0 }
-    this.writer.publish(slot, {
-      generation,
+    this.writer.publish(pair.slot, {
+      generation: pair.generation,
       live: false,
       openable: false,
       locked: true,
@@ -1710,5 +1718,6 @@ export class TtyController {
       masterEndpointId: 0,
       slaveEndpointId: 0,
     })
+    pair.replies.complete()
   }
 }
