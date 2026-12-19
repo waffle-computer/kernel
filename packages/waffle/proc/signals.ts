@@ -299,6 +299,15 @@ function releaseHint(state: ControlCells, signal: number, interrupt: ControlCell
   controlCas(interrupt, 0, signal, 0)
   rearmPendingSignal(state, interrupt)
 }
+/**
+ * Clear the hint of a signal that was blocked or discarded after it was published, so that it stops
+ * sending every import to the full check. The caller then looks for a fatal signal, whose outcome is
+ * published before its hint.
+ */
+export function retireSignalHint(state: ControlCells, interrupt: ControlCells): void {
+  const hint = controlLoad(interrupt, 0)
+  if (hint !== 0 && hint !== Signal.SIGKILL) releaseHint(state, hint, interrupt)
+}
 /** What a disposition change does to a pending signal: nothing, a fatal default, or a job stop. */
 export const SignalDispositionOutcome = objectFreeze({
   NONE: "none",

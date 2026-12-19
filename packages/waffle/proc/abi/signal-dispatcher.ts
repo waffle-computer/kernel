@@ -9,8 +9,8 @@ import {
 } from "../../core/control/signal-restart.js"
 import { exitReason } from "../../core/control/guest-exit.js"
 import { forgetHandlerError, recordHandlerError } from "../../core/control/handler-error.js"
-import { workerWrites } from "../intrinsics/core.js"
-import { controlLoad } from "../control.js"
+import { atomicsLoad, Int32ArrayConstructor, workerWrites } from "../intrinsics/core.js"
+import { controlLoad, controlValueWord } from "../control.js"
 import {
   asksToEnd,
   claimedSignalPending,
@@ -18,12 +18,16 @@ import {
   endRequestPending,
   mayHoldPendingSignal,
   SignalClaim,
+  retireSignalHint,
   threadSignalPending,
+  type SignalTransport,
   type SignalView,
 } from "../signals.js"
 
 const MAX_EMPTY_DISPATCH_ITERATIONS = 64
 const NO_SIGNAL = 0
+/** The hint of an image that has no signals to take. */
+const NEVER_HINTED = new Int32ArrayConstructor(1)
 
 interface WaitAttempt {
   readonly sequence: number
@@ -57,6 +61,10 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   private claimedSignal = NO_SIGNAL
   private deferredRestartClass: RestartClassValue | undefined
   private readonly claim: SignalClaim
+  /** The view whose hint imports ask, and the hint word of the signals it last held. */
+  private hintView: SignalView | undefined
+  private hintedSignals: SignalTransport | undefined
+  private hint: Int32Array = NEVER_HINTED
 
   constructor(private readonly options: SignalDispatcherOptions) {
     this.claim = options.signalClaim ?? SignalClaim.MAIN
@@ -67,6 +75,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     const takesSignals = this.claim !== SignalClaim.MEMBER
     this.guestDispatch =
       takesSignals && typeof exportFn === "function" ? (exportFn as () => number) : undefined
+    this.hintView = this.guestDispatch && this.options.signalView()
   }
 
   /** Nonconsuming readiness of the signals this image's handlers take. */
@@ -92,6 +101,20 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   get endRequestPending(): boolean {
     const view = this.options.signalView()
     return view !== undefined && endRequestPending(this.claim, view.signals)
+  }
+
+  get deliveryHinted(): boolean {
+    const view = this.hintView
+    if (view === undefined) return false
+    // A fork child's mode puts its own signals in the view, and the parent's back.
+    if (view.signals !== this.hintedSignals) this.bindHint(view.signals)
+    return atomicsLoad(this.hint, 0) !== 0
+  }
+
+  private bindHint(signals: SignalTransport): void {
+    const word = this.claim === SignalClaim.MAIN ? signals.interrupt : signals.threadSignal
+    this.hint = word ? controlValueWord(word) : NEVER_HINTED
+    this.hintedSignals = signals
   }
 
   get dispatching(): boolean {
@@ -199,8 +222,16 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.options.hasPendingLanding?.()) return
     if (!this.guestDispatch || this.criticalDepth > 0) return
     const view = this.options.signalView()
-    if (!view || !this.pending(view)) return
-    this.dispatchPendingSignals()
+    if (!view) return
+    if (this.pending(view)) this.dispatchPendingSignals()
+    else this.retireHint(view.signals)
+  }
+
+  /** The process owner keeps a secondary's hint exact, so only the process's can be stale. */
+  private retireHint(signals: SignalTransport): void {
+    if (this.claim !== SignalClaim.MAIN) return
+    retireSignalHint(signals.signalState, signals.interrupt)
+    this.options.checkFatal()
   }
 
   /**

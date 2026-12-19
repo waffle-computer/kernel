@@ -1926,8 +1926,8 @@ delivery points:
    `runtime_fs.fd_flock`/`fd_lock`/`sem_wait`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
    owner-backed `runtime_proc.exec_access`, `runtime_proc.exec` before its commit,
    `runtime_proc.spawn` unclaimed cancellation, and
-   `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
-   results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
+   `runtime_net.connect`/`accept4`/`recv`/`send`), and the [return of every system
+   call](#handlers-run-before-a-call-returns).
 2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) on the main image whenever
    `criticalDepth === 0` and no fork landing is pending.
 3. Synchronous unmasking via `signal_mask` (without `NO_DISPATCH`) and self-targeting
@@ -1944,6 +1944,30 @@ delivery points:
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
 and `ppoll`.
+
+#### Handlers run before a call returns
+
+As on Linux, a handler that is due runs before a system call returns to the program, whether the call
+succeeded or failed. So a program that calls `stat` and then tests the flag its handler sets sees a
+signal that arrived during the `stat`. The call keeps its result: nothing is repeated or turned into
+`EINTR`, with or without `SA_RESTART`. The handler runs after the call has written its answer. If the
+handler jumps out with `siglongjmp`, what the call did stays done, so a descriptor it opened stays open.
+
+This holds for the `wasi_snapshot_preview1`, `runtime_fs`, `runtime_proc`, `runtime_net` and
+`runtime_shm` imports, on the main image and on secondaries. The check is one shared load when no signal
+is waiting. Nothing is delivered inside a critical section or while a Phase 1 fork landing is pending.
+These imports do not deliver as they return:
+
+- `signal` (except as point 3 says), `signal_mask` with `NO_DISPATCH`, `claim_signal`,
+  `default_signal` and `interrupted`, which a guest's own dispatch calls around its handlers.
+- `thread_kill` and `thread_exit`, which libc calls while it holds its thread locks.
+- `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
+  `wait_job` in every mode but `CLEANUP`.
+- The fork imports, while the guest's stack is being copied or restored.
+- `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
+  leave a drawing sequence half done.
+- `wasi.thread-spawn`, which libc calls while it holds a lock.
+- `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 
 A supervised memory wait can return a spurious success. The guest rechecks its condition and
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired

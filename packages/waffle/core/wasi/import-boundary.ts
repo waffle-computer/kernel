@@ -12,6 +12,34 @@ import type { DescriptorTable } from "../descriptors.js"
 import type { WasiOptions } from "./constants.js"
 import { importFailureErrno } from "./import-failure.js"
 
+/** The modules whose imports are system calls. A handler that is due runs before one returns. */
+const SYSTEM_CALL_MODULES: ReadonlySet<string> = new Set([
+  WasmImportModule.RuntimeProc,
+  WasmImportModule.RuntimeNet,
+  WasmImportModule.RuntimeShm,
+])
+
+/** `runtime_proc` imports that decide for themselves whether a handler runs before they return. */
+const OWN_DELIVERY: ReadonlySet<string> = new Set([
+  // libc's dispatch calls these around a handler. They report or change signals for it.
+  "claim_signal",
+  "default_signal",
+  "interrupted",
+  "signal_mask",
+  // libc holds its thread locks around both.
+  "thread_exit",
+  "thread_kill",
+  // It delivers first and then writes its diagnostic, which a handler's own spawn would replace.
+  "spawn",
+  // Its cleanup mode runs no handler, and its other modes deliver.
+  "wait_job",
+  // The guest's memory or stack is being copied or restored.
+  WasmForkImport.Begin,
+  WasmForkImport.Exit,
+  WasmForkImport.Reserve,
+  WasmForkImport.Resume,
+])
+
 /** Wraps the imports of one guest image. */
 export class ImportBoundary {
   private inImport = false
@@ -55,6 +83,9 @@ export class ImportBoundary {
           throw exit.leave(error)
         }
       }
+    const signals = this.opts.signalDispatcher
+    const delivers =
+      SYSTEM_CALL_MODULES.has(imp.module) && !(runtimeProc && OWN_DELIVERY.has(imp.name))
     // Supervised waits own their resume gate. Their terminal sentinel must reach
     // the Wasm trap instruction without another, guest-catchable host callback.
     const supervisedWait =
@@ -66,7 +97,9 @@ export class ImportBoundary {
         const result = fn(...args)
         if (supervisedWait) return result
         workerWrites?.checkpoint()
-        return refuse(result)
+        refuse(result)
+        if (delivers && signals?.deliveryHinted) signals.dispatchAfterEffect()
+        return result
       } catch (error) {
         throw exit.leave(error)
       }
@@ -108,6 +141,8 @@ export class ImportBoundary {
       return control ? control.withGrantRights([], () => call(args)) : call(args)
     })
     const checkRefusal = exit.boundary(() => this.opts.checkRefusal?.())
+    const signals = this.opts.signalDispatcher
+    const deliver = exit.boundary(() => signals?.dispatchAfterEffect())
     return (...args: never[]) => {
       exit.enter()
       if (this.opts.guardImport) this.runGuard(name)
@@ -115,6 +150,9 @@ export class ImportBoundary {
       // Errors are positive in Preview 1 and have either sign in runtime_fs. The check also runs
       // for `watch_ready`'s answer 1, which is not an error.
       if (result) checkRefusal()
+      // As on Linux, whatever the result. The call is over, so a handler that jumps out of it
+      // leaves what it did in place, and the handler's own calls borrow none of its grants.
+      if (signals?.deliveryHinted) deliver()
       return result
     }
   }

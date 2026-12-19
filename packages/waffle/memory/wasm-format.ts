@@ -220,6 +220,7 @@ export const WasmImportModule = Object.freeze({
   RuntimeGpu: "runtime_gpu",
   RuntimeNet: "runtime_net",
   RuntimeProc: "runtime_proc",
+  RuntimeShm: "runtime_shm",
   WasiPreview1: "wasi_snapshot_preview1",
 } as const)
 
