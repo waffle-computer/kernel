@@ -1,6 +1,6 @@
 {
   "name": "@waffle-os/relay",
-  "version": "0.0.204",
+  "version": "0.0.205",
   "description": "Authenticated outbound TCP client for the Waffle relay.",
   "license": "MIT",
   "repository": {
@@ -45,6 +45,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "lint": "standards oxlint src",
     "test": "bun test ./tests",
     "build": "bun scripts/build.ts",
     "test:conformance": "bun conformance/run.ts -- bun test --timeout 300000 conformance/meta conformance/rows",

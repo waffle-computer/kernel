@@ -328,6 +328,51 @@ test("a larger read raises an ask the relay has not answered", () => {
   expect(read(reader, 64)).toEqual(numbers(0, 30))
 })
 
+// A read asks the relay for bytes only after it found its delivery empty. The relay can deliver in
+// between. An ask made after that belongs to no waiting read: left behind, it would take the start of
+// the next writes into a delivery of its own size, and a later, larger read would return only that.
+describe("a delivery that arrives while its read gives up", () => {
+  /** A blocked read that asked once meets the relay's turn at `step`, then takes the delivery. */
+  function readAgainst(step: number) {
+    const { pipe, readers, writer } = relayed()
+    const reader = realms.first.adopt(readers[0])
+    expect(read(reader, 64)).toBe(AGAIN)
+    writer.tryWrite([bytes(0, 10)])
+    writer.tryWrite([bytes(10, 20)])
+    let reached = false
+    const act = (n: number) => {
+      if (n !== step) return
+      reached = true
+      pipe.pumpRelay()
+    }
+    let got = eachStep(realms.first, act, () => read(reader, 64))
+    // The relay's own wake lets the read go on before the relay looks again.
+    if (got === AGAIN && reached) got = read(reader, 64)
+    if (!reached) pipe.pumpRelay()
+    expect(reached ? got : read(reader, 64)).toEqual(numbers(0, 30))
+    return { pipe, reader, writer, reached }
+  }
+  function writeOnes(writer: PipeEndpoint, count: number): void {
+    for (let at = 0; at < count; at++) expect(writer.tryWrite([bytes(at, 1)])).toBe(1)
+  }
+
+  for (const ended of [false, true])
+    test(`it leaves no ask behind, with the writer ${ended ? "closed" : "open"}`, () => {
+      for (let step = 1, reached = true; reached; step++) {
+        const after = readAgainst(step)
+        reached = after.reached
+        const { pipe, reader, writer } = after
+        pipe.pumpRelay()
+        writeOnes(writer, 300)
+        if (ended) writer.close()
+        pipe.pumpRelay()
+        expect(read(reader, 512)).toBe(AGAIN)
+        pipe.pumpRelay()
+        expect(read(reader, 512)).toEqual(numbers(0, 300))
+      }
+    })
+})
+
 describe("a relay pipe after its last writer closed", () => {
   test("a delivery made for a smaller read is swapped for a full one", () => {
     const { pipe, readers, writer } = relayed()

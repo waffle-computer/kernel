@@ -358,11 +358,6 @@ async function readBoundedResponse(
     }
   } finally {
     signal.removeEventListener("abort", cancelOnce)
-    try {
-      reader.releaseLock()
-    } catch {
-      // Lock may already be released if cancel settled concurrently.
-    }
   }
   if (signal.aborted || monotonicNow() >= deadline) return undefined
   if (expectedBytes !== undefined && total !== expectedBytes) return undefined

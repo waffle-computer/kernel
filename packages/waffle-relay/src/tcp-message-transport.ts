@@ -10,6 +10,12 @@ import type { FrameTransport, TcpFlow, CleanupBudget } from "./tcp-flow.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
 import type { ResetCode } from "./tcp-byte-channel.js"
 
+function encodeMessage(frame: TcpFrame): Uint8Array<ArrayBuffer> {
+  if (frame.kind === "data") return frameData(frame.bytes)
+  if (frame.kind === "credit") return frameCredit(frame.bytes)
+  return Uint8Array.of(1)
+}
+
 export class MessageTransport implements FrameTransport {
   readonly kind = "websocket"
   readonly closed = Promise.withResolvers<void>()
@@ -39,12 +45,7 @@ export class MessageTransport implements FrameTransport {
     this.flow = flow
   }
   async write(frame: TcpFrame, handoff: () => void): Promise<void> {
-    const bytes =
-      frame.kind === "data"
-        ? frameData(frame.bytes)
-        : frame.kind === "credit"
-          ? frameCredit(frame.bytes)
-          : Uint8Array.of(1)
+    const bytes = encodeMessage(frame)
     handoff()
     await this.ws.send(bytes)
   }

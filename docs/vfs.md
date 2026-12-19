@@ -18,7 +18,8 @@ synchronous access handles across volumes.
 | `onStateChange` | Called with `{ status, error?, lockGrantedAt? }`  | None                 |
 
 `"memory"` mounts a tmpfs root that disappears with the runtime. `"opfs"` mounts a persistent
-diskfs root, which stores file data in extents under `<OPFS root>/waffle-disks/<name>/`. If OPFS
+diskfs root, which stores file data in extents in an OPFS directory of its own (see
+[Where the files are](storage.md#where-the-files-are)). If OPFS
 or Web Locks are unavailable or denied, startup fails with `StorageUnavailableError`
 (`STORAGE_UNAVAILABLE`) instead of falling back. Contradictory settings (such as `storage: "memory"`
 with a `diskfs` mount, or `storage: "opfs"` with only `tmpfs` mounts) fail with `VfsError` code
@@ -152,8 +153,7 @@ Web Lock on the workspace before mounting it. With `onBusy: "error"`, a held loc
 with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`, startup waits until the owner
 releases it.
 
-A mount checks the two-slot OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`)
-before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
+A mount checks the two-slot OPFS workspace catalog before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
 catalog never issued, or one whose removal has already been recorded, fails with `ENOENT` straight
 away under either `onBusy` setting. A named root outside the catalog is still formatted on first
 open. A removal that lands while the mount waits for the lock is caught by the second check, so
@@ -218,7 +218,7 @@ file. After startup the wait is silent, and running out fails that I/O with `EIO
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
 error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
 fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
-for a site whose OPFS stays broken until the browser restarts.
+for a site whose OPFS stays broken until its data is cleared again.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first or parks its hidden page (see
@@ -275,13 +275,14 @@ can arrive first. The request names the fs context that installed the end, and t
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
 installer of the root it was attached for. It checks each map the kernel asks for, and the
 kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. A pipe whose notice can no longer arrive
-is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
-reported. The process's last close of an end, from any lane, releases the reference: the
-closing lane releases it itself when it installed the end and no operation is still using it, and
-the kernel releases it otherwise, once those operations finish. A closing lane that goes away before
-it reads the reply leaves the release to the kernel. A process with one lane makes no extra
-request, and the kernel never maps its pipes.
+the next end that names the pipe asks again. While a process runs on after one of its threads
+returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
+seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
+fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
+any lane, releases the reference: the closing lane releases it itself when it installed the end and
+no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
+with one lane makes no extra request, and the kernel never maps its pipes.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues

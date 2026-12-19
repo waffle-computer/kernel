@@ -1,64 +1,34 @@
-import { resolve } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import { closeWithinLimit } from "./browser-close.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
-import {
-  BrowserRunnerLifecycle,
-  browserBundle,
-  engines,
-} from "../testing/browser-runner-lifecycle.js"
+import { BrowserRunnerLifecycle, engines } from "../testing/browser-runner-lifecycle.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
+import {
+  assert,
+  assertFollows,
+  assertOutdated,
+  electedLeader,
+  joinNamed,
+  openReadyPage,
+  type PageHandle,
+  read,
+  ROLE_CAP_MS,
+  servePresencePages,
+  snapshot,
+  waitFor,
+  waitForModule,
+  waitForSettled,
+  write,
+} from "./fixtures/presence-browser-pages.js"
 import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
-import type {
-  MirrorSnapshot,
-  PresencePageApi,
-  PresenceSnapshot,
-} from "./workspace-presence-browser.js"
+import type { MirrorSnapshot } from "./workspace-presence-browser.js"
 
 type EngineName = keyof typeof engines
-
-interface PageHandle {
-  readonly __waffleWorkspacePresence: PresencePageApi
-}
-
-const PAGE_HTML =
-  '<!doctype html><meta charset="utf-8"><script type="module" src="/presence-cases.js"></script>'
-/** Hang cap for a role change; the follower's failover includes the storage handoff budget. */
-const ROLE_CAP_MS = 45_000
-
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message)
-}
-
-async function waitForModule(page: Page): Promise<Page> {
-  for (let attempt = 0; attempt < 500; attempt++) {
-    const ready = await page.evaluate(() =>
-      Boolean((globalThis as unknown as Partial<PageHandle>).__waffleWorkspacePresence),
-    )
-    if (ready) return page
-    await page.waitForTimeout(10)
-  }
-  throw new Error("Timed out waiting for workspace-presence-browser module")
-}
-
-async function openReadyPage(context: BrowserContext, origin: string): Promise<Page> {
-  const page = await context.newPage()
-  await navigateTestPage(page, origin)
-  return waitForModule(page)
-}
 
 function join(page: Page, id: string): Promise<void> {
   return page.evaluate(
     (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.join(target),
     id,
-  )
-}
-
-/** Join the workspace of a named persistent root, which needs no catalog row to outlive a clear. */
-function joinNamed(page: Page, name: string): Promise<void> {
-  return page.evaluate(
-    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.joinNamed(target),
-    name,
   )
 }
 
@@ -80,35 +50,6 @@ async function createFreeWorkspace(page: Page, name: string): Promise<string> {
     [id, ROLE_CAP_MS] as const,
   )
   return id
-}
-
-function waitForSettled(page: Page, role: PresenceRole): Promise<PresenceSnapshot> {
-  return page.evaluate(
-    ([target, cap]) =>
-      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.waitForSettled(target, cap),
-    [role, ROLE_CAP_MS] as const,
-  )
-}
-
-function snapshot(page: Page): Promise<PresenceSnapshot> {
-  return page.evaluate(() =>
-    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.snapshot(),
-  )
-}
-
-function write(page: Page, path: string, text: string): Promise<void> {
-  return page.evaluate(
-    ([target, content]) =>
-      (globalThis as unknown as PageHandle).__waffleWorkspacePresence.write(target, content),
-    [path, text] as const,
-  )
-}
-
-function read(page: Page, path: string): Promise<string> {
-  return page.evaluate(
-    (target) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.read(target),
-    path,
-  )
 }
 
 function createWorkspace(page: Page, name: string): Promise<string> {
@@ -146,34 +87,6 @@ function pauseMirror(page: Page, paused: boolean): Promise<void> {
     if (pause) api.pauseMirror()
     else api.resumeMirror()
   }, paused)
-}
-
-/** Poll `read` until `done` holds for its value, or fail with `what` after the role cap. */
-async function waitFor<T>(
-  page: Page,
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  what: string,
-): Promise<T> {
-  const deadline = performance.now() + ROLE_CAP_MS
-  let value = await read()
-  while (!done(value)) {
-    if (performance.now() > deadline)
-      throw new Error(`Timed out waiting until ${what}: ${JSON.stringify(value)}`)
-    await page.waitForTimeout(20)
-    value = await read()
-  }
-  return value
-}
-
-/** `follower` follows `leader`'s ready runtime, so it waits on nothing. */
-function assertFollows(follower: PresenceSnapshot, leader: PresenceSnapshot, what: string): void {
-  assert(
-    follower.state.role === PresenceRole.Follower &&
-      follower.state.wait === undefined &&
-      follower.state.leaderId === leader.state.leaderId,
-    `${what}: expected to follow ${leader.state.leaderId}, saw ${JSON.stringify(follower.state)}`,
-  )
 }
 
 /**
@@ -383,32 +296,6 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
     await closeWithinLimit(first)
     await closeWithinLimit(second)
   }
-}
-
-/** Wait until one of `pages` leads and the others follow it, and answer the leader. */
-async function electedLeader(pages: readonly Page[]): Promise<Page> {
-  const [first] = pages
-  assert(first, "No page to lead")
-  const states = await waitFor(
-    first,
-    () => Promise.all(pages.map(snapshot)),
-    (seen) => seen.some(({ state }) => state.role === PresenceRole.Leader),
-    "one of the pages leads",
-  )
-  const leader = pages[states.findIndex(({ state }) => state.role === PresenceRole.Leader)]!
-  const led = await waitForSettled(leader, PresenceRole.Leader)
-  for (const page of pages)
-    if (page !== leader)
-      assertFollows(await waitForSettled(page, PresenceRole.Follower), led, "the other new page")
-  return leader
-}
-
-async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {
-  const ended = await waitForSettled(page, PresenceRole.Ended)
-  assert(
-    ended.error?.includes("Reload the page") && ended.starts === starts,
-    `${what} did not end for a reload: ${JSON.stringify(ended)}`,
-  )
 }
 
 /** Wait until `page` has seen `wait`, which shows it heard a page its locks do not show. */
@@ -727,16 +614,7 @@ async function main(args: readonly string[]): Promise<void> {
   const lifecycle = new BrowserRunnerLifecycle()
   try {
     await lifecycle.init()
-    const origin = lifecycle.serve({
-      "/": PAGE_HTML,
-      "/presence-cases.js": await browserBundle(
-        resolve(import.meta.dir, "workspace-presence-browser.ts"),
-      ),
-      "/fs-worker.js": await browserBundle(resolve(import.meta.dir, "../browser/fs-worker.ts")),
-      "/browser/opfs-io-worker.ts": await browserBundle(
-        resolve(import.meta.dir, "../browser/opfs-io-worker.ts"),
-      ),
-    })
+    const origin = await servePresencePages(lifecycle)
     for (const engine of selected) {
       await runBrowser(lifecycle, origin, engine)
     }

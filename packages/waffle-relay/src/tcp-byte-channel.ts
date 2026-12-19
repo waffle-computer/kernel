@@ -75,6 +75,7 @@ export class ByteChannel {
   }
   reset(code: ResetCode): Promise<void> {
     if (this.cancellation) return this.cancellation
+    this.rest = undefined
     const cancelling = this.reader.cancel(this.resetReason(code))
     const aborting = this.writer.abort(this.resetReason(code))
     this.abortHandoff = (this.lastOperation ?? aborting).then(ignore, ignore)
@@ -86,11 +87,6 @@ export class ByteChannel {
   private track(operation: Promise<void>): Promise<void> {
     this.lastOperation = operation
     return operation
-  }
-  release(): void {
-    this.reader.releaseLock()
-    this.writer.releaseLock()
-    this.rest = undefined
   }
 }
 

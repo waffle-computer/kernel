@@ -3,9 +3,9 @@
 Every page runtime records its shared backing in one page-wide reservation ledger. The default policy records each holder without enforcing a page-wide budget. Individual allocations remain subject to runtime and browser limits. Startup does not probe, read `navigator`, create a measurement Worker or await classification.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
+import { createRuntime } from "@waffle-os/runtime"
 
-const runtime = createRuntime();
+const runtime = createRuntime()
 ```
 
 ## Size for Safari
@@ -31,11 +31,11 @@ The full admitted maximum is charged before construction. A bounded runtime refu
 
 Give every typed array and `DataView` over a growable buffer an explicit length (the one exception is below), and make a new one when it has to reach further. A view made without a length follows the buffer's length, and JavaScriptCore, the engine of Safari and Bun, handles such a view unsafely: its optimizing compiler, on its own thread, changes the buffer's reference count without a lock. The count can end up too low, and the engine then frees a buffer that is still in use. In Bun 1.4.4 this crashed the whole process after thousands of system calls.
 
-| Buffer                                              | Safe view in JavaScriptCore                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------- |
-| Fixed length, shared or private                     | Any                                                               |
-| Growable and shared                                 | With an explicit length                                           |
-| Private `WebAssembly.Memory` after `toResizableBuffer()` | None: a view with an explicit length crashes as well         |
+| Buffer                                                   | Safe view in JavaScriptCore                          |
+| -------------------------------------------------------- | ---------------------------------------------------- |
+| Fixed length, shared or private                          | Any                                                  |
+| Growable and shared                                      | With an explicit length                              |
+| Private `WebAssembly.Memory` after `toResizableBuffer()` | None: a view with an explicit length crashes as well |
 
 For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)` in `packages/waffle/core/memory-views.ts` at each use, and do not keep what they return across a guest callback or a wait:
 
@@ -73,14 +73,14 @@ shows the sizes involved.
 An application that knows its capacity passes an issued declaration:
 
 ```ts
-import { bytes, createRuntime, declareSharedMemoryPlatform } from "@waffle-os/runtime";
+import { bytes, createRuntime, declareSharedMemoryPlatform } from "@waffle-os/runtime"
 
 const sharedMemory = declareSharedMemoryPlatform({
   kind: "bounded",
   budgetBytes: bytes(3_221_225_472),
   counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
-});
-const runtime = createRuntime({ sharedMemory });
+})
+const runtime = createRuntime({ sharedMemory })
 ```
 
 The application asserts the capacity; Waffle does not measure it. The factory requires a positive safe-integer budget and three boolean counted kinds, and throws `TypeError` otherwise. It freezes its result. `declareSharedMemoryPlatform({ kind: "unbounded" })` declares the unbounded policy explicitly.
@@ -105,7 +105,15 @@ Each bounded runtime's filesystem also reserves one fixed 8-byte control for [`/
 
 The interrupt loader and link-plan loader record memory declarations from the bytes they compile. For cooperative modules you compile yourself, call `declareModuleMemory(module, source)` before launch. This is trusted embedder data on the page, not something a guest can call. A bounded runtime refuses undeclared modules.
 
-`SharedMemoryAdmissionError` extends `ProcessError`, with errno 48 and code `ENOMEM`; process startup reports `start-failed` with `ENOMEM`. A counted native `RangeError` refunds the failed construction, records a contradiction and lowers the effective page cap to at most the remaining charges. Backing a disposed runtime returned that the engine has not collected yet counts toward that cap, because it still occupies the engine; once collected, its bytes are available again below the cap. A failure for an uncounted kind returns `kind: "uncounted-platform"` without changing the cap, debt or history.
+`SharedMemoryAdmissionError` extends `ProcessError`, with errno 48 and code `ENOMEM`; process startup reports `start-failed` with `ENOMEM`. A counted native `RangeError` refunds the failed construction, records a contradiction and lowers the effective page cap to at most the remaining charges. Backing that no longer counts but that the engine has not collected yet counts toward that cap, because it still occupies the engine; once collected, its bytes are available again below the cap. A failure for an uncounted kind returns `kind: "uncounted-platform"` without changing the cap, debt or history.
+
+### Memory of finished programs
+
+A finished program's shared memory stays charged until the engine collects it. An engine with nothing to do may not collect for minutes, so a bounded page that starts one program after another can reach its budget with memory no program uses. When a new charge doesn't fit, the ledger therefore stops counting such memories, oldest first and only as many as the charge needs. Nothing waits, so `fork` and `posix_spawn` get the room too, and a charge that still doesn't fit is refused at once and changes nothing.
+
+Only memory that provably no one can read or write again may stop counting: every Worker that received it physically stopped, every other mapper such as `waffle-fs` confirmed it let go, no embedder got it, and the page dropped its own handles. Memory without that proof stays debt.
+
+The engine can still hold those bytes. Chromium, Firefox and WebKit collect and retry by themselves when they can't reserve a shared memory, but not because a page holds many touched pages. So at most half the budget may be uncounted and uncollected at once, backing of disposed runtimes included. At that limit a start is refused until the engine collects. Chromium sees only the few pages a memory starts with, not what its program touched, so it may never collect by itself before the limit. Once half the limit is uncollected, the page therefore asks Chromium for one `ArrayBuffer` larger than its allocator ever grants. Chromium reserves nothing and collects before it refuses. The request runs after the start that needed it and blocks the page while Chromium collects: 38 to 119 ms in a test that freed about 900 MiB each time, and longer with millions of live objects. It repeats after as many bytes again stopped counting, or when a start is refused that would fit once the engine collected every finished memory, but only if memory was collected since the last request. A page without a budget never asks, nor does any other engine. `uncollectedBytes` in the snapshot and in the refusal reports these bytes; they are not part of `reservedBytes` or `awaitingReleaseBytes`, and a late receipt returns nothing a second time.
 
 ## Pools, physical stops and quotas
 
@@ -114,6 +122,10 @@ A ticket that creates a memory group reserves its construction headroom but neve
 Guest-memory charges return only after successful physical Worker termination and cleanup. Signals, logical exit and filesystem quiescence do not return them. Failed physical stops remain charged debt.
 
 Each bounded Worker claims bytes from its control quota before constructing a control or pipe buffer. A process image's main and thread images share one quota, as Linux charges resource limits per thread group: the first image admitted for a shared guest backing opens it, and every later image of that backing draws on it without charging a quota of its own. Exec and fork give the new image generation its own quota. The backing's safety fence settles it: the images fence once every image stopped, or the no-agent fence of a launch no Worker ran. Neither a thread's exit nor an aborted thread launch returns anything. Settlement returns unused quota only. Consumed bytes stay as page-lifetime debt, because transferred endpoints can outlive their creator. When the fence cannot prove every image stopped, the whole shared quota stays as debt. Any other bounded Worker settles its own quota at its physical stop.
+
+A running program uses the buffer of a pipe it closed for its next pipe, so a shell that opens pipes for hours stays within its quota. No charge is returned: the memory stays allocated. Each Worker keeps its own list of the pipe buffers it made. A word in the buffer's header says which of its pipes the buffer serves and whether the page has returned it. The page returns it once every end of the pipe is closed, the page, the process owner and the filesystem kernel have dropped it, and every Worker that could still be moving bytes on it has proven its stop. Those are the Workers of each process that had already ended, and of each live process that was started with an end of the pipe: such a process moves bytes without asking the kernel, so another of its threads can close the descriptor during a transfer. The program that made the pipe needs no proof, because the thread that reuses the buffer is the one that would move the bytes. Every other thread holds the kernel's pin on a descriptor while it transfers bytes, and a pipe cannot close under a pin. A stop that proves nothing keeps the root's later pipes from being used again. Reuse advances every ring's incarnation, so an endpoint of the old pipe is refused, and clears the page tables, so its bytes can't be read.
+
+Under a budget the list holds every pipe buffer the Worker made. When the quota refuses a new one and a pipe of the Worker is closed but not returned yet, `pipe()` waits up to 5 seconds for the page before it fails with `ENOMEM`. It does not wait for a pipe that a process which runs on was started with, or that a Worker whose stop is unproven could reach: the page marks such a buffer as held, because nothing says when it comes back. Without a budget the list holds at most 16, because a closed pipe can then also be collected. The four 4-byte cells of the pipe's first two ends go with its buffer: each end's lifetime word names its pipe, so an endpoint of the old pipe closes nothing of the new one. A child that inherits an end still gets a lifetime cell of its own, charged to the root.
 
 The filesystem kernel maps a pipe's existing buffers, and allocates none, only while it relays an end of the pipe to a lane in another Worker or releases a lane's reference to one. Those buffers include the pipe's root directory wake word and the root's growable pipe registry, so the kernel counts as one more mapper of that root's process directory: a command root's directory and registry are refunded only once the kernel also reports it unmapped the root's pipes, or its exit is proven. The kernel also maps every root's process directory read-only for `/proc` while the root is adopted, and counts as a mapper of it until it acknowledges dropping that mapping or its exit is proven. An unproven kernel exit keeps them charged.
 
@@ -125,7 +137,7 @@ Root adoption constructs the charged pipe registry and publishes it into `transp
 
 ## Inspect the page
 
-`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing.
+`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes, bytes that stopped counting before collection, and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing.
 
 ### Filesystem connections
 
