@@ -431,12 +431,11 @@ export class TtyDiscipline {
 
   private readSlaveRaw(maxBytes: number, timerExpired: boolean, nonBlock: boolean): TtyReadOutcome {
     const vmin = this.vmin
-    const vtime = this.vtime
     const target = Math.min(maxBytes, vmin)
 
     if (this.readableBytes === 0) {
-      if (nonBlock) return { kind: "would-block" }
-      if ((vmin === 0 && vtime === 0) || (vmin === 0 && timerExpired)) {
+      // Also without blocking, as in Linux's n_tty_read: `EAGAIN` is only for a read that would wait.
+      if (this.slaveReadsNeverWait || (vmin === 0 && timerExpired)) {
         return { kind: "data", bytes: EMPTY_BYTES, signals: [] }
       }
       return { kind: "would-block" }

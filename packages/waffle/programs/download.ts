@@ -52,7 +52,6 @@ async function readBytes(
   } finally {
     signal?.removeEventListener("abort", abort)
     await cancellation
-    await discard(() => reader.releaseLock())
   }
 }
 

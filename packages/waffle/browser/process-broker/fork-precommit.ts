@@ -1,7 +1,6 @@
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import { FilesystemError } from "../../core/filesystem.js"
-import { EXEC_COMPLETION_BYTES, publishExecCompletion } from "../../proc/exec.js"
-import { isSharedArrayBuffer } from "../../proc/intrinsics/host.js"
+import { execCompletion, publishExecCompletion } from "../../proc/exec.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { OWNER_MAX_REQUEST_ID } from "../../proc/owner/lane.js"
 import {
@@ -90,9 +89,8 @@ function publishAndWake(
   result: number,
   error?: unknown,
 ): void {
-  if (isSharedArrayBuffer(completion) && completion.byteLength === EXEC_COMPLETION_BYTES) {
-    publishExecCompletion(completion, result, error)
-  }
+  const published = execCompletion(completion)
+  if (published) publishExecCompletion(published, result, error)
   wakeWorkerProcess(transport)
 }
 
@@ -378,8 +376,7 @@ export class ForkPrecommitCache {
       typeof message.executable === "string" &&
       typeof message.cwd === "string" &&
       Array.isArray(message.argv) &&
-      isSharedArrayBuffer(message.completion) &&
-      message.completion.byteLength === EXEC_COMPLETION_BYTES
+      execCompletion(message.completion) !== undefined
     )
   }
 

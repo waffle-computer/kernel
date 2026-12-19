@@ -85,7 +85,6 @@ export class StreamTransport implements FrameTransport {
   finish(): Promise<void> {
     this.closing ??= Promise.all([this.channel.close(), this.inputEnded.promise]).then(() => {
       this.finished = true
-      this.channel.release()
     })
     return this.closing
   }
@@ -100,7 +99,6 @@ export class StreamTransport implements FrameTransport {
   private async cancel(resetting: Promise<void>): Promise<void> {
     if (this.sessionClosed) await Promise.race([resetting, this.sessionClosed.catch(() => {})])
     else await resetting
-    this.channel.release()
   }
   async readFrames(flow: TcpFlow): Promise<void> {
     const decoder = new StreamFrameDecoder(flow)

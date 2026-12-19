@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { EAGAIN } from "../core/control/errno.js"
+import { EAGAIN, EBADF } from "../core/control/errno.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import {
   createOwnerTtyTransport,
@@ -163,6 +163,31 @@ test(
       a.wasi.descriptors.close(master)
       await owner.settled()
       expect(asks(slave, TTY_WRITE_MAX_BYTES)).toBe(1)
+    }),
+  TEST_CAP_MS,
+)
+
+test(
+  "a ready call on a terminal that is gone asks the process owner, which fails it",
+  () =>
+    withTtyLanes(async ({ a, openPty, owner, terminals }) => {
+      const { master, slave, slot } = openPty()
+      let asked = 0
+      const transport = createOwnerTtyTransport(terminals, () => {
+        asked++
+        return { result: -EBADF, payload: new Uint8Array() }
+      })
+      const ends = [master, slave].map((fd) => transport.wrapEndpoint(terminalEnd(a, fd), 0))
+      a.wasi.descriptors.close(slave)
+      a.wasi.descriptors.close(master)
+      await owner.settled()
+      expect(terminals.readSlot(slot).live).toBe(false)
+      for (const end of ends) {
+        asked = 0
+        expect(end.readReady([new Uint8Array(1)])).toBe(-EBADF)
+        expect(end.writeWhole([new Uint8Array(TTY_WRITE_MAX_BYTES)])).toBe(-EBADF)
+        expect(asked).toBe(2)
+      }
     }),
   TEST_CAP_MS,
 )

@@ -56,12 +56,15 @@ export const SIGSET_BYTES = 8
  * - `NOINTR`: always restart after handler execution.
  * - `NOHAND`: never restart if any user handler executed (`poll`, `sigsuspend`, `connect`, timed sockets).
  * - `RESTARTBLOCK`: never restart via `SA_RESTART` if any user handler executed (`clock_nanosleep`).
+ * - `DOWNLOAD`: restart unless the handlers that ran end a download wait (`endsDownload`). Linux has
+ *   no such class: there a file is on a disk, whose waits only a fatal signal ends.
  */
 export const RestartClass = freeze({
   SYS: 1,
   NOINTR: 2,
   NOHAND: 3,
   RESTARTBLOCK: 4,
+  DOWNLOAD: 5,
 } as const)
 
 export type RestartClassValue = (typeof RestartClass)[keyof typeof RestartClass]
@@ -98,6 +101,12 @@ export type SignalDispatchResult =
        * taken meets the interrupted call, so it alone decides whether that call restarts.
        */
       readonly restart: boolean
+      /**
+       * Whether the program wants out of a wait for a file that is still downloading: a handler
+       * without `SA_RESTART` took a signal that asks the program to end, or a cancel can act. Every
+       * handler that ran counts, not just the first.
+       */
+      readonly endsDownload: boolean
     }
 
 /**
@@ -115,6 +124,8 @@ export class RestartError {
 export interface SignalDispatcherHandle {
   /** The guest bound a dispatcher, so a handler can still run once a wait has its result. */
   readonly hasDispatcher: boolean
+  /** A pending handled signal asks the program to end. */
+  readonly endRequestPending: boolean
   dispatchPendingSignals(): SignalDispatchResult
   dispatchAfterEffect(): void
   recordDeferredRestartClass?(cls: RestartClassValue): void
@@ -134,6 +145,7 @@ export function shouldRestartInterrupt(
   return (
     outcome.handlersRun === 0 ||
     cls === RestartClass.NOINTR ||
+    (cls === RestartClass.DOWNLOAD && !outcome.endsDownload) ||
     (cls === RestartClass.SYS && outcome.restart)
   )
 }
@@ -149,6 +161,19 @@ function shouldRetryInterruptedImport(
     return false
   }
   return shouldRestartInterrupt(cls, outcome)
+}
+
+/**
+ * Run the handlers of the pending signals during a wait for a download, and decide whether the wait
+ * ends with `EINTR`. The wait may keep its request meanwhile. If it goes on, the download was never
+ * interrupted. A handler that leaves by an exception leaves here too, and the wait must then let go.
+ * When the handlers cannot run here, because the dispatch is deferred or capped, the wait ends too.
+ * A guest that bound no dispatcher has no handler to run: only a pending signal that asks it to end
+ * ends the wait.
+ */
+export function signalsEndDownload(dispatcher: SignalDispatcherHandle): boolean {
+  if (!dispatcher.hasDispatcher) return dispatcher.endRequestPending
+  return !shouldRetryInterruptedImport(dispatcher, RestartClass.DOWNLOAD)
 }
 
 /**
