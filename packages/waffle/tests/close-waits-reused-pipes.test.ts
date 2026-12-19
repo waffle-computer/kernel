@@ -203,6 +203,7 @@ test("of two waiting requests for a pipe's last reference, only the first releas
   broker.attach(handle, LANES_ROOT)
   served.attached(pipeId)
   expect(await Promise.all(requests)).toEqual([true, undefined])
+  await eventually(() => retired.length > 0, true)
   expect(retired).toEqual([pipeId])
   broker.dispose()
 })
