@@ -149,7 +149,7 @@ function watchHandles(storage: FakeStorage): { probes(): number; peak(): number 
 
 async function probeFilesLeft(storage: FakeStorage): Promise<string[]> {
   const names: string[] = []
-  for await (const [name] of storage.opfs.entries()) {
+  for await (const { name } of storage.opfs.values()) {
     if (name.startsWith(CONTENTION_PROBE_PREFIX)) names.push(name)
   }
   return names

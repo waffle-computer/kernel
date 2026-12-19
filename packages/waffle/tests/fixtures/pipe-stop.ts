@@ -1,3 +1,4 @@
+import { requireWorkerSignal } from "./process-worker-signal.js"
 import { WorkerImage } from "../../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerRequest } from "../../browser/worker.js"
@@ -63,7 +64,7 @@ export async function killPipeWorker(
       undefined,
       { message: ready.resolve, error: ready.reject, publicationFailed() {} },
     )
-    if ((await ready.promise) !== "paused") throw new Error("Worker did not pause before commit")
+    requireWorkerSignal(await ready.promise, "paused")
     paused(owner)
     await image.terminate(true, undefined, () => {})
     if (!(await image.exitProof())) throw new Error("Missing physical exit proof")

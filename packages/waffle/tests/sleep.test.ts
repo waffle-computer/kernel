@@ -52,6 +52,22 @@ test("the sleeps double up to the longest one", () => {
   expect(sleeps).toEqual(doubled.map((ms) => Math.min(ms, LONGEST_SLEEP_MS)))
 })
 
+test("only a further step checks for interruption, after its allocation", () => {
+  const { wait, sleeps } = simulated(1, 0, ["timed-out", "timed-out", "ok"])
+  let previous = lastGarbage()
+  let checks = 0
+  const interrupted = () => {
+    expect(lastGarbage()).not.toBe(previous)
+    previous = lastGarbage()
+    return ++checks === 2
+  }
+  expect(sleep(word(), 0, 0, 0, interrupted)).toBe("timed-out")
+  expect(checks).toBe(0)
+  expect(wait(word(), 0, 0, Infinity, interrupted)).toBe("ok")
+  expect(checks).toBe(2)
+  expect(sleeps).toEqual([FIRST_SLEEP_MS, FIRST_SLEEP_MS * 2])
+})
+
 test("a word that changed between two sleeps wakes the waiter, one that differed before does not", () => {
   expect(simulated(1, 0, ["not-equal"]).wait(word(), 0, 0)).toBe("not-equal")
   expect(simulated(1, 0, ["timed-out", "not-equal"]).wait(word(), 0, 0)).toBe("ok")

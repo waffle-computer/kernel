@@ -46,7 +46,7 @@ export const WRITER_MASK_AT = 48
 export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 8
+const PIPE_LAYOUT_VERSION = 9
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
 export const RING_HEADER = 56

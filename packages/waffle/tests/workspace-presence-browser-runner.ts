@@ -8,6 +8,7 @@ import {
   assertFollows,
   assertOutdated,
   electedLeader,
+  followBeforeClear,
   joinNamed,
   openReadyPage,
   type PageHandle,
@@ -317,8 +318,7 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await joinNamed(leader, name)
   await waitForSettled(leader, PresenceRole.Leader)
   await write(leader, "/old.txt", "old")
-  await joinNamed(follower, name)
-  await waitForSettled(follower, PresenceRole.Follower)
+  await followBeforeClear(follower, leader, name)
   const cdp = await context.newCDPSession(leader)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
 

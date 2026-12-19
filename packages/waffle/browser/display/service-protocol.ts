@@ -52,6 +52,8 @@ export interface DisplayFrameListener {
 /** Scoped visible-surface presentation contract handed from Display to GPU replay. */
 export interface DisplayPresentationTarget {
   isLive(id: number): boolean
+  /** Display memory of the image on screen, which stays there until the next one is published. */
+  visibleBytes(id: number): number
   stage(id: number, bitmap: ImageBitmap, width: number, height: number): StagedGpuBitmap
   registerFrameListener(id: number, listener: DisplayFrameListener): () => void
   registerCleanupHook(id: number, cleanup: () => void): () => void

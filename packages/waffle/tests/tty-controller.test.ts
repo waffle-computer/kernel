@@ -396,6 +396,7 @@ describe("IXON writer admission and master visibility", () => {
       const lf = parkWrite("\n")
       const notify = table.notificationCell(s.slot, s.role)
       const before = Atomics.load(notify, 0)
+      const { slaveInSeq, slaveOutSeq } = table.readSlot(s.slot)
       if (setter) {
         t.iflag &= ~TermiosIFlag.IXON
         const w = makeParkHarness()
@@ -407,12 +408,43 @@ describe("IXON writer admission and master visibility", () => {
       } else {
         input("\x11")
       }
-      expect(Atomics.load(notify, 0)).toBe(before)
+      // Applying the parked setter wakes the unread input, not the output watch.
+      expect(Atomics.load(notify, 0)).toBe(before + Number(setter))
+      expect(table.readSlot(s.slot)).toMatchObject({
+        slaveInSeq: slaveInSeq + Number(setter),
+        slaveOutSeq,
+      })
       expect(cr.completed?.result).toBe(1)
       expect(lf.completed).toBeUndefined()
       expect(table.readiness(s.slot, s.generation, s.role).writable).toBe(false)
       expect(controller.read(c, m.endpointId, 2, true)).toMatchObject({ result: 2 })
       expect(lf.completed?.result).toBe(1)
+      controller.dispose()
+    },
+  )
+
+  test.each(["applied", "cancelled", "interrupted"])(
+    "a delayed TCSAFLUSH leaves no extra input edge when %s",
+    (outcome) => {
+      const { controller, table, c, m, s, apply, input } = flowPair()
+      input("x\n")
+      const before = table.readSlot(s.slot)
+      expect(before.slave.readable).toBe(true)
+      const setter = makeParkHarness()
+      expect(apply(TtyIoctl.TCSETSF, setter.park)).toEqual({ kind: "parked" })
+      expect(table.readSlot(s.slot).slaveInSeq).toBe(before.slaveInSeq)
+      if (outcome === "cancelled") setter.cancel()
+      if (outcome === "interrupted") {
+        controller.onProcessContinued(c.logicalPid, new Set([c.imageKey]))
+        expect(setter.completed?.result).toBe(-EINTR)
+      }
+      expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: 3 })
+      if (outcome === "applied") expect(setter.completed?.result).toBe(0)
+      if (outcome === "cancelled") expect(setter.completed).toBeUndefined()
+      const after = table.readSlot(s.slot)
+      expect(after.slaveInSeq).toBe(before.slaveInSeq)
+      expect(after.slave.readable).toBe(outcome !== "applied")
+      expect(after.slave.nbytes).toBe(outcome === "applied" ? 0 : 2)
       controller.dispose()
     },
   )
@@ -735,15 +767,12 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(controller.controllingSlotOf(leader.logicalPid)).toBe(m.slot)
     expect(signals).toEqual([])
 
-    // Session leader exit under live master detaches session & signals fg group SIGHUP+SIGCONT,
+    // Session leader exit under a live master detaches the session and sends HUP alone,
     // while master stays live and slave can be reopened cleanly!
     controller.onSessionLeaderExit(100)
     expect(table.foregroundGroup(m.slot, leader.sid)).toBeUndefined()
     expect(controller.controllingSlotOf(leader.logicalPid)).toBeUndefined()
-    expect(signals).toEqual([
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP },
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGCONT },
-    ])
+    expect(signals).toEqual([{ kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP }])
     // Slave reopen under live master succeeds and foreign session can now take ctty!
     const reopened = controller.openSlaveBySlot(foreign, m.slot, m.generation, 0)
     expect(controller.controllingSlotOf(foreign.logicalPid)).toBe(m.slot)
@@ -903,6 +932,28 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     controller.dispose()
   })
 
+  test("acquiring a new controlling terminal forgets the old foreground group", () => {
+    const { controller, signals } = makeController()
+    const leader = makeCaller()
+    const open = () => {
+      const master = controller.openPtmx(leader, 0)
+      controller.ioctl(leader, master.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      const slave = controller.openPeerByMaster(leader, master.endpointId, 0)
+      return { master, slave }
+    }
+    const { master, slave } = open()
+    controller.ioctl(leader, slave.endpointId, TtyIoctl.TIOCSPGRP, 101, new Uint8Array(0))
+    controller.closeHold(leader.holder, master.endpointId)
+    expect(signals.map((entry) => entry.kind)).toEqual(["leader", "leader"])
+    signals.length = 0
+    open()
+    controller.onSessionLeaderExit(leader.sid)
+    expect(signals).toEqual([
+      { kind: "group", sid: leader.sid, pgid: leader.pgid, signal: Signal.SIGHUP },
+    ])
+    controller.dispose()
+  })
+
   test("forced image retirement holding inherited master closes pair and wakes parked slave readers/writers", () => {
     const { controller, signals } = makeController()
     const parent = makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: 100 })
@@ -936,7 +987,13 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(signals).toEqual([
       { kind: "leader", sid: 100, signal: Signal.SIGHUP },
       { kind: "leader", sid: 100, signal: Signal.SIGCONT },
+    ])
+    signals.length = 0
+    controller.onSessionLeaderExit(parent.sid)
+    controller.onSessionLeaderExit(parent.sid)
+    expect(signals).toEqual([
       { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGHUP },
+      { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGCONT },
     ])
     controller.dispose()
   })

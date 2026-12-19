@@ -11,6 +11,8 @@ const controls = [
   "startup-memory",
   "wrong-label",
   "worker-error",
+  "memory-import-error",
+  "pipe-import-error",
   "missing-worker",
   "page-error",
 ] as const
@@ -60,6 +62,8 @@ export function checkProcessControl(result: SuiteResult, mode: Control): void {
   if (mode === "page-error") expected = "PROCESS_CONTROL_PAGE_ERROR"
   else if (mode === "wrong-label") expected = "PROCESS_CONTROL_WRONG_LABEL"
   else if (mode === "worker-error") expected = "PROCESS_CONTROL_WORKER_ERROR"
+  else if (mode === "memory-import-error" || mode === "pipe-import-error")
+    expected = "Process Worker bootstrap failed: PROCESS_CONTROL_WORKER_ERROR"
   if (!evidence.includes(expected)) throw new Error(`Process ${mode} lost actual failure evidence`)
 }
 async function control(engine: "chromium" | "webkit", mode: Control, root: string): Promise<void> {
@@ -76,6 +80,10 @@ async function control(engine: "chromium" | "webkit", mode: Control, root: strin
   if (mode === "worker-error") {
     assets["/process-client.js"] = await bundle("process-recycling-error-control-worker.ts")
     filter = "shared Worker waits consume"
+  }
+  if (mode === "memory-import-error" || mode === "pipe-import-error") {
+    assets["/process-test-worker.js"] = await bundle("process-recycling-error-control-worker.ts")
+    filter = mode === "memory-import-error" ? "memory views: a page another" : "pipe recovery after"
   }
   if (mode === "missing-worker") delete assets["/cell-worker.js"]
   const resultPath = join(root, `${engine}-${mode}.json`)
