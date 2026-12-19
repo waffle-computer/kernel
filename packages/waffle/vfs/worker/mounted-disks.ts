@@ -1,4 +1,5 @@
 import type { DiskfsDriver } from "../diskfs/engine.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import type { ParkableVolume } from "../ownership/storage-park.js"
 
 /** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */
@@ -13,11 +14,14 @@ export interface MountedDiskHandle {
 }
 
 /**
- * Check that the storage of every OPFS volume among the mounted `disks` is still its own. A volume
- * whose storage is gone reports the loss to the page itself.
+ * Read that the storage of every OPFS volume among the mounted `disks` is still its own. Rejects
+ * when one could not be read, or there is none. A volume whose storage is gone also reports the
+ * loss to the page itself.
  */
 export async function checkDisks(disks: readonly MountedDiskHandle[]): Promise<void> {
-  await Promise.all(disks.map(({ parkable }) => parkable?.disk.check()))
+  const volumes = disks.flatMap(({ parkable }) => parkable ?? [])
+  if (volumes.length === 0) throw new VfsErrnoError(Errno.ENODEV, "No OPFS volume is mounted")
+  await Promise.all(volumes.map(({ disk }) => disk.check()))
 }
 
 /**
