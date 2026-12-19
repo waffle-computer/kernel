@@ -41,7 +41,8 @@ const PRESENTATION_USAGES = [
 const PRESENT_MODES: readonly PresentMode[] = [PresentMode.fifo, PresentMode.mailbox]
 /** Logical images of a surface: the guest's frame, the private canvas, the visible image and the
  * frames that wait. Physical driver overhead is not promised. */
-const SURFACE_IMAGES = { [PresentMode.fifo]: 4, [PresentMode.mailbox]: 5 } as const
+const FIFO_IMAGES = 4
+const MAILBOX_IMAGES = 5
 const WIDEST_PIXEL_BYTES = 8
 const PIXEL_BYTES = new Map<GPUTextureFormat, number>([
   ["bgra8unorm", 4],
@@ -241,7 +242,10 @@ export class SurfaceConnection implements SurfaceTarget {
 
   configure(surface: object, descriptor: Dictionary): void {
     const reference = this.#reference(surface)
-    const config = configuration(descriptor)
+    const config = configuration(
+      descriptor,
+      this.surfaceOwner.presentation.visibleBytes(reference.id),
+    )
     if (
       this.#allowed.get(reference.key) !== reference.binding ||
       !this.surfaceOwner.presentation.isLive(reference.id)
@@ -321,9 +325,9 @@ export class SurfaceConnection implements SurfaceTarget {
   acquire(surface: object): ReturnType<SurfaceTarget["acquire"]> {
     const presenter = this.#presenter(surface)
     if (presenter.loss.lost) return { kind: "ready", texture: null, status: AcquireStatus.lost }
-    if (!presenter.slot.available)
-      return { kind: "ready", texture: null, status: AcquireStatus.timeout }
     if (!presenter.frame) {
+      if (!presenter.slot.available)
+        return { kind: "ready", texture: null, status: AcquireStatus.timeout }
       const texture = presenter.device.createTexture(presenter.configuration)
       this.counts.frameTexturesCreated++
       presenter.frame = { texture }
@@ -346,8 +350,7 @@ export class SurfaceConnection implements SurfaceTarget {
   present(surface: object): ReturnType<SurfaceTarget["present"]> {
     const presenter = this.#presenter(surface)
     const reference = presenter.reference
-    if (!presenter.slot.available || !presenter.frame || presenter.loss.lost)
-      throw new GpuCallError("No live frame")
+    if (!presenter.frame || presenter.loss.lost) throw new GpuCallError("No live frame")
     const binding = reference.binding
     if (binding.lastTicket === MAX_TICKET) throw new GpuCallError("Surface tickets exhausted")
     const ticket = binding.resizeGeneration === undefined ? NO_PRESENT_TICKET : ++binding.lastTicket
@@ -450,7 +453,7 @@ function grantFrameCredit(presenter: Presenter): void {
   })
 }
 
-function configuration(descriptor: Dictionary) {
+function configuration(descriptor: Dictionary, visibleBytes: number) {
   const { device, width, height, format, usage, alphaMode, viewFormats, presentMode } = descriptor
   if (
     !(device instanceof GPUDevice) ||
@@ -464,12 +467,15 @@ function configuration(descriptor: Dictionary) {
     height > MAX_GPU_SURFACE_DIM
   )
     throw new GpuCallError("Invalid or excessive surface dimensions")
-  const presented = PRESENTATION_FORMATS.find((value) => value === format)
-  if (!presented) throw new GpuCallError("Unsupported presentation format")
   const mode = PRESENT_MODES.find((value) => value === presentMode)
   if (!mode) throw new GpuCallError("Unsupported present mode")
-  if (width * height * imageBytesPerPixel(presented, mode) > MAX_GPU_SURFACE_IMAGE_BYTES)
-    throw new GpuResourceError("Surface image limit")
+  const presented = PRESENTATION_FORMATS.find((value) => value === format)
+  const imageBytes =
+    mode === PresentMode.fifo
+      ? width * height * WIDEST_PIXEL_BYTES * FIFO_IMAGES
+      : mailboxBytes(width * height, presented, visibleBytes)
+  if (imageBytes > MAX_GPU_SURFACE_IMAGE_BYTES) throw new GpuResourceError("Surface image limit")
+  if (!presented) throw new GpuCallError("Unsupported presentation format")
   const alpha = PRESENTATION_ALPHA_MODES.find((value) => value === alphaMode)
   if (typeof usage !== "number" || !alpha) throw new GpuCallError("Invalid surface configuration")
   if (!Array.isArray(viewFormats) || !viewFormats.every((value) => value === presented))
@@ -496,10 +502,15 @@ function configuration(descriptor: Dictionary) {
   }
 }
 
-/** FIFO budgets every format at the widest; mailbox holds a frame more, so it counts exactly. */
-function imageBytesPerPixel(format: GPUTextureFormat, mode: PresentMode): number {
-  const exact = mode === PresentMode.mailbox ? PIXEL_BYTES.get(format) : undefined
-  return (exact ?? WIDEST_PIXEL_BYTES) * SURFACE_IMAGES[mode]
+/** FIFO budgets every format at the widest. Mailbox holds a frame more, so it counts exactly, and
+ * with the image that stays visible until the first frame at the new size. */
+function mailboxBytes(
+  pixels: number,
+  format: GPUTextureFormat | undefined,
+  visibleBytes: number,
+): number {
+  const image = pixels * ((format && PIXEL_BYTES.get(format)) ?? WIDEST_PIXEL_BYTES)
+  return image * (MAILBOX_IMAGES - 1) + Math.max(image, visibleBytes)
 }
 
 function losePresenter(presenter: Presenter | undefined): void {

@@ -84,11 +84,13 @@ both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
    generation and `await binding.dispose()` before rebinding after a resize.
 2. A surface configured with `fifo` holds one frame. While it is pending, acquisition
    returns `timeout`. Release that result handle and retry on `frame-credit`.
-   With `mailbox`, a newer frame replaces the one that waits instead.
+   With `mailbox`, a newer frame replaces the one that waits instead, and `timeout` only comes
+   while 64 earlier frames still wait for their commit or their validation.
    Other surfaces can continue.
 3. For a positive present ticket, call `await binding.commit(ticket)` to
    publish the image or `await binding.abandon(ticket)` to discard it.
-   Commit resolves after publication, or once a newer `mailbox` frame takes over.
+   Commit resolves after publication. With `mailbox` it also resolves once the frame was replaced,
+   or is valid and has a newer one waiting behind it.
    Commit every ticket in either case. A zero ticket needs no action.
    Publication or cancellation frees the slot.
 

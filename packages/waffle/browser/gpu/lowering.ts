@@ -139,13 +139,14 @@ export class DescriptorLowering {
     const width = wireNumber(input.width)
     const height = wireNumber(input.height)
     if (!width || !height) throw new GpuCallError("Surface dimensions must be positive")
+    const presentMode =
+      browserEnum("enum.present_mode", wireNumber(input.present_mode)) ?? PresentMode.fifo
     const descriptor = this.dictionary("surface_configuration", input) ?? Object.create(null)
     descriptor.width = width
     descriptor.height = height
     descriptor.usage = Number(descriptor.usage) | 1
     if (input.alpha_mode === 0) descriptor.alphaMode = "opaque"
-    descriptor.presentMode =
-      browserEnum("enum.present_mode", wireNumber(input.present_mode)) ?? PresentMode.fifo
+    descriptor.presentMode = presentMode
     return descriptor
   }
   #member(struct: string, name: string, type: string, value: WireValue): unknown {

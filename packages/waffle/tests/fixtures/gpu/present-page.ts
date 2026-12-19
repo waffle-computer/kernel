@@ -2,6 +2,7 @@ import { createRuntime, type Runtime } from "../../../runtime.js"
 import type { DisplayGpuBinding, DisplayGpuClient } from "../../../browser/display/gpu-bindings.js"
 import type { DisplaySurface, RuntimeDisplay } from "../../../browser/display/owner.js"
 import type { GraphicsSession } from "../../../browser/display/eligibility.js"
+import { UNFINISHED_FRAME_LIMIT } from "../../../browser/gpu/frame-slot.js"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/reservations.js"
 import { Signal } from "../../../proc/types.js"
 import { runtimeHostEntries } from "../../runtime-host-entries.js"
@@ -228,9 +229,9 @@ async function replacesWhileHidden(fixture: Fixture): Promise<void> {
     await guest.present("blue"),
   ]
   await fixture.staged(2, "frames held while hidden")
-  await guest.events("credits=2 lost=0 failed=0")
+  await guest.events("credits=1 lost=0 failed=0")
   const [oldest, middle, newest] = tickets.map((ticket) => new Commit(binding, ticket))
-  await oldest!.becomes(Outcome.shown, "overtaken")
+  await oldest!.becomes(Outcome.shown, "oldest")
   await middle!.becomes(Outcome.shown, "replaced")
   await guest.events("credits=3 lost=0 failed=0")
   await fixture.staged(1, "frames held after the newest commit")
@@ -248,42 +249,54 @@ async function replacesWhileHidden(fixture: Fixture): Promise<void> {
  * A program that draws and goes quiet still shows its last frame, here with a compositor that
  * commits a frame only once it has an answer for the one before.
  */
-async function showsTheLastFrame(fixture: Fixture): Promise<void> {
+async function showsTheLastFrame(fixture: Fixture, colours: readonly Colour[]): Promise<void> {
   const { guest, binding } = await fixture.guest("mailbox")
+  const unanswered = 1
   fixture.visibility.hide()
   await sleep(SETTLE_MS)
   let answered = 0
   let committed = Promise.resolve()
-  for (const colour of ["red", "green", "red", "green", "blue"] as const) {
+  for (const colour of colours) {
     const ticket = await guest.present(colour)
     committed = committed.then(() => binding.commit(ticket)).then(() => void answered++)
   }
   await eventually(
-    () => answered === 4,
+    () => answered === colours.length - unanswered,
     "a hidden page answers all but the last frame",
     () => answered,
   )
   await sleep(SETTLE_MS)
-  expectEqual(answered, 4, "last frame waits for the page")
+  expectEqual(answered, colours.length - unanswered, "last frame waits for the page")
   fixture.visibility.show()
   await committed
-  await fixture.shows("blue")
+  await fixture.shows(colours.at(-1)!)
   await guest.finish()
 }
 
+/** While the compositor commits nothing, frames are refused in time and none that was taken is lost. */
 async function floodStaysBounded(fixture: Fixture): Promise<void> {
   const { guest, binding } = await fixture.guest("mailbox")
   const before = (await fixture.snapshot()).pixelMemoryBytes
-  expectEqual(await guest.ask(`flood ${FLOOD_FRAMES}`), `FLOODED ${FLOOD_FRAMES}`, "flood")
+  const accepted = UNFINISHED_FRAME_LIMIT + 2
+  expectEqual(
+    await guest.ask(`flood ${FLOOD_FRAMES}`),
+    `FLOODED last=${accepted} refused=${FLOOD_FRAMES - accepted}`,
+    "flood",
+  )
   await fixture.staged(2, "frames held by a flood")
   expectEqual(
     (await fixture.snapshot()).pixelMemoryBytes,
     Number(before) + 2 * FRAME_BYTES,
     "flood",
   )
-  await guest.events(`credits=${FLOOD_FRAMES - 2} lost=0 failed=0`)
-  const last = new Commit(binding, FLOOD_FRAMES)
-  await last.becomes(Outcome.shown, "flood")
+  await guest.events("credits=0 lost=0 failed=0")
+  let committed = Promise.resolve()
+  for (let ticket = 1; ticket <= accepted; ticket++)
+    committed = committed.then(() => binding.commit(ticket))
+  await committed
+  await guest.events(`credits=${accepted} lost=0 failed=0`)
+  await new Commit(binding, await guest.present("blue")).becomes(Outcome.shown, "after the flood")
+  await fixture.shows("blue")
   await guest.finish()
 }
 
@@ -292,17 +305,15 @@ async function unbindsWithFramesHeld(fixture: Fixture): Promise<void> {
   const { guest, binding } = await fixture.guest("mailbox")
   fixture.visibility.hide()
   await sleep(SETTLE_MS)
-  const commits = [
-    new Commit(binding, await guest.present("red")),
-    new Commit(binding, await guest.present("green")),
-  ]
-  await eventually(() => commits[0]!.outcome === Outcome.shown, "first frame superseded")
-  const uncommitted = await guest.present("red")
+  const committed = new Commit(binding, await guest.present("red"))
+  await sleep(SETTLE_MS)
+  expectEqual(committed.outcome, Outcome.waiting, "only frame")
+  const uncommitted = await guest.present("green")
+  await committed.becomes(Outcome.shown, "frame with a newer one behind")
   await fixture.staged(2, "frames held before unbinding")
   await binding.dispose()
-  await commits[1]!.becomes(Outcome.refused, "unbound")
   await fixture.staged(0, "frames held after unbinding")
-  await guest.events("credits=1 lost=1 failed=0")
+  await guest.events("credits=0 lost=1 failed=0")
   await new Commit(binding, uncommitted).becomes(Outcome.refused, "late")
   const next = await fixture.bind(guest, "mailbox")
   const shown = new Commit(next, await guest.present("blue"))
@@ -317,11 +328,12 @@ async function killedWithFramesHeld(fixture: Fixture): Promise<void> {
   fixture.visibility.hide()
   await sleep(SETTLE_MS)
   const committed = new Commit(binding, await guest.present("red"))
-  await guest.present("green")
+  const uncommitted = await guest.present("green")
+  await committed.becomes(Outcome.shown, "frame with a newer one behind")
   await fixture.staged(2, "frames held before the kill")
   await guest.command.signal(Signal.SIGKILL)
   expectEqual((await guest.command.result).exit?.kind, "signaled", "killed guest")
-  await committed.becomes(Outcome.refused, "killed")
+  await new Commit(binding, uncommitted).becomes(Outcome.refused, "killed")
   await fixture.released("killed guest")
   guest.session.revoke()
   fixture.visibility.show()
@@ -350,7 +362,9 @@ async function fifoWaits(fixture: Fixture): Promise<void> {
 
 const scenarios = {
   replacesWhileHidden,
-  showsTheLastFrame,
+  showsTheLastOfTwo: (fixture: Fixture) => showsTheLastFrame(fixture, ["red", "blue"]),
+  showsTheLastOfMany: (fixture: Fixture) =>
+    showsTheLastFrame(fixture, ["red", "green", "red", "green", "blue"]),
   floodStaysBounded,
   unbindsWithFramesHeld,
   killedWithFramesHeld,

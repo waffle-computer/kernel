@@ -66,19 +66,32 @@ With `fifo` a binding holds one frame. While that frame is pending,
 `surface.get_current_texture` completes with status `timeout` (3). Release the unusable
 result handle and retry that surface on `frame-credit`. Other commands keep running.
 
-With `mailbox` a frame is never refused for an earlier one, so the last frame a program presents
-is the one that stays. The binding holds at most two: the oldest, and the newest, which a third
-frame replaces. The oldest gives way once the newer frame is valid and committed. Both count
-towards the limits on surface images and display pixels. Every frame returns one `frame-credit`, when
-it is published, replaced, abandoned or cancelled. A guest that wants to pace itself counts them.
+With `mailbox` a new frame replaces one that waits, so the last frame a program presents is the
+one that stays. The binding holds at most two: the oldest, and the newest, which a third frame
+replaces. The oldest gives way once the newer frame is valid and committed. Both count towards the
+limits on surface images and display pixels.
+
+A `mailbox` frame that was shown or replaced is finished once its commit has arrived and the GPU has
+validated it. While 64 such frames are unfinished, `surface.get_current_texture` answers `timeout`
+as with `fifo`. Every accepted ticket can therefore still be committed, however late.
+
+`frame-credit` says that a frame is done: with `fifo` when it is published, abandoned or fails,
+with `mailbox` when it is finished as well. A guest that was refused always has one to wait for, and
+one that wants to pace itself counts them. Configuring the surface again returns the credits of all
+its frames at once. There are no credits for the frames a surface still holds when
+
+- its binding is disposed, its device is lost or another connection configures its surface:
+  `surface-lost` comes in their place;
+- the guest itself unconfigures or releases the surface, or closes the connection: nothing comes.
+
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
 The page calls `binding.commit(ticket)` once for every ticket. Its promise resolves after
-publication. With `mailbox` it also resolves once a newer frame has taken that frame's place, or
-is about to, even on a hidden page. A compositor then releases the buffer and answers its frame
-callbacks as it does for a frame on screen.
+publication. With `mailbox` it also resolves once the frame was replaced, or is valid and has a
+newer one waiting behind it, even on a hidden page. From then on the frame is shown or gives way, so
+a compositor can release the buffer, answer its frame callbacks and commit the next one.
 The worker keeps the previous visible size and image until a page frame tick finds both
 the ready image and its matching commit. Direct frames carry page authorization already.
 Use `binding.abandon(ticket)` to discard a frame without

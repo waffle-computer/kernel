@@ -1,15 +1,18 @@
 import type { DisplayFrameListener, StagedGpuBitmap } from "../display/service-protocol.js"
 import { NO_PRESENT_TICKET, PresentMode } from "./protocol.js"
 
-interface Submission {
-  readonly identity: object
-  readonly bitmap: StagedGpuBitmap
+/** What stays to be learned about a frame, also once its image is gone. */
+interface Frame {
   readonly ticket: number
-  ready: boolean
-  settled: boolean
   committed: boolean
-  /** Frames behind this one were replaced, so a compositor has more commits to make. */
-  overtaken: boolean
+  settled: boolean
+  shown: boolean
+}
+
+interface Submission {
+  readonly frame: Frame
+  readonly bitmap: StagedGpuBitmap
+  ready: boolean
   answer?: (published: boolean) => void
 }
 
@@ -17,27 +20,27 @@ interface Submission {
 const MAILBOX_FRAMES = 2
 
 /**
- * Replaced frames whose commit has yet to arrive. A compositor commits each ticket soon after the
- * guest presents it, so only a guest that never commits reaches this.
+ * Mailbox frames without an image that still wait for their commit or their validation. At the
+ * limit a surface refuses frames, as FIFO does, so that no accepted ticket is ever forgotten.
  */
-const REPLACED_TICKET_LIMIT = 1024
+export const UNFINISHED_FRAME_LIMIT = 64
 
 /**
  * A page tick publishes a ready bitmap once its binding authorizes the frame.
  *
- * A FIFO surface holds one frame. A mailbox surface never refuses one: a third frame replaces the
- * newest, and the oldest gives way once a newer one is ready and committed. Dropping the oldest
- * any sooner would let a fast guest replace every frame before its commit arrives, and show none.
+ * A FIFO surface holds one frame, and returns its credit once the frame is shown or dropped. A
+ * mailbox surface takes frames all the time: a third one replaces the newest, and the oldest gives
+ * way once a newer one is ready and committed. Dropping the oldest any sooner would let a fast
+ * guest replace every frame before its commit arrives, and show none.
  *
- * A compositor may hold a commit back until the one before is answered. So an overtaken frame is
- * answered while it still waits: a hidden page has no tick to publish it, and the newer commits
- * would pile up behind it.
+ * A mailbox frame returns its credit once its commit and its validation are through as well. A
+ * guest refused at the limit therefore always has a credit to wait for.
  */
 export class FrameSlot implements DisplayFrameListener {
   /** Oldest first. */
   #pending: Submission[] = []
-  readonly #replaced = new Set<number>()
-  readonly #published = new Set<object>()
+  /** Frames that gave up their image with a commit or a validation still to come. */
+  readonly #unfinished = new Set<Frame>()
 
   constructor(
     private readonly mode: PresentMode,
@@ -47,16 +50,13 @@ export class FrameSlot implements DisplayFrameListener {
   ) {}
 
   get available(): boolean {
-    return this.mode === PresentMode.mailbox || this.#pending.length === 0
+    if (this.mode === PresentMode.fifo) return this.#pending.length === 0
+    return this.#unfinished.size < UNFINISHED_FRAME_LIMIT
   }
 
   /** Called before the next frame is staged, so a surface never holds more than its share. */
   makeRoom(): void {
-    if (this.#pending.length < MAILBOX_FRAMES) return
-    this.#replace(this.#pending.pop()!)
-    const oldest = this.#pending[0]!
-    oldest.overtaken = true
-    if (oldest.committed) answer(oldest, true)
+    if (this.#pending.length === MAILBOX_FRAMES) this.#replace(this.#pending.pop()!)
   }
 
   stage(
@@ -64,24 +64,16 @@ export class FrameSlot implements DisplayFrameListener {
     bitmap: StagedGpuBitmap,
     validation: Promise<readonly (GPUError | null)[]>,
   ): void {
-    const identity = {}
     // A direct frame already has page authorization. Native scopes can settle behind
     // unrelated queue submissions, so keep reporting their errors asynchronously.
-    const submission: Submission = {
-      ticket,
-      bitmap,
-      identity,
-      ready: ticket === NO_PRESENT_TICKET,
-      settled: false,
-      committed: ticket === NO_PRESENT_TICKET,
-      overtaken: false,
-    }
-    this.#pending.push(submission)
-    this.#retireOlder(submission)
+    const direct = ticket === NO_PRESENT_TICKET
+    const frame: Frame = { ticket, committed: direct, settled: false, shown: false }
+    this.#pending.push({ frame, bitmap, ready: direct })
+    this.#advance()
     const slot = new WeakRef(this)
     const validated = (error?: string) => {
       const owner = slot.deref()
-      if (owner) owner.#validated(identity, error)
+      if (owner) owner.#validated(frame, error)
     }
     void validation.then(
       (errors) => validated(errors.find(Boolean)?.message),
@@ -89,17 +81,18 @@ export class FrameSlot implements DisplayFrameListener {
     )
   }
 
-  #validated(identity: object, error: string | undefined): void {
-    if (this.#published.delete(identity)) {
-      if (error !== undefined && this.live()) this.failed(error)
+  #validated(frame: Frame, error: string | undefined): void {
+    frame.settled = true
+    if (this.#unfinished.has(frame)) {
+      if (error !== undefined && frame.shown && this.live()) this.failed(error)
+      this.#finish(frame)
       return
     }
-    const pending = this.#pending.find((submission) => submission.identity === identity)
+    const pending = this.#pending.find((submission) => submission.frame === frame)
     if (!pending) return
-    pending.settled = true
     if (error === undefined) {
       pending.ready = true
-      this.#retireOlder(pending)
+      this.#advance()
       return
     }
     this.failed(error)
@@ -108,37 +101,45 @@ export class FrameSlot implements DisplayFrameListener {
 
   commit(ticket: number, reply: (published: boolean) => void): void {
     if (ticket === NO_PRESENT_TICKET) return reply(false)
-    // The compositor releases the buffer and answers the frame callbacks of a replaced frame too.
-    if (this.#replaced.delete(ticket)) return reply(true)
-    const pending = this.#pending.find((submission) => submission.ticket === ticket)
-    if (!pending || pending.committed) return reply(false)
-    pending.committed = true
+    const pending = this.#pending.find(({ frame }) => frame.ticket === ticket)
+    if (!pending) return reply(this.#commitUnfinished(ticket))
+    if (pending.frame.committed) return reply(false)
+    pending.frame.committed = true
     pending.answer = reply
-    if (pending.overtaken) answer(pending, true)
-    this.#retireOlder(pending)
+    this.#advance()
+  }
+
+  /** The compositor releases the buffer and answers the frame callbacks of a replaced frame too. */
+  #commitUnfinished(ticket: number): boolean {
+    for (const frame of this.#unfinished) {
+      if (frame.ticket !== ticket || frame.committed) continue
+      frame.committed = true
+      this.#finish(frame)
+      return true
+    }
+    return false
   }
 
   abandon(ticket: number): boolean {
     if (ticket === NO_PRESENT_TICKET) return false
-    if (this.#replaced.delete(ticket)) return true
-    const pending = this.#pending.find((submission) => submission.ticket === ticket)
-    if (!pending) return false
+    const pending = this.#pending.find(({ frame }) => frame.ticket === ticket)
+    if (!pending) return this.#commitUnfinished(ticket)
     this.#cancel(pending)
     return true
   }
 
   cancel(): void {
-    for (let dropped = this.drop(); dropped > 0; dropped--) this.credit()
+    for (let owed = this.drop(); owed > 0; owed--) this.credit()
   }
 
-  /** Returns how many frames it dropped. */
+  /** Returns how many credits the dropped frames still owed. */
   drop(): number {
-    this.#published.clear()
-    this.#replaced.clear()
     const pending = this.#pending
+    const owed = pending.length + (this.mode === PresentMode.mailbox ? this.#unfinished.size : 0)
     this.#pending = []
+    this.#unfinished.clear()
     for (const submission of pending) discard(submission, false)
-    return pending.length
+    return owed
   }
 
   onFrameTick(): void {
@@ -151,45 +152,56 @@ export class FrameSlot implements DisplayFrameListener {
     this.#pending.shift()
     try {
       pending.bitmap.publish()
-      if (!pending.settled) this.#published.add(pending.identity)
+      pending.frame.shown = true
       answer(pending, true)
     } catch (error) {
       this.failed(String(error))
       answer(pending, false)
     }
-    this.credit()
+    this.#retire(pending.frame)
   }
 
-  /** Leaves a publishable frame as the oldest, so a tick only looks there. */
-  #retireOlder(newer: Submission): void {
-    if (!isPublishable(newer)) return
-    for (const older of this.#pending.splice(0, this.#pending.indexOf(newer))) this.#replace(older)
+  /**
+   * Leaves the newest publishable frame as the oldest, so a tick only looks there.
+   *
+   * A compositor may hold a commit back until the one before is answered, and a hidden page has no
+   * tick to publish a frame. So a publishable frame is answered as soon as a newer one waits behind
+   * it: from then on it is shown or gives way, and the newer one needs its commit for either.
+   */
+  #advance(): void {
+    const newest = this.#pending.findLastIndex(isPublishable)
+    if (newest < 0) return
+    for (const older of this.#pending.splice(0, newest)) this.#replace(older)
+    if (this.#pending.length > 1) answer(this.#pending[0]!, true)
   }
 
   #replace(submission: Submission): void {
-    if (!submission.committed) this.#rememberReplaced(submission.ticket)
     discard(submission, true)
-    this.credit()
-  }
-
-  #rememberReplaced(ticket: number): void {
-    this.#replaced.add(ticket)
-    if (this.#replaced.size <= REPLACED_TICKET_LIMIT) return
-    for (const oldest of this.#replaced) {
-      this.#replaced.delete(oldest)
-      return
-    }
+    this.#retire(submission.frame)
   }
 
   #cancel(submission: Submission): void {
     this.#pending.splice(this.#pending.indexOf(submission), 1)
     discard(submission, false)
-    this.credit()
+    submission.frame.committed = true
+    this.#retire(submission.frame)
+  }
+
+  #retire(frame: Frame): void {
+    this.#unfinished.add(frame)
+    if (this.mode === PresentMode.fifo) this.credit()
+    this.#finish(frame)
+  }
+
+  #finish(frame: Frame): void {
+    if (!frame.committed || !frame.settled) return
+    this.#unfinished.delete(frame)
+    if (this.mode === PresentMode.mailbox) this.credit()
   }
 }
 
-function isPublishable(submission: Submission): boolean {
-  return submission.ready && submission.committed
+function isPublishable({ frame, ready }: Submission): boolean {
+  return ready && frame.committed
 }
 
 function answer(submission: Submission, published: boolean): void {

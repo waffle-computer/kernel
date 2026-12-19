@@ -144,9 +144,12 @@ static void command(const char *line) {
   if (!strcmp(line, "green")) { present_once(green); return; }
   if (!strcmp(line, "blue")) { present_once(blue); return; }
   if (sscanf(line, "flood %u", &value) == 1) {
-    uint32_t ticket = 0;
-    for (unsigned frame = 0; frame < value; ++frame) ticket = present(red);
-    printf("FLOODED %u\n", ticket);
+    uint32_t last = 0, refused = 0;
+    for (unsigned frame = 0; frame < value; ++frame) {
+      uint32_t ticket = present(red);
+      if (ticket) last = ticket; else ++refused;
+    }
+    printf("FLOODED last=%u refused=%u\n", last, refused);
     return;
   }
   if (!strcmp(line, "events")) {
