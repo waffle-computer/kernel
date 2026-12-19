@@ -22,6 +22,8 @@ export interface EndpointRelay {
   read(slot: RelaySlot, chunks: readonly Uint8Array[], immediate: boolean): number | undefined
   write(slot: RelaySlot, chunks: readonly Uint8Array[], immediate: boolean): number | undefined
   readiness(slot: RelaySlot): Readiness
+  /** The unread bytes of the slot's pipe, whichever end it is. */
+  unreadBytes(slot: RelaySlot): number
   /** Whether the slot's kernel description is nonblocking (`O_NONBLOCK`). */
   nonBlocking(slot: RelaySlot): boolean
   /** Advance a synthetic file's offset past up to `requested` bytes: the claimed span's start. */

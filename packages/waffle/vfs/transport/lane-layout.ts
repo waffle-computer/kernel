@@ -616,7 +616,7 @@ export const CLOSE_ENTRY_HELD = 0x8000_0000
 
 /**
  * `ENDPOINT_IO` operations. On a pipe end `READ`, `WRITE` and `POLL` move bytes or report the
- * ring's readiness. A synthetic file's text is the same in every realm, so the kernel relays only
+ * ring's readiness, and `UNREAD` replies the bytes in the pipe, from either end. A synthetic file's text is the same in every realm, so the kernel relays only
  * its description's offset: `READ` claims up to `arg1` bytes and replies the claimed span's start
  * in `res` (the file length once the offset is at the end), `SEEK` moves the offset by `arg1` (a signed 64-bit delta) from the `VirtualWhence`
  * in the request payload's first byte and replies the new offset, and `TELL` replies the offset.
@@ -627,6 +627,7 @@ export const EndpointIoOp = objectFreeze({
   POLL: 2,
   SEEK: 3,
   TELL: 4,
+  UNREAD: 5,
 } as const)
 export type EndpointIoOp = (typeof EndpointIoOp)[keyof typeof EndpointIoOp]
 

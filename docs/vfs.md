@@ -267,7 +267,7 @@ asynchronous messages.
 All lanes of a process share its descriptor numbers, but a pipe end lives in the Worker that
 created it, as a ring in shared memory. A lane that installs a pipe end hands the kernel its
 reference to the ring. Another lane of the process, in its own Worker, reads, writes and polls that
-end with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
+end, and counts its unread bytes, with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
 kernel asks the page for that mapping the first time it needs it and drops it once no end it holds
 uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice on its image's
 attachment port, which the image counts before the lane installs an end, so the kernel's request
