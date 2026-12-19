@@ -155,10 +155,11 @@ class PageOpfsWorker implements PageOpfsIo {
     this.stopRequested = true
     this.onStopping?.()
     if (!this.portAttached) {
-      // Drop the unsent ports and startup listeners, but keep watching for a trusted close
-      // in case terminate throws and the Worker exits before the owner retries.
+      // A Worker can identify itself before the port transfer fails. Keep watching its
+      // anchors or trusted close in case terminate throws and it exits before the retry.
       this.stopListening(retiring)
-      this.releaseWatch()
+      if (this.exitWatch?.ready) this.exitWatch.lifetime.expectExit()
+      else this.releaseWatch()
       this.trims.port1.close()
       this.trims.port2.close()
       this.io.port2.close()
@@ -307,6 +308,8 @@ class PageOpfsWorker implements PageOpfsIo {
   private markExited(): void {
     if (this.exitOutcome === ExitOutcome.EXITED) return
     this.exitOutcome = ExitOutcome.EXITED
+    // A failed attachment can still have a stop retry pending when exit arrives.
+    if (this.stopRequested && !this.portAttached) this.worker = undefined
     this.trims.port1.close()
     this.onExit?.()
     this.releaseWatch()
