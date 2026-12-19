@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ENOSYS } from "../core/control/errno.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
@@ -21,6 +22,7 @@ import {
   setSignalDisposition,
   SignalDisposition,
   SignalMaskHow,
+  takeSignal,
   type SignalView,
 } from "../proc/signals.js"
 import { ProcessErrno, Signal } from "../proc/types.js"
@@ -190,4 +192,16 @@ describe("a fork child that makes a pending stop signal due", () => {
     expect(blockedPendingSignals(signalState)).toBe(0n)
     expect(controlLoad(signalState, Signal.SIGTSTP)).toBe(SignalDisposition.DEFAULT)
   })
+})
+
+test("spawn in a fork child runs a due handler before it refuses", () => {
+  let runs = 0
+  const child = forkChild(() => {
+    takeSignal(child.signals.signalState, child.signals.interrupt)
+    runs++
+  })
+  setSignalDisposition(child.signals.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
+  requestSignal(child.signals, Signal.SIGUSR1)
+  expect(child.abi.imports.spawn!(0, 0)).toBe(-ENOSYS)
+  expect(runs).toBe(1)
 })

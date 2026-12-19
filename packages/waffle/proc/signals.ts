@@ -293,12 +293,15 @@ export function clearQueuedPendingBit(
   updateCell(state, signal, (cell) => cell & ~SIGNAL_QUEUED_PENDING)
   if (interrupt) releaseHint(state, signal, interrupt)
 }
-/** Remove only this signal's wake hint, never a racing signal or KILL, then re-arm the hint for
- * any delivery still waiting. A publisher racing the clear retains its pending bit or wake. */
+/** Remove only this signal's wake hint, never a racing signal or KILL. A delivery that still waits
+ * takes its place in one step, because the image asks only the hint as a call returns and another
+ * thread may release it. Re-arm after, for a publisher that raced the release. */
 function releaseHint(state: ControlCells, signal: number, interrupt: ControlCells): void {
-  controlCas(interrupt, 0, signal, 0)
+  controlCas(interrupt, 0, signal, lowestDeliverable(state))
   rearmPendingSignal(state, interrupt)
 }
+/** The value of a hint that names no signal. */
+const NO_SIGNAL = 0
 /**
  * Clear the hint of a signal that was blocked or discarded after it was published, so that it stops
  * sending every import to the full check. The caller then looks for a fatal signal, whose outcome is
@@ -306,7 +309,7 @@ function releaseHint(state: ControlCells, signal: number, interrupt: ControlCell
  */
 export function retireSignalHint(state: ControlCells, interrupt: ControlCells): void {
   const hint = controlLoad(interrupt, 0)
-  if (hint !== 0 && hint !== Signal.SIGKILL) releaseHint(state, hint, interrupt)
+  if (hint !== NO_SIGNAL && hint !== Signal.SIGKILL) releaseHint(state, hint, interrupt)
 }
 /** What a disposition change does to a pending signal: nothing, a fatal default, or a job stop. */
 export const SignalDispositionOutcome = objectFreeze({
@@ -1056,11 +1059,13 @@ export function deliverableSignalSet(state: ControlCells): bigint {
   return set
 }
 function rearmPendingSignal(state: ControlCells, interrupt: ControlCells): void {
-  for (let signal = 1; signal <= 64; signal++) {
-    if (!deliverable(state, signal)) continue
-    controlCas(interrupt, 0, 0, signal)
-    break
-  }
+  const signal = lowestDeliverable(state)
+  if (signal !== NO_SIGNAL) controlCas(interrupt, 0, NO_SIGNAL, signal)
+}
+/** The lowest deliverable handled signal, or `NO_SIGNAL`. */
+function lowestDeliverable(state: ControlCells): number {
+  for (let signal = 1; signal <= 64; signal++) if (deliverable(state, signal)) return signal
+  return NO_SIGNAL
 }
 function takePendingSignalWithInfo(
   state: ControlCells,
@@ -1233,8 +1238,7 @@ function reconcileHandledWake(transport: SignalTransport, signal: number): void 
   if (deliverable(transport.signalState, signal)) return
   // Registration can discard the pending bit before this publisher reaches its wake.
   // Clear only our hint, then preserve re-registration and any terminal publication.
-  controlCas(transport.interrupt, 0, signal, 0)
-  rearmPendingSignal(transport.signalState, transport.interrupt)
+  releaseHint(transport.signalState, signal, transport.interrupt)
   const winner = readOutcome(transport.outcome)
   if (winner?.kind === ProcessExitKind.SIGNALED) publishWake(transport, winner.code)
 }

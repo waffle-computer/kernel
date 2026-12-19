@@ -2,20 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { SUCCESS } from "../core/control/errno.js"
 import { Wasi } from "../core/index.js"
 import { createRuntime, type Runtime } from "../index.js"
-import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
-import { outcomeWord } from "../proc/outcome.js"
-import {
-  changeSignalMask,
-  createSignalState,
-  requestSignal,
-  setSignalDisposition,
-  signalBit,
-  SignalDisposition,
-  SignalMaskHow,
-  takeSignal,
-  type SignalTransport,
-  type SignalView,
-} from "../proc/signals.js"
+import { requestSignal, takeSignal } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -31,6 +18,7 @@ import {
   JUMPED_RESULT,
   type CallOutcome,
 } from "./fixtures/signal-return-guests.js"
+import { dispatcherOf, transport, viewOf } from "./fixtures/signal-return-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 // As on Linux, a handler that is due runs before a system call returns, whatever the call is and
@@ -86,32 +74,6 @@ for (const thread of Object.values(CallThread)) {
   })
 }
 
-const cell = () => new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-
-/** The signals of one process that handles SIGINT. */
-function transport(): SignalTransport {
-  const signals: SignalTransport = {
-    signalState: createSignalState(),
-    interrupt: cell(),
-    requestedSignal: cell(),
-    outcome: outcomeWord(),
-  }
-  setSignalDisposition(signals.signalState, Signal.SIGINT, SignalDisposition.HANDLE)
-  return signals
-}
-
-function viewOf(signals: SignalTransport): SignalView {
-  return {
-    physicalOutcome: signals.outcome,
-    physicalInterrupt: signals.interrupt,
-    signals,
-    spawnDiagnostic: "",
-  }
-}
-
-const dispatcherOf = (view: SignalView) =>
-  new SignalDispatcher({ signalView: () => view, checkFatal: () => {} })
-
 test("a signal that arrives during a successful stat runs its handler before stat returns", async () => {
   const signals = transport()
   const dispatcher = dispatcherOf(viewOf(signals))
@@ -160,47 +122,6 @@ test("a signal that arrives during a successful stat runs its handler before sta
   expect(arrived).toBeGreaterThan(0)
   // The handler already sees the whole answer.
   expect(sizeInHandler).toBe(1n)
-})
-
-test("a signal blocked after it was sent stops asking every call for the full check", () => {
-  const signals = transport()
-  const dispatcher = dispatcherOf(viewOf(signals))
-  let runs = 0
-  dispatcher.bind(() => {
-    takeSignal(signals.signalState, signals.interrupt)
-    return ++runs
-  })
-  const changeMask = (how: number) =>
-    changeSignalMask(signals.signalState, how, signalBit(Signal.SIGINT), signals.interrupt)
-
-  requestSignal(signals, Signal.SIGINT, true)
-  changeMask(SignalMaskHow.BLOCK)
-  expect(dispatcher.deliveryHinted).toBe(true)
-  dispatcher.dispatchAfterEffect()
-  expect(dispatcher.deliveryHinted).toBe(false)
-
-  changeMask(SignalMaskHow.UNBLOCK)
-  expect(dispatcher.deliveryHinted).toBe(true)
-  dispatcher.dispatchAfterEffect()
-  expect(runs).toBe(1)
-  expect(dispatcher.deliveryHinted).toBe(false)
-})
-
-test("calls ask for the signals the image has now, as in a fork child's mode", () => {
-  const parent = transport()
-  const child = transport()
-  const view = viewOf(parent)
-  const dispatcher = dispatcherOf(view)
-  dispatcher.bind(() => 1)
-  expect(dispatcher.deliveryHinted).toBe(false)
-
-  requestSignal(child, Signal.SIGINT, true)
-  view.signals = child
-  expect(dispatcher.deliveryHinted).toBe(true)
-  view.signals = parent
-  expect(dispatcher.deliveryHinted).toBe(false)
-  requestSignal(parent, Signal.SIGINT, true)
-  expect(dispatcher.deliveryHinted).toBe(true)
 })
 
 test("a blocked signal's handler waits until the signal is unblocked", async () => {

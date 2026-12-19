@@ -226,8 +226,12 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (!this.guestDispatch || this.criticalDepth > 0) return
     const view = this.options.signalView()
     if (!view) return
-    if (this.pending(view)) this.dispatchPendingSignals()
-    else this.retireHint(view.signals)
+    if (!this.pending(view)) {
+      this.retireHint(view.signals)
+      // One may have come since the first look, and the caller asks only once.
+      if (!this.pending(view)) return
+    }
+    this.dispatchPendingSignals()
   }
 
   /** The process owner keeps a secondary's hint exact, so only the process's can be stale. */

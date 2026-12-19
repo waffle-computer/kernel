@@ -1,4 +1,4 @@
-import { EBADF, EINTR, ENOENT, SUCCESS } from "../../core/control/errno.js"
+import { EBADF, EFAULT, EINTR, EINVAL, ENOENT, ESRCH, SUCCESS } from "../../core/control/errno.js"
 import { DispatchFlags, RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ } from "../../core/rights.js"
 import { CLOCK_MONOTONIC } from "../../core/wasi/constants.js"
@@ -16,6 +16,9 @@ export type CallThread = (typeof CallThread)[keyof typeof CallThread]
 const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
 const ROOT_FD = 3
 const CLOSED_FD = 999
+const UNKNOWN_JOB = 99_999
+const UNKNOWN_FLAGS = 7
+const POLL_JOB = 1
 const FILE = "file"
 const MISSING = "missing"
 const PROBE_FILE = 1
@@ -103,6 +106,21 @@ export const CALL_CASES: readonly CallCase[] = [
   { name: "getpgid", call: "(call $getpgid (i32.const 0))" },
   { name: "pipe", call: `(call $pipe ${at(Mem.OUT)})`, result: SUCCESS },
   { name: "dup", call: "(call $dup (i32.const 1))" },
+  {
+    name: "wait_job with unknown flags",
+    call: `(call $wait_job (i32.const ${UNKNOWN_JOB}) (i32.const ${UNKNOWN_FLAGS}) ${at(Mem.OUT)})`,
+    result: -EINVAL,
+  },
+  {
+    name: "wait_job with a bad address",
+    call: `(call $wait_job (i32.const ${UNKNOWN_JOB}) (i32.const ${POLL_JOB}) (i32.const -4))`,
+    result: -EFAULT,
+  },
+  {
+    name: "wait_job of an unknown job",
+    call: `(call $wait_job (i32.const ${UNKNOWN_JOB}) (i32.const ${POLL_JOB}) ${at(Mem.OUT)})`,
+    result: -ESRCH,
+  },
   { name: "signal_pending", call: `(call $signal_pending ${at(Mem.OUT)})`, result: SUCCESS },
 ]
 
@@ -149,6 +167,7 @@ function guestWat({ start, handler = "", functions = "", flags = DispatchFlags.R
     (import "runtime_proc" "getpid" (func $getpid (result i32)))
     (import "runtime_proc" "getpgid" (func $getpgid (param i32) (result i32)))
     (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
+    (import "runtime_proc" "wait_job" (func $wait_job (param i32 i32 i32) (result i32)))
     (import "runtime_proc" "dup" (func $dup (param i32) (result i32)))
     (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
     (import "runtime_proc" "signal_mask" (func $signal_mask (param i32 i32 i32) (result i32)))
