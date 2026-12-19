@@ -89,7 +89,7 @@ async function reporterControl(
     assets: {
       "/page.js": page,
       "/worker.js": `(${(mode === "aggregate-error" ? storageWorker : hangWorker).toString()})();`,
-      "/tests.js":
+      "/storage-browser.js":
         mode === "aggregate-error"
           ? await browserBundle(join(import.meta.dir, "aggregate-error-fixture.ts"))
           : "",

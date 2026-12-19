@@ -216,9 +216,11 @@ When the budget runs out and every failure was contention, startup fails with `V
 `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and message and the OPFS
 file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
-error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
-fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
-for a site whose OPFS stays broken until its data is cleared again.
+error. If the initial OPFS root listing fails with `InvalidStateError`, Waffle compares that root
+with a newly acquired root using `isSameEntry`. A match yields `STORAGE_RESTART_REQUIRED`.
+A stale root, a failed comparison or the same error while opening a child gives an I/O error.
+Retry the whole open to acquire fresh handles. Never clear site data automatically. See
+[storage recovery](troubleshooting.md#vfserror-with-code-storage_restart_required).
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first or parks its hidden page (see

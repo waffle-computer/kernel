@@ -24,14 +24,14 @@ such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/ru
 codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
 `runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
-| Error                                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                                                                                                                                                                                 |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                                                                                                                                                                             |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page was opening or creating files. `detail` names the path and carries the browser's error. Retrying does not help: clear the site's data again, which an app can do with a `Clear-Site-Data: "storage"` response from its server, and reload. |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                                                                                                                                                                                            |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                                                                                                                                                                                |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                                                                                                                                                                                           |
+| Error                                             | Meaning                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                    |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
+| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                               |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
 
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
@@ -471,21 +471,22 @@ engine. Tests clear the site under open pages in all three engines with a `Clear
 header, and in Chromium also the way the developer tools do. Nothing automates the clearing dialogs
 of Firefox and Safari, so those are untested.
 
-After Chromium clears every storage type, a create, a sync handle open or a removal through a
-handle from before the clear fails with `NotFoundError`, and it also breaks OPFS for the whole
-site: every directory create after it waits about 12 seconds and then fails with
-`InvalidStateError`. Reloading or removing the files does not end that. Clearing the site's data once
-more does, in any of the ways above, and so does restarting the browser. The volume therefore checks its storage before each of these
-calls, including each retry while it waits for a file another handle holds, and the open waiting
-for `meta` stops once `meta` is gone. `workspaces.remove` and `eraseCorrupt`, while they wait for a
-volume's files, look its directory up again from a fresh OPFS root before each retry, and a volume
-the clear took counts as removed. A workspace catalog operation that waits for a held catalog
-slot stops the same way once the slot is gone and rejects with `OWNER_LOST`, and
-`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose
-own code keeps such a handle across the clear, or a clear that lands between a check and its call,
-can still break the site. With a page that created, wrote and removed files without a pause, 16 of 60
-clears did. A runtime that opens in a broken site fails with `VfsError` code
-`STORAGE_RESTART_REQUIRED`.
+After Chromium clears every storage type, a create, sync handle open or removal through an old
+handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidStateError` even
+after a reload. A volume checks its storage before these calls and before each retry while waiting
+for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
+and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
+If a catalog slot disappears while a writer waits for it, the write fails with `OWNER_LOST`.
+
+In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
+sync handle can delete files saved **after** the clear. A clear can overtake an operation already
+in progress. Close the site's tabs before clearing data.
+
+When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
+listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
+workspace catalog. If the root changed or Waffle cannot compare the handles, retry the open from
+a fresh page. A second clear can repair the browser's storage but erases new work too.
+See [troubleshooting](troubleshooting.md#vfserror-with-code-storage_restart_required).
 
 Firefox does not finish a clear while a Worker of the site waits for a file to open, and that open
 never returns. Until the Worker stops, pages cannot reach the site's OPFS. A check that finds the

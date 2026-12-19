@@ -21,7 +21,7 @@ export const PipeErrno = objectFreeze({
 
 /** Word indexes of a pipe's control array (`PipeState.control`). */
 export const PipeControl = objectFreeze({
-  RELAY: 0,
+  MODE: 0,
   READER_EPOCH: 1,
   SUPERVISOR: 2,
   DISPOSED: 3,
@@ -34,6 +34,15 @@ export type PipeLifetimeState = (typeof PipeLifetime)[keyof typeof PipeLifetime]
 /** Whether a writer has a reader: one that is live, one whose slot is still being set up, or none. */
 export const PipeReaders = objectFreeze({ LIVE: 0, PENDING: 1, GONE: 2 } as const)
 export type PipeReaders = (typeof PipeReaders)[keyof typeof PipeReaders]
+/** Bits of a pipe's `MODE` word. Each is set once and stays for the pipe's life. */
+export const PipeMode = objectFreeze({
+  /** The relay hands every reader its bytes. */
+  RELAY: 1,
+  /** An `epoll` watch scanned the read end, so a read that leaves bytes behind has to tell it. */
+  WATCHED: 2,
+})
+/** What one relay handoff adds to its generation word, which is odd while the bytes move. */
+export const HANDOFF_STEP = 2
 /** Values of the pipe control flags. */
 export const PipeFlag = objectFreeze({ CLEAR: 0, SET: 1 })
 /** Admission generation that no endpoint can enter any more. */

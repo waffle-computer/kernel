@@ -1,0 +1,5 @@
+a pipe: every byte arrived
+a pipe two processes held: every byte arrived
+a FIFO: every byte arrived
+a FIFO read end opened again: every byte arrived
+an end a child inherited: every byte arrived
