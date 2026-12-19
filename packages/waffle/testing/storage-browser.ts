@@ -39,6 +39,7 @@ import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.
 import {
   breakSite,
   clearAtEveryLookup,
+  clearBeforeCleanup,
   clearDuringDiagnosis,
   clearUnderNewPage,
 } from "./storage-cleared-lookup.js"
@@ -961,6 +962,13 @@ const workspaceCases: readonly WorkspaceCase[] = [
     profileOnDisk: true,
     requiresClear: true,
     run: (_open, _physical, workspace) => clearUnderNewPage(workspace(0)),
+  },
+  {
+    label: "candidate cleanup after a clear preserves a new page's files and storage root",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearBeforeCleanup(workspace(0)),
   },
   {
     label: "a second clear during diagnosis preserves the new page's files and storage root",

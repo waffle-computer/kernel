@@ -15,6 +15,7 @@ import { within } from "../testing/storage-runner-request.js"
 import { CLEAR_SITE_DATA_PATH } from "../testing/storage-navigation-diagnostics.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
+import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
 import {
   assert,
@@ -43,10 +44,6 @@ const CHROMIUM_CLEARS = Object.freeze({
     "cookies,file_systems,indexeddb,local_storage,shader_cache,websql,service_workers,cache_storage,interest_groups,shared_storage,storage_buckets",
   EVERY_TYPE: "all",
 })
-
-/** What every OPFS create answers in a Chromium site that a clear broke. */
-const BROKEN_SITE =
-  "(InvalidStateError: An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.)"
 
 /** Hang cap for one clear. */
 const CLEAR_CAP_MS = 90_000
@@ -167,14 +164,17 @@ async function busyThenReloaded(site: Site): Promise<void> {
  */
 async function leadOrClearAgain(site: Site, page: Page): Promise<Page> {
   await joinNamed(await reload(site, page), WORKSPACE)
-  const { state, error } = await waitFor(
+  const { state, error, errorCode } = await waitFor(
     page,
     () => snapshot(page),
     (seen) => seen.state.role === PresenceRole.Leader || seen.state.role === PresenceRole.Ended,
     "the reloaded page leads or fails",
   )
   if (state.role === PresenceRole.Leader) return page
-  assert(site.canBreak && error?.includes(BROKEN_SITE), `The reloaded page did not lead: ${error}`)
+  assert(
+    site.canBreak && errorCode === VfsErrorCode.StorageRestartRequired,
+    `The reloaded page did not lead: ${error}`,
+  )
   brokenSites += 1
   await site.clear(page)
   return lead(await reload(site, page))
