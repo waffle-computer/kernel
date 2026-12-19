@@ -4,34 +4,37 @@ import type {
   ExecSlot,
   ExecSnapshot,
   ExecStream,
-} from "../../vfs/kernel/exec-successor.js"
-import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
-import { FilesystemError } from "../../core/filesystem.js"
-import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
-import type { ReservedExec } from "../../proc/worker-broker.js"
+} from "../../../vfs/kernel/exec-successor.js"
+import { OfdResourceKind } from "../../../vfs/kernel/ofd-resource-kind.js"
+import { FilesystemError } from "../../../core/filesystem.js"
+import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../../proc/types.js"
+import type { ReservedExec } from "../../../proc/worker-broker.js"
 import {
   isEndpointKernelFdToken,
   isFilesystemKernelFdToken,
   isSocketKernelFdToken,
-} from "../../proc/filesystem-codec.js"
-import { ResourceKind } from "../../proc/owner/resource-kind.js"
-import type { TtyTransferRecord } from "../../proc/tty/controller.js"
-import { allocateTtyFdflags } from "../../proc/tty/endpoint.js"
-import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../../proc/worker-client.js"
+} from "../../../proc/filesystem-codec.js"
+import { ResourceKind } from "../../../proc/owner/resource-kind.js"
+import type { TtyTransferRecord } from "../../../proc/tty/controller.js"
+import { allocateTtyFdflags } from "../../../proc/tty/endpoint.js"
+import type {
+  WorkerDescriptorBinding,
+  WorkerProcessTransport,
+} from "../../../proc/worker-client.js"
 import {
   isWorkerTtyDescriptorToken,
   type WorkerPipeBroker,
   type WorkerTtyDescriptorToken,
-} from "../../proc/worker-pipes.js"
-import { deviceEndpointToken } from "../runtime-terminals.js"
-import { RollbackError } from "../rollback-error.js"
-import type { ProcessFilesystem, ReservedSuccessor } from "./contracts.js"
-import type { ServedCells } from "./served-cells.js"
-import { filesystemIdentity, type DescriptorTransport } from "./descriptor-transport.js"
-import type { ThreadParkManager } from "./threads/park.js"
-import { NodeKinds } from "../../core/node-kinds.js"
-import { slotTargets, type SourceSlot } from "../../core/fd-numbering.js"
-import type { ImageRecord } from "../../vfs/kernel/image-record.js"
+} from "../../../proc/worker-pipes.js"
+import { deviceEndpointToken } from "../../runtime-terminals.js"
+import { RollbackError } from "../../rollback-error.js"
+import type { ProcessFilesystem, ReservedSuccessor } from "../contracts.js"
+import type { ServedCells } from "../served-cells.js"
+import { filesystemIdentity, type DescriptorTransport } from "../descriptor-transport.js"
+import type { ThreadParkManager } from "../threads/park.js"
+import { NodeKinds } from "../../../core/node-kinds.js"
+import { slotTargets, type SourceSlot } from "../../../core/fd-numbering.js"
+import type { ImageRecord } from "../../../vfs/kernel/image-record.js"
 
 /**
  * Exec admission on the page. Before the exec commits, the successor gets its own identity and

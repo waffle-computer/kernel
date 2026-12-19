@@ -23,8 +23,9 @@ import {
   registerSupervisorFatalPruner,
   terminateSignal,
 } from "./signals.js"
-import { execWithdrawn } from "./exec.js"
+import { execWithdrawn, isExecWithdrawal } from "./exec.js"
 import { KeptDownloads, releaseKeptDownloads } from "./supervisor/kept-downloads.js"
+import { KeptImages } from "./supervisor/kept-images.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import {
   ExecutableLeaseHolder,
@@ -835,10 +836,13 @@ export class ProcessSupervisor {
       held?.release()
     }
     const discardReservedImage = async () => {
+      const stopped = replacement.preloaded?.stop()
       // Resolution reports the snapshot failure. Cancellation still joins it before cleanup.
       await (publication ?? population)?.catch(() => {})
       try {
         await replacement.releaseImage?.()
+        // A caller that asks again after a refusal finds this program's memory free.
+        await stopped
       } finally {
         await staged.discard(staged.descriptors)
       }
@@ -883,12 +887,18 @@ export class ProcessSupervisor {
       cancel: async (error = new ProcessError(ProcessErrno.SRCH, "replacement cancelled")) => {
         if (replacement.state.phase === ReplacementPhase.DONE) return
         if (replacement.state.phase === ReplacementPhase.CANCELLED) return replacement.discard()
+        if (isExecWithdrawal(error) && replacement.withdrawn())
+          this.keepWithdrawn(record, replacement)
         releaseReplacementLease()
         const refused =
           replacement.state.phase === ReplacementPhase.RESOLVING &&
           !record.revoked &&
           !replacement.admission?.sealed()
-        if (refused) replacement.admission?.rollback()
+        if (refused) {
+          replacement.admission?.rollback()
+          // The resolution can still run. Another exec's seal, or an exit, is not this one's.
+          replacement.admission = undefined
+        }
         replacement.state = { phase: ReplacementPhase.CANCELLED }
         const discarding = replacement.discard()
         // A discard that fails while the source lives stays owed to the source's retirement.
@@ -920,21 +930,31 @@ export class ProcessSupervisor {
     }).catch((error) => this.report(error))
     return replacement
   }
-  /**
-   * The caller of `pid`'s exec withdrew it to run a handler or to stop: roll it back and answer. It
-   * usually asks again, so the download goes on.
-   */
+  /** The caller of `pid`'s exec withdrew it to run a handler or to stop: roll it back and answer. */
   withdrawReplacement(pid: number): Promise<void> {
-    const record = this.table.get(pid)
-    const replacement = record?.replacement
+    const replacement = this.table.get(pid)?.replacement
     if (!replacement?.withdrawn()) return Promise.resolve()
-    const { call } = replacement
-    if (call !== undefined) (record!.keptDownloads ??= new KeptDownloads()).keep(call, replacement)
     return replacement.cancel(execWithdrawn())
   }
-  /** `call` returned, so nothing waits any more for the program its withdrawn exec asked for. */
-  releaseKeptDownload(pid: number, call: string): void {
-    this.table.get(pid)?.keptDownloads?.release(call)
+  /**
+   * The caller of a withdrawn exec usually asks again, so its download goes on, or the Worker that
+   * gets the new program's memory.
+   */
+  private keepWithdrawn(record: ProcessRecord, replacement: ProcessReplacement): void {
+    const { call, preloaded } = replacement
+    if (call === undefined) return
+    if (record.revoked || this.disposed) return
+    const downloads = (record.keptDownloads ??= new KeptDownloads())
+    downloads.keep(call, replacement)
+    if (!preloaded) return
+    const images = (record.keptImages ??= new KeptImages())
+    if (images.keep(call, preloaded)) replacement.preloaded = undefined
+  }
+  /** The exec `call` returned, so nothing waits any more for the program it asked for. */
+  releaseExecCall(pid: number, call: string): void {
+    const record = this.table.get(pid)
+    record?.keptDownloads?.release(call)
+    record?.keptImages?.release(call)
   }
   private replacementActive(record: ProcessRecord, replacement: ProcessReplacement): boolean {
     return (
@@ -990,11 +1010,7 @@ export class ProcessSupervisor {
       active()
       if (record.processKind === "thread")
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-      replacement.releaseImage = this.options.reserveReplacement(
-        record.pid,
-        replacement.request.executable,
-        resolved,
-      )
+      await this.reserveProgram(record, replacement, resolved, active)
       const admission = this.options.commitReplacement(
         record.pid,
         replacement.image.generation,
@@ -1010,11 +1026,17 @@ export class ProcessSupervisor {
         await replacement.populate()
         active()
       }
+      // While the old program can still carry on, make sure that the new one has its memory.
+      if (replacement.preloaded) {
+        await replacement.preloaded.ready()
+        active()
+      }
       if (!replacement.claim()) throw execWithdrawn()
       await admission.seal()
       active()
       replacement.state = { phase: ReplacementPhase.COMMITTED }
       releaseKeptDownloads(record, replacement.request)
+      void record.keptImages?.releaseAll()
       replacement.admission = undefined
       replacement.image.phase = ImagePhase.RETIRING
       await admission.stopSiblings()
@@ -1056,6 +1078,32 @@ export class ProcessSupervisor {
     }
   }
 
+  /** Charge the new program and start its Worker, unless an earlier attempt of the exec left one. */
+  private async reserveProgram(
+    record: ProcessRecord,
+    replacement: ProcessReplacement,
+    resolved: ResolvedExecutable,
+    active: () => void,
+  ): Promise<void> {
+    const { call } = replacement
+    const { keptImages } = record
+    const module = resolved.kind === "module" ? resolved.module : undefined
+    replacement.preloaded = call === undefined ? undefined : keptImages?.take(call, module)
+    if (keptImages && !replacement.preloaded) {
+      await keptImages.released()
+      active()
+    }
+    const reservation = this.options.reserveReplacement(
+      record.pid,
+      replacement.request.executable,
+      resolved,
+      replacement.preloaded,
+    )
+    if (!reservation) return
+    replacement.preloaded = reservation.preloaded
+    replacement.releaseImage = () => reservation.release()
+  }
+
   private adoptReplacementOutcome(record: ProcessRecord): void {
     if (record.revoked || this.table.get(record.pid) !== record) return
     const selected = readOutcome(record.outcome)
@@ -1084,6 +1132,7 @@ export class ProcessSupervisor {
       await successor.starting
     } finally {
       await replacement.releaseImage?.()
+      await replacement.preloaded?.stop()
     }
   }
   private stopReplacementImage(

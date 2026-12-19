@@ -6,6 +6,7 @@ import { SigchldCode } from "../../proc/directory/admission.js"
 import { WaitIdOptions, WaitIdType } from "../../proc/types.js"
 import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import { KIND_SCALE, MemoryGuest, MemoryRequest } from "./memory-limit-protocol.js"
+import { threadedCaller } from "./memory-limit-threads.js"
 import { compileWat } from "./preview1-runtime.js"
 
 // The threaded fixture keeps its globals, guard and thread stack in its second page. Both guests use
@@ -18,6 +19,7 @@ const IOVEC = 40_064
 const COUNT = 40_072
 const BYTE = 40_080
 const SPAWN = 41_000
+const EXEC = 42_000
 /** Where `waitid` writes these in its result. */
 const SI_CODE = 4
 const SI_STATUS = 8
@@ -29,6 +31,7 @@ const imports = `
   (import "${proc}" "${forkImport.fork_resume}" (func $resume (result i32)))
   (import "${proc}" "signal" (func $signal (param i32 i32) (result i32)))
   (import "${proc}" "spawn" (func $spawn (param i32 i32) (result i32)))
+  (import "${proc}" "exec" (func $exec (param i32 i32) (result i32)))
   (import "${proc}" "job_of" (func $job_of (param i32) (result i32)))
   (import "${proc}" "wait_job" (func $wait_job (param i32 i32 i32) (result i32)))
   (import "${proc}" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
@@ -54,17 +57,15 @@ function fork(threaded: boolean) {
     (local.get $result))`
 }
 
-const request = new TextEncoder().encode(
-  JSON.stringify({
-    executable: MemoryGuest.CHILD,
-    argv: [MemoryGuest.CHILD],
-    env: {},
-    cwd: "/",
-    job: -1,
-    fds: [],
-  }),
-)
-const spawnData = `(data (i32.const ${SPAWN}) "${Array.from(request, (byte) => `\\${byte.toString(16).padStart(2, "0")}`).join("")}")`
+const encodeRequest = (executable: MemoryGuest, options: object) =>
+  new TextEncoder().encode(
+    JSON.stringify({ executable, argv: [executable], env: {}, cwd: "/", ...options }),
+  )
+const spawnRequest = encodeRequest(MemoryGuest.CHILD, { job: -1, fds: [] })
+const execRequest = encodeRequest(MemoryGuest.REPLACED, { exactDescriptors: true })
+const data = (address: number, bytes: Uint8Array) =>
+  `(data (i32.const ${address}) "${Array.from(bytes, (byte) => `\\${byte.toString(16).padStart(2, "0")}`).join("")}")`
+const requestData = data(SPAWN, spawnRequest) + data(EXEC, execRequest)
 
 const isRequest = (byte: MemoryRequest) =>
   `(i32.eq (i32.load8_u (i32.const ${BYTE})) (i32.const ${byte.charCodeAt(0)}))`
@@ -90,7 +91,9 @@ const serve = `
   (func $answer (result i32) (local $pid i32)
     (if ${isRequest(MemoryRequest.ANSWER)} (then (return (i32.const 0))))
     (if ${isRequest(MemoryRequest.SPAWN)}
-      (then (return (call $wait_spawned (call $spawn (i32.const ${SPAWN}) (i32.const ${request.byteLength}))))))
+      (then (return (call $wait_spawned (call $spawn (i32.const ${SPAWN}) (i32.const ${spawnRequest.byteLength}))))))
+    (if ${isRequest(MemoryRequest.EXEC)}
+      (then (return (call $exec (i32.const ${EXEC}) (i32.const ${execRequest.byteLength})))))
     (if (i32.eqz ${isRequest(MemoryRequest.FORK)}) (then unreachable))
     (local.set $pid (call $fork))
     (if (i32.eqz (local.get $pid)) (then (call $exit (i32.const 0)) unreachable))
@@ -106,10 +109,13 @@ const serve = `
         ${transfer("$write", 1, RESULT, 4)}
         (br $next))))`
 
-const privateGuest = `(module ${imports}
+const privateGuest = (started = "") => `(module ${imports}
   (memory (export "memory") ${PAGES} 16)
-  ${spawnData} ${fork(false)} ${serve}
-  (func (export "${abi.exports.root}") (call $serve)))`
+  ${requestData} ${fork(false)} ${serve}
+  (func (export "${abi.exports.root}") ${started} (call $serve)))`
+const answersFirst = `
+  (i32.store (i32.const ${RESULT}) (i32.const 0))
+  ${transfer("$write", 1, RESULT, 4)}`
 
 /** The pass's threaded fixture has the guarded initializer the loader asks for. */
 async function threadedGuest() {
@@ -141,8 +147,21 @@ export async function buildMemoryGuests(): Promise<MemoryGuests> {
   return {
     [MemoryGuest.PRIVATE]: await build(
       MemoryGuest.PRIVATE,
-      privateGuest,
+      privateGuest(),
       InterruptProfile.Ordinary,
+    ),
+    [MemoryGuest.REPLACED]: await build(
+      MemoryGuest.REPLACED,
+      privateGuest(answersFirst),
+      InterruptProfile.Ordinary,
+    ),
+    [MemoryGuest.MAIN_CALLS]: transform(
+      threadedCaller(execRequest, false),
+      InterruptProfile.Supervised,
+    ),
+    [MemoryGuest.SECOND_CALLS]: transform(
+      threadedCaller(execRequest, true),
+      InterruptProfile.Supervised,
     ),
     [MemoryGuest.THREADED]: await build(
       MemoryGuest.THREADED,

@@ -282,6 +282,11 @@ export interface BrowserProcessBrokerOptions {
   onProcessAdmission?: ProcessAdmissionObserver
   observeOperations?: boolean
   notificationWorker?: WorkerSource
+  /**
+   * The Worker that runs the runtime's own programs. With it, an `exec` gets the new program's
+   * memory before it gives up the old one.
+   */
+  preview1Worker?: () => WorkerSource
   /** The process-owner Worker; the default resolves the package's own entry. */
   processOwnerWorker?: WorkerSource
   /** Memory group policy (W1-W3). Groups are created only by a launch that asks for one. */
