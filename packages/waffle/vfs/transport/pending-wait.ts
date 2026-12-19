@@ -45,20 +45,24 @@ class PendingWait {
     for (;;) {
       if (signal?.aborted) throw new VfsErrnoError(this.cancelErrno, "Download interrupted")
       const failure = this.failure
-      const change = Promise.withResolvers<void>()
-      this.change = change
+      this.change = Promise.withResolvers<void>()
       try {
         return await attempt()
       } catch (error) {
         if (!(error instanceof ContentPending)) throw error
-        // A fill, replacement or cancellation may have won while the lookup returned.
-        if (!this.change) continue
-        const key = pendingKey(error.file)
-        if (key !== this.key) this.request(error.file, key)
-        if (failure && this.failure === failure) throw failure
-        await change.promise
+        await this.wait(error.file, failure)
       }
     }
+  }
+
+  private wait(file: PendingFile, failure: Error | undefined): Promise<void> | undefined {
+    // A fill, replacement or cancellation may have won while the lookup returned.
+    const change = this.change
+    if (!change) return
+    const key = pendingKey(file)
+    if (key !== this.key) this.request(file, key)
+    if (failure && this.failure === failure) throw failure
+    return change.promise
   }
 
   private request(file: PendingFile, key: string): void {
