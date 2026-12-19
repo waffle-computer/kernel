@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test"
 import { sharedPageLabels } from "./fixtures/process-recycling-wasi-cases.js"
 import {
-  installClientWorker,
   ProcessWorker,
   processBrowserCases,
   processBrowserPages,
-  type ProcessWorkerBootstrapHost,
 } from "./process-recycling-browser.js"
+import { installClientWorker, type ProcessWorkerBootstrapHost } from "./process-test-worker.js"
 
 test("process browser suite retains process, bootstrap and pipe intrinsic authority regressions", () => {
   const labels = processBrowserCases().filter((label) => label.startsWith("intrinsics:"))
