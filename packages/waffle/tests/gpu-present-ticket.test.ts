@@ -7,7 +7,12 @@ import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.j
 import { FrameSlot } from "../browser/gpu/frame-slot.js"
 import { GpuSurfaces, type SurfaceConnection } from "../browser/gpu/surfaces.js"
 import { GpuConnection } from "../browser/gpu/scheduler.js"
-import { GpuCallError, NO_PRESENT_TICKET, ServiceCredit } from "../browser/gpu/protocol.js"
+import {
+  GpuCallError,
+  NO_PRESENT_TICKET,
+  PresentMode,
+  ServiceCredit,
+} from "../browser/gpu/protocol.js"
 import { LogicalAppend } from "../browser/gpu/transport.js"
 import { WireReader } from "../browser/gpu/codec.js"
 import { gpuStream } from "../browser/gpu/generated/tables.js"
@@ -127,7 +132,7 @@ function fixture() {
   const handles = connection.replay.handles
   handles.reserve(handle(3), "device")
   handles.bind(handle(3), "device", { kind: "native", value: device })
-  const configure = (ref: object, width = 16) =>
+  const configure = (ref: object, width = 16, presentMode: PresentMode = PresentMode.fifo) =>
     surfaces.configure(ref, {
       width,
       height: 8,
@@ -136,6 +141,7 @@ function fixture() {
       alphaMode: "opaque",
       viewFormats: [],
       usage: 16,
+      presentMode,
     })
   for (const [index, value] of [main, other].entries()) {
     handles.reserve(handle(index + 4), "surface")
@@ -349,6 +355,7 @@ test("late direct-frame validation error still reports after a second direct fra
   const failures: string[] = []
   let credits = 0
   const slot = new FrameSlot(
+    PresentMode.fifo,
     () => true,
     () => {
       credits++
@@ -368,4 +375,164 @@ test("late direct-frame validation error still reports after a second direct fra
   secondValidation.resolve([null])
   await settle()
   expect(failures).toEqual(["first frame failed"])
+})
+
+const credited = { name: "frame-credit", surface: handle(4) }
+
+function mailbox() {
+  const f = fixture()
+  f.configure(f.main, 16, PresentMode.mailbox)
+  f.read()
+  return f
+}
+
+test("mailbox holds two frames and replaces the newest", async () => {
+  const f = mailbox()
+  const tickets = [f.submit(), f.submit(), f.submit(), f.submit()]
+  await settle()
+  expect(f.bitmaps.map((bitmap) => bitmap.closes)).toEqual([0, 1, 1, 0])
+  expect(f.display.snapshot().stagedPixelBytes).toBe(2 * 16 * 8 * 4)
+  expect(f.read().filter((reply) => reply.name === "frame-credit")).toEqual([credited, credited])
+  f.display.tick()
+  expect(f.visible.transfers).toEqual([])
+  expect(f.commit(tickets[0]!)).toEqual([true])
+  expect(f.commit(tickets[0]!)).toEqual([false])
+  expect(f.commit(tickets[1]!)).toEqual([true])
+  expect(f.commit(tickets[1]!)).toEqual([false])
+  const newest = f.commit(tickets[3]!)
+  expect(newest).toEqual([])
+  f.display.tick()
+  expect(newest).toEqual([true])
+  expect(f.visible.transfers).toEqual([f.bitmaps[3]!])
+  expect(f.commit(tickets[2]!)).toEqual([true])
+  expect(f.read()).toEqual([credited, credited])
+  expect(f.display.snapshot().stagedPixelBytes).toBe(0)
+})
+
+test("mailbox shows the oldest frame while the newest waits for its commit", async () => {
+  const f = mailbox()
+  const first = f.submit()
+  const second = f.submit()
+  await settle()
+  const shown = f.commit(first)
+  f.display.tick()
+  expect(shown).toEqual([true])
+  expect(f.visible.transfers).toEqual([f.bitmaps[0]!])
+  const next = f.commit(second)
+  f.display.tick()
+  expect(next).toEqual([true])
+  expect(f.visible.transfers).toEqual([f.bitmaps[0]!, f.bitmaps[1]!])
+})
+
+test("a hidden page answers every commit but the newest, one after the other", async () => {
+  const f = mailbox()
+  const unanswered = []
+  for (let frame = 0; frame < 20; frame++) {
+    unanswered.push(f.commit(f.submit()))
+    await settle()
+    while (unanswered[0]?.[0]) unanswered.shift()
+    expect(unanswered.length).toBeLessThanOrEqual(2)
+  }
+  expect(f.display.snapshot().stagedPixelBytes).toBe(16 * 8 * 4)
+  f.display.tick()
+  expect(unanswered).toEqual([[true]])
+  expect(f.visible.transfers).toEqual([f.bitmaps[19]!])
+})
+
+test("an overtaken frame answers a commit that came first, and can still be shown", async () => {
+  const f = mailbox()
+  const oldest = f.commit(f.submit())
+  await settle()
+  f.submit()
+  expect(oldest).toEqual([])
+  f.submit()
+  expect(oldest).toEqual([true])
+  f.display.tick()
+  expect(f.visible.transfers).toEqual([f.bitmaps[0]!])
+})
+
+test("mailbox keeps the waiting frame until the newer one is valid", async () => {
+  const f = mailbox()
+  const first = f.commit(f.submit())
+  await settle()
+  const validation = Promise.withResolvers<null>()
+  f.device.validation = validation.promise
+  const second = f.commit(f.submit())
+  await settle()
+  expect(first).toEqual([])
+  validation.reject(new Error("device refused the copy"))
+  await settle()
+  expect(second).toEqual([false])
+  f.display.tick()
+  expect(first).toEqual([true])
+  expect(f.visible.transfers).toEqual([f.bitmaps[0]!])
+})
+
+test("abandoning either mailbox frame leaves the other", async () => {
+  const f = mailbox()
+  const abandon = (ticket: number) =>
+    f.call({ ...key, type: ServiceMessageType.gpuAbandon, ticket })
+  const first = f.submit()
+  const second = f.submit()
+  const third = f.submit()
+  expect(abandon(second)).toEqual([true])
+  expect(abandon(second)).toEqual([false])
+  expect(abandon(first)).toEqual([true])
+  await settle()
+  const ack = f.commit(third)
+  f.display.tick()
+  expect(ack).toEqual([true])
+  expect(f.visible.transfers).toEqual([f.bitmaps[2]!])
+})
+
+test("reconfiguring drops both mailbox frames and credits each", async () => {
+  const f = mailbox()
+  const first = f.commit(f.submit())
+  f.submit()
+  f.read()
+  f.configure(f.main, 16, PresentMode.mailbox)
+  expect(first).toEqual([false])
+  expect(f.read()).toEqual([credited, credited])
+  expect(f.bitmaps.map((bitmap) => bitmap.closes)).toEqual([1, 1])
+  expect(f.display.snapshot().stagedPixelBytes).toBe(0)
+})
+
+test("a direct mailbox frame replaces the waiting one at once", async () => {
+  const discarded: number[] = []
+  const shown: number[] = []
+  let credits = 0
+  const slot = new FrameSlot(
+    PresentMode.mailbox,
+    () => true,
+    () => credits++,
+    () => {},
+  )
+  const bitmap = (id: number) => ({
+    publish: () => void shown.push(id),
+    discard: () => void discarded.push(id),
+  })
+  slot.stage(NO_PRESENT_TICKET, bitmap(1), Promise.resolve([null]))
+  slot.stage(NO_PRESENT_TICKET, bitmap(2), Promise.resolve([null]))
+  expect(slot.available).toBe(true)
+  slot.onFrameTick()
+  slot.onFrameTick()
+  expect({ shown, discarded, credits }).toEqual({ shown: [2], discarded: [1], credits: 2 })
+})
+
+test("mailbox counts its extra frame against the surface image limit", () => {
+  const f = fixture()
+  const configure = (format: string, presentMode: PresentMode) => () =>
+    f.surfaces.configure(f.main, {
+      width: 3840,
+      height: 2160,
+      device: f.device,
+      format,
+      alphaMode: "opaque",
+      viewFormats: [],
+      usage: 16,
+      presentMode,
+    })
+  expect(configure("bgra8unorm", PresentMode.mailbox)).not.toThrow()
+  expect(configure("rgba16float", PresentMode.fifo)).not.toThrow()
+  expect(configure("rgba16float", PresentMode.mailbox)).toThrow("Surface image limit")
 })

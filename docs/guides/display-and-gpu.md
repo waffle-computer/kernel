@@ -82,12 +82,14 @@ both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
 1. In the window manager, call `const binding = await client.bind(surface, 1)`.
    Give the guest `binding.id` for its connection. Use a positive resize
    generation and `await binding.dispose()` before rebinding after a resize.
-2. Each surface has one frame credit. While a frame is pending, acquisition
+2. A surface configured with `fifo` holds one frame. While it is pending, acquisition
    returns `timeout`. Release that result handle and retry on `frame-credit`.
+   With `mailbox`, a newer frame replaces the one that waits instead.
    Other surfaces can continue.
 3. For a positive present ticket, call `await binding.commit(ticket)` to
    publish the image or `await binding.abandon(ticket)` to discard it.
-   Commit resolves after publication. A zero ticket needs no action.
+   Commit resolves after publication, or once a newer `mailbox` frame takes over.
+   Commit every ticket in either case. A zero ticket needs no action.
    Publication or cancellation frees the slot.
 
 A host managing connections directly can use

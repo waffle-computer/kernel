@@ -59,17 +59,29 @@ connection. Dispose it before rebinding a resized window. A direct grant lists i
 surfaces through `runtime_window`. It can also add a commit-aligned window with
 `grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
 
-Each binding starts with one frame credit. While its last frame is pending,
+`surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
+`fifo`, and any other is refused.
+
+With `fifo` a binding holds one frame. While that frame is pending,
 `surface.get_current_texture` completes with status `timeout` (3). Release the unusable
 result handle and retry that surface on `frame-credit`. Other commands keep running.
+
+With `mailbox` a frame is never refused for an earlier one, so the last frame a program presents
+is the one that stays. The binding holds at most two: the oldest, and the newest, which a third
+frame replaces. The oldest gives way once the newer frame is valid and committed. Both count
+towards the limits on surface images and display pixels. Every frame returns one `frame-credit`, when
+it is published, replaced, abandoned or cancelled. A guest that wants to pace itself counts them.
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
-The page calls `binding.commit(ticket)` once. Its promise resolves after publication.
+The page calls `binding.commit(ticket)` once for every ticket. Its promise resolves after
+publication. With `mailbox` it also resolves once a newer frame has taken that frame's place, or
+is about to, even on a hidden page. A compositor then releases the buffer and answers its frame
+callbacks as it does for a frame on screen.
 The worker keeps the previous visible size and image until a page frame tick finds both
 the ready image and its matching commit. Direct frames carry page authorization already.
-Publication restores credit. Use `binding.abandon(ticket)` to discard a frame without
+Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
 
