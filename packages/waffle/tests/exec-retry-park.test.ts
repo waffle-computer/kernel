@@ -74,15 +74,19 @@ async function caller(factory: (attempt: number) => Worker) {
   let replacing = false
   images.intercept = (message, send) => {
     if (!replacing || !message || typeof message !== "object") return send()
-    if ("type" in message && "contextKey" in message && typeof message.contextKey === "number") {
-      if (message.type === KernelRequestType.ATTACH_SPAWNED_LANE && "park" in message) {
-        successor = message.contextKey
-        staged = message.park
-      }
-      if (message.type === KernelRequestType.EXIT_PROCESS && message.contextKey === successor)
-        rollbacks++
-    }
     if ("module" in message && "parkLane" in message) posted = message.parkLane
+    if (
+      !("type" in message) ||
+      !("contextKey" in message) ||
+      typeof message.contextKey !== "number"
+    )
+      return send()
+    if (message.type === KernelRequestType.ATTACH_SPAWNED_LANE && "park" in message) {
+      successor = message.contextKey
+      staged = message.park
+    }
+    if (message.type === KernelRequestType.EXIT_PROCESS && message.contextKey === successor)
+      rollbacks++
     send()
   }
   images.install()
