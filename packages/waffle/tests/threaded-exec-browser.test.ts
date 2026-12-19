@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { execProgress, successorEntered } from "./fixtures/thread-exec.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+import { testCap } from "./subprocess-caps.js"
 import { ExecSetup, runVariant } from "./threaded-exec-browser.js"
 import { SPAWN_AGAIN } from "./threads-guest-module.js"
 import { ThreadImageWorkers } from "./threads-runtime-images.js"
@@ -127,5 +128,6 @@ test.each([false, true])(
     expect(globalThis.Worker).toBe(original)
     for (const image of images.images) expect(images.stopped.has(image)).toBe(true)
   },
-  30_000,
+  // Give setup, the command and both-image fence checks time to fail before runtime disposal.
+  testCap(1, 60_000 + 2 * commandMs),
 )
