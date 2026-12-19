@@ -214,6 +214,7 @@ function noMemory() {
     available: none,
     budget: none,
     awaitingRelease: none,
+    uncollected: none,
   })
 }
 
