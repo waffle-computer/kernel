@@ -542,6 +542,7 @@ function transfer(
 ): RelayReply {
   if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), fifo)
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
+  if (op === EndpointIoOp.UNREAD) return { res: BigInt(end.unreadBytes()), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)
   const state = end.readiness()
   let bits = 0

@@ -302,6 +302,7 @@ export function createGroupMember(
     return 0
   }
   const chunk = (pages: number): number => call(GroupOp.GROW, pages)[0]!
+  const waitClosed = () => atomicsLoad(reply, WAIT_CLOSED) !== CellFlag.Clear
   const stopped = (): never => {
     checkFatal()
     throw new ProcessError(GroupErrno.SRCH, "memory group member stopped")
@@ -317,7 +318,7 @@ export function createGroupMember(
       atomicsStore(reply, WAIT_EPOCH, (epoch = (epoch + 1) | 0))
       let entered = true
       try {
-        if (atomicsLoad(reply, WAIT_CLOSED) !== CellFlag.Clear) stopped()
+        if (waitClosed()) stopped()
         if (hooks.onWaitEnter?.() === false) entered = false
         else result = nativeWait(addr, width, expected, ns)
       } finally {
@@ -326,18 +327,18 @@ export function createGroupMember(
       }
       if (entered) break
     }
-    if (atomicsLoad(reply, WAIT_CLOSED) !== CellFlag.Clear) stopped()
+    if (waitClosed()) stopped()
     hooks.checkActive()
     if (result === "ok") return 0
     return result === "not-equal" ? 1 : 2
   }
   const nativeWait = (addr: number, width: WaitWidth, expected: number | bigint, ns: bigint) => {
     if (width === WAIT32_BYTES && typeof expected === "number")
-      return atomicsWait(wordAt(addr), 0, expected | 0, hostWaitMs(ns))
+      return atomicsWait(wordAt(addr), 0, expected | 0, hostWaitMs(ns), waitClosed)
     if (typeof expected !== "bigint" || width !== WAIT64_BYTES)
       throw new TypeError("invalid futex expected value")
     const cell = new BigInt64ArrayConstructor(buffer(), addr, 1)
-    return atomicsWait(cell as never, 0, asIntN(64, expected) as never, hostWaitMs(ns))
+    return atomicsWait(cell, 0, asIntN(64, expected), hostWaitMs(ns), waitClosed)
   }
 
   /** The oldest still-pending live watch on addr, or -1. A hit watch is never reselected. */

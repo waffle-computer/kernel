@@ -167,6 +167,7 @@ export const linkedInventoryFixtures = [
   "thread-signal-mask.wasm",
   "thread-kill-signals.wasm",
   "pipe-reads.wasm",
+  "pipe-unread-bytes.wasm",
   "libc-ppoll-threads.wasm",
   "libc-memfd-seals.wasm",
   "libc-linux-events.wasm",

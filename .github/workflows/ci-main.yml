@@ -1,0 +1,66 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  route:
+    name: Check package versions and the main tip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Routing is advisory. A lost runner must not prevent exact release evidence.
+    continue-on-error: true
+    outputs:
+      admission: ${{ steps.route.outputs.admission }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: history
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Only a proven ordinary push can replace a pending run. Unknowns run independently.
+      - id: route
+        if: steps.history.outcome == 'success' && !github.event.forced && github.run_attempt == 1
+        continue-on-error: true
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD^1)" == "$BEFORE" ]] || exit 0
+          for manifest in packages/waffle/package.json packages/waffle-relay/package.json; do
+            version='.version | strings | select(length > 0)'
+            previous=$(git show "$BEFORE:$manifest" | jq -er "$version")
+            current=$(jq -er "$version" "$manifest")
+            [[ "$previous" == "$current" ]] || exit 0
+          done
+          # Runners can start out of order. Read the tip last, just before admission.
+          remote=$(timeout 15s git ls-remote --exit-code origin refs/heads/main) || exit 0
+          tip=${remote%%$'\t'*}
+          [[ "$tip" =~ ^[0-9a-f]{40}$ && "$remote" == "$tip"$'\t'refs/heads/main ]] || exit 0
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo 'admission=queue' >> "$GITHUB_OUTPUT"
+          else
+            echo 'admission=stale' >> "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    needs: route
+    if: ${{ !cancelled() && (github.run_attempt != 1 || needs.route.result != 'success' || needs.route.outputs.admission != 'stale') }}
+    concurrency:
+      group: ${{ github.run_attempt == 1 && needs.route.result == 'success' && needs.route.outputs.admission == 'queue' && 'ci-main' || format('ci-push-{0}', github.run_id) }}
+      cancel-in-progress: false
+    # The called jobs narrow these permissions. Only publish-report gets writes.
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/ci.yml
