@@ -1,4 +1,4 @@
-import { isJavaScriptCore } from "../proc/intrinsics/sleep.js"
+import { isJavaScriptCore } from "../proc/intrinsics/core.js"
 import { Signal } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { ASLEEP } from "./fixtures/heavy-heap-channel.js"

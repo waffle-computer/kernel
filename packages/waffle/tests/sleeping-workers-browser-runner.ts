@@ -1,18 +1,23 @@
+import { parseArgs } from "node:util"
 import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 import { runtimeHostRoutes } from "./runtime-host-sources.js"
 
 // A page must not freeze while its Workers sleep: plans/browser-workarounds.md, "A sleeping Worker
-// holds up garbage collection". Without `proc/intrinsics/sleep` WebKit stands still for good within
-// a few rounds. bun tests/sleeping-workers-browser-runner.ts [ROUNDS] [ENGINE…]
+// holds up garbage collection". Without `sleep` in `proc/intrinsics/core` WebKit stands still for good within
+// a few rounds. bun tests/sleeping-workers-browser-runner.ts [--rounds=N] [ENGINE…]
 
-const [rounds = "8", ...requested] = process.argv.slice(2)
+const { values, positionals } = parseArgs({
+  options: { rounds: { type: "string", default: "8" } },
+  allowPositionals: true,
+})
+const rounds = Number(values.rounds)
 /** Far above the slowest passing run, which takes a few seconds per round. */
-const DEADLINE_MS = 60_000 + Number(rounds) * 10_000
+const DEADLINE_MS = 60_000 + rounds * 10_000
 
 await runIsolatedPages({
   label: "sleeping-workers-browser",
   port: 0,
-  names: requested.length ? requested : Object.keys(engines),
+  names: positionals.length ? positionals : Object.keys(engines),
   sources: {
     ...runtimeHostRoutes,
     "/heavy-heap-worker.js": "fixtures/heavy-heap-worker.ts",
@@ -21,7 +26,7 @@ await runIsolatedPages({
   deadlineMs: DEADLINE_MS,
   async evaluate(page, { engine }) {
     const pauses: number[] = []
-    for (let round = 0; round < Number(rounds); round++) {
+    for (let round = 0; round < rounds; round++) {
       const report = await page.evaluate(async () => {
         const modUrl = "/sleeping-workers.js"
         const suite: typeof import("./sleeping-workers-browser.js") = await import(modUrl)
@@ -33,6 +38,7 @@ await runIsolatedPages({
       if (report.errors.length) throw new Error(`${engine}: ${report.errors.join("\n")}`)
       pauses.push(report.pause)
     }
+    if (pauses.length === 0) throw new Error(`${engine}: no round ran`)
     return { engine, pauses }
   },
 })

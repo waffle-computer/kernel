@@ -1,4 +1,4 @@
-import { sleep } from "../proc/intrinsics/sleep.js"
+import { sleep } from "../proc/intrinsics/core.js"
 import type { NotificationWord } from "./notification-relay.js"
 
 export interface NotificationBlockingRequest {

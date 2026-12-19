@@ -8,7 +8,7 @@ import {
   WAIT_WIDTH,
 } from "../group/protocol.ts"
 import { CLOSED_WAIT_NOTIFIES, MemoryGroups, type MemberLease } from "../group/state.ts"
-import { FIRST_SLEEP_MS } from "../proc/intrinsics/sleep.ts"
+import { FIRST_SLEEP_MS } from "../proc/intrinsics/core.ts"
 import type { FutexFixtureRequest } from "./fixtures/group-futex-worker.ts"
 import {
   SharedMemoryLedger,

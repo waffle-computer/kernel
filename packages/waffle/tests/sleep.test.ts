@@ -6,7 +6,7 @@ import {
   LONGEST_SLEEP_MS,
   sleep,
   sleepInSteps,
-} from "../proc/intrinsics/sleep.js"
+} from "../proc/intrinsics/core.js"
 
 type Result = ReturnType<typeof Atomics.wait>
 

@@ -84,7 +84,7 @@ while the underlying behavior persists.
 
 ## A sleeping Worker holds up garbage collection
 
-- **Site.** `sleep` in [sleep.ts](../packages/waffle/proc/intrinsics/sleep.ts), which every blocking
+- **Site.** `sleep` in [core.ts](../packages/waffle/proc/intrinsics/core.ts), which every blocking
   wait of the runtime and its guests goes through. A lint rule rejects a direct `Atomics.wait`. In
   JavaScriptCore a wait longer than 16 ms wakes after 16 ms, then after twice as long each time, up
   to 10 s, and allocates a kilobyte before it sleeps again. Other engines get the native wait.

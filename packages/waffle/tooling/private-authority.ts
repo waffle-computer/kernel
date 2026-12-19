@@ -214,7 +214,6 @@ export const enforcedModules = [
   "proc/intrinsics.ts",
   "proc/intrinsics/core.ts",
   "proc/intrinsics/host.ts",
-  "proc/intrinsics/sleep.ts",
   "proc/intrinsics/after-task.ts",
   "core/control/errors.ts",
   "proc/tty/table.ts",

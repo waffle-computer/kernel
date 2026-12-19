@@ -87,7 +87,7 @@
       // The one module that calls `Atomics.wait`, and code that measures or checks native waits.
       {
         "files": [
-          "packages/waffle/proc/intrinsics/sleep.ts",
+          "packages/waffle/proc/intrinsics/core.ts",
           "packages/*/testing/**",
           "packages/*/tooling/**"
         ],

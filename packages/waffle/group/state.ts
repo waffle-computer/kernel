@@ -1003,7 +1003,7 @@ export class MemoryGroupOwner {
 
   /**
    * Wake the member of a closed wait without changing the guest's word. Between two sleeps of one
-   * wait (`proc/intrinsics/sleep`) nobody waits there and the notify is lost, so a member that is
+   * wait (`sleep` in `proc/intrinsics/core`) nobody waits there and the notify is lost, so a member that is
    * still in the same wait gets another one. A Worker that is gone never leaves it, so this ends.
    */
   private wakeClosedWait(cells: Int32Array, notifies: number): void {

@@ -21,7 +21,6 @@ A callback that closes over a private endpoint is authority too.
 - Capture native constructors, functions and prototype getters in
   `proc/intrinsics/core.ts` and `proc/intrinsics/host.ts`, before executing guest code.
   The host group loads `proc/intrinsics/channels.ts` with the native channel constructors.
-  The core group loads `proc/intrinsics/sleep.ts` with the native wait, which no other shipped code calls.
   `proc/intrinsics.ts` reexports the core and host groups. Consumers can import only the
   group they need. Call the captured helper without looking up the global or receiver
   method again.

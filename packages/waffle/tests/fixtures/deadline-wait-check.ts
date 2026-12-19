@@ -1,5 +1,5 @@
 import type { NotificationWaitSet } from "../../browser/notification-wait.js"
-import { CLOCK_TICK_MS } from "../../proc/intrinsics/sleep.js"
+import { CLOCK_TICK_MS } from "../../proc/intrinsics/core.js"
 
 /** One native `Atomics.wait` made by the runtime, as seen by `record-atomics-wait.ts`. */
 export interface RecordedWait {
@@ -30,7 +30,7 @@ export interface DeadlineCall {
  * to come before the runtime's own: the guest's reading before the call, then the return time of
  * the previous native wait in the same call. The runtime reads the same clock later, so a correct
  * timeout never exceeds that bound, however the Worker is scheduled or however late the OS wakes
- * it. In JavaScriptCore one long wait is several native ones (`proc/intrinsics/sleep`), timed from
+ * it. In JavaScriptCore one long wait is several native ones (`sleep` in `proc/intrinsics/core`), timed from
  * the first of them: the later ones may ask for what passed before that first one and a clock tick
  * on top. A call may return without a native wait only on a path where the runtime correctly skips
  * parking, and only with evidence from the guest's side, not the runtime's result alone:
