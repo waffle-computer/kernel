@@ -10,8 +10,8 @@ import { SMALL_BYTES, STREAM_BYTES, workerRows } from "./fixtures/pipe-benchmark
 // nanoseconds per call. The second runs each process in its own Worker: the time of a 1-byte
 // message there and back, and the rates of one-way streams of 64 KiB and of 64-byte writes into a
 // reader with a 64 KiB buffer.
-// Reports medians over `--runs` runs. Each Worker row also gives the median CPU time of one run
-// across all threads, and the totals give the CPU time of the whole process beside the wall time.
+// Each Worker sample includes elapsed time and, on Bun, process CPU across all threads.
+// The row medians summarize those measurements independently.
 //   bun tests/pipe-benchmark.ts [--runs N] [--ops N] [--messages N] [--megabytes N] [--exits N]
 //   bun tests/pipe-benchmark.ts --browsers [--runs N] [--messages N] [--megabytes N]
 // Add --workers-only on either host to omit the Bun microbenchmarks and exit sweep
@@ -26,12 +26,14 @@ function count(name: string, fallback: number): number {
 }
 const runs = count("--runs", 9)
 const ops = count("--ops", 200_000)
-const messages = count("--messages", 2_000)
-const megabytes = count("--megabytes", 64)
+// Three engines run serially under one page-runner deadline.
+const browsers = args.includes("--browsers")
+const messages = count("--messages", browsers ? 1_000 : 2_000)
+const megabytes = count("--megabytes", browsers ? 16 : 64)
 const exits = count("--exits", 1_000)
 const workersOnly = args.includes("--workers-only")
 const workload = { runs, messages, megabytes }
-if (args.includes("--browsers")) {
+if (browsers) {
   const { browserPipes } = await import("./pipe-benchmark-browser.js")
   await browserPipes(workload, workersOnly)
   process.exit(0)
