@@ -3,8 +3,9 @@ import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 import { runtimeHostRoutes } from "./runtime-host-sources.js"
 
 // A page must not freeze while its Workers sleep: plans/browser-workarounds.md, "A sleeping Worker
-// holds up garbage collection". Without `sleep` in `proc/intrinsics/core` WebKit stands still for
-// good within a few rounds. bun tests/sleeping-workers-browser-runner.ts [--rounds=N] [ENGINE…]
+// holds up garbage collection". Only some runs catch a regression because a Worker must fall
+// asleep during collection. tests/sleep.test.ts checks the steps and allocations deterministically.
+// bun tests/sleeping-workers-browser-runner.ts [--rounds=N] [ENGINE…]
 
 const { values, positionals } = parseArgs({
   options: { rounds: { type: "string", default: "8" } },

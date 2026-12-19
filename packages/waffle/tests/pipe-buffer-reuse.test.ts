@@ -207,6 +207,9 @@ describe("a program uses the buffer of a pipe it closed again", () => {
       expect(end.tryWrite([bytes("x")])).toBe(-PipeErrno.BADF)
       expect(end.readiness()).toMatchObject({ writable: false, hangup: true })
     }
+    for (const end of [old.reader, child, old.writer, childWriter])
+      expect(end.unreadBytes()).toBe(-PipeErrno.BADF)
+    expect([next.reader.unreadBytes(), next.writer.unreadBytes()]).toEqual([3, 3])
     for (const end of [child, childWriter, old.reader, old.writer]) end.close()
     expect(next.reader.live && next.writer.live).toBe(true)
     expect(next.reader.handle().lifetime).toBe(old.reader.handle().lifetime)

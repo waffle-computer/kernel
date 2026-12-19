@@ -65,6 +65,7 @@ const runners = [
 ]
 const networkControls = "network-controls"
 const nativeGpu = "gpu-native"
+const presentGpu = "gpu-present"
 const asyncGpu = "gpu-async"
 const memoryLimit = "memory-limit"
 const bootstrapArrival = "bootstrap-arrival"
@@ -145,6 +146,7 @@ function expectedFailureMessage(entry: string): string {
 function expectedFullMatrixCommands(): string[] {
   const entries: string[] = [
     `${nativeGpu}:chromium`,
+    `${presentGpu}:chromium`,
     `${asyncGpu}:chromium,firefox`,
     `${asyncGpu}:webkit`,
     `${memoryLimit}:chromium,firefox`,
@@ -296,6 +298,13 @@ if (!${JSON.stringify(runners)}.every(parallelFinished)) throw Error("early memo
 appendFileSync("memory-limit.invocations", process.argv.slice(2).join(",") + "\\n");
 `
 
+const presentGpuFixture = `
+import { appendFileSync, existsSync } from "node:fs";
+${parallelFinishedHelper}
+if (!${JSON.stringify(runners)}.every(parallelFinished)) throw Error("early GPU present suite");
+appendFileSync("gpu-present.invocations", process.argv.slice(2).join(",") + "\\n");
+`
+
 const matrixEntry = `
 import { writeFileSync } from "node:fs";
 let failures = [];
@@ -347,6 +356,7 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
         fixture,
       )
     await writeFile(join(root, "tests/gpu-native-browser-runner.ts"), nativeGpuFixture)
+    await writeFile(join(root, "tests/gpu-present-browser-runner.ts"), presentGpuFixture)
     await writeFile(join(root, "tests/gpu-async-browser-runner.ts"), asyncGpuFixture)
     await writeFile(join(root, "tests/memory-limit-browser-runner.ts"), memoryLimitFixture)
     await writeFile(
@@ -415,6 +425,7 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
     expect(await readFile(join(root, `${memoryLimit}.invocations`), "utf8")).toBe(
       "chromium,firefox\n",
     )
+    expect(await readFile(join(root, `${presentGpu}.invocations`), "utf8")).toBe("chromium\n")
     expect(await readFile(join(root, `${bootstrapArrival}.invocations`), "utf8")).toBe("webkit\n")
     for (const runner of runners) {
       for (const [marker, expected] of expectedParallelMarkers(runner))
@@ -658,6 +669,9 @@ async function nativeDiscovery(
   expect(commands.filter((command) => command[0] === "tests/gpu-native-browser-runner.ts")).toEqual(
     group === "parallel" ? [["tests/gpu-native-browser-runner.ts", "chromium"]] : [],
   )
+  expect(
+    commands.filter((command) => command[0] === "tests/gpu-present-browser-runner.ts"),
+  ).toEqual(group === "parallel" ? [["tests/gpu-present-browser-runner.ts", "chromium"]] : [])
   expect(commands.filter((command) => command[0] === "tests/gpu-async-browser-runner.ts")).toEqual(
     group === "parallel"
       ? [["tests/gpu-async-browser-runner.ts", "chromium", "firefox"]]
