@@ -54,6 +54,31 @@ export function threadBytes(request: RuntimeWorkerRequest): number {
 }
 
 /**
+ * What the next thread of `shared` is expected to map. Threads that run the same code differ: one
+ * that gets used pipe buffers back makes few of its own. So this is the largest so far, but no
+ * single thread may end all reuse.
+ */
+function expectedBytes({ largestThread }: SharedGuestImages, { mappedBytes }: ReuseLimits): number {
+  return Math.min(largestThread, mappedBytes / 2)
+}
+
+/**
+ * Count the thread `worker` just ran toward the largest one. Idle Workers were kept for a smaller
+ * one, so those the next thread may no longer fit on stop.
+ */
+function measureThread(
+  shared: SharedGuestImages,
+  worker: ThreadWorkerRecord,
+  pool: ThreadWorkerPool,
+  limits: ReuseLimits,
+): void {
+  const before = expectedBytes(shared, limits)
+  shared.largestThread = Math.max(shared.largestThread, worker.mappedBytes - worker.earlierBytes)
+  const expected = expectedBytes(shared, limits)
+  if (expected > before) pool.stopLarger(shared, limits.mappedBytes - expected)
+}
+
+/**
  * Keep the Worker of an ended thread for the process image's next thread. Nothing runs between the
  * checks and the keeping, so an image that stops finds the Worker either way.
  */
@@ -66,15 +91,12 @@ export function keepWorker(
 ): boolean {
   const shared = main.sharedGuest
   if (!shared || worker.state !== ThreadWorkerState.ENDING || worker.failed) return false
-  shared.largestThread = Math.max(shared.largestThread, worker.mappedBytes - worker.earlierBytes)
+  const limits = reuseLimits(reservations)
+  measureThread(shared, worker, pool, limits)
   if (shared.sealed || main.stopping || readOutcome(main.context.outcome)) return false
   if (pool.disposed || !worker.image.exitProvable) return false
-  const limits = reuseLimits(reservations)
   if (pool.idleOf(shared) >= limits.idleWorkers) return false
-  // Threads that run the same code differ: one that gets used pipe buffers back makes few of its own.
-  // Expect the largest so far, but let no single thread end all reuse.
-  const expected = Math.min(shared.largestThread, limits.mappedBytes / 2)
-  if (worker.mappedBytes + expected > limits.mappedBytes) return false
+  if (worker.mappedBytes + expectedBytes(shared, limits) > limits.mappedBytes) return false
   worker.state = ThreadWorkerState.IDLE
   pool.keep(shared, worker, stop)
   return true

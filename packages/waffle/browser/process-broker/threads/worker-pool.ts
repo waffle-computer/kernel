@@ -134,6 +134,14 @@ export class ThreadWorkerPool {
     this.images.workerLeaving(promise)
   }
 
+  /** Stop the idle Workers of `owner` whose threads left more than `mappedBytes`. */
+  stopLarger(owner: SharedGuestImages, mappedBytes: number): void {
+    const larger = this.#idle.filter(
+      (entry) => entry.owner === owner && entry.worker.mappedBytes > mappedBytes,
+    )
+    for (const { stop } of larger) stop()
+  }
+
   /** Stop the longest idle Worker of any process. False without one. */
   evict(): boolean {
     const [oldest] = this.#idle

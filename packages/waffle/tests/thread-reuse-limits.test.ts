@@ -18,7 +18,8 @@ import { manualClock } from "./fixtures/manual-clock.js"
 
 // Which Workers a process image keeps once their threads ended.
 
-const MIB = 1024 * 1024
+const KIB = 1024
+const MIB = 1024 * KIB
 const THREAD_BYTES = 200 * 1024
 
 const ledger = (budgetBytes: number | null) =>
@@ -26,10 +27,15 @@ const ledger = (budgetBytes: number | null) =>
 const UNBOUNDED = ledger(null)
 const BOUNDED = ledger(300 * MIB)
 
+function processImage() {
+  const shared = { sealed: false, largestThread: 0 } as unknown as SharedGuestImages
+  return { sharedGuest: shared, context: { outcome: outcomeWord() } }
+}
+
 /** A pool with a process image in it, and Workers whose thread just ended. */
 function setup(clock?: ThreadImageClock) {
-  const shared = { sealed: false, largestThread: 0 } as unknown as SharedGuestImages
-  const main = { sharedGuest: shared, context: { outcome: outcomeWord() } }
+  const main = processImage()
+  const { sharedGuest: shared } = main
   const pool = new ThreadWorkerPool(
     (error) => {
       throw error
@@ -59,7 +65,10 @@ function setup(clock?: ThreadImageClock) {
  */
 function heldAtStop(reservations: RuntimeReservations, elsewhere = 0): number {
   const { ended, keep, pool, shared } = setup()
-  if (elsewhere) keep(ended({ mappedBytes: elsewhere }))
+  if (elsewhere) {
+    keep(ended({ mappedBytes: elsewhere }))
+    takeWorker(shared, pool) // It runs on. On one CPU it would hold the only idle place.
+  }
   const worker = ended()
   while (keep(worker, reservations)) {
     expect(takeWorker(shared, pool)).toBe(worker)
@@ -100,6 +109,22 @@ describe("a process image keeps", () => {
     expect(heldAtStop(UNBOUNDED, 20 * MIB)).toBe(threadsIn(8 * MIB) + THREAD_BYTES)
   })
 
+  test("no idle Worker that the next thread would no longer fit on", () => {
+    const { keepIn, main, pool, shared, stopped } = idleSetup()
+    const other = processImage()
+    const small = 320 * KIB
+    const worker = (mappedBytes: number, earlierBytes = 0) => ({ mappedBytes, earlierBytes })
+    const elsewhere = keepIn(other, worker(5 * small, 4 * small), BOUNDED)
+    const full = keepIn(main, worker(5 * small, 4 * small), BOUNDED)
+    expect(stopped).toEqual([])
+    const large = keepIn(main, worker(768 * KIB), BOUNDED)
+    expect(stopped).toEqual([full])
+    expect(pool.idleOf(shared)).toBe(1)
+    expect(takeWorker(shared, pool)).toBe(large)
+    expect(large.mappedBytes + shared.largestThread).toBeLessThanOrEqual(2 * MIB)
+    expect(takeWorker(other.sharedGuest, pool)).toBe(elsewhere)
+  })
+
   test.each([
     ["is stopping already", { state: ThreadWorkerState.STOPPING }],
     ["failed", { failed: true }],
@@ -128,16 +153,18 @@ function idleSetup() {
   const time = manualClock()
   const { ended, main, pool, shared } = setup(time.clock)
   const stopped: ThreadWorkerRecord[] = []
-  const keep = () => {
-    const worker = ended({ exited: Promise.withResolvers<void>() })
+  const keepIn = (image: typeof main, changes: object = {}, reservations = UNBOUNDED) => {
+    const worker = ended({ exited: Promise.withResolvers<void>(), ...changes })
     const stop = () => {
       stopped.push(worker)
       pool.leaving(worker)
     }
-    expect(keepWorker(main as unknown as RuntimeChild, worker, pool, UNBOUNDED, stop)).toBe(true)
+    const kept = keepWorker(image as unknown as RuntimeChild, worker, pool, reservations, stop)
+    expect(kept).toBe(true)
     return worker
   }
-  return { ...time, keep, pool, shared, stopped }
+  const keep = () => keepIn(main)
+  return { ...time, keep, keepIn, main, pool, shared, stopped }
 }
 
 describe("a program refused for memory", () => {
@@ -157,8 +184,8 @@ describe("a program refused for memory", () => {
   })
 
   test("waits for every idle Worker, as does one refused after it", async () => {
-    const { keep, pending, pool, stopped } = idleSetup()
-    const workers = [keep(), keep()]
+    const { keep, keepIn, pending, pool, stopped } = idleSetup()
+    const workers = [keep(), keepIn(processImage())]
     const rooms = [pool.evictAll()!, pool.evictAll()!]
     expect(stopped).toEqual(workers)
     workers[0]!.exited.resolve()
@@ -192,17 +219,18 @@ describe("a program refused for memory", () => {
 
 describe("a Worker that stays idle", () => {
   test("stops after its time, the longest idle one first, with one timer for all", () => {
-    const { advance, keep, pending, pool, shared, stopped } = idleSetup()
+    const { advance, keepIn, main, pending, pool, stopped } = idleSetup()
     expect(pending()).toBe(0)
-    const first = keep()
+    // An image keeps one idle Worker per CPU, and there may be only one.
+    const first = keepIn(processImage())
     advance(IDLE_THREAD_WORKER_MS / 2)
-    const second = keep()
+    const second = keepIn(main)
     expect(pending()).toBe(1)
     advance(IDLE_THREAD_WORKER_MS / 2 - 1)
     expect(stopped).toEqual([])
     advance(1)
     expect(stopped).toEqual([first])
-    expect(pool.idleOf(shared)).toBe(1)
+    expect(pool.idleOf(main.sharedGuest)).toBe(1)
     expect(pending()).toBe(1)
     advance(IDLE_THREAD_WORKER_MS)
     expect(stopped).toEqual([first, second])
