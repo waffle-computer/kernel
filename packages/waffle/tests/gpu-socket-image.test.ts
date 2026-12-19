@@ -302,6 +302,24 @@ test("closing its GPU connection leaves an image eligible", async () => {
   expect((await running.result).exit).toMatchObject({ code: 0 })
 })
 
+test("a guest that closes its GPU connection can open the next one at once", async () => {
+  const { runtime, graphics, clients, install } = await setup()
+  const cycles = 8
+  // Waiting at the end keeps the image alive until the page has seen every one of its clients.
+  await install("/test/cycle", guest((openGpu + closeGpu).repeat(cycles) + awaitStdin, true))
+  for (let image = 0; image < 5; image++) {
+    const stdin = controlledStdin()
+    const running = runtime.spawn("/test/cycle", [], { graphics, stdin: stdin.stream })
+    try {
+      for (let cycle = 0; cycle < cycles; cycle++) await before(clients.next(), running)
+    } finally {
+      stdin.close()
+    }
+    expect((await running.result).exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(clients.size()).toBe(0)
+  }
+})
+
 test("an adapter's direct grant does not make its image eligible under a session", async () => {
   const { runtime, display, graphics, clients, listener, install } = await setup()
   const program = "/test/direct"

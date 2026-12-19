@@ -480,7 +480,7 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
         { path: "guest", cwd: "/bin" },
       ],
       {
-        installHandledSignal: Signal.SIGUSR1,
+        installHandledSignal: Signal.SIGINT,
         readInterruptedAfter: true,
         onMessage: async (message, forward) => {
           callIndex++
@@ -489,7 +489,7 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
             firstMsg = message
             firstSettled = forward()
             await deferred.started
-            requestSignal(f.client.signals, Signal.SIGUSR1)
+            requestSignal(f.client.signals, Signal.SIGINT)
             wakeWorkerProcess(f.transport)
             return
           }
@@ -501,10 +501,10 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
     )
     const results = await run
     await firstSettled
-    // Call 1 interrupted with -27 (-EINTR) and left SIGUSR1 unconsumed for interrupted().
+    // Call 1 interrupted with -27 (-EINTR) and left SIGINT unconsumed for interrupted().
     expect(results[0]).toEqual({
       result: -27,
-      interrupted: Signal.SIGUSR1,
+      interrupted: Signal.SIGINT,
       pid: f.transport.pid,
     })
     // Abandoned cell stayed CANCELLED (2) even after first lookup finished.

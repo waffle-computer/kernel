@@ -403,7 +403,6 @@ async function readDiscoveryBody(response: Response, signal: AbortSignal): Promi
     }
   } finally {
     void reader.cancel().catch(() => {})
-    reader.releaseLock()
   }
   const bytes = new Uint8Array(length)
   let offset = 0

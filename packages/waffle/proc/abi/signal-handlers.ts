@@ -779,6 +779,7 @@ export function createManagedSignalBackend(
     const taken = takeThreadSignal()
     if (!taken) return 0
     writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), taken.queued)
+    host.dispatcher?.noteClaimed(taken.signal)
     return taken.signal
   }
 
@@ -794,6 +795,7 @@ export function createManagedSignalBackend(
       const claimed = claimNextSignal()
       if (!claimed) return 0
       writeClaimedSiginfo(host, infoPtr, claimed)
+      host.dispatcher?.noteClaimed(claimed.signal)
       return claimed.signal
     })
 
