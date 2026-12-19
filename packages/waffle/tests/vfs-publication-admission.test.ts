@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 import { Errno } from "../vfs/errno.js"
+import { writeWholeFile } from "../vfs/worker/host-file-io.js"
+import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"
-import { drain, mounted, observe, publish, record } from "./fixtures/diskfs-publication.js"
+import { drain, enc, mounted, observe, publish, record } from "./fixtures/diskfs-publication.js"
 
 test("a publisher yields once, then freezes ahead of the next three competing syncs", async () => {
   await using volume = await mounted()
@@ -126,5 +128,30 @@ test("conditional host writes recheck the bytes after yielding, including visibl
   held.release.resolve()
   await save
   await expect(replace.work).rejects.toMatchObject({ errno: Errno.EAGAIN })
-  expect((await root.readFile("history")).bytes).toEqual(new TextEncoder().encode("line\nline\n"))
+  expect((await root.readFile("history")).bytes).toEqual(enc.encode("line\nline\n"))
+})
+
+test("a staged host create rechecks parent permissions on re-entry", async () => {
+  await using volume = await mounted()
+  const { root, driver, engine, disk } = volume
+  await root.mkdir("out")
+  await root.chmod("out", 0o777)
+  const held = disk.holdRoot()
+  const save = driver.sync(0n)
+  await held.entered.promise
+  const write = observe(
+    writeWholeFile(engine, {
+      id: 1,
+      type: KernelRequestType.WRITE_FILE,
+      path: "/out/new",
+      bytes: record,
+    }),
+  )
+  await drain()
+  expect(write.done()).toBe(false)
+  await root.chmod("out", 0o755)
+  held.release.resolve()
+  await save
+  await expect(write.work).rejects.toMatchObject({ errno: Errno.EACCES })
+  await expect(root.stat("out/new")).rejects.toMatchObject({ errno: Errno.ENOENT })
 })

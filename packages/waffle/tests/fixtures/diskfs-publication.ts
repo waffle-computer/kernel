@@ -33,7 +33,7 @@ export class Gate {
   }
 }
 
-export class PublicationDisk extends FaultingMemoryDisk {
+class PublicationDisk extends FaultingMemoryDisk {
   private readonly gates: Gate[] = []
   private readonly roots: { gate: Gate; afterFlush: boolean }[] = []
   private batch?: Gate
@@ -73,7 +73,8 @@ export class PublicationDisk extends FaultingMemoryDisk {
 
 const open = { access: OpenAccess.WRITE, create: true, append: true } as const
 
-export async function mounted(disk = new PublicationDisk()) {
+export async function mounted() {
+  const disk = new PublicationDisk()
   const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
   const engine = new VfsEngine()
   const base = await engine.mount({ at: "/", driver })
