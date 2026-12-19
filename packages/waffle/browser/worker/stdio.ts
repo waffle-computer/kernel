@@ -174,18 +174,32 @@ export function disposeProcessDescriptors(
   if (errors.length) throw new AggregateError(errors, "descriptor release failed")
 }
 
-/** Record only the callback terminals created by this Wasi, before an executor can rebind them. */
-export function defaultDiagnosticOutput(
+/** Host callbacks and named terminals share the image's one immediate transport. */
+export type DiagnosticOutput = (target: 1 | 2, data: Uint8Array) => number
+
+export function diagnosticOutput(
+  offer: TerminalOutputWriter["tryWrite"] | undefined,
+  post: (message: RuntimeWorkerMessage) => void,
+): DiagnosticOutput {
+  if (offer) return (target, data) => offer(target, [data])
+  return (target, data) => {
+    const count = typedArrayLength(data)
+    post({ type: target === 2 ? OutputStream.STDERR : OutputStream.STDOUT, data })
+    return count
+  }
+}
+
+/** Only the default callback resources created by this Wasi can identify a target this way. */
+export function defaultDiagnosticTarget(
   table: DescriptorTable,
   stdio: ReturnType<typeof initialStdio>["stdio"],
-  post: (message: RuntimeWorkerMessage) => void,
 ) {
   const out = stdio?.[1] === undefined ? table.peek(1)?.resource : undefined
   const err = stdio?.[2] === undefined ? table.peek(2)?.resource : undefined
-  return (entry: Descriptor, data: Uint8Array) => {
-    if (entry.resource !== out && entry.resource !== err) return undefined
-    const count = typedArrayLength(data)
-    post({ type: entry.resource === err ? OutputStream.STDERR : OutputStream.STDOUT, data })
-    return count
+  if (!out && !err) return undefined
+  return (entry: Descriptor): 1 | 2 | undefined => {
+    if (entry.resource === err) return 2
+    if (entry.resource === out) return 1
+    return undefined
   }
 }

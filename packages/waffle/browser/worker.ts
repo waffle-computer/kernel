@@ -118,7 +118,8 @@ import {
   closeDiscardedStdio,
   disposeProcessDescriptors,
   hostOutputWriter,
-  defaultDiagnosticOutput,
+  defaultDiagnosticTarget,
+  diagnosticOutput,
   initialStdio,
   ownedStreams,
   type PosixTeardownMode,
@@ -519,7 +520,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // Import/capture before executor hooks or guest entry can poison builtins.
   let boundMemory: WebAssembly.Memory | undefined
   let graphics: GraphicsGuest | undefined
-  let defaultOutput: ReturnType<typeof defaultDiagnosticOutput> | undefined
+  let defaultTarget: ReturnType<typeof defaultDiagnosticTarget>
   let offerOutput: TerminalOutputWriter["tryWrite"] | undefined
   let pendingFinish: Promise<void> | undefined
   const finish = (result: WorkerResult): void => {
@@ -567,13 +568,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       "error" in result &&
       !settled
     let wonFailure = false
+    const recordWin = () => {
+      wonFailure = true
+    }
     let winner: ProcessExit | null | undefined = null
     if (!terminated && !observationFailure) {
       winner =
         replacementFailure || runtimeDiagnostic || !executor.complete || startupFailure
-          ? claim(ownResult, startupDiagnostic, () => {
-              wonFailure = true
-            })
+          ? claim(ownResult, startupDiagnostic, recordWin)
           : settled
     }
     return {
@@ -740,8 +742,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           table: wasi.descriptors,
           deadline,
           terminal,
-          output: offerOutput,
-          defaultOutput,
+          output: diagnosticOutput(offerOutput, postToHost),
+          defaultTarget,
           pendingLanding: forkController?.hasPendingLanding === true,
         })
     } catch (failure) {
@@ -1018,11 +1020,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       discardedStdio = initial.discarded
       // Default terminal descriptions must post directly: routing their callbacks back through
       // the live fd would recurse, or send an inherited terminal into a redirected file.
-      const output = (type: OutputStream, data: Uint8Array, immediate = false): number => {
+      const output = (type: OutputStream, data: Uint8Array): number => {
         checkActive()
         const target = type === OutputStream.STDERR ? 2 : 1
-        if (hostOutput)
-          return immediate ? hostOutput.tryWrite(target, [data]) : hostOutput.write(target, [data])
+        if (hostOutput) return hostOutput.write(target, [data])
         postToHost({ type, data }, [typedArrayBuffer(data) as ArrayBuffer])
         return typedArrayLength(data)
       }
@@ -1256,7 +1257,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         raiseSigpipe,
         cpuClock: () => cpuClock,
       })
-      if (!hostOutput) defaultOutput = defaultDiagnosticOutput(wasi.descriptors, stdio, postToHost)
+      defaultTarget = defaultDiagnosticTarget(wasi.descriptors, stdio)
       installRelays(
         wasi.descriptors,
         relayedPipeWait(runtimeState, allocateShared, checkActive, workerInterrupted, threaded),

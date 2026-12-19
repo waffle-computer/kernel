@@ -208,13 +208,14 @@ export interface ProcessFilesystem {
   revoke(identity: FilesystemIdentity): void
   reap(identity: FilesystemIdentity): void | Promise<void>
   quiesce(identity: FilesystemIdentity): Promise<void>
+  /** The registration holds the table until the owner proves it dropped the image. */
+  [retainOwnerSlots]?(context: ContextKey): (proven: boolean) => void
   /**
    * Every Worker that held the process's lanes has physically stopped. Called once per process,
    * after its fence and its ticket's physical stop. With `unmapped` false (an unproven exit, or a
    * memory group member whose stop is no exit proof) the lanes are only forgotten, and keep their
    * charges until their receipts.
    */
-  [retainOwnerSlots]?(context: ContextKey): (proven: boolean) => void
   releaseLanes?(identity: Pick<FilesystemIdentity, "contextKey">, unmapped: boolean): void
   /**
    * Register a shared-memory guest's `WebAssembly.Memory` and `SharedGuestBacking` so `waffle-fs`

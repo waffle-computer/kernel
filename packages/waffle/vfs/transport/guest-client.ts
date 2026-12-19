@@ -1521,8 +1521,8 @@ export class VfsGuestClient {
       this.waitReply(inc)
       return false
     }
-    this.assertOwnerLive()
     try {
+      this.assertOwnerLive()
       assertFrameMatch(this.view.ctrl, this.finishing, inc, expectedSeq)
     } catch (error) {
       if (this.finishing) this.calls.abandon()

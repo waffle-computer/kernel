@@ -38,7 +38,7 @@ import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
 import type { VfsRuntimeClient } from "../../vfs/runtime-bridge.js"
 import { drainWithin } from "../diagnostic.js"
 import { diagnosticStream } from "../guarded-stream.js"
-import type { RuntimeTerminalOutput } from "../terminal-output.js"
+import type { DiagnosticOutput } from "./stdio.js"
 import { describeWorkerError } from "./completion.js"
 import { writeWorkerFile } from "./job-stop.js"
 
@@ -52,13 +52,13 @@ interface DiagnosticSink {
   fs: VfsRuntimeClient
   deadline: DiagnosticDeadline
   terminal?: (slot: SharedSlotSnapshot, data: Uint8Array) => number
-  output?: RuntimeTerminalOutput["tryWrite"]
+  output?: DiagnosticOutput
   pendingLanding?: boolean
-  defaultOutput?: (entry: Descriptor, data: Uint8Array) => number | undefined
+  defaultTarget?: ((entry: Descriptor) => 1 | 2 | undefined) | undefined
 }
 
 function localWriter(
-  { table, fs, deadline, defaultOutput }: DiagnosticSink,
+  { table, fs, deadline, defaultTarget, output }: DiagnosticSink,
   entry: Descriptor | undefined,
 ) {
   const resource = entry?.resource
@@ -69,6 +69,7 @@ function localWriter(
     resource.kind !== NodeKinds.PATH
       ? diagnosticStream(resource)
       : undefined
+  const target = entry && defaultTarget?.(entry)
   const offer = stream?.tryWrite
   return (data: Uint8Array) => {
     if (fs.revoked) throw new WasiExit(1)
@@ -82,8 +83,7 @@ function localWriter(
       return -EBADF
     if (resource.kind === NodeKinds.FILE) return writeWorkerFile(fs, resource, data, true)
     if (resource.kind === NodeKinds.PATH || resource.kind === NodeKinds.DIRECTORY) return -EBADF
-    const posted = defaultOutput?.(entry, data)
-    if (posted !== undefined) return posted
+    if (target) return output?.(target, data) ?? -ENOTSUP
     deadline.writingStream = true
     try {
       return offer ? reflectApply(offer, stream, [[data]]) : -ENOTSUP
@@ -106,7 +106,7 @@ function boundStream(
     const dest = runtimeTerminalOf(deviceUnitOf(slot.endpointId))
     if (!dest || !dest.target) return () => -EBADF
     const target = dest.target
-    return (data: Uint8Array) => sink.output?.(target, [data]) ?? -ENOTSUP
+    return (data: Uint8Array) => sink.output?.(target, data) ?? -ENOTSUP
   }
   if (
     entry &&
