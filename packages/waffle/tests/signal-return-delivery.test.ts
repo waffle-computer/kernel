@@ -220,7 +220,11 @@ test("a call made in a handler runs another signal's handler before it returns",
 
 for (const [title, compile, result] of [
   ["an open that succeeded is not repeated under SA_RESTART", compileRestartingOpen, SUCCESS],
-  ["a handler that jumps out of an open leaves its descriptor open", compileJumpedOpen, JUMPED_RESULT],
+  [
+    "a handler that jumps out of an open leaves its descriptor open",
+    compileJumpedOpen,
+    JUMPED_RESULT,
+  ],
 ] as const) {
   test(title, async () => {
     const [opened, runs, distance, closed] = await runWords(await compile())

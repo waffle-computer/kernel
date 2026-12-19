@@ -191,8 +191,7 @@ const recordedCases = (selector: string) =>
 
 function casesWat(thread: CallThread): string {
   const results = emit(Mem.RESULTS, CALL_CASES.length * CASE_BYTES)
-  if (thread === CallThread.MAIN)
-    return guestWat({ start: recordedCases(MAIN_SELECTOR) + results })
+  if (thread === CallThread.MAIN) return guestWat({ start: recordedCases(MAIN_SELECTOR) + results })
   return guestWat({
     functions: `(func (export "wasi_thread_start") (param $tid i32) (param i32)
       ${recordedCases("(local.get $tid)")}
