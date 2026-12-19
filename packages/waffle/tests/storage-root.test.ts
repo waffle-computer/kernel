@@ -261,6 +261,20 @@ test("a failed removal never probes or cleans up through the invalid root", asyn
   expect(await directories()).toEqual([elected.disks])
 })
 
+test("a missing sibling does not trigger cleanup through a root replaced by a clear", async () => {
+  storage.opfs.addDirectory(DISKFS_OPFS_ROOT)
+  const root = await ensureStorageRoot(CONTEXT)
+  const lookups: string[] = []
+  storage.hooks.onGetDirectory = (name, create) => {
+    if (create) return
+    lookups.push(name)
+    if (name === root.disks) storage.opfs.clearBucket()
+  }
+  await expect(root.openCatalog(true)).rejects.toMatchObject({ name: "NotFoundError" })
+  expect(lookups).toEqual([root.disks])
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
 test("a candidate its page marks while another page removes it is the root", async () => {
   const other = `${DISKFS_OPFS_ROOT}-other`
   storage.opfs.addDirectory(other)

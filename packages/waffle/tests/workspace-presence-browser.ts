@@ -17,6 +17,7 @@ import {
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
+import { VfsError, type VfsErrorCode } from "../vfs/runtime-error.js"
 import { PresenceMessageKind, presenceChannelName } from "../vfs/ownership/presence-protocol.js"
 import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
@@ -24,6 +25,8 @@ import { FakeTerminal } from "./fixtures/fake-terminal.js"
 /** One page's view of its presence, as the runner reads it. */
 export interface PresenceSnapshot {
   readonly state: PresenceState
+  /** Keep the typed error code when Playwright serializes the page's Error. */
+  readonly errorCode: VfsErrorCode | undefined
   /** Runtimes this page started, in order. */
   readonly starts: number
   /** State changes this page heard since it joined. */
@@ -322,6 +325,7 @@ const pageApi: PresencePageApi = {
     const own = current()
     return {
       state: own.state,
+      errorCode: own.state.error instanceof VfsError ? own.state.error.code : undefined,
       starts: started.length,
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,
