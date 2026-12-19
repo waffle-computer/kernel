@@ -1,5 +1,12 @@
+import { Errno, VfsErrnoError } from "../errno.js"
+import type { FilesystemUsage } from "../kernel/statfs.js"
+import { BLOCK_SIZE, NAME_MAX } from "../types.js"
+import type { DiskfsAllocator } from "./allocator.js"
 import { MAX_TREE_HEIGHT } from "./btree.js"
 
+/** Stable statfs type: the bytes WAFF in little-endian order, independent of format revisions. */
+const DISKFS_MAGIC = 0x46464157n
+const U64_MAX = 0xffff_ffff_ffff_ffffn
 const SMALL_VOLUME_TREE_DEPTH = 8n
 const SMALL_VOLUME_BLOCK_THRESHOLD = 4096n
 
@@ -41,4 +48,32 @@ export function diskfsEffectiveBlockLimit(input: DiskfsBlockBudgetInput): bigint
   const recoveryReserve = 3n * depth + BigInt(input.recoveryItems) * 4n * depth
   const totalReserve = recoveryReserve + commitMetadataReserveBlocks(input)
   return input.maxBlocks > totalReserve ? input.maxBlocks - totalReserve : 0n
+}
+
+/** Virtual capacity. Metadata spares occupy extent space but do not count against live growth. */
+export function diskfsUsage(
+  allocator: Pick<
+    DiskfsAllocator,
+    "currentAllocatedBlocks" | "freeBlockCount" | "liveAllocatedBlocks"
+  >,
+  maxBlocks: bigint,
+  growthLimit: bigint,
+): FilesystemUsage {
+  if (maxBlocks < 0n || maxBlocks > U64_MAX) {
+    throw new VfsErrnoError(Errno.EOVERFLOW, "Diskfs block count does not fit statfs")
+  }
+  const charged = allocator.currentAllocatedBlocks - allocator.freeBlockCount
+  const freeBlocks = maxBlocks > charged ? maxBlocks - charged : 0n
+  const live = allocator.liveAllocatedBlocks
+  const growth = growthLimit > live ? growthLimit - live : 0n
+  return {
+    type: DISKFS_MAGIC,
+    blockSize: BLOCK_SIZE,
+    blocks: maxBlocks,
+    freeBlocks,
+    availableBlocks: growth < freeBlocks ? growth : freeBlocks,
+    files: 0n,
+    freeFiles: 0n,
+    nameMax: NAME_MAX,
+  }
 }

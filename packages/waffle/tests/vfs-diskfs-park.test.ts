@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { BLOCK_SIZE } from "../vfs/index.js"
+import { BLOCK_SIZE, Errno, VfsEngine } from "../vfs/index.js"
+import { statfsOpenFile } from "../vfs/engine-wasi-ops.js"
+import { StatfsFlag } from "../vfs/kernel/statfs.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
+import { expectErrno } from "./support/driver-conformance.js"
 import {
   DiskfsDriver,
   OpfsExtentDisk,
@@ -293,6 +297,7 @@ describe("a parked volume resumes only when nobody wrote it", () => {
     const volume = await mount({ create: false })
     await park(volume)
     const parked = readMeta()!
+    const waiting = volume.driver.statfs()
     const foreign = await openDisk({ create: false })
     await foreign.provisionExtent(9)
     await foreign.write({ extent: 9, block: 0 }, new Uint8Array(BLOCK_SIZE).fill(9))
@@ -302,6 +307,12 @@ describe("a parked volume resumes only when nobody wrote it", () => {
     )
     expect(tokenOf(readMeta())).not.toEqual(tokenOf(parked))
     expect(await reattach(volume)).toBe(ReattachVerdict.SUPERSEDED)
+    const loss = new VfsOwnerLostError("Superseded")
+    volume.disk.failGate(loss)
+    volume.driver.relinquish()
+    await expect(waiting).rejects.toBe(loss)
+    await expect(volume.driver.statfs()).rejects.toBe(loss)
+    await volume.driver.release()
     await retire(volume.disk)
     // The volume reopens from its committed root, as after a crash.
     const reopened = await mount({ create: false })
@@ -347,8 +358,18 @@ describe("a parked volume resumes only when nobody wrote it", () => {
       const before = readMeta()!
       const volume = await mount(kind === "read-only" ? { readOnly: true } : { create: false })
       expect(volume.driver.readOnlyDriver).toBe(true)
+      const engine = new VfsEngine()
+      await engine.mount({ at: "/", driver: volume.driver })
+      const directory = await engine.openPath("/", { access: "read", directory: true })
+      const status = await statfsOpenFile(engine, directory)
+      expect(status.flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
+      expect(status.usage.availableBlocks).toBeGreaterThan(0n)
+      await expectErrno(engine.openPath("/new", { access: "write", create: true }), Errno.EROFS)
       await park(volume)
+      const waiting = statfsOpenFile(engine, directory)
       expect(await reattach(volume)).toBe(ReattachVerdict.RESUMED)
+      expect(await waiting).toEqual(status)
+      await directory.close()
       await volume.driver.release()
       await retire(volume.disk)
       expect(readMeta()).toEqual(before)

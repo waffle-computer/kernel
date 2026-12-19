@@ -177,6 +177,27 @@ Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot be
 to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
 Aborting either wait rejects it with the signal's reason and leaves shutdown running.
 
+## Diskfs capacity
+
+On a persistent workspace, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` report the whole Diskfs
+volume in 4 KiB blocks. A bind mount of a subdirectory reports the same counts and device number.
+Check `ST_RDONLY` on the mount you use. A read-only bind can show room for growth even though
+writes through it fail with `EROFS`.
+
+- `f_blocks` is the configured capacity, 2 GiB by default. File data and filesystem records share
+  it. The two superblock slots and the separate OPFS reserve file sit outside this budget.
+- `f_bfree` counts unused capacity and reusable blocks. Pending writes already take space.
+  Blocks set aside for metadata stay in use. Deleted data can still belong to an open file, an
+  older revision or a recovery root. Space returns when the allocator can reuse it.
+- `f_bavail` is how many of those blocks ordinary growth can use while leaving room for commits,
+  recovery and operations such as deletes. A write can need extra blocks to update file records.
+  A volume opened directly for reading skips crash recovery and counts the allocations on disk
+  with the recovery work known to that view.
+
+Reading the counts does not save changes or check the browser's storage quota. Even with room
+left in the volume, a write or sync can fail with `ENOSPC`. A retryable quota or I/O error leaves
+pending writes charged and does not by itself set `f_bavail` to zero or make the mount read-only.
+
 ## When storage is full
 
 A write is saved by a later commit: `sync()`, `O_SYNC` or the background commit that follows a

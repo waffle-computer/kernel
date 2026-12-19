@@ -1,4 +1,9 @@
 import { BLOCK_SIZE, MutationKind, type InodeId, type PreparedMutation } from "../../types.js"
+import { Errno, VfsErrnoError } from "../../errno.js"
+import type { FilesystemUsage } from "../../kernel/statfs.js"
+import type { DiskfsAllocator } from "../allocator.js"
+import { diskfsEffectiveBlockLimit, diskfsUsage } from "../block-budget.js"
+import { publicationFault, type ExtentDisk } from "../disk.js"
 import { encodeFileBlockKey } from "../keys.js"
 import type { DiskInode } from "../codec.js"
 import { type FailedCommit, fitsFullVolume, isNoSpace, mayGrow } from "./failed-commit.js"
@@ -58,6 +63,13 @@ export class RefusedGrowth {
 
 interface FullVolumeHost {
   readonly maxBlocks: bigint
+  readonly allocator: DiskfsAllocator
+  readonly disk: ExtentDisk
+  recoveryItems(): number
+  commitTail(): Promise<void>
+  /** Also latches a newly discovered disk fault and schedules its rollback. */
+  faulted(): boolean
+  retired(): boolean
   hasOpenRevisions(): boolean
   hasPage(key: Uint8Array): Promise<boolean>
   dirty(): boolean
@@ -70,11 +82,12 @@ interface FullVolumeHost {
 }
 
 /**
- * Admission and allocation retries on one volume's commit chain. Growth leaves room for the
+ * Space accounting, admission and retries for one volume. Growth leaves room for the
  * copy-on-write pages that deletes and small updates need until the next collection. This changes
  * only the allocator ceiling. The site's quota reserve still belongs to CommitRoom.
  */
 export class FullVolume {
+  /** Blocks the next growth operation must leave free, even when no operation is running. */
   private readonly slackBlocks: bigint
   private growing = false
   private refused: RefusedGrowth | undefined
@@ -87,9 +100,39 @@ export class FullVolume {
     this.slackBlocks = share < MOST_SLACK_BLOCKS ? share : MOST_SLACK_BLOCKS
   }
 
-  /** How many blocks the running operation has to leave free. */
-  get slack(): bigint {
-    return this.growing ? this.slackBlocks : 0n
+  /** The current mutation, commit or recovery turn sets the allocator's ceiling. */
+  blockLimit(inRecovery: boolean, inCommit: boolean): bigint {
+    const slack = this.growing ? this.slackBlocks : 0n
+    return this.effectiveLimit(slack, inRecovery, inCommit)
+  }
+
+  private effectiveLimit(slack: bigint, inRecovery = false, inCommit = false): bigint {
+    const limit = diskfsEffectiveBlockLimit({
+      maxBlocks: this.host.maxBlocks,
+      inRecovery,
+      inCommit,
+      freeBlockCount: this.host.allocator.freeBlockCount,
+      recoveryItems: this.host.recoveryItems(),
+    })
+    return limit - slack
+  }
+
+  /**
+   * Observe the current tail without extending it or holding a read epoch. A park can finish
+   * ahead of us. Check its gate in the same turn as the counters and rejoin the tail on wake.
+   */
+  statfs(): Promise<FilesystemUsage> {
+    const { host } = this
+    return host.commitTail().then(() => {
+      const faulted = host.faulted()
+      const loss = host.disk.loss
+      if (loss) throw loss
+      const parked = host.disk.waitIfParked?.()
+      if (faulted) throw publicationFault(host.disk)
+      if (host.retired()) throw new VfsErrnoError(Errno.EIO, "Volume retired")
+      if (parked) return parked.then(() => this.statfs())
+      return diskfsUsage(host.allocator, host.maxBlocks, this.effectiveLimit(this.slackBlocks))
+    })
   }
 
   /** Run `attempt`, which may add data. It undoes what it did when it fails. */
