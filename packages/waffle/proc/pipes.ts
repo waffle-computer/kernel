@@ -64,6 +64,7 @@ import {
   PipeClosedBit,
   type PipeEpollFifoOptions,
   type PipeEpollReadiness,
+  ReadableEdges,
   WritableEdges,
   closedSequence,
 } from "./pipe/epoll.js"
@@ -180,6 +181,7 @@ export class PipeState {
   readonly reservationOwner: number
   private lastReader = 0
   private lastWriter?: Ring
+  private readonly readableEdges: ReadableEdges
   private readonly writableEdges = new WritableEdges()
   readonly checkActive?: () => void
   readonly interrupted?: () => boolean
@@ -219,6 +221,7 @@ export class PipeState {
     this.id = handle.id
     this.registry = handle.registry ? attachPipePublicationRegistry(handle.registry) : undefined
     this.capacity = handle.capacity
+    this.readableEdges = new ReadableEdges(handle.capacity)
     this.maxWriters = handle.maxWriters
     this.maxReaders = handle.maxReaders
     this.wake = handle.wake
@@ -405,8 +408,8 @@ export class PipeState {
     return presence
   }
   /**
-   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = published bytes +
-   * relay moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
+   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = scans that found new
+   * bytes or relay moves`, `outSeq = times the write end became writable`, `errHupSeq = pipe-wide
    * closed/hangup/gen bits`). After the last close a relay read can return EAGAIN while bytes wait
    * for their delivery, so both a delivery and the relay becoming empty are edges. So is a short read
    * that left bytes behind: see `fellShort`.
@@ -419,7 +422,7 @@ export class PipeState {
     let inSeq = 0
     let outSeq = 0
     const disposed = this.disposed
-    const attempts = low(atomicsLoad(this.sources.sequence, 0))
+    const tickets = atomicsLoad(this.sources.sequence, 0)
     const gen = atomicsLoad(this.control, PipeControl.GENERATION)
     let bits = 0
     if (disposed) bits |= PipeClosedBit.DISPOSED
@@ -445,7 +448,7 @@ export class PipeState {
       })
       // `contents` counted these writes. A delivery by the relay is news too: a read before it
       // returned EAGAIN.
-      inSeq = (this.sources.published + atomicsLoad(this.handoff, 0)) | 0
+      inSeq = this.readableEdges.scan(this.sources.published, atomicsLoad(this.handoff, 0), tickets)
     }
 
     if (canWrite) {
@@ -462,7 +465,7 @@ export class PipeState {
       // Not `hangup`: whether a watch hides it must not look like a change of the pipe.
       outSeq = this.writableEdges.scan(
         (readers === PipeReaders.LIVE || rawHangup) && !anyFull,
-        attempts,
+        low(tickets),
         consumed,
       )
     }

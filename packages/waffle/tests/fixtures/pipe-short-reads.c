@@ -78,12 +78,15 @@ static int read_until_short(int fd, int size) {
 static int drain(struct watch watch, int size, int total) {
   for (int got = 0; got < total;) {
     struct epoll_event event;
-    if (epoll_wait(watch.queue, &event, 1, EVENT_LIMIT_MS) == 0) {
+    int events = epoll_wait(watch.queue, &event, 1, EVENT_LIMIT_MS);
+    CHECK(events >= 0);
+    if (events == 0) {
       int left;
       CHECK(ioctl(watch.fd, FIONREAD, &left) == 0);
       printf("no event with %d bytes in the pipe, after %d of %d\n", left, got, total);
       return 1;
     }
+    CHECK(event.events & EPOLLIN);
     got += read_until_short(watch.fd, size);
   }
   return 0;
@@ -96,20 +99,22 @@ static void open_pipe(int ends[2], int shared) {
 }
 
 static void open_fifo(int ends[2], int reopened) {
-  const char *path = "/tmp/pipe-short-reads";
-  unlink(path);
+  // Relative: every run has a directory of its own.
+  const char *path = "pipe-short-reads.fifo";
   CHECK(mkfifo(path, 0600) == 0);
   CHECK((ends[0] = open(path, O_RDONLY | O_NONBLOCK)) >= 0);
   CHECK((ends[1] = open(path, O_WRONLY)) >= 0);
-  if (!reopened) return;
-  CHECK(close(ends[0]) == 0 && (ends[0] = open(path, O_RDONLY | O_NONBLOCK)) >= 0);
+  if (reopened)
+    CHECK(close(ends[0]) == 0 && (ends[0] = open(path, O_RDONLY | O_NONBLOCK)) >= 0);
+  CHECK(unlink(path) == 0);
 }
 
 static void close_ends(struct watch watch, const int ends[2]) {
   CHECK(close(watch.queue) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
 }
 
-// The reader finds the pipe empty first, and the first byte reaches it before the others arrive.
+// The reader finds the pipe empty first, and the first byte reaches it before the others arrive. The
+// sleeps only make that likely: pipe-short-read-events.test.ts covers it in a fixed order.
 static void small_writes(int writer) {
   for (int round = 0; round < ROUNDS; round++) {
     if (round < 2) usleep(50000);
@@ -117,13 +122,17 @@ static void small_writes(int writer) {
   }
 }
 
-// Fill the pipe from two processes, so it can hold more than one read returns.
+// Fill the pipe from two processes, so that on Waffle it holds more than one read returns. On Linux it
+// may hold less than 64 KiB.
 static int fill(const int ends[2]) {
   int held, writer = ends[1];
   CHECK(fcntl(writer, F_SETFL, O_NONBLOCK) == 0);
   while (write(writer, bytes, PIPE_BYTES) > 0) continue;
   CHECK(errno == EAGAIN && join_child(spawn_self("fill", writer, -1)) == 0);
-  CHECK(ioctl(ends[0], FIONREAD, &held) == 0 && held >= PIPE_BYTES);
+  CHECK(ioctl(ends[0], FIONREAD, &held) == 0 && held > 0);
+#ifdef __wasi__
+  CHECK(held > PIPE_BYTES);
+#endif
   return held;
 }
 
@@ -187,7 +196,8 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "read")) {
       struct watch watch = watch_end(fd);
       CHECK(read_until_short(fd, 4096) == 0 && write(atoi(argv[3]), bytes, 1) == 1);
-      // One event then covers all the small writes.
+      // One event then covers all the small writes, unless this wakes early. The order is fixed in
+      // pipe-short-read-events.test.ts.
       usleep(300000);
       int lost = drain(watch, 4096, ROUNDS);
       CHECK(write(atoi(argv[3]), bytes, 1) == 1);
