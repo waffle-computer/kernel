@@ -359,6 +359,32 @@ static void share_semaphores(void) {
   check(!sem_close(shared) && !sem_unlink(name), "close shared");
 }
 
+enum { TABLE_END = 4096, FIRST_CLOEXEC = TABLE_END - 2000 };
+
+static void full_table(void) {
+  int file = open("table", O_RDWR | O_CREAT | O_TRUNC, 0600);
+  check(file >= 0 && file < FIRST_CLOEXEC, "open table file");
+  for (int fd = file + 1; fd < FIRST_CLOEXEC; fd++)
+    check(dup2(file, fd) == fd, "duplicate file");
+  for (int fd = FIRST_CLOEXEC; fd < TABLE_END; fd++)
+    check(fcntl(file, F_DUPFD_CLOEXEC, fd) == fd, "duplicate close-on-exec file");
+  pid_t pid = fork();
+  if (!pid) {
+    for (int fd = file; fd < TABLE_END; fd++) {
+      int flags = fd < FIRST_CLOEXEC ? 0 : FD_CLOEXEC;
+      if (fcntl(fd, F_GETFD) != flags) _exit(71);
+    }
+    if (write(TABLE_END - 1, "x", 1) != 1) _exit(72);
+    for (int fd = file + 1; fd < FIRST_CLOEXEC; fd++)
+      if (close(fd)) _exit(73);
+    execl(program, program, "after-table", (char *)NULL);
+    _exit(74);
+  }
+  reap(pid);
+  check((lseek)(file, 0, SEEK_CUR) == 1, "fork shares file offset");
+  check(fcntl(TABLE_END - 1, F_GETFD) == FD_CLOEXEC, "parent keeps last alias");
+}
+
 static void primary(void) {
   void *(*peer)(void *) = waiting;
   if (is("contention")) peer = busy;
@@ -372,6 +398,7 @@ static void primary(void) {
   if (is("handlers")) hooks();
   else if (is("main-indirect")) callback();
   else if (is("semaphores")) share_semaphores();
+  else if (is("full-table")) full_table();
   else do_fork();
   if (is("deferred")) check(received == 1, "deferred handler after reserve");
   atomic_store(&finish, 1);
@@ -500,6 +527,11 @@ int main(int argc, char **argv) {
   program = argv[0];
   original = getpid();
   scenario = argv[1];
+  if (is("after-table")) {
+    for (int fd = FIRST_CLOEXEC; fd < TABLE_END; fd++)
+      if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) return 75;
+    return child_status;
+  }
   if (is("replaced")) {
     pthread_t peer = create(waiting, &key);
     while (!atomic_load(&ready)) sched_yield();

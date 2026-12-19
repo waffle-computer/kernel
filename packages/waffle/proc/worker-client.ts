@@ -1245,6 +1245,7 @@ export class WorkerProcessClient {
           ...(threaded ? { forkSnapshot: true } : {}),
         }),
       dispatcher,
+      threaded,
     )
   }
 

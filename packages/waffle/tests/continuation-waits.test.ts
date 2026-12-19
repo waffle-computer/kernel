@@ -5,7 +5,12 @@ import { runContinuationReserve, runContinuationFinish } from "../proc/client/fo
 import { ParkLaneWord } from "../core/control/park-lane.js"
 import { controlLoad, markOwnerFaulted } from "../proc/control.js"
 import { RunState } from "../proc/directory/admission.js"
-import { OWNER_MAX_REQUEST_ID, OwnerRequestLane, OwnerLaneView } from "../proc/owner/lane.js"
+import {
+  OWNER_BODY_MAX_BYTES,
+  OWNER_MAX_REQUEST_ID,
+  OwnerRequestLane,
+  OwnerLaneView,
+} from "../proc/owner/lane.js"
 import {
   requestSignal,
   setSignalDisposition,
@@ -207,7 +212,8 @@ function immediate(f: Fixture) {
   return {
     lane,
     observed,
-    reserve: () => runContinuationReserve(ctx, () => ({ request: continuationBody })),
+    reserve: (request = continuationBody, threaded = false) =>
+      runContinuationReserve(ctx, () => ({ request }), undefined, threaded),
     finish: (id: number) => runContinuationFinish(ctx, id, 0),
     stop: () => {
       stopped = true
@@ -243,3 +249,16 @@ for (const duringFinish of [false, true]) {
     }
   })
 }
+
+test("an oversized threaded reserve never publishes or consumes a request id", async () => {
+  const owner = await continuationOwner(cleanup, { threaded: true })
+  const f = immediate(owner)
+  const next = f.lane.nextId
+  const request = { ...continuationBody, argv: ["x".repeat(OWNER_BODY_MAX_BYTES)] }
+  expect(() => f.reserve(request, true)).toThrow(
+    expect.objectContaining({ errno: ProcessErrno.TOOBIG }),
+  )
+  expect(f.lane.nextId).toBe(next)
+  expect(owner.tickets).toEqual([])
+  expect(owner.pipes.enrolledPids()).toEqual([owner.leader.pid])
+})

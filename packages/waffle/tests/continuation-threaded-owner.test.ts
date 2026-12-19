@@ -21,11 +21,7 @@ import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import {
-  encodeOwnerRequest,
-  OwnerRequestKind,
-  writeOwnerForkReserveFixed,
-} from "../proc/owner/request-codec.js"
+import { encodeThreadedReserve, writeOwnerForkReserveFixed } from "../proc/owner/request-codec.js"
 import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
 import {
   requestSignal,
@@ -39,7 +35,6 @@ import {
   continuationOwner,
   finish,
   permit,
-  reserve,
   result,
 } from "./fixtures/continuation-owner.js"
 import { eventually, TEST_CAP_MS, tryReadStream } from "./fixtures/relay-lanes.js"
@@ -49,6 +44,10 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!()
 })
+
+function reserve(lane: OwnerRequestLane) {
+  return lane.publish(encodeThreadedReserve(continuationBody))
+}
 
 const startArg = 0x6754
 const secondaryKey = 9
@@ -193,10 +192,7 @@ test("an active external producer refuses finish and disposes the reserve attach
   const { leaderControl, main, tickets, pages, env } = await threadedOwner()
   const { lane } = main
   Atomics.store(leaderControl, CopyWord.PRODUCER, ProducerState.MAPPED)
-  const body = encodeOwnerRequest(
-    { ...continuationBody, launchData: true },
-    OwnerRequestKind.CONTINUATION_RESERVE,
-  )
+  const body = encodeThreadedReserve({ ...continuationBody, launchData: true })
   const id = lane.publish(body, () => {})
   expect(await result(lane, id)).toBe(0)
   expect(await result(lane, finish(lane, id))).toBe(-EAGAIN)
@@ -268,30 +264,27 @@ async function forkWithWriter() {
     cloexec: false,
     grant: { base: RIGHT_FD_WRITE, inheriting: 0n },
   })
-  const body = encodeOwnerRequest(
-    {
-      ...continuationBody,
-      bindings: [
-        {
-          fd,
-          reference: 0,
-          rightsBase: RIGHT_FD_WRITE,
-          rightsInheriting: 0n,
-          sourceSlot: { fd, incarnation: table.require(fd).slotIncarnation },
-        },
-      ],
-      resources: [
-        {
-          kind: ResourceKind.PIPE,
-          pipeId: handle.id,
-          mode: writer.mode,
-          slot: writer.slot,
-          incarnation: writer.incarnation,
-        },
-      ],
-    },
-    OwnerRequestKind.CONTINUATION_RESERVE,
-  )
+  const body = encodeThreadedReserve({
+    ...continuationBody,
+    bindings: [
+      {
+        fd,
+        reference: 0,
+        rightsBase: RIGHT_FD_WRITE,
+        rightsInheriting: 0n,
+        sourceSlot: { fd, incarnation: table.require(fd).slotIncarnation },
+      },
+    ],
+    resources: [
+      {
+        kind: ResourceKind.PIPE,
+        pipeId: handle.id,
+        mode: writer.mode,
+        slot: writer.slot,
+        incarnation: writer.incarnation,
+      },
+    ],
+  })
   const id = lane.publish(body, () => {})
   expect(await result(lane, id)).toBe(0)
   const attempt = f.tickets[0]!

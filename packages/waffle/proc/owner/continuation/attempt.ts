@@ -23,7 +23,9 @@ import {
 } from "../../types.js"
 import { reserveForkChild } from "../fork.js"
 import type { LaneKernel } from "../kernel-lane.js"
-import type { MainRegistration } from "../service-messages.js"
+import { describeFailures } from "../../../core/control/error-causes.js"
+import { RestoreStep } from "../message-types.js"
+import type { MainRegistration, RestoreDiagnostic } from "../service-messages.js"
 import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "../lane.js"
 import type { OwnerRequestBody } from "../request-codec.js"
 import { ResourceKind } from "../resource-kind.js"
@@ -120,7 +122,7 @@ interface ContinuationHost {
   prepareMain(root: OwnerRoot, message: MainRegistration): () => void
   discard(key: number, id: number): void
   refuse(image: RestoreImage): void
-  failedCleanup(parent: OwnerImage, attempt: Reservation, error: AggregateError): void
+  failedCleanup(parent: OwnerImage, event: RestoreDiagnostic): void
   fault(error: unknown): void
 }
 
@@ -329,6 +331,7 @@ class Attempt {
     const stage: PreparedStage = {}
     await runStagePhase(this.parent, this.prepared, undefined, true, this.host, stage, {
       forkSnapshot: true,
+      forkSignal: signal,
     })
     signal.throwIfAborted()
     const launch = this.materialize(stage)
@@ -528,11 +531,13 @@ class Attempt {
       errors.push(new Error("fork: reserved child identity lost during rollback"))
     if (!released || errors.length) {
       this.close(undefined)
-      return this.host.failedCleanup(
-        this.parent,
-        this.reservation,
-        new AggregateError(errors, "fork: abort cleanup failed", { cause: reason }),
-      )
+      return this.host.failedCleanup(this.parent, {
+        kind: RestoreStep.CLEANUP_FAILED,
+        attempt: this.reservation,
+        message: "fork: abort cleanup failed",
+        primary: describeFailures([reason]),
+        cleanup: describeFailures(errors),
+      })
     }
     this.registration = undefined
     this.ticket = undefined

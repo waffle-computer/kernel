@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
-import { EAGAIN, SUCCESS } from "../core/control/errno.js"
+import { RUNTIME_FD_BASE } from "../core/fd-numbering.js"
+import { EAGAIN, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import {
@@ -1235,3 +1236,49 @@ test("request codec round-trips binding sourceSlot and rejects malformed sourceS
     }),
   ).toThrow(ProcessError)
 })
+
+async function forkWriterAliases(lanes: RelayLanes, narrowFirst: boolean, closeFirst: boolean) {
+  const { a, sharedFs, identity, startLane } = lanes
+  const { read, write } = lanes.pipe()
+  const high = RUNTIME_FD_BASE - 1
+  const descriptors = a.wasi.descriptors
+  expect(descriptors.dupTo(write, high, true)).toBe(high)
+  const denied = narrowFirst ? write : high
+  const allowed = narrowFirst ? high : write
+  expect(descriptors.setRights(denied, 0n, 0n)).toBe(SUCCESS)
+  await withForkLane(sharedFs, identity, async (kernel, req) => {
+    const result = await kernel.stageContext({ ...req, forkSnapshot: true })
+    const byFd = new Map(result.forkSlots!.map((slot) => [slot.fd, slot]))
+    expect(byFd.get(denied)?.grant.base).toBe(0n)
+    expect(byFd.get(allowed)!.grant.base & RIGHT_FD_WRITE).toBe(RIGHT_FD_WRITE)
+    expect(byFd.get(denied)?.description).toBe(byFd.get(allowed)?.description)
+    expect(a.call("fd_close", write)).toBe(SUCCESS)
+    expect(a.call("fd_close", high)).toBe(SUCCESS)
+    const child = await sharedFs.attachSpawned(identity, {
+      contextKey: req.childContextKey,
+      parentContextKey: identity.contextKey,
+      parentCaller: identity.caller,
+      task: req.task,
+      cloned: true,
+    })
+    child.publish()
+    const lane = await startLane(sharedFs.connect(child.identity))
+    expect((await written(lane, denied, "denied")).errno).toBe(ENOTCAPABLE)
+    expect(await written(lane, allowed, "ok")).toEqual({ errno: SUCCESS, written: 2 })
+    await eventually(() => tryReadA(a, read), "ok")
+    expect(await closed(lane, closeFirst ? write : high)).toEqual({ errno: SUCCESS })
+    expect(tryReadA(a, read)).toBe(-EAGAIN)
+    expect(await closed(lane, closeFirst ? high : write)).toEqual({ errno: SUCCESS })
+    await eventually(() => tryReadA(a, read), 0)
+  })
+}
+
+for (const narrowFirst of [true, false]) {
+  for (const closeFirst of [true, false]) {
+    test(
+      `threaded fork narrows the ${narrowFirst ? "low" : "high"} writer and closes the ${closeFirst ? "low" : "high"} alias first`,
+      () => withRelayLanes((lanes) => forkWriterAliases(lanes, narrowFirst, closeFirst)),
+      TEST_CAP_MS,
+    )
+  }
+}

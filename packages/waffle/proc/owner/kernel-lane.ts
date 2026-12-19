@@ -1,6 +1,7 @@
 import type { ContextKey } from "../../vfs/types.js"
 import type {
   StageContextResult,
+  StageForkSlot,
   StageExpectedGrant,
   StageFileAction,
   StageGuestFdSpec,
@@ -8,6 +9,7 @@ import type {
 } from "../../vfs/kernel/process-table.js"
 import {
   decodeStageContextReply,
+  decodeForkPart,
   decodeReadyStages,
   encodeSpawnFdsFrame,
   encodeStageContextPayload,
@@ -92,7 +94,8 @@ export function nextAuthorityIncarnation(current: number): number {
  * publication CAS, `waiting` before each reply park, and `held` marks an exit that waits for the
  * kernel stop.
  */
-export type KernelLaneStep = "publishing" | "waiting" | "held"
+export const FORK_PART_DECODED = "fork-part-decoded"
+export type KernelLaneStep = "publishing" | "waiting" | "held" | typeof FORK_PART_DECODED
 
 /**
  * The kernel was lost under a call. `published` says the kernel may have taken the request:
@@ -124,6 +127,7 @@ export interface LaneStageContextOptions {
   readonly expectedGrants?: readonly StageExpectedGrant[]
   /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
   readonly forkSnapshot?: boolean
+  readonly forkSignal?: AbortSignal
   /** The program the child runs; absent, it keeps its parent's. */
   readonly image?: ImageRecord
 }
@@ -282,11 +286,23 @@ export class LaneKernel {
       if (reply.errno) throw kernelError(reply.errno, "STAGE_CONTEXT failed")
       if (reply.res !== arg1)
         return { failure: kernelError(Errno.EIO, "Unexpected staged context key") }
-      if (((reply.flags ?? 0) & ReplyFlagBit.STAGE_PENDING) !== 0) {
+      const replyFlags = reply.flags ?? 0
+      if (replyFlags === ReplyFlagBit.STAGE_PENDING) {
         if (!pending) return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
         return { wait: this.registerStage(childContextKey, pending(childContextKey)) }
       }
       try {
+        const forkRequest = flags & StageContextFlagBit.FORK_SNAPSHOT
+        if (forkRequest | replyFlags) {
+          if (!forkRequest || (replyFlags & ReplyFlagBit.FORK_SNAPSHOT) === 0)
+            throw kernelError(Errno.EIO, "Unexpected STAGE_CONTEXT reply flags")
+          // Decode outside the completed turn. The owner cannot receive a partial table.
+          return {
+            wait: this.tail.then(() =>
+              this.collectFork(reply, childContextKey, options.forkSignal),
+            ),
+          }
+        }
         return stageResult(reply, childContextKey)
       } catch (failure) {
         return { failure }
@@ -297,6 +313,50 @@ export class LaneKernel {
       throw stage.failure
     }
     return "wait" in stage ? stage.wait : stage
+  }
+
+  private async collectFork(
+    first: Extract<Reply, { kind: typeof ReplyKind.done }>,
+    childContextKey: ContextKey,
+    signal?: AbortSignal,
+  ): Promise<StageContextResult> {
+    const key = encodeContextKey(childContextKey)
+    const forkSlots: StageForkSlot[] = []
+    try {
+      const { total, stagedCwd } = decodeForkPart(first.bytes, first.flags ?? 0, forkSlots)
+      while (forkSlots.length < total) {
+        await this.barrier?.(FORK_PART_DECODED)
+        signal?.throwIfAborted()
+        const reply = await this.turn(() => {
+          signal?.throwIfAborted()
+          return this.call(AuthorityOpcode.COLLECT_FORK, {
+            flags: 0,
+            arg0: key,
+            arg1: BigInt(forkSlots.length),
+            arg2: 0n,
+            readReply: ReplyRead.BYTES,
+          })
+        })
+        // Even an unpublished continuation follows a successful STAGE_CONTEXT.
+        if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
+        if (reply.errno) throw kernelError(reply.errno, "COLLECT_FORK failed")
+        if (reply.res !== key) throw kernelError(Errno.EIO, "Unexpected collected context key")
+        signal?.throwIfAborted()
+        decodeForkPart(reply.bytes, reply.flags ?? 0, forkSlots, total)
+      }
+      signal?.throwIfAborted()
+      return {
+        childContextKey,
+        forkSlots,
+        preopenFds: [],
+        vfsEntries: [],
+        ...(stagedCwd === undefined ? {} : { stagedCwd }),
+      }
+    } catch (failure) {
+      // The independent fork fence joins a failed release on the tombstone.
+      await this.retireStagedContext(childContextKey).catch(() => {})
+      throw failure
+    }
   }
 
   private registerStage(key: ContextKey, signal: AbortSignal): Promise<StageContextResult> {
@@ -368,6 +428,8 @@ export class LaneKernel {
       if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
       if (reply.errno) throw kernelError(reply.errno, "COLLECT_STAGED failed")
       if (reply.res !== arg0) throw kernelError(Errno.EIO, "Unexpected collected context key")
+      if ((reply.flags ?? 0) !== 0)
+        throw kernelError(Errno.EIO, "Unexpected COLLECT_STAGED reply flags")
       waiter.resolve(stageResult(reply, key))
     } catch (error) {
       waiter.reject(error)
@@ -658,8 +720,7 @@ function stageResult(
   reply: Extract<Reply, { kind: typeof ReplyKind.done }>,
   childContextKey: ContextKey,
 ): StageContextResult {
-  const forkSnapshot = ((reply.flags ?? 0) & ReplyFlagBit.FORK_SNAPSHOT) !== 0
-  return { childContextKey, ...decodeStageContextReply(reply.bytes, forkSnapshot) }
+  return { childContextKey, ...decodeStageContextReply(reply.bytes) }
 }
 
 function storeU64(ctrl: Int32Array, lo: number, hi: number, value: bigint): void {

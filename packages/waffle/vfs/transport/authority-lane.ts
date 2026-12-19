@@ -1,4 +1,5 @@
 import type { PendingStage, StageCompletions } from "../kernel/stage-completions.js"
+import { RUNTIME_FD_BASE } from "../../core/fd-numbering.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   StageForkResourceKind,
@@ -971,96 +972,137 @@ function readStageForkResource(cursor: BinaryCursor, flags: number): StageForkRe
   }
 }
 
-function encodeForkSnapshotReply(
-  forkSlots: readonly StageForkSlot[],
-  stagedCwd: string | undefined,
+function writeForkSlot(cursor: BinaryCursor, slot: StageForkSlot): void {
+  cursor.writeI32(slot.fd)
+  cursor.writeU32(slot.slotIncarnation)
+  cursor.writeU32(slot.description)
+  cursor.writeU8(forkSlotFlags(slot))
+  cursor.writeU32(slot.fdflags)
+  cursor.writeU64(slot.grant.base)
+  cursor.writeU64(slot.grant.inheriting)
+  if (slot.grant.preopen !== undefined) cursor.writeString(slot.grant.preopen)
+  writeStageForkResource(cursor, slot.resource)
+}
+
+function forkPartReply(
+  stages: StageCompletions,
+  key: ContextKey,
+  slots: readonly StageForkSlot[],
+  start: number,
   out: Uint8Array,
-): number {
-  if (forkSlots.length > 0xffff) {
-    throw new VfsErrnoError(Errno.E2BIG, "STAGE_CONTEXT fork snapshot exceeds wire bounds")
-  }
+  cwd?: string,
+): AuthorityFrameResult {
+  if (slots.length > RUNTIME_FD_BASE) throw new VfsErrnoError(Errno.E2BIG)
   const cursor = new BinaryCursor(out)
-  cursor.writeU16(forkSlots.length)
-  for (let i = 0; i < forkSlots.length; i++) {
-    const slot = forkSlots[i]!
-    cursor.writeI32(slot.fd)
-    cursor.writeU32(slot.slotIncarnation)
-    cursor.writeU32(slot.description)
-    cursor.writeU8(forkSlotFlags(slot))
-    cursor.writeU32(slot.fdflags)
-    cursor.writeU64(slot.grant.base)
-    cursor.writeU64(slot.grant.inheriting)
-    if (slot.grant.preopen !== undefined) cursor.writeString(slot.grant.preopen)
-    writeStageForkResource(cursor, slot.resource)
+  cursor.writeU16(start)
+  cursor.writeU16(slots.length)
+  const countAt = cursor.offset
+  cursor.writeU16(0)
+  if (start === 0) {
+    cursor.writeU8(cwd === undefined ? 0 : 1)
+    if (cwd !== undefined) cursor.writeString(cwd)
   }
-  const hasCwd = stagedCwd !== undefined
-  cursor.writeU8(hasCwd ? 1 : 0)
-  if (hasCwd) cursor.writeString(stagedCwd)
-  return cursor.offset
-}
-
-function decodeForkSnapshotReply(payload: Uint8Array): {
-  readonly preopenFds: number[]
-  readonly vfsEntries: StageVfsEntry[]
-  readonly forkSlots: StageForkSlot[]
-  readonly stagedCwd?: string
-} {
-  if (payload.byteLength === 0) {
-    throw new VfsErrnoError(Errno.EINVAL, "Empty fork snapshot STAGE_CONTEXT reply")
-  }
-  const cursor = new BinaryCursor(payload)
-  const count = cursor.readU16()
-  const forkSlots: StageForkSlot[] = []
-  for (let i = 0; i < count; i++) {
-    const fd = cursor.readI32()
-    const slotIncarnation = cursor.readU32()
-    const description = cursor.readU32()
-    const flags = cursor.readU8()
-    if ((flags & ~FORK_SLOT_FLAGS_ALL) !== 0) {
-      throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot slot flags ${flags}`)
+  let next = start
+  while (next < slots.length) {
+    const before = cursor.offset
+    try {
+      writeForkSlot(cursor, slots[next]!)
+    } catch (error) {
+      if (!(error instanceof VfsErrnoError)) throw error
+      if (error.errno !== Errno.E2BIG && error.errno !== Errno.ENAMETOOLONG) throw error
+      if (next === start) throw new VfsErrnoError(Errno.E2BIG, "Fork slot exceeds the lane payload")
+      // Only the prefix of complete slots is published. Retry this slot on an empty part.
+      cursor.offset = before
+      break
     }
-    const fdflags = cursor.readU32()
-    const base = cursor.readU64()
-    const inheriting = cursor.readU64()
-    const preopen = (flags & ForkSlotFlag.HAS_PREOPEN) !== 0 ? cursor.readString() : undefined
-    const resource = readStageForkResource(cursor, flags)
-    forkSlots.push({
-      fd,
-      slotIncarnation,
-      description,
-      cloexec: (flags & ForkSlotFlag.CLOEXEC) !== 0,
-      grant: { base, inheriting, ...(preopen === undefined ? {} : { preopen }) },
-      resource,
-      fdflags,
-    })
+    next++
   }
-  const hasCwd = cursor.readU8()
-  if (hasCwd > 1) {
-    throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot reply cwd flag ${hasCwd}`)
-  }
-  const stagedCwd = hasCwd === 1 ? cursor.readString() : undefined
-  if (cursor.offset !== payload.byteLength) {
-    throw new VfsErrnoError(Errno.EINVAL, "Trailing bytes in fork snapshot STAGE_CONTEXT reply")
-  }
+  cursor.view.setUint16(countAt, next - start, true)
+  const more = next < slots.length
+  if (more) stages.saveFork(key, slots, next)
+  else if (start !== 0) stages.discardFork(key)
   return {
-    preopenFds: [],
-    vfsEntries: [],
-    forkSlots,
-    ...(stagedCwd === undefined ? {} : { stagedCwd }),
+    res: encodeContextKey(key),
+    replyBytes: cursor.offset,
+    flags: ReplyFlagBit.FORK_SNAPSHOT | (more ? ReplyFlagBit.FORK_MORE : 0),
   }
 }
 
-/** Decode `STAGE_CONTEXT` reply payload (`preopenFds` + final `vfsEntries` + optional `stagedCwd`, or `forkSlots`). */
-export function decodeStageContextReply(
+function readForkSlot(cursor: BinaryCursor): StageForkSlot {
+  const fd = cursor.readI32()
+  const slotIncarnation = cursor.readU32()
+  const description = cursor.readU32()
+  const flags = cursor.readU8()
+  if ((flags & ~FORK_SLOT_FLAGS_ALL) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot slot flags ${flags}`)
+  }
+  const fdflags = cursor.readU32()
+  const base = cursor.readU64()
+  const inheriting = cursor.readU64()
+  const preopen = (flags & ForkSlotFlag.HAS_PREOPEN) !== 0 ? cursor.readString() : undefined
+  const resource = readStageForkResource(cursor, flags)
+  return {
+    fd,
+    slotIncarnation,
+    description,
+    cloexec: (flags & ForkSlotFlag.CLOEXEC) !== 0,
+    grant: { base, inheriting, ...(preopen === undefined ? {} : { preopen }) },
+    resource,
+    fdflags,
+  }
+}
+
+/** Append to the owner's private copy only. The next request names the first unread ordinal. */
+export function decodeForkPart(
   payload: Uint8Array,
-  forkSnapshot = false,
-): {
+  flags: number,
+  slots: StageForkSlot[],
+  expectedTotal?: number,
+): { total: number; stagedCwd?: string } {
+  const cursor = new BinaryCursor(payload)
+  const start = cursor.readU16()
+  const total = cursor.readU16()
+  const count = cursor.readU16()
+  const more = start + count < total
+  if (
+    start !== slots.length ||
+    total > RUNTIME_FD_BASE ||
+    start + count > total ||
+    (total !== 0 && !count) ||
+    (expectedTotal !== undefined && expectedTotal !== total) ||
+    flags !== (ReplyFlagBit.FORK_SNAPSHOT | (more ? ReplyFlagBit.FORK_MORE : 0))
+  )
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid fork snapshot part")
+  let stagedCwd: string | undefined
+  if (!start) {
+    const hasCwd = cursor.readU8()
+    if (hasCwd > 1) throw new VfsErrnoError(Errno.EINVAL, "Invalid fork snapshot cwd flag")
+    if (hasCwd) stagedCwd = cursor.readString()
+  }
+  for (let i = 0; i < count; i++) {
+    const slot = readForkSlot(cursor)
+    if (
+      slot.fd < 0 ||
+      slot.fd >= RUNTIME_FD_BASE ||
+      (slots.length && slots[slots.length - 1]!.fd >= slot.fd) ||
+      !slot.slotIncarnation ||
+      !slot.description ||
+      slot.description > total
+    )
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid fork snapshot slot")
+    slots.push(slot)
+  }
+  if (cursor.offset !== payload.byteLength)
+    throw new VfsErrnoError(Errno.EINVAL, "Trailing bytes in fork snapshot part")
+  return { total, stagedCwd }
+}
+
+/** Decode the ordinary STAGE_CONTEXT reply. */
+export function decodeStageContextReply(payload: Uint8Array): {
   readonly preopenFds: number[]
   readonly vfsEntries: StageVfsEntry[]
-  readonly forkSlots?: StageForkSlot[]
   readonly stagedCwd?: string
 } {
-  if (forkSnapshot) return decodeForkSnapshotReply(payload)
   if (payload.byteLength === 0) return { preopenFds: [], vfsEntries: [] }
   const cursor = new BinaryCursor(payload)
   const preopenCount = cursor.readU16()
@@ -1188,6 +1230,11 @@ async function serveAuthorityFrame(
       })
       return { res: 0n, replyBytes: 0 }
     }
+    case AuthorityOpcode.COLLECT_FORK: {
+      const key = decodeContextKey(frame.arg0)
+      const { slots, next } = stages.forkPart(key, frame.arg1)
+      return forkPartReply(stages, key, slots, next, replyPayload)
+    }
     default:
       throw new VfsErrnoError(Errno.EBADF, "An authority lane may only run authority opcodes")
   }
@@ -1237,7 +1284,14 @@ async function serveStageContextFrame(
     ...(forkSnapshot ? { forkSnapshot: true } : {}),
     ...(image === undefined ? {} : { image }),
   })
-  return stageReply(serve, staged, childContextKey, replyPayload, mayPend ? stages : undefined)
+  return stageReply(
+    serve,
+    staged,
+    childContextKey,
+    replyPayload,
+    mayPend ? stages : undefined,
+    stages,
+  )
 }
 
 function isStageResult(
@@ -1269,6 +1323,7 @@ async function stageReply(
   contextKey: ContextKey,
   payload: Uint8Array,
   stages?: StageCompletions,
+  forkStages?: StageCompletions,
 ): Promise<AuthorityFrameResult> {
   try {
     if (!isStageResult(staged, contextKey))
@@ -1279,8 +1334,8 @@ async function stageReply(
       return { res, replyBytes: 0, flags: ReplyFlagBit.STAGE_PENDING }
     }
     if (staged.forkSlots !== undefined) {
-      const replyBytes = encodeForkSnapshotReply(staged.forkSlots, staged.stagedCwd, payload)
-      return { res, replyBytes, flags: ReplyFlagBit.FORK_SNAPSHOT }
+      if (!forkStages) throw new VfsErrnoError(Errno.EIO, "Unexpected fork snapshot")
+      return forkPartReply(forkStages, contextKey, staged.forkSlots, 0, payload, staged.stagedCwd)
     }
     const replyBytes = encodeStageContextReply(
       staged.preopenFds,

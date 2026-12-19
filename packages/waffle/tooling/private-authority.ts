@@ -317,6 +317,7 @@ export const enforcedModules = [
   "proc/client/exec-access.ts",
   "proc/owner/client-lane.ts",
   "proc/owner/request-codec.ts",
+  "proc/owner/continuation/sources.ts",
   "proc/owner/timer-codec.ts",
   "proc/owner/limits/codec.ts",
   "proc/owner/thread-codec.ts",

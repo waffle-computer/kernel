@@ -1,8 +1,7 @@
 import { installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
-import { describeFailures } from "../../core/control/error-causes.js"
-import type { Reservation, ContinuationPage, OwnerContinuations } from "./continuation/attempt.js"
+import type { ContinuationPage, OwnerContinuations } from "./continuation/attempt.js"
 import {
   reportWorkerLifetime,
   WorkerLifetimeType,
@@ -51,11 +50,12 @@ import {
 } from "../directory/boot-state.js"
 import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
-import { OwnerControlType, OwnerPageType, RestoreStep } from "./message-types.js"
+import { OwnerControlType, OwnerPageType } from "./message-types.js"
 import type {
   MainRegistration,
   ServiceControlMessage,
   ServicePageMessage,
+  RestoreDiagnostic,
 } from "./service-messages.js"
 import { WakeTick } from "./wake.js"
 import { OwnerLaneView, type OwnerRequestCopy } from "./lane.js"
@@ -1182,9 +1182,18 @@ export class ProcessOwnerService {
           replyPayload = reply.replyPayload
           break
         }
+        case OwnerRequestKind.THREADED_RESERVE:
         case OwnerRequestKind.CONTINUATION_RESERVE:
         case OwnerRequestKind.CONTINUATION_FINISH: {
-          const reserving = frame.kind === OwnerRequestKind.CONTINUATION_RESERVE
+          const reserving = frame.kind !== OwnerRequestKind.CONTINUATION_FINISH
+          if (
+            reserving &&
+            (frame.kind === OwnerRequestKind.THREADED_RESERVE) !==
+              (image.continuation === ContinuationKind.THREADED)
+          ) {
+            result = -ENOSYS
+            break
+          }
           emitRefused = reserving
           const reply = reserving
             ? await this.reserveContinuation(image, id, frame.body, () => {
@@ -1439,8 +1448,7 @@ export class ProcessOwnerService {
         discard: (key, id) => {
           this.postPageMessage({ type: OwnerPageType.REFUSED, key, id })
         },
-        failedCleanup: (parent, attempt, error) =>
-          this.failedContinuationCleanup(parent, attempt, error),
+        failedCleanup: (parent, event) => this.failedContinuationCleanup(parent, event),
         fault: (error) => this.faultOwner(error),
         ...(this.barrier ? { barrier: this.barrier } : {}),
       })
@@ -1457,11 +1465,7 @@ export class ProcessOwnerService {
     return this.continuations.reserve(image, id, body, claimed)
   }
 
-  private failedContinuationCleanup(
-    parent: OwnerImage,
-    attempt: Reservation,
-    error: AggregateError,
-  ): void {
+  private failedContinuationCleanup(parent: OwnerImage, event: RestoreDiagnostic): void {
     // A selected exit can still be draining output. Leave publication to its writer.
     const row = this.images.get(parent.key) === parent && this.resolveLiveImageRow(parent.key)
     if (
@@ -1473,16 +1477,7 @@ export class ProcessOwnerService {
       this.postSignalNotice(parent.root.key, { ...outcome, signal: Signal.SIGKILL })
       this.reconcileRootLifecycles(parent.root)
     }
-    this.postPageMessage({
-      type: OwnerPageType.RESTORE,
-      event: {
-        kind: RestoreStep.CLEANUP_FAILED,
-        attempt,
-        message: error.message,
-        primary: describeFailures([error.cause]),
-        cleanup: describeFailures(error.errors),
-      },
-    })
+    this.postPageMessage({ type: OwnerPageType.RESTORE, event })
   }
 
   /**

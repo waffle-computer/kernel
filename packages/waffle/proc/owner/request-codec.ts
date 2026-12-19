@@ -1,3 +1,4 @@
+import { readForkSources, writeForkSources } from "./continuation/sources.js"
 import type { WorkerDescriptorBinding } from "./worker-transport.js"
 import {
   arrayAppend,
@@ -164,6 +165,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
   THREAD_SIGNAL_WAIT: ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT,
   PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
+  THREADED_RESERVE: 46,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -294,6 +296,7 @@ export type DecodedOwnerRequest =
   | DecodedTimerOwnerRequest
   | DecodedLimitOwnerRequest
   | DecodedThreadOwnerRequest
+  | { readonly kind: typeof OwnerRequestKind.THREADED_RESERVE; readonly body: OwnerRequestBody }
   | { readonly kind: typeof OwnerRequestKind.CONTINUATION_RESERVE; readonly body: OwnerRequestBody }
   | {
       readonly kind: typeof OwnerRequestKind.CONTINUATION_FINISH
@@ -1054,6 +1057,15 @@ export function encodeOwnerRequest(
   return writer.finish()
 }
 
+export function encodeThreadedReserve(request: OwnerRequestBody): Uint8Array {
+  const writer = new Writer()
+  writer.u8(REQUEST_VERSION)
+  writer.u8(OwnerRequestKind.THREADED_RESERVE)
+  writeForkSources(writer, request)
+  writeSpawnPayload(writer, { ...request, bindings: [] })
+  return writer.finish()
+}
+
 function checkFinish(reserveId: number, errno: number): void {
   if (!isInteger(reserveId) || reserveId < 1 || reserveId >= OWNER_MAX_REQUEST_ID) throw malformed()
   if (errno !== 0 && errno !== EAGAIN && errno !== ENOMEM) throw malformed()
@@ -1277,6 +1289,8 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
     case OwnerRequestKind.SPAWN:
     case OwnerRequestKind.CONTINUATION_RESERVE:
       return { kind, body: readSpawnBody(reader) }
+    case OwnerRequestKind.THREADED_RESERVE:
+      return { kind, body: readForkSources(reader, readSpawnBody) }
     case OwnerRequestKind.CONTINUATION_FINISH: {
       const reserveId = reader.u32()
       const errno = reader.u8()

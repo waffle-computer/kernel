@@ -5,6 +5,7 @@ import {
   isKernelSocket,
   descriptorSlotAccess,
   descriptorSlotIncarnation,
+  descriptorSlotDescId,
   type Descriptor,
 } from "../../core/descriptors.js"
 import { EBADF, ESTALE } from "../../core/control/errno.js"
@@ -49,6 +50,7 @@ import {
   refuseUnmappableEndpoint,
 } from "../../core/descriptor-adopt.js"
 import { ResourceKind } from "./resource-kind.js"
+import { SyntheticName } from "../../core/synthetic-names.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 
 export function snapshotSpawnRequest(
@@ -219,7 +221,7 @@ function isKernelBacked(source: Descriptor): boolean {
 function exportDescriptorRef(
   source: Descriptor,
   pid: number,
-  references: Map<OpenDescription, Map<number | undefined, number>>,
+  references: Map<OpenDescription | number, Map<number | undefined, number>>,
   resources: unknown[],
   codec: WorkerDescriptorCodec,
 ): number {
@@ -275,6 +277,16 @@ export function exportLegacyBindings(
   }
 }
 
+function copiedByFork(source: Descriptor): boolean {
+  const resource = source.resource
+  if (isSnapshotEndpoint(resource) || isSlotRelayedEndpoint(resource)) return true
+  if (resource.kind === NodeKinds.PIPE) return Boolean(resource.kernelEndpoint?.ring)
+  if (resource.kind === NodeKinds.DEVICE) return resource.device === SyntheticName.NULL
+  return (
+    resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.PATH || isKernelSocket(source)
+  )
+}
+
 /**
  * Snapshot and export all live descriptors for an exact-table `posix_spawn`.
  * Keys VFS resources by exact kernel fd, preserves `preopen` and `cloexec`, keeps socket slot
@@ -297,7 +309,7 @@ export function exportExactSpawnBindings(
     stage?.dropCloexec === false || forkSnapshot
       ? undefined
       : exportableNonVfsSources(snapshot, actions)
-  const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
+  const references = new MapConstructor<OpenDescription | number, Map<number | undefined, number>>()
   const bindings: OwnerWireBinding[] = []
   const resources: unknown[] = []
   let socketRef: number | undefined
@@ -307,7 +319,7 @@ export function exportExactSpawnBindings(
     const resource = entry.descriptor.resource
     // Authoritative fork snapshots decide relayed/snapshot endpoints at the kernel cut,
     // matching exact exec (`prepareExactExec`).
-    if (forkSnapshot && isSnapshotEndpoint(resource)) continue
+    if (forkSnapshot && copiedByFork(entry.descriptor)) continue
     const kind = resource.kind
     const kernelSocket = isKernelSocket(entry.descriptor)
     let reference: number | undefined
@@ -337,7 +349,7 @@ export function exportExactSpawnBindings(
     } else {
       refuseUnmappable(entry.descriptor)
       reference = forkSnapshot
-        ? exportWhileHeld(descriptors, entry, pid, references, resources, codec)
+        ? exportWhileHeld(descriptors, entry, pid, references, resources, codec, true)
         : exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
       // Another thread closed or replaced it, and the kernel's copy knows what is there instead.
       if (reference === undefined) continue
@@ -384,11 +396,24 @@ function exportWhileHeld(
   descriptors: Pick<DescriptorTable, "holds">,
   entry: ExactExecEntry,
   pid: number,
-  references: Map<OpenDescription, Map<number | undefined, number>>,
+  references: Map<OpenDescription | number, Map<number | undefined, number>>,
   resources: unknown[],
   codec: WorkerDescriptorCodec,
+  forkSnapshot = false,
 ): number | undefined {
   try {
+    // Adopting a sibling's aliases can create distinct local objects for one kernel description.
+    if (forkSnapshot) {
+      const key = descriptorSlotDescId(entry.descriptor) ?? entry.descriptor.description
+      const existing = mapGet(references, key)
+      if (existing) return mapGet(existing, undefined)
+      const reference = resources.length
+      arrayAppend(resources, codec.export(entry.descriptor, pid))
+      const group = new MapConstructor<number | undefined, number>()
+      mapSet(group, undefined, reference)
+      mapSet(references, key, group)
+      return reference
+    }
     return exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
   } catch (error) {
     if (!isClosedError(error) || descriptors.holds(entry.fd, entry.descriptor)) throw error
@@ -415,7 +440,7 @@ export function exportExactExecBindings(
   targetBindings: WorkerDescriptorBinding[],
   targetResources: unknown[],
 ): void {
-  const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
+  const references = new MapConstructor<OpenDescription | number, Map<number | undefined, number>>()
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!
     const reference = exportWhileHeld(descriptors, entry, pid, references, targetResources, codec)
