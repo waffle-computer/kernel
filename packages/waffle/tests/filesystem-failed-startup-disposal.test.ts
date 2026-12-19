@@ -222,6 +222,27 @@ test("a failed opening with no instance and no pending stop is unavailable immed
   expect(await keptPage("opening")).toEqual({ unavailable: true, startup: true, stop: true })
 }, 40_000)
 
+test.each(["park-retry", "park-stuck", "park-kernel-retry"])(
+  "a throwing park getter keeps the page through the startup stop retry (%s)",
+  async (mode) => {
+    const stuck = mode === "park-stuck"
+    const kernelRetry = mode === "park-kernel-retry"
+    expect(await keptPage(mode)).toEqual({
+      carriesBoth: true,
+      retained: true,
+      kernelStopsWhileHeld: kernelRetry ? 1 : 0,
+      ioStops: kernelRetry ? 1 : 2,
+      kernelStops: kernelRetry ? 2 : 1,
+      retirement: stuck ? RuntimeAvailabilityState.Unavailable : RuntimeAvailabilityState.Free,
+      originalFailure: stuck,
+      charged: stuck,
+      released: !stuck,
+      successor: !stuck,
+    })
+  },
+  40_000,
+)
+
 test("a refused startup whose kernel cannot stop is shut down, unlocked, and keeps the page", async () => {
   expect(await keptPage()).toEqual({
     // The open error reaches both readiness channels, not the stop failure.

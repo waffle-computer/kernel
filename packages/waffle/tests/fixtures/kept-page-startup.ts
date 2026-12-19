@@ -1,11 +1,13 @@
-import { FilesystemStartupStopError } from "../../browser/shared-fs.js"
+import { FilesystemStartupStopError, runtimeKernelWorker } from "../../browser/shared-fs.js"
 import { createRuntime, runtimeAvailability, RuntimeAvailabilityState } from "../../index.js"
+import { defaultSharedMemoryPlatform } from "../../memory/platform.js"
+import { pageSharedMemoryLedger } from "../../memory/reservations.js"
 import { Errno } from "../../vfs/errno.js"
 import type { MountSpec } from "../../vfs/public/types.js"
-import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
+import { KernelRequestType, type KernelWorkerRequest } from "../../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
-import { testOpfsWorker } from "./opfs-worker.js"
+import { TestOpfsWorker, testOpfsWorker } from "./opfs-worker.js"
 import { kernelWorkerClass } from "./runtime-kernel-worker.js"
 
 /**
@@ -192,8 +194,97 @@ function failedOpening() {
   throw new Error("Opening unexpectedly succeeded")
 }
 
+function activeCharges() {
+  const { reservedBytes, awaitingReleaseBytes } = pageSharedMemoryLedger(
+    defaultSharedMemoryPlatform,
+  ).snapshot()
+  return reservedBytes - awaitingReleaseBytes
+}
+
+/** The park getter throws after init was sent. The refused init retries the failed stop. */
+async function failedPark({ failIo, kernelStuck }: { failIo: boolean; kernelStuck: boolean }) {
+  const failure = new Error("park unavailable")
+  const stop = new Error("terminate failed once")
+  const before = activeCharges()
+  let ioStops = 0
+  let kernelStops = 0
+  class Io extends TestOpfsWorker {
+    override terminate() {
+      if (++ioStops === 1 && failIo) throw stop
+      super.terminate()
+    }
+  }
+  const io = new Io()
+  io.delayExit = failIo
+  class Kernel extends kernelWorkerClass() {
+    override postMessage(message: KernelWorkerRequest) {
+      if (message.type !== KernelRequestType.INIT) return super.postMessage(message)
+      this.deliver({ id: message.id, ok: false, errno: Errno.ENOENT, message: "missing" })
+    }
+    override terminate() {
+      if (++kernelStops === 1 && !failIo) throw stop
+      if (kernelStuck) throw new Error("kernel terminate failed")
+      super.terminate()
+    }
+  }
+  let thrown: unknown
+  try {
+    createRuntime({
+      filesystem: { storage: "opfs" },
+      workers: {
+        fs: runtimeKernelWorker(() => new Kernel() as unknown as Worker),
+        opfsIo: () => io.asWorker(),
+      },
+      workspaceOwnership: {
+        get park(): never {
+          throw failure
+        },
+      },
+    })
+  } catch (error) {
+    thrown = error
+  }
+  const owner = runtimeAvailability()
+  if (owner.state !== RuntimeAvailabilityState.Held)
+    throw new Error(`Expected a pending retry, got ${owner.state}`)
+  const changed = owner.changed(new AbortController().signal).then(runtimeAvailability)
+  let released = false
+  const release = owner.released().then(() => {
+    released = true
+  })
+  if (failIo) await io.stopping.promise
+  const retained =
+    runtimeAvailability().state === RuntimeAvailabilityState.Held &&
+    activeCharges() > before &&
+    !released
+  const kernelStopsWhileHeld = kernelStops
+  if (failIo) io.exit()
+  const outcome = await changed
+  const free = outcome.state === RuntimeAvailabilityState.Free
+  if (free) await release
+  return {
+    carriesBoth:
+      thrown instanceof FilesystemStartupStopError &&
+      thrown.cause === failure &&
+      thrown.errors[1] === stop,
+    retained,
+    kernelStopsWhileHeld,
+    ioStops,
+    kernelStops,
+    retirement: outcome.state,
+    originalFailure:
+      outcome.state === RuntimeAvailabilityState.Unavailable && outcome.error === thrown,
+    charged: activeCharges() > before,
+    released,
+    successor: free && (await successorAfterRelease()),
+  }
+}
+
 const modes: Record<string, () => Promise<unknown>> = {
   opening: async () => failedOpening(),
+  "park-retry": () => failedPark({ failIo: true, kernelStuck: false }),
+  "park-stuck": () => failedPark({ failIo: true, kernelStuck: true }),
+  "park-kernel-retry": () => failedPark({ failIo: false, kernelStuck: false }),
   construction: () => construct(true),
   "construction-retry": () => construct(false),
 }
