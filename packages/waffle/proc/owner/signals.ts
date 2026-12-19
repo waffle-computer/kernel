@@ -1258,6 +1258,7 @@ export function serveClaimSignalfd(
       activeMask,
       selfRow.signals.interrupt,
       selfRow.signals.sigchldInfo,
+      pending !== undefined,
     )
     if (claimed.signal === 0) break
     if (claimed.source === PendingSource.STANDARD) {

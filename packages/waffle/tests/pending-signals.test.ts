@@ -7,6 +7,9 @@ import { ProcessSet } from "../proc/owner/thread-signals/store.ts"
 import { SiCode, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
 import {
   pendingSignalBits,
+  PendingSource,
+  takeMaskedPendingSignalWithInfo,
+  takeSignalWithInfo,
   QueuedValueAction,
   SIGNAL_PENDING,
   SIGNAL_QUEUED_PENDING,
@@ -58,6 +61,17 @@ function blockedProcess() {
   return {
     pending,
     row,
+    wait: () =>
+      takeMaskedPendingSignalWithInfo(
+        row.signals.signalState,
+        signalBit(SIGNAL),
+        row.signals.interrupt,
+        undefined,
+        true,
+      ),
+    handler: () =>
+      takeSignalWithInfo(row.signals.signalState, row.signals.interrupt, undefined, true),
+    hint: () => controlLoad(row.signals.interrupt, 0),
     sendMain: () => pending.publishValue(row, ProcessSet.MAIN, SIGNAL, sent(SiCode.SI_TKILL)),
     sendProcess: (value: number) =>
       pending.publishValue(row, ProcessSet.SHARED, SIGNAL, sent(SiCode.SI_QUEUE, value)),
@@ -146,19 +160,17 @@ describe("the main thread's pending set and the process's", () => {
     f.expireTimer(7)
     f.pending.demoteForExec(f.row)
     expect(f.pending.mainPending(pid)).toBe(signalBit(SIGNAL))
-    expect(f.pending.sharedPending(pid)).toBe(signalBit(SIGNAL))
+    expect(f.pending.sharedPending(pid)).toBe(0n)
+    expect(f.wait()).toMatchObject({ signal: SIGNAL, source: PendingSource.QUEUED })
+    expect(f.cell() & SIGNAL_PENDING).toBe(SIGNAL_PENDING)
     expect(f.pending.claim(f.row, SIGNAL, true)).toEqual({
       code: SiCode.SI_USER,
       pid: 0,
       status: 0,
     })
     expect(f.pending.mainPending(pid)).toBe(0n)
-    expect(f.queuedBit()).toBe(true)
-    expect(f.pending.claimShared(f.row, SIGNAL)).toEqual({
-      code: SiCode.SI_USER,
-      pid: 0,
-      status: 0,
-    })
+    expect(f.queuedBit()).toBe(false)
+    expect(f.wait()).toMatchObject({ signal: SIGNAL, source: PendingSource.STANDARD })
     expect(f.cell() & (SIGNAL_PENDING | SIGNAL_QUEUED_PENDING)).toBe(0)
     expect(f.pending.activeProcessCount).toBe(0)
   })
@@ -216,4 +228,46 @@ test("a timer's expiry joins the process's set beside a value and other timers",
   expect(f.pending.claimShared(f.row, SIGNAL)).toMatchObject({ timerId: first, sivalLo: 7 })
   expect(f.pending.claim(f.row, SIGNAL, true)).toMatchObject({ timerId: second, sivalLo: 8 })
   expect(f.queuedBit()).toBe(false)
+})
+
+test("a main wait takes private, standard and timer deliveries in order", () => {
+  const f = blockedProcess()
+  f.sendMain()
+  const first = f.expireTimer(7)
+  f.kill()
+  const second = f.expireTimer(8)
+  for (const expected of [
+    { code: SiCode.SI_TKILL },
+    { code: SiCode.SI_USER },
+    { code: SiCode.SI_TIMER, timerId: first, sivalLo: 7 },
+    { code: SiCode.SI_TIMER, timerId: second, sivalLo: 8 },
+  ]) {
+    expect(f.wait()).toMatchObject({ signal: SIGNAL, source: PendingSource.QUEUED })
+    expect(f.pending.claim(f.row, SIGNAL, true)).toMatchObject(expected)
+  }
+  expect(f.wait().signal).toBe(0)
+  expect(f.pending.activeProcessCount).toBe(0)
+})
+
+test("owner rechecks a main handler's mask before taking either colliding delivery", () => {
+  const f = blockedProcess()
+  f.dispose(SignalDisposition.HANDLE)
+  f.sendMain()
+  f.kill()
+  const timerId = f.expireTimer(7)
+  f.mask(SignalMaskHow.UNBLOCK)
+  for (const expected of [
+    { code: SiCode.SI_TKILL },
+    { code: SiCode.SI_USER },
+    { code: SiCode.SI_TIMER, timerId },
+  ]) {
+    expect(f.hint()).toBe(SIGNAL)
+    expect(f.handler()).toMatchObject({ signal: SIGNAL, source: PendingSource.QUEUED })
+    f.mask(SignalMaskHow.BLOCK)
+    expect(f.pending.claim(f.row, SIGNAL)).toBeNull()
+    f.mask(SignalMaskHow.UNBLOCK)
+    expect(f.pending.claim(f.row, SIGNAL)).toMatchObject(expected)
+  }
+  expect(f.hint()).toBe(0)
+  expect(f.handler().signal).toBe(0)
 })

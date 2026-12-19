@@ -430,8 +430,9 @@ The process owner serves the send in one turn, in Linux's order:
   blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
   are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
   the first sender. While the main thread blocks the signal, one sent to the process beside it is a
-  second delivery. The main thread takes its own before a `sigqueue` to the process, but after a
-  `kill`, which Linux delivers last. While it leaves the signal unblocked, the send still merges
+  second delivery. For the same signal number, the main thread takes its own delivery first,
+  then the process's ordinary delivery, then queued process records in arrival order.
+  While it leaves the signal unblocked, the send still merges
   with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
   the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,

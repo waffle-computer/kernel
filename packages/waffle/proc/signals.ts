@@ -950,7 +950,7 @@ export function demoteQueuedPending(state: ControlCells, signal: number): void {
 export function takeSignal(state: ControlCells, interrupt?: ControlCells): number {
   return takeSignalWithInfo(state, interrupt).signal
 }
-/** Where a claimed pending signal's siginfo lives: the shared cell, or the process owner's queue. */
+/** Where to finish a claim: in the cell, or on the owner when a queued delivery may take priority. */
 export const PendingSource = objectFreeze({ STANDARD: "standard", QUEUED: "queued" } as const)
 export type PendingSource = (typeof PendingSource)[keyof typeof PendingSource]
 export interface ClaimedSignal {
@@ -962,13 +962,14 @@ export interface ClaimedSignal {
  * Atomically dequeue the lowest deliverable handled signal and, for `SIGCHLD`, capture
  * `PROCESS_SIGCHLD_INFO` strictly after observing `SIGNAL_PENDING == 1` and strictly before
  * clearing `SIGNAL_PENDING` (guaranteeing tear-free immutability under ProcessOwner single-writer).
- * When only `SIGNAL_QUEUED_PENDING` is set for `signal`, returns the queued source without clearing
- * the bit so ProcessOwner's serialized `CLAIM_QUEUED_SIGNAL` can revalidate and dequeue it.
+ * A managed main image defers a collision to the owner. Only the owner knows whether a
+ * queued record belongs to the main thread and must precede the standard delivery.
  */
 export function takeSignalWithInfo(
   state: ControlCells,
   interrupt?: ControlCells,
   sigchldInfo?: BigInt64Array,
+  resolveOnOwner = false,
 ): ClaimedSignal {
   // Guests poll this between work steps. With no hint to clear and nothing pending, the full
   // path below changes nothing, so answer it with one unchecked pass over the cells.
@@ -977,7 +978,7 @@ export function takeSignalWithInfo(
   }
   // A racing publisher must retain either its wake hint or its pending bit.
   if (interrupt) controlExchange(interrupt, 0, 0)
-  const taken = takePendingSignalWithInfo(state, sigchldInfo)
+  const taken = takePendingSignalWithInfo(state, sigchldInfo, resolveOnOwner)
   if (interrupt) rearmPendingSignal(state, interrupt)
   return taken
 }
@@ -1080,45 +1081,51 @@ function rearmPendingSignal(state: ControlCells, interrupt: ControlCells): void 
 }
 function takePendingSignalWithInfo(
   state: ControlCells,
-  sigchldInfo?: BigInt64Array,
+  sigchldInfo: BigInt64Array | undefined,
+  resolveOnOwner: boolean,
 ): ClaimedSignal {
   for (let signal = 1; signal <= 64; signal++) {
     if (signal === Signal.SIGKILL || !signalCell(signal)) continue
-    const claimed = clearPendingSignalWithInfo(
+    // The outer handler scan retires its own hint.
+    const claimed = takePendingSignalAt(
       state,
       signal,
-      signal === Signal.SIGCHLD ? sigchldInfo : undefined,
+      undefined,
+      sigchldInfo,
+      false,
+      resolveOnOwner,
     )
-    if (claimed !== undefined) return { signal, ...claimed }
+    if (claimed !== undefined) return claimed
   }
   return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
 }
-function clearPendingSignalWithInfo(
+
+/**
+ * Take one eligible signal. A managed main claim leaves both bits intact for the owner
+ * when they collide. Shared-only claims take the standard bit before queued records.
+ */
+export function takePendingSignalAt(
   state: ControlCells,
   signal: number,
-  sigchldInfo?: BigInt64Array,
-  allowBlocked = false,
-): { readonly source: PendingSource; readonly sigchldInfoWord: bigint } | undefined {
+  interrupt: ControlCells | undefined,
+  sigchldInfo: BigInt64Array | undefined,
+  allowBlocked: boolean,
+  resolveOnOwner = false,
+): ClaimedSignal | undefined {
   for (;;) {
     const previous = controlLoad(state, signal)
-    const eligible = allowBlocked
-      ? (previous & WAITABLE_EXCLUDED_MASK) === 0 && (previous & SIGNAL_ANY_PENDING) !== 0
-      : isDeliverableCell(previous)
+    const eligible = allowBlocked ? isWaitablePendingCell(previous) : isDeliverableCell(previous)
     if (!eligible) return undefined
-    if ((previous & SIGNAL_PENDING) !== 0) {
-      // Acquire of `previous` above observed SIGNAL_PENDING == 1; PROCESS_SIGCHLD_INFO is immutable
-      // until our CAS clears SIGNAL_PENDING below.
-      const infoWord = sigchldInfo ? atomicsLoad(sigchldInfo, 0) : 0n
-      if (controlCas(state, signal, previous, previous & ~SIGNAL_PENDING) === previous) {
-        return { source: PendingSource.STANDARD, sigchldInfoWord: infoWord }
-      }
-      continue
-    }
-    if ((previous & SIGNAL_QUEUED_PENDING) !== 0) {
-      return { source: PendingSource.QUEUED, sigchldInfoWord: 0n }
-    }
+    if (!(previous & SIGNAL_PENDING) || (resolveOnOwner && previous & SIGNAL_QUEUED_PENDING))
+      return { signal, source: PendingSource.QUEUED, sigchldInfoWord: 0n }
+    // The owner cannot replace the child's status between this load and a successful CAS.
+    const infoWord = signal === Signal.SIGCHLD && sigchldInfo ? atomicsLoad(sigchldInfo, 0) : 0n
+    if (controlCas(state, signal, previous, previous & ~SIGNAL_PENDING) !== previous) continue
+    if (interrupt) releaseHint(state, signal, interrupt)
+    return { signal, source: PendingSource.STANDARD, sigchldInfoWord: infoWord }
   }
 }
+
 /**
  * Atomically dequeue the lowest pending catchable signal in `waitMask` regardless of blocked state
  * or disposition (POSIX `sigtimedwait` / `sigwaitinfo`). Captures `PROCESS_SIGCHLD_INFO` strictly
@@ -1130,22 +1137,15 @@ export function takeMaskedPendingSignalWithInfo(
   waitMask: bigint,
   interrupt?: ControlCells,
   sigchldInfo?: BigInt64Array,
+  resolveOnOwner = false,
 ): ClaimedSignal {
   const masked = waitMask & CATCHABLE_SIGNALS_MASK
   if (masked === 0n) return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal) || !isCatchableSignal(signal)) continue
     if ((masked & signalBit(signal)) === 0n) continue
-    const claimed = clearPendingSignalWithInfo(
-      state,
-      signal,
-      signal === Signal.SIGCHLD ? sigchldInfo : undefined,
-      true,
-    )
-    if (claimed === undefined) continue
-    if (interrupt && claimed.source === PendingSource.STANDARD)
-      releaseHint(state, signal, interrupt)
-    return { signal, ...claimed }
+    const claimed = takePendingSignalAt(state, signal, interrupt, sigchldInfo, true, resolveOnOwner)
+    if (claimed !== undefined) return claimed
   }
   return { signal: 0, source: PendingSource.STANDARD, sigchldInfoWord: 0n }
 }

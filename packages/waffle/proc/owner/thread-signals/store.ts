@@ -1,7 +1,6 @@
 // Every pending signal whose siginfo the process owner holds: the ones sent to a process, the ones
-// sent to its main thread and the ones sent to each secondary. A process signal from `kill`,
-// a terminal or a child normally lives in the cell's SIGNAL_PENDING bit. At exec, simultaneous
-// private and process deliveries may both need records to preserve their order.
+// sent to its main thread and the ones sent to each secondary. An ordinary process signal
+// stays in the cell's SIGNAL_PENDING bit, even beside a private signal of the same number.
 
 import { controlLoad } from "../../control.js"
 import { type directoryState, isCollectedProcess } from "../../directory.js"
@@ -18,13 +17,11 @@ import {
   QueuedValueAction,
   SignalAction,
   SIGNAL_BLOCKED,
-  SIGNAL_PENDING,
   SIGNAL_QUEUED_PENDING,
   signalBit,
 } from "../../signals.js"
-import { Signal } from "../../types.js"
 import type { OwnerRoot } from "../spawn.ts"
-import { holdStoppedDefault } from "./shared.ts"
+import { holdStoppedDefault, takeSharedSignal } from "./shared.ts"
 import { type ClaimedSignalInfo, type ClaimedQueuedValue, SiCode } from "../timer-codec.js"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
@@ -229,13 +226,25 @@ export class PendingSignals {
   claim(row: DirectoryProcess, signal: number, allowBlocked = false): ClaimedSignalInfo | null {
     if (row.processKind === "thread") return null
     const pending = this.processes.get(row.processIdentity.pid)
-    const set = pending?.main.has(signal) ? pending.main : pending?.shared
-    return this.claimFrom(set, row, signal, allowBlocked)
+    if (pending?.main.has(signal)) return this.claimFrom(pending.main, row, signal, allowBlocked)
+    if (pending?.shared.has(signal))
+      return takeSharedSignal(this, row, signal, allowBlocked) ?? null
+    this.sync(row, signal)
+    return null
   }
 
-  /** Take shared `signal` for a secondary, whatever the main thread's mask. */
-  claimShared(row: DirectoryProcess, signal: number): ClaimedSignalInfo | null {
-    return this.claimFrom(this.processes.get(row.processIdentity.pid)?.shared, row, signal, true)
+  /** Take a shared record after the cell claim found no standard delivery. */
+  claimShared(
+    row: DirectoryProcess,
+    signal: number,
+    allowBlocked = true,
+  ): ClaimedSignalInfo | null {
+    return this.claimFrom(
+      this.processes.get(row.processIdentity.pid)?.shared,
+      row,
+      signal,
+      allowBlocked,
+    )
   }
 
   private claimFrom(
@@ -300,7 +309,7 @@ export class PendingSignals {
   }
 
   /**
-   * Exec drops timers and sender information. A shared delivery on its own becomes a standard bit.
+   * Exec drops timers and sender information. Shared deliveries become standard bits.
    * Blocked private deliveries stay in main's set until a wait, handler or default takes them.
    * An unblocked one must act during the exec reset, just like a shared delivery.
    */
@@ -323,11 +332,6 @@ export class PendingSignals {
         continue
       }
       main.add(signal, inheritedSignal)
-      // A waiter takes standard bits before asking the owner. Keep both copies in the store
-      // so its first claim consumes the private one. SIGCHLD's standard bit owns child status.
-      if ((cell & SIGNAL_PENDING) === 0 || signal === Signal.SIGCHLD) continue
-      shared.add(signal, inheritedSignal)
-      clearSignalPendingBit(cells, signal)
     }
   }
 
