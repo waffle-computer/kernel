@@ -224,7 +224,7 @@ export interface KernelWorkerHostOptions {
     create: boolean,
     spec: KernelWorkerMountConfig,
     signal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
@@ -1328,7 +1328,7 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     const openSignal = this.lifetime.signal
     const report = this.startupStageReport()
-    const { target, releaseLock } = await this.lockDisk(
+    const { target, unlockDisk } = await this.lockDisk(
       workspace,
       spec,
       config,
@@ -1354,7 +1354,7 @@ export class VfsKernelWorkerHost {
         target.create,
         spec,
         openSignal,
-        releaseLock,
+        unlockDisk,
         report && ((detail) => report({ stage: RuntimeStartupStage.StorageHandoff, detail })),
       )
       const disk = opened.disk
@@ -1399,7 +1399,7 @@ export class VfsKernelWorkerHost {
           () => {},
         )
       await opened?.close().catch(() => {})
-      releaseLock?.()
+      unlockDisk?.()
       throw error
     }
   }
@@ -1415,7 +1415,7 @@ export class VfsKernelWorkerHost {
     create: boolean,
     spec: KernelWorkerMountConfig,
     openSignal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
     return openOpfsVolume(this.opfsVolumeHost(), {
@@ -1423,7 +1423,7 @@ export class VfsKernelWorkerHost {
       create,
       spec,
       openSignal,
-      releaseLock,
+      unlockDisk,
       onHandoffWait,
     })
   }
@@ -1489,14 +1489,14 @@ export class VfsKernelWorkerHost {
     signal: AbortSignal,
   ): Promise<(() => void) | undefined> {
     const config = { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs: 0 }
-    const { releaseLock } = await this.lockDisk(
+    const { unlockDisk } = await this.lockDisk(
       volume.workspace,
       volume.spec,
       config,
       signal,
       (id) => this.page.completeCatalogPublication(id, signal),
     )
-    return releaseLock
+    return unlockDisk
   }
 
   private async runCancellableExecutableRequest<T>(

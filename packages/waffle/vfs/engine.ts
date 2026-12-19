@@ -143,6 +143,7 @@ export interface VfsEngineOptions {
   readonly tmpfsBudget?: TmpfsBudget
   readonly locks?: VfsLockManager
   readonly watches?: VfsWatchManager
+  readonly entryBoundRoots?: EntryBoundRoots
 }
 
 /**
@@ -165,7 +166,7 @@ export class VfsEngine {
    */
   private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
-  private readonly entryBoundRoots = new EntryBoundRoots()
+  private readonly entryBoundRoots: EntryBoundRoots
   private readonly namespaceListeners = new Set<() => void>()
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
@@ -181,6 +182,7 @@ export class VfsEngine {
     this.tmpfsBudget = options.tmpfsBudget ?? new TmpfsBudget()
     this.locks = options.locks ?? new VfsLockManager()
     this.watches = options.watches ?? new VfsWatchManager()
+    this.entryBoundRoots = options.entryBoundRoots ?? new EntryBoundRoots()
   }
 
   /** Subscribe to every namespace, mount, or file/metadata change for transport cache invalidation. */
@@ -973,8 +975,13 @@ export class VfsEngine {
             name,
           }),
       }).catch((error: unknown) => {
-        // A durable operation can apply and then fail to commit, before it reports the change.
-        this.entryBoundRoots.suspectAll(target.mount.driver)
+        // It may have changed its target before it failed, without reporting that. A volume that
+        // took more than this back says so through `onRollback`.
+        this.entryBoundRoots.noteChange({
+          driver: target.mount.driver,
+          parentInode: target.parent.ino,
+          name: target.leaf,
+        })
         throw error
       })
       await this.entryBoundRoots.check(mount.driver)
