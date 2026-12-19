@@ -33,7 +33,8 @@ export async function readLastNoticeLate(guest: LastPipeGuest): Promise<LastNoti
   const errors: string[] = []
   const { port1: unread, port2: threadPort } = new MessageChannel()
   const dropped = Promise.withResolvers<true>()
-  unread.onmessageerror = () => dropped.resolve(true)
+  // A listener doesn't start the port. In Chromium, setting `onmessageerror` does.
+  unread.addEventListener("messageerror", () => dropped.resolve(true))
   let read = 0
   let runtimePort: MessagePort | undefined
   images.interceptAttachments = (port) => {
