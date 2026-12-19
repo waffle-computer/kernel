@@ -13,20 +13,23 @@ enum { QUEUED = 42, FIRST_TIMER = 1, SECOND_TIMER = 2, MOST = 8, TICK_NS = 10000
 static char *program;
 static pthread_t main_thread;
 static volatile sig_atomic_t count;
-static struct { int code, value; } seen[MOST];
+static struct { int code, value, own; } seen[MOST];
 
 static void record(int signal, siginfo_t *info, void *context) {
   if (count == MOST) return;
   seen[count].code = info->si_code;
+  seen[count].own = info->si_pid == getpid();
   int has_value = info->si_code == SI_QUEUE || info->si_code == SI_TIMER;
   seen[count].value = has_value ? info->si_value.sival_int : 0;
   ++count;
 }
 
-static void catch_signal(void) {
+static void catch_with_record(int signal) {
   struct sigaction action = {.sa_sigaction = record, .sa_flags = SA_SIGINFO};
-  REQUIRE(!sigemptyset(&action.sa_mask) && !sigaction(SIGUSR1, &action, NULL));
+  REQUIRE(!sigemptyset(&action.sa_mask) && !sigaction(signal, &action, NULL));
 }
+
+static void catch_signal(void) { catch_with_record(SIGUSR1); }
 
 static sigset_t usr1(void) {
   sigset_t set;
@@ -240,6 +243,27 @@ static void ignored(void) {
   say("ignored pending %d\n", pending());
 }
 
+static void *end_at_once(void *arg) { return arg; }
+
+static void write_unread(int end) { REQUIRE(write(end, "x", 1) == -1 && errno == EPIPE); }
+
+// The SIGPIPE of main's write and main's raise of one differ in their code. Both name the process.
+static void written(void) {
+  int ends[2];
+  sigset_t set;
+  REQUIRE(!pipe(ends) && !close(ends[0]));
+  REQUIRE(!sigemptyset(&set) && !sigaddset(&set, SIGPIPE));
+  join(start(end_at_once, NULL));
+  catch_with_record(SIGPIPE);
+  write_unread(ends[1]);
+  REQUIRE(!raise(SIGPIPE));
+  REQUIRE(!pthread_sigmask(SIG_BLOCK, &set, NULL));
+  write_unread(ends[1]);
+  say("blocked %d\n", (int)count);
+  REQUIRE(!pthread_sigmask(SIG_UNBLOCK, &set, NULL));
+  for (int i = 0; i < count; ++i) say("%s own %d\n", code_name(seen[i].code), seen[i].own);
+}
+
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   program = argv[0];
@@ -254,5 +278,6 @@ int main(int argc, char **argv) {
   if (!strcmp(mode, "timers")) timers();
   if (!strcmp(mode, "withdrawn")) withdrawn();
   if (!strcmp(mode, "ignored")) ignored();
+  if (!strcmp(mode, "written")) written();
   return 0;
 }

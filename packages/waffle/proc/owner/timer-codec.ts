@@ -66,7 +66,7 @@ export const RAW_ITIMERVAL_BYTES = 32
 export const RAW_ITIMERSPEC_BYTES = 32
 /**
  * A claim reply: `ID` is the timer for `SI_TIMER` and the sender otherwise. `UID` holds the
- * sender's uid, or a standard delivery's status, the raw siginfo's word at the same offset.
+ * sender's uid, or a child's status, the raw siginfo's word at the same offset.
  */
 const ClaimReply = objectFreeze({
   CODE: 0,
@@ -100,12 +100,16 @@ interface ClaimedTimerNotification {
   readonly overrun: number
 }
 
+/** How a process sends a signal within itself: `thread_kill`, or the `SIGPIPE` of its own write. */
+export type SelfSendCode = typeof SiCode.SI_TKILL | typeof SiCode.SI_USER
+
 /**
  * A signal one process sent: a `sigqueue` delivery (`SI_QUEUE`), whose caller chose only the
- * value, or a `thread_kill` (`SI_TKILL`), whose value is 0. The kernel names the sender.
+ * value, a `thread_kill` (`SI_TKILL`), or a `kill` or a write's `SIGPIPE` (`SI_USER`), whose value
+ * is 0. The kernel names the sender, all zero for a `kill`.
  */
 export interface ClaimedQueuedValue {
-  readonly code: typeof SiCode.SI_QUEUE | typeof SiCode.SI_TKILL
+  readonly code: typeof SiCode.SI_QUEUE | SelfSendCode
   readonly pid: number
   readonly uid: number
   readonly value: number
@@ -115,22 +119,21 @@ export interface ClaimedQueuedValue {
 export type ClaimedQueuedSignal = ClaimedTimerNotification | ClaimedQueuedValue
 
 /**
- * Standard delivery from a process cell or inherited across exec. The code is `SI_USER` or
- * a child's `CLD_*` code for `SIGCHLD`. Its code is never below `SI_USER`, so it
- * never collides with a queued kind's negative code.
+ * A child's `SIGCHLD` a secondary takes from its process's cells: its `CLD_*` code, pid and status.
+ * Its code is above `SI_USER`, so it never collides with a sent signal's.
  */
-export interface ClaimedStandardSignal {
+export interface ClaimedChildSignal {
   readonly code: number
   readonly pid: number
   readonly status: number
 }
 
-/** What a claim returns: queued siginfo or a standard delivery. */
-export type ClaimedSignalInfo = ClaimedQueuedSignal | ClaimedStandardSignal
+/** What a claim returns: a sent signal's siginfo, a timer's, or a child's. */
+export type ClaimedSignalInfo = ClaimedQueuedSignal | ClaimedChildSignal
 
-/** Whether a claim reply's code names a standard delivery rather than a queued one. */
-export function isStandardClaim(claimed: ClaimedSignalInfo): claimed is ClaimedStandardSignal {
-  return claimed.code >= SiCode.SI_USER
+/** Whether a claim reply's code names a child's change rather than a sender or a timer. */
+export function isChildClaim(claimed: ClaimedSignalInfo): claimed is ClaimedChildSignal {
+  return claimed.code > SiCode.SI_USER
 }
 
 export type DecodedTimerOwnerRequest =
@@ -370,7 +373,7 @@ export function encodeClaimQueuedSignalReply(claimed: ClaimedSignalInfo): Uint8A
   const bytes = new Uint8ArrayConstructor(ClaimReply.BYTES)
   const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, ClaimReply.BYTES)
   dataViewSetInt32(view, ClaimReply.CODE, claimed.code, true)
-  if (isStandardClaim(claimed)) {
+  if (isChildClaim(claimed)) {
     dataViewSetInt32(view, ClaimReply.ID, claimed.pid | 0, true)
     dataViewSetInt32(view, ClaimReply.UID, claimed.status | 0, true)
     return bytes
@@ -391,14 +394,14 @@ export function encodeClaimQueuedSignalReply(claimed: ClaimedSignalInfo): Uint8A
 export function decodeClaimQueuedSignalReply(bytes: Uint8Array): ClaimedSignalInfo {
   const view = viewOf(bytes, ClaimReply.BYTES)
   const code = dataViewGetInt32(view, ClaimReply.CODE, true)
-  if (code >= SiCode.SI_USER) {
+  if (code > SiCode.SI_USER) {
     return {
       code,
       pid: dataViewGetInt32(view, ClaimReply.ID, true),
       status: dataViewGetInt32(view, ClaimReply.UID, true),
     }
   }
-  if (code === SiCode.SI_QUEUE || code === SiCode.SI_TKILL) {
+  if (code === SiCode.SI_USER || code === SiCode.SI_QUEUE || code === SiCode.SI_TKILL) {
     return {
       code,
       pid: dataViewGetInt32(view, ClaimReply.ID, true),

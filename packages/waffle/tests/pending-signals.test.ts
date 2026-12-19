@@ -146,7 +146,8 @@ describe("the main thread's pending set and the process's", () => {
     expect(f.pending.claim(f.row, SIGNAL, true)).toEqual({
       code: SiCode.SI_USER,
       pid: 0,
-      status: 0,
+      uid: 0,
+      value: 0,
     })
     expect(f.pending.claim(f.row, SIGNAL, true)).toBeNull()
     expect(f.pending.activeProcessCount).toBe(0)
@@ -166,7 +167,8 @@ describe("the main thread's pending set and the process's", () => {
     expect(f.pending.claim(f.row, SIGNAL, true)).toEqual({
       code: SiCode.SI_USER,
       pid: 0,
-      status: 0,
+      uid: 0,
+      value: 0,
     })
     expect(f.pending.mainPending(pid)).toBe(0n)
     expect(f.queuedBit()).toBe(false)
