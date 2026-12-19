@@ -531,6 +531,11 @@ test("service retirement must return peer-only credit", () => {
     value.phases[2]!.service.heapBytes++
   }, /peer-only baseline/)
 })
+test("credit is never compared while the peer still holds a command", () => {
+  rejects((value) => {
+    value.phases[2]!.service.owners.find((native) => native.id === value.peer.id)!.replayBusy = true
+  }, /credit compared while the peer held a command/)
+})
 test("consumed backing debt cannot disappear at physical stop", () => {
   rejects((value) => {
     value.stop.snapshot.holders.at(-1)!.shape.length = 0

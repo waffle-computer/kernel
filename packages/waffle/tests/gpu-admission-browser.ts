@@ -19,6 +19,7 @@ import {
   nativeCoverage,
   progress,
   peerAdvanced,
+  liveAtRest,
 } from "./gpu-ownership-browser.js"
 
 const names = [
@@ -74,12 +75,15 @@ async function admissionCase(page: Page) {
     const capture = async (name: (typeof names)[number]) => {
       const previous = phases.at(-1)
       const last = progress(previous ? record(previous.service) : observed, peer)
-      const before = await until(page, (service) => peerAdvanced(service, peer, last))
+      const before = await until(
+        page,
+        (service) => peerAdvanced(service, peer, last) && liveAtRest(service),
+      )
       const image = await pixels(page, 1, false)
       assertTrianglePixels(image, "green")
       const recoveryPixels = name === "recovered" ? await pixels(page, 10, false) : undefined
       if (recoveryPixels) assertTrianglePixels(recoveryPixels)
-      const after = await screenshotEnd(page, peer, before)
+      const after = await screenshotEnd(page, peer, before, liveAtRest)
       phases.push({
         name,
         peerPid: peerGuest.pid,
@@ -306,18 +310,15 @@ export function immutableRetired(previous: Record<string, unknown>, next: Record
   ])
     requireProof(integer(previous[key]) === integer(next[key]), "late retired owner work")
 }
-function refusedAttempt(
-  service: Record<string, unknown>,
-  guest: Record<string, unknown>,
-  heap: number,
-) {
+function refusedAttempt(service: Record<string, unknown>, guest: Record<string, unknown>) {
   const attempt = attemptFor(service, guest.surface)
   const grantedWithoutOwner =
     attempt.owner === null && attempt.connection === 1 && integer(attempt.grant) > 0
   const refusedAtServiceCap =
     attempt.status === -48 && attempt.reason === 3 && attempt.arenaTerminal === 3
   const connectionsAtCap = attempt.beforeConnections === 8 && attempt.afterConnections === 8
-  const heapUnchanged = attempt.beforeHeap === heap && attempt.afterHeap === heap
+  // Only the difference belongs to this open. Another connection can hold a command at the time.
+  const heapUnchanged = integer(attempt.beforeHeap) > 0 && attempt.beforeHeap === attempt.afterHeap
   const nativeRequestsUnchanged =
     attempt.beforeNativeRequests === 9 && attempt.afterNativeRequests === 9
   requireProof(
@@ -559,6 +560,7 @@ function cohortProof(service: Record<string, unknown>, cohort: Cohort) {
     frames += Number(native.frame)
   }
   requireProof(service.frameTexturesLive === frames, "frame ownership count differs")
+  requireProof(liveAtRest(service), "service credit compared while a connection held a command")
   requireProof(
     integer(service.heapBytes) === cohort.heapUnit * cohort.live.length,
     "unretired service heap credit",
@@ -670,7 +672,7 @@ function phaseSnapshotProof(service: Record<string, unknown>, expected: PhasePro
     "unexpected service open attempts",
   )
   if (expected.index < 2) return
-  const refusal = refusedAttempt(service, expected.refused, expected.heapUnit * 8)
+  const refusal = refusedAttempt(service, expected.refused)
   requireProof(expected.index < 3 || refusal.retiredAck === true, "refused grant did not retire")
 }
 
@@ -767,22 +769,25 @@ export function validateAdmissionResult(value: unknown) {
   cohortProof(final, { all, live: [], heapUnit, retired: retiredOwners })
   admittedAttempts(final, all, [])
   requireProof(entries(final.attempts).length === all.length + 1, "unexpected final open attempts")
-  requireProof(
-    refusedAttempt(final, refused, heapUnit * 8).retiredAck === true,
-    "final refused grant live",
-  )
+  requireProof(refusedAttempt(final, refused).retiredAck === true, "final refused grant live")
   assertRetired(final)
   validateStops(result, cohort, recovery)
   disposalProof(result.runtimeStop)
   return timing(record(phases.at(-1)!.service), result.peer)
 }
 
-export async function screenshotEnd(page: Page, peer: unknown, before: Record<string, unknown>) {
+export async function screenshotEnd(
+  page: Page,
+  peer: unknown,
+  before: Record<string, unknown>,
+  settled: (service: Record<string, unknown>) => boolean = () => true,
+) {
   const start = progress(before, peer)
   return until(
     page,
     (service) =>
       peerAdvanced(service, peer, start, number(before.at)) &&
+      settled(service) &&
       entries(record(service.fairness).queue).some(
         (work) =>
           work.connection === peer &&
