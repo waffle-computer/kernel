@@ -94,7 +94,11 @@ const SITES: readonly (readonly [string, readonly string[]])[] = [
     [DISKFS_OPFS_ROOT, `${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-b`],
   ],
   [
-    "a site with a directory a cleared page brought back",
+    "a site with only a directory a cleared page brought back",
+    [`${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`],
+  ],
+  [
+    "a site with such a directory and an abandoned candidate",
     [`${DISKFS_OPFS_ROOT}-a`, `${DISKFS_OPFS_ROOT}-a/volume`, `${DISKFS_OPFS_ROOT}-b`],
   ],
 ]
