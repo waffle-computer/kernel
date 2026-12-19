@@ -63,12 +63,23 @@ function blockUntil(ready: () => boolean, what: string): void {
   while (!ready()) if (performance.now() > deadline) throw new Error(`never happened: ${what}`)
 }
 
+// Include debt until the private Worker's exit is proven. The threaded caller has a shared backing.
+function privateCharges(): number {
+  return program.runtime.sharedMemory
+    .snapshot()
+    .holders.filter(
+      ({ label, scope, declaredBytes }) =>
+        label === "guest-memory" && scope === "worker" && declaredBytes > 0,
+    ).length
+}
+
 test(
   "an exec that fails for another reason than its signal stops the Worker it started",
   async () => {
     const images = new ThreadImageWorkers()
     let completion: SharedArrayBuffer | undefined
     let preloads = 0
+    let chargesAtPreload = 0
     const refused = Promise.withResolvers<void>()
     images.hold = (data) => {
       const message = data as { operation?: unknown; completion?: SharedArrayBuffer } | undefined
@@ -80,6 +91,7 @@ test(
       send()
       if ((message as { type?: unknown } | undefined)?.type !== IMAGE_PRELOAD) return
       preloads++
+      chargesAtPreload = privateCharges()
       images.signal(READY)
       blockUntil(() => execCompletionCancelled(completion!), "the caller withdrawing its exec")
     }
@@ -90,13 +102,12 @@ test(
     await eventually(() => (images.memories.size ? images.word(RESULT) : undefined), EBADF)
     refused.resolve()
     expect(preloads).toBe(1)
-    const charged = () =>
-      program.runtime.sharedMemory
-        .snapshot()
-        .holders.filter(({ label, declaredBytes }) => label === "guest-memory" && declaredBytes > 0)
-        .length
-    // The caller still runs, and is the only program left.
-    await eventually(charged, 1)
+    expect(chargesAtPreload).toBe(1)
+    await eventually(privateCharges, 0)
+    const callers = program.backings()
+    expect(callers).toHaveLength(1)
+    expect(callers[0]?.phase).toBe("live")
+    expect(callers[0]?.chargedBytes).toBeGreaterThan(0)
     await command.signal(Signal.SIGKILL)
     await program.settled(command)
   },

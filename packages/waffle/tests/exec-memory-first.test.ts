@@ -160,8 +160,11 @@ async function waitingExec() {
     return workers[count - 1]!
   }
   const worker = await started(1)
+  // Both programs are private. The page may still hold earlier runtimes' shared backings.
   const holders = () =>
-    runtime.sharedMemory.snapshot().holders.filter(({ label }) => label === "guest-memory")
+    runtime.sharedMemory
+      .snapshot()
+      .holders.filter(({ label, scope }) => label === "guest-memory" && scope === "worker")
   return {
     runtime,
     child,
