@@ -54,7 +54,6 @@ import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import {
   resumeReclaimingExtents,
-  evictUnreachableBlocks,
   runBoundedTracingGc,
   type DiskfsGcHost,
   type GcMetrics,
@@ -120,11 +119,12 @@ import {
   type FileStageHandle,
   type StageCommitOptions,
 } from "./stages.js"
-import { FailedCommit, fitsFullVolume, isNoSpace, mayFreeSpace } from "./commit/failed-commit.js"
+import { FullVolume } from "./commit/full-volume.js"
+import { FailedCommit, mayFreeSpace } from "./commit/failed-commit.js"
 import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { CommitRoom, type CommitRoomHost } from "./commit/commit-room.js"
 import { compareTrees, countHeldBlocks, findLiveBlocks } from "./commit/live-blocks.js"
-import { moveWaitingBlocks } from "./commit/waiting-blocks.js"
+import { dropWaitingBlocks } from "./commit/waiting-blocks.js"
 import { SpaceReserve } from "./commit/space-reserve.js"
 import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -176,6 +176,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly disk: ExtentDisk
   private readonly versions: DiskVersionTokens
   private readonly maxBlocks: bigint
+  private readonly full: FullVolume
   private readonly rollbackListeners = new Set<() => void>()
   private readonly openContentCounter = createOpenVersionCounter()
   private readonly openMetadataCounter = createOpenVersionCounter()
@@ -194,7 +195,8 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Set when release starts: new operations are refused so the final flush covers every ack. */
   private closing = false
   private readonly openInodes = new OpenInodes()
-  private readonly revisions = new DiskRevisions(({ inode, pinnedPending }) => {
+  private readonly revisions = new DiskRevisions(({ inode, pinnedPending, btree }) => {
+    if (btree) this.full.noteRevisionClosed()
     this.pendingBlocks.releaseSnapshot(pinnedPending)
     this.scheduleOrphanReclaim(inode)
   })
@@ -254,6 +256,18 @@ export class DiskfsDriver implements FilesystemDriver {
     this.versions = diskVersionTokens(`${this.volumeId}:${uuidHex}`, this.devId)
     this.readOnlyDriver = readOnly
     this.maxBlocks = options.maxBlocks ?? DEFAULT_MAX_BLOCKS
+    this.full = new FullVolume({
+      maxBlocks: this.maxBlocks,
+      hasOpenRevisions: () => this.revisions.blockBacked,
+      hasPage: async (key) => Boolean(await this.btree.getRaw(this.roots.fileBlocks, key)),
+      dirty: () => this.hasUncommittedWork(),
+      load: (ino) => this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino),
+      failure: () => this.commitFailure,
+      waiting: () => this.pendingBlocks.size,
+      retryCommit: () => this.commitInternal(),
+      drop: (failure) => this.dropUnreachableBlocks(failure),
+      collect: (error) => this.gcSchedule?.collectBeforeRetry(error),
+    })
     this.dataCacheLimit = options.dataCacheLimit ?? DEFAULT_DATA_CACHE_LIMIT
 
     this.activeSlot = activeSlot
@@ -555,40 +569,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   async apply(_context: CallerContext, tx: PreparedMutation): Promise<AppliedMutation> {
     this.assertAdmissible()
-    return this.runOperation(async () => {
-      if (this.commitFailure) await this.admitMutation(tx, this.commitFailure)
-      try {
-        return await this.applyMutation(tx)
-      } catch (error) {
-        if (!(await this.findRoom(error))) throw error
-      }
-      return this.applyMutation(tx)
-    })
-  }
-
-  /** On the chain, while a failed commit's work waits in memory: only what frees space may pass. */
-  private async admitMutation(tx: PreparedMutation, failure: FailedCommit): Promise<void> {
-    const sizeOf = async (ino: InodeId) =>
-      (await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino))?.size
-    if (!(await fitsFullVolume(tx, sizeOf))) return this.admitGrowth(failure)
-    // Each also rewrites tree pages, or a file's last block, and leaves the old ones waiting.
-    if (failure.dropDue(this.pendingBlocks.size)) await this.dropUnreachableBlocks(failure)
-  }
-
-  /**
-   * On the chain, before an operation that adds to the volume while a failed commit's work waits:
-   * commit it first or fail with the cause. What waits then stops growing, and the writer hears why.
-   */
-  private async admitGrowth(failure: FailedCommit): Promise<void> {
-    if (!failure.retryDueForWrite()) throw failure.cause
-    await this.commitInternal()
-  }
-
-  /** After a mutation found no block to allocate and rolled back: whether some are free now. */
-  private async findRoom(error: unknown): Promise<boolean> {
-    if (!this.commitFailure) return (await this.gcSchedule?.collectBeforeRetry(error)) ?? false
-    if (!isNoSpace(error)) return false
-    return (await this.dropUnreachableBlocks(this.commitFailure)) > 0
+    return this.runOperation(() => this.full.apply(tx, () => this.applyMutation(tx)))
   }
 
   private applyMutation(tx: PreparedMutation): Promise<AppliedMutation> {
@@ -747,7 +728,7 @@ export class DiskfsDriver implements FilesystemDriver {
     if (this.closing || this.relinquished || !this.canReclaimOrphan(inode)) return
     void this.runOperation(async () => {
       if (!this.canReclaimOrphan(inode)) return
-      await this.withOpRollback(() => this.reclaimOpenOrphanIfDead(inode))
+      await this.full.keep(() => this.withOpRollback(() => this.reclaimOpenOrphanIfDead(inode)))
     }).catch(() => undefined)
   }
 
@@ -831,8 +812,10 @@ export class DiskfsDriver implements FilesystemDriver {
     this.assertAdmissible()
     return this.runOperation(async () => {
       this.assertWritable()
-      if (this.commitFailure) await this.admitGrowth(this.commitFailure)
-      return this.withOpRollback(() => createFileStage(this.stageHost(), options))
+      if (this.commitFailure) await this.full.admitGrowth(this.commitFailure)
+      return this.full.grow(() =>
+        this.withOpRollback(() => createFileStage(this.stageHost(), options)),
+      )
     })
   }
 
@@ -841,8 +824,10 @@ export class DiskfsDriver implements FilesystemDriver {
     this.assertAdmissible()
     await this.runOperation(async () => {
       this.assertWritable()
-      if (this.commitFailure) await this.admitGrowth(this.commitFailure)
-      return this.withOpRollback(() => appendToFileStageAtomically(this.stageHost(), stage, chunk))
+      if (this.commitFailure) await this.full.admitGrowth(this.commitFailure)
+      return this.full.grow(() =>
+        this.withOpRollback(() => appendToFileStageAtomically(this.stageHost(), stage, chunk)),
+      )
     })
   }
 
@@ -862,7 +847,7 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.runOperation(async () => {
       await this.settleBarrier()
       if (this.commitFailure && options.durable === false) {
-        await this.admitGrowth(this.commitFailure)
+        await this.full.admitGrowth(this.commitFailure)
       }
       return commitDiskFileStage(this.stageCommitHost(), stage, parentIno, name, options)
     })
@@ -921,7 +906,15 @@ export class DiskfsDriver implements FilesystemDriver {
     options: DiskfsReplaceSymlinkOptions,
   ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
     return this.runDiskfsPublicOp(options.durable !== false, () =>
-      applyDiskfsReplaceSymlinkWithReceipt(this.stageHost(), parentIno, name, targetBytes, options),
+      this.full.grow(() =>
+        applyDiskfsReplaceSymlinkWithReceipt(
+          this.stageHost(),
+          parentIno,
+          name,
+          targetBytes,
+          options,
+        ),
+      ),
     )
   }
 
@@ -933,7 +926,9 @@ export class DiskfsDriver implements FilesystemDriver {
     options: DiskfsPublishTreeOptions,
   ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
     return this.runDiskfsPublicOp(options.durable !== false, () =>
-      applyDiskfsPublishSealedTree(this.stageHost(), parentIno, name, source, options),
+      this.full.grow(() =>
+        applyDiskfsPublishSealedTree(this.stageHost(), parentIno, name, source, options),
+      ),
     )
   }
 
@@ -962,7 +957,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.assertAdmissible()
     return this.runOperation(async () => {
       await this.settleBarrier()
-      if (this.commitFailure && !durable) await this.admitGrowth(this.commitFailure)
+      if (this.commitFailure && !durable) await this.full.admitGrowth(this.commitFailure)
       const { result, receipt } = await this.applyPublicOp(
         fn,
         (applied) => durable && !replaysDurableReceipt(applied),
@@ -1236,13 +1231,14 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private effectiveBlockLimit(): bigint {
-    return diskfsEffectiveBlockLimit({
+    const limit = diskfsEffectiveBlockLimit({
       maxBlocks: this.maxBlocks,
       inRecovery: this.inRecovery,
       inCommit: this.inCommit,
       freeBlockCount: this.allocator.freeBlockCount,
       recoveryItems: this.persistedStageCount + this.openOrphanCount,
     })
+    return limit - this.full.slack
   }
 
   /** Restore allocator state without returning blocks still referenced by revision leases. */
@@ -1383,6 +1379,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.allocator.beginSavepoint()
     const savedDirty = this.dirty
     const savedFailure = this.commitFailure
+    const savedFreed = this.full.freedBytes
     const savedOrphanCount = this.openOrphanCount
     const savedStageCount = this.persistedStageCount
     const prevUndo = this.blocks.undo
@@ -1409,6 +1406,7 @@ export class DiskfsDriver implements FilesystemDriver {
       this.allocator.rollbackSavepoint()
       this.dirty = savedDirty
       this.commitFailure = savedFailure
+      this.full.freedBytes = savedFreed
       this.openOrphanCount = savedOrphanCount
       this.persistedStageCount = savedStageCount
       revertPendingBlockUndo(this.pendingBlocks, this.btree, undo)
@@ -1500,30 +1498,26 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * On the chain, outside any operation, while a failed commit's work waits: forget the blocks of
-   * files deleted or rewritten since, and report how many may be allocated again. A program that
-   * deletes what did not fit then needs no room for it.
+   * Reuse pending blocks the working tree and revisions no longer need. A failed commit has
+   * already settled its predecessor. Otherwise wait for any frozen prefix before tracing, so
+   * its blocks cannot be released by the pending-block scan.
    */
-  private async dropUnreachableBlocks(failure: FailedCommit): Promise<number> {
-    // A read in flight may still walk older roots.
-    await this.reads.drain()
-    const { btree, roots, pendingBlocks, revisions } = this
-    const freed = await evictUnreachableBlocks(btree, roots, pendingBlocks, revisions)
-    this.blocks.release(freed)
-    if (this.room?.siteIsFull) {
-      await moveWaitingBlocks({
-        btree,
-        roots,
-        pendingBlocks,
-        revisions,
+  private async dropUnreachableBlocks(failure?: FailedCommit): Promise<number> {
+    if (!failure) await this.settleBarrier()
+    return dropWaitingBlocks(
+      {
+        btree: this.btree,
+        roots: this.roots,
+        pendingBlocks: this.pendingBlocks,
+        revisions: this.revisions,
         blocks: this.blocks,
         reads: this.reads,
         view: this.view,
         withRollback: (move) => this.withOpRollback(move, false),
-      })
-    }
-    failure.noteDropped(this.pendingBlocks.size)
-    return freed.length
+      },
+      failure,
+      this.room?.siteIsFull,
+    )
   }
 
   /** On the chain: freeze the epoch, also with room held back for that. Each attempt is `prepare`d. */
@@ -1691,7 +1685,9 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async putInode(node: DiskInode): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(node.ino), node.blocks)
+    const previous = this.inodeCache.peek(node.ino)
+    this.gcSchedule?.noteDroppedBlocks(previous, node.blocks)
+    this.full.noteChanged(previous, node)
     this.roots.inodes = await this.btree.put(
       this.roots.inodes,
       encodeU64Key(KeyTag.INODE, node.ino),
@@ -1761,7 +1757,9 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async deleteInodeAndBlocks(ino: InodeId): Promise<void> {
-    this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
+    const previous = this.inodeCache.peek(ino)
+    this.gcSchedule?.noteDroppedBlocks(previous, 0n)
+    this.full.noteDeleted(previous)
     await deleteDiskInodeAndBlocks(this.btree, this.roots, ino)
     this.inodeCache.delete(ino)
   }
