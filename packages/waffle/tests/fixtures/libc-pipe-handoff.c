@@ -81,17 +81,25 @@ static unsigned char pattern(int at) {
   return at % 251;
 }
 
+static void fill_block(int at, int size) {
+  for (int i = 0; i < size; ++i)
+    buffer[i] = pattern(at + i);
+}
+
+static void verify_block(int at, int size) {
+  for (int i = 0; i < size; ++i)
+    check(buffer[i] == pattern(at + i), "pipeline order");
+}
+
 static void transfer(int writing) {
   for (int at = 0; at < STREAM;) {
     int size = STREAM - at < BLOCK ? STREAM - at : BLOCK;
     if (writing)
-      for (int i = 0; i < size; ++i)
-        buffer[i] = pattern(at + i);
+      fill_block(at, size);
     ssize_t moved = writing ? write(STDOUT_FILENO, buffer, size) : read(STDIN_FILENO, buffer, size);
     check(moved > 0, "pipeline transfer");
     if (!writing)
-      for (int i = 0; i < moved; ++i)
-        check(buffer[i] == pattern(at + i), "pipeline order");
+      verify_block(at, moved);
     at += moved;
   }
   if (!writing)
