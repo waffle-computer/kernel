@@ -33,7 +33,7 @@ function returningThread() {
   const image = {
     guestEnded: true,
     settleBootstrap: async () => {},
-    endThread: async () => {},
+    endThread() {},
     terminate: async () => void steps.push("terminated"),
     detachExitObserver: () => ({
       observer: { whenExited: (settle: (proven: boolean) => void) => settle(true) },
@@ -48,6 +48,7 @@ function returningThread() {
   }
   const worker = {
     alias,
+    late: [],
     charges: [],
     ended: Promise.withResolvers<boolean>(),
     exited: Promise.withResolvers<void>(),
