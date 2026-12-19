@@ -385,7 +385,9 @@ export class SharedMemoryLedger {
       return
     if (holder.scope === "shared-guest" && holder.state !== ChargeState.AwaitingCollection) return
     this.holders.delete(holder)
+    if (holder.scope !== "shared-guest") return
     this.sharedGuests.forget(holder)
+    this.prompt.collected()
   }
 
   openRuntime(platform: SharedMemoryPlatform): RuntimeReservations {
@@ -445,8 +447,10 @@ export class SharedMemoryLedger {
       snapshot: () => this.snapshot(),
       check: (plan) => {
         try {
-          this.roomFor(this.planBytes(plan, this.validateSharedAlias(runtime, plan)))
-          return { kind: "admitted" }
+          const requested = this.planBytes(plan, this.validateSharedAlias(runtime, plan))
+          if (this.roomFor(requested)) return { kind: "admitted" }
+          const error = new SharedMemoryAdmissionError(this.refusal(requested))
+          return { kind: "refused", error }
         } catch (error) {
           if (!(error instanceof SharedMemoryAdmissionError)) throw error
           return { kind: "refused", error }
@@ -506,6 +510,11 @@ export class SharedMemoryLedger {
   private capacity(requested: number): void {
     const before = this.holders.reservedBytes
     const uncounted = this.roomFor(requested)
+    if (!uncounted) {
+      const refusal = this.refusal(requested)
+      if (requested <= refusal.available + this.finishedBytes()) this.prompt.refused()
+      throw new SharedMemoryAdmissionError(refusal)
+    }
     if (!uncounted.length) return
     for (const holder of uncounted) {
       this.releaseOwned(holder)
@@ -520,9 +529,9 @@ export class SharedMemoryLedger {
    * not collect them for minutes while the page is idle, so waiting for that would refuse starts
    * for memory no program uses. An engine that runs out of address space collects them itself
    * before it refuses. It does not do that for touched pages, so `UNCOLLECTED_SHARE` limits how
-   * much the page can hold beyond its budget.
+   * much the page can hold beyond its budget. Returns nothing if the charge doesn't fit.
    */
-  private roomFor(requested: number): readonly Holder[] {
+  private roomFor(requested: number): readonly Holder[] | undefined {
     const budget = this.effectiveBudget()
     if (budget === null) return []
     const available = budget - this.holders.reservedBytes
@@ -537,14 +546,23 @@ export class SharedMemoryLedger {
       missing -= holder.chargedBytes
       if (missing <= 0) return uncounted
     }
-    throw new SharedMemoryAdmissionError({
+    return undefined
+  }
+  private finishedBytes(): number {
+    let total = 0
+    for (const holder of this.holders.values()) if (finished(holder)) total += holder.chargedBytes
+    return total
+  }
+  private refusal(requested: number) {
+    const budget = this.effectiveBudget() ?? Infinity
+    return {
       kind: SharedMemoryRefusalKind.BUDGET,
       requested: bytes(requested),
-      available: bytes(Math.max(0, available)),
+      available: bytes(Math.max(0, budget - this.holders.reservedBytes)),
       budget: bytes(budget),
       awaitingRelease: bytes(this.total(ChargeState.AwaitingCollection)),
       uncollected: bytes(this.uncollectedBytes()),
-    })
+    }
   }
   private record(
     runtime: symbol,

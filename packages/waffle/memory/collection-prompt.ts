@@ -40,7 +40,7 @@ export function engineCollectionRequest(): CollectionRequest | undefined {
 /** Decides when to ask for a collection. The request blocks the page, so it must stay rare. */
 export class CollectionPrompt {
   private uncounted = 0
-  /** Whether memory was collected since the last request. A request that frees nothing is the last. */
+  /** Whether finished memory was collected since the last request. Without that, it stays the last. */
   private collectedSince = true
 
   constructor(
@@ -55,16 +55,27 @@ export class CollectionPrompt {
   uncount(newBytes: number, uncollectedBytes: number, limitBytes: number): void {
     this.uncounted += newBytes
     const share = limitBytes * PROMPT_SHARE
+    if (uncollectedBytes >= share && this.uncounted >= share) this.schedule()
+  }
+
+  /**
+   * A charge was refused that would fit if the engine collected every finished memory. After a
+   * request that freed only part of them, the page can reach the limit before `uncount` asks.
+   */
+  refused(): void {
+    this.schedule()
+  }
+
+  /** The engine collected a finished program's memory. */
+  collected(): void {
+    this.collectedSince = true
+  }
+
+  private schedule(): void {
     if (!this.request || !this.collectedSince) return
-    if (uncollectedBytes < share || this.uncounted < share) return
     this.uncounted = 0
     this.collectedSince = false
     this.later(() => this.ask())
-  }
-
-  /** The engine collected memory that had stopped counting. */
-  collected(): void {
-    this.collectedSince = true
   }
 
   private ask(): void {
