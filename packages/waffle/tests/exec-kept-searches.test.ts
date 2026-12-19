@@ -12,7 +12,12 @@ import { ownedSupervisor } from "./support/owned-supervisor.js"
 const CALL = "main/1"
 const FIRST = "/lazy/first"
 const SECOND = "/lazy/second"
-const PROGRAM: ResolvedExecutable = { kind: "command", run: async () => 0 }
+const run = async () => 0
+const PROGRAM: ResolvedExecutable = {
+  kind: "command",
+  run,
+  definition: { load: async () => run },
+}
 
 interface Search {
   readonly name: string
