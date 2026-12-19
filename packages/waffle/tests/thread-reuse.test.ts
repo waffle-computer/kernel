@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { ENOMEM } from "../core/control/errno.js"
 import { MAX_RUNTIME_THREADS } from "../core/control/thread-limits.js"
 import {
   ProcessThreadImages,
@@ -219,12 +220,12 @@ function noMemory() {
 }
 
 /** The ledger refuses the images `refuses` picks by their number; `images` counts all that asked. */
-function refuseImages(refuses: (image: number) => boolean) {
+function refuseImages(refuses: (image: number) => boolean, failure = noMemory()) {
   const ledger = SharedMemoryLedger.prototype as unknown as { admit: Admit }
   const real = ledger.admit
   let images = 0
   const admit = spyOn(ledger, "admit").mockImplementation(function (this: unknown, runtime, plan) {
-    if (plan.connection && refuses(++images)) throw noMemory()
+    if (plan.connection && refuses(++images)) throw failure
     return real.call(this, runtime, plan)
   })
   return { images: () => images, restore: () => admit.mockRestore() }
@@ -255,6 +256,39 @@ describe("an idle Worker and a launch that finds no memory", () => {
         const { exit } = await launch.program.settled(command)
         expect(exit).toMatchObject({ kind: "exited", code: successorCode })
         expect(refused.images()).toBe(2)
+      } finally {
+        refused.restore()
+      }
+    },
+    TEST_CAP_MS,
+  )
+
+  test.each([
+    ["a second refusal", noMemory(), 2],
+    [
+      "a configuration error",
+      new SharedMemoryAdmissionError({
+        kind: SharedMemoryRefusalKind.CONFIGURATION,
+        configuration: "undeclared-module-memory",
+      }),
+      1,
+    ],
+  ] as const)(
+    "%s returns ENOMEM to the old program without another launch",
+    async (_reason, failure, attempts) => {
+      const main = `(call $proc_exit (i32.sub (i32.const 0)
+        (call $exec (i32.const ${PATHS}) (i32.const ${replacement.length}))))`
+      const { command, go, worker } = await idleBesideSuccessor(main)
+      const refused = refuseImages(() => true, failure)
+      try {
+        go()
+        expect((await launch.program.settled(command)).exit).toMatchObject({
+          kind: "exited",
+          code: ENOMEM,
+        })
+        expect(refused.images()).toBe(attempts)
+        expect(launch.images.closed.has(worker)).toBe(true)
+        expect(launch.images.launches).toHaveLength(1)
       } finally {
         refused.restore()
       }

@@ -6,6 +6,7 @@ export const WorkerMessageType = objectFreeze({
   CAPTURE: "fork-capture",
   RESTORE_READY: "restore-ready",
   RESTORE_FAILED: "restore-failed",
+  IMAGE_PRELOADED: "image-preloaded",
   SHARED_CONTROL_ALLOCATION: "shared-control-allocation",
   PHASE: "phase",
   TERMINAL_OUTPUT: "terminal-output",

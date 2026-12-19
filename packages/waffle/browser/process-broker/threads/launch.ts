@@ -493,6 +493,7 @@ function threadMessage(
     // cannot replace it and deliver output through the terminal buffer.
     case WorkerLifetimeType.REPORT:
     case WorkerMessageType.PHASE:
+    case WorkerMessageType.IMAGE_PRELOADED:
     case WorkerMessageType.DEFAULT_SIGNAL:
     case WorkerMessageType.PAUSE_FORK:
     case WorkerMessageType.RESTORE_READY:

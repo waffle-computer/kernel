@@ -26,6 +26,7 @@ export type {
   RuntimeViewGrants,
   SealedTree,
   SharedTerminal,
+  SharedTerminalLocal,
   SurfaceCapability,
   SurfaceView,
   SymlinkPublishOptions,

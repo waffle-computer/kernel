@@ -4,34 +4,37 @@ import type {
   ExecSlot,
   ExecSnapshot,
   ExecStream,
-} from "../../vfs/kernel/exec-successor.js"
-import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
-import { FilesystemError } from "../../core/filesystem.js"
-import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
-import type { ReservedExec } from "../../proc/worker-broker.js"
+} from "../../../vfs/kernel/exec-successor.js"
+import { OfdResourceKind } from "../../../vfs/kernel/ofd-resource-kind.js"
+import { FilesystemError } from "../../../core/filesystem.js"
+import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../../proc/types.js"
+import type { ReservedExec } from "../../../proc/worker-broker.js"
 import {
   isEndpointKernelFdToken,
   isFilesystemKernelFdToken,
   isSocketKernelFdToken,
-} from "../../proc/filesystem-codec.js"
-import { ResourceKind } from "../../proc/owner/resource-kind.js"
-import type { TtyTransferRecord } from "../../proc/tty/controller.js"
-import { allocateTtyFdflags } from "../../proc/tty/endpoint.js"
-import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../../proc/worker-client.js"
+} from "../../../proc/filesystem-codec.js"
+import { ResourceKind } from "../../../proc/owner/resource-kind.js"
+import type { TtyTransferRecord } from "../../../proc/tty/controller.js"
+import { allocateTtyFdflags } from "../../../proc/tty/endpoint.js"
+import type {
+  WorkerDescriptorBinding,
+  WorkerProcessTransport,
+} from "../../../proc/worker-client.js"
 import {
   isWorkerTtyDescriptorToken,
   type WorkerPipeBroker,
   type WorkerTtyDescriptorToken,
-} from "../../proc/worker-pipes.js"
-import { deviceEndpointToken } from "../runtime-terminals.js"
-import { RollbackError } from "../rollback-error.js"
-import type { ProcessFilesystem, ReservedSuccessor } from "./contracts.js"
-import type { ServedCells } from "./served-cells.js"
-import { filesystemIdentity, type DescriptorTransport } from "./descriptor-transport.js"
-import type { ThreadParkManager } from "./threads/park.js"
-import { NodeKinds } from "../../core/node-kinds.js"
-import { slotTargets, type SourceSlot } from "../../core/fd-numbering.js"
-import type { ImageRecord } from "../../vfs/kernel/image-record.js"
+} from "../../../proc/worker-pipes.js"
+import { deviceEndpointToken } from "../../runtime-terminals.js"
+import { RollbackError } from "../../rollback-error.js"
+import type { ProcessFilesystem, ReservedSuccessor } from "../contracts.js"
+import type { ServedCells } from "../served-cells.js"
+import { filesystemIdentity, type DescriptorTransport } from "../descriptor-transport.js"
+import type { ThreadParkManager } from "../threads/park.js"
+import { NodeKinds } from "../../../core/node-kinds.js"
+import { slotTargets, type SourceSlot } from "../../../core/fd-numbering.js"
+import type { ImageRecord } from "../../../vfs/kernel/image-record.js"
 
 /**
  * Exec admission on the page. Before the exec commits, the successor gets its own identity and
@@ -60,6 +63,9 @@ interface StagingSource {
   readonly transport: WorkerProcessTransport
   readonly ttyImage: TtySourceImage | undefined
 }
+
+/** Stands for a described pipe end that closed before the successor had its own hold. */
+const CLOSED_STREAM = Object.freeze({ kind: "closed" })
 
 export class ExecStaging {
   private readonly successors = new WeakMap<WorkerProcessTransport, ReservedSuccessor>()
@@ -214,6 +220,8 @@ export class ExecStaging {
     source: StagingSource,
     token: unknown,
   ): Promise<unknown> {
+    if (token === CLOSED_STREAM)
+      throw new ProcessError(ProcessErrno.BADF, "exec kept a pipe end that was closed")
     if (!isWorkerTtyDescriptorToken(token)) return token
     const transfer = await this.retainTransfer(source, token.endpointId)
     this.recordTransfer(transport, transfer.transferId)
@@ -294,7 +302,22 @@ export class ExecStaging {
       const transfer = await this.retainTransfer(source, token.endpointId)
       return { ...token, transferId: transfer.transferId }
     }
-    return this.pipes.retainSuccessor(token, transport.pid) ?? token
+    return this.successorPipe(token, transport) ?? token
+  }
+
+  /**
+   * The successor's own hold of a described pipe end, or `undefined` for another description. An end
+   * that another thread of the source closed meanwhile has none, and no slot of an exact exec's
+   * snapshot names it.
+   */
+  private successorPipe(token: unknown, transport: WorkerProcessTransport): unknown {
+    try {
+      return this.pipes.retainSuccessor(token, transport.pid)
+    } catch (error) {
+      const closed = error instanceof ProcessError && error.errno === ProcessErrno.BADF
+      if (transport.exactDescriptors && closed) return CLOSED_STREAM
+      throw error
+    }
   }
 
   private retainTransfer(source: StagingSource, endpointId: number): Promise<TtyTransferRecord> {

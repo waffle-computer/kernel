@@ -1229,7 +1229,8 @@ type PipeRingEventType = (typeof PipeRingEventType)[keyof typeof PipeRingEventTy
  * transfer or release a reference. The page answers the `PipeSharedHandle`, once the pipe's notice
  * from the root of fs context `installer`, which installed the end, arrived, or `undefined` when it
  * no longer serves the pipe, as `ANSWER_PAGE_REQUEST` for `request`, and keeps the pipe's buffers
- * until `RELEASED` or the kernel's proven stop.
+ * until `RELEASED` or the kernel's proven stop. It answers an error for a pipe it serves to another
+ * root, since that pipe's references are still real.
  */
 interface HostPipeRingRequestNotification {
   readonly type: typeof PipeRingEventType.REQUEST

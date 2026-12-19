@@ -103,9 +103,9 @@ export class TerminalMirror implements ShareMirror {
       this.viewer.refuse("A view sent more input than its window")
       return
     }
+    if (this.closed || bytes.length === 0) return
     this.unacknowledged += bytes.length
-    this.share.typed(this)
-    void this.share.write(bytes).then((written) => this.acknowledge(written))
+    this.share.write(this, bytes)
   }
 
   resize(size: Size): void {
@@ -118,7 +118,7 @@ export class TerminalMirror implements ShareMirror {
     this.share.leave(this)
   }
 
-  private acknowledge(bytes: number): void {
+  acknowledge(bytes: number): void {
     this.unacknowledged -= bytes
     if (!this.closed) this.viewer.send({ kind: ViewMessageKind.InputAck, term: this.id, bytes })
   }

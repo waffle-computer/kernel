@@ -1,6 +1,6 @@
-import { BLOCK_SIZE, type CommitReceipt } from "../types.js"
-import type { AllocatorSnapshot } from "./allocator.js"
-import type { ExtentDisk } from "./disk.js"
+import { BLOCK_SIZE, type CommitReceipt } from "../../types.js"
+import type { AllocatorSnapshot } from "../allocator.js"
+import type { ExtentDisk } from "../disk.js"
 import {
   EXTENT_SIZE,
   FORMAT_MAJOR_V1,
@@ -10,8 +10,8 @@ import {
   SUPPORTED_INCOMPAT_FEATURES,
   SUPPORTED_RO_COMPAT_FEATURES,
   encodeSuperblockSlot,
-} from "./format.js"
-import { encodeRootRecordWithCrc, type DiskfsRoots } from "./root-record.js"
+} from "../format.js"
+import { encodeRootRecordWithCrc, type DiskfsRoots } from "../root-record.js"
 
 export interface DiskfsCommitRootInput {
   readonly uuid: Uint8Array
@@ -26,6 +26,7 @@ export interface DiskfsCommitRootInput {
   readonly allocatedBlocks: bigint
   readonly highWaterMark: bigint
   readonly roots: DiskfsRoots
+  readonly borrowedBlocks: number
 }
 
 export interface DiskfsCommitRoot {
@@ -35,6 +36,7 @@ export interface DiskfsCommitRoot {
   readonly slotBytes: Uint8Array
   readonly targetSlot: 0 | 1
   readonly nextSequence: bigint
+  readonly borrowedBlocks: number
 }
 
 /** Encode the next RootRecord and the superblock slot that publishes it into the inactive slot. */
@@ -49,6 +51,7 @@ export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsComm
     allocatedBlocks: input.allocatedBlocks,
     highWaterMark: input.highWaterMark,
     roots: input.roots,
+    borrowedBlocks: input.borrowedBlocks,
   })
   const nextSequence = input.commitSequence + 1n
   const slotBytes = encodeSuperblockSlot({
@@ -74,6 +77,7 @@ export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsComm
     slotBytes,
     targetSlot: input.activeSlot === 0 ? 1 : 0,
     nextSequence,
+    borrowedBlocks: input.borrowedBlocks,
   }
 }
 

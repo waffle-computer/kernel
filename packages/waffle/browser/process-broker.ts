@@ -49,11 +49,12 @@ import { CommandLaunch } from "./process-broker/command-launch.js"
 import { requestSignalIfPresent, SignalDispatch } from "./process-broker/signal-dispatch.js"
 import { commandJobCollected } from "./process-broker/retirement/command-leader.js"
 import { CommandScopes } from "./process-broker/command-scopes.js"
-import { ExecStaging } from "./process-broker/exec-staging.js"
+import { ExecStaging } from "./process-broker/exec/staging.js"
 import { ForkPrecommitCache } from "./process-broker/fork-precommit.js"
 import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
+import { idleRoom } from "./process-broker/threads/memory-room.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
 import { yieldTask } from "../proc/supervisor/task-turn.js"
 import { type ProcessStartState } from "./process-start.js"
@@ -620,7 +621,8 @@ export class BrowserProcessBroker {
           quiesce: (pid) => this.retirementFence(pid),
           retire: (pid) => this.retireProcess(pid),
           stopImage: (...args) => this.images.stopReplacing(...args),
-          reserveReplacement: (...args) => this.images.reserveReplacement(...args),
+          reserveReplacement: (...args) => this.images.execs.reserve(...args),
+          replacementRoom: (error) => idleRoom(error, this.workers),
           commitReplacement: (...args) => this.images.commitReplacement(...args),
           commitExec: (...args) => this.owners.commitExec(...args),
           imageResolved: (pid, generation, argv, exePath) =>

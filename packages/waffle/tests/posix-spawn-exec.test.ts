@@ -9,7 +9,7 @@ import {
   exactRootSpawnRequest,
   makeLaneSab,
 } from "./fixtures/exact-owner.js"
-import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { ExecStaging } from "../browser/process-broker/exec/staging.js"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { EACCES, EEXIST, EIO, ENOENT, ENOTCAPABLE } from "../core/control/errno.js"
 import { wasiErrnoName } from "../core/control/errno-names.js"

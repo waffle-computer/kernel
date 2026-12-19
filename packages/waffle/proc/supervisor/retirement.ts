@@ -487,6 +487,7 @@ export class ProcessRetirement {
         : []
     record.revoked = true
     releaseKeptDownloads(record)
+    if (record.keptImages) retainReplacementCleanup(record, record.keptImages.releaseAll())
     if (record.replacement) {
       const cancelled = record.replacement.cancel()
       retainReplacementCleanup(record, cancelled)

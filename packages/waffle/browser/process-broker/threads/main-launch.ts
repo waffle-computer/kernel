@@ -30,6 +30,7 @@ import { preview1Launch } from "../../../programs/preview1.js"
 import type { GraphicsConnection } from "../../display/protocol.js"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
+import type { PreloadedImage } from "../exec/preloaded-image.js"
 import type { ProcessImages } from "../process-images.js"
 import {
   AttachmentName,
@@ -221,7 +222,7 @@ export class MainImageLauncher {
     return attachments.attach(MAIN_THREAD)
   }
 
-  construct(child: MainImage, options: WorkerLaunchOptions) {
+  construct(child: MainImage, options: WorkerLaunchOptions, preloaded?: PreloadedImage) {
     child.workerImage!.construct(
       this.owners.workers,
       options.worker,
@@ -231,6 +232,7 @@ export class MainImageLauncher {
       },
       options.graphics,
       (error) => this.host.report(error),
+      preloaded?.handOver(),
     )
   }
 

@@ -29,6 +29,7 @@ import {
 } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
+import { ExecReservations } from "./exec/reservations.js"
 import { validateSharedMemoryLaunch, WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
@@ -137,6 +138,7 @@ export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
   private readonly admissions: WorkerAdmissions
   private readonly main: MainImageLauncher
+  readonly execs: ExecReservations
   readonly unproven = new UnprovenWorkers()
   readonly #imageStops = new Map<number, Promise<void>>()
   readonly #threads = new PageThreads(
@@ -162,6 +164,7 @@ export class ProcessImages {
       | "reservations"
       | "memoryGroups"
       | "notificationWorker"
+      | "preview1Worker"
       | "observeOperations"
       | "processesPrivate"
       | "activateSocketRouter"
@@ -189,6 +192,7 @@ export class ProcessImages {
     this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
       options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
     )
+    this.execs = new ExecReservations(this.admissions, options, owners, host)
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
       mapped: (child) => {
@@ -751,24 +755,6 @@ export class ProcessImages {
       throw error
     }
   }
-  /** The default launcher has a complete plan at resolution. The successor transport
-   * claims this admission once, or the replacement releases it on every aborted path. */
-  async reserveReplacement(pid: number, executable: string, resolved: ResolvedExecutable) {
-    if (resolved.kind !== "module" || !resolved.execution?.preview1) return
-    const transport = this.owners.transport.execSuccessor(pid)
-    if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    const { module } = resolved
-    const { laneId } = filesystemIdentity(transport)
-    const reserve = () => this.admissions.reserve(transport, executable, laneId, module)
-    try {
-      return reserve()
-    } catch (error) {
-      const room = idleRoom(error, this.owners.workers)
-      if (!room) throw error
-      await room
-      return reserve()
-    }
-  }
 
   private launchOwnedWorker<T extends RuntimeWorkerRequest>(
     context: ProcessContext,
@@ -821,7 +807,7 @@ export class ProcessImages {
       const posted = this.main.attach(child, options, admission)
       context.registerRevocation(() => child.output!.close())
       context.registerRevocation(() => revokeMainAttachmentsNow(child))
-      this.main.construct(child, options)
+      this.main.construct(child, options, admission.preloaded)
       this.host.watch()
       this.main.publish(
         child,
@@ -837,6 +823,7 @@ export class ProcessImages {
       )
     } catch (error) {
       child.group?.abort()
+      // Does nothing once a Worker can have the memory, as an exec's has before this launch.
       admission.ticket.abort()
       if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
       throw error

@@ -1,4 +1,5 @@
-import { selectForClone } from "./fd-selection.js"
+import { selectForClone, targetsForClone } from "./fd-selection.js"
+import { requireServed } from "./endpoint-holds.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK, FDFLAG_SYNC } from "../../core/fd-flags.js"
 import { FIRST_PREOPEN_FD, type SourceSlot } from "../../core/fd-numbering.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -82,18 +83,34 @@ export class ExecReservation {
     readonly source: FsContext,
     selection: ExecSelection,
   ) {
-    const { entries, targets } = selectForClone(source.fds, selection.fds, selection)
-    this.selected = entries
-    this.targets = targets
     this.exact = selection.streams !== undefined
+    if (selection.streams) {
+      this.selected = []
+      this.targets = targetsForClone(selection.fds, selection.targets)
+    } else {
+      const { entries, targets } = selectForClone(source.fds, selection.fds, selection)
+      this.selected = entries
+      this.targets = targets
+    }
     this.streamSources = (selection.streamSources ?? []).map((slot) => currentSlot(source, slot))
     this.checkCapacity(MAX_OPEN_FDS_PER_PROCESS)
-    if (!selection.streams) return
-    for (const [index, entry] of entries.entries()) this.described.set(entry.ofd.id, index)
-    // A slot closed or replaced since the export no longer holds the stream; the snapshot
-    // describes whatever it holds now.
-    for (const stream of selection.streams) {
-      const entry = source.fds.get(stream.fd)
+    if (selection.streams) this.describe(selection, selection.streams)
+  }
+
+  /**
+   * Match an exact exec's descriptions to the slots they came from. Another thread may have closed
+   * or replaced a slot since the sender listed it. That is no error: the snapshot decides what the
+   * successor inherits, and describes whatever the slot holds then.
+   */
+  private describe(selection: ExecSelection, streams: readonly ExecStream[]): void {
+    for (const [index, fd] of selection.fds.entries()) {
+      const entry = this.source.fds.get(fd)
+      const expected = selection.expectedIncarnations?.[index]
+      if (entry && (!expected || entry.slotIncarnation === expected))
+        this.described.set(entry.ofd.id, index)
+    }
+    for (const stream of streams) {
+      const entry = this.source.fds.get(stream.fd)
       if (entry?.slotIncarnation === stream.incarnation)
         this.streams.set(entry.ofd.id, stream.reference)
     }
@@ -110,11 +127,18 @@ export class ExecReservation {
   }
 
   /** Only the pipe reservations are needed now. No descriptor or cwd is frozen here. */
-  reserve(child: FsContext): Promise<void> {
+  async reserve(child: FsContext): Promise<void> {
     const entries = this.exact
       ? this.exactEntries().filter((entry) => clonesSlot(this.resource(entry)))
       : this.selected
-    return this.source.fds.inheritHolds(child.fds, child.taskPid, undefined, entries)
+    const unserved = await this.source.fds.inheritHolds(
+      child.fds,
+      child.taskPid,
+      undefined,
+      entries,
+    )
+    // An exact exec leaves out what its snapshot still finds unserved.
+    if (!this.exact) requireServed(unserved)
   }
 
   /** Snapshot in one kernel turn. Only a newly opened pipe can need another ring reservation. */
@@ -154,26 +178,45 @@ export class ExecReservation {
     return undescribedEndpoint(entry, resource, endpoints)
   }
 
+  /** Every slot keeps its number here. `placeSurvivors` moves the preopens once. */
   private populateExact(child: ProcessFdTable): ExecSlot[] {
-    const entries = this.exactEntries()
-    const place = preopenPlacement(entries)
     const endpoints = new Map<bigint, ExecEndpoint>()
     const slots: ExecSlot[] = []
-    for (const entry of entries) {
-      const fd = entry.grant.preopen === undefined ? entry.fd : place(entry.fd)
+    for (const entry of this.exactEntries()) {
       const resource = this.resource(entry, endpoints)
-      if (clonesSlot(resource)) cloneSlot(child, entry, fd)
+      if (clonesSlot(resource)) cloneSlot(child, entry, entry.fd)
       slots.push({
-        fd,
+        fd: entry.fd,
         grant: entry.grant,
         resource,
         described: this.described.get(entry.ofd.id),
         fdflags: typeof resource === "object" ? endpointFlags(entry) : fileFlags(entry),
       })
     }
-    slots.sort((a, b) => a.fd - b.fd)
     return slots
   }
+}
+
+/**
+ * The final slots of `child`, the populated table, without the numbers it left out. libc looks for
+ * preopens from 3 up to the first free number, so each one moves down into the numbers that are free
+ * now. `slots` is in descriptor order.
+ */
+export function placeSurvivors(
+  child: ProcessFdTable,
+  slots: readonly ExecSlot[],
+  left: ReadonlySet<number>,
+): ExecSlot[] {
+  const kept = slots.filter((slot) => !left.has(slot.fd))
+  const place = preopenPlacement(kept)
+  const placed = kept.map((slot) => {
+    const fd = slot.grant.preopen === undefined ? slot.fd : place(slot.fd)
+    if (fd === slot.fd) return slot
+    child.dup2(slot.fd, fd, { move: true })
+    return { ...slot, fd }
+  })
+  placed.sort((a, b) => a.fd - b.fd)
+  return placed
 }
 
 /** The slot the sender exported a stream from, while it is still that slot. */
@@ -185,8 +228,8 @@ function currentSlot(source: FsContext, slot: SourceSlot): ProcessFdEntry {
 }
 
 /** Compact surviving preopens in descriptor order without moving ordinary descriptors. */
-function preopenPlacement(entries: readonly ProcessFdEntry[]) {
-  const occupied = new Set(entries.map((entry) => entry.fd))
+function preopenPlacement(slots: readonly ExecSlot[]) {
+  const occupied = new Set(slots.map((slot) => slot.fd))
   let free = FIRST_PREOPEN_FD
   return (fd: number) => {
     while (free < fd && occupied.has(free)) free++

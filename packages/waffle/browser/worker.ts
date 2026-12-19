@@ -127,11 +127,9 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
   isThreadedWorkerRequest,
-  loadProcessModulesFor,
   loadSupervisedWaits,
   installSupervisedWaits,
   requestedProcessModules,
-  startPreloadedThread,
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
@@ -201,6 +199,8 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
+export { preloadImage, preloadThread } from "./worker/dependencies.js"
+
 /** What a bootstrap loads, replaceable where it runs in-process. */
 export interface WorkerBootstrapLoads {
   readonly loadProcessClient?: () => Promise<typeof import("../proc/worker-client.js")>
@@ -218,17 +218,6 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   loads: WorkerBootstrapLoads = {},
 ): Promise<void> {
   return bootstrapWorker(req, executor, host, undefined, loads)
-}
-
-/** The entry has no process or allocation grant until its bootstrap arrives. */
-export function preloadThread(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  loadModules: (
-    shared: boolean,
-  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
-): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreloadedThread(lifetime, postToHost, loadModules)
 }
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
