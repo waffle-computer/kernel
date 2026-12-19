@@ -32,6 +32,7 @@ const GUARDS_ADMISSION: Readonly<Record<StreamMethod, boolean>> = objectFreeze({
   writeWhole: true,
   tryWrite: true,
   readiness: true,
+  unreadBytes: true,
   recv: true,
   shutdown: true,
   accept: true,
