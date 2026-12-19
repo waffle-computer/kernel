@@ -88,12 +88,14 @@
 int main( int argc, char * argv[] )
 {
 	int ret, i;
-	char * name = "/sem_open_15_1";
+	char name[ 50 ];
 
 	sem_t * sems[ 4 ];
 
 	/* Initialize output */
 	output_init();
+
+	sprintf( name, "/sem_open_15_1_%d", getpid() );
 
 	/* Initialize all semaphores */
 

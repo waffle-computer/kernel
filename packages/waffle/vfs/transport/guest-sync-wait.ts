@@ -14,7 +14,7 @@ import {
 export interface CancellableLane {
   readonly view: LaneView
   readonly ownerEpoch: number
-  requestCancel(): void
+  requestCancel(withdraw?: boolean): void
 }
 
 /**
@@ -26,6 +26,7 @@ export function waitCancellableSync(
   lane: CancellableLane,
   park: Int32Array | undefined,
   control: SyncWaitControl,
+  resumingDownload: boolean,
 ): { readonly state: number; readonly stoppedByJob: boolean } {
   const ctrl = lane.view.ctrl
   let unwind: { readonly error: unknown } | undefined
@@ -39,7 +40,7 @@ export function waitCancellableSync(
       return { state: st, stoppedByJob }
     }
     if (!cancelled) {
-      const trigger = pollCancelTrigger(lane, control)
+      const trigger = pollCancelTrigger(lane, control, resumingDownload)
       unwind = trigger.unwind
       cancelled = trigger.cancelled
       stoppedByJob = trigger.stoppedByJob
@@ -62,6 +63,7 @@ function rethrowIfUnwound(
 function pollCancelTrigger(
   lane: CancellableLane,
   control: SyncWaitControl,
+  resumingDownload: boolean,
 ): {
   readonly unwind: { readonly error: unknown } | undefined
   readonly cancelled: boolean
@@ -69,9 +71,14 @@ function pollCancelTrigger(
 } {
   const unwind = pollActive(control)
   const stopped = control.isJobStopped?.() === true
-  const interrupted = control.interruptPending?.() === true
+  // A guest without a dispatcher leaves a non-ending signal pending. Once the
+  // kernel identified a download, only an end request should withdraw it again.
+  const interrupted =
+    resumingDownload && control.downloadInterruptPending
+      ? control.downloadInterruptPending()
+      : control.interruptPending?.() === true
   const cancelled = unwind !== undefined || stopped || interrupted
-  if (cancelled) lane.requestCancel()
+  if (cancelled) lane.requestCancel(!unwind && (stopped || Boolean(control.signalsEndDownload)))
   return {
     unwind,
     cancelled,

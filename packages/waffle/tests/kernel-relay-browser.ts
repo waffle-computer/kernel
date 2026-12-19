@@ -121,6 +121,7 @@ export async function cursorAcrossLanes(): Promise<CursorAnswerReport> {
     await fs.serveKernelEndpoints({
       map: () => Promise.resolve(undefined),
       create: () => undefined,
+      release: () => Promise.resolve(undefined),
       unmap() {},
       fault() {},
       cell: (cursor) => {
@@ -238,7 +239,10 @@ export async function fifoAcrossWorkers(): Promise<FifoReport> {
   )
   const server = kernelEndpointServer(
     {
-      pipes: new ServedPipes({ sharedHandle: () => undefined, rootOf: () => undefined }, roots),
+      pipes: new ServedPipes(
+        { sharedHandle: () => undefined, rootOf: () => undefined, release: () => {} },
+        roots,
+      ),
       cells: new ServedCells(roots),
     },
     ledger,
@@ -258,6 +262,7 @@ export async function fifoAcrossWorkers(): Promise<FifoReport> {
         created++
         return server.create(opener)
       },
+      release: (reservation, installer) => server.release(reservation, installer),
       unmap: (id) => server.unmap(id),
       fault: (error) => server.fault(error),
       cell: (id, installer) => server.cell(id, installer),

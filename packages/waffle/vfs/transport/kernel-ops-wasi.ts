@@ -1,3 +1,4 @@
+import { withPendingContent } from "./pending-wait.js"
 import type { ContextKey } from "../types.js"
 import { isDot, isDotDot, parseBytePath } from "../bytes.js"
 import {
@@ -112,7 +113,7 @@ export async function dispatchWasiOp(
       await handleSetTimesAt(host, contextKey, req)
       return true
     case VfsOpcode.TRUNCATE_AT:
-      await handleTruncateAt(host, contextKey, req)
+      await handleTruncateAt(host, contextKey, req, signal)
       return true
     case VfsOpcode.ACCESS_AT:
       await handleAccessAt(host, contextKey, req, signal)
@@ -918,6 +919,7 @@ async function handleTruncateAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
+  signal: AbortSignal,
 ): Promise<void> {
   const known = FtruncateFlagBit.GROW_ONLY | FtruncateFlagBit.ROOTED | FtruncateFlagBit.EMPTY_PATH
   if ((req.flags & ~known) !== 0) {
@@ -931,17 +933,26 @@ async function handleTruncateAt(
     await truncateDescriptorInode(host, contextKey, req, growOnly)
     return
   }
+  const truncate = size === 0n && !growOnly
   const file = await withDirFd(host, contextKey, dirFd, async (cwd) => {
     const ops = host.engine.wasiOpsHost()
     await refuseNonRegularTruncate(ops, req.payload, ops.policyFor(req.caller, true, cwd, rooted))
-    return ops.openUnder(
-      req.payload,
-      { access: OpenAccess.WRITE },
-      ops.policyFor(req.caller, true, cwd, rooted),
+    return withPendingContent(
+      host.engine,
+      host.lazyPaths,
+      signal,
+      Errno.EINTR,
+      () =>
+        ops.openUnder(
+          req.payload,
+          { access: OpenAccess.WRITE, truncate },
+          ops.policyFor(req.caller, true, cwd, rooted),
+        ),
+      host.downloads,
     )
   })
   try {
-    await file.truncate(size, growOnly ? { growOnly: true } : undefined)
+    if (!truncate) await file.truncate(size, growOnly ? { growOnly: true } : undefined)
   } finally {
     // truncate(2) opens no descriptor, so the caller's record locks stay.
     await file.close({ skipPosixRelease: true })

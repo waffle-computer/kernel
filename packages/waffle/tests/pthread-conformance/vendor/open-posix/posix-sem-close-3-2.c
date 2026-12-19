@@ -83,7 +83,7 @@
 #define VERBOSE 1
 #endif
 
-#define SEM_NAME  "/sem_close_3_2"
+static char SEM_NAME[ 50 ];
 
 /******************************************************************************/
 /***************************    Test case   ***********************************/
@@ -98,6 +98,8 @@ int main( int argc, char * argv[] )
 
 	/* Initialize output */
 	output_init();
+
+	sprintf( SEM_NAME, "/sem_close_3_2_%d", getpid() );
 
 	/* Create the semaphore */
 	sem = sem_open( SEM_NAME, O_CREAT | O_EXCL, 0777, 2 );

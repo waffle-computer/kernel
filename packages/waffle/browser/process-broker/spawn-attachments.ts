@@ -381,6 +381,12 @@ export class AttachmentJoins {
     this.noticed(join)
   }
 
+  /** Whether a message image `key` counted so far has yet to arrive. */
+  pending(key: number): boolean {
+    const join = this.joins.get(key)
+    return join !== undefined && !arrived(join, this.counted(join))
+  }
+
   /**
    * A stopping image's Worker is about to be terminated, and the image can no longer have a
    * request admitted. Waits for the attachments and pipe notices it had counted so far; nothing it

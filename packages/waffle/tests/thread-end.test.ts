@@ -89,30 +89,45 @@ async function finish(command: Awaited<ReturnType<LaunchObserver["start"]>>) {
 }
 
 /** Every buffer the page gave the thread alone. */
-function threadBuffers(): SharedArrayBuffer[] {
+function threadBuffers() {
   const { copyControl, filesystem, parkLane, processOwner, socketLane } = launch.sibling!
-  const buffers = [parkLane, copyControl, filesystem.sab, processOwner?.lane, processOwner?.body]
-  return buffers.concat(socketLane?.lane).filter((buffer) => buffer !== undefined)
+  const buffers = {
+    parkLane,
+    copyControl,
+    filesystem: filesystem.sab,
+    ownerLane: processOwner?.lane,
+    ownerBody: processOwner?.body,
+    socketLane: socketLane?.lane,
+  }
+  return Object.entries(buffers).flatMap(([name, buffer]) =>
+    buffer ? [{ name, bytes: new Uint8Array(buffer) }] : [],
+  )
+}
+
+/** Where each buffer no longer holds the pattern. */
+function written(buffers: ReturnType<typeof threadBuffers>): string[] {
+  return buffers.flatMap(({ name, bytes }) => {
+    const at = bytes.findIndex((byte) => byte !== PATTERN)
+    return at < 0 ? [] : [`${name} at ${at}`]
+  })
 }
 
 describe("a thread that returned", () => {
   test(
-    "ends before its Worker exits, and that Worker never writes to its buffers again",
+    "never writes to its buffers again, though its Worker lives on",
     async () => {
       const { command, worker } = await waitingThread()
-      const termination = holdTermination(worker)
+      const service = await launch.program.runtime.processes()
       launch.images.signal(NEVER)
-      await eventually(termination.asked, true)
-      const views = threadBuffers().map((buffer) => new Uint8Array(buffer))
-      expect(views.length).toBeGreaterThanOrEqual(5)
-      for (const view of views) view.fill(PATTERN)
+      await eventually(() => service.isIdleWorker(worker), true)
+      const buffers = threadBuffers()
+      expect(buffers.length).toBeGreaterThanOrEqual(5)
+      for (const { bytes } of buffers) bytes.fill(PATTERN)
       await Bun.sleep(QUIET_MS)
       expect(launch.images.closed.has(worker)).toBe(false)
-      for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
-      termination.release()
-      await eventually(() => launch.images.closed.has(worker), true)
+      expect(written(buffers)).toEqual([])
       await finish(command)
-      for (const view of views) expect(view.every((byte) => byte === PATTERN)).toBe(true)
+      expect(written(buffers)).toEqual([])
     },
     TEST_CAP_MS,
   )
@@ -121,6 +136,7 @@ describe("a thread that returned", () => {
     "keeps its bytes charged until its Worker exits",
     async () => {
       const { command, worker } = await waitingThread()
+      const service = await launch.program.runtime.processes()
       const termination = holdTermination(worker)
       const charged = () => {
         const { reservedBytes, awaitingReleaseBytes } =
@@ -129,12 +145,14 @@ describe("a thread that returned", () => {
       }
       const running = charged()
       launch.images.signal(NEVER)
-      await eventually(termination.asked, true)
+      await eventually(() => service.isIdleWorker(worker), true)
       await Bun.sleep(QUIET_MS)
       expect(charged()).toBeGreaterThanOrEqual(running)
+      launch.images.signal(GO)
+      await eventually(termination.asked, true)
       termination.release()
+      expect((await launch.program.settled(command)).exit).toMatchObject({ code: 0 })
       await eventually(() => charged() < running, true)
-      await finish(command)
     },
     TEST_CAP_MS,
   )
@@ -152,9 +170,9 @@ describe("a thread that returned", () => {
         launch.images.signal(NEVER)
         await eventually(() => held !== undefined, true)
         expect(launch.images.stopped.has(worker)).toBe(false)
+        expect(ended).not.toHaveBeenCalled()
         held!()
-        await eventually(() => launch.images.stopped.has(worker), true)
-        expect(ended).toHaveBeenCalledTimes(1)
+        await eventually(() => ended.mock.calls.length, 1)
       } finally {
         ended.mockRestore()
       }
@@ -338,6 +356,7 @@ test("an ended thread's pipe reservation and claimed releases return before its 
   enterPipeReservation(claim)
   enterClaimedReleases(claim)
   const drain = {
+    pending: () => true,
     drain: () => void calls.push("drain"),
     terminated: () => void calls.push("written off"),
   }

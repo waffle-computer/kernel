@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { EINTR } from "../core/control/errno.js"
 import { ExecutableRegistry, type ResolvedExecutable } from "../proc/registry.js"
+import { KeptImages, type PreloadedProgram } from "../proc/supervisor/kept-images.js"
 import { Signal } from "../proc/types.js"
 import { until } from "./fixtures/lazy-exec.js"
 import { ownedSupervisor } from "./support/owned-supervisor.js"
@@ -22,7 +23,7 @@ const PROGRAM: ResolvedExecutable = {
 interface Search {
   readonly name: string
   readonly signal: AbortSignal
-  finish(): void
+  finish(program?: ResolvedExecutable): void
 }
 
 class HeldRegistry extends ExecutableRegistry {
@@ -33,7 +34,7 @@ class HeldRegistry extends ExecutableRegistry {
     const { promise, resolve, reject } = Promise.withResolvers<ResolvedExecutable>()
     const signal = options!.signal!
     signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-    this.searches.push({ name, signal, finish: () => resolve(PROGRAM) })
+    this.searches.push({ name, signal, finish: (program = PROGRAM) => resolve(program) })
     return promise
   }
 }
@@ -152,3 +153,86 @@ test("a withdrawn attempt does not take another exec's commit for its own", asyn
   expect(failures).toEqual([])
   expect(supervisor.get(root)?.revoked).toBe(false)
 })
+
+test("a withdrawal during eviction prevents a second admission, even if the caller asks again", async () => {
+  const eviction = Promise.withResolvers<void>()
+  const waiting = Promise.withResolvers<void>()
+  const pressure = new RangeError("no room")
+  let attempts = 0
+  const page = pageWithCaller({
+    reserveReplacement: () => {
+      attempts++
+      throw pressure
+    },
+    replacementRoom: (error) => {
+      expect(error).toBe(pressure)
+      waiting.resolve()
+      return eviction.promise
+    },
+  })
+  const first = page.attempt(FIRST)
+  first.search.finish()
+  await waiting.promise
+  await first.withdraw()
+  const next = page.attempt(FIRST)
+  eviction.resolve()
+  await eviction.promise
+  await next.withdraw()
+  expect(attempts).toBe(1)
+})
+
+test.each([true, false])(
+  "withdrawal just after admission retains exactly one preload (already kept: %p)",
+  async (keptBefore) => {
+    const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+    const program: ResolvedExecutable = {
+      kind: "module",
+      module,
+      adapter: "preview1",
+      interruptible: false,
+    }
+    const admitted = Promise.withResolvers<void>()
+    let stops = 0
+    let releases = 0
+    let commits = 0
+    const image: PreloadedProgram = {
+      runs: (candidate) => candidate === module,
+      ready: async () => {},
+      stop: async () => {
+        stops++
+      },
+    }
+    const attempts: (PreloadedProgram | undefined)[] = []
+    const { supervisor, root, attempt } = pageWithCaller({
+      reserveReplacement: (_pid, _path, _resolved, kept) => {
+        attempts.push(kept)
+        if (attempts.length === 1) throw new RangeError("no room")
+        admitted.resolve()
+        return {
+          preloaded: kept ?? image,
+          release: () => {
+            releases++
+          },
+        }
+      },
+      replacementRoom: () => Promise.resolve(),
+      commitReplacement: () => {
+        commits++
+        throw new Error("committing a withdrawn exec")
+      },
+    })
+    const images = new KeptImages()
+    supervisor.get(root)!.keptImages = images
+    if (keptBefore) expect(images.keep(CALL, image)).toBe(true)
+    const call = attempt(FIRST)
+    call.search.finish(program)
+    await admitted.promise
+    await call.withdraw()
+    const expected = keptBefore ? image : undefined
+    expect(attempts).toEqual([expected, expected])
+    expect({ releases, stops, commits }).toEqual({ releases: 1, stops: 0, commits: 0 })
+    supervisor.releaseExecCall(root, CALL)
+    await images.released()
+    expect({ releases, stops }).toEqual({ releases: 1, stops: 1 })
+  },
+)

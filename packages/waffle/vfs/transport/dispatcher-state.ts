@@ -1,3 +1,4 @@
+import { LaneDownloads } from "./pending-wait.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
 import type { FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
@@ -81,6 +82,7 @@ interface RegisteredEventWait {
 }
 
 export interface AttachedLaneState {
+  readonly downloads: LaneDownloads
   rootPid?: number | undefined
   /** Latest incarnation sent for each fd on this attachment only. */
   readonly sentPipeMaps: Map<number, number>
@@ -273,6 +275,7 @@ export function idleLane(
     authority,
     descriptors: new LaneDescriptors(view.ctrl),
     sentPipeMaps: new Map(),
+    downloads: new LaneDownloads(),
     eventWaitTokens: new Map(),
     eventNotifySlot: EVENT_NOTIFY_SLOT_UNASSIGNED,
     baseContextKey: contextKey,

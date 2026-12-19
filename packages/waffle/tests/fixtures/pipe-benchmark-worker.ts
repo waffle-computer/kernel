@@ -1,10 +1,9 @@
+import { reportWorkerLifetime, type HoldWorkerLifetime } from "../../core/worker-exit-lock.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { attachPipeEndpoint, type PipeEndpointHandle } from "../../proc/pipes.js"
-import { PipeBenchmarkGate } from "./pipe-benchmark-gate.js"
+import { PipeBenchmarkGate, PipeBenchmarkSignal } from "./pipe-benchmark-gate.js"
 
-/** One process of `pipe-benchmark.ts`: it makes `steps` in order, `count` times, each moving
- * `bytes` through one pipe end. It reports "ready", waits for `gate`, then reports how long it
- * ran in milliseconds. */
+/** One process repeats the steps in order, moving `bytes` through each pipe end. */
 export interface PipeBenchmarkTask {
   readonly steps: readonly PipeEndpointHandle[]
   readonly bytes: number
@@ -12,7 +11,11 @@ export interface PipeBenchmarkTask {
   readonly gate: Int32Array
 }
 
-self.onmessage = ({ data }: MessageEvent<PipeBenchmarkTask>) => {
+self.onmessage = ({ data }: MessageEvent<PipeBenchmarkTask | HoldWorkerLifetime>) => {
+  if ("type" in data) {
+    void reportWorkerLifetime(data, (reply) => self.postMessage(reply))
+    return
+  }
   const { bytes, count, gate } = data
   const buffer = new Uint8Array(bytes)
   const steps = data.steps.map((handle) => {
@@ -28,9 +31,8 @@ self.onmessage = ({ data }: MessageEvent<PipeBenchmarkTask>) => {
       at += moved
     }
   }
-  self.postMessage("ready")
+  self.postMessage(PipeBenchmarkSignal.READY)
   Atomics.wait(gate, PipeBenchmarkGate.WORD, PipeBenchmarkGate.CLOSED)
-  const from = performance.now()
   for (let index = 0; index < count; index++) for (const step of steps) moveAll(step)
-  self.postMessage(performance.now() - from)
+  self.postMessage(PipeBenchmarkSignal.DONE)
 }

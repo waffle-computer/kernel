@@ -14,6 +14,7 @@ export const VfsErrorCode = Object.freeze({
    * Never clear data automatically. Another page may already have saved new files.
    */
   StorageRestartRequired: "STORAGE_RESTART_REQUIRED",
+  ContentPending: "CONTENT_PENDING",
   IoError: "IO_ERROR",
 } as const)
 export type VfsErrorCode = (typeof VfsErrorCode)[keyof typeof VfsErrorCode]

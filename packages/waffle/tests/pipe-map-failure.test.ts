@@ -21,10 +21,9 @@ import {
 } from "../vfs/worker/protocol.js"
 import { SocketTransfers } from "../vfs/worker/socket-transfers.js"
 
-// The kernel asks the page for a pipe's memory to take a child's references on its parent's ends, and
-// to release them. The page can fail to answer, or answer that it has no such pipe. Only the second
-// means that there is nothing to hold or release, and only for that one request: every reference the
-// kernel took is released by what the page answers then, not by what it answered before.
+// The kernel asks the page to map a pipe for a copy or to release a reference directly.
+// Only a reply that the pipe is absent means there is nothing to hold or release.
+// Each request depends on its own answer, even if a previous request failed.
 
 const PARENT = 10
 /** A retired context's key is not used again, so each child has its own. */
@@ -64,9 +63,12 @@ async function parentWithPipe(answers: PageAnswer[]) {
   const faults: string[] = []
   const emit = () => (event: KernelWorkerNotification) => {
     if (event.type === PipeRingEventType.FAULT) faults.push(event.message)
-    if (event.type !== PipeRingEventType.REQUEST) return
-    const answer = answers.shift() ?? { ok: true, value: handle }
-    queueMicrotask(() => page.answered(event.request, answer))
+    if (event.type !== PipeRingEventType.REQUEST && event.type !== PipeRingEventType.RELEASE_END)
+      return
+    const answer = answers.shift()
+    if (!answer && event.type === PipeRingEventType.RELEASE_END) pipe.release(event.reservation)
+    const value = event.type === PipeRingEventType.REQUEST ? handle : true
+    queueMicrotask(() => page.answered(event.request, answer ?? { ok: true, value }))
   }
   const page = new PageRequests(emit)
   const engine = new VfsEngine()
@@ -238,8 +240,8 @@ test("a copy that gets only one end of a pipe leaves the parent both to release"
 })
 
 test("closing the ends of a pipe the page never has releases nothing and is no fault", async () => {
-  // One for each end of the copy, and one that both closes wait for.
-  const answers = [GONE, GONE, GONE]
+  // Each end takes its own lookup during the copy and its own release at close.
+  const answers = [GONE, GONE, GONE, GONE]
   const { controller, holds, fork, closeParent, faults } = await parentWithPipe(answers)
   try {
     expect((await fork(CHILD)).forkSlots).toEqual([])
@@ -252,16 +254,22 @@ test("closing the ends of a pipe the page never has releases nothing and is no f
   }
 })
 
-test("a release the page could not map the pipe for is a fault, and the other end still goes", async () => {
-  const answers = [FAILED]
+test.each([
+  { errno: Errno.ENOMEM, message: "no memory" },
+  { errno: Errno.ENOTSUP, message: "The pipe belongs to another root" },
+])("a rejected release reports %p and the other end still goes", async (error) => {
+  const answers: PageAnswer[] = [{ ok: false, error }]
   const { controller, fds, parent, holds, ends, faults } = await parentWithPipe(answers)
   try {
     const [read, write] = fds
     parent.fds.close(read)
     const [failed] = await holds.settled()
-    expect(failed!.status).toBe("rejected")
+    expect(failed).toMatchObject({
+      status: "rejected",
+      reason: { name: "PipeRingFault", cause: error },
+    })
     expect(faults).toHaveLength(1)
-    expect(faults[0]).toContain("leaked: no memory")
+    expect(faults[0]).toContain(`leaked: ${error.message}`)
     parent.fds.close(write)
     expect(await holds.settled()).toEqual([RELEASED])
     expect(ends(PARENT)).toEqual([true, false])
@@ -279,6 +287,7 @@ test("the page tells a pipe of another root from one it does not have", async ()
       {
         sharedHandle: (id) => (id === handle.id ? handle : undefined),
         rootOf: (id) => (id === handle.id ? PARENT : undefined),
+        release: (reservation) => controller.release(reservation),
       },
       { rootOf: (context) => context, noticesArrived: () => true },
     )

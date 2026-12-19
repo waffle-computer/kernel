@@ -1,6 +1,5 @@
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { exportsBySlot, OpenFileLimit, selectForClone } from "./fd-selection.js"
-import type { PathTargetValue } from "../../core/node-kinds.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LockIdentity, VfsLockManager } from "../locks.js"
 import { allocateFdSlotId } from "../ofd.js"
@@ -25,7 +24,6 @@ import {
   sameSlotTableBacking,
   type PinWordRegistry,
   type SharedSlotTableWriter,
-  type SlotKindValue,
 } from "./slot-table.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import {
@@ -45,6 +43,7 @@ import {
   EndpointHolds,
   HeldEndpointKind,
   type EndpointHoldHooks,
+  type CloseReleases,
   type EndpointRelease,
   type HeldPipeRing,
   type InheritedEnd,
@@ -53,7 +52,7 @@ import {
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
 import { FD_RIGHTS_ALL, installGrant, statusFlags } from "./ofd-metadata.js"
-import { slotMetaForResource } from "./ofd-slot-meta.js"
+import { slotMetaForResource, type GenerationStep, type SlotDescription } from "./ofd-slot-meta.js"
 export {
   FD_RIGHT_IOCTL,
   FD_RIGHT_LOCK,
@@ -87,6 +86,8 @@ export {
   type LastRefDrop,
 }
 
+export type { GenerationStep, SlotDescription }
+
 /** A lane borrows the actual entries so narrowing a live grant is visible at every check.
  * Before removing a borrowed slot, the table asks whether the call still needs a reference. */
 export interface DescriptorBorrow {
@@ -118,58 +119,6 @@ export interface SlotInstallOptions {
   readonly retain?: boolean
   /** The WASI grant the creating operation sets (unrestricted when absent), bounded by `rights`. */
   readonly grant?: SlotGrant
-}
-
-/** Everything a lane needs to materialize slot `fd` (one describe lane operation). */
-export interface SlotDescription {
-  readonly fd: number
-  /** The slot generation this description is exact for (`0` without a shared slot table). */
-  readonly generation: number
-  /** The open description the slot names, as the slot table publishes it. */
-  readonly descId: number
-  readonly slotIncarnation: number
-  readonly kind: SlotKindValue
-  readonly endpointId: number
-  /** The slot's socket endpoint is a datagram socket; false for every other kind. */
-  readonly datagram: boolean
-  readonly cloexec: boolean
-  /** The slot's published direct-plane access bits (`SlotAccess`) at `generation`. */
-  readonly access: number
-  readonly grant: SlotGrant
-  /**
-   * The endpoint's state lives in the realm that made it and no other lane can map it: a lane
-   * that misses it reaches it through a relay instead of adopting it.
-   */
-  readonly relay: boolean
-  /**
-   * A relayed pipe end's ring notifies the process directory's wake word (`PipeRing`), so a lane
-   * that relays it can wait on that word.
-   */
-  readonly directoryWake: boolean
-  /** A terminal description opened through `/dev/tty`. */
-  readonly viaCtty: boolean
-  /**
-   * Only the kernel serves the endpoint, to every lane (a FIFO end): its status flags
-   * (`O_NONBLOCK`) are the kernel description's, which every lane reads and sets.
-   */
-  readonly kernelStatus: boolean
-  readonly characterDevice: boolean
-  /** A filesystem slot naming a directory, opened or path-only. */
-  readonly directory: boolean
-  /** The kind of inode a path-only slot names; undefined for every other slot. */
-  readonly pathTarget: PathTargetValue | undefined
-  /** A filesystem slot whose description appends. */
-  readonly append: boolean
-}
-
-/**
- * The slot generations just before and just after one flag change (`F_SETFD`/`F_SETFL`), read in
- * the same kernel turn: a lane whose cached grant is exact for `before` stays exact for `after`,
- * because the change touched no grant.
- */
-export interface GenerationStep {
-  readonly before: number
-  readonly after: number
 }
 
 function isSocketResource(ofd: CanonicalOfd): boolean {
@@ -248,6 +197,13 @@ export interface ProcessFdTableOptions {
   readonly onCellRelease?: (cellId: string) => void
 }
 
+/** Drop each entry's description reference at once, then wait for them together. */
+export async function dropEntries(entries: readonly ProcessFdEntry[]): Promise<void> {
+  const drops = await Promise.allSettled(Array.from(entries, (entry) => entry.ofd.drop()))
+  const failed = drops.find((drop) => drop.status === "rejected")
+  if (failed) throw failed.reason
+}
+
 /**
  * Per-process canonical descriptor table shared across all threads of one process (Spec §14 K5/K7).
  * Separates per-FD `cloexec`, monotonic `rights`, and unique `slotId` lock-wait identity from
@@ -313,6 +269,8 @@ export class ProcessFdTable {
   private readonly deferredLockReleases = new Map<string, LockIdentity>()
   private exited = false
   private readonly reclaiming = new Set<Promise<void>>()
+  /** The releases started by the request `releasing` runs now. */
+  private started: Promise<void>[] | undefined
   private reclaimFailures: unknown[] = []
   /** Source terminal OFDs pinned from an authoritative fork cut until publish or rollback. */
   private readonly forkTerminalPins: CanonicalOfd[] = []
@@ -516,7 +474,7 @@ export class ProcessFdTable {
   releaseBorrow(call: DescriptorBorrow): void {
     if (!this.borrowers.delete(call) || !call.retained) return
     for (const { ofd } of call.entries) {
-      this.holds?.unbound(ofd)
+      void this.holds?.unbound(ofd)
       this.trackReclaim(ofd.drop())
     }
   }
@@ -564,7 +522,8 @@ export class ProcessFdTable {
     for (const call of this.borrowers) {
       if (!call.retained && call.entries.includes(entry)) call.promote()
     }
-    this.holds?.unbound(entry.ofd)
+    const release = this.holds?.unbound(entry.ofd)
+    if (release) this.started?.push(release)
     this.wakeSlotWatchers(entry.slotId)
   }
 
@@ -876,14 +835,25 @@ export class ProcessFdTable {
 
   /**
    * Run `run`, a request's closes and replacements, for a lane that holds (`held`) the endpoint of
-   * any slot it closes; the endpoint the lane releases now (`ReplyFlagBit.RELEASE_HERE`), if any.
+   * any slot it closes: the endpoint the lane releases now (`ReplyFlagBit.RELEASE_HERE`), and the
+   * releases the kernel started. Waiting for those, unlike `reclaimed`, never waits for an
+   * operation of another lane.
    */
-  releasing(held: boolean, run: () => void): EndpointRelease | undefined {
-    if (!this.holds) {
-      run()
-      return undefined
+  releasing(held: boolean, run: () => void): CloseReleases {
+    const outer = this.started
+    const started: Promise<void>[] = []
+    this.started = started
+    try {
+      return { lane: this.decideReleases(held, run), started }
+    } finally {
+      this.started = outer
     }
-    return this.holds.releasing(held, run)
+  }
+
+  private decideReleases(held: boolean, run: () => void): EndpointRelease | undefined {
+    if (this.holds) return this.holds.releasing(held, run)
+    run()
+    return undefined
   }
 
   /** The ring and reservation for an authorized pipe end, including an end held by a call. */
@@ -1567,7 +1537,8 @@ export class ProcessFdTable {
       this.holds.hold(ofd, held)
       return
     }
-    const release = this.holdHooks?.retire({ ...held, unpinned: ofd.whenUnpinned() })
+    const { pinned } = ofd
+    const release = this.holdHooks?.retire({ ...held, pinned, unpinned: ofd.whenUnpinned() })
     if (release) this.trackReclaim(release)
   }
 
@@ -1672,9 +1643,7 @@ export class ProcessFdTable {
     for (const entry of entries) {
       this.releasePosixLocksForEntry(entry)
     }
-    for (const entry of entries) {
-      await entry.ofd.drop()
-    }
+    await dropEntries(entries)
   }
 
   /**
@@ -1803,19 +1772,13 @@ export class ProcessFdTable {
 
   /** Retire this context without releasing task-owned POSIX record locks on inherited descriptors (I5). */
   async retireContext(options?: { readonly releaseCloexecLocks?: boolean }): Promise<void> {
-    const all = this.detachAllForContextRetire(options)
-    for (const entry of all) {
-      await entry.ofd.drop()
-    }
+    await dropEntries(this.detachAllForContextRetire(options))
     await this.reclaimed()
   }
 
   /** Close all descriptors on process exit and release all POSIX record locks held by this task. */
   async closeAll(): Promise<void> {
-    const all = this.detachAllForExit()
-    for (const entry of all) {
-      await entry.ofd.drop()
-    }
+    await dropEntries(this.detachAllForExit())
     await this.reclaimed()
   }
 
@@ -1901,7 +1864,12 @@ export class ProcessFdTable {
   /** Release task POSIX locks now and drop the slot's description reference outside the request. */
   private reclaimEntry(entry: ProcessFdEntry): void {
     this.releasePosixLocksForEntry(entry)
-    this.trackReclaim(entry.ofd.drop())
+    // A FIFO end's references go with its description. Decided before the drop: a pinned one's
+    // release waits for the operation in flight, and the close does not.
+    const releases = isFifoDescription(entry.ofd) && !entry.ofd.pinned
+    const drop = entry.ofd.drop()
+    if (releases) this.started?.push(drop)
+    this.trackReclaim(drop)
   }
 
   private trackReclaim(drop: Promise<void>): void {

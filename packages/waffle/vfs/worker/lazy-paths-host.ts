@@ -1,7 +1,8 @@
+import { pendingKey } from "../shared/pending.js"
+import type { PendingHandler } from "../types.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   matchesAnyLazyPrefix,
-  normalizeLazyPath,
   normalizeLazyPrefix,
   type LazyPathMaterializer,
   type LazyPathRegistration,
@@ -12,7 +13,6 @@ import { LazyPathEventType, type LazyPathEvent, type PageAnswer } from "./protoc
 
 interface HostRegistration {
   readonly materialize: LazyPathMaterializer
-  readonly paths: Set<string>
   readonly prefixes: Set<string>
 }
 
@@ -25,27 +25,16 @@ interface ActiveMaterializeFlight {
 }
 
 export interface LazyPathsHostTransport {
-  register(registrationId: number, paths: readonly string[], prefixes?: readonly string[]): void
-  markMaterialized(
-    registrationId: number,
-    paths?: readonly string[],
-    prefixes?: readonly string[],
-  ): void
+  register(registrationId: number, prefixes: readonly string[]): void
+  markMaterialized(registrationId: number, prefixes?: readonly string[]): void
   unregister(registrationId: number): void
   answer(request: number, answer: PageAnswer): void
 }
 
-function normalizePathList(paths: readonly string[] | undefined): readonly string[] | undefined {
-  if (paths === undefined) return undefined
-  return paths.map((raw) => normalizeLazyPath(raw))
-}
-
-function normalizePrefixList(
-  prefixes: readonly string[] | undefined,
-): readonly string[] | undefined {
-  if (prefixes === undefined) return undefined
-  return prefixes.map((raw) => normalizeLazyPrefix(raw))
-}
+const NO_HANDLER = {
+  ok: false,
+  error: { message: "Pending content unavailable", errno: Errno.EIO },
+} as const
 
 function formatMaterializeError(error: unknown): Extract<PageAnswer, { readonly ok: false }> {
   const message = error instanceof Error ? error.message : String(error)
@@ -58,23 +47,9 @@ function flightKey(registrationId: number, path: string): string {
   return `${registrationId}\0${path}`
 }
 
-function matchesHostRegistration(registration: HostRegistration, path: string): boolean {
-  return registration.paths.has(path) || matchesAnyLazyPrefix(registration.prefixes, path)
-}
-
-function removeMarkedFromRegistration(
-  registration: HostRegistration,
-  donePaths: readonly string[] | undefined,
-  donePrefixes: readonly string[] | undefined,
-): void {
-  for (const path of donePaths ?? []) registration.paths.delete(path)
-  for (const prefix of donePrefixes ?? []) registration.prefixes.delete(prefix)
-}
-
 /**
- * Page-side coordinator for `runtime.filesystem.registerLazyPaths`.
- * Tracks consumer callbacks by registration id, deduplicates concurrent misses on the same
- * `(registrationId, path)` into a single in-flight callback, cancels that callback only when all
+ * One page callback per file identity or unresolved name under a prefix. It stays live while
+ * another caller still needs that file. The host cancels the callback only when all
  * of its waiters cancel (so cancelling one waiter never cancels siblings), and aborts every
  * in-flight callback on `endParkedWaits()` without awaiting unresolved promises.
  */
@@ -82,41 +57,57 @@ export class LazyPathsHost {
   private readonly registrations = new Map<number, HostRegistration>()
   private readonly flights = new Map<string, ActiveMaterializeFlight>()
   private readonly requestToFlight = new Map<number, ActiveMaterializeFlight>()
+  private pending?: { readonly id: number; readonly handler: PendingHandler } | undefined
   private nextRegistrationId = 1
   private ended = false
 
   constructor(private readonly transport: LazyPathsHostTransport) {}
 
+  servePending(handler: PendingHandler): { dispose(): void } {
+    if (typeof handler !== "function") throw new TypeError("Expected a pending file handler")
+    if (this.pending)
+      throw new VfsErrnoError(Errno.EBUSY, "A pending file handler is already installed")
+    const id = this.nextRegistrationId++
+    this.pending = { id, handler }
+    return {
+      dispose: () => {
+        if (this.pending?.id !== id) return
+        this.pending = undefined
+        this.cancelHandler(id)
+      },
+    }
+  }
+
+  private cancelHandler(id: number): void {
+    for (const flight of Array.from(this.flights.values())) {
+      if (flight.registrationId !== id) continue
+      this.settleFlight(flight, NO_HANDLER)
+      flight.controller.abort()
+    }
+  }
+
   register(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
     if (typeof materialize !== "function") {
       throw new TypeError("Lazy path materializer must be a function")
     }
-    if (!spec || !Array.isArray(spec.paths)) {
-      throw new TypeError("Lazy path specification must provide a paths array")
-    }
-    if (spec.prefixes !== undefined && !Array.isArray(spec.prefixes)) {
-      throw new TypeError("Lazy path prefixes must be an array when provided")
-    }
-    const paths = spec.paths.map((raw) => normalizeLazyPath(raw))
-    const prefixes = normalizePrefixList(spec.prefixes)
+    if (!Array.isArray(spec?.prefixes)) throw new TypeError("Expected directory prefixes")
+    const prefixes = spec.prefixes.map(normalizeLazyPrefix)
     const registrationId = this.nextRegistrationId++
     const registration: HostRegistration = {
       materialize,
-      paths: new Set(paths),
-      prefixes: new Set(prefixes ?? []),
+      prefixes: new Set(prefixes),
     }
     this.registrations.set(registrationId, registration)
-    this.transport.register(registrationId, paths, prefixes)
+    this.transport.register(registrationId, prefixes)
     let disposed = false
     return {
       markMaterialized: (partial: Partial<LazyPathSpec>) => {
         const entry = this.registrations.get(registrationId)
         if (disposed || this.ended || !entry) return
-        const donePaths = normalizePathList(partial.paths)
-        const donePrefixes = normalizePrefixList(partial.prefixes)
-        removeMarkedFromRegistration(entry, donePaths, donePrefixes)
-        this.transport.markMaterialized(registrationId, donePaths, donePrefixes)
-        this.settleMarkedFlights(registrationId, donePaths, donePrefixes)
+        const donePrefixes = partial.prefixes?.map(normalizeLazyPrefix)
+        for (const prefix of donePrefixes ?? []) entry.prefixes.delete(prefix)
+        this.transport.markMaterialized(registrationId, donePrefixes)
+        this.settleMarkedFlights(registrationId, donePrefixes)
       },
       dispose: () => {
         if (disposed) return
@@ -127,6 +118,12 @@ export class LazyPathsHost {
   }
 
   handleEvent(event: LazyPathEvent): void {
+    if (event.type === LazyPathEventType.FILLED) {
+      const flight =
+        this.pending && this.flights.get(flightKey(this.pending.id, pendingKey(event.file)))
+      if (flight) this.settleFlight(flight, { ok: true, value: undefined })
+      return
+    }
     if (event.type === LazyPathEventType.CANCEL) {
       this.cancelRequest(event.request)
       return
@@ -138,29 +135,45 @@ export class LazyPathsHost {
       })
       return
     }
+    if (event.type === LazyPathEventType.PENDING) {
+      const registration = this.pending
+      if (!registration) return this.transport.answer(event.request, NO_HANDLER)
+      this.join(event.request, registration.id, pendingKey(event.file), (_, signal) =>
+        registration.handler(event.file, signal),
+      )
+      return
+    }
     const registration = this.registrations.get(event.registrationId)
-    if (!registration || !matchesHostRegistration(registration, event.path)) {
+    if (!registration || !matchesAnyLazyPrefix(registration.prefixes, event.path)) {
       this.transport.answer(event.request, { ok: true, value: undefined })
       return
     }
-    const materialize = registration.materialize
-    const key = flightKey(event.registrationId, event.path)
+    this.join(event.request, event.registrationId, event.path, registration.materialize)
+  }
+
+  private join(
+    request: number,
+    registrationId: number,
+    path: string,
+    materialize: LazyPathMaterializer,
+  ): void {
+    const key = flightKey(registrationId, path)
     const existing = this.flights.get(key)
     if (existing) {
-      existing.waiters.add(event.request)
-      this.requestToFlight.set(event.request, existing)
+      existing.waiters.add(request)
+      this.requestToFlight.set(request, existing)
       return
     }
     const flight: ActiveMaterializeFlight = {
       key,
-      registrationId: event.registrationId,
-      path: event.path,
+      registrationId,
+      path,
       controller: new AbortController(),
-      waiters: new Set([event.request]),
+      waiters: new Set([request]),
     }
     this.flights.set(key, flight)
-    this.requestToFlight.set(event.request, flight)
-    this.invokeMaterializer(event.path, materialize, flight)
+    this.requestToFlight.set(request, flight)
+    this.invokeMaterializer(path, materialize, flight)
   }
 
   endParkedWaits(): void {
@@ -176,6 +189,7 @@ export class LazyPathsHost {
 
   close(): void {
     this.endParkedWaits()
+    this.pending = undefined
     this.registrations.clear()
   }
 
@@ -191,17 +205,12 @@ export class LazyPathsHost {
 
   private settleMarkedFlights(
     registrationId: number,
-    donePaths: readonly string[] | undefined,
     donePrefixes: readonly string[] | undefined,
   ): void {
-    const pathSet = donePaths && donePaths.length > 0 ? new Set(donePaths) : undefined
-    const prefixes = donePrefixes && donePrefixes.length > 0 ? donePrefixes : undefined
-    if (!pathSet && !prefixes) return
+    if (!donePrefixes?.length) return
     for (const flight of Array.from(this.flights.values())) {
       if (flight.registrationId !== registrationId) continue
-      const matchedPath = pathSet?.has(flight.path) === true
-      const matchedPrefix = prefixes !== undefined && matchesAnyLazyPrefix(prefixes, flight.path)
-      if (!matchedPath && !matchedPrefix) continue
+      if (!matchesAnyLazyPrefix(donePrefixes, flight.path)) continue
       this.settleFlight(flight, { ok: true, value: undefined })
       flight.controller.abort(new DOMException("Lazy path marked materialized", "AbortError"))
     }

@@ -1,2 +1,3 @@
-/** The word every benchmark Worker waits on before it starts timing, and its two values. */
+/** Every Worker must be ready before the supervisor opens the gate. */
 export const PipeBenchmarkGate = { WORD: 0, CLOSED: 0, OPEN: 1 } as const
+export const PipeBenchmarkSignal = { READY: "ready", DONE: "done" } as const

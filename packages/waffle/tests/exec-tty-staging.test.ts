@@ -16,7 +16,7 @@ import { SyntheticFile, syntheticFileText } from "../core/synthetic-files.js"
 import { SyntheticKind } from "../core/synthetic-names.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { RelayLaneOp, type DescribedImage, type OpenResult } from "./fixtures/relay-lane-ops.js"
-import { eventually, LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
 /** An exact exec's page staging over lane A's process, which records each terminal transfer. */
@@ -212,7 +212,8 @@ async function exerciseFormerMainRetired(lanes: TtyLanes, commits: boolean) {
     // The predecessor's context retirement closes its slots; the caller's image ends the epoch.
     for (const fd of [master, slave])
       expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
-    await eventually(() => lanes.releasedTerminals.length, 2)
+    // B gave both holds back to the owner itself, so the kernel hands the page none.
+    expect(lanes.releasedTerminals).toEqual([])
     if (!commits) await staging.discard(target)
     await lanes.endEpoch()
     expect(lanes.terminals.readSlot(slot).live).toBe(commits)
@@ -357,10 +358,9 @@ async function exerciseTransfer(lanes: TtyLanes) {
     expect(retained.size).toBe(0)
     const alias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, slave)
     expect(await lanes.b.run(RelayLaneOp.CLOSE, master)).toMatchObject({ errno: 0 })
-    await eventually(() => lanes.releasedTerminals.length, 1)
-    await lanes.owner.settled()
-    // The master's last close ends it at once, as it would with no exec staged.
+    // The master's last close ends it before it returns, as it would with no exec staged.
     expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(true)
+    expect(lanes.releasedTerminals).toEqual([])
     await reservation.populate()
     await lanes.owner.settled()
     expect(retained.has(masterId)).toBe(false)

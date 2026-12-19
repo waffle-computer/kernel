@@ -179,10 +179,10 @@ export class FifoEnd {
   }
 
   /** The description's last reference is gone: release its reservations once `unpinned` settles. */
-  release(unpinned: Promise<void>): void {
+  async release(unpinned: Promise<void>): Promise<void> {
     if (this.#released) return
     this.#released = true
-    this.node.release(this.backing, this.reservations, unpinned)
+    await this.node.release(this.backing, this.reservations, unpinned)
   }
 }
 
@@ -231,7 +231,7 @@ export class FifoNode {
       const hupBaseline = await this.rendezvous(request, backing, reservations)
       return new FifoEnd(this, request.access, backing, reservations, hupBaseline)
     } catch (error) {
-      this.release(backing, reservations, Promise.resolve())
+      void this.release(backing, reservations, Promise.resolve())
       throw error
     }
   }
@@ -381,9 +381,14 @@ export class FifoNode {
 
   /**
    * The one release of a description's or a cancelled opener's reservations. It ends the node's
-   * mapping once the pipe retired, or when a release failed and the reference leaked.
+   * mapping once the pipe retired, or when a release failed and the reference leaked. Never
+   * rejects: a failed release is reported, and the description is gone all the same.
    */
-  release(backing: FifoBacking, reservations: FifoReservations, unpinned: Promise<void>): void {
+  async release(
+    backing: FifoBacking,
+    reservations: FifoReservations,
+    unpinned: Promise<void>,
+  ): Promise<void> {
     this.committed.delete(reservations)
     const pipes = this.table.pipes()
     const list = reservationList(reservations)
@@ -393,18 +398,17 @@ export class FifoNode {
       this.settle()
       return
     }
-    void Promise.allSettled(
+    const results = await Promise.allSettled(
       Array.from(list, (reservation) => pipes.releaseHeld(backing.user, reservation, unpinned)),
-    ).then((results) => {
-      this.registered--
-      const failed = results.find((result) => result.status === "rejected")
-      if (failed && !backing.faulted) {
-        backing.faulted = true
-        pipes.fault(failed.reason)
-      }
-      if (failed || backing.pipe.closed) this.endMapping(backing)
-      this.settle()
-    })
+    )
+    this.registered--
+    const failed = results.find((result) => result.status === "rejected")
+    if (failed && !backing.faulted) {
+      backing.faulted = true
+      pipes.fault(failed.reason)
+    }
+    if (failed || backing.pipe.closed) this.endMapping(backing)
+    this.settle()
   }
 
   /** Stop mapping `backing`, once: the next open makes a fresh pipe. */

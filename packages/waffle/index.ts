@@ -61,6 +61,10 @@ export type {
   OpenOptions,
   // What `RootedFilesystem.stat` returns; the root `PathStat` is `runtime.filesystem.stat`'s.
   PathStat as VfsPathStat,
+  PendingIdentity,
+  PendingOptions,
+  PendingFile,
+  PendingHandler,
   RootOptions,
   SyncResult,
   UnlinkOptions,

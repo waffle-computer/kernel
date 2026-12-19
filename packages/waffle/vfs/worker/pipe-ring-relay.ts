@@ -35,6 +35,11 @@ export interface PipeRingSource {
    * it, attached it; `undefined` once nothing serves it.
    */
   map(pipeId: string, installer: number): Promise<ServedPipe | undefined>
+  /**
+   * Release the reference `reservation` names, which fs context `installer` installed, without
+   * mapping its pipe here. A missing pipe returns `undefined`. A refusal or a lost page rejects.
+   */
+  release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps the pipe. */
   unmap(pipeId: string): void
 }
@@ -75,7 +80,7 @@ export interface RelayReply {
   readonly replyFlags?: number
 }
 
-/** The kernel could not map a pipe whose ring reference it must release. */
+/** The kernel could not release a pipe ring reference. */
 class PipeRingFault extends Error {
   constructor(pipeId: string, cause?: unknown) {
     const reason = cause instanceof Error ? `: ${cause.message}` : ""
@@ -486,6 +491,18 @@ export class PipeRingRelay {
   }
 
   private async release(retirement: PipeEndRetirement): Promise<void> {
+    const { ring, installer, pinned } = retirement
+    // The page releases the end of a pipe it alone maps: an answer that carries the pipe's shared
+    // buffer takes far longer to arrive. A pinned end maps it, for the page may stop serving it
+    // before the operation ends.
+    if (!pinned && !this.pipes.has(ring.pipeId)) {
+      try {
+        await this.source.release(pipeReservation(retirement), installer)
+      } catch (error) {
+        throw new PipeRingFault(ring.pipeId, error)
+      }
+      return
+    }
     try {
       const mapped = this.mapping({ ...retirement, user: retirement.holdId })
       const pipe = await mapped.pipe

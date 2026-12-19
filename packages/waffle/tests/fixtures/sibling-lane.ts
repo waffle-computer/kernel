@@ -28,27 +28,33 @@ export interface SiblingLane {
    * caller then ends the lane's attachment.
    */
   closeUncollected(fd: number): Promise<void>
+  /** Run `run` until it publishes a request `opcode`, and stop there: its reply is never read. */
+  publishOnly(opcode: number, run: () => void): void
 }
 
 export function siblingLane(sharedFs: SharedFilesystem, identity: VfsIdentity): SiblingLane {
   const connection = sharedFs.connectSibling(identity)
-  let leaving = false
+  let leaving: number | undefined
   const lane = createKernelLane({ client: connection, dispose() {} }, relayLanePreview1(), {
     sibling: true,
     onRequest: (opcode) => {
-      if (leaving && opcode === VfsOpcode.CLOSE) throw new LaneGone()
+      if (opcode === leaving) throw new LaneGone()
     },
   })
+  const publishOnly = (opcode: number, run: () => void) => {
+    leaving = opcode
+    try {
+      run()
+    } catch (error) {
+      if (!(error instanceof LaneGone)) throw error
+    }
+  }
   return {
     lane,
     connection,
+    publishOnly,
     async closeUncollected(fd) {
-      leaving = true
-      try {
-        lane.call("fd_close", fd)
-      } catch (error) {
-        if (!(error instanceof LaneGone)) throw error
-      }
+      publishOnly(VfsOpcode.CLOSE, () => lane.call("fd_close", fd))
       const ctrl = new Int32Array(connection.sab, 0, LANE_CONTROL_WORDS)
       await eventually(() => Atomics.load(ctrl, WORD_STATE), LaneState.DONE)
       expect(Atomics.load(ctrl, WORD_REPLY_FLAGS) & ReplyFlagBit.RELEASE_HERE).toBe(

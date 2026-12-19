@@ -45,7 +45,7 @@ export async function lazyProgram(
   const finish = Promise.withResolvers<void>()
   const arrival = Promise.withResolvers<void>()
   const wrapUp = Promise.withResolvers<void>()
-  runtime.filesystem.registerLazyPaths({ paths: [path] }, async (target, signal) => {
+  runtime.filesystem.registerLazyPaths({ prefixes: [path] }, async (target, signal) => {
     downloads.push(signal)
     requested.resolve()
     const gone = new Promise<never>((_, reject) =>

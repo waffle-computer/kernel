@@ -13,9 +13,10 @@ import { siblingLane } from "./fixtures/sibling-lane.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
 // A terminal's hold belongs to the process's epoch. The process's last slot of the endpoint decides
-// when it goes: the lane that closes that slot releases it when it holds it, and otherwise the
-// kernel hands it to the page, which hands it to the owner. Either way it goes exactly once, and a
-// pty master's last close hangs up the slave.
+// when it goes: the lane that closes that slot releases it before its close returns, whichever lane
+// installed it. Without a terminal transport it leaves the hold to the kernel, which hands it to the
+// page, which hands it to the owner. Either way it goes exactly once, and a pty master's last close
+// hangs up the slave.
 
 /** An image key the owner never admitted. */
 const UNKNOWN_IMAGE = 999
@@ -29,6 +30,17 @@ function slaveHungUp(lanes: TtyLanes, slot: number): boolean {
 async function released(lanes: TtyLanes, count: number): Promise<void> {
   await eventually(() => lanes.releasedTerminals.length, count)
   await lanes.owner.settled()
+}
+
+/** Close `fd` on a lane with no terminal transport, so the kernel hands its hold to the page. */
+async function closeThroughKernel(lanes: TtyLanes, fd: number): Promise<void> {
+  const { lane } = siblingLane(lanes.sharedFs, lanes.identity)
+  try {
+    expect(lane.call("fd_close", fd)).toBe(0)
+    await eventually(() => lanes.releasedTerminals.length, 1)
+  } finally {
+    lane.dispose()
+  }
 }
 
 test(
@@ -48,21 +60,50 @@ test(
   TEST_CAP_MS,
 )
 
-test(
-  "lane B, which holds nothing, closes the process's last slot and the kernel hands the hold back",
-  async () => {
-    await withTtyLanes(async (lanes) => {
-      const { b, identity, openPty, owner, releasedTerminals } = lanes
-      const { master, slot, masterId } = openPty()
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, master)).errno).toBe(0)
-      await released(lanes, 1)
-      expect(releasedTerminals).toEqual([[masterId, identity.contextKey]])
-      expect(slaveHungUp(lanes, slot)).toBe(true)
-      expect(owner.faults).toEqual([])
-    })
-  },
-  TEST_CAP_MS,
-)
+for (const adopted of [false, true]) {
+  test(
+    `lane B, which did not install the master, releases it before its close returns (${adopted ? "adopted" : "never bound"})`,
+    async () => {
+      await withTtyLanes(async (lanes) => {
+        const { b, openPty, owner, releasedTerminals } = lanes
+        const { master, slot } = openPty()
+        if (adopted) {
+          expect(await b.run<FdstatResult>(RelayLaneOp.FDSTAT, master)).toMatchObject({ errno: 0 })
+        }
+        expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, master)).errno).toBe(0)
+        expect(slaveHungUp(lanes, slot)).toBe(true)
+        await owner.settled()
+        expect(releasedTerminals).toEqual([])
+        expect(owner.faults).toEqual([])
+      })
+    },
+    TEST_CAP_MS,
+  )
+}
+
+for (const stale of [false, true]) {
+  test(
+    `lane B's dup2 over the master releases it before it returns (${stale ? "B still names an older terminal" : "never bound"})`,
+    async () => {
+      await withTtyLanes(async (lanes) => {
+        const { a, b, openPty, owner, releasedTerminals } = lanes
+        if (stale) {
+          const older = openPty()
+          const named = await b.run<FdstatResult>(RelayLaneOp.FDSTAT, older.master)
+          expect(named).toMatchObject({ errno: 0 })
+          for (const fd of [older.master, older.slave]) expect(a.call("fd_close", fd)).toBe(0)
+        }
+        const { master, slave, slot } = openPty()
+        expect(await b.run<number>(RelayLaneOp.DUP_TO, slave, { target: master })).toBe(master)
+        expect(slaveHungUp(lanes, slot)).toBe(true)
+        await owner.settled()
+        expect(releasedTerminals).toEqual([])
+        expect(owner.faults).toEqual([])
+      })
+    },
+    TEST_CAP_MS,
+  )
+}
 
 test(
   "a close that is not the process's last keeps the terminal held, in either lane",
@@ -76,8 +117,9 @@ test(
       expect(slaveHungUp(lanes, slot)).toBe(false)
       expect(releasedTerminals).toEqual([])
       expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, dup.fd)).errno).toBe(0)
-      await released(lanes, 1)
       expect(slaveHungUp(lanes, slot)).toBe(true)
+      await owner.settled()
+      expect(releasedTerminals).toEqual([])
       expect(owner.faults).toEqual([])
     })
   },
@@ -139,13 +181,14 @@ test(
   "a lane with no terminal transport closes the process's last slot, and the kernel releases it",
   async () => {
     await withTtyLanes(async (lanes) => {
-      const { sharedFs, identity, openPty, owner } = lanes
+      const { sharedFs, identity, openPty, owner, releasedTerminals } = lanes
       // C has no owner terminal transport: the terminal is an unmappable slot to it.
       const c = siblingLane(sharedFs, identity)
       try {
-        const { master, slot } = openPty()
+        const { master, slot, masterId } = openPty()
         expect(c.lane.call("fd_close", master)).toBe(0)
         await released(lanes, 1)
+        expect(releasedTerminals).toEqual([[masterId, identity.contextKey]])
         expect(slaveHungUp(lanes, slot)).toBe(true)
         expect(owner.faults).toEqual([])
       } finally {
@@ -160,11 +203,10 @@ test(
   "a release that reaches the owner after the epoch ended does nothing",
   async () => {
     await withTtyLanes(async (lanes) => {
-      const { b, openPty, owner, holdReleases, endEpoch, terminals, sharedFs, identity } = lanes
+      const { openPty, owner, holdReleases, endEpoch, terminals, sharedFs, identity } = lanes
       const { master, slot } = openPty()
       const held = holdReleases()
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, master)).errno).toBe(0)
-      await eventually(() => lanes.releasedTerminals.length, 1)
+      await closeThroughKernel(lanes, master)
       // The epoch's end releases every hold it kept, the master's with them.
       await endEpoch()
       expect(terminals.readSlot(slot).live).toBe(false)
@@ -212,12 +254,11 @@ test(
       const { sharedFs, identity, holdReleases, reopenSlave } = lanes
       const { master, slave, slot, masterId, slaveId } = openPty()
       expect(await b.run<FdstatResult>(RelayLaneOp.FDSTAT, slave)).toMatchObject({ errno: 0 })
-      // B closes a second description of the slave, and its release is still on the way to the
-      // owner when the exec carries the first.
+      // The kernel releases a second description of the slave, and that release is still on the way
+      // to the owner when the exec carries the first.
       const second = reopenSlave(master)
       const held = holdReleases()
-      expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, second)).errno).toBe(0)
-      await eventually(() => lanes.releasedTerminals.length, 1)
+      await closeThroughKernel(lanes, second)
       const transfers = [await retainForExec(masterId), await retainForExec(slaveId)]
       await endEpoch()
       expect(terminals.readSlot(slot).live).toBe(true)

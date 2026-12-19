@@ -586,6 +586,7 @@ export function createManagedSignalBackend(
   }
 
   const claimNextSignal = (waitMask?: bigint): ClaimedManagedSignal | null => {
+    const resolveOnOwner = host.service.claimQueuedSignal !== undefined && !host.inChildMode()
     for (let attempts = 0; attempts < 64; attempts++) {
       const claimed =
         waitMask === undefined
@@ -593,12 +594,14 @@ export function createManagedSignalBackend(
               host.signalView.signals.signalState,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
           : takeMaskedPendingSignalWithInfo(
               host.signalView.signals.signalState,
               waitMask,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
       host.checkFatal()
       if (claimed.signal === 0) return null

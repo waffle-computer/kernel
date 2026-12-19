@@ -3,6 +3,7 @@ import {
   ATTACHMENT_DRAIN_MS,
   AttachmentJoins,
 } from "../browser/process-broker/spawn-attachments.js"
+import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { AttachmentPortType } from "../proc/owner/attachment.js"
 import { WaitIdOptions, WaitIdType } from "../proc/types.js"
@@ -15,7 +16,9 @@ import {
   DONE,
   GO,
   MAIN_COUNT,
+  PATHS,
   READ_BUFFER,
+  READY,
   SiblingGuests,
   spawnThread,
   THREAD_COUNT,
@@ -52,6 +55,14 @@ function lateNotice() {
     if (draining) setTimeout(held.resolve, 2 * ATTACHMENT_DRAIN_MS)
     return draining
   })
+  // A Worker that outlives its thread is not drained, so the thread's own end counts too.
+  const { endThread } = WorkerImage.prototype
+  const ends = spyOn(WorkerImage.prototype, "endThread").mockImplementation(function (
+    this: WorkerImage,
+  ) {
+    setTimeout(held.resolve, 2 * ATTACHMENT_DRAIN_MS)
+    return endThread.call(this)
+  })
   const intercept = (port: MessagePort): MessagePort => {
     let before = Promise.resolve()
     channel.port1.onmessage = ({ data }) => {
@@ -62,6 +73,7 @@ function lateNotice() {
   }
   const restore = () => {
     drains.mockRestore()
+    ends.mockRestore()
     channel.port1.close()
   }
   return { intercept, restore }
@@ -98,6 +110,37 @@ test.each([
       expect(outcome()).toEqual({ answers: [0, 0, 0, 0], text: PIPE_TEXT, after: 0, reports: [] })
     } finally {
       notice.restore()
+    }
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a notice that never arrives is given up when the Worker stops, also for an earlier thread",
+  async () => {
+    const opened = spyOn(AttachmentJoins.prototype, "open")
+    try {
+      const clear = `(i32.atomic.store (i32.const ${DONE}) (i32.const 0))`
+      const main = [bytes(PATHS, PIPE_TEXT), awaitWord(GO)].concat(
+        [spawnThread(), awaitWord(DONE), clear, awaitWord(READY)],
+        [spawnThread(), awaitWord(DONE)],
+      )
+      const command = await guests.start(await threaded(main.join("\n"), makePipe))
+      // The lost messages: nothing of this port reaches the page.
+      guests.workers.interceptAttachments = () => new MessageChannel().port2
+      await eventually(() => guests.workers.memories.size, 1)
+      guests.workers.signal(GO)
+      const service = await guests.program.runtime.processes()
+      await eventually(() => guests.workers.launches.length, 1)
+      const { worker } = guests.workers.launches[0]!
+      await eventually(() => service.isIdleWorker(worker), true)
+      guests.workers.signal(READY)
+      expect((await guests.program.settled(command)).exit).toMatchObject({ code: 0 })
+      expect(guests.workers.launches.map((launch) => launch.worker)).toEqual([worker, worker])
+      const joins = opened.mock.contexts[0] as AttachmentJoins
+      await eventually(() => joins.size, 0)
+    } finally {
+      opened.mockRestore()
     }
   },
   TEST_CAP_MS,

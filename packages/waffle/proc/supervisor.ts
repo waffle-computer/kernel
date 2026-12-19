@@ -1011,6 +1011,7 @@ export class ProcessSupervisor {
       if (record.processKind === "thread")
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
       await this.reserveProgram(record, replacement, resolved, active)
+      active()
       const admission = this.options.commitReplacement(
         record.pid,
         replacement.image.generation,
@@ -1093,15 +1094,27 @@ export class ProcessSupervisor {
       await keptImages.released()
       active()
     }
-    const reservation = this.options.reserveReplacement(
-      record.pid,
-      replacement.request.executable,
-      resolved,
-      replacement.preloaded,
-    )
-    if (!reservation) return
-    replacement.preloaded = reservation.preloaded
-    replacement.releaseImage = () => reservation.release()
+    const reserve = () => {
+      const reservation = this.options.reserveReplacement(
+        record.pid,
+        replacement.request.executable,
+        resolved,
+        replacement.preloaded,
+      )
+      if (!reservation) return
+      // Register cleanup before yielding so a withdrawal can keep the preload.
+      replacement.preloaded = reservation.preloaded
+      replacement.releaseImage = () => reservation.release()
+    }
+    try {
+      reserve()
+    } catch (error) {
+      const room = this.options.replacementRoom?.(error)
+      if (!room) throw error
+      await room
+      active()
+      reserve()
+    }
   }
 
   private adoptReplacementOutcome(record: ProcessRecord): void {

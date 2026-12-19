@@ -1,3 +1,4 @@
+import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { installFifo } from "../kernel/fifo-install.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
@@ -152,13 +153,17 @@ async function openAtWithLazyRetry(
 ): Promise<VfsOpenFile | undefined> {
   const { req, authorize, bindMutation, signal } = call
   if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
+  const open = () =>
+    withPendingContent(host.engine, host.lazyPaths, signal, Errno.EINTR, openOnce, host.downloads)
   const lazyPaths = allowLazy ? host.lazyPaths : undefined
-  if (!lazyPaths) return openOnce()
+  if (!lazyPaths) return open()
   const lazyEpochBefore = lazyPaths.epoch
   try {
-    return await openOnce()
+    return await open()
   } catch (err) {
     if (!isVfsErrnoError(err) || err.errno !== Errno.ENOENT) throw err
+    // The rewalk left the pending file. A prefix wait has its own cancellation.
+    host.downloads?.endRequest()
     releaseMutationAuthority(req.caller)
     const logicalPath = lazyPaths.isEmpty
       ? undefined
@@ -176,7 +181,7 @@ async function openAtWithLazyRetry(
       throw new VfsErrnoError(Errno.ESRCH, "Process exited during openat")
     }
     if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
-    return openOnce()
+    return open()
   }
 }
 
@@ -250,6 +255,8 @@ async function finishFifoOpen(
   slot: FdSlotReservation,
 ): Promise<void> {
   const { req, proc } = call
+  // A replacement FIFO waits for its partner, never for the previous download.
+  host.downloads?.endRequest()
   const fd = await installFifo(host.processTable, {
     file,
     options,

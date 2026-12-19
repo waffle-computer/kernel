@@ -124,6 +124,13 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   private source(): PipeRingSource {
     return {
       map: (pipeId, installer) => this.request(pipeId, installer),
+      release: (reservation, installer) =>
+        this.page.askOrThrow<true>((request) => ({
+          type: PipeRingEventType.RELEASE_END,
+          reservation,
+          installer,
+          request,
+        })),
       unmap: (pipeId) => this.emit()?.({ type: PipeRingEventType.RELEASED, pipeId }),
     }
   }

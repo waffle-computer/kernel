@@ -327,7 +327,7 @@ test(
 )
 
 test(
-  "a returning thread drops only its alias, then main exit fences the one declared maximum",
+  "an ended thread leaves its Worker's alias until main exit fences the one declared maximum",
   async () => {
     const command = await launch.start(
       await threaded([spawnThread(), awaitWord(NEVER)].join("\n"), awaitWord(GO)),
@@ -345,11 +345,13 @@ test(
       actualMaximumPages: 512,
       fence: "pending",
     })
+    const service = await launch.program.runtime.processes()
+    const [worker] = launch.images.tids.keys()
     launch.images.signal(GO)
-    await eventually(() => current()?.aliases.transferred, 1)
+    await eventually(() => service.isIdleWorker(worker!), true)
     expect(current()).toMatchObject({
       chargedBytes: maximum,
-      aliases: { reserved: 0, retained: 0 },
+      aliases: { reserved: 0, transferred: 2, retained: 0 },
       fence: "pending",
     })
     launch.images.signal(NEVER)

@@ -85,6 +85,7 @@ import {
   type SyncResult,
   type VolumeId,
   StorageBackend,
+  type PendingHandler,
 } from "../vfs/types.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
@@ -1678,8 +1679,15 @@ export class SharedFilesystem {
     return this.hostOps.probeExecutable(path, cwd, signal)
   }
 
+  /** Share one download per pending file across guest opens and executable leases. */
+  servePending(handler: PendingHandler): { dispose(): void } {
+    if (this.sealed || this.ownershipLost || this.disposed)
+      throw new FilesystemError(ECANCELED, "Filesystem is disposed")
+    return this.host.servePending(handler)
+  }
+
   /**
-   * Register exact normalized paths and optional directory prefixes that materialize lazily on
+   * Register directory prefixes that materialize lazily on
    * `ENOENT` across guest path lookups and executable probes/leases, outside serialized mutations.
    */
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {

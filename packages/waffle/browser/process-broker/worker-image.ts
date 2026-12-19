@@ -119,6 +119,11 @@ export class WorkerExitObserver {
     worker.addEventListener("close", onClose)
   }
 
+  /** Whether this observer will see the exit: a Worker that never identified itself has no proof. */
+  get provable(): boolean {
+    return this.outcome === undefined && (this.watchingClose || this.watch?.ready === true)
+  }
+
   get armed(): boolean {
     return this.watch !== undefined
   }
@@ -412,6 +417,28 @@ export class WorkerImage {
     return this.#worker !== undefined
   }
 
+  /** Whether its Worker is `worker`. */
+  runs(worker: object): boolean {
+    return this.#worker === worker
+  }
+
+  /** Whether the Worker's exit, whenever it comes, will be proven. */
+  get exitProvable(): boolean {
+    return this.#exit.provable
+  }
+
+  /**
+   * Give the Worker of an ended thread to the next launch, with the observer of its exit. This
+   * image has nothing left to stop.
+   */
+  handOver(): PreparedWorker {
+    const worker = this.#worker
+    if (!worker || !this.#threadEnded) throw new Error("Worker image has no idle Worker")
+    this.#worker = undefined
+    this.clearLiveState()
+    return { worker, exit: this.#exit }
+  }
+
   get guestEnded(): boolean {
     return this.#guestEnded
   }
@@ -617,10 +644,12 @@ export class WorkerImage {
 
 /**
  * The image's attachment port around its Worker's terminate(), which in Firefox drops what
- * the Worker posted just before it. `drain` waits, bounded, for what the image counted, or
- * returns undefined when nothing is missing; `terminated` refuses what never arrived.
+ * the Worker posted just before it. `pending` tells whether something the image counted has yet to
+ * arrive. `drain` waits for that, bounded, or returns undefined when nothing is missing;
+ * `terminated` refuses what never arrived.
  */
 export interface StopDrain {
+  pending(): boolean
   drain(): Promise<void> | undefined
   terminated(): void
 }

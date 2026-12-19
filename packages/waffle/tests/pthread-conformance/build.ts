@@ -4,7 +4,7 @@ import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/de
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
@@ -15,7 +15,7 @@ import {
 import { readWasiLibcSource } from "../../../../tools/wasi-libc-install.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
-import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
+import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
 import { busyPage, signalLocks } from "./page.js"
 
 const singleton = "exit-only"
@@ -145,7 +145,7 @@ const cases = {
     exec: 0,
     "exec-thread": 0,
   },
-  sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
+  sync: { locks: 0, conditions: 0, storage: 0, detach: 0, succeed: 0 },
   io: {
     pipe: 0,
     leave: 0,
@@ -200,6 +200,20 @@ const cases = {
     mask: 0,
     wait: 0,
   },
+  priority: { process: 0, main: 0, secondary: 0, mixed: 0 },
+  "priority-exec": {
+    main: 0,
+    secondary: 0,
+    process: 0,
+    same: 0,
+    consumed: 0,
+    refused: 0,
+    late: 0,
+    "resend-before": 0,
+    "resend-after": 0,
+    peer: 0,
+  },
+  "priority-child": { wait: 0, fd: 0, handler: 0 },
   pending: {
     separate: 0,
     shared: 0,
@@ -225,9 +239,32 @@ const cases = {
 type Oracle = { mode: string; code: number; stdout: number[] }
 export type Fixture = { program: string; wasm: Uint8Array<ArrayBuffer>; oracle: Oracle[] }
 
+// These five Linux oracles name their semaphore after the test and the native process ID.
+const namedOracles = new Set([
+  "posix-sem-close-3-2",
+  "posix-sem-open-15-1",
+  "posix-sem-unlink-6-1",
+  "posix-sem-unlink-7-1",
+  "posix-sem-unlink-9-1",
+])
+
+export async function oracleResult(program: string, child: OwnedCommand) {
+  // Only a settled command proves retirement. A failed cleanup must leave live resources alone.
+  const result = await child.result
+  if (
+    process.platform === "linux" &&
+    namedOracles.has(program) &&
+    (result.stopped || result.exitCode !== 0)
+  ) {
+    const name = program.slice("posix-".length).replaceAll("-", "_")
+    rmSync(`/dev/shm/sem.${name}_${child.pid}`, { force: true })
+  }
+  return result
+}
+
 async function invoke(command: string[], cwd: string, code: number, signal: AbortSignal) {
   const stdout: number[] = []
-  const result = await startOwned(command, {
+  const child = startOwned(command, {
     cwd,
     env: cThreadCompilerEnvironment(process.env),
     signal,
@@ -236,7 +273,8 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
       for (const byte of chunk) stdout.push(byte)
     },
     timeoutMs: 60_000,
-  }).result
+  })
+  const result = await oracleResult(basename(command[0]!), child)
   if (result.stopped || result.exitCode !== code)
     throw new Error(
       `${command.join(" ")} expected ${code}, got ${result.exitCode}\n${new TextDecoder().decode(Uint8Array.from(stdout))}${result.stderr}`,

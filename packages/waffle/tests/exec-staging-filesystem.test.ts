@@ -2393,7 +2393,11 @@ async function threadedSnapshot(secondary: boolean) {
   let retired = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => retired++ },
+    {
+      onLastRef: () => {
+        retired++
+      },
+    },
   )
   table.installAt(target, pipe, { cloexec: true })
   expect(pinning.pinSlot(target, SlotKind.PIPE)?.descId).toBe(pipe.slotDescId)
@@ -2855,7 +2859,11 @@ async function execWithWaiter(secondary: boolean, threaded = secondary) {
   let closed = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => closed++ },
+    {
+      onLastRef: () => {
+        closed++
+      },
+    },
   )
   f.processTable.requireProcess(context).fds.installAt(PIPE_FD, pipe, { cloexec: true })
   const exec = () =>

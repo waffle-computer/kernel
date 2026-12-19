@@ -83,6 +83,8 @@ export interface SupervisorOptions extends ProcessRetirementOptions {
     resolved: ResolvedExecutable,
     kept: PreloadedProgram | undefined,
   ): ReplacementReservation | undefined
+  /** Only a memory refusal that idle Workers can relieve warrants a second attempt. */
+  replacementRoom?(error: unknown): Promise<void> | undefined
   /**
    * Final reversible source checks, followed by the owner seal and lane-only quiescence. The seal
    * leaves `threadCpuMicros`, the caller's time, to the new program.

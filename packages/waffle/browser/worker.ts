@@ -11,7 +11,7 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
-import { reportThreadEnded, settleThread } from "./worker/thread-end.js"
+import { endIdleWatch, leaveWorkerIdle, settleThread } from "./worker/thread-end.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -245,6 +245,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
+  endIdleWatch()
   if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
   const hooks = captureWorkerHost(host)
   if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
@@ -258,7 +259,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
-  if (req.threadEntry) await reportThreadEnded(req.threadEntry.launch, hooks.postToHost)
+  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
 }
 function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
   return Boolean(

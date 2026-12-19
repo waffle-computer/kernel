@@ -6,13 +6,10 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
-#include <sched.h>
 #include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -24,7 +21,9 @@
     }                                                                            \
   } while (0)
 
-enum { NUMBERS = 20000, READ_NUMBERS = 16, SLEEP_TIMEOUT_S = 60 };
+#include "thread-asleep.h"
+
+enum { NUMBERS = 20000, READ_NUMBERS = 16 };
 enum { SEEN_BYTES = (NUMBERS + 7) / 8 };
 
 struct tally {
@@ -60,29 +59,6 @@ static void *blocked_read(void *argument) {
   atomic_store(&blocked->tid, gettid());
   blocked->got = read_bytes(blocked->fd, 64);
   return NULL;
-}
-
-static char task_state(int tid) {
-  char path[64], line[512];
-  snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
-  FILE *file = fopen(path, "r");
-  CHECK(file != NULL);
-  CHECK(fgets(line, sizeof line, file) != NULL);
-  CHECK(fclose(file) == 0);
-  char *end = strrchr(line, ')');
-  CHECK(end && end[1] == ' ' && end[2]);
-  return end[2];
-}
-
-// Wait until the reader thread sleeps in its read, as the system reports it.
-static void wait_until_asleep(struct blocked *blocked) {
-  int tid;
-  while (!(tid = atomic_load(&blocked->tid))) sched_yield();
-  time_t deadline = time(NULL) + SLEEP_TIMEOUT_S;
-  while (task_state(tid) != 'S') {
-    CHECK(time(NULL) < deadline);
-    sched_yield();
-  }
 }
 
 // The child reads until the pipe ends and reports to `output`, or just exits if that is -1.
@@ -121,7 +97,7 @@ static void sizes(const char *name, int relayed) {
   struct blocked blocked = {.fd = ends[0]};
   pthread_t reader;
   CHECK(pthread_create(&reader, NULL, blocked_read, &blocked) == 0);
-  wait_until_asleep(&blocked);
+  wait_until_asleep(&blocked.tid);
   write_bytes(ends[1], 10);
   CHECK(pthread_join(reader, NULL) == 0);
   printf("%s: a blocked read woke with %d\n", name, blocked.got);

@@ -37,6 +37,7 @@ export const NODE_HOST_LIBC_FIXTURES = [
   "libc-fifo-reopen",
   "libc-descriptor-io",
   "libc-pipe-writable",
+  "libc-pipe-handoff",
   "libc-socket-poll",
   "libc-socket-unconnected",
   "libc-socket-refused-connect",
