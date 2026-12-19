@@ -55,6 +55,7 @@ const runners = [
   "s3-epoll",
   "masked-poll",
   "guest-exit",
+  "sleeping-workers",
   "handler-errors",
   "boot-clock",
   "operation-diagnostics",
@@ -748,6 +749,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(guestExitRunner))).toEqual([
     JSON.stringify([guestExitRunner, "chromium", "firefox"]),
     JSON.stringify([guestExitRunner, "webkit"]),
+  ])
+  const sleepingWorkersRunner = "tests/sleeping-workers-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(sleepingWorkersRunner))).toEqual([
+    JSON.stringify([sleepingWorkersRunner, "chromium", "firefox"]),
+    JSON.stringify([sleepingWorkersRunner, "webkit"]),
   ])
   const handlerErrorsRunner = "tests/handler-errors-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(handlerErrorsRunner))).toEqual([

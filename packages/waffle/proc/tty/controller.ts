@@ -1682,6 +1682,8 @@ export class TtyController {
       masterIngressSpace: pair.discipline.masterIngress.space,
       slaveReadsNeverWait: pair.discipline.slaveReadsNeverWait,
       slaveWriteRoom: pair.discipline.slaveWriteRoom,
+      masterArrivals: pair.discipline.outputArrived,
+      slaveArrivals: pair.discipline.inputEpoch,
       masterEndpointId: pair.masterEndpointId,
       slaveEndpointId: pair.slaveEndpointId,
     })
