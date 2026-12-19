@@ -2611,7 +2611,7 @@ shm_publication_open(token, kind, out{primary, primary_addr, primary_len,
 shm_withdraw(token) -> 0                              publishing incarnation only, once
 futex_wait32(addr, expected: i32, timeout_ns: i64) -> 0 ok, 1 not-equal, 2 timed-out
 futex_wait64(addr, expected: i64, timeout_ns: i64) -> same
-futex_wake(addr, count) -> number woken (sync waiters, then watches in registration order)
+futex_wake(addr, count) -> native waiters notified plus pending watches hit
 futex_watch(addr, expected: i32, out{id}) -> 0
 futex_unwatch(id) -> 0
 parallelism() -> the group's reported parallelism
@@ -2625,20 +2625,29 @@ group ends. Fixed backing is reserved separately at group creation. See
 profile's bounds and their limits.
 
 `group_grow` chunks need not be contiguous with earlier ones. A negative `timeout_ns` waits
-forever; `count` `0xffffffff` wakes every waiter. Waits must be 4- or 8-byte aligned.
-Both widths wait natively on the guest address. Raw JavaScript `Atomics.notify` and Wasm
-`memory.atomic.notify` interoperate with them; `futex_wake` also wakes raw waiters.
+forever. Both widths require natural alignment and use the guest address. JavaScript
+`Atomics.notify` and Wasm `memory.atomic.notify` can wake a parked member. `futex_wake` spends
+`count` first on native waiters, including raw JS and Wasm waiters, then on pending watches
+in registration order. Use `0xffffffff` to wake all.
+
+In JavaScriptCore, waits longer than 16 ms use successive native waits with one deadline.
+The waiter loses its place in the queue at each step. A bare notify between steps is lost.
+Change the word before notifying and recheck the condition on return. If the word still
+differs at the next step, the wait returns `0` even if `futex_wake` returned zero or used
+the count for a watch. More waiters can therefore make progress than the return value indicates.
 
 After every admitted agent has had native termination attempted, with no reserved member
 or earlier unresolved admission, the owner irreversibly seals the group to new members.
-Only then it closes each current or retired incarnation's private wait record and notifies
-every waiter on each recorded pending address. A raw non-member waiter on that same cell may
-receive a teardown-only spurious `ok`; callers must recheck their condition. Normal operation
-and stopping one member with live siblings add no wakes or deadline changes. On WebKit,
-an individually terminated worker can stay parked until a normal notify reaches it, and
-Chromium can leave one parked, or still running, briefly after `terminate()` returns. Releasing a member
-therefore closes its record without a wake: if a later notify wakes it, typically from the
-member that reused its pages, its wait throws instead of returning to guest code.
+It closes each current or retired incarnation's private wait record before notifying all
+waiters once on its pending address. A raw waiter on the same cell may receive a spurious
+`ok` during teardown. Releasing one member with live siblings closes its record without
+notifying the address.
+
+A member checks for closure before waiting, before each further step and on return. A closed
+wait throws instead of resuming guest code on pages another member may now own. A notify
+between the check and the native wait can miss. A stepped waiter can then sleep for one more
+step, at most 10 s. On engines that use a single native wait, closure alone cannot end that
+sleep. It needs Worker termination, a later notify or a timeout.
 
 An external root's embedder calls its exact `RootMemoryGroupMember.terminating()` in
 `finally` immediately after invoking native terminate, before awaiting its result, including

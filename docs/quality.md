@@ -32,7 +32,10 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   Shipped code may not call `releaseLock()` on a stream reader: in WebKit a garbage collection
   during the call can freeze the page for good
   ([bug 326046](https://bugs.webkit.org/show_bug.cgi?id=326046)). Read the stream to its end or
-  call `reader.cancel()`, then drop the reader. Tests and Node-only tools are exempt.
+  call `reader.cancel()`, then drop the reader. Use `atomicsWait` or `sleep` for blocking waits
+  so JavaScriptCore can collect garbage while a Worker sleeps. Outside the native implementation,
+  lint rejects `Atomics.wait` and `globalThis.Atomics` in shipped code. Use the bare `Atomics`
+  name for other operations. The rule cannot follow aliases. Tests and Node-only tools are exempt.
 - `check:owners` checks [the owners map](architecture/owners.md) against production imports,
   each resolved to a file, so path spellings, re-exports, namespace and side-effect imports and
   literal dynamic `import()` (with its literal decoded) and inline `import("…").Type` all count. Owner paths must exist; owner modules may be imported
