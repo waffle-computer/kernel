@@ -98,6 +98,7 @@ function createGuest({ connection, park, cells, thread }: SemaphoreWorkerInit) {
     signalDispatcher: {
       hasDispatcher: true,
       endRequestPending: false,
+      deliveryHinted: false,
       dispatchPendingSignals,
       dispatchAfterEffect() {},
     },

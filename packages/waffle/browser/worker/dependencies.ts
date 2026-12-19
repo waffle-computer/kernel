@@ -1,7 +1,11 @@
 import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
-import type { RuntimeWorkerRequest } from "./contracts.js"
+import type { RuntimeWorkerHost, RuntimeWorkerRequest } from "./contracts.js"
+import { holdGuest } from "./held-guest.js"
+import { captureWorkerHost } from "./host-hooks.js"
+import { WorkerMessageType } from "./message-types.js"
+import type { ImagePreload } from "./preload.js"
 import type { SupervisedWaitImage } from "./supervised-waits.js"
 
 /**
@@ -17,23 +21,48 @@ export function isThreadedWorkerRequest(req: RuntimeWorkerRequest): boolean {
   )
 }
 
-/** Lifetime handshake and process modules started during `preloadThread` and consumed by bootstrap. */
+/** Lifetime handshake and process modules started by a preload and consumed by bootstrap. */
 let preloadedLifetime: Promise<void> | undefined
-let preloadedModules: ReturnType<typeof loadProcessModulesFor> | undefined
+let preloadedModules:
+  | { readonly shared: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
+  | undefined
 
 /**
- * Start a spare Worker's lifetime handshake and process-module fetches without awaiting them here
- * so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
+ * Start an unassigned Worker's lifetime handshake and process-module fetches without awaiting them
+ * here so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
+ * `shared` says whether its image will be a threaded one.
  */
-export function startPreloadedThread(
+function startPreload(
   lifetime: RuntimeWorkerRequest["lifetime"],
   send: (reply: WorkerLifetimeReply) => void,
+  shared: boolean,
   loadModules: (
     shared: boolean,
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
   preloadedLifetime = startWorkerLifetime(lifetime, send)
-  preloadedModules = loadModules(true)
+  preloadedModules = { shared, loading: loadModules(shared) }
+}
+
+/** The entry has no process or allocation grant until its bootstrap arrives. */
+export function preloadThread(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  loadModules: (
+    shared: boolean,
+  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreload(lifetime, postToHost, true, loadModules)
+}
+
+/**
+ * Give the program of an `exec` its memory while the old one can still carry on. The bootstrap that
+ * follows enters this instance.
+ */
+export function preloadImage({ lifetime, module }: ImagePreload): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreload(lifetime, postToHost, false)
+  postToHost({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
 }
 
 export function takeLifetimeReady(
@@ -52,7 +81,8 @@ export function requestedProcessModules(
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
-  if (preloaded && isThreadedWorkerRequest(req) && !loadClient) return preloaded
+  if (preloaded && preloaded.shared === isThreadedWorkerRequest(req) && !loadClient)
+    return preloaded.loading
   return loadProcessModules(req, loadClient)
 }
 /**

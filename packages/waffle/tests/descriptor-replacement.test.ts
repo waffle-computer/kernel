@@ -578,6 +578,7 @@ test.each([
     const dispatcher: SignalDispatcherHandle = {
       hasDispatcher: true,
       endRequestPending: false,
+      deliveryHinted: false,
       dispatchPendingSignals: () => {
         held.push(b.fs.client.holdsDescriptor(epoll))
         expect(takeSignal(signalState, interrupt)).toBe(Signal.SIGUSR1)
@@ -607,6 +608,7 @@ function throwingDispatcher(error: unknown): SignalDispatcherHandle {
   return {
     hasDispatcher: true,
     endRequestPending: false,
+    deliveryHinted: false,
     dispatchPendingSignals: () => {
       recordHandlerError(error)
       throw error

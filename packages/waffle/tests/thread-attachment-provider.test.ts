@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   AttachmentStep,
   DetachWitness,
+  perThreadAttachment,
   ThreadAttachmentEpoch,
   type AttachedThread,
   type ProviderWitness,
@@ -203,4 +204,20 @@ describe("T-I6: the W3 provider seam on thread attachments", () => {
     expect(lastDetach).toBeLessThan(connection.events.indexOf(`close ${EPOCH}`))
     expect(reports).toEqual([])
   })
+})
+
+test("a thread whose own provider cannot end it ends with its Worker", () => {
+  const own = (thread: AttachedThread): ThreadAttachmentProvider => ({
+    name: "own",
+    attach() {},
+    revoke() {},
+    detach() {},
+    ...(thread.tid === SIBLING.tid ? {} : { end: () => undefined }),
+  })
+  const epoch = new ThreadAttachmentEpoch(EPOCH, [perThreadAttachment("own", own)], () => {})
+  const other = { tid: 3 } as const
+  epoch.attach(SIBLING)
+  epoch.attach(other)
+  expect(epoch.canEnd(SIBLING)).toBe(false)
+  expect(epoch.canEnd(other)).toBe(true)
 })

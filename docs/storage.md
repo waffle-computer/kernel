@@ -30,6 +30,7 @@ codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no
 | `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
 | `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
 | `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                               |
+| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                            |
 | `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
 | `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
 
@@ -155,7 +156,8 @@ An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` 
 one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
 covers detached volumes too. Called while the last close is still saving one, it waits for that
 commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
-next one does, once, whatever the close itself reported.
+next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
+that already failed with the same cause does not count, so you can hear of one failure twice.
 
 ## When storage is full
 
@@ -182,12 +184,43 @@ ones in an extent file; places with waiting data after them still count. Deletin
 last therefore helps at once.
 
 Deleting a saved file frees its space only after a commit without it, about a second after the last
-commit, and not while other writes wait to be saved: the next commit has to fit those too. If it does
-not, delete the unsaved files written last, or free space elsewhere on the site.
+commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
+therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
+commit that finds no room may use it in two cases:
 
-Renaming a saved file, `chmod` and setting times rewrite the volume's own records, and the new copies
-add to what the next commit has to fit. After such changes to many files it can stay too large even
-with every unsaved file deleted, until space is freed elsewhere on the site.
+- The volume then holds no more than before: what was deleted or cut short since the last commit is
+  at least as much as what was written.
+- After freeing everything that was deleted, also in earlier sessions, the volume and the site have
+  room for a whole reserve again.
+
+On a full site, delete at least as much saved data as is waiting for a sync. Allow some extra space
+for the volume's own records. The next sync can then save both changes if the waiting data and
+those records fit in the reserve and the free space together. If more is waiting, delete some of
+that data too, or free space elsewhere on the site. The records take under half a megabyte on a
+small volume and up to 6 MiB on a full 2 GiB volume with many small gaps.
+
+The volume collects the deleted blocks and refills the reserve. Small commits can share a
+collection while there is still room for the next delete. If the page closes between a large
+commit and its collection, the next session checks for room before the first write. Opening the
+volume itself does not wait for this collection.
+
+The price is that new writes reach the limit up to 16 MiB earlier. Once the site has no more room,
+a commit that adds data has to leave 16 MiB in the reserve and in free blocks inside the extent
+files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
+a delete, unless those records grow.
+
+A snapshot of a file larger than 256 bytes keeps the whole file data tree and the blocks waiting
+to be saved when it opened. Even a delete of another file in that tree cannot free its blocks until
+the snapshot closes. On the first shortage after reopening a volume, Waffle checks the extent file
+lengths. Blocks a snapshot held only in memory never count as free space on disk.
+
+The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
+counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new
+room, or about a second after another one, and keeps it between sessions. On a site with less room
+it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. If
+the file cannot be opened, the volume saves without a reserve and asks again in the same way. A
+delete that empties no whole extent file makes room inside the volume but gives none back to the
+site, so after many small ones the reserve can stay smaller.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.

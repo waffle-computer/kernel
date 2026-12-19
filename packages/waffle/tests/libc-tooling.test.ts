@@ -23,6 +23,7 @@ import {
   hasSysrootOutputs,
   installWasiLibcSysroot,
   parseWasiLibcPin,
+  readWasiLibcSource,
   wasiSysrootOutputs,
   type WasiTarget,
 } from "../../../tools/wasi-libc-install.ts"
@@ -541,7 +542,7 @@ toolingTest(
 
       // The threads archive's SHA-256 does not authorize it as the default target's sysroot.
       await expect(installWasiLibcSysroot(waffleDir, join(f.root, "wrong"), env)).rejects.toThrow(
-        "Waffle sysroot SHA-256 mismatch",
+        "Waffle libc SHA-256 mismatch",
       )
       expect(existsSync(join(f.root, "wrong"))).toBe(false)
 
@@ -566,6 +567,35 @@ toolingTest(
     }
   },
 )
+
+test("libc source uses the pinned digest and the exact path inside the release", async () => {
+  const f = fixture()
+  try {
+    const path = "scripts/signal-locks.c"
+    const bytes = Buffer.from("expected fixture")
+    const archive = createDeterministicTarGz([
+      { path: "libc/other/signal-locks.c", bytes: Buffer.from("wrong file"), mode: 0o644 },
+      { path: `libc/${path}`, bytes, mode: 0o644 },
+    ])
+    const sourceSha256 = createHash("sha256").update(archive).digest("hex")
+    mkdirSync(join(f.root, "scripts"))
+    writeFileSync(
+      join(f.root, "scripts/wasi-libc.json"),
+      JSON.stringify({ ...JSON.parse(pinText), sourceSha256 }),
+    )
+    const fetch = async (url: string) => {
+      expect(url).toBe(pin.sourceUrl)
+      return new Response(new Uint8Array(archive))
+    }
+    expect(await readWasiLibcSource(f.root, path, {}, { fetch })).toEqual(bytes)
+    await expect(readWasiLibcSource(f.root, "signal-locks.c", {}, { fetch })).rejects.toThrow(
+      "has no signal-locks.c",
+    )
+    await expect(readWasiLibcSource(repo, path, {}, { fetch })).rejects.toThrow("SHA-256 mismatch")
+  } finally {
+    f.cleanup()
+  }
+})
 
 test("C++ fixtures record both release assets while C receipts retain only the C pin", () => {
   for (const target of ["wasm32-wasip1", "wasm32-wasip1-threads"] as const) {

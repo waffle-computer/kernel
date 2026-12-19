@@ -7,6 +7,7 @@ import {
   FORK_AT_PROGRAM_LIMIT,
   MemoryGuest,
   MemoryRequest,
+  REFUSED_EXEC,
   REFUSED_FORK,
   REFUSED_START,
 } from "./fixtures/memory-limit-protocol.js"
@@ -15,6 +16,10 @@ import { runtimeHostEntries } from "./runtime-host-entries.js"
 /** A hang cap only. */
 const HANG_CAP_MS = 60_000
 const RETRY_MS = 20
+const RACED_ROUNDS = 8
+/** Rounds after which both outcomes must have happened. Every round gives `exec` more of a lead. */
+const RACED_ROUNDS_CAP = 40
+const RACED_LEAD_MS = 10
 
 interface MemoryHog {
   readonly held: number
@@ -132,6 +137,66 @@ async function exercise(
   return hog.held
 }
 
+/** Every kind of caller of `exec`. The program it starts has a private memory. */
+const execCallers = [MemoryGuest.PRIVATE, MemoryGuest.MAIN_CALLS, MemoryGuest.SECOND_CALLS]
+
+/** A refused `exec` leaves the caller running, with all its threads, and works once there is room. */
+async function refusedExec(runtime: Runtime, path: MemoryGuest): Promise<number> {
+  const guest = new GuestSession(runtime, path)
+  await guest.expect(MemoryRequest.ANSWER, DONE, "on its start")
+  const hog = await takeMemories()
+  try {
+    for (const when of ["with no memory left", "a second time"]) {
+      await guest.expect(MemoryRequest.EXEC, REFUSED_EXEC, when)
+      await guest.expect(MemoryRequest.ANSWER, DONE, `after exec ${when}`)
+    }
+  } finally {
+    hog.release()
+  }
+  await guest.recovers(MemoryRequest.EXEC, REFUSED_EXEC)
+  await guest.finish()
+  return hog.held
+}
+
+/**
+ * Another Worker takes the page's last memories again and again while one process calls `exec`.
+ * Each `exec` starts the program or returns `ENOMEM`, and both must happen. The process never
+ * disappears in between.
+ */
+async function racedExec(runtime: Runtime): Promise<{ started: number; refused: number }> {
+  const guest = new GuestSession(runtime, MemoryGuest.PRIVATE)
+  await guest.expect(MemoryRequest.ANSWER, DONE, "on its start")
+  const counts = { started: 0, refused: 0 }
+  for (let round = 0; round < RACED_ROUNDS || !counts.started || !counts.refused; round++) {
+    if (round === RACED_ROUNDS_CAP)
+      throw new Error(`exec never had both outcomes: ${JSON.stringify(counts)}`)
+    await guest.recovers(MemoryRequest.EXEC, REFUSED_EXEC)
+    const asking = outcome(guest)
+    asking.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, round * RACED_LEAD_MS))
+    const taking = takeMemories()
+    let taken = false
+    void taking.catch(() => {}).then(() => (taken = true))
+    try {
+      counts[await asking]++
+      while (!taken) counts[await outcome(guest)]++
+    } finally {
+      const hog = await taking
+      hog.release()
+    }
+  }
+  await guest.recovers(MemoryRequest.EXEC, REFUSED_EXEC)
+  await guest.finish()
+  return counts
+}
+
+async function outcome(guest: GuestSession): Promise<"started" | "refused"> {
+  const answer = await guest.ask(MemoryRequest.EXEC)
+  if (answer === DONE) return "started"
+  if (answer === REFUSED_EXEC) return "refused"
+  throw new Error(`exec beside a Worker that takes memories: got ${answer}`)
+}
+
 /** Starts programs until the kernel refuses one, then lets the first of them `fork`. */
 async function atProgramLimit(runtime: Runtime): Promise<number> {
   const running: GuestSession[] = []
@@ -158,7 +223,7 @@ async function answers(guest: GuestSession, running: GuestSession[]): Promise<bo
   }
 }
 
-/** @browserEntry `fork` and `spawn` in a page whose WebAssembly memories are all taken. */
+/** @browserEntry `fork`, `spawn` and `exec` in a page whose WebAssembly memories are all taken. */
 export async function memoryLimitCases(guests: Readonly<Record<string, WafflifyResult>>) {
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
@@ -179,7 +244,10 @@ export async function memoryLimitCases(guests: Readonly<Record<string, WafflifyR
     const held: Record<string, number> = {}
     for (const refusal of refusals)
       held[`${refusal[0]} ${refusal[1]}`] = await exercise(runtime, refusal)
-    return { held, programs: await atProgramLimit(runtime) }
+    for (const path of execCallers)
+      held[`${path} ${MemoryRequest.EXEC}`] = await refusedExec(runtime, path)
+    const raced = await racedExec(runtime)
+    return { held, raced, programs: await atProgramLimit(runtime) }
   } finally {
     await runtime.dispose()
   }

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { wasiSjljCompileFlags, wasiSjljLinkFlags } from "../../../tools/program-build-tools.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
-import type { OwnedResult } from "../scripts/owned-command.ts"
+import type { CapturedResult } from "../tooling/libc/captured-command.ts"
 
 export interface SignalFixtureBuildContext {
   readonly repo: string
@@ -16,8 +16,8 @@ export interface SignalFixtureBuildContext {
   readonly s3TimersFixture: string
   readonly sigtimedwaitFixture: string
   readonly run: (command: string[], env?: NodeJS.ProcessEnv) => Promise<void>
-  readonly capture: (command: string[], cwd?: string, timeoutMs?: number) => Promise<OwnedResult>
-  readonly assertCompleted: (result: OwnedResult) => void
+  readonly capture: (command: string[], cwd?: string, timeoutMs?: number) => Promise<CapturedResult>
+  readonly assertCompleted: (result: CapturedResult) => void
 }
 
 // The signal guest links libc's signal calls; the abort guest calls abort alone, once as a

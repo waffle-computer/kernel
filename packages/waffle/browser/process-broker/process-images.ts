@@ -29,16 +29,15 @@ import {
 } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
-import { WorkerAdmissions } from "./worker-plan.js"
+import { ExecReservations } from "./exec/reservations.js"
+import { validateSharedMemoryLaunch, WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
 import { SocketLaneManager, type LaneProcess } from "./socket-lanes.js"
 import {
-  sharedMemoryModuleDeclaration,
   moduleMemoryDeclarations,
   type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
-import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost } from "./threads/launch.js"
 import {
@@ -84,6 +83,7 @@ import {
   revokeMainAttachmentsNow,
 } from "./threads/main-revocation.js"
 import type { ImageHost, ImageLaunch, RuntimeChild, ThreadImageRecord } from "./image-records.js"
+import { ThreadWorkerState } from "./threads/worker-record.js"
 import {
   type VfsIdentity as FilesystemIdentity,
   isVfsIdentityRevoked as isRevoked,
@@ -137,6 +137,7 @@ export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
   private readonly admissions: WorkerAdmissions
   private readonly main: MainImageLauncher
+  readonly execs: ExecReservations
   readonly unproven = new UnprovenWorkers()
   readonly #imageStops = new Map<number, Promise<void>>()
   readonly #threads = new PageThreads(
@@ -162,6 +163,7 @@ export class ProcessImages {
       | "reservations"
       | "memoryGroups"
       | "notificationWorker"
+      | "preview1Worker"
       | "observeOperations"
       | "processesPrivate"
       | "activateSocketRouter"
@@ -189,6 +191,7 @@ export class ProcessImages {
     this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
       options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
     )
+    this.execs = new ExecReservations(this.admissions, options, owners, host)
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
       mapped: (child) => {
@@ -747,19 +750,6 @@ export class ProcessImages {
       throw error
     }
   }
-  /** The default launcher has a complete plan at resolution. The successor transport
-   * claims this admission once, or the replacement releases it on every aborted path. */
-  reserveReplacement(pid: number, executable: string, resolved: ResolvedExecutable) {
-    if (resolved.kind !== "module" || !resolved.execution?.preview1) return
-    const transport = this.owners.transport.execSuccessor(pid)
-    if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    return this.admissions.reserve(
-      transport,
-      executable,
-      filesystemIdentity(transport).laneId,
-      resolved.module,
-    )
-  }
 
   private launchOwnedWorker<T extends RuntimeWorkerRequest>(
     context: ProcessContext,
@@ -812,7 +802,7 @@ export class ProcessImages {
       const posted = this.main.attach(child, options, admission)
       context.registerRevocation(() => child.output!.close())
       context.registerRevocation(() => revokeMainAttachmentsNow(child))
-      this.main.construct(child, options)
+      this.main.construct(child, options, admission.preloaded)
       this.host.watch()
       this.main.publish(
         child,
@@ -828,6 +818,7 @@ export class ProcessImages {
       )
     } catch (error) {
       child.group?.abort()
+      // Does nothing once a Worker can have the memory, as an exec's has before this launch.
       admission.ticket.abort()
       if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
       throw error
@@ -882,7 +873,9 @@ export class ProcessImages {
     if (
       !parent?.continuation ||
       current !== sourceImage ||
-      (entry && (thread?.startArg !== entry.startArg || thread.stopping)) ||
+      (entry &&
+        (thread?.startArg !== entry.startArg ||
+          thread.worker.state !== ThreadWorkerState.RUNNING)) ||
       Boolean(parent.sharedGuest) !== Boolean(threaded) ||
       parent.generation !== generation
     )
@@ -1056,7 +1049,9 @@ export class ProcessImages {
       data,
       main.sharedGuest!.launch!,
       selected,
-      !thread.sibling || isRevoked(thread.sibling) || thread.stopping !== undefined,
+      !thread.sibling ||
+        isRevoked(thread.sibling) ||
+        thread.worker.state !== ThreadWorkerState.RUNNING,
       thread.ownerImage,
     )
   }
@@ -1066,7 +1061,7 @@ export class ProcessImages {
       if (child.ownerImage === key) this.settlePorts(child)
       if (!child.sharedGuest) continue
       for (const thread of child.sharedGuest.threads.values())
-        if (thread.ownerImage === key) thread.workerImage.retireUnstarted()
+        if (thread.ownerImage === key) thread.worker.image.retireUnstarted()
     }
   }
   private childMessage<T extends RuntimeWorkerRequest>(
@@ -1231,9 +1226,7 @@ export class ProcessImages {
       if (!threads?.size)
         return (child.quiescence = this.options.filesystem.quiesce(child.filesystem))
       // The identity is already revoked. Quiescing it also detaches every sibling's port.
-      const settled = Array.from(threads.values(), ({ workerImage }) =>
-        workerImage.settleBootstrap(),
-      )
+      const settled = Array.from(threads.values(), ({ worker }) => worker.image.settleBootstrap())
       return (child.quiescence = Promise.all(settled).then(() =>
         this.options.filesystem.quiesce(child.filesystem),
       ))
@@ -1348,7 +1341,7 @@ export class ProcessImages {
     const child = this.children.get(pid)
     if (child?.workerImage?.acquired !== true || child.generation !== caller?.generation)
       return false
-    if (child.sharedGuest && !this.options.filesystem.detachLane) return false
+    if (child.sharedGuest && !this.options.filesystem.endLane) return false
     const record = this.options.table.get(pid)
     if (record?.processKind !== "process" || !this.currentChild(child)) return false
     if (child.stopped || child.stopping || child.failed || child.replacing) return false
@@ -1400,7 +1393,7 @@ export class ProcessImages {
       },
       stopSiblings: async () => {
         this.#threads.cancel(child)
-        if (!child.sharedGuest?.threads.size) return
+        if (!child.sharedGuest?.workers.size) return
         try {
           await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
         } finally {
@@ -1419,7 +1412,8 @@ export class ProcessImages {
     await this.terminateMain(child)
     if (!(await child.workerImage!.exitProof()))
       throw new Error("exec main Worker exit is unproven")
-    await this.options.filesystem.detachLane!(child.filesystem)
+    const unmapped = await this.options.filesystem.endLane!(child.filesystem)
+    unmapped()
     child.attachments!.detach(MAIN_THREAD, DetachWitness.STOPPED)
   }
 
@@ -1640,45 +1634,4 @@ export class ProcessImages {
       this.host.report(error)
     }
   }
-}
-
-/** A command root's own buffers: its process directory, exec transfer buffer and pipe registry. */
-function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
-  options: WorkerLaunchOptions<T>,
-): ReturnType<typeof sharedMemoryModuleDeclaration> {
-  const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
-  if (sharedMemory && options.memoryGroup) {
-    throw new Error("A shared-memory guest takes no memory group")
-  }
-  if (
-    sharedMemory &&
-    !sharedMemory.threaded &&
-    options[preview1Launch] !== true &&
-    "sharedMemory" in options.request &&
-    options.request.sharedMemory !== undefined
-  ) {
-    return undefined
-  }
-  if (sharedMemory) return sharedMemory
-  const moduleImports = WebAssembly.Module.imports(options.request.module)
-  if (
-    moduleImports.some(
-      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
-    )
-  ) {
-    throw new Error("Threaded Preview 1 requires validated source bytes")
-  }
-  if (
-    options[preview1Launch] === true &&
-    !options.memoryGroup &&
-    moduleImports.some(
-      (entry) =>
-        entry.kind === "memory" &&
-        entry.module === WasmImportModule.Env &&
-        entry.name === WASM_MEMORY_NAME,
-    )
-  ) {
-    throw new Error("Shared-memory Preview 1 requires validated source bytes")
-  }
-  return undefined
 }

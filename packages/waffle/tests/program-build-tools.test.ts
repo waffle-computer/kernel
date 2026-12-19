@@ -55,7 +55,7 @@ import {
   programOptimizationEnvironment, programOptimizationFlags, programOptimizationPolicy,
   parseWasiLibcPin, parseWasiTarget, findWasiSdk, resolveWasiSdk,
   createDeterministicTarGz, readDeterministicTarGz, readDeterministicTarGzEntries,
-  readUpstreamTarGzRootFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
+  readUpstreamTarGzFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
   releaseDownload, type ReleaseDownloadOptions,
   admittedMaximumPages, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
 } from "@waffle-os/runtime/tooling";
@@ -178,7 +178,7 @@ const tarEntry: TarEntry = { path: "fixture/guest", bytes, mode: 0o644 };
 const archive = createDeterministicTarGz([tarEntry]);
 const parsed: ParsedTarArchive = readDeterministicTarGzEntries(archive);
 assert.deepEqual(parsed.files, readDeterministicTarGz(archive));
-assert.deepEqual(readUpstreamTarGzRootFile(archive, "guest", "fixture"), Buffer.from(bytes));
+assert.deepEqual(readUpstreamTarGzFile(archive, "guest", "fixture"), Buffer.from(bytes));
 assertInternalRelativeSymlink("fixture/alias", "guest", "fixture");
 const download: ReleaseDownloadOptions = {
   expectedSha256: identity.sha256,

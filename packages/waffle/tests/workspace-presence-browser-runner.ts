@@ -18,6 +18,7 @@ import {
   snapshot,
   waitFor,
   waitForModule,
+  waitForReserve,
   waitForSettled,
   write,
 } from "./fixtures/presence-browser-pages.js"
@@ -318,6 +319,7 @@ async function verifyClearedSiteData(context: BrowserContext, origin: string): P
   await joinNamed(leader, name)
   await waitForSettled(leader, PresenceRole.Leader)
   await write(leader, "/old.txt", "old")
+  await waitForReserve(leader)
   await followBeforeClear(follower, leader, name)
   const cdp = await context.newCDPSession(leader)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
@@ -479,6 +481,7 @@ async function verifyClearedBusyLeader(context: BrowserContext, origin: string):
   await joinNamed(old, name)
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   await old.evaluate(
@@ -525,6 +528,7 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
   )
   await waitForSettled(old, PresenceRole.Leader)
   await write(old, "/old.txt", "old")
+  await waitForReserve(old)
   const cdp = await context.newCDPSession(old)
   await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" })
   const busy = (page: Page, totalMs: number, taskMs: number) =>
@@ -551,6 +555,8 @@ async function verifyClearedStalledWait(context: BrowserContext, origin: string)
     ({ starts, answers }) => starts > 0 || answers >= waiting.answers + 2,
     "the new page hears the old one again",
   )
+  const { state } = await snapshot(old)
+  assert(state.role === PresenceRole.Leader, `The old page let go of its files: ${state.role}`)
   assert(after.starts === 0, `A stalled page started beside an old one: ${JSON.stringify(after)}`)
   await closeWithinLimit(old)
   await waitForSettled(next, PresenceRole.Leader)

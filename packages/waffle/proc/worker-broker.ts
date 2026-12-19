@@ -574,7 +574,7 @@ export class WorkerProcessBroker {
       return (await this.ready()).withdrawReplacement(sender.pid)
     if (message.operation === ProcOperation.EXEC_ABANDON) {
       const call = execCall(caller, message.call)
-      if (call !== undefined) (await this.ready()).releaseKeptDownload(sender.pid, call)
+      if (call !== undefined) (await this.ready()).releaseExecCall(sender.pid, call)
       return
     }
     this.accesses.cancelCancelled(sender.pid, workerProcessDirectoryId(sender), sender.generation)

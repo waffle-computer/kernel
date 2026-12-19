@@ -80,7 +80,7 @@ const PROC_READ_MS = 3000
 /** The browser's process listing, or a note saying why there is none. It never blocks the kill. */
 async function processListing(
   processes: BrowserProcessTree,
-  pids: number[],
+  pids: readonly number[],
   signal?: AbortSignal,
 ): Promise<string> {
   const cancelled = "process listing skipped: teardown was cancelled"
@@ -174,11 +174,25 @@ async function killStragglers(
   }
 }
 
+/** Fails teardown with the processes SIGKILL did not end and what they were doing. */
+async function outlivedKill(
+  processes: BrowserProcessTree,
+  left: readonly number[],
+  unsettled: Error,
+  signal: AbortSignal | undefined,
+): Promise<never> {
+  const listing = await processListing(processes, left, signal)
+  throw new Error(`Process browser processes outlived SIGKILL: ${left.join(", ")}\n${listing}`, {
+    cause: unsettled,
+  })
+}
+
 /** Waits for every signalled process, and anything else left in the group, to disappear. */
 async function confirmKilled(
   processes: BrowserProcessTree,
   first: Signalled,
   unsettled: Error,
+  signal?: AbortSignal,
 ): Promise<readonly number[]> {
   const rounds = [first]
   const deadline = performance.now() + KILL_CONFIRM_MS
@@ -191,9 +205,7 @@ async function confirmKilled(
   try {
     for (let left = await remaining(); left.length; left = await remaining()) {
       if (performance.now() >= deadline)
-        throw new Error(`Process browser processes outlived SIGKILL: ${left.join(", ")}`, {
-          cause: unsettled,
-        })
+        return await outlivedKill(processes, left, unsettled, signal)
       await Bun.sleep(25)
       const round = await killStragglers(processes, unsettled)
       const signalled = new Set(rounds.flatMap((held) => held.pids))
@@ -399,7 +411,7 @@ async function orphansFailed(
   const ended = signal?.aborted
     ? `Process browser orphan wait was cancelled before its ${phase} ended`
     : timedOut
-  const listing = await processListing(processes, Array.from(running), signal)
+  const listing = await processListing(processes, running, signal)
   throw new Error(
     `${ended}: ${unproven.message}; still running: ${running.join(", ") || "none"}\n${listing}`,
     { cause: unsettled },
@@ -430,7 +442,7 @@ async function killUnsettledBrowser(
   console.error(`${unsettled.message}; its processes:\n${await processListing(processes, members)}`)
   const first = await killBrowser(processes, unsettled)
   if (first instanceof UnprovenGroupError) return awaitOrphans(processes, first, unsettled, orphans)
-  const killed = await confirmKilled(processes, first, unsettled)
+  const killed = await confirmKilled(processes, first, unsettled, orphans.signal)
   const stopped = killed.length ? killed.join(", ") : "nothing; they exited during the listing"
   console.error(`Process browser resource closure recovered: SIGKILL stopped ${stopped}`)
 }

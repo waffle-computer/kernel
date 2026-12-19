@@ -25,12 +25,18 @@ export function check(value: unknown, label: string): asserts value {
   if (!value) throw new Error(label)
 }
 
-export function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
+export function deadline<T>(
+  promise: Promise<T>,
+  label: string | (() => string),
+  limitMs = HANG_CAP_MS,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout>
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(label)), HANG_CAP_MS)
+      timer = setTimeout(() => {
+        reject(new Error(typeof label === "string" ? label : label()))
+      }, limitMs)
     }),
   ]).finally(() => clearTimeout(timer))
 }

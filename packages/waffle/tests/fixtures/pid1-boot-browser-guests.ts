@@ -4,6 +4,7 @@ import { EINVAL, ENOSYS } from "../../core/control/errno.ts"
 import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../../browser/net/socket-lane-layout.js"
 import { SigchldCode } from "../../proc/directory/admission.js"
 import { Signal, WaitIdOptions, WaitIdType } from "../../proc/types.js"
+import { consoleWriterWat, Ending, QUEUE } from "./console-writer.js"
 
 const ENCODER = new TextEncoder()
 const FD_ROOT = 3
@@ -14,6 +15,7 @@ export const BOOT_GUEST_PATHS = Object.freeze({
   initLifecycle: "/sbin/init-lifecycle",
   initHalt: "/sbin/init-halt",
   initCrash: "/sbin/init-crash",
+  initConsoleOutput: "/sbin/init-console-output",
   initLocalCreds: "/sbin/init-local-creds",
   initLocalCredsNext: "/sbin/init-local-creds-next",
   localCredsChild: "/bin/local-creds-child",
@@ -428,6 +430,7 @@ export async function compilePid1BootBrowserGuests(): Promise<BootBrowserGuests>
     [BOOT_GUEST_PATHS.initLifecycle]: initLifecycleWat(),
     [BOOT_GUEST_PATHS.initHalt]: initHaltWat(),
     [BOOT_GUEST_PATHS.initCrash]: initCrashWat(),
+    [BOOT_GUEST_PATHS.initConsoleOutput]: consoleWriterWat(QUEUE, Ending.EXIT),
     ...localCredsGuests(),
     [BOOT_GUEST_PATHS.midparent]: midparentWat(),
     [BOOT_GUEST_PATHS.orphan]: orphanWat(),

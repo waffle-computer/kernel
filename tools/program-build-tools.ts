@@ -101,7 +101,7 @@ export {
   createDeterministicTarGz,
   readDeterministicTarGz,
   readDeterministicTarGzEntries,
-  readUpstreamTarGzRootFile,
+  readUpstreamTarGzFile,
   assertInternalRelativeSymlink,
   type ParsedTarArchive,
   type TarEntry,
