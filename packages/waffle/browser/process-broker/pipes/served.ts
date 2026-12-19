@@ -1,6 +1,6 @@
-import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
-import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
-import { NoticeWaits, type NoticeWaitsHost } from "./notice-waits.js"
+import type { PipeReservation, PipeSharedHandle } from "../../../proc/pipes.js"
+import type { WorkerPipeBroker } from "../../../proc/worker-pipes.js"
+import { NoticeWaits, type NoticeWaitsHost } from "../notice-waits.js"
 
 /**
  * The page's pipes, served to the fs kernel by id. A Worker-created pipe reaches the page as a
@@ -27,15 +27,26 @@ export class ServedPipes {
   async sharedHandle(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined> {
     const rootPid = this.host.rootOf(installer)
     if (!this.pipes.sharedHandle(pipeId)) await this.#notices.until(pipeId, rootPid)
-    if (this.#foreign(pipeId, rootPid)) return undefined
-    return this.pipes.sharedHandle(pipeId)
+    return this.#served(pipeId, rootPid)
   }
 
-  /** Release the reference `reservation` names on a pipe `sharedHandle` would serve. */
+  /**
+   * Release the reference `reservation` names on a pipe `sharedHandle` would serve. It looks the
+   * pipe up and releases it in one turn: once the pipe retires, its buffer may serve another one.
+   * The release does not count as a mapping by the kernel, which never sees the buffer here.
+   */
   async release(reservation: PipeReservation, installer: number): Promise<true | undefined> {
-    if (!(await this.sharedHandle(reservation.pipeId, installer))) return undefined
+    const { pipeId } = reservation
+    const rootPid = this.host.rootOf(installer)
+    if (!this.pipes.sharedHandle(pipeId)) await this.#notices.until(pipeId, rootPid)
+    if (!this.#served(pipeId, rootPid)) return undefined
     this.pipes.release(reservation)
     return true
+  }
+
+  /** Pipe `pipeId` as it is now, for an installer of root `rootPid`. */
+  #served(pipeId: string, rootPid: number | undefined): PipeSharedHandle | undefined {
+    return this.#foreign(pipeId, rootPid) ? undefined : this.pipes.sharedHandle(pipeId)
   }
 
   /**

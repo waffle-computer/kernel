@@ -2,9 +2,15 @@ import { createWiredSupervisor, isolatedRealm } from "./support/owned-supervisor
 import { expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { reserveDirectoryProcess } from "../proc/directory.js"
-import { EXEC_ACCESS_CELL, EXEC_ACCESS_COMPLETION_BYTES, ExecAccessState } from "../proc/exec.js"
+import {
+  EXEC_ACCESS_CELL,
+  EXEC_ACCESS_COMPLETION_BYTES,
+  ExecAccessState,
+  readExecCompletion,
+} from "../proc/exec.js"
 import { MAX_ACTIVE_EXEC_ACCESS } from "../proc/exec-access.js"
 import { ProcessErrno } from "../proc/types.js"
+import { ENOENT } from "../core/control/errno.js"
 import { Errno } from "../vfs/errno.js"
 import type { ExecutableCwdContext } from "../vfs/types.js"
 import type { WorkerProcessMessage, WorkerProcessTransport } from "../proc/worker-client.js"
@@ -407,6 +413,30 @@ test("WorkerProcessClient reuses its 8-byte SAB after DONE and allocates a fresh
   }
 })
 
+test("a query made before the last one read its answer gets its own cell", async () => {
+  const f = createFixture()
+  try {
+    // A signal handler asks while the query it interrupted has an answer it did not read yet.
+    const outer = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
+    await f.deliver()
+    const inner = f.client.requestExecAccess(f.client.pid, "missing", "/bin")
+    await f.deliver()
+    expect(inner.poll()).toBe(-ENOENT)
+    expect(outer.poll()).toBe(0)
+
+    // The other way round, and with an outer query that is given up instead of read.
+    const refused = f.client.requestExecAccess(f.client.pid, "missing", "/bin")
+    await f.deliver()
+    const found = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
+    expect(refused.cancel()).toBe(-ENOENT)
+    await f.deliver()
+    expect(found.poll()).toBe(0)
+    expect(refused.poll()).toBe(-ENOENT)
+  } finally {
+    f.close()
+  }
+})
+
 test("per-pid in-flight cap counts settling cancelled queries and returns -EAGAIN with wake when full", async () => {
   const f = createFixture()
   const deferred = f.defer()
@@ -662,13 +692,12 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     if (execMsg.operation !== "exec") throw new Error("expected exec message")
     const wakeBeforeReplace = Atomics.load(childClient.wake, 0)
     await f.broker.handle(execMsg, childPid)
-    const execWords = new Int32Array(execCompletion)
     await stopFence.entered
     const row = workerProcessState(childTransport)
     expect(controlLoad(row.imageAdmission)).toBe(-1)
     expect(controlLoad(row.execCommitted)).toBe(0)
     expect(f.launchedGenerations()).toBe(1)
-    expect(Atomics.load(execWords, 0)).toBe(0)
+    expect(readExecCompletion(execCompletion)).toBeNull()
     // Before stopImage releases (and before install()'s revoke runs), both the direct supervisor
     // query and every uncancelled transport ticket must already settle to -ESRCH (never -EIO).
     expect(await directQuery).toBe(-ProcessErrno.SRCH)
@@ -680,7 +709,7 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     await f.successorReady
     expect(controlLoad(row.imageAdmission)).toBe(2)
     expect(f.launchedGenerations()).toBe(2)
-    expect(Atomics.load(execWords, 0)).toBe(0)
+    expect(readExecCompletion(execCompletion)).toBeNull()
     expect(Atomics.load(childClient.wake, 0)).toBeGreaterThan(wakeBeforeReplace)
     for (let i = 2; i < oldCount; i++) {
       expect(oldTickets[i]!.poll()).toBe(-ProcessErrno.SRCH)

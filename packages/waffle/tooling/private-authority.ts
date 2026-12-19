@@ -138,6 +138,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Page-owned supervisor helpers, not imported by the guest bootstrap.",
   "proc/supervisor/join-started.ts":
     "Page-owned fence joining for the broker and retirement, not imported by the guest bootstrap.",
+  "proc/supervisor/kept-downloads.ts":
+    "Page-owned downloads of withdrawn execs, not imported by the guest bootstrap.",
   "proc/supervisor/retirement.ts": "Page-owned exit confirmation and physical consumer retirement.",
   "proc/supervisor/spawn-finalizer.ts":
     "Page-owned one-shot spawn finalizer state machine, not imported by the guest bootstrap.",
@@ -247,6 +249,7 @@ export const enforcedModules = [
   "proc/abi.ts",
   "proc/abi/epoll.ts",
   "proc/abi/event-streams.ts",
+  "proc/abi/exec-wait.ts",
   "proc/abi/host-error.ts",
   "proc/abi/poll.ts",
   "proc/abi/ppoll.ts",
@@ -285,7 +288,11 @@ export const enforcedModules = [
   "proc/pipe/control.ts",
   "proc/pipe/cursor-word.ts",
   "proc/pipe/delivery.ts",
+  "proc/pipe/epoll.ts",
+  "proc/pipe/handles.ts",
+  "proc/pipe/own-buffers.ts",
   "proc/pipe/registry.ts",
+  "proc/pipe/reuse.ts",
   "proc/pipe/ring.ts",
   "proc/pipe/ring-list.ts",
   "proc/pipe/shared-pipe.ts",
@@ -303,6 +310,7 @@ export const enforcedModules = [
   "proc/owner/lane.ts",
   "proc/client/fork.ts",
   "proc/client/completion.ts",
+  "proc/client/exec-access.ts",
   "proc/owner/client-lane.ts",
   "proc/owner/request-codec.ts",
   "proc/owner/timer-codec.ts",

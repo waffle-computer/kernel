@@ -25,7 +25,8 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
 
 - `lint` runs pinned Oxlint correctness rules, unused bindings/parameters, strict
   equality, constant bindings, duplicate imports and import cycles across authored
-  JS/TS, including tests, workers, tooling and site scripts. Warnings and stale
+  JS/TS, including tests, workers, tooling and site scripts. `packages/waffle-relay/src` has its
+  own `lint` script with the same rules, which `quality` also runs. Warnings and stale
   suppression comments fail the command. Unqualified browser-global `name` references
   are forbidden so a misspelled local parameter cannot silently read a worker/window name.
   Shipped code may not call `releaseLock()` on a stream reader: in WebKit a garbage collection

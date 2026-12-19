@@ -4,6 +4,7 @@ import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-wo
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
+  ensureStorageRoot,
   OpfsIoKind,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
@@ -59,10 +60,10 @@ function holdFirstRefusal() {
 /**
  * Refuse `removal` with a held file, then free the file and clear every storage type before the
  * removal tries again. In Chromium a removal that is not refused, through a handle from before the
- * clear, breaks the site's OPFS until the browser restarts, so a page opened afterwards must still
- * be able to use it. While the file is held the removal is refused and breaks nothing, so it must
- * be free before the clear. Engines whose runner cannot clear check that the removal just waits
- * the handle out.
+ * clear, breaks the site's OPFS until the site is cleared again, so a page opened afterwards must
+ * still be able to use it. While the file is held the removal is refused and breaks nothing, so it
+ * must be free before the clear. Engines whose runner cannot clear check that the removal just
+ * waits the handle out.
  */
 async function clearWhileWaiting(volume: string, removal: WaitingRemoval): Promise<void> {
   const release = await within(holdOpfsFile(volume, removal.held), STEP_CAP_MS, "Holding the file")
@@ -89,8 +90,7 @@ async function clearWhileWaiting(volume: string, removal: WaitingRemoval): Promi
 }
 
 async function createVolumeFile(volume: string, file: string): Promise<void> {
-  const root = await navigator.storage.getDirectory()
-  const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  const disks = await (await ensureStorageRoot("OPFS test storage")).openDisks(true)
   const dir = await disks.getDirectoryHandle(volume, { create: true })
   await dir.getFileHandle(file, { create: true })
 }

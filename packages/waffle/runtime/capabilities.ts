@@ -89,6 +89,8 @@ export type RuntimeSupervisor = Omit<
   | "rootConsumersRetired"
   | "stageReplacement"
   | "beginReplacement"
+  | "withdrawReplacement"
+  | "releaseKeptDownload"
   | "admitPresetRecord"
   | "finalizePresetRecord"
   | "completeDisposedNoWorkerRetirement"

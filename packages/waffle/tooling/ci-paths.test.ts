@@ -3050,6 +3050,7 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "packages/waffle/tests/node-host/cases.ts",
     "packages/waffle/tests/fixtures/libc-pipe-fstat.c",
     "packages/waffle/tests/fixtures/libc-pipe-fstat.expected",
+    "packages/waffle/tests/linux-parity-devpts.ts",
     "packages/waffle/tests/linux-parity-libc-build.ts",
     "packages/waffle/tests/linux-parity-libc.test.ts",
     "packages/waffle/tests/linux-parity-libc-browser-runner.ts",

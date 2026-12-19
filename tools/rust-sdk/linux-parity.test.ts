@@ -10,6 +10,7 @@ import {
   rustParityExpected,
   type RustParityMode,
 } from "../../packages/waffle/tests/linux-parity-libc-build.ts"
+import { expectedOnThisHost } from "../../packages/waffle/tests/linux-parity-devpts.ts"
 import { POPEN_SHELL } from "../../packages/waffle/tests/popen-libc-build.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
@@ -42,7 +43,7 @@ async function checkNative(directory: string, signal: AbortSignal) {
     }).result
     expect(result.stderr).toBe("")
     expect(result.exitCode).toBe(0)
-    expect(result.stdout).toBe(rustParityExpected(mode))
+    expect(result.stdout).toBe(expectedOnThisHost(rustParityExpected(mode)))
   }
 }
 

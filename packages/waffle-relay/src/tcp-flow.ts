@@ -141,12 +141,7 @@ class FrameWriter {
   }
   private async write(frame: TcpFrame, handoff: () => void): Promise<void> {
     this.inFlight = frame.kind
-    this.encodedBytes =
-      frame.kind === "data"
-        ? frame.bytes.length + (this.transport.kind === "webtransport" ? 5 : 1)
-        : frame.kind === "credit"
-          ? 5
-          : 1
+    this.encodedBytes = encodedLength(frame, this.transport.kind)
     try {
       await this.transport.write(frame, handoff)
     } finally {
@@ -155,6 +150,11 @@ class FrameWriter {
       this.changed()
     }
   }
+}
+function encodedLength(frame: TcpFrame, transport: FrameTransport["kind"]): number {
+  if (frame.kind === "credit") return 5
+  if (frame.kind === "fin") return 1
+  return frame.bytes.length + (transport === "webtransport" ? 5 : 1)
 }
 export class TcpFlow {
   readonly state: TcpState
