@@ -855,6 +855,8 @@ export interface FileLockConflict {
 }
 
 export interface LockWaitControl {
+  /** Run pending handlers once the interrupted open has released its VFS lane. */
+  signalsEndDownload?(): boolean
   /** Checks for fatal signals / process termination before sleeping; throws ExecutionUnwind if fatal. */
   checkActive?(): void
   /** Fatal-only check (never parks on job stop); used while a lock RPC is live on the lane. */

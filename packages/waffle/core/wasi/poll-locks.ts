@@ -14,6 +14,7 @@ import {
   RestartClass,
   RestartError,
   runInterruptibleImport,
+  signalsEndDownload,
   type InterruptibleImportOptions,
 } from "../control/signal-restart.js"
 import { PollEvent } from "./poll-event.js"
@@ -207,6 +208,9 @@ export function wasiWaitControl(opts: WasiOptions): LockWaitControl | undefined 
   )
     return undefined
   return {
+    ...(opts.signalDispatcher
+      ? { signalsEndDownload: () => signalsEndDownload(opts.signalDispatcher!) }
+      : {}),
     checkActive: opts.checkActive,
     ...(opts.checkFatal ? { checkFatal: opts.checkFatal } : {}),
     ...(opts.isJobStopped ? { isJobStopped: opts.isJobStopped } : {}),
