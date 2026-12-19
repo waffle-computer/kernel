@@ -105,6 +105,10 @@ class RelayedPipe implements Stream {
     if (slot) return this.relay.readiness(slot)
     return { readable: false, writable: false, hangup: false, error: EBADF }
   }
+  unreadBytes(): number {
+    const slot = this.slot()
+    return slot ? this.relay.unreadBytes(slot) : -EBADF
+  }
   private block(transfer: (slot: RelaySlot) => number | undefined): number {
     for (;;) {
       const observed = atomicsLoad(this.wait.wake, 0)

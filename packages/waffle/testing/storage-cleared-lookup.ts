@@ -28,7 +28,7 @@ type BeforeCall = (directory: string, name?: string) => Promise<void> | undefine
 /** Have `before` run ahead of every lookup and listing this Worker makes, until the result is called. */
 function interceptLookups(before: BeforeCall): () => void {
   const prototype = FileSystemDirectoryHandle.prototype
-  const { entries, getDirectoryHandle, getFileHandle } = prototype
+  const { getDirectoryHandle, getFileHandle, values } = prototype
   prototype.getDirectoryHandle = async function (name, options) {
     if (!options?.create) await before(this.name, name)
     return getDirectoryHandle.call(this, name, options)
@@ -37,11 +37,11 @@ function interceptLookups(before: BeforeCall): () => void {
     if (!options?.create) await before(this.name, name)
     return getFileHandle.call(this, name, options)
   }
-  prototype.entries = async function* (this: FileSystemDirectoryHandle) {
+  prototype.values = async function* (this: FileSystemDirectoryHandle) {
     await before(this.name)
-    yield* entries.call(this)
-  } as unknown as typeof entries
-  return () => Object.assign(prototype, { entries, getDirectoryHandle, getFileHandle })
+    yield* values.call(this)
+  } as unknown as typeof values
+  return () => Object.assign(prototype, { getDirectoryHandle, getFileHandle, values })
 }
 
 /** Hold the call number `nth` that `matches`. */

@@ -30,6 +30,12 @@ export const RIGHT_PATH_REMOVE_DIRECTORY = 0x200_0000n
 export const RIGHT_PATH_UNLINK_FILE = 0x400_0000n
 export const RIGHT_POLL_FD_READWRITE = 0x800_0000n
 
+/**
+ * Any one of these lets a descriptor count a pipe's unread bytes: Linux's `pipe_ioctl` answers on
+ * either end, whatever the descriptor may do with it.
+ */
+export const RIGHTS_PIPE_UNREAD = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_POLL_FD_READWRITE
+
 export const RIGHT_SOCK_SHUTDOWN = 0x1000_0000n
 
 export const RIGHT_SOCK_ACCEPT = 0x2000_0000n
