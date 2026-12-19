@@ -17,12 +17,13 @@ import {
   pipePause,
   sharedArrayBufferByteLength,
   typedArrayCopy,
+  typedArrayFill,
   typedArrayLength,
   rethrowStackExhaustion,
 } from "../intrinsics.ts"
-import type { PipeEndpointHandle, PipeOptions } from "../pipes.js"
+import type { PipeEndpointHandle, PipeOptions, PipeSharedHandle } from "./handles.js"
 import { PipeDirection } from "../../core/slot-kind.js"
-import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs } from "./control.js"
+import { NO_DEMAND, PipeErrno, RING_UNOWNED, RingRefs, allocatePipeBuffer } from "./control.js"
 import {
   ALLOCATED,
   HIGH,
@@ -36,15 +37,17 @@ import {
   splitWord,
   stopped,
 } from "./cursor-word.js"
+import { BUFFER_USE_AT } from "./reuse.js"
 import { CELL_INDEX, CELL_TAG_SHIFT, CellWord, type PipePublicationRegistry } from "./registry.js"
 
 // Pipe control words (0-23), write sequence (24), source selection (32), relay handoff
-// generation (40), layout word (44), writer mask (48) and padding for 64-bit ring alignment.
+// generation (40), layout word (44), writer mask (48) and which pipe the buffer serves
+// (52, see reuse.ts).
 export const WRITER_MASK_AT = 48
 export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 7
+const PIPE_LAYOUT_VERSION = 8
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
 export const RING_HEADER = 56
@@ -161,8 +164,9 @@ export interface PipeLayout {
   recordPool: PoolLayout
   bytes: number
 }
+export type PipeLimits = Pick<PipeSharedHandle, "capacity" | "maxWriters" | "maxReaders">
 /** Deterministic layout from the handle's capacity and slot counts. */
-export function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): PipeLayout {
+function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): PipeLayout {
   const pageBytes = mathMin(PAGE_LIMIT, capacity),
     pages = capacity / pageBytes
   const recordPage = mathMin(RECORD_PAGE_LIMIT, records(capacity)),
@@ -186,13 +190,56 @@ export function pipeLayout(capacity: number, maxWriters: number, maxReaders: num
   const bytes = bytePool.base + bytePool.ids * pageBytes
   return { pageBytes, pages, recordPage, recordPages, ringBytes, bytePool, recordPool, bytes }
 }
+/** A new buffer for one pipe with these limits. */
+export function newPipeBuffer(
+  { capacity, maxWriters, maxReaders }: PipeLimits,
+  allocate: (length: number) => SharedArrayBuffer = allocatePipeBuffer,
+): SharedArrayBuffer {
+  const buffer = allocate(pipeLayout(capacity, maxWriters, maxReaders).bytes)
+  stampPipeLayout(buffer)
+  return buffer
+}
 /** Mark a new pipe buffer with this runtime's layout. */
-export function stampPipeLayout(buffer: SharedArrayBuffer): void {
+function stampPipeLayout(buffer: SharedArrayBuffer): void {
   atomicsStore(
     new Int32ArrayConstructor(buffer, LAYOUT_AT, 1),
     0,
     LAYOUT_MAGIC | PIPE_LAYOUT_VERSION,
   )
+}
+/**
+ * Make a returned buffer look new, apart from its ring incarnations: each moves past the last pipe's,
+ * so an endpoint of that pipe is refused as one of a reclaimed slot is. Nothing can still run on the
+ * old pipe, so sections a killed program left open do not count. The data pages keep their bytes,
+ * which no ring maps. False, with nothing changed, once a ring has no incarnation left.
+ */
+export function resetPipeBuffer(
+  buffer: SharedArrayBuffer,
+  { capacity, maxWriters, maxReaders }: PipeLimits,
+): boolean {
+  const layout = pipeLayout(capacity, maxWriters, maxReaders)
+  const rings = maxWriters + maxReaders
+  const epoch = (ring: number): BigInt64Array =>
+    new BigInt64ArrayConstructor(buffer, HEADER + ring * layout.ringBytes + RING_EPOCH_AT, 1)
+  for (let ring = 0; ring < rings; ring++)
+    if (incarnationOf(low(atomicsLoad(epoch(ring), 0))) === LAST_INCARNATION) return false
+  for (let ring = 0; ring < rings; ring++) {
+    const word = epoch(ring)
+    const next = incarnationOf(low(atomicsLoad(word, 0))) + 1
+    atomicsStore(word, 0, pack(next << INCARNATION_SHIFT, 0))
+  }
+  clearBytes(buffer, 0, LAYOUT_AT)
+  clearBytes(buffer, WRITER_MASK_AT, BUFFER_USE_AT)
+  for (let ring = 0; ring < rings; ring++) {
+    const at = HEADER + ring * layout.ringBytes
+    clearBytes(buffer, at, at + RING_EPOCH_AT)
+    clearBytes(buffer, at + RING_HEADER, at + layout.ringBytes)
+  }
+  clearBytes(buffer, HEADER + rings * layout.ringBytes, layout.recordPool.base)
+  return true
+}
+function clearBytes(buffer: SharedArrayBuffer, from: number, to: number): void {
+  typedArrayFill(new Uint8ArrayConstructor(buffer, from, to - from), 0)
 }
 /** Refuse a pipe buffer another runtime build laid out: a host and a prebundled worker that
  * pin different Waffle versions would otherwise read each other's words as the wrong fields. */

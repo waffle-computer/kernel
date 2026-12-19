@@ -189,8 +189,10 @@ export interface ProcessReplacement {
   resolution: (typeof ResolutionPhase)[keyof typeof ResolutionPhase]
   /** The guest's call this exec is an attempt of. */
   readonly call?: string
-  /** Let the resolution outlive this replacement. Returns its release, unless it has settled. */
-  keepDownload(): (() => void) | undefined
+  /** Let the resolution outlive this replacement. False if it has settled. */
+  keepDownload(): boolean
+  /** End a resolution that `keepDownload` let go on. */
+  releaseDownload(): void
   install(successor: ProcessImage): boolean
   discard(): Promise<void>
   cancel(error?: unknown): Promise<void>

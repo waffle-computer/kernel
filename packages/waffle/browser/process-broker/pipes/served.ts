@@ -1,6 +1,6 @@
-import type { PipeSharedHandle } from "../../proc/pipes.js"
-import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
-import { NoticeWaits, type NoticeWaitsHost } from "./notice-waits.js"
+import type { PipeSharedHandle } from "../../../proc/pipes.js"
+import type { WorkerPipeBroker } from "../../../proc/worker-pipes.js"
+import { NoticeWaits, type NoticeWaitsHost } from "../notice-waits.js"
 
 /**
  * The page's pipes, served to the fs kernel by id. A Worker-created pipe reaches the page as a

@@ -6,14 +6,15 @@ import {
 import type { PipeNoticeDisposition } from "../../proc/owner/service.js"
 import { ProcessErrno, ProcessError } from "../../proc/types.js"
 
-/** Only an engine that drops posted port messages reaches this; no protocol step waits on it. */
+/** Only an engine that drops posted port messages, or a Worker that died, reaches this. */
 const ATTACHMENT_LOSS_MS = 60_000
 
 /**
  * How long a stopping image's counted messages may take to arrive before its Worker is
  * terminated. Firefox discards port messages a Worker posted just before terminate(), so a
  * fenced stop waits for what the image counted. Firefox delivers them with a p99 near 3 ms
- * (max 3.6 ms over 600 runs); Chromium's worst p99 is 17 ms while the image spins.
+ * (max 3.6 ms over 600 runs); Chromium's worst p99 is 17 ms while the image spins. A busy page
+ * can take longer, so a stop that leaves the process running waits on, up to `ATTACHMENT_LOSS_MS`.
  */
 export const ATTACHMENT_DRAIN_MS = 50
 
@@ -65,7 +66,7 @@ interface DrainTarget {
 interface Drain {
   readonly target: DrainTarget
   readonly done: () => void
-  readonly timer: ReturnType<typeof setTimeout>
+  timer: ReturnType<typeof setTimeout>
 }
 
 interface Join {
@@ -106,6 +107,10 @@ export class AttachmentJoins {
 
   get size(): number {
     return this.joins.size
+  }
+
+  private get lossMs(): number {
+    return this.host.lossMs ?? ATTACHMENT_LOSS_MS
   }
 
   has(key: number): boolean {
@@ -342,7 +347,10 @@ export class AttachmentJoins {
       this.release(join)
       return
     }
-    join.deadline ??= setTimeout(() => this.lost(join), this.host.lossMs ?? ATTACHMENT_LOSS_MS)
+    // The second timer lets a page that was suspended handle the messages that came meanwhile.
+    join.deadline ??= setTimeout(() => {
+      join.deadline = setTimeout(() => this.lost(join), ATTACHMENT_DRAIN_MS)
+    }, this.lossMs)
   }
 
   private lost(join: Join): void {
@@ -375,20 +383,30 @@ export class AttachmentJoins {
 
   /**
    * A stopping image's Worker is about to be terminated, and the image can no longer have a
-   * request admitted. Waits at most `capMs` for the attachments and pipe notices it had
-   * counted so far; nothing it counts later is waited for. Returns undefined, with no wait and
-   * no timer, when nothing counted is missing or `capMs` is 0. Call `terminated` after the
-   * Worker ends.
+   * request admitted. Waits for the attachments and pipe notices it had counted so far; nothing it
+   * counts later is waited for. The wait lasts at most `capMs`, or, while `processRuns` still
+   * answers true, until the loss backstop: the rest of the process may use a pipe the image made,
+   * and a message that is only late must reach it. A page that was suspended can find the backstop
+   * passed before it handles the messages that came meanwhile, so one more round follows. Returns
+   * undefined, with no wait and no timer, when nothing counted is missing or `capMs` is 0. Call
+   * `terminated` after the Worker ends.
    */
-  drain(key: number, capMs: number): Promise<void> | undefined {
+  drain(key: number, capMs: number, processRuns = () => false): Promise<void> | undefined {
     const join = this.joins.get(key)
     if (!join || capMs <= 0) return undefined
     const target = this.counted(join)
     if (arrived(join, target)) return undefined
     this.endDrain(join)
     const { promise, resolve } = Promise.withResolvers<void>()
-    const timer = setTimeout(() => this.endDrain(join), capMs)
-    join.drain = { target, done: resolve, timer }
+    const lostAt = performance.now() + this.lossMs
+    let lastRound = false
+    const expire = () => {
+      if (lastRound || !this.answers(processRuns)) return this.endDrain(join)
+      lastRound = performance.now() >= lostAt
+      drain.timer = setTimeout(expire, capMs)
+    }
+    const drain: Drain = { target, done: resolve, timer: setTimeout(expire, capMs) }
+    join.drain = drain
     return promise
   }
 
@@ -409,6 +427,16 @@ export class AttachmentJoins {
       waiting.reject(lost())
     }
     this.settle(join)
+  }
+
+  /** Only the timer that asks this bounds the drain, so an error has to end the wait too. */
+  private answers(processRuns: () => boolean): boolean {
+    try {
+      return processRuns()
+    } catch (error) {
+      this.host.report(error)
+      return false
+    }
   }
 
   /** What the image has counted so far: posted attachments and pipe notices. */

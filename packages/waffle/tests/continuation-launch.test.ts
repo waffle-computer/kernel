@@ -11,6 +11,7 @@ import {
 import type { ImageHost } from "../browser/process-broker/image-records.js"
 import { ProcessImages } from "../browser/process-broker/process-images.js"
 import { ProcessOwnerHost } from "../browser/process-broker/process-owner.js"
+import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import type { RootDirectories } from "../browser/process-broker/root-directories.js"
 import type { SenderAdmission } from "../browser/process-broker/sender-admission.js"
 import type { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
@@ -383,6 +384,7 @@ async function runRestoreControlCase(mode: ControlFault) {
       transport,
       workers: new ReadyWorkerPool(),
       pipes,
+      pipeReturns: new PipeReturns(),
       rootDirectories: {} as RootDirectories,
       sharedGuests: new SharedMemoryHost(reservations, () => {}, {
         set: setTimeout,

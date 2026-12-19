@@ -6,11 +6,12 @@ import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import { UnprovenWorkers } from "./worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
-import { commandRootReleased } from "../command-owner.js"
+import { commandRootBuffers, commandRootReleased } from "../command-owner.js"
 import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
+import { inheritedPipes, type PipeReturns } from "./pipes/returns.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import {
@@ -170,6 +171,7 @@ export class ProcessImages {
       readonly transport: WorkerProcessBroker
       readonly workers: ReadyWorkerPool
       readonly pipes: WorkerPipeBroker
+      readonly pipeReturns: PipeReturns
       readonly rootDirectories: RootDirectories
       readonly sharedGuests: SharedMemoryHost
       readonly terminalOutputs: TerminalOutputs
@@ -192,6 +194,9 @@ export class ProcessImages {
       mapped: (child) => {
         this.admissions.claim(child.transport)
         this.#directories.mapped(child.identity.directory, child.directoryToken)
+        const { rootPid, pid } = child.identity
+        const inherited = inheritedPipes(child.transport.resources)
+        this.owners.pipeReturns.imageMapped(rootPid, child.directoryToken, pid, inherited)
         this.#lifetimes.workerMapped(child.transport.lifetime)
       },
       attached: (context) => this.#workerLanes.add(context),
@@ -894,6 +899,7 @@ export class ProcessImages {
         this.detachAttachments(image, DetachWitness.UNPOSTED)
         this.#lifetimes.workerStopped(image.transport.lifetime, true)
         this.#directories.stopped(image.identity.directory, image.directoryToken, true)
+        this.owners.pipeReturns.imageStopped(image.identity.rootPid, image.directoryToken)
       },
     )
     return {
@@ -951,8 +957,7 @@ export class ProcessImages {
       worker.stopFailed([error])
       shared?.backing.fail(error)
       this.#directories.stopped(main.identity.directory, main.directoryToken, false)
-      this.#lifetimes.workerStopped(main.transport.lifetime, false)
-      this.detachAttachments(main, DetachWitness.UNPROVEN)
+      this.stopUnproven(main)
       this.host.report(error)
     }
     const failed = releases.find((result) => result.status === "rejected")
@@ -995,6 +1000,7 @@ export class ProcessImages {
       filesystem: this.options.filesystem,
       workers: this.owners.workers,
       pipes: this.owners.pipes,
+      pipeReturns: this.owners.pipeReturns,
       terminalOutputs: this.owners.terminalOutputs,
       hostIdentity: this.owners.hostIdentity,
       bootEpochNs: this.owners.bootEpochNs,
@@ -1470,6 +1476,7 @@ export class ProcessImages {
   }
   private stopPhysical(child: RuntimeChild, replacing = false): void | Promise<void> {
     if (child.stopping) return child.stopping
+    this.owners.pipeReturns.imageStopping(child.identity.rootPid, child.directoryToken)
     this.host.revokeExecAccess(
       child.context.pid,
       workerProcessDirectoryId(child.transport),
@@ -1483,8 +1490,7 @@ export class ProcessImages {
         // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
         child.group?.failed()
         child.workerImage?.stopFailed(errors)
-        this.#lifetimes.workerStopped(child.transport.lifetime, false)
-        this.detachAttachments(child, DetachWitness.UNPROVEN)
+        this.stopUnproven(child)
         throw new AggregateError(errors, "Child physical stop failed")
       }
       // The launch revocation backing stays strongly owned through physical guest stop.
@@ -1523,8 +1529,7 @@ export class ProcessImages {
       this.host.failObservation(child.context.pid, error)
       child.group?.failed()
       child.workerImage?.stopFailed([error])
-      this.#lifetimes.workerStopped(child.transport.lifetime, false)
-      this.detachAttachments(child, DetachWitness.UNPROVEN)
+      this.stopUnproven(child)
       throw error
     })
     this.#imageStops.set(child.context.pid, child.stopping)
@@ -1535,6 +1540,11 @@ export class ProcessImages {
     const token = child.directoryToken
     const ownerImage = child.ownerImage
     const detached = child.workerImage?.detachExitObserver()
+    const { rootPid } = child.identity
+    detached?.observer.whenExited((proven) => {
+      if (proven) this.owners.pipeReturns.imageStopped(rootPid, token)
+      else this.owners.pipeReturns.imageUnproven(rootPid, token)
+    })
     // A shared alias settles its ticket through its own stop, on the same exit proof.
     const shared = child.sharedGuest
     const settleTicket = shared ? undefined : detached?.settleTicket
@@ -1571,6 +1581,12 @@ export class ProcessImages {
     // Disposal joins the existing proof promise, never a second handle or a timer per image.
     if (child.continuation) void this.owners.sharedGuests.track(wait)
     return wait
+  }
+  /** The image's stop failed: what its Worker could reach stays held. */
+  private stopUnproven(child: MainImage): void {
+    this.#lifetimes.workerStopped(child.transport.lifetime, false)
+    this.owners.pipeReturns.imageUnproven(child.identity.rootPid, child.directoryToken)
+    this.detachAttachments(child, DetachWitness.UNPROVEN)
   }
   /** The stop witness of the image's Worker: its attachments detach and the epoch closes. */
   private detachAttachments(child: MainImage, witness: DetachWitness): void {
@@ -1666,16 +1682,4 @@ function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
     throw new Error("Shared-memory Preview 1 requires validated source bytes")
   }
   return undefined
-}
-
-function* commandRootBuffers(
-  root: WorkerProcessTransport,
-): Iterable<{ readonly label: "control" | "pipe-registry"; readonly buffer: SharedArrayBuffer }> {
-  yield { label: "control", buffer: root.directory }
-  if (root.commandTransfer) yield { label: "control", buffer: root.commandTransfer }
-  const data = root.data as
-    | { pipeRegistry?: { buffer: SharedArrayBuffer }; ttyTable?: { buffer: SharedArrayBuffer } }
-    | undefined
-  if (data?.pipeRegistry) yield { label: "pipe-registry", buffer: data.pipeRegistry.buffer }
-  if (data?.ttyTable) yield { label: "control", buffer: data.ttyTable.buffer }
 }

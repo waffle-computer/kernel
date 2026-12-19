@@ -532,6 +532,7 @@ export class PagePresence implements WorkspacePresence {
   private yieldTo(message: HereMessage): void {
     this.stopListening()
     this.abortStart(ANOTHER_LEADER)
+    if (this.ending) return
     // Watch before the app hears it follows: a `leave()` in its `onChange` ends the watch.
     this.watchLeader()
     this.follow(message)
@@ -546,6 +547,7 @@ export class PagePresence implements WorkspacePresence {
   private heardOldPage(): void {
     this.stopListening()
     this.abortStart(OLD_PAGE)
+    if (this.ending) return
     const { quietWindowMs, suspendedLeaderMs } = this.host
     this.oldPage = setTimeout(() => {
       this.sayProbe()
@@ -821,6 +823,7 @@ export class PagePresence implements WorkspacePresence {
     if (this.attempt === attempt) this.attempt = undefined
   }
 
+  /** Runs the app's abort listeners, which may call `leave()`: check `ending` before going on. */
   private abortStart(reason: string): void {
     const attempt = this.attempt
     if (!attempt) return
@@ -960,6 +963,7 @@ export class PagePresence implements WorkspacePresence {
       ViewRevokeReason.Parked,
       new VfsErrnoError(Errno.ECANCELED, PARKED),
     )
+    if (this.ending) return
     leadership.liveness.release()
     this.update({ role: PresenceRole.Parked, leaderId: this.id })
   }
@@ -1109,7 +1113,10 @@ export class PagePresence implements WorkspacePresence {
   }
 }
 
-/** End a tenure: its follower views are revoked first, then its signal aborts. */
+/**
+ * End a tenure: its follower views are revoked first, then its signal aborts. That runs the app's
+ * listeners, which may call `leave()`.
+ */
 function endTenure(tenure: Tenure, revoke: ViewRevokeReason, reason: unknown): void {
   tenure.views.end(revoke, asError(reason).message)
   tenure.abort.abort(reason)
