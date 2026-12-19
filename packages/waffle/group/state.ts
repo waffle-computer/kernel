@@ -326,11 +326,6 @@ export interface MemberLease {
 
 const SMALL_REGION = 32 * 1024
 const UNIT = 16
-/**
- * How often a closed wait is notified, a timer turn apart. A waiter is between two sleeps for
- * microseconds.
- */
-export const CLOSED_WAIT_NOTIFIES = 3
 
 const identified: GroupLifetimeAck = Object.freeze({ identified: true })
 const refused: GroupLifetimeAck = Object.freeze({ identified: false })
@@ -999,30 +994,16 @@ export class MemoryGroupOwner {
     this.closeWait(member.reply)
   }
 
+  /**
+   * Store first. A member between steps checks the flag before sleeping again. If the notify
+   * lands after that check but before parking, it can sleep for one more step. A single native
+   * wait has no such bound and relies on Worker termination if it misses the notify.
+   */
   private closeWait(cells: Int32Array): void {
     Atomics.store(cells, WAIT_CLOSED, CellFlag.Set)
-    this.wakeClosedWait(cells, CLOSED_WAIT_NOTIFIES)
-  }
-
-  /**
-   * Wake the member of a closed wait without changing the guest's word. Between two sleeps of one
-   * wait (`sleep` in `proc/intrinsics/core`) nobody waits there and the notify is lost, so a
-   * member that is still in the same wait gets another one. A Worker that is gone never leaves it,
-   * so this ends.
-   */
-  private wakeClosedWait(cells: Int32Array, notifies: number): void {
-    const epoch = this.notifyWait(cells)
-    if (epoch === undefined || notifies === 1) return
-    setTimeout(() => {
-      if (Atomics.load(cells, WAIT_EPOCH) === epoch) this.wakeClosedWait(cells, notifies - 1)
-    }, 1)
-  }
-
-  /** The epoch of the wait that was notified; undefined when the member is in none. */
-  private notifyWait(cells: Int32Array): number | undefined {
     for (;;) {
       const epoch = Atomics.load(cells, WAIT_EPOCH)
-      if ((epoch & 1) === 0) return undefined
+      if ((epoch & 1) === 0) return
       const addr = Atomics.load(cells, WAIT_ADDR) >>> 0
       const width = Atomics.load(cells, WAIT_WIDTH)
       if (Atomics.load(cells, WAIT_EPOCH) !== epoch) continue
@@ -1030,7 +1011,7 @@ export class MemoryGroupOwner {
       const waitable = width === WAIT32_BYTES || width === WAIT64_BYTES
       if (waitable && addr % width === 0 && addr + width <= buffer.byteLength)
         Atomics.notify(new Int32Array(buffer, addr, 1), 0, Infinity)
-      return epoch
+      return
     }
   }
 

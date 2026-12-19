@@ -136,7 +136,7 @@ test("absolute process deadline includes time spent before native imports and se
 })
 
 test("page-owned producers match every desktop bundle and Worker IIFE", async () => {
-  const { installClientWorker } = await import("../process-recycling-browser.js")
+  const { installClientWorker } = await import("../process-test-worker.js")
   const { resolve } = await import("node:path")
   const assets = await processRecyclingAdapter.assets({
     scratch: tmpdir(),
@@ -144,6 +144,8 @@ test("page-owned producers match every desktop bundle and Worker IIFE", async ()
   })
   const originals = {
     "/tests.js": "process-recycling-browser.ts",
+    "/process-test-worker.js": "process-test-worker.ts",
+    "/process-test-bootstrap.js": "process-test-bootstrap.ts",
     "/cell-worker.js": "fixtures/browser-cell-clone.ts",
     "/cell-fs-worker.js": "../browser/fs-worker.ts",
     "/process-owner-worker.js": "../browser/process-owner-worker.ts",
@@ -181,7 +183,7 @@ test("the desktop body and options stay pinned after lazy imports", async () => 
   // Pin the desktop route inventory and options, including the exec fixture.
   const body = source.slice(source.indexOf("// Run from the repository"))
   expect(createHash("sha256").update(body).digest("hex")).toBe(
-    "58ac4b486fc7420c91f27f6057aeb4b4280577e8e798dbe1300e7f2ce07b88cd",
+    "fc1e71dac05fd20e7049bb8a7cfb304a70314a919094c32be53ee1cb02d505b8",
   )
 })
 

@@ -20,7 +20,8 @@ const { resolve } = await import("node:path")
 const { tmpdir } = await import("node:os")
 const { chromium, firefox, webkit } = await import("playwright")
 const { launchTracked } = await import("../testing/browser-processes.js")
-const { CASE_STEP_DONE, installClientWorker } = await import("./process-recycling-browser.js")
+const { CASE_STEP_DONE } = await import("./process-recycling-browser.js")
+const { installClientWorker } = await import("./process-test-worker.js")
 const { withinProgressLimit } = await import("./progress-limit.js")
 const {
   NavigationObservation,
@@ -385,6 +386,18 @@ try {
   if (!build.success) throw new AggregateError(build.logs, "Process browser fixture bundle failed")
   const script = build.outputs[0]!
   const worker = `(${installClientWorker.toString()})();`
+  const processWorkerBuild = await Bun.build({
+    entrypoints: [resolve(import.meta.dir, "process-test-worker.ts")],
+    target: "browser",
+  })
+  if (!processWorkerBuild.success)
+    throw new AggregateError(processWorkerBuild.logs, "Process test Worker bundle failed")
+  const processBootstrapBuild = await Bun.build({
+    entrypoints: [resolve(import.meta.dir, "process-test-bootstrap.ts")],
+    target: "browser",
+  })
+  if (!processBootstrapBuild.success)
+    throw new AggregateError(processBootstrapBuild.logs, "Process bootstrap case bundle failed")
   const cellWorkerBuild = await Bun.build({
     entrypoints: [resolve(import.meta.dir, "fixtures/browser-cell-clone.ts")],
     target: "browser",
@@ -486,6 +499,10 @@ try {
       if (path === "/cell-worker.js") return new Response(cellWorkerBuild.outputs[0]!, { headers })
       if (path === "/cell-fs-worker.js") return new Response(cellFsBuild.outputs[0]!, { headers })
       if (path === "/tests.js") return new Response(script, { headers })
+      if (path === "/process-test-worker.js")
+        return new Response(processWorkerBuild.outputs[0]!, { headers })
+      if (path === "/process-test-bootstrap.js")
+        return new Response(processBootstrapBuild.outputs[0]!, { headers })
       if (path === "/process-client.js") return new Response(worker, { headers })
       if (path === "/") {
         const response = new Response("<!doctype html><title>Process transport tests</title>", {

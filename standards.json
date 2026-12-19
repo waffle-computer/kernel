@@ -21,8 +21,8 @@
     "patchOnly": true,
     "lockfile": "bun.lock",
     "ci": {
-      "workflow": ".github/workflows/ci.yml",
-      "requiredJob": "Complete CI gate",
+      "workflow": ".github/workflows/ci-main.yml",
+      "requiredJob": "checks / Complete CI gate",
       "fullRunStep": "Full CI verified"
     },
     "tags": { "format": "package" }
@@ -75,6 +75,11 @@
         {
           "property": "releaseLock",
           "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+        },
+        {
+          "object": "globalThis",
+          "property": "Atomics",
+          "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
         },
         {
           "object": "Atomics",
@@ -165,6 +170,11 @@
           ],
           "no-restricted-properties": [
             "error",
+            {
+              "object": "globalThis",
+              "property": "Atomics",
+              "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
+            },
             {
               "object": "Atomics",
               "property": "wait",
