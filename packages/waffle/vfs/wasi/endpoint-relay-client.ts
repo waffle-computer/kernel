@@ -146,6 +146,9 @@ export function endpointRelayClient(
         nbytes: Number(reply.res >> ENDPOINT_POLL_NBYTES_SHIFT),
       }
     },
+    unreadBytes(slot) {
+      return result(invoke(EndpointIoOp.UNREAD, slot, 0))
+    },
     nonBlocking(slot) {
       // The shared slot table publishes the description's flags; a lane without one asks.
       const live = client.readSlot(slot.fd)

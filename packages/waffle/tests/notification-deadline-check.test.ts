@@ -53,6 +53,19 @@ test("one wait in several sleeps passes, each for no more than the rest of the d
   expect(deadlineFailure(deadline, [call(0.2, sleeps, "timed-out", 141.3)])).toBeNull()
 })
 
+test("a sleep that returns after the deadline may be followed by one for 0 only", () => {
+  const thenFor = (timeout: number) => {
+    const sleeps = [
+      [16, 16.4],
+      [32, 230],
+      [timeout, 230.1 + timeout],
+    ] as const
+    return deadlineFailure(deadline, [call(0.2, sleeps, "timed-out", 230.2 + timeout)])
+  }
+  expect(thenFor(0)).toBeNull()
+  expect(thenFor(1)).toBe(restarted)
+})
+
 test("a guest first scheduled after the deadline may make no call", () => {
   // The first loop guard read 141 ms.
   expect(deadlineFailure(deadline, [])).toBeNull()

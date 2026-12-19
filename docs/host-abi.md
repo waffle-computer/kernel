@@ -659,6 +659,9 @@ terminal subsystem (`proc/tty/`):
   integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
+  `FIONREAD` also works on a pipe or FIFO. As on Linux, both ends give the pipe's unread bytes,
+  also while the pipe is full or its other end is closed. Any other request on a descriptor that is
+  not a terminal returns `-ENOTTY`.
   Returns `0` (or the new fd for `TIOCGPTPEER`) on success, or `-errno`.
 
 Both master and slave endpoints report `fd_kind === 2` (`terminal`), WASI `fd_fdstat_get`
