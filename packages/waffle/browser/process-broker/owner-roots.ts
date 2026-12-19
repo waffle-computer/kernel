@@ -94,6 +94,8 @@ export interface OwnerRootsHost {
     descriptionId?: string,
   ): PipeEndpointHandle
   releasePipe(reservation: PipeReservation): void
+  /** The process owner dropped a pipe the broker retired. */
+  ownerDroppedPipe?(id: string): void
   /** The page's pipe registry of the served root `rootPid`. */
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
   /** The image's `settlePorts` step, by owner image key. */
@@ -323,6 +325,7 @@ export class OwnerRoots {
       settlePorts: (key) => broker.settlePorts(key),
       onRefused: (key, id) => broker.forkPrecommit?.evictOnRequest(key, id),
       onForkDisposed: (key, pid) => broker.forkPrecommit?.evictReservation(key, pid),
+      onPipeRetired: (id) => broker.ownerDroppedPipe?.(id),
       onImageSettled: (key) => {
         broker.forkPrecommit?.evictImage(key)
         broker.releaseEgress(key)
