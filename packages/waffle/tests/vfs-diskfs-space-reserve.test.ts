@@ -724,6 +724,27 @@ test.each(UNSAVED)(
   },
 )
 
+test("an aborted stage spill cannot lend its discarded tail to another commit", async () => {
+  const { disk, root, driver, close } = await openReserving(2 * WAITING, "small")
+  const before = disk.used
+  const stage = await driver.openFileStage()
+  const chunk = new Uint8Array(3 * WAITING * BLOCK_SIZE)
+  expect(await accepted(driver.appendFileStage(stage, chunk))).toBe(false)
+  expect(disk.used).toBeGreaterThan(before + WAITING)
+  expect(stage.size).toBe(0n)
+  await driver.abortFileStage(stage)
+  disk.blocks = disk.used
+
+  // Empty files grow metadata in a different extent from the data the stage spilled.
+  for (let i = 0; i < 5 * WAITING; i++) await write(root, `empty${i}`, 0)
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  await root.unlink("saved")
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(await names(root))
+  await close()
+})
+
 test.each([{ reopen: false }, { reopen: true }])(
   "a revision's unwritten tail cannot fund a save (reopen $reopen)",
   async ({ reopen }) => {

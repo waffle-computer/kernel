@@ -293,6 +293,12 @@ class OpfsHandleOpenError extends Error {
   }
 }
 
+/** Firefox can report its native no-space error when truncate tries to extend a file. */
+const NO_SPACE_ERRORS: ReadonlySet<string | undefined> = new Set([
+  "QuotaExceededError",
+  "NS_ERROR_FILE_NO_DEVICE_SPACE",
+])
+
 function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
@@ -318,10 +324,7 @@ function workerFailure(
   }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
-  // Firefox can report its native no-space error when truncate tries to extend a file.
-  if (name === "QuotaExceededError" || name === "NS_ERROR_FILE_NO_DEVICE_SPACE") {
-    return { code: OpfsIoErrorCode.ENOSPC }
-  }
+  if (NO_SPACE_ERRORS.has(name)) return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
 }
 

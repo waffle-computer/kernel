@@ -12,6 +12,7 @@ import {
   encodeFileBlock,
   encodeFreeIntervalCount,
   type DiskInode,
+  type ExtentLocalityGroup,
 } from "../vfs/diskfs/codec.js"
 import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit/commit-root.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
@@ -690,6 +691,22 @@ describe("nested-savepoint allocator rollback", () => {
     ])
     return { allocator, freePbn1, freePbn2 }
   }
+
+  test("restoring an allocator snapshot excludes written tails and discarded extents from room", () => {
+    const allocator = new DiskfsAllocator()
+    const allocate = (group: ExtentLocalityGroup) =>
+      unpackPbn(allocator.allocatePbn({ group }, maxBlocks, maxBlocks))
+    allocator.noteWritten([allocate(EXTENT_GROUP_METADATA)])
+    const saved = allocator.captureSnapshot()
+    allocator.noteWritten([allocate(EXTENT_GROUP_METADATA), allocate(EXTENT_GROUP_DATA)])
+    expect(allocator.blocksOnDisk).toBe(3)
+    allocator.restoreSnapshot(saved, {
+      preserveHighWater: false,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+    })
+    expect(allocator.blocksOnDisk).toBe(1)
+  })
 
   test("inner-ok / outer-fail restores both inner and outer free pops and extent growth", () => {
     const { allocator, freePbn1, freePbn2 } = seededAllocator()

@@ -260,11 +260,7 @@ export class DiskfsAllocator {
       if (end > 0 && this.extents.get(id)?.state === EXTENT_STATE_ACTIVE) ids.push(id)
     }
     const lengths = await disk.extentLengths(ids)
-    // A crash can leave a file longer than the extent in the saved root. That tail is
-    // still charged to the site, but the allocator cannot reuse it as a free interval.
-    for (const [index, id] of ids.entries()) {
-      this.writtenEnds.set(id, Math.min(lengths[index]!, this.extentCursors.get(id)!))
-    }
+    for (const [index, id] of ids.entries()) this.writtenEnds.set(id, lengths[index]!)
     this.needsMeasurement = false
   }
 
@@ -281,10 +277,15 @@ export class DiskfsAllocator {
     return block < (this.writtenEnds.get(extent) ?? 0)
   }
 
-  /** How long the files of all extents are together. */
+  /**
+   * Only the part of each file the allocator can reach. A crash before truncation or a rollback
+   * after a spill can leave a longer file, even one whose entire extent has gone away.
+   */
   get blocksOnDisk(): number {
     let blocks = 0
-    for (const end of this.writtenEnds.values()) blocks += end
+    for (const [id, cursor] of this.extentCursors) {
+      blocks += Math.min(cursor, this.writtenEnds.get(id) ?? 0)
+    }
     return blocks
   }
 
