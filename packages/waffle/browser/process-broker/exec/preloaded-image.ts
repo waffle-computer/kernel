@@ -4,18 +4,21 @@ import {
   WorkerLifetimeType,
   type WorkerLifetimeReply,
 } from "../../../core/worker-exit-lock.js"
-import type { Ticket } from "../../../memory/reservations.js"
+import type { LaunchedTicket, Ticket } from "../../../memory/reservations.js"
 import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
 import { IMAGE_PRELOAD, type ImagePreload } from "../../worker/preload.js"
 import type { RuntimeWorkerMessage } from "../../worker.js"
-import { WorkerExitObserver } from "../worker-image.js"
+import { WorkerExitObserver, type PreparedWorker } from "../worker-image.js"
 
 /** A Worker that has not answered by now never will. It loads its script and the module's memory. */
 const ANSWER_MS = 60_000
 
-/** How long the end of an `exec` waits for its Worker's exit. The ledger waits for the proof. */
+/**
+ * How long the end of an `exec` waits for its Worker's exit, and for `terminate()` itself. The
+ * charge waits for the proof.
+ */
 const EXIT_MS = 1000
 
 type Answer = Extract<
@@ -23,15 +26,42 @@ type Answer = Extract<
   { type: typeof WorkerMessageType.IMAGE_PRELOADED } | WorkerLifetimeReply
 >
 
+/** A host such as Node returns a promise from `terminate()`. It can stay pending for good. */
+function endWorker(
+  worker: Worker,
+  exit: WorkerExitObserver,
+  report: (error: unknown) => void,
+): void {
+  try {
+    const stopped: unknown = worker.terminate()
+    exit.expectIdleExit(stopped)
+    void Promise.resolve(stopped).catch(report)
+  } catch (error) {
+    report(error)
+  }
+}
+
+/** Settles the charge with the Worker's exit, however late that comes, and holds nothing else. */
+function settleOnExit(exit: WorkerExitObserver, charge: LaunchedTicket): Promise<void> {
+  return new Promise((resolve) => {
+    exit.whenExited((proven) => {
+      charge.stopped(proven)
+      resolve()
+    })
+  })
+}
+
 /**
  * The Worker an `exec` starts before it gives up the old program. It holds the new program's memory
- * and the ledger's charge for it, and knows nothing else about the process. Either an image takes it
- * over, or `stop` ends it and returns the charge.
+ * and knows nothing else about the process. This object alone owns the Worker, its exit proof and
+ * the ledger's charge, until an image takes over all three. The charge counts as launched from the
+ * start, so a launch that fails can't return it: only the Worker's exit does.
  */
 export class PreloadedImage implements PreloadedProgram {
   readonly #answered = Promise.withResolvers<void>()
   readonly #exit = new WorkerExitObserver()
   readonly #limit: ReturnType<typeof setTimeout>
+  readonly #charge: LaunchedTicket
   #failure?: { readonly error: unknown }
   #stopping?: Promise<void>
   #handedOver = false
@@ -43,6 +73,7 @@ export class PreloadedImage implements PreloadedProgram {
     private readonly report: (error: unknown) => void,
     answerMs = ANSWER_MS,
   ) {
+    this.#charge = ticket.launched()
     // An exec that was withdrawn looks at the answer only when it asks again, if it does.
     this.#answered.promise.catch(() => {})
     this.#limit = setTimeout(
@@ -53,6 +84,7 @@ export class PreloadedImage implements PreloadedProgram {
       answerMs,
     )
     this.#exit.watchClose(worker)
+    PreloadedImage.#watchExit(this.#exit, new WeakRef(this))
     worker.onmessage = ({ data }: MessageEvent<Answer>) => this.#receive(data)
     worker.onerror = (event) => {
       event.preventDefault()
@@ -75,6 +107,14 @@ export class PreloadedImage implements PreloadedProgram {
     }
   }
 
+  /** The observer outlives a handover, so it must not keep this object. */
+  static #watchExit(exit: WorkerExitObserver, ref: WeakRef<PreloadedImage>): void {
+    exit.whenExited((proven) => {
+      const image = ref.deref()
+      if (proven && image) image.#exited()
+    })
+  }
+
   async ready(): Promise<void> {
     await this.#answered.promise
     if (this.#failure) throw this.#failure.error
@@ -84,12 +124,12 @@ export class PreloadedImage implements PreloadedProgram {
     return this.module === module
   }
 
-  /** The process image owns the Worker from here on, with its exit proof. */
-  handOver(): { readonly worker: Worker; readonly exit: WorkerExitObserver } {
+  /** The process image owns all of this from here on. */
+  handOver(): PreparedWorker {
     if (this.#stopping) throw new ProcessError(ProcessErrno.SRCH, "the new program was stopped")
     this.#handedOver = true
     this.#settle()
-    return { worker: this.worker, exit: this.#exit }
+    return { worker: this.worker, exit: this.#exit, charge: this.#charge }
   }
 
   stop(): Promise<void> {
@@ -103,6 +143,12 @@ export class PreloadedImage implements PreloadedProgram {
     if (data.errno) return this.#fail(new ProcessError(data.errno, "no memory for the new program"))
     clearTimeout(this.#limit)
     this.#answered.resolve()
+  }
+
+  /** The Worker is gone without a word, so it can't run the program. */
+  #exited(): void {
+    if (this.#handedOver || this.#stopping) return
+    this.#fail(new ProcessError(ProcessErrno.IO, "the new program's Worker ended before its start"))
   }
 
   #fail(error: unknown): void {
@@ -120,25 +166,11 @@ export class PreloadedImage implements PreloadedProgram {
   async #end(): Promise<void> {
     this.#settle()
     this.#answered.reject(new ProcessError(ProcessErrno.SRCH, "the new program was stopped"))
-    const exited = Promise.withResolvers<void>()
-    this.#exit.whenExited((proven) => {
-      this.#refund(proven)
-      exited.resolve()
-    })
-    try {
-      const stopped: unknown = this.worker.terminate()
-      if (stopped !== undefined) await stopped
-      this.#exit.expectIdleExit(stopped)
-    } catch (error) {
-      this.report(error)
-    }
-    const limit = setTimeout(exited.resolve, EXIT_MS)
-    await exited.promise
+    const exited = settleOnExit(this.#exit, this.#charge)
+    endWorker(this.worker, this.#exit, this.report)
+    const bound = Promise.withResolvers<void>()
+    const limit = setTimeout(bound.resolve, EXIT_MS)
+    await Promise.race([exited, bound.promise])
     clearTimeout(limit)
-  }
-
-  #refund(proven: boolean): void {
-    if (proven) return this.ticket.abort()
-    this.ticket.launched().stopped(false)
   }
 }

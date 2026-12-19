@@ -19,16 +19,8 @@ interface HeldGuest {
 
 let held: HeldGuest | undefined
 
-/** Whether the instance called its host while it was made. A program can catch the error. */
-let calledEarly = false
-
-function unbound(): never {
-  calledEarly = true
-  throw new Error("the program called its host before it started")
-}
-
 /** Each import goes to its own target, which costs a call one jump instead of a lookup by name. */
-function lateImport(module: string, name: string): LateImport {
+function lateImport(module: string, name: string, unbound: Import): LateImport {
   let target: Import = unbound
   return {
     module,
@@ -48,7 +40,13 @@ function lateImport(module: string, name: string): LateImport {
 export function holdGuest(module: WebAssembly.Module): number {
   const needs = wasmModuleImports(module)
   if (needs.some(({ kind }) => kind !== WasmJsKind.Function)) return 0
-  const late = needs.map((need) => lateImport(need.module, need.name))
+  // A program can catch the error, so its instance can exist all the same.
+  let calledEarly = false
+  const unbound = () => {
+    calledEarly = true
+    throw new Error("the program called its host before it started")
+  }
+  const late = needs.map((need) => lateImport(need.module, need.name, unbound))
   const imports: WebAssembly.Imports = Object.create(null)
   for (const each of late) (imports[each.module] ??= Object.create(null))[each.name] = each.entry
   try {

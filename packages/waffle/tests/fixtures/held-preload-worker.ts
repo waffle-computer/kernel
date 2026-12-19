@@ -9,7 +9,7 @@ const entry = new URL("../../browser/preview1-worker.ts", import.meta.url).href
  */
 export class HeldPreloadWorker extends Worker {
   stopped = false
-  /** Set by a test to keep the engine from stopping the Worker until the promise settles. */
+  /** Set by a test: `terminate()` then returns a promise, and stops the Worker once this settles. */
   holdStop?: Promise<void>
   readonly #answered = Promise.withResolvers<void>()
   #pending?: () => void
@@ -34,9 +34,18 @@ export class HeldPreloadWorker extends Worker {
     this.asked(this)
   }
 
-  override terminate(): void {
+  /** Returns a promise only when a test holds the stop, as some hosts always do. */
+  override terminate(): unknown {
     if (!this.holdStop) return this.#end()
-    void this.holdStop.then(() => this.#end())
+    return this.holdStop.then(() => this.#end())
+  }
+
+  /** The Worker ends by itself, without an error. Settles once the engine has reported it. */
+  async vanish(): Promise<void> {
+    const closed = Promise.withResolvers<void>()
+    this.addEventListener("close", () => closed.resolve(), { once: true })
+    super.terminate()
+    await closed.promise
   }
 
   #end(): void {

@@ -819,6 +819,7 @@ export class ProcessImages {
       )
     } catch (error) {
       child.group?.abort()
+      // Does nothing once a Worker can have the memory, as an exec's has before this launch.
       admission.ticket.abort()
       if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
       throw error

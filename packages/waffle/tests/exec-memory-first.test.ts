@@ -5,6 +5,8 @@ import { EINTR, EIO, ENOMEM } from "../core/control/errno.js"
 import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { Signal } from "../proc/types.js"
 import { createRuntime } from "../runtime.js"
+import { PAGE_BYTES } from "../memory/wasm-pages.js"
+import { KeptImages } from "../proc/supervisor/kept-images.js"
 import { HeldPreloadWorker } from "./fixtures/held-preload-worker.js"
 import { until } from "./fixtures/lazy-exec.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -22,6 +24,11 @@ const RETURNED = 128
 /** Longer than a withdrawn `exec` ever lets a handler wait. */
 const HELD_MS = 2500
 const TIMER_MS = 20
+/** The target's memory, whose size sets its charge apart from the caller's. */
+const TARGET_PAGES = 2
+const TARGET_BYTES = TARGET_PAGES * PAGE_BYTES
+const LAUNCH_REFUSED = new Error("no notification Worker")
+const notificationWorker = new URL("../browser/notification-worker.ts", import.meta.url).href
 
 const request = JSON.stringify({ executable: TARGET, argv: [TARGET], env: {}, cwd: "/", fds: [] })
 const handled = [Signal.SIGCHLD, Signal.SIGINT, Signal.SIGUSR1, Signal.SIGUSR2]
@@ -79,7 +86,7 @@ const exits = (code: number) =>
     "target.wat",
     `(module
       (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
-      (memory (export "memory") 1)
+      (memory (export "memory") ${TARGET_PAGES} ${TARGET_PAGES})
       (func (export "_start") (call $proc_exit (i32.const ${code}))))`,
   )
 
@@ -99,9 +106,22 @@ afterEach(async () => {
 /** The caller in its first `exec`, whose new program waits for its memory. */
 async function waitingExec() {
   const workers: HeldPreloadWorker[] = []
+  /** For every Worker, whether each of those before it had stopped when it was asked. */
+  const stoppedBefore: boolean[][] = []
+  const notifications = { refused: false }
+  const asked = (worker: HeldPreloadWorker) => {
+    stoppedBefore.push(workers.map(({ stopped }) => stopped))
+    workers.push(worker)
+  }
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
-    workers: { preview1: () => new HeldPreloadWorker((worker) => workers.push(worker)) },
+    workers: {
+      preview1: () => new HeldPreloadWorker(asked),
+      notification: () => {
+        if (notifications.refused) throw LAUNCH_REFUSED
+        return new Worker(notificationWorker)
+      },
+    },
   })
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -123,12 +143,16 @@ async function waitingExec() {
     return workers[count - 1]!
   }
   const worker = await started(1)
+  const holders = () =>
+    runtime.sharedMemory.snapshot().holders.filter(({ label }) => label === "guest-memory")
   return {
     runtime,
     child,
     workers,
     worker,
     started,
+    stoppedBefore,
+    notifications,
     install,
     output,
     /** The errno the last `exec` returned. */
@@ -139,11 +163,9 @@ async function waitingExec() {
     again: () => writer.write(new Uint8Array(1)),
     exit: async () => (await child.result).exit,
     /** The programs whose memory the ledger counts. The notification Worker's charge is empty. */
-    charges: () =>
-      runtime.sharedMemory
-        .snapshot()
-        .holders.filter(({ label, declaredBytes }) => label === "guest-memory" && declaredBytes > 0)
-        .length,
+    charges: () => holders().filter(({ declaredBytes }) => declaredBytes > 0).length,
+    targetCharges: () =>
+      holders().filter(({ declaredBytes }) => declaredBytes === TARGET_BYTES).length,
   }
 }
 
@@ -226,20 +248,98 @@ test("a Worker that breaks during a handler is EIO, and the caller carries on", 
   expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
 }, 30_000)
 
+test("a Worker that ends without a word during a handler is EIO", async () => {
+  const { child, worker, output, returned, started, again, exit } = await waitingExec()
+  await child.signal(Signal.SIGUSR2)
+  await until(() => output.includes(Signal.SIGUSR2), "the handler")
+  worker.go()
+  await worker.answered
+  await worker.vanish()
+  await again()
+  expect(await returned()).toBe(EIO)
+  await again()
+  const second = await started(2)
+  second.go()
+  expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
+}, 30_000)
+
+test("a Worker that ends before it answers is EIO at once", async () => {
+  const { worker, returned, charges } = await waitingExec()
+  await worker.vanish()
+  expect(await returned()).toBe(EIO)
+  expect(charges()).toBe(1)
+}, 30_000)
+
 test("the exec after an EINTR waits until the old Worker has stopped", async () => {
-  const { child, worker, returned, started, again, exit } = await waitingExec()
+  const released = spyOn(KeptImages.prototype, "released")
+  cleanup.push(async () => released.mockRestore())
+  const { child, worker, returned, stoppedBefore, again, exit, started } = await waitingExec()
   const stop = Promise.withResolvers<void>()
   worker.holdStop = stop.promise
   await child.signal(Signal.SIGINT)
   expect(await returned()).toBe(EINTR)
   await again()
-  const second = started(2).then((next) => ({ next, stopped: worker.stopped }))
-  setTimeout(stop.resolve, 100)
-  const { next, stopped } = await second
-  expect(stopped).toBe(true)
-  next.go()
+  // From here on, only the old Worker's stop lets the second one start.
+  await until(() => released.mock.calls.length > 0, "the next exec to wait")
+  stop.resolve()
+  const second = await started(2)
+  expect(stoppedBefore).toEqual([[], [true]])
+  second.go()
   expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
 }, 30_000)
+
+test("a Worker that won't stop keeps its charge, but holds up neither exec nor exit", async () => {
+  const { child, worker, returned, started, again, exit, targetCharges } = await waitingExec()
+  const stop = Promise.withResolvers<void>()
+  worker.holdStop = stop.promise
+  await child.signal(Signal.SIGINT)
+  expect(await returned()).toBe(EINTR)
+  await again()
+  const second = await started(2)
+  expect([worker.stopped, targetCharges()]).toEqual([false, 2])
+  second.go()
+  expect(await exit()).toMatchObject({ kind: "exited", code: TARGET_EXIT })
+  await until(() => targetCharges() === 1, "the second program's charge to end")
+  expect(worker.stopped).toBe(false)
+  stop.resolve()
+  await until(() => targetCharges() === 0, "the first Worker's charge to end")
+}, 30_000)
+
+test("a refusal reaches the caller although the Worker won't stop", async () => {
+  const { worker, returned, targetCharges } = await waitingExec()
+  const stop = Promise.withResolvers<void>()
+  worker.holdStop = stop.promise
+  worker.refuse(ENOMEM)
+  expect(await returned()).toBe(ENOMEM)
+  expect([worker.stopped, targetCharges()]).toEqual([false, 1])
+  stop.resolve()
+  await until(() => targetCharges() === 0, "the charge to end")
+}, 30_000)
+
+test("a launch that fails before it has the Worker leaves the charge until the Worker ends", async () => {
+  const { worker, notifications, exit, targetCharges } = await waitingExec()
+  const stop = Promise.withResolvers<void>()
+  worker.holdStop = stop.promise
+  notifications.refused = true
+  worker.go()
+  expect(await exit()).toMatchObject({ kind: "signaled", code: Signal.SIGKILL })
+  expect([worker.stopped, targetCharges()]).toEqual([false, 1])
+  stop.resolve()
+  await until(() => targetCharges() === 0, "the charge to end")
+  // This is past the point where the caller could get an errno, so the runtime reports it.
+  expect(reports.mock.calls.map(([, error]) => error)).toEqual([LAUNCH_REFUSED])
+  reports.mockClear()
+}, 30_000)
+
+test("released Workers leave no results behind", async () => {
+  const images = new KeptImages()
+  const image = { ready: async () => {}, runs: () => true, stop: async () => {} }
+  for (const call of ["1", "2", "3"]) {
+    images.keep(call, image)
+    images.release(call)
+  }
+  expect(await images.released()).toBeUndefined()
+})
 
 test("an exec that returns EINTR stops the Worker it started", async () => {
   const { child, worker, returned, charges } = await waitingExec()
@@ -286,15 +386,16 @@ test("the end of the page ends the Worker and its charge", async () => {
 test("a Worker that never answers is EIO after a while, and its charge ends once", async () => {
   const module = new WebAssembly.Module(await exits(TARGET_EXIT))
   const worker = new HeldPreloadWorker(() => {})
-  let aborted = 0
-  const ticket = { abort: () => void aborted++ } as unknown as ConstructorParameters<
+  const settled: (boolean | undefined)[] = []
+  const charge = { stopped: (proven?: boolean) => void settled.push(proven) }
+  const ticket = { launched: () => charge } as unknown as ConstructorParameters<
     typeof PreloadedImage
   >[1]
   const image = new PreloadedImage(module, ticket, worker, () => {}, TIMER_MS)
   expect(await image.ready().catch((error: { errno?: number }) => error.errno)).toBe(EIO)
   await image.stop()
   await image.stop()
-  expect([worker.stopped, aborted]).toEqual([true, 1])
+  expect([worker.stopped, settled]).toEqual([true, [true]])
 }, 30_000)
 
 test("a program with a start section runs nothing before its own start", async () => {

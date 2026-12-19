@@ -262,6 +262,14 @@ async function leaveStopSections(
   }
 }
 
+/** A Worker that already runs, with its exit proof. */
+export interface PreparedWorker {
+  readonly worker: Worker
+  readonly exit: WorkerExitObserver
+  /** What the Worker's exit settles, if it is charged before its launch. */
+  readonly charge?: LaunchedTicket
+}
+
 /** Owns one native Worker and the allocation receipt for that image. */
 export class WorkerImage {
   #start?: ProcessStartRecord
@@ -311,12 +319,13 @@ export class WorkerImage {
     commit: () => LaunchedTicket,
     graphics: GraphicsGrant | undefined,
     report: (error: unknown) => void,
-    prepared?: { readonly worker: Worker; readonly exit: WorkerExitObserver },
+    prepared?: PreparedWorker,
   ): void {
     const worker = (this.#worker = prepared?.worker ?? pool.take(source))
     if (prepared) {
       this.#preloaded = true
       this.#exit = prepared.exit
+      this.#launched = prepared.charge
     } else this.#exit.watchClose(worker)
     if (this.#start) markStart(this.#start, "worker-constructed")
     const launched = (this.#launched = commit())

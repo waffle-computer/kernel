@@ -6,7 +6,7 @@ export interface PreloadedProgram {
   ready(): Promise<void>
   /** Whether this Worker is for `module`. */
   runs(module: WebAssembly.Module | undefined): boolean
-  /** Ends the Worker, unless the new program took it over. Never rejects. */
+  /** Ends the Worker, unless the new program took it over. Never rejects, and waits only so long. */
   stop(): Promise<void>
 }
 
@@ -16,7 +16,7 @@ export interface PreloadedProgram {
  */
 export class KeptImages {
   private readonly images = new Map<string, PreloadedProgram>()
-  private stopping: Promise<unknown> = Promise.resolve()
+  private stopping = Promise.resolve()
 
   /** False if `call` can't keep another Worker. */
   keep(call: string, image: PreloadedProgram): boolean {
@@ -42,12 +42,16 @@ export class KeptImages {
     const image = this.images.get(call)
     if (!image) return
     this.images.delete(call)
-    this.stopping = Promise.all([this.stopping, image.stop()])
+    // Without the results, which would hold those of every release before.
+    this.stopping = Promise.all([this.stopping, image.stop()]).then(() => {})
   }
 
-  /** Settles once every released Worker has stopped. Then the next `exec` finds its memory free. */
-  async released(): Promise<void> {
-    await this.stopping
+  /**
+   * Settles once every released Worker has stopped, so that the next `exec` finds its memory free,
+   * or has had its time to.
+   */
+  released(): Promise<void> {
+    return this.stopping
   }
 
   /** No call of the process returns any more. */
