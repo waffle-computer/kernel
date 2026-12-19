@@ -3,14 +3,8 @@ import {
   commandTransferFailed,
   recordCommandTransferFailure,
 } from "./command-transfer.js"
-import {
-  EXEC_ACCESS_CELL,
-  EXEC_ACCESS_NO_RESULT,
-  EXEC_ACCESS_COMPLETION_BYTES,
-  EXEC_COMPLETION_BYTES,
-  ExecAccessState,
-  isValidExecAccessInput,
-} from "./exec.js"
+import { EXEC_COMPLETION_BYTES, cancelExecCompletion, isValidExecAccessInput } from "./exec.js"
+import { ExecAccessQueries } from "./client/exec-access.js"
 import {
   exportExactExecBindings,
   exportExactSpawnBindings,
@@ -22,14 +16,10 @@ import { allocateSharedControl } from "../memory/control.ts"
 import {
   arrayAppend,
   objectHasOwn,
-  Int32ArrayConstructor,
   Uint8ArrayConstructor,
   isInstance,
-  atomicsCompareExchange,
   atomicsLoad,
-  atomicsStore,
   atomicsWait,
-  typedArrayBuffer,
   typedArrayByteLength,
   MapConstructor,
   SetConstructor,
@@ -222,6 +212,7 @@ import {
   type WorkerProcessClientBaseOptions,
   type WorkerProcessClientOptions,
   type WorkerProcessMessage,
+  type WorkerProcessNoticeBody,
   type WorkerProcessOwner,
   type WorkerProcessTransport,
   type WorkerSpawnDescription,
@@ -285,8 +276,9 @@ export class WorkerProcessClient {
   private readonly initialCwd: string
   private readonly cgroup: string | undefined
   private parentWord?: BigInt64Array
-  /** Lazily allocated 8-byte completion cell, reused only after observing `DONE`. */
-  private execAccessCells?: Int32Array
+  private readonly execAccess = new ExecAccessQueries(() =>
+    this.postNotice({ operation: ProcOperation.EXEC_ACCESS_CANCEL }),
+  )
   /** Resolved at construction; a page root may attach its owner channel later. */
   private ownerLane?: OwnerLaneTurns
   private ttyTransportCache?: OwnerTtyClientTransport
@@ -353,7 +345,7 @@ export class WorkerProcessClient {
       this.options.descriptors.closeUnlisted(fds)
     }
   }
-  exec(pid: number, request: ExecRequest, threadCpuMicros: number): SharedArrayBuffer {
+  exec(pid: number, request: ExecRequest, threadCpuMicros: number, call = 0): SharedArrayBuffer {
     this.admitTransfer()
     if (workerProcessState(this.options.transport).processKind === "thread")
       throw new ProcessError(ProcessErrno.NOTSUP, "thread members cannot exec")
@@ -421,6 +413,7 @@ export class WorkerProcessClient {
           ...(snapshot.exactDescriptors ? { exactDescriptors: true } : {}),
         },
         threadCpuMicros,
+        call,
         completion,
       })
     } catch (error) {
@@ -430,6 +423,14 @@ export class WorkerProcessClient {
       throw error
     }
     return completion
+  }
+  withdrawExec(completion: SharedArrayBuffer): boolean {
+    if (!cancelExecCompletion(completion)) return false
+    this.postNotice({ operation: ProcOperation.EXEC_WITHDRAW })
+    return true
+  }
+  abandonExec(call: number): void {
+    this.postNotice({ operation: ProcOperation.EXEC_ABANDON, call })
   }
   private admitTransfer(): void {
     this.admit()
@@ -451,7 +452,7 @@ export class WorkerProcessClient {
   }
   private admit(): void {
     if (readOutcome(this.signals.outcome)) {
-      this.retireExecAccess()
+      this.execAccess.retire()
       throw new ProcessError(ProcessErrno.SRCH, "process has exited")
     }
   }
@@ -461,78 +462,27 @@ export class WorkerProcessClient {
     if (!isValidExecAccessInput(path, cwd)) {
       throw new ProcessError(ProcessErrno.INVAL, "invalid executable query")
     }
-    const reusable =
-      this.execAccessCells &&
-      atomicsLoad(this.execAccessCells, EXEC_ACCESS_CELL.STATE) === ExecAccessState.DONE
-        ? this.execAccessCells
-        : undefined
-    const cells =
-      reusable ??
-      (this.execAccessCells = new Int32ArrayConstructor(
-        allocateSharedControl(EXEC_ACCESS_COMPLETION_BYTES),
-      ))
-    atomicsStore(cells, EXEC_ACCESS_CELL.RESULT, EXEC_ACCESS_NO_RESULT)
-    atomicsStore(cells, EXEC_ACCESS_CELL.STATE, ExecAccessState.PENDING)
-    const detach = (): void => {
-      if (this.execAccessCells === cells) this.execAccessCells = undefined
-    }
-    try {
+    return this.execAccess.submit((completion) =>
       this.options.postMessage({
         type: WORKER_PROCESS_MESSAGE,
         operation: ProcOperation.EXEC_ACCESS,
         transport: this.options.transport,
         path,
         cwd,
-        completion: typedArrayBuffer(cells) as SharedArrayBuffer,
-      })
-    } catch (error) {
-      atomicsStore(cells, EXEC_ACCESS_CELL.STATE, ExecAccessState.CANCELLED)
-      detach()
-      throw error
-    }
-    return {
-      poll: () =>
-        atomicsLoad(cells, EXEC_ACCESS_CELL.STATE) === ExecAccessState.DONE
-          ? atomicsLoad(cells, EXEC_ACCESS_CELL.RESULT)
-          : undefined,
-      cancel: () => {
-        const previous = atomicsCompareExchange(
-          cells,
-          EXEC_ACCESS_CELL.STATE,
-          ExecAccessState.PENDING,
-          ExecAccessState.CANCELLED,
-        )
-        if (previous === ExecAccessState.DONE) {
-          return atomicsLoad(cells, EXEC_ACCESS_CELL.RESULT)
-        }
-        detach()
-        if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
-        return undefined
-      },
-    }
+        completion,
+      }),
+    )
   }
-  private notifyExecAccessCancel(): void {
+  private postNotice(notice: WorkerProcessNoticeBody): void {
     try {
       this.options.postMessage({
         type: WORKER_PROCESS_MESSAGE,
-        operation: ProcOperation.EXEC_ACCESS_CANCEL,
         transport: this.options.transport,
+        ...notice,
       })
     } catch {
-      // Best-effort cancellation notice; broker teardown revokes remaining queries.
+      // The page also checks the cells itself; teardown revokes what is left.
     }
-  }
-  private retireExecAccess(): void {
-    const cells = this.execAccessCells
-    if (!cells) return
-    const previous = atomicsCompareExchange(
-      cells,
-      EXEC_ACCESS_CELL.STATE,
-      ExecAccessState.PENDING,
-      ExecAccessState.CANCELLED,
-    )
-    this.execAccessCells = undefined
-    if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
   }
   /** Blocking spawn through the process owner, for a caller that may wait on its process wake. */
   spawn(parentPid: number, request: SpawnRequest): number {
@@ -1441,7 +1391,7 @@ export class WorkerProcessClient {
   }
   /** @internal Bootstrap already authenticated this immutable outcome before bookkeeping. */
   completeSelectedOutcome(winner: ProcessExit): boolean {
-    return completeSelectedOutcome(this.completion, winner, () => this.retireExecAccess())
+    return completeSelectedOutcome(this.completion, winner, () => this.execAccess.retire())
   }
   /**
    * Select this process's ordinary terminal outcome, an exit status or a terminating signal, and
@@ -1457,7 +1407,7 @@ export class WorkerProcessClient {
     return this.complete(() => exitWinner(this.completion, result))!
   }
   private complete(select: () => ProcessExit | null): ProcessExit | null {
-    return completeOutcome(this.completion, select, () => this.retireExecAccess())
+    return completeOutcome(this.completion, select, () => this.execAccess.retire())
   }
   createPipe(): readonly [Stream, Stream] {
     if (!this.options.createPipe) throw new ProcessError(58, "worker pipe factory is unavailable")

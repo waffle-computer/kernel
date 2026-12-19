@@ -101,9 +101,9 @@ export async function lockEligibleDisk(
   cancelled: AbortSignal,
   completePublication?: (workspace: string) => Promise<void>,
   onLockWait?: () => void,
-): Promise<{ readonly target: DiskTarget; readonly releaseLock: (() => void) | undefined }> {
+): Promise<{ readonly target: DiskTarget; readonly unlockDisk: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-  const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
+  const unlockDisk = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
     let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
     const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
@@ -120,9 +120,9 @@ export async function lockEligibleDisk(
         throw new VfsErrnoError(Errno.EIO, `Workspace ${workspace} publication remained incomplete`)
       }
     }
-    return { target: { backend: target.backend, create: target.create }, releaseLock }
+    return { target: { backend: target.backend, create: target.create }, unlockDisk }
   } catch (error) {
-    releaseLock()
+    unlockDisk()
     throw error
   }
 }
@@ -235,7 +235,7 @@ export interface OpfsVolumeOpen {
   readonly create: boolean
   readonly spec: KernelWorkerMountConfig
   readonly openSignal: AbortSignal
-  readonly releaseLock: (() => void) | undefined
+  readonly unlockDisk: (() => void) | undefined
   readonly onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
 }
 
@@ -247,7 +247,7 @@ export async function openOpfsVolume(
   host: OpfsVolumeHost,
   request: OpfsVolumeOpen,
 ): Promise<OpenedDisk> {
-  const { workspace, create, spec, openSignal, releaseLock, onHandoffWait } = request
+  const { workspace, create, spec, openSignal, unlockDisk, onHandoffWait } = request
   if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
   const io = await host.page.volume(spec.opfs, openSignal)
   if (io.ownerRuntimeId !== host.ownerRuntimeId) {
@@ -285,7 +285,7 @@ export async function openOpfsVolume(
       })
     }
   }
-  const lock: WorkspaceLockHold = { release: releaseLock }
+  const lock: WorkspaceLockHold = { release: unlockDisk }
   let closing: Promise<void> | undefined
   // The volume's one close, whoever asks first: the lock goes only once the page has proven the
   // I/O Worker, and with it every handle on the volume, stopped.
