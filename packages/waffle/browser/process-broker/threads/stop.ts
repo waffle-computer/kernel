@@ -6,7 +6,7 @@ import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
 import type { WorkerImage } from "../worker-image.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
-import { processRuns, revokeMainAttachments } from "./main-revocation.js"
+import { revokeMainAttachments } from "./main-revocation.js"
 import { threadEndProven } from "./thread-end.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 
@@ -188,7 +188,7 @@ async function stopThreadWorkerNow(
       : host.images.processOwnerImageDrain(
           record.ownerImage,
           () => retired,
-          () => processRuns(main),
+          () => readOutcome(main.context.outcome) === null,
         )
   let proven = false
   try {

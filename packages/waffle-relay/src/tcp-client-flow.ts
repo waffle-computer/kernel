@@ -1,4 +1,4 @@
-import { TcpFlow } from "./tcp-flow.js"
+import type { TcpFlow } from "./tcp-flow.js"
 import { RelayConnectError, type TcpRemote, type TcpStream } from "./tcp-protocol.js"
 
 export function clientFlow(

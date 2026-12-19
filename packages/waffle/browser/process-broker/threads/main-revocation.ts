@@ -51,16 +51,7 @@ export function mainAttachmentDrain(host: ImageHost, child: RuntimeChild): StopD
       return true // collected
     }
   }
-  return host.processOwnerImageDrain(child.ownerImage, fenced, () => processRuns(child))
-}
-
-/** Whether `child`'s process has not ended, so it may go on without an image that stops. */
-export function processRuns(child: RuntimeChild): boolean {
-  try {
-    return readOutcome(child.context.outcome) === null
-  } catch {
-    return false // collected
-  }
+  return host.processOwnerImageDrain(child.ownerImage, fenced)
 }
 
 /** The revocation state a process image keeps for its main thread's attachments. */
