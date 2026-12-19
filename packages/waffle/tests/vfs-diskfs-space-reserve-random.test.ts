@@ -259,7 +259,7 @@ class Program {
   }
 }
 
-type Free = (root: VfsRootedFilesystem, name: string) => Promise<void>
+type Free = (root: VfsRootedFilesystem, name: string) => Promise<unknown>
 
 const FREEING: readonly Free[] = [
   (root, name) => root.unlink(name),

@@ -127,7 +127,12 @@ export class SiteDisk implements ExtentDisk {
     return this.memory.read(address, into)
   }
 
-  provisionExtent(extent: number): Promise<void> {
+  /** A new extent's file begins with one block. */
+  async provisionExtent(extent: number): Promise<void> {
+    if (!this.lengths.has(extent)) {
+      if (this.free < 1) throw noRoom()
+      this.lengths.set(extent, 1)
+    }
     return this.memory.provisionExtent(extent)
   }
 

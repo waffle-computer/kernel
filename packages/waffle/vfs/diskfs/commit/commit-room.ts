@@ -18,7 +18,7 @@ const FIXED_COLLECTION_BLOCKS = 30
 const DELETE_BLOCKS = 38
 
 /** The length of a volume's extent files, and how much of them may be allocated, in blocks. */
-export interface FileBlocks {
+interface FileBlocks {
   readonly length: number
   readonly free: number
 }

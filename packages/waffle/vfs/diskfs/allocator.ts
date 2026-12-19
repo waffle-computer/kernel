@@ -82,10 +82,6 @@ export interface CommitSerializationOptions {
   readonly reuseFirst: boolean
   readonly maxBlocks: bigint
   readonly pendingGcFree: readonly FreeIntervalRecord[] | undefined
-  readonly ensureExtentProvisioned: (
-    extentId: number,
-    group: ExtentLocalityGroup,
-  ) => void | Promise<void>
 }
 
 export interface CommitSerializationResult {
@@ -441,12 +437,7 @@ export class DiskfsAllocator {
    * 2. Otherwise: enforces `liveAllocatedBlocks < limitBlocks` (preserving crash-recovery headroom)
    *    AND strict physical cap `allocatedBlocks < maxBlocks` (never growing extents past `maxBlocks`).
    */
-  allocatePbn(
-    opts: AllocateBlockOptions,
-    limitBlocks: bigint,
-    maxBlocks: bigint,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
-  ): bigint | Promise<bigint> {
+  allocatePbn(opts: AllocateBlockOptions, limitBlocks: bigint, maxBlocks: bigint): bigint {
     if (this.serializingMetadata) {
       const scratch = this.popCommitScratch(opts.excludeExtents)
       if (scratch !== undefined) return scratch
@@ -480,7 +471,7 @@ export class DiskfsAllocator {
     if (separateGroups && this.allocatedBlocks < maxBlocks) {
       const targetExt = this.pickActiveExtentForGroup(opts.group, opts.excludeExtents, true)
       if (targetExt >= 0) {
-        return this.bumpInExtent(targetExt, opts.group, ensureExtentProvisioned)
+        return this.bumpInExtent(targetExt, opts.group)
       }
     }
 
@@ -492,13 +483,7 @@ export class DiskfsAllocator {
     }
 
     // 4. Fall back to monotonic bump strictly within `maxBlocks`!
-    return this.allocateByBump(
-      opts.group,
-      opts.excludeExtents,
-      maxBlocks,
-      separateGroups,
-      ensureExtentProvisioned,
-    )
+    return this.allocateByBump(opts.group, opts.excludeExtents, maxBlocks, separateGroups)
   }
 
   /**
@@ -522,22 +507,17 @@ export class DiskfsAllocator {
     //    replenishing, top up by a batch margin (+12) so subsequent metadata-only commits reuse R
     //    directly (2 blocks/commit: RootRecord + reservedIntervals) without re-dirtying extents/free!
     let plan = this.computeCommitPlan(rewriteAll, opts.excludeExtents, opts.pendingGcFree)
-    //    On a full site a margin must not make the files longer: it takes only what is free.
+    //    On a full site a collection keeps no extra ones, which would make the files longer.
     const minReserveAfter = hasGcFree && !opts.reuseFirst ? 4 : 0
     const batchMargin = this.freeBlockCount > 0n ? 12 : minReserveAfter
     for (let pass = 0; pass < 4; pass++) {
       if (plan.exact && plan.usableReserved >= plan.totalNeed + minReserveAfter) break
       const neededBase = Math.max(plan.totalNeed, plan.exact ? 0 : plan.usableReserved + 1)
-      const margin = opts.reuseFirst
-        ? Math.min(batchMargin, plan.usableReserved + Number(this.freeBlockCount) - neededBase)
-        : batchMargin
-      const target = neededBase + Math.max(plan.exact ? 0 : 1, margin)
-      const added = await this.replenishMetadataReserve(
-        target,
-        opts.maxBlocks,
-        { group: EXTENT_GROUP_METADATA, ...opts },
-        opts.ensureExtentProvisioned,
-      )
+      const target = neededBase + Math.max(plan.exact ? 0 : 1, batchMargin)
+      const added = this.replenishMetadataReserve(target, opts.maxBlocks, {
+        group: EXTENT_GROUP_METADATA,
+        ...opts,
+      })
       if (added > 0) rewriteAll = true
       plan = this.computeCommitPlan(rewriteAll, opts.excludeExtents, opts.pendingGcFree)
       if (plan.exact && plan.usableReserved >= plan.totalNeed + minReserveAfter) break
@@ -657,7 +637,7 @@ export class DiskfsAllocator {
     this.dirtyTrees = true
   }
 
-  /** Record newly provisioned extent metadata in the in-memory extent table. */
+  /** Add an extent to the table. Its file is made when its first blocks are written. */
   registerExtent(extentId: number, localityGroup: ExtentLocalityGroup): void {
     if (this.extents.has(extentId)) return
     this.recordExtentBeforeMutation(extentId)
@@ -864,18 +844,17 @@ export class DiskfsAllocator {
     this.serializingMetadata = false
   }
 
-  private async replenishMetadataReserve(
+  private replenishMetadataReserve(
     targetUsableCount: number,
     maxBlocks: bigint,
     block: AllocateBlockOptions,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
-  ): Promise<number> {
+  ): number {
     if (this.serializingMetadata) return 0
     let added = 0
     while (this.countUsableReserved(block.excludeExtents) < targetUsableCount) {
       if (this.liveAllocatedBlocks >= maxBlocks) break
       try {
-        const pbn = await this.allocatePbn(block, maxBlocks, maxBlocks, ensureExtentProvisioned)
+        const pbn = this.allocatePbn(block, maxBlocks, maxBlocks)
         this.reservedBlocks.push(pbn)
         this.dirtyTrees = true
         added++
@@ -930,13 +909,12 @@ export class DiskfsAllocator {
     excludeExtents: ReadonlySet<number> | undefined,
     maxBlocks: bigint,
     separateGroups: boolean,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
-  ): bigint | Promise<bigint> {
+  ): bigint {
     if (this.allocatedBlocks >= maxBlocks) {
       throw new VfsErrnoError(Errno.ENOSPC, "Diskfs physical storage capacity reached")
     }
     const targetExt = this.pickActiveExtentForGroup(group, excludeExtents, separateGroups)
-    return this.bumpInExtent(targetExt, group, ensureExtentProvisioned)
+    return this.bumpInExtent(targetExt, group)
   }
 
   private pickActiveExtentForGroup(
@@ -966,19 +944,7 @@ export class DiskfsAllocator {
     return cursor < BLOCKS_PER_EXTENT
   }
 
-  private bumpInExtent(
-    extentId: number,
-    group: ExtentLocalityGroup,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
-  ): bigint | Promise<bigint> {
-    const provisioned = ensureExtentProvisioned(extentId, group)
-    if (provisioned instanceof Promise) {
-      return provisioned.then(() => this.finishBumpInExtent(extentId, group))
-    }
-    return this.finishBumpInExtent(extentId, group)
-  }
-
-  private finishBumpInExtent(extentId: number, group: ExtentLocalityGroup): bigint {
+  private bumpInExtent(extentId: number, group: ExtentLocalityGroup): bigint {
     this.registerExtent(extentId, group)
     this.recordExtentBeforeMutation(extentId)
     const cursor = this.extentCursors.get(extentId) ?? 0

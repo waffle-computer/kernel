@@ -1138,7 +1138,8 @@ export class DiskfsDriver implements FilesystemDriver {
       rootRecord.allocatedBlocks,
       rootRecord.highWaterMark,
     )
-    for (const ext of this.allocator.listExtents()) this.blocks.noteExtent(ext.extentId)
+    for (const { extentId, allocatedBlocks } of this.allocator.listExtents())
+      if (allocatedBlocks > 0) this.blocks.noteExtent(extentId)
     this.committed = this.captureSnapshot()
   }
 
@@ -1482,8 +1483,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private async moveWaitingBlocks(): Promise<void> {
     const { allocator, blocks, btree, pendingBlocks, revisions } = this
     const moves = allocator.blocksToMove(pendingBlocks.keys())
-    // An open revision names its blocks by where they are.
-    if (moves.size === 0 || revisions.blockBacked) return
+    if (moves.size === 0) return
     try {
       await this.withOpRollback(async () => {
         // No read may walk the pages while they change.
@@ -1502,6 +1502,7 @@ export class DiskfsDriver implements FilesystemDriver {
       if (!isNoSpace(error)) throw error
       return
     }
+    // An open revision reads its own copies, and the blocks stay allocated until it closes.
     const left = pendingBlocks.drop(Array.from(moves), revisions.pinnedPendingPbns(), (pbn) =>
       btree.evictCachedPage(pbn),
     )
@@ -1560,7 +1561,6 @@ export class DiskfsDriver implements FilesystemDriver {
       reuseFirst: this.room?.siteIsFull === true,
       maxBlocks: this.maxBlocks,
       pendingGcFree: options?.pendingGcFree,
-      ensureExtentProvisioned: (extId, extGroup) => this.blocks.ensureExtent(extId, extGroup),
     })
     this.roots.extents = serialized.extents
     this.roots.freeIntervals = serialized.freeIntervals

@@ -22,6 +22,8 @@ const SAVED = 3 * BLOCKS_PER_EXTENT
 const WAITING = 100
 /** As much as fits only in the reserve. */
 const MOST_WAITING = FULL_RESERVE - 2 * WAITING
+/** Enough to cover a whole sync. */
+const MOST_READS = 20_000
 /** What any commit of a few files and the collection after it write for the volume itself. */
 const FEW_RECORDS = 100
 const dec = new TextDecoder()
@@ -417,28 +419,155 @@ test("writes that were deleted before they were saved leave no room behind", asy
   await close()
 })
 
-test("what still waits takes the place of writes that were deleted before it", async () => {
-  const volume = await openReserving(0)
-  const { root, disk, close } = volume
+// All files share one tree of blocks, so a revision of one keeps those of the others too.
+test("a delete frees nothing while a revision of any file is open", async () => {
+  const { root, disk, close } = await openReserving(20, "small")
+  const revision = await root.openRevision("small")
+  await write(root, "waiting", WAITING)
+  await root.unlink("saved")
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.held).toEqual([])
+  await revision.close()
+  await root.sync()
+  expect(await savedNames(disk)).toEqual(["small", "waiting"])
+  expect(disk.reserved).toBe(FULL_RESERVE)
+  await close()
+})
+
+/** A small file that waits further from the start than any other, so it is sure to move. */
+const LAST = "last"
+
+/** Files that wait, with more than a whole reserve of deleted ones between them. */
+async function writeWithGaps(root: VfsRootedFilesystem): Promise<string[]> {
   const kept: string[] = []
-  // Together they fit in the reserve, but each begins where the file before it ended.
   for (let index = 0; index < 6; index++) {
     await write(root, `gone${index}`, 15 * WAITING)
     await write(root, `kept${index}`, 4 * WAITING)
     kept.push(`kept${index}`)
   }
+  await write(root, LAST, 1)
   expect(await accepted(root.sync())).toBe(false)
   for (let index = 0; index < 6; index++) await root.unlink(`gone${index}`)
+  return kept.concat(LAST)
+}
+
+async function expectKept(root: VfsRootedFilesystem, name: string): Promise<void> {
+  const { bytes } = await root.readFile(name, { maxBytes: SAVED * BLOCK_SIZE })
+  const blocks = name === LAST ? 1 : 4 * WAITING
+  expect(bytes).toEqual(new Uint8Array(blocks * BLOCK_SIZE).fill(7))
+}
+
+/** Moving the blocks that wait changes nothing for a revision, whether it was opened before or after. */
+async function moveUnderRevisions(root: VfsRootedFilesystem): Promise<string[]> {
+  const earlier = await root.openRevision("small")
+  const kept = await writeWithGaps(root)
+  const later = await root.openRevision(kept[0]!)
+  expect(await accepted(root.sync())).toBe(false)
+  for (const revision of [earlier, later]) {
+    const bytes = new Uint8Array(BLOCK_SIZE)
+    await revision.read(bytes, 0n)
+    expect(bytes).toEqual(new Uint8Array(BLOCK_SIZE).fill(7))
+    await revision.close()
+  }
+  return kept
+}
+
+test.each([
+  { kind: "no revision", write: writeWithGaps },
+  { kind: "revisions", write: moveUnderRevisions },
+])("what waits takes the place of deleted writes, with $kind open", async ({ write }) => {
+  const { root, disk, close } = await openReserving(0, "small")
+  const kept = await write(root)
   await root.unlink("saved")
   await root.sync()
 
   const { root: again, close: closeAgain } = await open(disk.cloneAfterCrash())
-  expect(await names(again)).toEqual(kept)
-  for (const name of kept) {
-    const { bytes } = await again.readFile(name, { maxBytes: SAVED * BLOCK_SIZE })
-    expect(bytes).toEqual(new Uint8Array(4 * WAITING * BLOCK_SIZE).fill(7))
-  }
+  expect(await names(again)).toEqual(kept.concat("small"))
+  for (const name of kept) await expectKept(again, name)
   await closeAgain()
+  await close()
+})
+
+test("reads that start while waiting blocks move see what was written", async () => {
+  const { root, close } = await openReserving(0)
+  const name = (await writeWithGaps(root)).at(-2)!
+  const file = await root.open(name, { access: "read" })
+  const written = new Uint8Array(4 * WAITING * BLOCK_SIZE).fill(7)
+  const read = async () => {
+    const bytes = new Uint8Array(written.byteLength)
+    await file.read(bytes, { offset: 0n })
+    expect(bytes).toEqual(written)
+  }
+  await root.unlink("saved")
+  let syncing = true
+  const synced = root.sync().finally(() => (syncing = false))
+  const reads: Promise<void>[] = []
+  while (syncing && reads.length < MOST_READS) {
+    reads.push(read())
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  }
+  await synced
+  await Promise.all(reads)
+  await file.close()
+  expect(reads.length).toBeGreaterThan(1)
+  expect(reads.length).toBeLessThan(MOST_READS)
+  await close()
+})
+
+test("a delete needs no new room while there are free blocks, whatever came before", async () => {
+  const { root, disk, driver, close } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  for (let index = 0; index < 2 * WAITING; index++) await write(root, `f${index}`, 1)
+  await root.sync()
+  for (let index = 0; index < 2 * WAITING; index += 2) await root.unlink(`f${index}`)
+  await root.sync()
+  // The state with those files stays readable until another commit replaces it.
+  await root.chmod("small", 0o640)
+  await root.sync()
+  await driver.collectGarbage()
+  let checked = 0
+  for (let step = 0; step < 30; step++) {
+    await root.chmod("small", step % 2 === 0 ? 0o600 : 0o644)
+    await root.sync()
+    const full = disk.cloneAfterCrash()
+    full.reserved = 0
+    full.blocks = full.used
+    const again = await open(full)
+    if (again.driver.freeBlockCount >= BigInt(WAITING / 2)) {
+      checked++
+      await again.root.unlink("small")
+      await again.root.sync()
+    }
+    again.driver.relinquish()
+  }
+  expect(checked).toBeGreaterThan(10)
+  await close()
+})
+
+test("a delete whose tree pages need another extent file works on a full site", async () => {
+  const { root, disk, driver, close } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  // What waits needs more than the pages that could be collected, and fits in the reserve.
+  const waiting = BLOCKS_PER_EXTENT - 2 * WAITING
+  let checked = 0
+  // Nothing is collected, so tree pages fill their first extent.
+  for (let step = 0; step < BLOCKS_PER_EXTENT; step++) {
+    await root.chmod("small", step % 2 === 0 ? 0o600 : 0o644)
+    await root.sync()
+    const pages = Number(driver.currentAllocatedBlocks) - SAVED - 1
+    if (pages > BLOCKS_PER_EXTENT + WAITING) break
+    if (pages < BLOCKS_PER_EXTENT - WAITING / 2) continue
+    checked++
+    const full = disk.cloneAfterCrash()
+    full.reserved = waiting + 2 * WAITING
+    full.blocks = full.used
+    const again = await open(full)
+    await write(again.root, "waiting", waiting)
+    expect(await accepted(again.root.sync())).toBe(false)
+    await again.root.unlink("saved")
+    await again.root.sync()
+    expect(await savedNames(full)).toEqual(["small", "waiting"])
+    again.driver.relinquish()
+  }
+  expect(checked).toBeGreaterThan(5)
   await close()
 })
 

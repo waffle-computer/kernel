@@ -205,13 +205,7 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
 })
 
 class HookedMemoryDisk extends FaultingMemoryDisk {
-  onProvisionExtent?: (extentId: number) => Promise<void>
   onPublishRoot?: (expectedSeq: bigint, slot: 0 | 1, slotBytes: Uint8Array) => Promise<void>
-
-  override async provisionExtent(extentId: number): Promise<void> {
-    if (this.onProvisionExtent) await this.onProvisionExtent(extentId)
-    return super.provisionExtent(extentId)
-  }
 
   override publishRoot(expectedSeq: bigint, slot: 0 | 1, slotBytes: Uint8Array): Promise<void> {
     if (this.onPublishRoot) return this.onPublishRoot(expectedSeq, slot, slotBytes)
@@ -300,14 +294,11 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
   })
 
   test("failed mutation rollback preserves active pinned snapshot and cleanly restores live state", async () => {
-    const disk = new HookedMemoryDisk()
-    let failProvision = false
-    disk.onProvisionExtent = async (extentId) => {
-      if (failProvision && extentId > 1) {
-        throw new VfsErrnoError(Errno.ENOSPC, "injected extent provision failure")
-      }
-    }
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), {
+      formatIfEmpty: true,
+      autoGc: false,
+      maxBlocks: BigInt(2 * BLOCKS_PER_EXTENT),
+    })
     const live = internals(driver)
     try {
       const created = await driver.apply(ROOT_CALLER, {
@@ -336,9 +327,8 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
       const snapSize = sharedMap.size
       const snapKeys = Array.from(sharedMap.keys())
 
-      // A failing write allocates blocks (triggering CoW fork) and then fails extent provisioning.
-      failProvision = true
-      const doomed = new Uint8Array((BLOCKS_PER_EXTENT + 2) * BLOCK_SIZE).fill(0xee)
+      // A failing write allocates blocks (triggering CoW fork) and then finds the volume full.
+      const doomed = new Uint8Array(2 * BLOCKS_PER_EXTENT * BLOCK_SIZE).fill(0xee)
       await expect(
         driver.apply(ROOT_CALLER, {
           kind: MutationKind.WRITE,
@@ -348,7 +338,6 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
           append: false,
         }),
       ).rejects.toBeInstanceOf(VfsErrnoError)
-      failProvision = false
 
       // Pinned snapshot was never mutated; live state rolled back cleanly to origBytes.
       expect(sharedMap.size).toBe(snapSize)
