@@ -260,7 +260,11 @@ export class DiskfsAllocator {
       if (end > 0 && this.extents.get(id)?.state === EXTENT_STATE_ACTIVE) ids.push(id)
     }
     const lengths = await disk.extentLengths(ids)
-    for (const [index, id] of ids.entries()) this.writtenEnds.set(id, lengths[index]!)
+    // A crash can leave a file longer than the extent in the saved root. That tail is
+    // still charged to the site, but the allocator cannot reuse it as a free interval.
+    for (const [index, id] of ids.entries()) {
+      this.writtenEnds.set(id, Math.min(lengths[index]!, this.extentCursors.get(id)!))
+    }
     this.needsMeasurement = false
   }
 
