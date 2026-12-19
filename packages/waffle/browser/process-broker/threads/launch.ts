@@ -208,7 +208,10 @@ function openTerminalOutput(
 ): TerminalOutputReader {
   const output = host.terminalOutputs.open(main.identity.rootPid)
   const charge = host.reservations.charge("control", output.connection.buffer)
-  if (charge) charges.push((proven) => proven && charge.release())
+  if (!charge) return output
+  // The page drops its own reference when the thread ends, long before the Worker does.
+  charge.defer()
+  charges.push((proven) => (proven ? charge.release() : charge.unproven()))
   return output
 }
 

@@ -112,6 +112,39 @@ test(
   2 * TEST_CAP_MS,
 )
 
+const FEW_THREADS = 6
+
+test(
+  "a garbage collection returns no byte that a living Worker's ended threads left mapped",
+  async () => {
+    restore = images.install()
+    const command = await program.start(await threaded(creating(FEW_THREADS), ""), {
+      filesystem: { storage: "memory" },
+    })
+    await eventually(() => images.memories.size, 1)
+    const charged = () => program.runtime.sharedMemory.snapshot().reservedBytes
+    await collect()
+    const before = charged()
+    images.signal(GO)
+    await eventually(() => images.word(READY), 1)
+    expect(images.launches).toHaveLength(FEW_THREADS)
+    expect(images.tids.size).toBe(1)
+    await collect()
+    expect(charged() - before).toBeGreaterThanOrEqual(Math.max(...mappedByWorker()))
+    images.signal(MAIN_READY)
+    expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
+  },
+  TEST_CAP_MS,
+)
+
+/** Let the page drop every buffer it no longer refers to, and the ledger hear of it. */
+async function collect() {
+  for (let round = 0; round < 20; round++) {
+    Bun.gc(true)
+    await Bun.sleep(5)
+  }
+}
+
 const PIPING_THREADS = 12
 const PIPES = 20
 /** Make and close `PIPES` pipes, whose rings the thread's own Worker allocates. */
