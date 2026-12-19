@@ -32,6 +32,8 @@ export interface CommitRoomHost {
   workingFiles(): FileBlocks
   /** How long the extents' files are. Blocks past their ends were allocated and not written yet. */
   blocksOnDisk(): number
+  /** On the first shortage after a mount, check which allocated blocks reached disk. */
+  measureFiles(): Promise<void>
   /** Free blocks before those ends, which is all that takes nothing from the site. */
   freeBlocksOnDisk(): number
   /** Blocks as the last commit left them. */
@@ -115,6 +117,7 @@ export class CommitRoom {
     if (host.saved().allocatedBlocks === 0n) return
     const held = await this.reserve.blocks()
     if (held === undefined || held >= RESERVE_BLOCKS) return
+    await host.measureFiles()
     if (host.freeBlocksOnDisk() + held >= RESERVE_BLOCKS) return
     const working = host.workingFiles()
     const saved = filesOf(host.saved())
@@ -169,7 +172,12 @@ export class CommitRoom {
     const { loan } = this
     if (!loan) return
     this.loan = undefined
-    if ((await this.takeBack(loan)) && this.borrowed <= WORN_BLOCKS) return
+    // Returning a small loan can still leave too little for the next delete and its collection.
+    const restored = await this.takeBack(loan)
+    if (restored && this.borrowed <= WORN_BLOCKS) {
+      const needed = DELETE_BLOCKS + collectionBlocks(this.host.workingFiles())
+      if (loan.held + this.host.freeBlocksOnDisk() >= needed) return
+    }
     await this.collect()
   }
 
@@ -182,6 +190,7 @@ export class CommitRoom {
   /** What `settle` could not do, or an earlier session did not get to. */
   async settleEarlier(): Promise<void> {
     const { host } = this
+    await host.measureFiles()
     const free = host.freeBlocksOnDisk()
     if (free < RESERVE_BLOCKS) await this.reserve.take()
     const held = await this.reserve.blocks()
@@ -228,6 +237,7 @@ export class CommitRoom {
   /** Undefined if this commit may use nothing of the reserve. */
   private async loanFor(held: number): Promise<Loan | undefined> {
     const { host } = this
+    await host.measureFiles()
     const { added, dropped } = await host.compare()
     const growth = added - dropped
     // This is what the room is kept for, and its collection fits beside it.

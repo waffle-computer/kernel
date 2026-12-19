@@ -397,7 +397,13 @@ export class DiskfsDriver implements FilesystemDriver {
         // Rotating first frees even the last version of a file a full volume must replace.
         const host = this.gcHost()
         await host.rotateFallbackSlot()
-        await runBoundedTracingGc(host, { reclaimEmptyExtents })
+        // If a page dies between saving a shorter tail and truncating the file, that room
+        // is neither free in the volume nor available to the site. Keep it for reuse instead
+        // while the reserve is short. Whole extents have their own recovery record.
+        await runBoundedTracingGc(host, {
+          reclaimEmptyExtents,
+          minTailTruncateBlocks: this.room?.siteIsFull ? BLOCKS_PER_EXTENT : undefined,
+        })
       },
       wake: () => void this.runSerializedCommit(() => Promise.resolve()),
     }
@@ -410,6 +416,7 @@ export class DiskfsDriver implements FilesystemDriver {
         length: Number(allocator.currentAllocatedBlocks),
         free: Number(allocator.freeBlockCount) + allocator.reservedMetadataCount,
       }),
+      measureFiles: () => allocator.measureFiles(disk),
       blocksOnDisk: () => allocator.blocksOnDisk,
       freeBlocksOnDisk: () => allocator.freeBlocksOnDisk,
       saved: () => this.committed.allocator,
@@ -1163,7 +1170,7 @@ export class DiskfsDriver implements FilesystemDriver {
       btree: this.btree,
       allocator: this.allocator,
       activeSlot: () => this.activeSlot,
-      workingRoots: this.roots,
+      workingRoots: () => this.roots,
       pendingBlocks: this.pendingBlocks,
       pinnedRevisions: { [Symbol.iterator]: () => this.revisions.pinned.values() },
       drainReads: () => this.reads.drain(),
@@ -1490,48 +1497,21 @@ export class DiskfsDriver implements FilesystemDriver {
     await this.reads.drain()
     const { btree, roots, pendingBlocks, revisions } = this
     const freed = await evictUnreachableBlocks(btree, roots, pendingBlocks, revisions)
-    this.freeUncommitted(freed)
-    if (this.room?.siteIsFull) await this.moveWaitingBlocks()
+    this.blocks.release(freed)
+    if (this.room?.siteIsFull) {
+      await moveWaitingBlocks({
+        btree,
+        roots,
+        pendingBlocks,
+        revisions,
+        blocks: this.blocks,
+        reads: this.reads,
+        view: this.view,
+        withRollback: (move) => this.withOpRollback(move, false),
+      })
+    }
     failure.noteDropped(this.pendingBlocks.size)
     return freed.length
-  }
-
-  private freeUncommitted(pbns: readonly bigint[]): void {
-    this.blocks.forget(pbns)
-    this.allocator.freeUncommitted(pbns)
-  }
-
-  /**
-   * The same, on a full site: blocks were placed past the ends of the files while none was free.
-   * Where that has changed, move them there, so that the next commit needs less of the site.
-   */
-  private async moveWaitingBlocks(): Promise<void> {
-    const { allocator, blocks, btree, pendingBlocks, revisions } = this
-    const moves = allocator.blocksToMove(pendingBlocks.keys())
-    if (moves.size === 0) return
-    try {
-      await this.withOpRollback(async () => {
-        // No read may walk the pages while they change.
-        this.reads.holdNewReads()
-        await this.reads.drain()
-        const enter = (pbn: bigint) => {
-          if (!pendingBlocks.has(pbn)) return false
-          this.view.noteOpPage(pbn)
-          return true
-        }
-        const moveData = (ref: PhysicalRef) => blocks.addData(pendingBlocks.get(ref.pbn)!, true)
-        await moveWaitingBlocks({ btree, roots: this.roots, enter, moveData }, moves)
-      }, false)
-    } catch (error) {
-      // They stay where they are if the volume is too close to its largest size.
-      if (!isNoSpace(error)) throw error
-      return
-    }
-    // An open revision reads its own copies, and the blocks stay allocated until it closes.
-    const left = pendingBlocks.drop(Array.from(moves), revisions.pinnedPendingPbns(), (pbn) =>
-      btree.evictCachedPage(pbn),
-    )
-    this.freeUncommitted(left)
   }
 
   /** On the chain: freeze the epoch, also with room held back for that. Each attempt is `prepare`d. */

@@ -582,6 +582,19 @@ test("a successor reclaims an extent whose handle a stopped owner's Worker still
   expect(volume.hasFile(opfsExtentFileName(0))).toBe(false)
 })
 
+test("the volume measures each extent in request order, including a shortened one", async () => {
+  const request = engineRequests()
+  expect(await request(openVolume("measure"))).toMatchObject({ ok: true })
+  for (const extent of [0, 1]) {
+    expect(await request({ kind: OpfsIoKind.PROVISION, extent })).toMatchObject({ ok: true })
+  }
+  expect(
+    await request({ kind: OpfsIoKind.TRUNCATE_EXTENT, extent: 1, blockCount: 0 }),
+  ).toMatchObject({ ok: true })
+  const measured = await request({ kind: OpfsIoKind.EXTENT_LENGTHS, extents: [1, 0] })
+  expect(measured).toMatchObject({ ok: true, lengths: [0, 1] })
+})
+
 test("the reserve file takes the length asked for, keeps it over quota, and stays closed", async () => {
   const request = engineRequests()
   const hold = (bytes?: number) => request({ kind: OpfsIoKind.HOLD_RESERVE, bytes })

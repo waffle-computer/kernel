@@ -42,6 +42,7 @@ export class SiteDisk implements ExtentDisk {
   readonly held: number[] = []
   /** How often it was to grow and there was no room. */
   refused = 0
+  measurements = 0
   /** Set only where the volume can hold room back. */
   readonly holdReserve: ExtentDisk["holdReserve"]
   /** Each is called before such a request, and may throw what the request then fails with. */
@@ -64,6 +65,11 @@ export class SiteDisk implements ExtentDisk {
       if (bytes !== undefined) this.resizeReserve(bytes / BLOCK_SIZE)
       return this.reserved * BLOCK_SIZE
     }
+  }
+
+  async extentLengths(extents: readonly number[]): Promise<number[]> {
+    this.measurements++
+    return extents.map((id) => this.lengths.get(id) ?? 0)
   }
 
   get used(): number {

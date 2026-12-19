@@ -24,13 +24,12 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 /**
- * The last ones each found one of these: blocks placed past the end of the files that had room inside
- * them, commits that no collection followed because the program ended, and free blocks past the end of
- * the files that counted as room.
+ * Includes crashes between publishing a shorter extent and truncating its file (211 and 762),
+ * revisions holding unwritten blocks (447 and 707), and successive deletes on a tiny site (927).
  */
 const SEEDS = Array.from({ length: 24 }, (_, seed) => seed + 1).concat(
   [66, 77, 107, 142],
-  [201, 221, 243, 256, 311, 317, 447, 707],
+  [201, 211, 221, 243, 256, 311, 317, 447, 707, 762, 927],
 )
 const STEPS = 60
 /** What the volume may need for its own records in the commits that a check makes. */

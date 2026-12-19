@@ -192,21 +192,26 @@ commit that finds no room may use it in two cases:
 - After freeing everything that was deleted, also in earlier sessions, the volume and the site have
   room for a whole reserve again.
 
-The volume then frees what the deletes left and takes the reserve back at once. If the page ends
-before that, the next session does it before its first write. So on a full site,
-delete at least as much saved data as waits to be saved, and a little more for the volume's own
-records, and the next sync succeeds. This holds as long as what waits, with those records, fits in
-the reserve and the free space together. If more waits than that, some of it has to be deleted as
-well, or space freed elsewhere on the site. The records are under half a megabyte for a small volume
-and up to 6 MiB for a full one of 2 GiB whose free space is in pieces.
+On a full site, delete at least as much saved data as is waiting for a sync. Allow some extra space
+for the volume's own records. The next sync can then save both changes if the waiting data and
+those records fit in the reserve and the free space together. If more is waiting, delete some of
+that data too, or free space elsewhere on the site. The records take under half a megabyte on a
+small volume and up to 6 MiB on a full 2 GiB volume with many small gaps.
+
+The volume collects the deleted blocks and refills the reserve. Small commits can share a
+collection while there is still room for the next delete. If the page closes between a large
+commit and its collection, the next session checks for room before the first write. Opening the
+volume itself does not wait for this collection.
 
 The price is that new writes reach the limit up to 16 MiB earlier. Once the site has no more room,
 a commit that adds data has to leave 16 MiB in the reserve and in free blocks inside the extent
 files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
 a delete, unless those records grow.
 
-An open snapshot of any file over 256 bytes keeps everything the volume had saved or waiting when it
-was opened. All of that counts as in use until it closes, so a delete frees nothing before then.
+A snapshot of a file larger than 256 bytes keeps the whole file data tree and the blocks waiting
+to be saved when it opened. Even a delete of another file in that tree cannot free its blocks until
+the snapshot closes. On the first shortage after reopening a volume, Waffle checks the extent file
+lengths. Blocks a snapshot held only in memory never count as free space on disk.
 
 The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
 counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new

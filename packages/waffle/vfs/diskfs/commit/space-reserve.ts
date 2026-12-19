@@ -7,8 +7,6 @@ export const RESERVE_BYTES = 16 * 1024 * 1024
 /** Where there is less room, the reserve takes what there is in steps down to this. */
 const SMALLEST_STEP_BYTES = 64 * 1024
 
-type Hold = NonNullable<ExtentDisk["holdReserve"]>
-
 /**
  * Storage a volume keeps aside for the commits that free space. `CommitRoom` decides which those are.
  *
@@ -21,11 +19,11 @@ export class SpaceReserve {
   /** The disk failed to answer for another reason than a lack of room. `take` asks it again. */
   private failed = false
 
-  private constructor(private readonly resize: Hold) {}
+  private constructor(private readonly disk: ExtentDisk) {}
 
   /** Only storage that shares its room with others has any to hold back. */
   static of(disk: ExtentDisk): SpaceReserve | undefined {
-    return disk.holdReserve && new SpaceReserve(disk.holdReserve.bind(disk))
+    return disk.holdReserve && new SpaceReserve(disk)
   }
 
   /** Whether `take` could still hold more. */
@@ -85,21 +83,22 @@ export class SpaceReserve {
   }
 
   /**
-   * Whether the disk answered. A volume whose own files work goes on saving without its reserve; a
-   * disk that broke tells the commit itself.
+   * A failure confined to the reserve leaves the other files usable. A request can also be the
+   * first write to the volume's own metadata. Preserve that failure instead of retrying a broken disk.
    */
   private async request(bytes?: number): Promise<boolean> {
     try {
-      this.held = await this.resize(bytes)
+      this.held = await this.disk.holdReserve!(bytes)
       this.failed = false
       return true
     } catch (error) {
-      if (isNoSpace(error)) {
+      if (!this.disk.faulted && isNoSpace(error)) {
         this.held ??= 0
         return false
       }
       this.held = undefined
       this.failed = true
+      if (this.disk.faulted) throw error
       return false
     }
   }

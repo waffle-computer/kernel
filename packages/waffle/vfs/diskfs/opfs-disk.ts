@@ -361,6 +361,13 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
+  async extentLengths(extents: readonly number[]): Promise<readonly number[]> {
+    this.assertOpen()
+    const { lengths } = await this.send({ kind: OpfsIoKind.EXTENT_LENGTHS, extents })
+    if (lengths?.length !== extents.length) throw new Error("OPFS extent lengths missing")
+    return lengths
+  }
+
   async holdReserve(bytes?: number): Promise<number> {
     this.assertWritable()
     const { reserved } = await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })

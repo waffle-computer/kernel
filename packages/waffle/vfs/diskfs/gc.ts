@@ -60,7 +60,7 @@ export interface DiskfsGcHost {
   readonly allocator: DiskfsAllocator
   /** Read at the start of each cycle: a commit between cycles flips it. */
   readonly activeSlot: () => 0 | 1
-  readonly workingRoots: DiskfsRoots
+  readonly workingRoots: () => DiskfsRoots
   readonly pendingBlocks: ReadonlyMap<bigint, Uint8Array>
   /** Iterated once per cycle; it must yield the revisions pinned at that moment every time. */
   readonly pinnedRevisions: Iterable<GcPinnedRevision>
@@ -420,7 +420,7 @@ export async function runBoundedTracingGc(
   // Mark working roots, uncommitted pending blocks, and ALL runtime RevisionReader pins!
   await traceSingleRootSet(
     host,
-    host.workingRoots,
+    host.workingRoots(),
     marks,
     tracedNodes,
     verifiedDataFromDisk,

@@ -70,6 +70,17 @@ export class EpochBlocks {
     for (const pbn of pbns) this.allocated.delete(pbn)
   }
 
+  /** The working tree and the pinned revisions have both let these blocks go. */
+  release(pbns: readonly bigint[]): void {
+    this.forget(pbns)
+    this.host.allocator.freeUncommitted(pbns)
+  }
+
+  /** Which pending blocks can move into gaps in the files the disk already has. */
+  blocksToMove(): ReadonlySet<bigint> {
+    return this.host.allocator.blocksToMove(this.host.pending.keys())
+  }
+
   forgetAll(): void {
     this.allocated.clear()
   }

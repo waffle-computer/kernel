@@ -240,6 +240,7 @@ test("an emptied meta is storage-lost", async () => {
 
 test.each([
   ["an uncached extent provisioned", { kind: OpfsIoKind.PROVISION, extent: 5 }],
+  ["an uncached extent measured", { kind: OpfsIoKind.EXTENT_LENGTHS, extents: [5] }],
   ["an extent reclaimed", { kind: OpfsIoKind.RECLAIM_EXTENT, extent: 0 }],
   ["a reserve held", { kind: OpfsIoKind.HOLD_RESERVE, bytes: BLOCK_SIZE }],
 ])("%s after a backup is restored is storage-lost and touches no file", async (_, body) => {

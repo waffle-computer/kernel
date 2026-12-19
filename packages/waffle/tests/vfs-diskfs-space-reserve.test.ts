@@ -1,5 +1,6 @@
 import { expect, jest, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, EXTENT_STATE_RECLAIMING } from "../vfs/diskfs/index.js"
+import { DiskfsAllocator } from "../vfs/diskfs/allocator.js"
 import { BLOCKS_PER_EXTENT } from "../vfs/diskfs/format.js"
 import { CommitRoom, type CommitRoomHost } from "../vfs/diskfs/commit/commit-room.js"
 import { RESERVE_BYTES, SpaceReserve } from "../vfs/diskfs/commit/space-reserve.js"
@@ -346,31 +347,54 @@ test("a volume opens and takes writes also when it cannot be collected", async (
   driver.relinquish()
 })
 
+/** A volume of 1,000 blocks that takes what the site has for its reserve. */
+function roomOn(site: number, changes: Partial<CommitRoomHost>, borrowed = 0): CommitRoom {
+  const disk = new SiteDisk(true)
+  disk.blocks = site
+  const unused = () => {
+    throw new Error("The test does not expect this")
+  }
+  const host: CommitRoomHost = {
+    workingFiles: () => ({ length: 1_000, free: 0 }),
+    blocksOnDisk: () => 1_000,
+    measureFiles: async () => {},
+    freeBlocksOnDisk: () => 0,
+    saved: unused,
+    findSaved: unused,
+    countHeld: unused,
+    compare: unused,
+    hasUncommittedWork: () => false,
+    canCollect: () => true,
+    collect: unused,
+    ...changes,
+  }
+  return new CommitRoom(host, SpaceReserve.of(disk)!, borrowed)
+}
+
+test.each([
+  { onDisk: FULL_RESERVE, enough: true },
+  { onDisk: 0, enough: false },
+])(
+  "free blocks are room only where the files have them: $onDisk on the disk",
+  async ({ onDisk, enough }) => {
+    const saved = { ...new DiskfsAllocator().captureSnapshot(), allocatedBlocks: 1_000n }
+    const room = roomOn(WAITING, {
+      workingFiles: () => ({ length: 2 * FULL_RESERVE, free: FULL_RESERVE }),
+      freeBlocksOnDisk: () => onDisk,
+      saved: () => saved,
+    })
+    expect(await accepted(room.requireRoom())).toBe(enough)
+  },
+)
+
 test.each([
   { room: 16, collections: 0 },
   { room: 64, collections: 1 },
 ])(
   "an owed collection runs only where it fits: $room blocks left",
   async ({ room, collections }) => {
-    const disk = new SiteDisk(true)
-    disk.blocks = room
     const collect = jest.fn(async () => {})
-    const unused = () => {
-      throw new Error("No commit was made")
-    }
-    const host: CommitRoomHost = {
-      workingFiles: () => ({ length: 1_000, free: 0 }),
-      blocksOnDisk: () => 1_000,
-      freeBlocksOnDisk: () => 0,
-      saved: unused,
-      findSaved: unused,
-      countHeld: unused,
-      compare: unused,
-      hasUncommittedWork: () => false,
-      canCollect: () => true,
-      collect,
-    }
-    const owed = new CommitRoom(host, SpaceReserve.of(disk)!, 1_000)
+    const owed = roomOn(room, { collect }, 1_000)
     expect(owed.owesCollection).toBe(true)
     await owed.settleEarlier()
     expect(collect).toHaveBeenCalledTimes(collections)
@@ -395,6 +419,7 @@ test("a volume that holds its reserve does nothing more when it is opened again"
   // The first commit has to know how long the reserve is.
   await volume.root.sync()
   expect({ requests, published }).toEqual({ requests: 1, published: 1 })
+  expect(again.measurements).toBe(0)
   await volume.close()
 })
 
@@ -593,11 +618,14 @@ test("cutting a saved file block by block never uses the reserve up", async () =
   await write(root, "waiting", WAITING)
   for (let cut = 1; cut <= 3 * WAITING; cut++) {
     await file.truncate(BigInt((SAVED - cut) * BLOCK_SIZE))
-    await accepted(root.sync())
+    const saved = await accepted(root.sync())
+    if (cut <= WAITING / 2) expect(saved).toBe(false)
   }
   await file.close()
   expect(await savedNames(disk)).toEqual(["saved", "small", "waiting"])
-  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+  // A collection can keep the cut tail for reuse inside the extent.
+  expect(disk.reserved + volume.driver.freeBlocksOnDisk).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+  await write(root, "probe", MOST_WAITING)
   await expectReserveWorks(volume)
   await close()
 })
@@ -681,6 +709,50 @@ test.each(UNSAVED)(
     await close()
   },
 )
+
+test.each([{ reopen: false }, { reopen: true }])(
+  "a revision's unwritten tail cannot fund a save (reopen $reopen)",
+  async ({ reopen }) => {
+    const volume = await openReserving(WAITING, "small")
+    await volume.root.unlink("saved")
+    await volume.root.sync()
+    await write(volume.root, "waiting", FULL_RESERVE / 2)
+    // Pin the tree through another file. Pinning "waiting" itself keeps its orphan on disk.
+    const revision = await volume.root.openRevision("small")
+    await volume.root.unlink("waiting")
+    await volume.root.sync()
+    await revision.close()
+    expect(volume.disk.used - volume.disk.reserved).toBeLessThan(WAITING * 2)
+    volume.disk.blocks = volume.disk.used
+    const { root, disk, close } = reopen ? await crash(volume) : volume
+    await write(root, "more", FULL_RESERVE / 2 - WAITING)
+    expect(await accepted(root.sync())).toBe(false)
+    expect(await accepted(root.sync())).toBe(false)
+    expect(disk.measurements).toBe(reopen ? 1 : 0)
+    expect(disk.reserved).toBe(FULL_RESERVE)
+    await root.unlink("more")
+    await root.sync()
+    expect(await savedNames(disk)).toEqual(["small"])
+    await close()
+  },
+)
+
+test("a collection that retries the fallback rotation traces the roots of the successful attempt", async () => {
+  const { root, disk, driver, close } = await openReserving(WAITING, "small")
+  await root.unlink("saved")
+  await root.sync()
+  await write(root, "waiting", FULL_RESERVE / 2)
+  const revision = await root.openRevision("waiting")
+  await root.unlink("waiting")
+  await root.sync()
+  disk.blocks = disk.used
+  await revision.close()
+  await write(root, "more", FULL_RESERVE / 2 - WAITING)
+  await root.sync()
+  expect(disk.reserved + driver.freeBlocksOnDisk).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+  expect(await savedNames(disk)).toEqual(["more", "small"])
+  await close()
+})
 
 /** A small file that waits further from the start than any other, so it is sure to move. */
 const LAST = "last"

@@ -88,6 +88,12 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.EXTENT_LENGTHS
+      readonly extents: readonly number[]
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.READ_BATCH
       readonly addresses: readonly { readonly extent: number; readonly block: number }[]
     }
@@ -182,6 +188,7 @@ export type OpfsIoResponse =
       readonly openToken?: ArrayBuffer
       /** `HOLD_RESERVE`: the length of the reserve. */
       readonly reserved?: number
+      readonly lengths?: readonly number[]
     }
   | (OpfsIoFailure & {
       readonly id: number
@@ -525,6 +532,10 @@ export class OpfsIoWorkerEngine {
         const buf = await this.readBlock(req.extent, req.block)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
+      case OpfsIoKind.EXTENT_LENGTHS: {
+        const lengths = await this.extentLengths(req.extents)
+        return { response: { id: req.id, ok: true, lengths }, transfer: [] }
+      }
       case OpfsIoKind.READ_BATCH: {
         const buf = await this.readBatch(req.addresses)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
@@ -806,6 +817,15 @@ export class OpfsIoWorkerEngine {
   private assertWritableVolume(): void {
     if (this.faulted) throw new Error("OPFS volume faulted after flush failure; reopen required")
     if (this.readOnly || !this.dirHandle) throw new Error("Read-only or closed volume")
+  }
+
+  private async extentLengths(extents: readonly number[]): Promise<number[]> {
+    const lengths: number[] = []
+    for (const extent of extents) {
+      const slot = await this.reserveAndAcquireExtent(extent, false)
+      lengths.push(Math.floor(slot.handle.getSize() / BLOCK_SIZE))
+    }
+    return lengths
   }
 
   private async provisionExtent(extent: number): Promise<void> {

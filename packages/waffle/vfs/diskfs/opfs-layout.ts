@@ -10,6 +10,7 @@ export const OpfsIoKind = Object.freeze({
   OPEN: "open",
   PROVISION: "provision",
   READ: "read",
+  EXTENT_LENGTHS: "extent-lengths",
   READ_BATCH: "read-batch",
   READ_AHEAD: "read-ahead",
   WRITE_RUNS: "write-runs",

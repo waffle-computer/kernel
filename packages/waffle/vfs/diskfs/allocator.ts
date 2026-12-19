@@ -13,6 +13,7 @@ import {
   type ExtentStateRecord,
   type FreeIntervalRecord,
 } from "./codec.js"
+import type { ExtentDisk } from "./disk.js"
 import {
   BLOCKS_PER_EXTENT,
   NULL_PHYSICAL_REF,
@@ -107,6 +108,7 @@ export class DiskfsAllocator {
   private readonly extentCursors = new Map<number, number>()
   /** Where the disk's part of each extent ends. Blocks past it were allocated but never written. */
   private readonly writtenEnds = new Map<number, number>()
+  private needsMeasurement = false
   private readonly savepoints: AllocatorSavepoint[] = []
   private allocatedBlocks = 0n
   private highWaterMark = 0n
@@ -236,6 +238,7 @@ export class DiskfsAllocator {
       }
     }
     this.findWrittenEnds()
+    this.needsMeasurement = true
     this.dirtyTrees = false
   }
 
@@ -247,6 +250,18 @@ export class DiskfsAllocator {
       while (end > 0 && spare.has(packPbn({ extent, block: end - 1 }))) end--
       this.writtenEnds.set(extent, end)
     }
+  }
+
+  /** Recheck the estimate made on open. A revision may have held unwritten blocks at the end. */
+  async measureFiles(disk: ExtentDisk): Promise<void> {
+    if (!this.needsMeasurement || !disk.extentLengths) return
+    const ids: number[] = []
+    for (const [id, end] of this.writtenEnds) {
+      if (end > 0 && this.extents.get(id)?.state === EXTENT_STATE_ACTIVE) ids.push(id)
+    }
+    const lengths = await disk.extentLengths(ids)
+    for (const [index, id] of ids.entries()) this.writtenEnds.set(id, lengths[index]!)
+    this.needsMeasurement = false
   }
 
   /** The disk holds its extents at least up to these blocks. */
