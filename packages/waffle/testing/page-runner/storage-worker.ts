@@ -66,7 +66,7 @@ export function storageWorker(): void {
     return `${error.name}: ${error.message.slice(0, 1024)}\nCauses, primary first:\n${causes.join("\n")}`
   }
   async function runStorageRequest(request: WorkerRequest): Promise<void> {
-    const modulePath = "/tests.js"
+    const modulePath = "/storage-browser.js"
     const tests = (await import(modulePath)) as typeof import("../storage-browser")
     // The runner owns this route; imported backend suites do not assume one exists.
     const hooks = allocationHooks(request)

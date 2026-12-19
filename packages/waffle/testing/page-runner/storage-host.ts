@@ -20,7 +20,7 @@ async function storageAssets(): Promise<Record<string, Blob | string>> {
   const root = resolve(import.meta.dir, "..")
   return {
     "/page.js": await browserBundle(join(import.meta.dir, "storage-page.ts")),
-    "/tests.js": await browserBundle(join(root, "storage-browser.ts")),
+    "/storage-browser.js": await browserBundle(join(root, "storage-browser.ts")),
     "/fs-worker.js": await browserBundle(resolve(root, "../browser/fs-worker.ts")),
     "/worker.js": `(${storageWorker.toString()})();`,
   }

@@ -111,8 +111,7 @@ async function createDirectory(directory: string): Promise<string | undefined> {
 
 /** Runs in a new page with the same test bundle as the original Worker. */
 async function saveWorkspace(volume: string): Promise<string> {
-  const modulePath = "/tests.js"
-  const tests = (await import(modulePath)) as typeof import("./storage-browser.js")
+  const tests = await import("./storage-browser.js")
   return tests.saveWorkspace(volume)
 }
 
@@ -227,7 +226,9 @@ async function runBrowsersLogged(names: readonly string[]): Promise<void> {
       origin = lifecycle.serve(
         {
           "/": "<!doctype html><title>Storage tests</title>",
-          "/tests.js": await browserBundle(resolve(import.meta.dir, "storage-browser.ts")),
+          "/storage-browser.js": await browserBundle(
+            resolve(import.meta.dir, "storage-browser.ts"),
+          ),
           "/fs-worker.js": await browserBundle(resolve(import.meta.dir, "../browser/fs-worker.ts")),
           "/worker.js": `(${storageWorker.toString()})();`,
         },
