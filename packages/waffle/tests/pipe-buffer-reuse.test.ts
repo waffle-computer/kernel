@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { PipeReturns, inheritedPipes } from "../browser/process-broker/pipes/returns.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { createSharedControlAllocator, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
@@ -323,6 +323,35 @@ describe("the page returns no buffer a stopped program may still use", () => {
     expect(read(next!.reader)).toBe("new")
   })
 
+  test("a relay loop that wakes after the return loads nothing from the buffer", async () => {
+    const page = program()
+    const first = page.open()
+    const realm = new PipeRealm()
+    // The loop sleeps until the test lets its turn run.
+    const { promise: turn, resolve: wakeLoop } = Promise.withResolvers<"ok">()
+    const asleep = { async: true, value: turn } as const
+    const waitAsync = spyOn(realm.atomics, "waitAsync").mockReturnValue(asleep)
+    const relay = realm.pipes.attachPipeController(first.handle)
+    relay.startRelay()
+    expect(waitAsync).toHaveBeenCalledTimes(1)
+    page.close(first)
+    relay.dispose()
+    page.ownerAnswers()
+    const next = page.open()
+    expect(next.handle.buffer).toBe(first.handle.buffer)
+    const { load } = realm.atomics
+    let loads = 0
+    realm.atomics.load = ((view: Int32Array, index: number) => {
+      if (view.buffer === first.handle.buffer) loads++
+      return load(view, index)
+    }) as typeof load
+    wakeLoop("ok")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(loads).toBe(0)
+    expect(next.writer.tryWrite([bytes("new")])).toBe(3)
+    expect(read(next.reader)).toBe("new")
+  })
+
   test("a handle that arrives after the return attaches nothing", () => {
     const page = program()
     const first = page.open()
@@ -427,6 +456,19 @@ describe("a program whose quota is used up", () => {
     expect(() => page.open()).toThrow("byte grant exhausted")
     page.returns.imageStopped(ROOT, image)
     expect(page.open().handle.buffer).toBe(first.handle.buffer)
+  })
+
+  test("waits for a held pipe once its child has ended", () => {
+    const page = program({ allocateShared: quota(1), returnWait: 1 })
+    const first = page.open()
+    page.returns.imageMapped(ROOT, {}, CHILD, new Set([first.handle.id]))
+    page.close(first)
+    page.ownerAnswers()
+    page.returns.processEnded(ROOT)
+    expect(page.waits(first.handle)).toBe(false)
+    page.registry.collectProcess(CHILD)
+    page.returns.processEnded(ROOT)
+    expect(page.waits(first.handle)).toBe(true)
   })
 
   test("a hold wakes a maker that sleeps until the return", () => {

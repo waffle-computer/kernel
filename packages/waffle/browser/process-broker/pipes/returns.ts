@@ -89,6 +89,12 @@ export class PipeReturns implements PipeReturnSink {
     }
   }
 
+  /** A process of the root has ended: its Workers are about to be stopped, so a hold may end. */
+  processEnded(root: number): void {
+    for (const entry of this.#roots.get(root)?.pending ?? [])
+      if (entry.held) this.#updateHold(entry)
+  }
+
   /** The image's Workers are being stopped. */
   imageStopping(root: number, image: object): void {
     this.#setStop(root, image, ImageStop.BEGUN)

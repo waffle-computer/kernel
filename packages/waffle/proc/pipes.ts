@@ -1575,7 +1575,8 @@ export class PipeController {
     this.reportClosed()
   }
   private reportClosed(): void {
-    if (!this.closed || this.reportedClosed) return
+    // Reported first: a disposed pipe's buffer may serve another pipe, so its state says nothing.
+    if (this.reportedClosed || !this.closed) return
     this.reportedClosed = true
     this.onClosed?.()
   }

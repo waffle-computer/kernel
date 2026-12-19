@@ -1293,6 +1293,8 @@ export class BrowserProcessBroker {
       const root = this.options.table.get(pid)?.rootPid
       if (root !== undefined && root !== rootPid) continue
       this.rootDirectories.registryFor(rootPid)?.collectProcess(pid)
+      // Before the owner lets a parent learn of the exit: its next `pipe()` may need the buffer.
+      this.pipeReturns.processEnded(rootPid)
       this.owners.notifyProcessExit(rootPid, pid, transport, this.images.has(pid))
     }
   }

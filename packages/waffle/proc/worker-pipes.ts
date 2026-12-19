@@ -508,7 +508,8 @@ export class WorkerPipeBroker {
     // EOF is not terminal: readers may still drain committed bytes, and inherited child
     // endpoints outlive their creator. Only the shared all-references-closed state retires.
     const attached = this.controllers.get(id)
-    if (!controller.closed || attached?.controller !== controller) return
+    // Attached first: the buffer of a pipe that has retired may serve another one.
+    if (attached?.controller !== controller || !controller.closed) return
     this.controllers.delete(id)
     controller.dispose()
     if (attached.root === undefined || attached.kernel) return
