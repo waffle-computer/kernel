@@ -52,13 +52,18 @@ export function holdStoppedDefault(
   if (signal === Signal.SIGSTOP && root.jobControl.pendingStops.has(row.processIdentity.pid))
     return false
   if (!defaultSignalTerminates(signal) && !stopsByDefault(signal)) return false
-  const { signalState, outcome, requestedSignal } = row.signals
-  if (readOutcome(outcome) || controlLoad(requestedSignal, 0) === Signal.SIGKILL) return false
-  if (signalDisposition(signalState, signal) !== SignalDisposition.DEFAULT) return false
-  for (;;) {
-    const cell = controlLoad(signalState, signal)
-    if (cell & (SIGNAL_SEALED | SIGNAL_BLOCKED)) return false
-    if (controlCasCommitted(signalState, signal, cell, cell | bit)) return true
+  try {
+    const { signalState, outcome, requestedSignal } = row.signals
+    if (readOutcome(outcome) || controlLoad(requestedSignal, 0) === Signal.SIGKILL) return false
+    if (signalDisposition(signalState, signal) !== SignalDisposition.DEFAULT) return false
+    for (;;) {
+      const cell = controlLoad(signalState, signal)
+      if (cell & (SIGNAL_SEALED | SIGNAL_BLOCKED)) return false
+      if (controlCasCommitted(signalState, signal, cell, cell | bit)) return true
+    }
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+    return false
   }
 }
 
@@ -116,9 +121,10 @@ export function takeSharedSignal(
 export function routeProcessSignals(
   root: OwnerRoot,
   row: DirectoryProcess,
-  published = 0,
-  resuming = false,
+  options?: { readonly published?: number; readonly resuming?: boolean },
 ): void {
+  const published = options?.published ?? 0
+  const resuming = options?.resuming === true
   const store = root.pendingSignals
   const threads = root.threads?.signalThreads(row.pid) ?? []
   if (!store || (!resuming && threads.length === 0)) return
@@ -194,7 +200,7 @@ export function routeRowSignals(root: OwnerRoot, pid: number, published = 0): vo
   const row = root.threads?.signalRow(pid)
   if (!row) return
   try {
-    routeProcessSignals(root, row, published)
+    routeProcessSignals(root, row, { published })
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }

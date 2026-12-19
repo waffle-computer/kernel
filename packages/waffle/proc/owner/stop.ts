@@ -584,7 +584,7 @@ function releaseStoppedRows(root: OwnerRoot, rows: readonly DirectoryProcess[]):
   const leader = rows.find((row) => row.processKind === "process")
   if (leader && rowUnexited(leader)) {
     try {
-      routeProcessSignals(root, leader, undefined, true)
+      routeProcessSignals(root, leader, { resuming: true })
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
     }

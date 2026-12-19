@@ -158,3 +158,19 @@ test("a fatal signal waits when its only unblocked recipient parked before the s
   await f.kill(Signal.SIGCONT)
   expect(readOutcome(f.row.signals.outcome)?.code).toBe(Signal.SIGTERM)
 })
+
+test.each([
+  Signal.SIGILL,
+  Signal.SIGTRAP,
+  Signal.SIGBUS,
+  Signal.SIGFPE,
+  Signal.SIGSEGV,
+  Signal.SIGSYS,
+])("pending signal %i takes precedence over HUP on continue", async (signal) => {
+  const f = await processWithParent()
+  await f.stopped()
+  await f.kill(Signal.SIGHUP)
+  await f.kill(signal)
+  await f.kill(Signal.SIGCONT)
+  expect(readOutcome(f.row.signals.outcome)?.code).toBe(signal)
+})

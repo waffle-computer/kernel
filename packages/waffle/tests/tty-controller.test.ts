@@ -735,15 +735,12 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(controller.controllingSlotOf(leader.logicalPid)).toBe(m.slot)
     expect(signals).toEqual([])
 
-    // Session leader exit under live master detaches session & signals fg group SIGHUP+SIGCONT,
+    // Session leader exit under a live master detaches the session and sends HUP alone,
     // while master stays live and slave can be reopened cleanly!
     controller.onSessionLeaderExit(100)
     expect(table.foregroundGroup(m.slot, leader.sid)).toBeUndefined()
     expect(controller.controllingSlotOf(leader.logicalPid)).toBeUndefined()
-    expect(signals).toEqual([
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP },
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGCONT },
-    ])
+    expect(signals).toEqual([{ kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP }])
     // Slave reopen under live master succeeds and foreign session can now take ctty!
     const reopened = controller.openSlaveBySlot(foreign, m.slot, m.generation, 0)
     expect(controller.controllingSlotOf(foreign.logicalPid)).toBe(m.slot)
@@ -903,6 +900,28 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     controller.dispose()
   })
 
+  test("acquiring a new controlling terminal forgets the old foreground group", () => {
+    const { controller, signals } = makeController()
+    const leader = makeCaller()
+    const open = () => {
+      const master = controller.openPtmx(leader, 0)
+      controller.ioctl(leader, master.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      const slave = controller.openPeerByMaster(leader, master.endpointId, 0)
+      return { master, slave }
+    }
+    const { master, slave } = open()
+    controller.ioctl(leader, slave.endpointId, TtyIoctl.TIOCSPGRP, 101, new Uint8Array(0))
+    controller.closeHold(leader.holder, master.endpointId)
+    expect(signals.map((entry) => entry.kind)).toEqual(["leader", "leader"])
+    signals.length = 0
+    open()
+    controller.onSessionLeaderExit(leader.sid)
+    expect(signals).toEqual([
+      { kind: "group", sid: leader.sid, pgid: leader.pgid, signal: Signal.SIGHUP },
+    ])
+    controller.dispose()
+  })
+
   test("forced image retirement holding inherited master closes pair and wakes parked slave readers/writers", () => {
     const { controller, signals } = makeController()
     const parent = makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: 100 })
@@ -936,7 +955,13 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(signals).toEqual([
       { kind: "leader", sid: 100, signal: Signal.SIGHUP },
       { kind: "leader", sid: 100, signal: Signal.SIGCONT },
+    ])
+    signals.length = 0
+    controller.onSessionLeaderExit(parent.sid)
+    controller.onSessionLeaderExit(parent.sid)
+    expect(signals).toEqual([
       { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGHUP },
+      { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGCONT },
     ])
     controller.dispose()
   })
