@@ -1,9 +1,15 @@
 import { validateWorkerBindings } from "./filesystem-codec.js"
 import { commandExecTransfer } from "./command-transfer.js"
 import { captureNativeReturn } from "./observation.js"
-import { EXEC_COMPLETION_BYTES, publishExecCompletion } from "./exec.js"
+import {
+  claimExecCompletion,
+  execCompletion,
+  execCompletionCancelled,
+  execWithdrawn,
+  publishExecCompletion,
+} from "./exec.js"
 import { JobLifetimeWord } from "./directory/admission.js"
-import { atomicsWaitAsync, isSharedArrayBuffer } from "./intrinsics/host.js"
+import { atomicsWaitAsync } from "./intrinsics/host.js"
 import { rejectExecAccess } from "./exec-access.js"
 import { startFailure, spawnError } from "./start-failure.js"
 import { describeStartError } from "./start-diagnostic.ts"
@@ -52,6 +58,7 @@ import {
   type WorkerProcessMessage,
   type WorkerProcessTransport,
 } from "./worker-client.js"
+import type { WorkerProcessNotice } from "./owner/worker-transport.js"
 import {
   attemptEach,
   bindingHandle,
@@ -71,6 +78,7 @@ import {
   type RejectedCleanup,
   type SpawnRefusal,
 } from "./supervisor/worker-broker-helpers.js"
+import { execCall } from "./supervisor/kept-downloads.js"
 import { waitTaskTurn } from "./supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { ProcOperation } from "./owner/proc-operation.js"
@@ -462,35 +470,22 @@ export class WorkerProcessBroker {
       return pending
     }
     if (message.operation === ProcOperation.FORK_EXEC_RESOLVE) {
-      if (
-        isSharedArrayBuffer(message.completion) &&
-        message.completion.byteLength === EXEC_COMPLETION_BYTES
-      ) {
+      const completion = execCompletion(message.completion)
+      if (completion)
         publishExecCompletion(
-          message.completion,
+          completion,
           -ProcessErrno.NOTSUP,
           new ProcessError(ProcessErrno.NOTSUP, "fork-exec precommit requires browser broker"),
         )
-      }
       wakeWorkerProcess(message.transport)
       return Promise.resolve()
     }
-    if (message.operation === ProcOperation.EXEC_ACCESS_CANCEL) {
-      const sender = this.get(senderPid ?? message.transport.pid)
-      if (!sender || this.disposed) return Promise.resolve()
-      if (
-        sender.pid === message.transport.pid &&
-        sender.generation === message.transport.generation &&
-        workerProcessDirectoryId(sender) === workerProcessDirectoryId(message.transport)
-      ) {
-        this.accesses.cancelCancelled(
-          sender.pid,
-          workerProcessDirectoryId(sender),
-          sender.generation,
-        )
-      }
-      return Promise.resolve()
-    }
+    if (
+      message.operation === ProcOperation.EXEC_ACCESS_CANCEL ||
+      message.operation === ProcOperation.EXEC_WITHDRAW ||
+      message.operation === ProcOperation.EXEC_ABANDON
+    )
+      return this.notice(message, senderPid, caller)
     if (message.operation === ProcOperation.EXEC_ACCESS) {
       const sender = this.get(senderPid ?? message.transport.pid)
       let authenticated = false
@@ -559,6 +554,31 @@ export class WorkerProcessBroker {
       }
     })
   }
+  /** Off the admission queue, which the withdrawn request may hold. */
+  private async notice(
+    message: WorkerProcessNotice,
+    senderPid: number | undefined,
+    caller: ExecCaller | undefined,
+  ): Promise<void> {
+    const { transport } = message
+    const sender = this.get(senderPid ?? transport.pid)
+    if (
+      !sender ||
+      this.disposed ||
+      sender.pid !== transport.pid ||
+      sender.generation !== transport.generation ||
+      workerProcessDirectoryId(sender) !== workerProcessDirectoryId(transport)
+    )
+      return
+    if (message.operation === ProcOperation.EXEC_WITHDRAW)
+      return (await this.ready()).withdrawReplacement(sender.pid)
+    if (message.operation === ProcOperation.EXEC_ABANDON) {
+      const call = execCall(caller, message.call)
+      if (call !== undefined) (await this.ready()).releaseKeptDownload(sender.pid, call)
+      return
+    }
+    this.accesses.cancelCancelled(sender.pid, workerProcessDirectoryId(sender), sender.generation)
+  }
   rejectExec(
     message: Extract<WorkerProcessMessage, { operation: typeof ProcOperation.EXEC }>,
     error: unknown,
@@ -584,12 +604,9 @@ export class WorkerProcessBroker {
       if (isCollectedProcess(retired)) return
       throw retired
     }
-    if (
-      !isSharedArrayBuffer(message.completion) ||
-      message.completion.byteLength !== EXEC_COMPLETION_BYTES
-    )
-      return
-    publishExecCompletion(message.completion, result, error)
+    const completion = execCompletion(message.completion)
+    if (!completion) return
+    publishExecCompletion(completion, result, error)
     wakeWorkerProcess(message.transport)
   }
   private async discardExec(
@@ -691,6 +708,8 @@ export class WorkerProcessBroker {
         sender.pid === transport.pid &&
         workerProcessDirectoryId(sender) === workerProcessDirectoryId(transport) &&
         !readOutcome(workerProcessState(sender).signals.outcome)
+      const completion = execCompletion(message.completion)
+      const withdrawn = () => completion !== undefined && execCompletionCancelled(completion)
       if (!sender || !live()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
       const state = workerProcessState(transport)
       if (
@@ -722,8 +741,9 @@ export class WorkerProcessBroker {
         live,
         requestedImage(message.request.executable, message.request.argv),
       )
-      // A kill during the staging waits rolls the staged holds back through discardExec.
+      // A kill or a cancel during the staging waits rolls the staged holds back through discardExec.
       if (!live()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
+      if (withdrawn()) throw execWithdrawn()
       codec = this.codec(transport)
       descriptors = new DescriptorTable()
       if (transport.exactDescriptors)
@@ -742,6 +762,7 @@ export class WorkerProcessBroker {
       }
       supervisor.beginReplacement(transport.pid, {
         caller,
+        call: execCall(caller, message.call),
         threadCpuMicros: message.threadCpuMicros,
         request: execRequest,
         descriptors,
@@ -753,6 +774,8 @@ export class WorkerProcessBroker {
           return cwd
         },
         complete: (result, error) => this.completeExec(message, result, error),
+        withdrawn,
+        claim: () => completion === undefined || claimExecCompletion(completion),
         publish: () => this.options.publishExec?.(transport),
         install: () => {
           this.accesses.revoke(
