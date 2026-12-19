@@ -210,22 +210,6 @@ interface ExactPlanState {
   cwdStaged: boolean
 }
 
-/** A resource the child takes as a kernel slot: one the request names, or one of a snapshot. */
-function isKernelSlot(
-  resource: ExactStageResource | undefined,
-): resource is Extract<ExactStageResource, { readonly kernelFd: number }> {
-  return resource?.kind === ResourceKind.VFS_STAGED || isKernelSlotResource(resource)
-}
-
-/** What a spawn fails with when a descriptor it cannot transfer survives the file actions. */
-function untransferableError(reason: UntransferableReason): ProcessError {
-  if (reason === UntransferableReason.SOCKET)
-    return new ProcessError(ProcessErrno.NOTSUP, "socket inheritance is unsupported")
-  if (reason === UntransferableReason.ENDPOINT)
-    return new ProcessError(ProcessErrno.NOTSUP, "endpoint inheritance is unsupported")
-  return new ProcessError(ProcessErrno.INVAL, "untransferable descriptor survived staging")
-}
-
 function seedExactState(
   bindings: readonly OwnerWireBinding[],
   resources: readonly ExactStageResource[],
@@ -238,10 +222,10 @@ function seedExactState(
     const binding = bindings[index]!
     const resource = resources[binding.reference]
     const hasPreopen = binding.preopen !== undefined
-    if (isKernelSlot(resource)) {
+    if (isKernelSlotResource(resource)) {
       table.set(binding.fd, {
         kind: ResourceKind.VFS,
-        resource: "resource" in resource ? resource.resource : resource.kind,
+        resource: resource.kind === ResourceKind.VFS ? resource.resource : resource.kind,
         kernelFd: resource.kernelFd,
         originalIndex: binding.reference,
         originalKernelFd: resource.kernelFd,
@@ -430,7 +414,7 @@ function buildInitialGuestFds(
     let rightsBase = binding.rightsBase
     const rightsInheriting = binding.rightsInheriting
     let flags = 0
-    if (isKernelSlot(resource)) {
+    if (isKernelSlotResource(resource)) {
       specs.push({
         guestFd: binding.fd,
         flags: StageGuestFdFlag.IS_VFS,
@@ -441,10 +425,7 @@ function buildInitialGuestFds(
       continue
     }
     // The kernel reopens an inherited synthetic file by its table code (`/dev/fd/N`).
-    if (
-      resource?.kind === ResourceKind.SYNTHETIC_FILE ||
-      resource?.kind === ResourceKind.SYNTHETIC_FILE_STAGED
-    ) {
+    if (resource?.kind === ResourceKind.SYNTHETIC_FILE) {
       specs.push({
         guestFd: binding.fd,
         flags: StageGuestFdFlag.IS_SYNTHETIC_FILE,
@@ -686,7 +667,11 @@ function survivingUntransferableError(
   table: ReadonlyMap<number, ExactSlot>,
 ): ProcessError | undefined {
   for (const slot of table.values()) {
-    if (slot.kind === ResourceKind.UNTRANSFERABLE) return untransferableError(slot.reason)
+    if (slot.kind !== ResourceKind.UNTRANSFERABLE) continue
+    if (slot.reason === UntransferableReason.SOCKET) {
+      return new ProcessError(ProcessErrno.NOTSUP, "socket inheritance is unsupported")
+    }
+    return new ProcessError(ProcessErrno.INVAL, "untransferable descriptor survived staging")
   }
   return undefined
 }
@@ -933,7 +918,14 @@ function buildExactBinding(
   slot: ExactSlot,
   ctx: ExactBindingContext,
 ): WorkerDescriptorBinding {
-  if (slot.kind === ResourceKind.UNTRANSFERABLE) throw untransferableError(slot.reason)
+  if (slot.kind === ResourceKind.UNTRANSFERABLE) {
+    throw new ProcessError(
+      slot.reason === UntransferableReason.SOCKET ? ProcessErrno.NOTSUP : ProcessErrno.INVAL,
+      slot.reason === UntransferableReason.SOCKET
+        ? "socket inheritance is unsupported"
+        : "untransferable descriptor survived staging",
+    )
+  }
   if (slot.kind === "non-vfs") {
     return {
       fd,
@@ -972,7 +964,14 @@ function checkReopenedNonVfs(
   if (!original) {
     throw new ProcessError(EIO, `staged reopened resource index ${live.sourceIndex} out of range`)
   }
-  if (original.kind === ResourceKind.UNTRANSFERABLE) throw untransferableError(original.reason)
+  if (original.kind === ResourceKind.UNTRANSFERABLE) {
+    throw new ProcessError(
+      original.reason === UntransferableReason.SOCKET ? ProcessErrno.NOTSUP : ProcessErrno.INVAL,
+      original.reason === UntransferableReason.SOCKET
+        ? "socket inheritance is unsupported"
+        : "untransferable descriptor survived staging",
+    )
+  }
   usedOriginalIndices.add(live.sourceIndex)
 }
 
@@ -986,8 +985,6 @@ export function finalizeExactStage(
   originalResources: readonly ExactStageResource[],
   staged: StageContextResult | undefined,
   rootMachineId?: string,
-  /** How many of `originalResources` came with the request. A snapshot adds its own after them. */
-  requested = originalResources.length,
 ): ExactStageFinalized {
   const table = new Map(plan.slots)
   compactImplicitPreopens(table)
@@ -1051,28 +1048,7 @@ export function finalizeExactStage(
     bindings.push(buildExactBinding(fd, slot, ctx))
   }
   bindings.sort((a, b) => a.fd - b.fd)
-  if (requested === originalResources.length) return { bindings, resources }
-  return withoutUnusedCopies(bindings, resources, requested)
-}
-
-/**
- * Each resource of the request has an entry in the launch attachment, so an unused one stays as a
- * placeholder. What the snapshot added has none, so there an unused one goes.
- */
-function withoutUnusedCopies(
-  bindings: readonly WorkerDescriptorBinding[],
-  resources: readonly ExactStageResource[],
-  requested: number,
-): ExactStageFinalized {
-  const kept: ExactStageResource[] = []
-  const moved = resources.map((resource, index) => {
-    if (index < requested || resource.kind !== ResourceKind.DROPPED) kept.push(resource)
-    return kept.length - 1
-  })
-  return {
-    bindings: bindings.map((binding) => ({ ...binding, reference: moved[binding.reference]! })),
-    resources: kept,
-  }
+  return { bindings, resources }
 }
 
 /** Optional kernel `(fd, incarnation) -> originalIndex` fallback when bindings omit `sourceSlot`. */
@@ -1326,7 +1302,6 @@ export function finalizeForkSnapshot(
   staged: StageContextResult | undefined,
   rootMachineId?: string,
   kernelFallback?: ForkKernelFallback,
-  resolve = resolveForkSlotReference,
 ): ExactStageFinalized {
   const forkSlots = staged?.forkSlots
   if (forkSlots === undefined) {
@@ -1352,7 +1327,7 @@ export function finalizeForkSnapshot(
   const bindings: WorkerDescriptorBinding[] = []
   for (let i = 0; i < forkSlots.length; i++) {
     const slot = forkSlots[i]!
-    const reference = resolve(slot, ctx)
+    const reference = resolveForkSlotReference(slot, ctx)
     bindings.push({
       fd: slot.fd,
       reference,
@@ -1364,49 +1339,4 @@ export function finalizeForkSnapshot(
   }
   bindings.sort((a, b) => a.fd - b.fd)
   return { bindings, resources }
-}
-
-/**
- * The descriptors a spawn plans from when the kernel copied the spawner's table for it: the copy's
- * slots, then the descriptions the kernel holds no slot for. Unlike a fork, a spawn may still close
- * what it cannot transfer, so that fails only if it survives the file actions.
- */
-export function snapshotSpawnDescriptors(
-  described: readonly OwnerWireBinding[],
-  resources: readonly ExactStageResource[],
-  staged: StageContextResult,
-  rootMachineId: string | undefined,
-): { readonly bindings: OwnerWireBinding[]; readonly resources: ExactStageResource[] } {
-  const snapshot = finalizeForkSnapshot(
-    described,
-    resources,
-    staged,
-    rootMachineId,
-    undefined,
-    resolveSpawnSlotReference,
-  )
-  const taken = new Set(snapshot.bindings.map((binding) => binding.fd))
-  for (const binding of described) {
-    const resource = resources[binding.reference]!
-    // The spawner may not know the slot of one that changed while it made the list.
-    const inKernel = binding.sourceSlot !== undefined || isKernelSlotResource(resource)
-    if (inKernel || taken.has(binding.fd)) continue
-    snapshot.resources[binding.reference] = resource
-    snapshot.bindings.push(binding)
-  }
-  return snapshot
-}
-
-function resolveSpawnSlotReference(slot: StageForkSlot, ctx: ForkFinalizeContext): number {
-  try {
-    return resolveForkSlotReference(slot, ctx)
-  } catch (error) {
-    if (!(error instanceof ProcessError) || error.errno !== ProcessErrno.NOTSUP) throw error
-    const index = ctx.resources.length
-    ctx.resources.push({
-      kind: ResourceKind.UNTRANSFERABLE,
-      reason: UntransferableReason.ENDPOINT,
-    })
-    return index
-  }
 }

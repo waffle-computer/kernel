@@ -1523,7 +1523,7 @@ export class ProcessFdTable {
       pid,
       stopped: () => child.exited,
       adopt: (ofd, held) => child.holdInherited(ofd, held, reserved !== undefined),
-      unserved: (ofd) => this.holds?.unserved(ofd),
+      answered: (ofd, served) => this.holds?.answered(ofd, served),
     })
     return inherited.finally(() => taking?.resolve())
   }
@@ -1628,10 +1628,6 @@ export class ProcessFdTable {
   /** Synchronously detach every `FD_CLOEXEC` entry for `exec()`; release them with `releaseDetachedEntries`. */
   detachCloexec(): ProcessFdEntry[] {
     return this.detach((entry) => entry.cloexec)
-  }
-  /** Detach every descriptor whose number is not in `kept`. */
-  detachExcept(kept: ReadonlySet<number>): ProcessFdEntry[] {
-    return this.detach((entry) => !kept.has(entry.fd))
   }
   /** Detach every descriptor of these descriptions. */
   detachDescriptions(gone: ReadonlySet<CanonicalOfd>): ProcessFdEntry[] {

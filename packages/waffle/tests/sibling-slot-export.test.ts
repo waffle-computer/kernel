@@ -228,16 +228,15 @@ for (const [name, change] of Object.entries(CHANGES)) {
     })
   })
 
-  test(`a snapshot spawn from lane B leaves out a file that lane A ${name} meanwhile`, async () => {
+  test(`a fork from lane B leaves out a file that lane A ${name} meanwhile`, async () => {
     await withSiblingLanes(async (a, b) => {
       const codec = codecWithChange(b, () => change(a))
       const plan = processClient(b, [], undefined, codec).ownerRequest(
         PID,
         { ...request(), job: -1 },
         undefined,
-        { spawnSnapshot: true },
+        { dropCloexec: false, forkSnapshot: true },
       )
-      expect(plan.request.snapshotDescriptors).toBe(true)
       const fds = plan.request.bindings.map((binding) => binding.fd)
       expect(fds.length).toBeGreaterThan(0)
       expect(fds).not.toContain(SIBLING_FD)

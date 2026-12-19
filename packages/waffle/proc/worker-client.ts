@@ -284,8 +284,6 @@ export class WorkerProcessClient {
   private ttyTransportCache?: OwnerTtyClientTransport
   /** Lazily allocated once per image and reused across child-mode fork-exec retries. */
   private forkResolveCompletion?: SharedArrayBuffer
-  /** Whether other threads of this program may run, which share its descriptors. */
-  private threaded: boolean
   constructor(readonly options: WorkerProcessClientOptions) {
     if (options.processOwner) this.ownerLane = ownerLaneTurns(options.processOwner)
     const state = workerProcessState(options.transport)
@@ -295,7 +293,6 @@ export class WorkerProcessClient {
     this.signals = state.signals
     this.wake = state.wake
     this.park = options.park
-    this.threaded = options.secondaryThread === true
     this.completion = buildCompletionContext(options, state)
     this.identities = new ProcessIdentityAllocator(options.transport.identity)
     this.initialCwd = checkedProcessCwd(options.transport.cwd)
@@ -525,17 +522,7 @@ export class WorkerProcessClient {
     if (!owner || !turns)
       throw new ProcessError(ProcessErrno.NOTSUP, "process has no process owner")
     const description = this.options.describeSpawn?.(checkedProcessKind(request.processKind))
-    // A thread that changes descriptors meanwhile makes this one's list of them out of date.
-    const copied =
-      request.exactDescriptors &&
-      !this.options.descriptors.inForkChild &&
-      (this.threaded || this.hasLiveSibling())
-    const plan = this.ownerRequest(
-      parentPid,
-      request,
-      description,
-      copied ? { spawnSnapshot: true } : undefined,
-    )
+    const plan = this.ownerRequest(parentPid, request, description)
     return { owner, turns, description, plan, body: encodeOwnerRequest(plan.request) }
   }
   /** Publish a prepared spawn on its owner lane; the ticket settles with the child's pid. */
@@ -570,9 +557,7 @@ export class WorkerProcessClient {
     parentPid: number,
     request: SpawnRequest,
     description?: WorkerSpawnDescription,
-    stage?:
-      | { readonly dropCloexec: false; readonly forkSnapshot?: true }
-      | { readonly spawnSnapshot: true },
+    stage?: { readonly dropCloexec: false; readonly forkSnapshot?: true },
   ): OwnerSpawnPlan {
     this.admitTransfer()
     if (parentPid !== this.pid)
@@ -638,7 +623,6 @@ export class WorkerProcessClient {
         resources: split.resources,
         launchData: split.launchData,
         ...(snapshot.fileActions ? { stageActions: snapshot.fileActions } : {}),
-        ...(stage && "spawnSnapshot" in stage ? { snapshotDescriptors: true } : {}),
         ...(request.hostTerminalMaster === undefined
           ? {}
           : { hostTerminalMaster: request.hostTerminalMaster }),
@@ -1065,7 +1049,6 @@ export class WorkerProcessClient {
    */
   threadSpawn(startArg: number, rooted: boolean): number {
     if (!this.options.processOwner) return -ProcessErrno.NOTSUP
-    this.threaded = true
     return this.threadRequest(encodeOwnerThreadSpawn(startArg, rooted))
   }
   /** `thread_id_of`: the owner resolves a local thread of this image's set to its public task ID. */

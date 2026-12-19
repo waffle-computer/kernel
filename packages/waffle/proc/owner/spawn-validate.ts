@@ -363,9 +363,6 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
   if (!request || typeof request !== "object") throw malformed()
   const executable = checkedProgramString(request.executable)
   const exactDescriptors = checkedOptionalBool(request.exactDescriptors)
-  const snapshotDescriptors = checkedOptionalBool(request.snapshotDescriptors)
-  if (snapshotDescriptors && !exactDescriptors)
-    throw fail(ProcessErrno.INVAL, "snapshotDescriptors requires exactDescriptors")
   const observeStart = checkedOptionalBool(request.observeStart)
   const fds = copiedArray(request.fds, checkedFd)
   if (exactDescriptors && fds.length > 0)
@@ -415,7 +412,6 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
     // Only the literal `true` enables launch data.
     launchData: request.launchData === true,
     ...(exactDescriptors ? { exactDescriptors: true } : {}),
-    ...(snapshotDescriptors ? { snapshotDescriptors: true } : {}),
     ...(observeStart ? { observeStart: true } : {}),
     ...(signalMask === undefined ? {} : { signalMask }),
     ...(signalDefault === undefined ? {} : { signalDefault }),

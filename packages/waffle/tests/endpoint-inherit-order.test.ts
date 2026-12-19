@@ -241,30 +241,26 @@ async function expectNothingToRelease(
   expect(retired).toHaveLength(0)
 }
 
-test.each([false, true])(
-  "a copy of the whole table leaves out a pipe that nothing serves (posix_spawn: %p)",
-  async (spawnSnapshot) => {
-    const { hooks, reservations, retired } = recordingHooks([])
-    const source = await parentWithPipe(hooks)
-    const copy = (childContextKey: number) =>
-      source.table.stageContext({
-        parentContextKey: PARENT,
-        childContextKey,
-        task: { taskPid: CHILD_PID },
-        dropCloexec: false,
-        forkSnapshot: true,
-        spawnSnapshot,
-        port: 0,
-      })
-    // The second copy finds the pipe as the first one left it.
-    for (const child of [CHILD, SUCCESSOR]) {
-      const result = await withoutServer(reservations, copy(child))
-      expect(result.vfsEntries).toEqual([])
-      expect(source.table.getProcess(child)!.fds.listEntries()).toEqual([])
-    }
-    await expectNothingToRelease(source, retired)
-  },
-)
+test("a fork leaves out a pipe that nothing serves", async () => {
+  const { hooks, reservations, retired } = recordingHooks([])
+  const source = await parentWithPipe(hooks)
+  const copy = (childContextKey: number) =>
+    source.table.stageContext({
+      parentContextKey: PARENT,
+      childContextKey,
+      task: { taskPid: CHILD_PID },
+      dropCloexec: false,
+      forkSnapshot: true,
+      port: 0,
+    })
+  // The second copy finds the pipe as the first one left it.
+  for (const child of [CHILD, SUCCESSOR]) {
+    const result = await withoutServer(reservations, copy(child))
+    expect(result.vfsEntries).toEqual([])
+    expect(source.table.getProcess(child)!.fds.listEntries()).toEqual([])
+  }
+  await expectNothingToRelease(source, retired)
+})
 
 test("exec leaves out a pipe that nothing serves", async () => {
   const { hooks, reservations, retired } = recordingHooks([])

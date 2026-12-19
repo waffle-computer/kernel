@@ -1311,7 +1311,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             interrupted: workerInterrupted,
             park: threadPark,
             parkIfStopped: parkWhileJobStopped,
-            secondaryThread: req.threadEntry !== undefined,
             onThreadSpawn: () => {
               hasSpawnedThread = true
             },

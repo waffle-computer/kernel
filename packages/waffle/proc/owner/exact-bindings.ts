@@ -288,13 +288,13 @@ export function exportExactSpawnBindings(
   actions: readonly StageFileAction[] | undefined,
   codec: WorkerDescriptorCodec,
   pid: number,
-  stage?: Pick<StageContextRequest, "dropCloexec" | "forkSnapshot" | "spawnSnapshot">,
+  stage?: Pick<StageContextRequest, "dropCloexec" | "forkSnapshot">,
 ): { readonly bindings: OwnerWireBinding[]; readonly resources: unknown[] } {
   const snapshot = descriptors.snapshotAll()
   // The kernel copies the table itself. The export only describes what that copy needs help with.
-  const kernelCopy = stage?.forkSnapshot === true || stage?.spawnSnapshot === true
+  const forkSnapshot = stage?.forkSnapshot === true
   const neededNonVfs =
-    stage?.dropCloexec === false || stage?.forkSnapshot
+    stage?.dropCloexec === false || forkSnapshot
       ? undefined
       : exportableNonVfsSources(snapshot, actions)
   const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
@@ -305,9 +305,9 @@ export function exportExactSpawnBindings(
   for (let index = 0; index < snapshot.length; index++) {
     const entry = snapshot[index]!
     const resource = entry.descriptor.resource
-    // Authoritative snapshots decide relayed/snapshot endpoints at the kernel cut,
+    // Authoritative fork snapshots decide relayed/snapshot endpoints at the kernel cut,
     // matching exact exec (`prepareExactExec`).
-    if (kernelCopy && isSnapshotEndpoint(resource)) continue
+    if (forkSnapshot && isSnapshotEndpoint(resource)) continue
     const kind = resource.kind
     const kernelSocket = isKernelSocket(entry.descriptor)
     let reference: number | undefined
@@ -317,11 +317,7 @@ export function exportExactSpawnBindings(
         arrayAppend(resources, createUntransferableToken(UntransferableReason.SOCKET))
       }
       reference = socketRef
-    } else if (
-      (kernelCopy || !neededNonVfs) &&
-      resource.kind === NodeKinds.PIPE &&
-      resource.kernelEndpoint?.ring
-    ) {
+    } else if (!neededNonVfs && resource.kind === NodeKinds.PIPE && resource.kernelEndpoint?.ring) {
       // The full clone already owns this ring. A second transfer would reserve it twice.
       const kernelFd = descriptorKernelFd(entry.descriptor)
       if (kernelFd !== entry.fd)
@@ -340,7 +336,7 @@ export function exportExactSpawnBindings(
       reference = droppedRef
     } else {
       refuseUnmappable(entry.descriptor)
-      reference = kernelCopy
+      reference = forkSnapshot
         ? exportWhileHeld(descriptors, entry, pid, references, resources, codec)
         : exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
       // Another thread closed or replaced it, and the kernel's copy knows what is there instead.
@@ -353,7 +349,7 @@ export function exportExactSpawnBindings(
       rightsInheriting: entry.descriptor.rightsInheriting,
       ...(entry.descriptor.preopen === undefined ? {} : { preopen: entry.descriptor.preopen }),
       ...(entry.cloexec ? { cloexec: true } : {}),
-      ...(kernelCopy ? sourceSlot(entry.descriptor) : {}),
+      ...(forkSnapshot ? sourceSlot(entry.descriptor) : {}),
     })
   }
   return { bindings, resources }

@@ -63,8 +63,6 @@ export interface WirePipe {
 /** Why an exact-spawn descriptor slot cannot be transferred to the child if it survives. */
 export const UntransferableReason = objectFreeze({
   SOCKET: "socket",
-  /** An end of the kernel's snapshot that no description of the spawner can serve. */
-  ENDPOINT: "endpoint",
   DROPPED: "dropped",
 } as const)
 export type UntransferableReason = (typeof UntransferableReason)[keyof typeof UntransferableReason]

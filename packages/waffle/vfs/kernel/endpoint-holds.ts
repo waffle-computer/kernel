@@ -79,7 +79,8 @@ export interface EndpointHoldHooks {
    * successor whose table cloned the slot holds it, so its lanes reach the end through the relay
    * and its last close releases it. The ring's wake word is the source's, which the table copies.
    * `undefined` when nothing serves the pipe: no realm that could still use it maps its memory.
-   * Rejects with the kernel's errno when `pid` cannot reserve on it.
+   * Rejects when the page could not answer that, and with the kernel's errno when `pid` cannot
+   * reserve on it.
    */
   inherit(
     source: HeldPipeRing,
@@ -120,14 +121,14 @@ interface EndInheritance<D> {
   stopped(): boolean
   /** The new table's own hold on the end. */
   adopt(description: D, held: HeldPipeRing): void
-  /** Nothing serves the end's pipe. */
-  unserved(description: D): void
+  /** Whether anything serves the end's pipe. */
+  answered(description: D, served: boolean): void
 }
 
 /** Reserve each end for a new table (`ProcessFdTable.inheritHolds`). Returns the unserved ones. */
 export async function inheritEnds<D extends PinnableDescription>(
   ends: readonly InheritedEnd<D>[],
-  { hooks, pid, stopped, adopt, unserved }: EndInheritance<D>,
+  { hooks, pid, stopped, adopt, answered }: EndInheritance<D>,
 ): Promise<ReadonlySet<D>> {
   const left = new Set<D>()
   for (const { ofd } of ends) ofd.pinIo()
@@ -137,12 +138,13 @@ export async function inheritEnds<D extends PinnableDescription>(
       const { ofd, source } = ends[next]!
       const holdId = allocateDescriptionId()
       const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
+      answered(ofd, ring !== undefined)
       if (ring) {
         const own = { ...ring, directoryWake: source.ring.directoryWake }
-        adopt(ofd, { ...source, ring: own, holdId })
+        // The new reference is real, so it is released whatever an earlier answer said of `source`.
+        adopt(ofd, { ...source, ring: own, holdId, unserved: false })
       } else {
         left.add(ofd)
-        unserved(ofd)
       }
       // Past this one before its unpin settles, so a rejected unpin never runs twice.
       next++
@@ -214,10 +216,11 @@ export class EndpointHolds<D extends HeldDescription> {
     return held?.kind === HeldEndpointKind.PIPE_RING ? held : undefined
   }
 
-  /** The kernel learned that nothing serves `description`'s pipe any more. */
-  unserved(description: D): void {
+  /** The page answered whether it serves `description`'s pipe. The last answer counts. */
+  answered(description: D, served: boolean): void {
     const held = this.ring(description)
-    if (held) this.held.set(description, { ...held, unserved: true })
+    if (held && (held.unserved === true) === served)
+      this.held.set(description, { ...held, unserved: !served })
   }
 
   /**

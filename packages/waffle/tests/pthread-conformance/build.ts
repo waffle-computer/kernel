@@ -147,7 +147,7 @@ const cases = {
     [busyPage]: 0,
   },
   process: { spawn: 0, exit: 31, _exit: 32 },
-  "descriptor-races": { refused: 0, exec: 0, spawn: 0, actions: 0 },
+  "descriptor-races": { refused: 0, exec: 0 },
   signals: { any: 0, unblock: 0, wait: 0, raise: 0, ready: 0 },
   restart: {
     "read-usr1": 0,

@@ -28,7 +28,7 @@ export class PageRequests {
 
   constructor(private readonly emit: () => KernelEventSink | undefined) {}
 
-  /** Pipe, FIFO and cell relays use undefined for a refusal. Only lease requests propagate errors. */
+  /** For a FIFO pipe or a cell, where a page that fails and one that refuses mean the same. */
   ask<T>(message: (request: number) => KernelWorkerNotification): Promise<T | undefined> {
     return this.request<T>(message).catch(() => undefined)
   }

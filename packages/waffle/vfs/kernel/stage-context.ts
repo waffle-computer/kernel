@@ -95,13 +95,6 @@ export interface StageContextRequest {
   readonly expectedGrants?: readonly StageExpectedGrant[]
   /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
   readonly forkSnapshot?: boolean
-  /**
-   * With `forkSnapshot`: the copy is for a spawned program. The spawner plans the child's table from
-   * the returned slots and continues with `fromSnapshot`.
-   */
-  readonly spawnSnapshot?: boolean
-  /** The child is the copy `spawnSnapshot` took, which no other thread can change. It keeps `sourceFds`. */
-  readonly fromSnapshot?: boolean
   readonly port: number
 }
 
@@ -211,10 +204,9 @@ export async function runStageForkSnapshot(
   }
   const parent = host.requireParent(req.parentContextKey)
   host.assertUnusedAndAvailable(req.childContextKey)
-  const fork = !req.spawnSnapshot
   const childFds = parent.fds.cloneForFork({
     lockOwnerPid: host.lockOwnerFor(req.childContextKey, req.task),
-    keepReservations: fork,
+    keepReservations: true,
   })
   childFds.setStaged(true)
   childFds.pinForkTerminals()
@@ -223,11 +215,11 @@ export async function runStageForkSnapshot(
   try {
     childCwd = host.cloneCwd(parent.cwdRef)
     staged = host.createStagedFork(req, parent, childFds, childCwd)
-    if (fork) staged.semaphores = parent.semaphores?.clone()
+    staged.semaphores = parent.semaphores?.clone()
     staged.pendingPort = req.port
   } catch (err) {
     const cleanup = joinReleases([host.releaseCwd(childCwd), childFds.retireContext()])
-    return rejectStage(err, cleanup, fork)
+    return rejectStage(err, cleanup, true)
   }
   await host.inheritHolds(parent, staged)
   try {
@@ -240,7 +232,7 @@ export async function runStageForkSnapshot(
         `Staged process ${staged.contextKey} retired during staging`,
       )
     }
-    if (fork) staged.fds.setStaged(false)
+    staged.fds.setStaged(false)
     return {
       childContextKey: staged.contextKey,
       preopenFds: [],
@@ -249,6 +241,6 @@ export async function runStageForkSnapshot(
       ...(stagedCwd === undefined ? {} : { stagedCwd }),
     }
   } catch (err) {
-    return rejectStage(err, host.retireContext(staged.contextKey), fork)
+    return rejectStage(err, host.retireContext(staged.contextKey), true)
   }
 }
