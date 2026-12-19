@@ -78,9 +78,9 @@ back.
 
 In Chromium, after a clear of every storage type, a create or a removal through a handle from before
 it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
-through a fresh OPFS root, and each removal and each mark follows a lookup, through that root, of a
-directory that must still be there. If a clear took it, the election starts again from a fresh root,
-and nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
+through a fresh OPFS root, and each removal and each mark follows a lookup or a listing, through
+that root, that fails if a clear came first. Then the election starts again from a fresh root, and
+nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
 call after it can still break the site, because no call checks and acts at once. Clearing the data
 once more repairs that.
 
@@ -92,8 +92,11 @@ In WebKit, creating a volume's directory also creates a missing parent, so a vol
 clear overtakes could still bring the parent back without its mark. Only the page that opened it
 would then use it. This did not happen in 250 rounds of clearing WebKit and Firefox during an open.
 
-An election removes only empty directories. One with files but no mark is never used, and it stays
-until the next clear.
+An election removes only empty directories. One that holds something but no mark lost its mark to a
+clear, and a page from before the clear wrote there since. Nothing is saved in a root before its
+mark is made, and a root is marked once, so this directory can never be marked again. A page
+therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
+stays until the next clear.
 
 ## Consequences
 

@@ -160,8 +160,8 @@ export function findStorageRoot(context: string): Promise<StorageRoot | undefine
  *
  * In Chromium, a create or a removal through a handle from before a clear breaks the site's OPFS,
  * while a lookup only fails. So a candidate is created through a fresh OPFS root, and every later
- * one of these calls follows a lookup, through that root, of a directory that only a clear or
- * another page's removal takes away.
+ * one of these calls follows a lookup or a listing, through that root, that fails if a clear came
+ * first.
  */
 export function ensureStorageRoot(context: string): Promise<StorageRoot> {
   return pastRaces(async () => {
@@ -203,9 +203,13 @@ interface ListedDirectory {
   entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
 }
 
+function listed(dir: FileSystemDirectoryHandle): ReturnType<ListedDirectory["entries"]> {
+  return (dir as unknown as ListedDirectory).entries()
+}
+
 async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
   const names = new Set<string>()
-  for await (const [name, { kind }] of (opfs as unknown as ListedDirectory).entries()) {
+  for await (const [name, { kind }] of listed(opfs)) {
     if (kind === DIRECTORY_HANDLE) names.add(name)
   }
   return {
@@ -259,7 +263,6 @@ async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot
       throw new DOMException("Another page made storage meanwhile", "InvalidModificationError")
     for (const other of suffixes)
       if (other !== suffix) await removeCandidate(opfs, other, proposed.disks)
-    await opfs.getDirectoryHandle(proposed.disks)
     await dir.getFileHandle(STORAGE_ROOT_MARK, { create: true })
     if (await isMarked(opfs, suffix)) return proposed
     throw new DOMException("Another page removed this candidate", "NotFoundError")
@@ -285,8 +288,7 @@ async function takeBack(opfs: FileSystemDirectoryHandle, name: string): Promise<
 
 /**
  * Remove another page's candidate, if the directory `kept` is still there. Fails when the candidate
- * is marked or its page is using it. One that holds something but no mark is what a page left that
- * wrote after a clear took its root: no page elects that again, so it stays and is ignored.
+ * is marked, or its page is busy with it. One that lost its mark is ignored.
  */
 async function removeCandidate(
   opfs: FileSystemDirectoryHandle,
@@ -294,11 +296,27 @@ async function removeCandidate(
   kept: string,
 ): Promise<void> {
   await opfs.getDirectoryHandle(kept)
+  const name = `${DISKFS_OPFS_ROOT}${suffix}`
   try {
-    await opfs.removeEntry(`${DISKFS_OPFS_ROOT}${suffix}`)
+    await opfs.removeEntry(name)
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return
-    if (domErrorName(error) !== "InvalidModificationError" || (await isMarked(opfs, suffix)))
-      throw error
+    if (!(await lostMark(opfs, name))) throw error
   }
+}
+
+/**
+ * Whether the directory `name` holds something, but no mark. A page saves in a root only after its
+ * mark was made, and a root is marked once. So a clear took this one's mark, and a page from before
+ * the clear wrote there since, and may still have the file open. It can never be marked again.
+ *
+ * This fails when the directory is gone, so a clear that came first is not missed.
+ */
+async function lostMark(opfs: FileSystemDirectoryHandle, name: string): Promise<boolean> {
+  let holdsSomething = false
+  for await (const [child] of listed(await opfs.getDirectoryHandle(name))) {
+    if (child === STORAGE_ROOT_MARK) return false
+    holdsSomething = true
+  }
+  return holdsSomething
 }
