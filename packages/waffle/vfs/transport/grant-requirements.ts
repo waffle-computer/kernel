@@ -28,12 +28,12 @@ export interface GrantRequirement {
 export const NO_GRANT_REQUIREMENTS: readonly GrantRequirement[] = []
 
 /**
- * Whether a request with `opcode` runs under the enclosing scope's requirements. Slot bookkeeping
- * (describing or narrowing a grant, closing or reserving a slot) may touch another slot inside a scope, so it
- * never does.
+ * Slot bookkeeping may touch another slot inside a grant scope. Dropping a download
+ * needs only its lane key, even if the handler has closed the directory.
  */
 export function carriesGrantRequirements(opcode: number): boolean {
   return (
+    opcode !== VfsOpcode.DROP_DOWNLOAD &&
     opcode !== VfsOpcode.ROOT_GRANT &&
     opcode !== VfsOpcode.DESCRIBE_SLOT &&
     opcode !== VfsOpcode.NARROW_GRANT &&

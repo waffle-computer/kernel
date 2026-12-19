@@ -9,6 +9,10 @@ import type { SystemLoad } from "./sysinfo.js"
 
 /** What the filesystem kernel wires into its context table (`process-table.ts`). */
 export interface FsContextTableOptions {
+  readonly openWithContent?: <T>(
+    attempt: () => Promise<T>,
+    suspend: () => AbortSignal | undefined,
+  ) => Promise<T>
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void

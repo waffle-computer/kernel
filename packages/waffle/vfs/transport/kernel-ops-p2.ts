@@ -71,6 +71,7 @@ export interface Phase2DispatchHost {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   readonly sharedMappings?: SharedMappingManager | undefined
   readonly lazyPaths?: LazyPathLookup | undefined
+  readonly downloads?: import("./pending-wait.js").LaneDownloads | undefined
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
   canAdmit(): boolean
@@ -750,6 +751,7 @@ export function createPhase2HostAdapter(
   relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
   sharedMappings?: SharedMappingManager,
   lazyPaths?: LazyPathLookup,
+  downloads?: Phase2DispatchHost["downloads"],
 ): Phase2DispatchHost {
   return {
     descriptors,
@@ -758,6 +760,7 @@ export function createPhase2HostAdapter(
     relayEndpoints,
     sharedMappings,
     lazyPaths,
+    downloads,
     canAdmit,
     finishOk,
     finishReleasing,

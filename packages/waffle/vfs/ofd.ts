@@ -226,6 +226,7 @@ function toInodeStat(record: InodeRecord): InodeStat {
     nlink: record.nlink,
     size: record.size,
     blocks: record.blocks,
+    ...(record.pendingDigest === undefined ? {} : { pending: true as const }),
     mode: record.mode,
     uid: record.uid,
     gid: record.gid,

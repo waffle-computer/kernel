@@ -65,7 +65,7 @@ export const execWaitCases: readonly ContinuationCase[] = waits.map((wait) => ({
           await new Promise((resolve) => setTimeout(resolve, POLL_MS))
         await new Promise((resolve) => setTimeout(resolve, KEPT_MS))
       }
-      filesystem.registerLazyPaths({ paths: [LATER] }, async (path, signal) => {
+      filesystem.registerLazyPaths({ prefixes: [LATER] }, async (path, signal) => {
         requests.push(signal)
         input.enqueue(new Uint8Array(1))
         if (requests.length === 1) {

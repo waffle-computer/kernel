@@ -1,3 +1,4 @@
+import { EINTR } from "./control/errno.js"
 import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
@@ -11,6 +12,18 @@ export class FilesystemError extends Error {
     message = `filesystem errno ${errno}`,
   ) {
     super(message)
+  }
+}
+
+/**
+ * The download wait already decided this open's interruption. Retain throws it and create
+ * returns it as an error result. Neither should dispatch the same signal again as a FIFO open.
+ */
+export class InterruptedDownload extends FilesystemError {
+  readonly error = this.errno
+
+  constructor() {
+    super(EINTR)
   }
 }
 
@@ -861,6 +874,10 @@ export interface FileLockConflict {
 }
 
 export interface LockWaitControl {
+  /** Probe a resumed download without running handlers while the VFS lane is busy. */
+  downloadInterruptPending?(): boolean
+  /** Run pending handlers once the interrupted open has released its VFS lane. */
+  signalsEndDownload?(): boolean
   /** Checks for fatal signals / process termination before sleeping; throws ExecutionUnwind if fatal. */
   checkActive?(): void
   /** Fatal-only check (never parks on job stop); used while a lock RPC is live on the lane. */

@@ -21,6 +21,8 @@ import type {
   MountInfo,
   RootOptions,
   VfsExecutableProbe,
+  PendingFile,
+  PendingIdentity,
 } from "../types.js"
 import type { MountSpec } from "../public/types.js"
 import type { WorkspaceBusy } from "../diskfs/workspace-lock.js"
@@ -192,6 +194,7 @@ export interface RemoteObjectRef {
 
 /** Members of a kernel object whose results the page and the kernel Worker treat specially. */
 export const RemoteMethod = objectFreeze({
+  FILL_PENDING: "fillPending",
   REPLACE_FILE: "replaceFile",
   REPLACE_CONTENT: "replaceContent",
   ABORT: "abort",
@@ -202,7 +205,11 @@ export const RemoteMethod = objectFreeze({
 
 /** These methods take ownership of their second argument on success. */
 export function consumesFileStage(method: string): boolean {
-  return method === RemoteMethod.REPLACE_FILE || method === RemoteMethod.REPLACE_CONTENT
+  return (
+    method === RemoteMethod.REPLACE_FILE ||
+    method === RemoteMethod.REPLACE_CONTENT ||
+    method === RemoteMethod.FILL_PENDING
+  )
 }
 
 /** The `kind` of a value crossing the kernel boundary. */
@@ -1110,14 +1117,12 @@ export type KernelWorkerRequest =
       readonly id: number
       readonly type: typeof KernelRequestType.REGISTER_LAZY_PATHS
       readonly registrationId: number
-      readonly paths: readonly string[]
-      readonly prefixes?: readonly string[]
+      readonly prefixes: readonly string[]
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED
       readonly registrationId: number
-      readonly paths?: readonly string[]
       readonly prefixes?: readonly string[]
     }
   | {
@@ -1415,6 +1420,8 @@ interface HostWatchWakeNotification {
 /** Notifications the kernel sends the page for lazy path materialization and cancellation. */
 export const LazyPathEventType = objectFreeze({
   MATERIALIZE: "lazy-path-materialize",
+  PENDING: "pending-content",
+  FILLED: "content-filled",
   CANCEL: "lazy-path-cancel",
 } as const)
 type LazyPathEventType = (typeof LazyPathEventType)[keyof typeof LazyPathEventType]
@@ -1470,6 +1477,12 @@ export type KernelWorkerNotification =
   | HostSocketEpollWatchNotification
   | HostSocketEpollUnwatchNotification
   | HostWatchWakeNotification
+  | {
+      readonly type: typeof LazyPathEventType.PENDING
+      readonly request: number
+      readonly file: PendingFile
+    }
+  | { readonly type: typeof LazyPathEventType.FILLED; readonly file: PendingIdentity }
   | HostLazyPathMaterializeNotification
   | HostLazyPathCancelNotification
 

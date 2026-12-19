@@ -1105,7 +1105,11 @@ The query runs the same live `ExecutableRegistry.check(...)` policy as `spawn` a
 raw VFS `\0asm` header detection) and returns `0` or a negative WASI errno: `-ENOENT` (`-44`),
 `-EACCES` (`-2`), `-ENOTDIR` (`-54`), `-ELOOP` (`-32`), `-ENOEXEC` (`-45`), `-EINTR` (`-27`),
 `-ESRCH` (`-71`), `-ENOSYS` (`-52`), `-ENOTSUP` (`-58`), `-EAGAIN` (`-6`), or `-EIO` (`-29`).
-The result is point-in-time: `spawn` and `exec` revalidate the live file and binding at commit.
+For a file whose contents are still pending, the query checks permissions, mount policy and
+bindings without starting a download. An unbound file can pass before its format is known.
+An empty file whose contents are available still fails the format check. A real launch waits for
+the bytes and checks the Wasm header or script interpreter under the caller's policy.
+`spawn` and `exec` revalidate the live file and binding at commit.
 
 Worker guests submit `exec_access` over an 8-byte shared completion cell owned by
 `WorkerProcessClient` and wait on

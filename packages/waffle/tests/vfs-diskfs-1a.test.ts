@@ -138,7 +138,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     const incompatSlot = encodeSuperblockSlot({
       ...newest,
       headerLength: SUPERBLOCK_HEADER_LENGTH,
-      incompatFeatures: 1,
+      incompatFeatures: 1 << 1,
     })
     incompatDisk.overwriteDurableMeta(newestSlot, incompatSlot)
     await expectCorruptCode(DiskfsDriver.open(incompatDisk), "UNSUPPORTED_FORMAT")

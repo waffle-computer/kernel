@@ -1,8 +1,7 @@
+import { writeRequestHeader, ringGuestDoorbell } from "./guest-request.js"
 import {
-  atomicsAdd,
   atomicsCompareExchange,
   atomicsLoad,
-  atomicsNotify,
   atomicsStore,
   workerWrites,
 } from "../../proc/intrinsics/core.js"
@@ -14,7 +13,6 @@ import {
   KickFlag,
   closePort,
   createDeferredVoid,
-  postPortMessage,
   raceNativePromises,
   scheduleTimeout,
   setPortMessageHandler,
@@ -23,7 +21,7 @@ import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
 import { dupSlot } from "./slot-description.js"
-import { storeGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
+import { NO_GRANT_REQUIREMENTS, type GrantRequirement } from "./grant-requirements.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import {
   listSharedSlots,
@@ -74,10 +72,11 @@ import {
 } from "./codec.js"
 import {
   ATTACH_GENERATION_UNSET,
-  DoorbellState,
   ERRNO_OWNER_LOST,
   FcntlFdCmd,
   FtruncateFlagBit,
+  DOWNLOAD_SHIFT,
+  ReplyFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneState,
   MAX_FUSED_READ_BYTES,
@@ -86,33 +85,20 @@ import {
   RenameFlagBit,
   StatFlagBit,
   VfsOpcode,
-  WORD_ARG0_HI,
-  WORD_ARG0_LO,
-  WORD_ARG1_HI,
-  WORD_ARG1_LO,
-  WORD_ARG2_HI,
-  WORD_ARG2_LO,
   WORD_ATTACH_GENERATION,
-  WORD_AUX_LEN,
   WORD_CANCEL,
-  WORD_DOORBELL_SEQ,
-  WORD_DOORBELL_STATE,
   WORD_ERRNO,
-  WORD_FLAGS,
   WORD_FRAME_LEN,
   WORD_FRAME_SEQ,
   LanePortMessage,
   WORD_GUEST_FRAME_SEQ,
-  WORD_KICK_ARMED,
   WORD_NAMESPACE_EPOCH,
-  WORD_OPCODE,
   WORD_OWNER_EPOCH,
   WORD_PIN_DESC_ID,
   WORD_REPLY_EPOCH,
   WORD_REPLY_FLAGS,
   WORD_REPLY_INCARNATION,
   WORD_REPLY_KICK_ARMED,
-  WORD_REQUEST_INCARNATION,
   WORD_RES_HI,
   WORD_RES_LO,
   WORD_STATE,
@@ -121,13 +107,11 @@ import {
   compareAttachGeneration,
   createLaneView,
   loadI64,
-  storeI64,
   nativeLaneWordWait,
   type LaneView,
   type LaneWordWait,
   LaneCancel,
   PIN_DESC_NONE,
-  GUEST_FRAME_SEQ_START,
   READDIR_HAS_MORE_BIT,
 } from "./lane-layout.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -229,14 +213,14 @@ export class VfsGuestClient {
   }
 
   /** Request signal cancellation on the currently active syscall and wake the kernel. */
-  requestCancel(): void {
+  requestCancel(withdraw = false): void {
     if (this.cancelAttachWait) {
       this.attachCancelled = true
       this.cancelAttachWait()
       return
     }
     if (!this.attachReady) return
-    atomicsStore(this.view.ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
+    atomicsStore(this.view.ctrl, WORD_CANCEL, withdraw ? LaneCancel.WITHDRAW : LaneCancel.REQUESTED)
     this.ringDoorbell()
   }
 
@@ -1202,38 +1186,52 @@ export class VfsGuestClient {
     payload: Uint8Array,
     control?: SyncWaitControl,
   ): TerminalReply {
-    while (true) {
-      let retryForStop = false
-      const reply = this.withLaneSync((inc) => {
-        // An attach in flight can enable guest writes from a different realm.
-        // Reject the copy before the page can ever refuse the parent's mapping.
-        if (opcode === VfsOpcode.MMAP_SHARED_ATTACH) workerWrites?.park(true)
-        this.writeSingleRequest(inc, opcode, flags, arg0, arg1, arg2, payload)
-        if (!control) {
-          const st = waitForNonActiveSync(this, this.park)
-          if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
-          return this.collectTerminalReply(inc)
-        }
-        // Keep cancellation and retry owned by the signal/job protocol. A copy
-        // only delays return after the original operation has settled.
-        workerWrites?.park()
-        const waited = waitCancellableSync(this, this.park, control)
-        if (waited.state === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
-        const terminal = this.collectTerminalReply(inc)
-        if (waited.stoppedByJob && terminal.errno === Errno.EINTR) {
-          retryForStop = true
-        }
-        return terminal
-      }, control)
-      if (retryForStop) {
-        control?.parkIfJobStopped?.()
-        if (control?.interruptPending?.() === true) return reply
-        continue
+    let download: bigint | undefined
+    let retryForStop = false
+    const request = (inc: number) => {
+      // An attach in flight can enable guest writes from a different realm.
+      // Reject the copy before the page can ever refuse the parent's mapping.
+      if (opcode === VfsOpcode.MMAP_SHARED_ATTACH) workerWrites?.park(true)
+      const key = download
+      const wireArg2 = key === undefined ? arg2 : arg2 | (key << DOWNLOAD_SHIFT)
+      this.writeSingleRequest(inc, opcode, flags, arg0, arg1, wireArg2, payload)
+      // A replay consumes its key. Only another withdrawal can supply a new one.
+      download = undefined
+      if (!control) {
+        const st = waitForNonActiveSync(this, this.park)
+        if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
+        return this.collectTerminalReply(inc)
       }
-      if (control?.isJobStopped?.() === true) {
-        control.parkIfJobStopped?.()
+      // Keep cancellation and retry owned by the signal/job protocol. A copy
+      // only delays return after the original operation has settled.
+      workerWrites?.park()
+      const waited = waitCancellableSync(this, this.park, control, key !== undefined)
+      if (waited.state === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
+      const terminal = this.collectTerminalReply(inc)
+      retryForStop = waited.stoppedByJob && terminal.errno === Errno.EINTR
+      return terminal
+    }
+    if (!control) return this.withLaneSync(request)
+    const shouldRetry = () => {
+      if (retryForStop || control.isJobStopped?.()) control.parkIfJobStopped?.()
+      if (download === undefined) return retryForStop && !control.interruptPending?.()
+      return !control.interruptPending?.() || control.signalsEndDownload?.() === false
+    }
+    try {
+      for (;;) {
+        const reply = this.withLaneSync(request, control)
+        if (reply.replyFlags & ReplyFlagBit.DOWNLOAD) download = BigInt(reply.replyEpoch)
+        // A handler can close or replace the directory. Release the old borrow
+        // before it runs, and publish the original requirements again on replay.
+        const retry =
+          download === undefined
+            ? shouldRetry()
+            : this.calls.withGrantRights(NO_GRANT_REQUIREMENTS, shouldRetry)
+        if (!retry) return reply
       }
-      return reply
+    } finally {
+      if (download !== undefined)
+        this.runSimpleSync(VfsOpcode.DROP_DOWNLOAD, 0, download, 0n, 0n, EMPTY)
     }
   }
 
@@ -1310,39 +1308,24 @@ export class VfsGuestClient {
     frameLen: number,
     auxLen: number,
   ): void {
-    const ctrl = this.view.ctrl
-    atomicsStore(ctrl, WORD_OPCODE, opcode)
-    atomicsStore(ctrl, WORD_FLAGS, flags)
-    storeI64(ctrl, WORD_ARG0_LO, WORD_ARG0_HI, arg0)
-    storeI64(ctrl, WORD_ARG1_LO, WORD_ARG1_HI, arg1)
-    storeI64(ctrl, WORD_ARG2_LO, WORD_ARG2_HI, arg2)
-    atomicsStore(ctrl, WORD_FRAME_LEN, frameLen)
-    atomicsStore(ctrl, WORD_AUX_LEN, auxLen)
-    atomicsStore(ctrl, WORD_CANCEL, LaneCancel.NONE)
-    atomicsStore(ctrl, WORD_GUEST_FRAME_SEQ, GUEST_FRAME_SEQ_START)
-    storeGrantRequirements(ctrl, this.calls.requirementsFor(opcode))
-    atomicsStore(ctrl, WORD_REQUEST_INCARNATION, inc)
-    atomicsStore(ctrl, WORD_STATE, LaneState.REQUEST_READY)
+    writeRequestHeader(
+      this.view.ctrl,
+      inc,
+      opcode,
+      flags,
+      arg0,
+      arg1,
+      arg2,
+      frameLen,
+      auxLen,
+      this.calls.requirementsFor(opcode),
+    )
     this.ringDoorbell()
     this.onRequest(opcode)
   }
 
   private ringDoorbell(): void {
-    const ctrl = this.view.ctrl
-    atomicsAdd(ctrl, WORD_DOORBELL_SEQ, 1)
-    const prev = atomicsCompareExchange(
-      ctrl,
-      WORD_DOORBELL_STATE,
-      DoorbellState.IDLE,
-      DoorbellState.SCHEDULED,
-    )
-    if (prev === DoorbellState.IDLE) atomicsNotify(ctrl, WORD_DOORBELL_STATE, 1)
-    if (
-      atomicsCompareExchange(ctrl, WORD_KICK_ARMED, KickFlag.ARMED, KickFlag.DISARMED) ===
-      KickFlag.ARMED
-    ) {
-      postPortMessage(this.port, 0)
-    }
+    ringGuestDoorbell(this.view.ctrl, this.port)
   }
 
   private async waitForNonActiveAsync(): Promise<number> {

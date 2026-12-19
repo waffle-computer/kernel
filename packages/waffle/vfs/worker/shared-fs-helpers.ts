@@ -37,6 +37,7 @@ import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
 export interface PathStat {
+  readonly pending?: true
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"
   /**
    * The filesystem holding the node: each mount, such as the root store, `/tmp`, `/proc` or
@@ -161,6 +162,7 @@ function mapKind(kind: VfsPathStat["kind"]): PathStat["kind"] {
 function toPublicPathStat(st: VfsPathStat): PathStat {
   return {
     kind: mapKind(st.kind),
+    ...(st.pending ? { pending: true as const } : {}),
     dev: Number(st.dev),
     ino: Number(st.ino),
     nlink: Number(st.nlink),

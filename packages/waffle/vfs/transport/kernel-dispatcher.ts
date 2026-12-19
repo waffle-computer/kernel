@@ -1,3 +1,4 @@
+import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { StageCompletions } from "../kernel/stage-completions.js"
 import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.js"
@@ -139,7 +140,7 @@ export interface KernelDispatcherOptions {
   readonly signalfdBridge?: SignalfdOwnerBridge
   /** External source hooks (`waffle-net`, `ProcessOwner`, `PipeRingRelay`, `TtyTable`) for `epoll`. */
   readonly epollHost?: EpollHostHooks
-  /** Consumer-agnostic lazy path/prefix materializer registry. */
+  /** Consumer callbacks for missing names and pending content. */
   readonly lazyPaths?: LazyPathLookup
 }
 
@@ -779,6 +780,7 @@ export class VfsKernelDispatcher {
     }
     state.detached = true
     state.sentPipeMaps.clear()
+    state.downloads.close()
     this.eventWaits.retireLane(state, wakeGuest)
     if (!state.active) state.descriptors.release()
     state.stages?.close()
@@ -978,7 +980,8 @@ export class VfsKernelDispatcher {
       state.cancelController = ac
       if (Atomics.load(ctrl, WORD_CANCEL) !== LaneCancel.NONE) ac.abort()
       try {
-        await this.dispatchOp(state, req, ac.signal)
+        const canWait = req.opcode === VfsOpcode.OPENAT || req.opcode === VfsOpcode.TRUNCATE_AT
+        await this.dispatchOp(state, canWait ? state.downloads.resume(req) : req, ac.signal)
       } finally {
         releaseMutationAuthority(caller)
       }
@@ -987,11 +990,18 @@ export class VfsKernelDispatcher {
       // the page stops admitting, and never an errno a retry could get past.
       if (this.canAdmit(state) && !(err instanceof VfsOwnerLostError)) {
         const errno = isVfsErrnoError(err) ? err.errno : Errno.EIO
-        this.finishError(state, errno)
+        const held = state.downloads.withdraw(state, err)
+        this.finishError(
+          state,
+          errno,
+          held ? ReplyFlagBit.DOWNLOAD : 0,
+          held ? state.activeIncarnation : 0,
+        )
       } else if (!state.detached) {
         this.retireLaneState(state, true)
       }
     } finally {
+      state.downloads.endRequest()
       this.cleanupAfterRequest(state)
     }
   }
@@ -1034,6 +1044,10 @@ export class VfsKernelDispatcher {
         )
     }
     switch (req.opcode) {
+      case VfsOpcode.DROP_DOWNLOAD:
+        state.downloads.drop(Number(req.arg0))
+        this.finishOk(state, 0n, 0)
+        return
       case VfsOpcode.CLOSE:
         return this.handleClose(state, req, signal)
       case VfsOpcode.DUP:
@@ -1079,6 +1093,7 @@ export class VfsKernelDispatcher {
           this.relayEndpoints,
           this.sharedMappings,
           this.lazyPaths,
+          state.downloads,
         )
         const handled =
           (await dispatchEventOp(this.eventOpsHost, state, req)) ||
@@ -1398,7 +1413,9 @@ export class VfsKernelDispatcher {
     try {
       const open = () =>
         this.processTable.withCwdRef(state.activeContextKey, (cwd) =>
-          this.engine.openFusedReadStream(req.payload, maxBytes, { ...req.caller, signal }, cwd),
+          withPendingContent(this.engine, this.lazyPaths, signal, Errno.EINTR, () =>
+            this.engine.openFusedReadStream(req.payload, maxBytes, { ...req.caller, signal }, cwd),
+          ),
         )
       const opening = await openFusedFirstChunk(open)
       try {
