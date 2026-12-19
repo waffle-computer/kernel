@@ -64,6 +64,7 @@ export function closePort(receiver: MessagePort): void {
 
 export const mathClz32 = Math.clz32
 export const mathCeil = Math.ceil
+export const mathFloor = Math.floor
 export const mathAbs = Math.abs
 export { min as mathMin, max as mathMax }
 export const atomicsOr = Atomics.or
@@ -327,9 +328,9 @@ const randomUUID = nativeCrypto.randomUUID
 export function cryptoRandomUUID(): string {
   return apply(randomUUID, nativeCrypto, noArguments)
 }
-// Relay scheduling passes a closure over private pipe state to the native timer.
 /** Host time in milliseconds. An executor may replace the global clock with a guest's. */
 export const performanceNow = performance.now.bind(performance)
+// Relay scheduling passes a closure over private pipe state to the native timer.
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)
 /** Only Node and Bun have it. */
@@ -369,8 +370,8 @@ export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer 
 
 const wasmMemoryBufferGetter = descriptor(WebAssembly.Memory.prototype, "buffer")!.get!
 const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
-const arrayBufferByteLength = (buffer: ArrayBuffer): number =>
-  apply(arrayBufferByteLengthGetter, buffer, noArguments)
+const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
+const arrayBufferPrototype: object = ArrayBuffer.prototype
 export const ArrayBufferConstructor = ArrayBuffer
 export const RangeErrorConstructor = RangeError
 const rangeErrorPrototype = RangeError.prototype
@@ -398,47 +399,65 @@ export function arrayBufferLength(value: unknown): number | undefined {
     return undefined
   }
 }
-type WasmBufferReader =
-  | { kind: "array"; buffer: ArrayBuffer; read: (buffer: ArrayBuffer) => number }
-  | {
-      kind: "shared"
-      buffer: SharedArrayBuffer
-      read: (buffer: SharedArrayBuffer) => number
-      growable: boolean
-    }
-function bufferReader(buffer: ArrayBuffer | SharedArrayBuffer): WasmBufferReader {
-  if (isSharedArrayBuffer(buffer))
-    return {
-      kind: "shared",
-      buffer,
-      read: sharedArrayBufferByteLength,
-      growable: sharedGrowable ? apply(sharedGrowable, buffer, noArguments) : false,
-    }
-  return { kind: "array", buffer, read: arrayBufferByteLength }
-}
-function readBuffer(reader: WasmBufferReader): number {
-  if (reader.kind === "shared") return reader.read(reader.buffer)
-  return reader.read(reader.buffer)
-}
 /** The memory's current buffer through the captured native getter. */
 export function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBuffer | SharedArrayBuffer {
   return apply(wasmMemoryBufferGetter, memory, noArguments)
 }
 /** Read the current buffer through captured natives, including after memory.grow. */
 export function wasmMemoryByteLength(memory: WebAssembly.Memory): number {
-  const buffer = apply(wasmMemoryBufferGetter, memory, noArguments)
-  return isSharedArrayBuffer(buffer)
-    ? sharedArrayBufferByteLength(buffer)
-    : arrayBufferByteLength(buffer)
+  const buffer = wasmMemoryBuffer(memory)
+  return memoryBufferKind(buffer).byteLength(buffer)
 }
-/** A kept growable shared buffer has a live length, including growth by another agent. */
+/** How to read the buffers of one memory, through captured natives. */
+interface MemoryBufferKind {
+  readonly shared: boolean
+  byteLength(buffer: ArrayBuffer | SharedArrayBuffer): number
+  /** Whether growth makes `buffer` itself longer, instead of replacing it. */
+  growsInPlace(buffer: ArrayBuffer | SharedArrayBuffer): boolean
+}
+const sharedKind: MemoryBufferKind = {
+  shared: true,
+  byteLength: (buffer) => apply(sharedLength!, buffer, noArguments),
+  growsInPlace: (buffer) =>
+    sharedGrowable !== undefined && apply(sharedGrowable, buffer, noArguments),
+}
+const privateKind: MemoryBufferKind = {
+  shared: false,
+  byteLength: (buffer) => apply(arrayBufferByteLengthGetter, buffer, noArguments),
+  growsInPlace: (buffer) =>
+    arrayBufferResizable !== undefined && apply(arrayBufferResizable, buffer, noArguments),
+}
+/**
+ * The kind of `buffer` and of every later buffer of the same memory. The prototype spares a private
+ * buffer the error that `isSharedArrayBuffer` throws and catches for it, up to 1.7 µs a call. Guest
+ * JavaScript can replace the prototype, but a getter of the wrong kind throws.
+ */
+function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBufferKind {
+  if (objectGetPrototypeOf(buffer) === arrayBufferPrototype) return privateKind
+  return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
+}
+/** All of a guest memory as it is now. Growth does not extend the view. */
+export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
+  // Another thread can grow the memory between two reads of its buffer, and the length of the new
+  // buffer does not fit the old one.
+  const buffer = wasmMemoryBuffer(memory)
+  return new Uint8ArrayConstructor(buffer, 0, memoryBufferKind(buffer).byteLength(buffer))
+}
+/** A repeated {@link wasmMemoryByteLength} that asks only for what can have changed. */
 export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
-  let reader: WasmBufferReader | undefined
+  let buffer = wasmMemoryBuffer(memory)
+  const kind = memoryBufferKind(buffer)
+  let growsInPlace = kind.growsInPlace(buffer)
+  let length = kind.byteLength(buffer)
   return () => {
-    if (reader?.kind === "shared" && reader.growable) return readBuffer(reader)
-    const buffer = apply(wasmMemoryBufferGetter, memory, noArguments)
-    if (!reader || reader.buffer !== buffer) reader = bufferReader(buffer)
-    return readBuffer(reader)
+    // A growable shared buffer has the current length, whichever thread grew the memory.
+    if (kind.shared && growsInPlace) return kind.byteLength(buffer)
+    const current = wasmMemoryBuffer(memory)
+    // Growth replaces a fixed-length buffer, so the same one still has the same length.
+    if (current === buffer) return growsInPlace ? kind.byteLength(buffer) : length
+    buffer = current
+    growsInPlace = kind.growsInPlace(current)
+    return (length = kind.byteLength(current))
   }
 }
 

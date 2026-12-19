@@ -1,4 +1,4 @@
-import type { Readiness, Stream } from "../../core/descriptors.js"
+import type { HoldWhile, Readiness, Stream } from "../../core/descriptors.js"
 import {
   DeviceNumber,
   ptsDeviceNumber,
@@ -10,7 +10,7 @@ import {
 } from "../../core/filesystem.js"
 import { SlotKind } from "../../core/slot-kind.js"
 import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
-import { E2BIG, EBADF, EINVAL, EIO } from "../../core/control/errno.ts"
+import { E2BIG, EAGAIN, EBADF, EINVAL, EIO } from "../../core/control/errno.ts"
 import { ProcessError } from "../../core/control/errors.ts"
 import { allocateSharedControl } from "../../memory/control.ts"
 import {
@@ -31,7 +31,14 @@ import {
   typedArraySubarray,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
-import { type TtyTableView, TTY_GROUP_ID, TtyIoctl, TtyOpenFlag, TtyRole } from "./table.js"
+import {
+  type TtyAtOnce,
+  type TtyTableView,
+  TTY_GROUP_ID,
+  TtyIoctl,
+  TtyOpenFlag,
+  TtyRole,
+} from "./table.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
 const TTY_FRAME_VERSION = 1
@@ -43,6 +50,17 @@ const DEVFS_PTMX_INO = 5
 const DEVFS_TTY_INO = 7
 /** The fdflags buffer is a single Int32 cell. */
 const FDFLAGS_BYTES = Int32ArrayConstructor.BYTES_PER_ELEMENT
+
+/** How long a terminal read or write may take. */
+export const TtyWait = objectFreeze({
+  /** Until it can move bytes. */
+  BLOCK: 0,
+  /** Not at all, as with `O_NONBLOCK`. */
+  NONBLOCK: 1,
+  /** A blocking call that ends at once or moves nothing. A write moves all its bytes or none. */
+  READY: 8,
+} as const)
+export type TtyWait = (typeof TtyWait)[keyof typeof TtyWait]
 
 /** Role word of an owner-lane TTY endpoint: `CONTROLLING` is a slave opened via `/dev/tty`. Only
  * the spawn codec carries `HOST_TERMINAL_SLAVE`; an endpoint reply never does. */
@@ -67,6 +85,30 @@ export const TtyOwnerRequestKind = objectFreeze({
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
   TTY_SET_MODE: 40,
 } as const)
+
+/** The flag bits after a read's or write's `TtyWait`: the job-control signal of its direction. */
+const TtySignalFlag = objectFreeze({ SUPPRESSED: 2, HANDLED: 4 } as const)
+
+function ttyIoFlags(wait: TtyWait, suppressed: boolean, handled: boolean): number {
+  const signal = (suppressed ? TtySignalFlag.SUPPRESSED : 0) | (handled ? TtySignalFlag.HANDLED : 0)
+  return wait | signal
+}
+
+/** The flag byte of a read or write request. */
+export function decodeTtyIoFlags(flags: number): {
+  readonly wait: TtyWait
+  readonly suppressed: boolean
+  readonly handled: boolean
+} {
+  const wait = flags & ~(TtySignalFlag.SUPPRESSED | TtySignalFlag.HANDLED)
+  if (wait !== TtyWait.BLOCK && wait !== TtyWait.NONBLOCK && wait !== TtyWait.READY)
+    throw badTtyFrame()
+  return {
+    wait,
+    suppressed: (flags & TtySignalFlag.SUPPRESSED) !== 0,
+    handled: (flags & TtySignalFlag.HANDLED) !== 0,
+  }
+}
 
 function isInt(value: unknown): value is number {
   return typeof value === "number" && value % 1 === 0
@@ -143,14 +185,14 @@ export function encodeOwnerTtyOpenCtty(flags: number): Uint8Array {
 export function encodeOwnerTtyRead(
   endpointId: number,
   maxBytes: number,
-  nonBlock: boolean,
+  wait: TtyWait,
   sigttinSuppressed = false,
   sigttinHandled = false,
 ): Uint8Array {
   const { bytes, view } = allocTtyFrame(TtyOwnerRequestKind.TTY_READ, 9)
   dataViewSetUint32(view, 2, checkedPositiveU32(endpointId), true)
   dataViewSetUint32(view, 6, checkedNonNegativeU32(maxBytes), true)
-  bytes[10] = (nonBlock ? 1 : 0) | (sigttinSuppressed ? 2 : 0) | (sigttinHandled ? 4 : 0)
+  bytes[10] = ttyIoFlags(wait, sigttinSuppressed, sigttinHandled)
   return bytes
 }
 
@@ -158,14 +200,14 @@ export function encodeOwnerTtyRead(
 export function encodeOwnerTtyWrite(
   endpointId: number,
   payload: Uint8Array,
-  nonBlock: boolean,
+  wait: TtyWait,
   sigttouSuppressed = false,
   sigttouHandled = false,
 ): Uint8Array {
   const count = typedArrayByteLength(payload)
   const { bytes, view } = allocTtyFrame(TtyOwnerRequestKind.TTY_WRITE, 9 + count)
   dataViewSetUint32(view, 2, checkedPositiveU32(endpointId), true)
-  bytes[6] = (nonBlock ? 1 : 0) | (sigttouSuppressed ? 2 : 0) | (sigttouHandled ? 4 : 0)
+  bytes[6] = ttyIoFlags(wait, sigttouSuppressed, sigttouHandled)
   dataViewSetUint32(view, 7, count, true)
   typedArraySet(new Uint8ArrayConstructor(typedArrayBuffer(bytes), 11, count), payload)
   return bytes
@@ -219,8 +261,8 @@ function terminalSlot(endpointId: number, role: TtyRole, viaCtty: boolean): Kern
 /** Transport operations backing a guest `TtyEndpoint` proxy (either owner lane or direct local). */
 export interface TtyEndpointTransport {
   readonly table: TtyTableView
-  read(endpointId: number, maxBytes: number, nonBlock: boolean): OwnerTtyRequestReply
-  write(endpointId: number, bytes: Uint8Array, nonBlock: boolean): number
+  read(endpointId: number, maxBytes: number, wait: TtyWait): OwnerTtyRequestReply
+  write(endpointId: number, bytes: Uint8Array, wait: TtyWait): number
   ioctl(
     endpointId: number,
     request: number,
@@ -305,6 +347,7 @@ function scatterIntoChunks(src: Uint8Array, chunks: readonly Uint8Array[]): numb
  */
 export class TtyEndpoint implements Stream {
   readonly kind = "terminal" as const
+  readonly endsWithSlot = true
   readonly notification: Int32Array
   readonly fdflagsBuffer: SharedArrayBuffer
   kernelHandle?: FileHandle
@@ -426,24 +469,45 @@ export class TtyEndpoint implements Stream {
     this.ioctl(TtyIoctl.TIOCSCTTY, 0)
   }
 
-  read(chunks: readonly Uint8Array[]): number {
-    const nonBlock =
-      this.kernelHandle === undefined ? (this.fdflags & FDFLAG_NONBLOCK) !== 0 : false
-    return this.performRead(chunks, nonBlock)
+  read(chunks: readonly Uint8Array[], held?: HoldWhile): number {
+    const wait = this.waitMode()
+    if (held && wait === TtyWait.BLOCK) return held(() => this.performRead(chunks, wait))
+    return this.performRead(chunks, wait)
+  }
+
+  /** The table's answer can be late, which only costs the wait its hold. */
+  readReady(chunks: readonly Uint8Array[]): number {
+    if (!this.closed && !this.atOnce().read) return -EAGAIN
+    return this.performRead(chunks, TtyWait.READY)
   }
 
   tryRead(chunks: readonly Uint8Array[]): number {
-    return this.performRead(chunks, true)
+    return this.performRead(chunks, TtyWait.NONBLOCK)
   }
 
   write(chunks: readonly Uint8Array[]): number {
-    const nonBlock =
-      this.kernelHandle === undefined ? (this.fdflags & FDFLAG_NONBLOCK) !== 0 : false
-    return this.performWrite(chunks, nonBlock)
+    return this.performWrite(chunks, this.waitMode())
+  }
+
+  writeWhole(chunks: readonly Uint8Array[]): number | undefined {
+    const count = totalChunkBytes(chunks)
+    if (count > TTY_WRITE_MAX_BYTES) return undefined
+    if (!this.closed && count > this.atOnce().writeRoom) return undefined
+    const result = this.performWrite(chunks, TtyWait.READY)
+    return result === -EAGAIN ? undefined : result
   }
 
   tryWrite(chunks: readonly Uint8Array[]): number {
-    return this.performWrite(chunks, true)
+    return this.performWrite(chunks, TtyWait.NONBLOCK)
+  }
+
+  private atOnce(): TtyAtOnce {
+    return this.transport.table.atOnce(this.slot, this.generation, this.role)
+  }
+
+  private waitMode(): TtyWait {
+    const nonBlock = this.kernelHandle === undefined && (this.fdflags & FDFLAG_NONBLOCK) !== 0
+    return nonBlock ? TtyWait.NONBLOCK : TtyWait.BLOCK
   }
 
   ioctl(request: number, argInt = 0, payload: Uint8Array = EMPTY_UINT8): OwnerTtyRequestReply {
@@ -518,13 +582,13 @@ export class TtyEndpoint implements Stream {
     }
   }
 
-  private performRead(chunks: readonly Uint8Array[], nonBlock: boolean): number {
+  private performRead(chunks: readonly Uint8Array[], wait: TtyWait): number {
     if (this.closed) return -EBADF
     const want = totalChunkBytes(chunks)
     const maxBytes = want > 65_536 ? 65_536 : want
     let reply: OwnerTtyRequestReply
     try {
-      reply = this.transport.read(this.endpointId, maxBytes, nonBlock)
+      reply = this.transport.read(this.endpointId, maxBytes, wait)
     } catch (error) {
       if (isInstance(error, ProcessError)) return -error.errno
       throw error
@@ -533,13 +597,13 @@ export class TtyEndpoint implements Stream {
     return scatterIntoChunks(reply.payload, chunks)
   }
 
-  private performWrite(chunks: readonly Uint8Array[], nonBlock: boolean): number {
+  private performWrite(chunks: readonly Uint8Array[], wait: TtyWait): number {
     if (this.closed) return -EBADF
     const want = totalChunkBytes(chunks)
     if (want === 0) return 0
     const flat = flattenChunks(chunks, TTY_WRITE_MAX_BYTES)
     try {
-      return this.transport.write(this.endpointId, flat, nonBlock)
+      return this.transport.write(this.endpointId, flat, wait)
     } catch (error) {
       if (isInstance(error, ProcessError)) return -error.errno
       throw error
@@ -686,30 +750,30 @@ export function createOwnerTtyTransport(
     setMode(slot, generation, mode) {
       checked(run(encodeOwnerTtySetMode(slot, generation, mode), false))
     },
-    read(endpointId, maxBytes, nonBlock) {
+    read(endpointId, maxBytes, wait) {
       const sig = childSignalState?.()
       return run(
         encodeOwnerTtyRead(
           endpointId,
           maxBytes,
-          nonBlock,
+          wait,
           sig?.sigttinSuppressed === true,
           sig?.sigttinHandled === true,
         ),
-        !nonBlock,
+        wait !== TtyWait.NONBLOCK,
       )
     },
-    write(endpointId, bytes, nonBlock) {
+    write(endpointId, bytes, wait) {
       const sig = childSignalState?.()
       return run(
         encodeOwnerTtyWrite(
           endpointId,
           bytes,
-          nonBlock,
+          wait,
           sig?.sigttouSuppressed === true,
           sig?.sigttouHandled === true,
         ),
-        !nonBlock,
+        wait !== TtyWait.NONBLOCK,
       ).result
     },
     ioctl(endpointId, request, argInt, payload) {

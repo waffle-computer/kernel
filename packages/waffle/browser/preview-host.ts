@@ -183,12 +183,6 @@ function responseHead(head: ResponseHead): ResponseHead {
   return { status: head.status, statusText: head.statusText, headers }
 }
 
-function releaseReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
-  try {
-    reader.releaseLock()
-  } catch {}
-}
-
 function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
   const out = new Uint8Array(total)
   let offset = 0
@@ -225,7 +219,6 @@ async function raceAbort<T>(
   start: () => Promise<T>,
   requestSignal: AbortSignal,
   lifetimeSignal: AbortSignal,
-  onAbortAction?: (error: Error) => void,
 ): Promise<T> {
   let abortError: Error | undefined
   const aborted = Promise.withResolvers<never>()
@@ -233,7 +226,6 @@ async function raceAbort<T>(
   const onAbort = (error: Error) => {
     if (abortError) return
     abortError = error
-    onAbortAction?.(error)
     aborted.reject(error)
   }
   const onRequestAbort = () =>
@@ -263,17 +255,12 @@ async function readRequestBody(
 ): Promise<Uint8Array> {
   const reader = stream.getReader()
   try {
-    const drained = await raceAbort(
-      () => drainReader(reader),
-      requestSignal,
-      lifetimeSignal,
-      (error) => {
-        void reader.cancel(error).catch(() => {})
-      },
-    )
+    const drained = await raceAbort(() => drainReader(reader), requestSignal, lifetimeSignal)
     return concatChunks(drained.chunks, drained.total)
-  } finally {
-    releaseReader(reader)
+  } catch (error) {
+    // The body stays locked, so nobody else can cancel it.
+    void reader.cancel(error).catch(() => {})
+    throw error
   }
 }
 

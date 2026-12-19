@@ -32,7 +32,12 @@ import {
   type WirePipe,
   type WireResource,
 } from "./attachment.ts"
-import { TtyOwnerRequestKind, TtyRoleWord } from "../tty/endpoint.ts"
+import {
+  decodeTtyIoFlags,
+  TtyOwnerRequestKind,
+  TtyRoleWord,
+  type TtyWait,
+} from "../tty/endpoint.ts"
 import { TtyRole } from "../tty/table.ts"
 import {
   decodeTimerOwnerRequestFrame,
@@ -214,14 +219,14 @@ export type DecodedOwnerRequest =
       readonly kind: typeof OwnerRequestKind.TTY_READ
       readonly endpointId: number
       readonly maxBytes: number
-      readonly nonBlock: boolean
+      readonly wait: TtyWait
       readonly sigttinSuppressed: boolean
       readonly sigttinHandled: boolean
     }
   | {
       readonly kind: typeof OwnerRequestKind.TTY_WRITE
       readonly endpointId: number
-      readonly nonBlock: boolean
+      readonly wait: TtyWait
       readonly sigttouSuppressed: boolean
       readonly sigttouHandled: boolean
       readonly bytes: Uint8Array
@@ -1327,30 +1332,28 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
     case OwnerRequestKind.TTY_READ: {
       const endpointId = reader.u32()
       const maxBytes = reader.u32()
-      const flagsByte = reader.u8()
-      if ((flagsByte & ~7) !== 0) throw malformed()
+      const { wait, suppressed, handled } = decodeTtyIoFlags(reader.u8())
       reader.end()
       return {
         kind: OwnerRequestKind.TTY_READ,
         endpointId,
         maxBytes,
-        nonBlock: (flagsByte & 1) !== 0,
-        sigttinSuppressed: (flagsByte & 2) !== 0,
-        sigttinHandled: (flagsByte & 4) !== 0,
+        wait,
+        sigttinSuppressed: suppressed,
+        sigttinHandled: handled,
       }
     }
     case OwnerRequestKind.TTY_WRITE: {
       const endpointId = reader.u32()
-      const flagsByte = reader.u8()
-      if ((flagsByte & ~7) !== 0) throw malformed()
+      const { wait, suppressed, handled } = decodeTtyIoFlags(reader.u8())
       const data = reader.rawBytes()
       reader.end()
       return {
         kind: OwnerRequestKind.TTY_WRITE,
         endpointId,
-        nonBlock: (flagsByte & 1) !== 0,
-        sigttouSuppressed: (flagsByte & 2) !== 0,
-        sigttouHandled: (flagsByte & 4) !== 0,
+        wait,
+        sigttouSuppressed: suppressed,
+        sigttouHandled: handled,
         bytes: data,
       }
     }

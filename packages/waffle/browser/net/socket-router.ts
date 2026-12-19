@@ -47,6 +47,7 @@ import { readRequestAddress, type LaneReply } from "./socket-router-datagram.js"
 import {
   contextRef,
   isOpCancelled,
+  takeHeldSend,
   writeReply,
   type ActiveOpControl,
   type ActiveProcessContext,
@@ -282,6 +283,7 @@ export class KernelSocketRouter {
       activeControl: undefined,
       peekState: undefined,
       sendCallDeadline: undefined,
+      heldSend: undefined,
       recvCallDeadline: undefined,
       externalPollWake: undefined,
       pollWatches: new Map(),
@@ -336,6 +338,7 @@ export class KernelSocketRouter {
       .catch(() => {})
     const pendingOp = lane.activeOp ?? Promise.resolve()
     lane.detachPromise = Promise.allSettled([pendingOp, cancelReservations]).then(() => {
+      takeHeldSend(lane)
       this.lanes.delete(laneId)
       if (lane.imageKey !== undefined) {
         const set = this.lanesByImageKey.get(lane.imageKey)
@@ -369,6 +372,8 @@ export class KernelSocketRouter {
       if (lane.activeOp) waits.push(lane.activeOp)
     }
     if (waits.length > 0) await Promise.allSettled(waits)
+    // An op that settled just now can still have kept its claim for a frame the fence refuses.
+    for (const lane of Array.from(lanes)) takeHeldSend(lane)
   }
 
   /**
@@ -499,7 +504,11 @@ export class KernelSocketRouter {
     if (fence) {
       await fence
       const stopped = this.droppedCallReply(lane, control)
-      if (stopped) return stopped
+      if (stopped) {
+        // A send ends here between two frames, and no later frame gives its socket back.
+        takeHeldSend(lane)
+        return stopped
+      }
     }
     const services = this.services
     const op = Atomics.load(lane.words, NET_WORD_OP)

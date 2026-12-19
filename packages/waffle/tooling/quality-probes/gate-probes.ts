@@ -14,11 +14,17 @@ function cloneSource(name: string, salt: number): string {
 }
 
 export async function gateProbes(workspace: ProbeWorkspace): Promise<void> {
-  const { directory, probe, entry, javascript, site, orphanWorker } = workspace
+  const { directory, probe, entry, javascript, site, orphanWorker, kernelSeed } = workspace
   await writeFile(probe, "var qualityProbe = 1;\nconsole.log(qualityProbe);\n")
   await mustFail("lint", ["lint"], "no-var")
   await writeFile(probe, "console.log(name);\n")
   await mustFail("accidental browser-global name", ["lint"], "no-restricted-globals")
+  await writeFile(
+    kernelSeed,
+    "export const qualityProbe = (stream: ReadableStream) => stream.getReader().releaseLock();\n",
+  )
+  await mustFail("stream reader releaseLock()", ["lint"], "no-restricted-properties")
+  await rm(kernelSeed)
   await writeFile(probe, "export const qualityProbe: number = 'not a number';\n")
   await mustFail("strict tooling type check", ["check:tooling"], "TS2322")
   await rm(probe)

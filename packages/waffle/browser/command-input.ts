@@ -5,7 +5,7 @@ import { yieldTask } from "../proc/supervisor/task-turn.js"
 const BATCH = 32
 
 export class CommandInput {
-  private reader?: ReadableStreamDefaultReader<Uint8Array>
+  private readonly reader?: ReadableStreamDefaultReader<Uint8Array>
   private closed = false
   private readonly joined: Promise<void>
 
@@ -20,7 +20,7 @@ export class CommandInput {
         .catch((error) => {
           if (!this.closed) fail(error)
         })
-        .finally(() => this.close(false)),
+        .finally(() => this.close()),
       writer.waitReaderHangup().then(() => this.close()),
     ]).then(() => {})
     void this.joined.catch(fail)
@@ -31,26 +31,19 @@ export class CommandInput {
     return this.joined
   }
 
-  private close(cancel = true): void {
+  private close(): void {
     if (this.closed) return
     this.closed = true
-    const reader = this.reader
-    this.reader = undefined
     this.writer.close()
-    if (!reader) return
-    const stream = this.stream
-    reader.releaseLock()
-    if (cancel && stream) void stream.cancel().catch(() => {})
+    // The stream stays locked, so only its reader can cancel it. A finished source ignores this.
+    void this.reader?.cancel().catch(() => {})
   }
-
-  private stream?: ReadableStream<Uint8Array>
 
   private async pump(source: Uint8Array | ReadableStream<Uint8Array>): Promise<void> {
     if (source instanceof Uint8Array) {
       await this.write(source)
       return
     }
-    this.stream = source
     let chunks = 0
     while (this.reader && !this.closed) {
       const next = await this.reader.read()
