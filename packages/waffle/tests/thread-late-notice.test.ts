@@ -17,7 +17,6 @@ import {
   GO,
   MAIN_COUNT,
   PATHS,
-  PIPE,
   READ_BUFFER,
   READY,
   SiblingGuests,
