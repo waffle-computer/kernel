@@ -318,7 +318,10 @@ function workerFailure(
   }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
-  if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
+  // Firefox can report its native no-space error when truncate tries to extend a file.
+  if (name === "QuotaExceededError" || name === "NS_ERROR_FILE_NO_DEVICE_SPACE") {
+    return { code: OpfsIoErrorCode.ENOSPC }
+  }
   return { code: OpfsIoErrorCode.EIO }
 }
 

@@ -450,6 +450,20 @@ test("an empty extent that could not be removed is no room, and the next collect
   await close()
 })
 
+test("a failed request for extra room leaves the existing reserve available for a delete", async () => {
+  const volume = await openReserving(0, "small")
+  const { disk, root, close } = volume
+  await write(root, "waiting", WAITING)
+  disk.onReserve = () => {
+    disk.onReserve = undefined
+    throw new VfsErrnoError(Errno.EIO, "Cannot extend the file")
+  }
+  expect(await accepted(root.sync())).toBe(false)
+  expect(disk.onReserve).toBeUndefined()
+  await expectReserveWorks(volume)
+  await close()
+})
+
 test("a volume whose reserve cannot be opened goes on saving, and asks again later", async () => {
   jest.useFakeTimers()
   try {

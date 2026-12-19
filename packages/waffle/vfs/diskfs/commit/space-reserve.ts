@@ -79,7 +79,12 @@ export class SpaceReserve {
 
   /** Whether the disk now holds `bytes`. */
   private async hold(bytes: number): Promise<boolean> {
-    return this.held !== undefined && this.request(bytes)
+    if (this.held === undefined) return false
+    if (await this.request(bytes)) return true
+    // A refused extension can report an I/O error. Check what the file still holds before
+    // disabling the reserve, or a later delete cannot use the space we already set aside.
+    if (this.failed) await this.request()
+    return false
   }
 
   /**
