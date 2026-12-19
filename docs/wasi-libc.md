@@ -157,8 +157,9 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
   Linux. A path-only open keeps only `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`, so
   `O_PATH | O_RDONLY` works as it does on Linux, and opens no device. See
   [path-only descriptors](host-abi.md#path-only-descriptors) for what the descriptor allows.
-- `<sys/statfs.h>` and `<sys/vfs.h>` declare `statfs` and `fstatfs`, and `<linux/magic.h>` has the
-  `f_type` values Waffle reports. `statvfs` and `fstatvfs` derive from them as musl does, and
+- `<sys/statfs.h>` and `<sys/vfs.h>` declare `statfs` and `fstatfs`. See `<linux/magic.h>` for Linux
+  filesystem types. [Diskfs](storage.md#diskfs-capacity) has its own `f_type`, `0x46464157`.
+  Libc derives `statvfs` and `fstatvfs` from the same records as musl does, and
   `sysinfo` fills Linux's 32-bit record. All five need `waffle-process.o` and fail with `ENOSYS`
   without it.
 - `<sys/mount.h>` has musl's constants, and `mount`, `umount` and `umount2` fail with `EPERM`: only

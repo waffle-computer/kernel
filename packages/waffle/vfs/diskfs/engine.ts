@@ -1,6 +1,7 @@
 import { refusePending } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { Errno, VfsErrnoError } from "../errno.js"
+import type { FilesystemUsage } from "../kernel/statfs.js"
 import type { TmpfsDriver } from "../tmpfs.js"
 import {
   MutationKind,
@@ -40,7 +41,6 @@ import {
   type CompactionResult,
   type DiskfsCompactionHost,
 } from "./compaction.js"
-import { diskfsEffectiveBlockLimit } from "./block-budget.js"
 import {
   encodeDiskfsCommitRoot,
   openEpoch,
@@ -259,6 +259,12 @@ export class DiskfsDriver implements FilesystemDriver {
     this.maxBlocks = options.maxBlocks ?? DEFAULT_MAX_BLOCKS
     this.full = new FullVolume({
       maxBlocks: this.maxBlocks,
+      allocator: this.allocator,
+      disk,
+      recoveryItems: () => this.persistedStageCount + this.openOrphanCount,
+      commitTail: () => this.commitChain,
+      faulted: () => this.isFaulted,
+      retired: () => this.closing || this.relinquished,
       hasOpenRevisions: () => this.revisions.blockBacked,
       hasPage: async (key) => Boolean(await this.btree.getRaw(this.roots.fileBlocks, key)),
       dirty: () => this.hasUncommittedWork(),
@@ -367,6 +373,10 @@ export class DiskfsDriver implements FilesystemDriver {
 
   get reservedMetadataBlockCount(): number {
     return this.allocator.reservedMetadataCount
+  }
+
+  statfs(): Promise<FilesystemUsage> {
+    return this.full.statfs()
   }
 
   listExtentStates(): readonly ExtentStateRecord[] {
@@ -1220,7 +1230,7 @@ export class DiskfsDriver implements FilesystemDriver {
       allocator: this.allocator,
       pending: this.pendingBlocks,
       maxBlocks: this.maxBlocks,
-      blockLimit: () => this.effectiveBlockLimit(),
+      blockLimit: () => this.full.blockLimit(this.inRecovery, this.inCommit),
       siteIsFull: () => this.room?.siteIsFull === true,
       nextIncarnation: () => this.allocIncarnation(),
       isPrivatePage: (pbn) =>
@@ -1231,17 +1241,6 @@ export class DiskfsDriver implements FilesystemDriver {
       cacheWritten: (pbn, bytes) => this.cacheDataBlock(pbn, bytes),
       syncDiskFault: () => this.syncDiskFault(),
     }
-  }
-
-  private effectiveBlockLimit(): bigint {
-    const limit = diskfsEffectiveBlockLimit({
-      maxBlocks: this.maxBlocks,
-      inRecovery: this.inRecovery,
-      inCommit: this.inCommit,
-      freeBlockCount: this.allocator.freeBlockCount,
-      recoveryItems: this.persistedStageCount + this.openOrphanCount,
-    })
-    return limit - this.full.slack
   }
 
   /** Restore allocator state without returning blocks still referenced by revision leases. */

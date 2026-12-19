@@ -28,6 +28,8 @@ export interface ExtentDisk {
   readonly initialMetaSlots?: readonly [Uint8Array, Uint8Array]
   /** Requests wait at a closed gate while the volume is parked; no collection starts. */
   readonly holding?: boolean
+  /** For cached reads, throw a gate failure or return a wakeup to recheck after a park. */
+  waitIfParked?(): Promise<void> | undefined
   provisionExtent(extent: number): Promise<void>
   read(address: BlockAddress, into: Uint8Array): Promise<void>
   readBatch?(addresses: readonly BlockAddress[]): Promise<readonly Uint8Array[]>
