@@ -10,8 +10,12 @@ const file = `.github/workflows/${pushWorkflow}`
 const workflow = YAML.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8")) as {
   on: unknown
   jobs: {
-    route: { steps: { id: string; run: string }[]; outputs: unknown }
-    checks: { uses: string; needs: string; concurrency: unknown }
+    route: {
+      steps: { id: string; run: string; if: string }[]
+      outputs: unknown
+      "continue-on-error": boolean
+    }
+    checks: { if: string; uses: string; needs: string; concurrency: unknown }
   }
 }
 
@@ -79,21 +83,45 @@ test("no full ancestor or an unavailable API selects every check", async () => {
   expect(await pushBase(["parent"], unavailable)).toBe("")
 })
 
-test("only proven ordinary pushes share a non-preempting group", () => {
+test("a successful route with skipped checks supplies no CI evidence", async () => {
+  const previous = history([push("base")])
+  const read = async (path: string) => {
+    if (path.startsWith("workflows/")) return { workflow_runs: [push("stale", 2), push("base")] }
+    if (path.startsWith("runs/2/"))
+      return {
+        jobs: [
+          { ...passed, name: "route" },
+          { name: "checks", conclusion: "skipped" },
+        ],
+      }
+    return previous(path)
+  }
+  expect(await pushBase(["stale", "base"], read)).toBe("base")
+})
+
+test("only a first attempt at the tip can queue and a failed route still runs checks independently", () => {
   const { route, checks } = workflow.jobs
   expect(workflow.on).toEqual({ push: { branches: ["main"] } })
-  expect(route.outputs).toEqual({ ordinary: "${{ steps.versions.outputs.ordinary }}" })
+  expect(route["continue-on-error"]).toBe(true)
+  expect(route.outputs).toEqual({ admission: "${{ steps.route.outputs.admission }}" })
+  expect(route.steps.at(-1)).toMatchObject({
+    id: "route",
+    if: "steps.history.outcome == 'success' && !github.event.forced && github.run_attempt == 1",
+  })
+  expect(checks.if).toBe(
+    "${{ !cancelled() && (github.run_attempt != 1 || needs.route.result != 'success' || needs.route.outputs.admission != 'stale') }}",
+  )
   expect(checks.needs).toBe("route")
   expect(checks.uses).toBe("./.github/workflows/ci.yml")
   expect(checks.concurrency).toEqual({
     group:
-      "${{ needs.route.outputs.ordinary == 'true' && github.run_attempt == 1 && 'ci-main' || format('ci-push-{0}', github.run_id) }}",
+      "${{ github.run_attempt == 1 && needs.route.result == 'success' && needs.route.outputs.admission == 'queue' && 'ci-main' || format('ci-push-{0}', github.run_id) }}",
     "cancel-in-progress": false,
   })
 })
 
-test("version changes bypass the queue regardless of commit title", () => {
-  const script = workflow.jobs.route.steps.find((step) => step.id === "versions")!.run
+test("reversed routing preserves the tip and isolates releases and unknowns", () => {
+  const script = workflow.jobs.route.steps.find((step) => step.id === "route")!.run
   const cwd = mkdtempSync(join(tmpdir(), "waffle-main-"))
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
   const commit = (title: string, runtime: string, relay: string) => {
@@ -115,27 +143,42 @@ test("version changes bypass the queue regardless of commit title", () => {
     )
     return git("rev-parse", "HEAD")
   }
-  const ordinary = (before: string) => {
+  const route = (head: string, before: string) => {
+    git("checkout", "-q", "--detach", head)
     const output = join(cwd, "output")
     writeFileSync(output, "")
     execFileSync("bash", ["-c", script], {
       cwd,
-      env: { ...process.env, BEFORE: before, GITHUB_OUTPUT: output },
+      env: { ...process.env, BEFORE: before, GITHUB_SHA: head, GITHUB_OUTPUT: output },
+      stdio: "pipe",
     })
-    return readFileSync(output, "utf8").trim() === "ordinary=true"
+    return readFileSync(output, "utf8").trim()
   }
   try {
-    git("init", "-q")
+    git("init", "-q", "-b", "main")
+    git("remote", "add", "origin", ".")
     mkdirSync(join(cwd, "packages/waffle"), { recursive: true })
     mkdirSync(join(cwd, "packages/waffle-relay"))
     const first = commit("initial", "1", "1")
-    const next = commit("Release runtime", "1", "1")
-    expect(ordinary(first)).toBe(true)
+    const older = commit("ordinary", "1", "1")
+    const newer = commit("Release runtime", "1", "1")
+    expect(route(newer, older)).toBe("admission=queue")
+    expect(route(older, first)).toBe("admission=stale")
+    expect(route(newer, first)).toBe("")
+
+    git("checkout", "-q", "main")
     const release = commit("unexpected title", "2", "1")
-    expect(ordinary(next)).toBe(false)
-    commit("another title", "2", "2")
-    expect(ordinary(release)).toBe(false)
-    expect(ordinary(first)).toBe(false)
+    expect(route(release, newer)).toBe("")
+    git("checkout", "-q", "main")
+    const relay = commit("another title", "2", "2")
+    const latest = commit("after both releases", "2", "2")
+    expect(route(release, newer)).toBe("")
+    expect(route(relay, release)).toBe("")
+    expect(route(latest, relay)).toBe("admission=queue")
+
+    git("remote", "remove", "origin")
+    expect(route(latest, relay)).toBe("")
+    expect(route(older, first)).toBe("")
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
