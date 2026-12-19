@@ -364,16 +364,18 @@ export async function bootRuntimeSystem(
     }
     cleanupSubscriptions = unsubscribeAll
 
+    const settleFailure = async (joinFaultTeardown: boolean): Promise<unknown> => {
+      await endBootTerminals(consoleTerminal, extraTerminals)
+      releaseCommandRoot(root)
+      return joinFaultTeardown ? owner.broker.processFaultSettled() : undefined
+    }
     const failTeardown = (error: unknown, joinFaultTeardown: boolean): void => {
       if (teardownStarted) return
       teardownStarted = true
       unsubscribeAll()
-      const settle = async (): Promise<void> => {
-        await endBootTerminals(consoleTerminal, extraTerminals)
-        releaseCommandRoot(root)
-        if (joinFaultTeardown) await owner.broker.processFaultSettled().catch(() => {})
-      }
-      void settle().finally(() => resultDeferred.reject(error))
+      // A failure during cleanup must not replace the original failure.
+      const reject = resultDeferred.reject.bind(undefined, error)
+      void settleFailure(joinFaultTeardown).then(reject, reject)
     }
 
     const finishTeardown = (outcome: BootOutcome): void => {
