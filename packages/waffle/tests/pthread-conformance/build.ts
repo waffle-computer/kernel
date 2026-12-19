@@ -145,7 +145,7 @@ const cases = {
     exec: 0,
     "exec-thread": 0,
   },
-  sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
+  sync: { locks: 0, conditions: 0, storage: 0, detach: 0, succeed: 0 },
   io: {
     pipe: 0,
     leave: 0,

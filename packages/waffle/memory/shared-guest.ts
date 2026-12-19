@@ -116,6 +116,8 @@ export interface SharedGuestBacking {
 export interface SharedGuestAlias {
   readonly id: symbol
   transfer(): Readonly<{ memory: WebAssembly.Memory; alias: symbol }>
+  /** The memory again, for the next thread of the Worker it was already transferred to. */
+  reuse(): WebAssembly.Memory
   abortBeforeTransfer(): void
   stop(lifecycle: SharedGuestStop): Promise<SharedGuestStopReceipt>
   failed(cause: unknown): void

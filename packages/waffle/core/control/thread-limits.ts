@@ -34,6 +34,12 @@ export const THREAD_IMAGE_STOP_WAIT_MS = 5_000
 export const THREAD_EXIT_STOP_GRACE_MS = 1_000
 
 /**
+ * How long a Worker whose thread ended waits for the process's next thread. A program that creates
+ * threads in bursts should find it again, and one that is done with them should not keep its memory.
+ */
+export const IDLE_THREAD_WORKER_MS = 30_000
+
+/**
  * Secondary threads a program sized to the CPU count needs per CPU: one pool worker and one named
  * thread.
  */

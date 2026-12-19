@@ -208,6 +208,8 @@ export type RuntimeWorkerMessage =
    * Worker any more, or touches what the page gave it.
    */
   | { type: typeof WorkerMessageType.THREAD_ENDED; launch: number }
+  /** Something failed in this Worker after `launch` ended and before it runs another thread. */
+  | { type: typeof WorkerMessageType.IDLE_FAILED; launch: number; message: string }
 
 export interface RuntimeWorkerHost {
   readonly crossOriginIsolated: boolean

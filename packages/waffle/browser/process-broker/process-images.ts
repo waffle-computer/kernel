@@ -108,7 +108,8 @@ import {
 } from "../../proc/worker-client.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
-import { preview1Launch } from "../../programs/preview1.js"
+import { launchRoom, preview1Launch } from "../../programs/preview1.js"
+import { idleRoom } from "./threads/memory-room.js"
 import type { OperationOwner } from "../operations/owner.js"
 import type { OperationDiagnostics } from "../operations/types.js"
 import type { GuestOperationBinding } from "../operations/protocol.js"
@@ -735,8 +736,12 @@ export class ProcessImages {
         this.options.table.get(context.pid)?.image.execution?.kind !== ExecutionKind.HOST &&
         typeof error === "object" &&
         error !== null
-      )
+      ) {
+        // The first try gave up the grant of an image with graphics, so there is no second one.
+        const room = options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers)
+        if (room) launchRoom.set(error, room)
         this.host.neverConstructed(error, context.pid)
+      }
       try {
         graphics?.dispose()
       } catch (cleanup) {

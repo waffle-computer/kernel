@@ -3603,21 +3603,22 @@ detached thread has no joiner: like on Linux, it holds its place until its exit 
 kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
 then.
 
-A thread image holds its Worker and its charged memory until its Worker stops, so it counts
-against the page limit and the memory ledger until then. Its filesystem lane goes back as soon as
-[the thread has ended](#when-a-thread-ends). An image is leaving once its stop began, and for 1
-second after its thread announced its exit, since the Worker stops just after the announcement. A
-thread that announces and keeps running stops counting as leaving after that second. A spawn that
-finds no room for its image, under the page limit or in the ledger, waits for a leaving image to
-stop, in order. Its wait is at most 5 seconds from its first refusal, since a stop can hang: when
-a stop frees room another spawn takes, it waits again only for what is left of those 5 seconds.
-With no image leaving it returns `-EAGAIN` at once. A spawn still waiting when its process exits,
-is killed or replaced by `exec`, or when the runtime is disposed, is refused with `-EAGAIN`. After
-an `exec` the caller [ends instead](#process-image-replacement).
+A Worker holds its place under the page limit and its charged memory until it exits, also while it
+[waits for another thread](#the-next-thread-takes-the-worker). The thread's filesystem lane goes
+back as soon as [the thread has ended](#when-a-thread-ends). An image is leaving once its stop
+began, and for 1 second after its thread announced its exit, since the Worker stops just after the
+announcement. A thread that announces and keeps running stops counting as leaving after that
+second. A spawn that finds no room for its image, under the page limit or in the ledger, waits for
+a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal, since a
+stop can hang: when a stop frees room another spawn takes, it waits again only for what is left of
+those 5 seconds. With no image leaving it stops an idle Worker and waits for that one, and with no
+idle Worker either it returns `-EAGAIN` at once. A spawn still waiting when its process exits, is
+killed or replaced by `exec`, or when the runtime is disposed, is refused with `-EAGAIN`. After an
+`exec` the caller [ends instead](#process-image-replacement).
 
-A pool that joins all its threads and starts as many again briefly holds both sets of images,
-so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
-whose budget does not cover that, the new spawns wait for the stops instead of failing.
+A pool that joins all its threads and starts as many again can briefly hold both sets of images: a
+thread that starts before a joined one's Worker is idle gets a Worker of its own. On a runtime
+whose budget does not cover both, the new spawns wait for Workers to stop instead of failing.
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
@@ -3640,6 +3641,38 @@ with its Worker, as it also does when the thread trapped, reported a cleanup fai
 by its process, or uses graphics. A miss concerns that thread only: the page waits for the next one
 again. A Worker script of an embedder's own that imports Waffle's bootstrap sends the message
 without further work.
+
+#### The next thread takes the Worker
+
+A Worker whose thread ended this way may stay, with no thread on it, and run the next thread the
+same process image creates. That thread starts without loading a Worker and is otherwise like any
+other: it gets its own instance, lanes, ports and thread id, the mask, name and cleared cancel
+state a new thread gets, and a CPU clock that starts at zero. A Worker never runs threads of two
+processes, and never survives its process image: an exit or an `exec` stops its idle Workers with
+the rest. They use no [CPU time](#cpu-time), have no row in `/proc` and do not count toward
+`RLIMIT_NPROC`.
+
+- An image keeps as many idle Workers as the CPUs the kernel reports. On a page with a memory
+  budget, such as an iPhone's, it keeps one.
+- A Worker stops once the buffers of its threads, which its realm may still hold, would pass 16
+  MiB, or 2 MiB on a page with a budget. The page expects the next thread to need as much as the
+  process's largest one so far, but at most half the limit. When a larger thread raises that, idle
+  Workers without room for it stop too. Only a thread that needs more than that can pass the
+  limit. All of the buffers stay charged until the Worker exits. They are the buffers each thread
+  started with and the ones it allocated, such as the rings of the pipes it made. A ring that
+  another thread or process made does not count for a Worker that only uses it.
+- A Worker that no thread took for 30 seconds stops. A page in the background may stop it later.
+- An idle Worker keeps its place under the page limit. A thread launch that finds no place or no
+  room in the ledger stops the one that was idle longest, of any process, and waits for it. A
+  Preview 1 launch or `exec` refused synchronously for memory during admission can stop all idle
+  Workers. If any stop or are already stopping, admission waits at most 5 seconds and retries
+  once. Once the new program has been posted to its Worker, an asynchronous memory refusal
+  returns `ENOMEM` without a retry. A `fork` refused for memory stops none and fails with `ENOMEM`.
+- An error that surfaces in an idle Worker ends that Worker and is reported. It never reaches the
+  process's next thread.
+
+A Worker script of an embedder's own therefore gets more than one start message, and what its
+JavaScript keeps in module scope lives on from one thread of a process to the next.
 
 ### Resource limits
 
