@@ -47,6 +47,7 @@ export type {
   SharedGuestStopReceipt,
 } from "./shared-guest.js"
 
+import { CollectionPrompt } from "./collection-prompt.js"
 import {
   bytes,
   pages,
@@ -357,6 +358,7 @@ export class SharedMemoryLedger {
       receive,
     ) => new FinalizationRegistry(receive),
     private readonly allocateSharedGuest = nativeSharedGuestMemory,
+    private readonly prompt = new CollectionPrompt(),
   ) {
     validatePlatform(platform)
     this.finalizer = finalizer((id) => this.collectReceipt(id))
@@ -374,7 +376,9 @@ export class SharedMemoryLedger {
     this.weakReceipts.delete(id)
     holder.receipts--
     if (this.uncollected.has(holder)) {
-      if (!holder.receipts) this.uncollected.delete(holder)
+      if (holder.receipts) return
+      this.uncollected.delete(holder)
+      this.prompt.collected()
       return
     }
     if (holder.receipts || holder.state === ChargeState.Debt || holder.deferred || holder.unproven)
@@ -500,10 +504,15 @@ export class SharedMemoryLedger {
   }
   /** Admit a new charge, or refuse it and change nothing. */
   private capacity(requested: number): void {
-    for (const holder of this.roomFor(requested)) {
+    const before = this.holders.reservedBytes
+    const uncounted = this.roomFor(requested)
+    if (!uncounted.length) return
+    for (const holder of uncounted) {
       this.releaseOwned(holder)
       this.sharedGuests.forget(holder)
     }
+    const newBytes = before - this.holders.reservedBytes
+    this.prompt.uncount(newBytes, this.uncollectedBytes(), this.uncollectedLimit())
   }
   /**
    * The finished programs' memories to stop counting so that a charge fits, oldest first. They
@@ -519,7 +528,7 @@ export class SharedMemoryLedger {
     const available = budget - this.holders.reservedBytes
     let missing = requested - available
     if (missing <= 0) return []
-    let allowed = budget * UNCOLLECTED_SHARE - this.uncollectedBytes()
+    let allowed = this.uncollectedLimit() - this.uncollectedBytes()
     const uncounted: Holder[] = []
     for (const holder of this.holders.values()) {
       if (!finished(holder) || holder.chargedBytes > allowed) continue
@@ -1076,6 +1085,9 @@ export class SharedMemoryLedger {
     holder.state = ChargeState.AwaitingCollection
     // Only page-constructed backing can outlive the release; a promise or headroom has none.
     if (holder.receipts && (holder.value || holder.memory)) this.uncollected.add(holder)
+  }
+  private uncollectedLimit(): number {
+    return (this.effectiveBudget() ?? Infinity) * UNCOLLECTED_SHARE
   }
   private uncollectedBytes(): number {
     let total = 0
