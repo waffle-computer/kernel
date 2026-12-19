@@ -1,7 +1,7 @@
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.js"
 import { createRuntime, type Runtime, type WorkerSource } from "../../runtime.js"
 import { ProcessExitKind } from "../../proc/types.js"
-import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
+import { disksDirectory } from "../../testing/storage-allocation.js"
 import { openLocalServiceSession } from "./local-listener-session.js"
 import {
   BOOT_GUEST_PATHS,
@@ -85,9 +85,7 @@ function drainTerminal(terminal: { readonly output: ReadableStream<Uint8Array> }
 
 async function removeOpfsNamespace(name: string): Promise<void> {
   try {
-    const root = await navigator.storage.getDirectory()
-    const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
-    await disks.removeEntry(name, { recursive: true })
+    await (await disksDirectory())?.removeEntry(name, { recursive: true })
   } catch (error) {
     if (error instanceof DOMException && error.name === "NotFoundError") return
     throw error

@@ -3,9 +3,9 @@
 Every page runtime records its shared backing in one page-wide reservation ledger. The default policy records each holder without enforcing a page-wide budget. Individual allocations remain subject to runtime and browser limits. Startup does not probe, read `navigator`, create a measurement Worker or await classification.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
+import { createRuntime } from "@waffle-os/runtime"
 
-const runtime = createRuntime();
+const runtime = createRuntime()
 ```
 
 ## Size for Safari
@@ -31,11 +31,11 @@ The full admitted maximum is charged before construction. A bounded runtime refu
 
 Give every typed array and `DataView` over a growable buffer an explicit length (the one exception is below), and make a new one when it has to reach further. A view made without a length follows the buffer's length, and JavaScriptCore, the engine of Safari and Bun, handles such a view unsafely: its optimizing compiler, on its own thread, changes the buffer's reference count without a lock. The count can end up too low, and the engine then frees a buffer that is still in use. In Bun 1.4.4 this crashed the whole process after thousands of system calls.
 
-| Buffer                                              | Safe view in JavaScriptCore                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------- |
-| Fixed length, shared or private                     | Any                                                               |
-| Growable and shared                                 | With an explicit length                                           |
-| Private `WebAssembly.Memory` after `toResizableBuffer()` | None: a view with an explicit length crashes as well         |
+| Buffer                                                   | Safe view in JavaScriptCore                          |
+| -------------------------------------------------------- | ---------------------------------------------------- |
+| Fixed length, shared or private                          | Any                                                  |
+| Growable and shared                                      | With an explicit length                              |
+| Private `WebAssembly.Memory` after `toResizableBuffer()` | None: a view with an explicit length crashes as well |
 
 For guest memory, call `bytes()`, `view()` or `range()` of `memoryViews(memory)` in `packages/waffle/core/memory-views.ts` at each use, and do not keep what they return across a guest callback or a wait:
 
@@ -73,14 +73,14 @@ shows the sizes involved.
 An application that knows its capacity passes an issued declaration:
 
 ```ts
-import { bytes, createRuntime, declareSharedMemoryPlatform } from "@waffle-os/runtime";
+import { bytes, createRuntime, declareSharedMemoryPlatform } from "@waffle-os/runtime"
 
 const sharedMemory = declareSharedMemoryPlatform({
   kind: "bounded",
   budgetBytes: bytes(3_221_225_472),
   counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
-});
-const runtime = createRuntime({ sharedMemory });
+})
+const runtime = createRuntime({ sharedMemory })
 ```
 
 The application asserts the capacity; Waffle does not measure it. The factory requires a positive safe-integer budget and three boolean counted kinds, and throws `TypeError` otherwise. It freezes its result. `declareSharedMemoryPlatform({ kind: "unbounded" })` declares the unbounded policy explicitly.
@@ -105,7 +105,15 @@ Each bounded runtime's filesystem also reserves one fixed 8-byte control for [`/
 
 The interrupt loader and link-plan loader record memory declarations from the bytes they compile. For cooperative modules you compile yourself, call `declareModuleMemory(module, source)` before launch. This is trusted embedder data on the page, not something a guest can call. A bounded runtime refuses undeclared modules.
 
-`SharedMemoryAdmissionError` extends `ProcessError`, with errno 48 and code `ENOMEM`; process startup reports `start-failed` with `ENOMEM`. A counted native `RangeError` refunds the failed construction, records a contradiction and lowers the effective page cap to at most the remaining charges. Backing a disposed runtime returned that the engine has not collected yet counts toward that cap, because it still occupies the engine; once collected, its bytes are available again below the cap. A failure for an uncounted kind returns `kind: "uncounted-platform"` without changing the cap, debt or history.
+`SharedMemoryAdmissionError` extends `ProcessError`, with errno 48 and code `ENOMEM`; process startup reports `start-failed` with `ENOMEM`. A counted native `RangeError` refunds the failed construction, records a contradiction and lowers the effective page cap to at most the remaining charges. Backing that no longer counts but that the engine has not collected yet counts toward that cap, because it still occupies the engine; once collected, its bytes are available again below the cap. A failure for an uncounted kind returns `kind: "uncounted-platform"` without changing the cap, debt or history.
+
+### Memory of finished programs
+
+A finished program's shared memory stays charged until the engine collects it. An engine with nothing to do may not collect for minutes, so a bounded page that starts one program after another can reach its budget with memory no program uses. When a new charge doesn't fit, the ledger therefore stops counting such memories, oldest first and only as many as the charge needs. Nothing waits, so `fork` and `posix_spawn` get the room too, and a charge that still doesn't fit is refused at once and changes nothing.
+
+Only memory that provably no one can read or write again may stop counting: every Worker that received it physically stopped, every other mapper such as `waffle-fs` confirmed it let go, no embedder got it, and the page dropped its own handles. Memory without that proof stays debt.
+
+The engine can still hold those bytes. Chromium, Firefox and WebKit collect and retry by themselves when they can't reserve a shared memory, but not because a page holds many touched pages. So at most half the budget may be uncounted and uncollected at once, backing of disposed runtimes included. At that limit a start is refused until the engine collects. `uncollectedBytes` in the snapshot and in the refusal reports these bytes; they are not part of `reservedBytes` or `awaitingReleaseBytes`, and a late receipt returns nothing a second time.
 
 ## Pools, physical stops and quotas
 
@@ -125,7 +133,7 @@ Root adoption constructs the charged pipe registry and publishes it into `transp
 
 ## Inspect the page
 
-`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing.
+`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes, bytes that stopped counting before collection, and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing.
 
 ### Filesystem connections
 
