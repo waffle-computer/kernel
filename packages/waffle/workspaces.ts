@@ -38,6 +38,7 @@ export type {
   WorkspaceReadOptions,
   WorkspaceRemovalResult,
   SharedTerminal,
+  SharedTerminalLocal,
   TerminalGrant,
   WorkspaceSession,
   WorkspacesApi,

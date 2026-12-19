@@ -5,7 +5,8 @@ import {
   type RuntimeTerminalBackend,
   type TerminalOutputSink,
 } from "../core/terminal-handle.js"
-import { shareTerminal, terminalShareOf } from "../vfs/ownership/terminal-share.js"
+import { shareTerminal } from "../vfs/ownership/terminal-share.js"
+import { MIRROR_INPUT_BYTES } from "../vfs/ownership/view-protocol.js"
 import type { SharedTerminal } from "../vfs/public/types.js"
 import { collect, only, portView, settle, type Cleanup } from "./fixtures/mirror-views.js"
 import { until } from "./fixtures/presence-pages.js"
@@ -28,6 +29,8 @@ class DrivenBackend implements RuntimeTerminalBackend {
   readonly resizes: (readonly [number, number])[] = []
   private readonly pending: Uint8Array[] = []
   private wake: () => void = () => {}
+  pulls = 0
+  private failure: Error | undefined
   private closed = false
   private readonly draining = Promise.withResolvers<void>()
 
@@ -53,9 +56,16 @@ class DrivenBackend implements RuntimeTerminalBackend {
     return Promise.resolve()
   }
 
+  fail(error: Error): void {
+    this.failure = error
+    this.wake()
+  }
+
   async pullOutput(sink: TerminalOutputSink): Promise<void> {
-    while (this.pending.length === 0 && !this.closed)
+    this.pulls++
+    while (this.pending.length === 0 && !this.closed && !this.failure)
       await new Promise<void>((wake) => (this.wake = wake))
+    if (this.failure) throw this.failure
     const next = this.pending.shift()
     if (next) sink.enqueue(next)
     else sink.close()
@@ -83,6 +93,17 @@ class DrivenBackend implements RuntimeTerminalBackend {
   }
 }
 
+function boot(loadBackend: () => Promise<RuntimeTerminalBackend>) {
+  const terminal = createBootedTerminalShell({
+    runtime: { disposed: false },
+    cols: 80,
+    rows: 24,
+    loadBackend,
+  })
+  cleanup.push(() => terminal.close())
+  return terminal
+}
+
 /** A booted terminal over a driven backend, shared, with the leader reading `local` at once. */
 function bootedShare(): {
   backend: DrivenBackend
@@ -91,13 +112,7 @@ function bootedShare(): {
   local: ReturnType<typeof collect>
 } {
   const backend = new DrivenBackend()
-  const terminal = createBootedTerminalShell({
-    runtime: { disposed: false },
-    cols: 80,
-    rows: 24,
-    loadBackend: () => Promise.resolve(backend),
-  })
-  cleanup.push(() => terminal.close())
+  const terminal = boot(() => Promise.resolve(backend))
   const shared = shareTerminal(terminal)
   return { backend, terminal, shared, local: collect(shared.local.output) }
 }
@@ -140,8 +155,16 @@ test("a shared booted terminal carries output and input both ways and resizes", 
   ])
 }, 20_000)
 
+/** Make the view wait for an actual acknowledgement from the closing PTY. */
+async function fillAndWait(remote: ReturnType<typeof only>): Promise<void> {
+  expect(remote.write(new Uint8Array(MIRROR_INPUT_BYTES))).toBe(MIRROR_INPUT_BYTES)
+  await remote.writable()
+}
+
 test("a view's input while its booted terminal closes settles quietly, and the share ends", async () => {
-  const { terminal, shared, local } = bootedShare()
+  const backend = new DrivenBackend()
+  const terminal = boot(() => Promise.resolve(backend))
+  const shared = shareTerminal(terminal)
   await terminal.ready
   const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: true }] })
   const remote = only(view)
@@ -150,14 +173,14 @@ test("a view's input while its booted terminal closes settles quietly, and the s
   const unhandled = await unhandledDuring(async () => {
     terminal.close()
     // The share has not seen its output end yet: this write meets a terminal that refuses it.
-    expect(await terminalShareOf(shared)!.write(enc.encode("late\n"))).toBe(5)
-    remote.write(enc.encode("later\n"))
+    await fillAndWait(remote)
+    expect(backend.typed).toBe("")
+    const local = collect(shared.local.output)
     await until(() => local.done && output.done, "the share ends with the terminal")
   })
   expect(unhandled).toEqual([])
   expect(view.terminals).toEqual([])
-  // Later input still settles.
-  expect(await terminalShareOf(shared)!.write(enc.encode("after\n"))).toBe(6)
+  expect(remote.write(enc.encode("after\n"))).toBe(0)
 }, 20_000)
 
 test("a view's input while its booted terminal drains settles quietly, and output drains", async () => {
@@ -170,8 +193,7 @@ test("a view's input while its booted terminal drains settles quietly, and outpu
   const unhandled = await unhandledDuring(async () => {
     const drained = shared.local.closeAndDrain()
     backend.emit("last words\n")
-    remote.write(enc.encode("during drain\n"))
-    expect(await terminalShareOf(shared)!.write(enc.encode("x"))).toBe(1)
+    await fillAndWait(remote)
     backend.drained()
     await drained
     await until(() => local.done && output.done, "the share ends once drained")
@@ -181,3 +203,86 @@ test("a view's input while its booted terminal drains settles quietly, and outpu
   expect(output.text.endsWith("last words\n")).toBe(true)
   expect(backend.typed).toBe("")
 }, 20_000)
+
+test("a failed boot rejects the local read with the load error and ends the mirror", async () => {
+  const load = Promise.withResolvers<RuntimeTerminalBackend>()
+  const shared = shareTerminal(boot(() => load.promise))
+  const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: true }] })
+  const output = collect(only(view).output)
+  const reader = shared.local.output.getReader()
+  const read = reader.read()
+  const failure = new Error("backend load failed")
+  load.reject(failure)
+  await expect(read).rejects.toBe(failure)
+  await expect(shared.local.ready).rejects.toBe(failure)
+  await until(() => output.done && view.terminals.length === 0, "the failed share ends")
+})
+
+test("an open terminal propagates a failed pull once and removes the mirror", async () => {
+  const backend = new DrivenBackend()
+  const shared = shareTerminal(boot(() => Promise.resolve(backend)))
+  await shared.local.ready
+  const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: true }] })
+  const lists: number[] = []
+  view.onTerminalsChange = (list) => lists.push(list.length)
+  const reader = shared.local.output.getReader()
+  backend.emit("ok")
+  expect((await reader.read()).value).toEqual(enc.encode("ok"))
+  const failure = new Error("pull failed")
+  backend.fail(failure)
+  await expect(reader.read()).rejects.toBe(failure)
+  await expect(reader.closed).rejects.toBe(failure)
+  await until(() => view.terminals.length === 0, "the failed terminal is removed")
+  expect(lists).toEqual([0])
+  expect(backend.pulls).toBe(2)
+})
+
+test("cancelling a pending read keeps one drain for the mirror through a late failure", async () => {
+  const backend = new DrivenBackend()
+  const shared = shareTerminal(boot(() => Promise.resolve(backend)))
+  const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: true }] })
+  const output = collect(only(view).output)
+  const reader = shared.local.output.getReader()
+  const unhandled = await unhandledDuring(async () => {
+    const pending = reader.read()
+    await until(() => backend.pulls === 1, "the local read reaches the backend")
+    await reader.cancel()
+    expect((await pending).done).toBe(true)
+    backend.emit("last")
+    await until(() => output.text.endsWith("last"), "the mirror still reads")
+    backend.fail(new Error("drain failed"))
+    await until(() => output.done, "the mirror ends")
+  })
+  expect(unhandled).toEqual([])
+  expect(backend.pulls).toBe(2)
+  expect(view.terminals).toEqual([])
+})
+
+test("a rejected outstanding pull after cancellation ends the mirror quietly", async () => {
+  const backend = new DrivenBackend()
+  const shared = shareTerminal(boot(() => Promise.resolve(backend)))
+  const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: false }] })
+  const reader = shared.local.output.getReader()
+  const unhandled = await unhandledDuring(async () => {
+    const pending = reader.read()
+    await until(() => backend.pulls === 1, "the read starts")
+    await reader.cancel()
+    backend.fail(new Error("cancelled pull failed"))
+    expect((await pending).done).toBe(true)
+    await until(() => view.terminals.length === 0, "the mirror is removed")
+  })
+  expect(unhandled).toEqual([])
+  expect(backend.pulls).toBe(1)
+})
+
+test("cancelling before a local read drains until a failed load ends the view", async () => {
+  const load = Promise.withResolvers<RuntimeTerminalBackend>()
+  const shared = shareTerminal(boot(() => load.promise))
+  const view = await portView(cleanup, { terminals: [{ terminal: shared, writable: false }] })
+  const unhandled = await unhandledDuring(async () => {
+    await shared.local.output.cancel()
+    load.reject(new Error("late load failure"))
+    await until(() => view.terminals.length === 0, "the cancelled drain ends")
+  })
+  expect(unhandled).toEqual([])
+})

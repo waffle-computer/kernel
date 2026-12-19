@@ -53,6 +53,10 @@ export class FakeTerminal implements BootedTerminal {
     return count
   }
 
+  get waitingWriters(): number {
+    return this.waiters.length
+  }
+
   writable(): Promise<void> {
     if (this.closed) return Promise.reject(new Error("closed"))
     if (this.room > 0) return Promise.resolve()

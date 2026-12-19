@@ -18,12 +18,12 @@ Suppose `/reports` contains `latest.txt` and `viewer` is a Worker you started.
 The page chooses the root and the access mode before handing over the port.
 
 ```ts
-import type { RuntimeViewGrants } from "@waffle-os/runtime";
+import type { RuntimeViewGrants } from "@waffle-os/runtime"
 
-const root = await runtime.filesystem.root("/reports");
-const grants: RuntimeViewGrants = { filesystem: { root, writable: false } };
-const port = runtime.createViewPort(grants);
-viewer.postMessage({ port }, [port]);
+const root = await runtime.filesystem.root("/reports")
+const grants: RuntimeViewGrants = { filesystem: { root, writable: false } }
+const port = runtime.createViewPort(grants)
+viewer.postMessage({ port }, [port])
 ```
 
 For an iframe, send the same message and transfer list with
@@ -36,18 +36,18 @@ accepting a port in a frame. Treat the port itself as access to the grant.
 In the Worker, connect once and use paths relative to the granted directory.
 
 ```ts
-import { connectRuntimeView } from "@waffle-os/runtime";
+import { connectRuntimeView } from "@waffle-os/runtime"
 
 self.onmessage = async ({ data }) => {
-  const view = await connectRuntimeView(data.port);
+  const view = await connectRuntimeView(data.port)
   try {
-    if (!view.filesystem) throw new Error("Missing reports directory");
-    const file = await view.filesystem.readFile("latest.txt");
-    console.log(new TextDecoder().decode(file.bytes));
+    if (!view.filesystem) throw new Error("Missing reports directory")
+    const file = await view.filesystem.readFile("latest.txt")
+    console.log(new TextDecoder().decode(file.bytes))
   } finally {
-    view.disconnect();
+    view.disconnect()
   }
-};
+}
 ```
 
 The page closes its own root with `await root.close()` when the viewer
@@ -62,15 +62,16 @@ A terminal has one output reader. `shareTerminal` from `@waffle-os/runtime/works
 the page's own UI attaches to `local` instead of the terminal:
 
 ```ts
-import { shareTerminal } from "@waffle-os/runtime/workspaces";
+import { shareTerminal } from "@waffle-os/runtime/workspaces"
 
-const shell = shareTerminal(boot.console, { title: "console" });
-terminalUi.attach(shell.local);
-const port = runtime.createViewPort({ terminals: [{ terminal: shell, writable: true }] });
+const shell = shareTerminal(boot.console, { title: "console" })
+terminalUi.attach(shell.local)
+const port = runtime.createViewPort({ terminals: [{ terminal: shell, writable: true }] })
 ```
 
 - Reads of `local.output` pace the terminal, as reads of the terminal itself did. If the page
-  cancels `local.output`, the share keeps reading for its views.
+  cancels `local.output`, the share keeps reading for its views. If the terminal fails, the
+  local read rejects with the original error and the views end. A cancelled reader stays closed.
 - `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output a view replays when
   it attaches or falls behind, and the most output a view may hold unread.
 - Closing `local` closes the terminal. A view's `close()` detaches only that view.
@@ -83,9 +84,14 @@ removes or closes terminals, and `onTerminalsChange` hears each new list.
 ### Size
 
 `shareTerminal` decides the terminal's size, as tmux does. The page's own UI starts in charge.
-A view's `resize` is recorded, and applies once that view types; from then on the party that typed
-last decides. When it leaves, the one that typed before it decides again. Attaching never resizes
-the terminal, so a view that opens in a smaller window does not reflow the page's screen.
+Each party can record its size with `resize`. When the PTY accepts the first byte of a party's
+input, that party takes control. A blocked write leaves the size alone. When the active party
+leaves, control returns to the previous typist.
+
+Send keystrokes through `local.write(bytes)` and terminal emulator responses, such as cursor
+position and focus reports, through `local.reply(bytes)`. Only the local emulator should answer
+queries. Replies leave size control with the last typist. Both methods return the number of bytes
+accepted. Retry the remaining bytes, waiting for `local.writable()` whenever the count is zero.
 
 ### Flow control
 
@@ -109,15 +115,16 @@ The leader page serves its followers on each lease. `serve` takes a function, ca
 follower view's id, that answers that view's grants. Calling `serve` again grants every attached
 view anew: terminals it no longer grants are removed, new ones are added, and a terminal whose
 `writable` changed is removed and added again, starting over with a reset. Input, credit and
-resizes the view sent for the replaced copy, or for a terminal that ended, are dropped, so input
-typed before a downgrade never reaches the terminal. `publish` sends a small
+resizes in flight for an old copy are dropped. When a view detaches, loses its grant or gets
+replaced, the PTY keeps bytes it already accepted. The share discards any unwritten suffix and
+all later input queued for that copy. `publish` sends a small
 JSON state to every follower view now and to each later one.
 
 ```ts
 presence.onChange = () => {
-  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }));
-  presence.lease?.publish({ windows: openWindows() });
-};
+  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }))
+  presence.lease?.publish({ windows: openWindows() })
+}
 ```
 
 A follower reads `presence.view`. It is defined while the page follows a leader of its own Waffle
