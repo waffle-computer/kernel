@@ -22,7 +22,8 @@ import {
   isDiskfsOpfsExtentName,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
-import { hasExtentFile, type ProbeDirectory, type ProbeEntry } from "../vfs/diskfs/opfs-probe.js"
+import { hasExtentFile } from "../vfs/diskfs/opfs-probe.js"
+import type { ListedDirectory, OpfsEntry } from "../vfs/diskfs/storage-availability.js"
 import { formatErrorResponse } from "../vfs/worker/page-replies.js"
 import { memoryWorkspaces } from "./fixtures/workspace-memory.js"
 
@@ -55,7 +56,7 @@ test("worker replies distinguish unsupported disk formats from corrupt disks", (
   })
 })
 
-class FakeDirectory implements ProbeDirectory {
+class FakeDirectory implements ListedDirectory {
   readonly children = new Map<string, FakeDirectory | Uint8Array>()
 
   directory(name: string): FakeDirectory {
@@ -82,9 +83,9 @@ class FakeDirectory implements ProbeDirectory {
     throw new DOMException(name, child ? "TypeMismatchError" : "NotFoundError")
   }
 
-  async *entries(): AsyncIterable<readonly [string, ProbeEntry]> {
+  async *values(): AsyncIterable<OpfsEntry> {
     for (const [name, child] of this.children) {
-      yield [name, { kind: child instanceof FakeDirectory ? "directory" : "file" }]
+      yield { name, kind: child instanceof FakeDirectory ? "directory" : "file" }
     }
   }
 }
