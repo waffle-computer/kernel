@@ -5,11 +5,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pty.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -376,12 +378,152 @@ static void test_auto_reap_and_posix_spawn(void) {
   print_pass("4:auto_reap_and_posix_spawn=ok");
 }
 
+enum stop_case { KILL_FIRST, CONTINUE_FATAL, IGNORE_CONT, BLOCK_CONT };
+static volatile sig_atomic_t term_count;
+
+static void count_term(int sig) {
+  if (sig == SIGTERM) term_count++;
+}
+
+static void stopped_child(int gate, enum stop_case mode) {
+  CHECK(setpgid(0, 0) == 0);
+  struct sigaction action = {.sa_handler = SIG_IGN};
+  CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+  CHECK(sigaction(SIGCONT, &action, NULL) == 0);
+  if (mode == IGNORE_CONT || mode == BLOCK_CONT) {
+    action.sa_handler = count_term;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+  }
+  sigset_t mask;
+  CHECK(sigemptyset(&mask) == 0);
+  if (mode == BLOCK_CONT) {
+    CHECK(sigaddset(&mask, SIGCONT) == 0 && sigaddset(&mask, SIGWINCH) == 0);
+    CHECK(sigaddset(&mask, SIGUSR1) == 0 && sigaddset(&mask, SIGTSTP) == 0);
+  }
+  CHECK(sigprocmask(SIG_SETMASK, &mask, NULL) == 0);
+  CHECK(raise(SIGSTOP) == 0);
+  read_byte(gate, 'G');
+  CHECK(term_count == 1);
+  sigset_t pending;
+  CHECK(sigpending(&pending) == 0);
+  CHECK(sigismember(&pending, SIGTSTP) == 0);
+  CHECK(sigismember(&pending, SIGCONT) == (mode == BLOCK_CONT));
+  CHECK(sigismember(&pending, SIGUSR1) == (mode == BLOCK_CONT));
+  CHECK(sigismember(&pending, SIGWINCH) == (mode == BLOCK_CONT));
+  _exit(0);
+}
+
+// The gate keeps a continued child alive until the parent consumes WCONTINUED.
+// A fatal default can win that race, so wait only for exit in that case.
+static void test_stopped_delivery(enum stop_case mode) {
+  int gate[2], status;
+  CHECK(pipe(gate) == 0);
+  set_cloexec(gate[1]);
+  pid_t child = spawn_role("stopped", gate[0], mode);
+  CHECK(close(gate[0]) == 0);
+  const int events = WUNTRACED | WCONTINUED;
+  CHECK(waitpid(child, &status, events) == child && WIFSTOPPED(status));
+  CHECK(WSTOPSIG(status) == SIGSTOP);
+  CHECK(kill(child, SIGUSR1) == 0 && kill(child, SIGWINCH) == 0);
+  CHECK(kill(child, SIGTSTP) == 0);
+  CHECK(kill(mode == CONTINUE_FATAL ? -child : child, SIGTERM) == 0);
+  CHECK(waitpid(child, &status, events | WNOHANG) == 0);
+  CHECK(kill(child, mode == KILL_FIRST ? SIGKILL : SIGCONT) == 0);
+  if (mode == IGNORE_CONT || mode == BLOCK_CONT) {
+    CHECK(waitpid(child, &status, events) == child && WIFCONTINUED(status));
+    write_byte(gate[1], 'G');
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  } else {
+    CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == (mode == KILL_FIRST ? SIGKILL : SIGTERM));
+  }
+  CHECK(close(gate[1]) == 0);
+}
+
+// A caught USR1 must not reach user code before an unblocked fatal default.
+static void unexpected_handler(int sig) {
+  (void)sig;
+  _exit(42);
+}
+
+static void ordered_child(void) {
+  struct sigaction action = {.sa_handler = unexpected_handler};
+  CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+  action.sa_handler = SIG_DFL;
+  CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+  CHECK(sigaction(SIGSEGV, &action, NULL) == 0);
+  CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+  CHECK(sigaction(SIGSYS, &action, NULL) == 0);
+  sigset_t empty;
+  CHECK(sigemptyset(&empty) == 0 && sigprocmask(SIG_SETMASK, &empty, NULL) == 0);
+  CHECK(raise(SIGSTOP) == 0);
+  _exit(43);
+}
+
+static void test_signal_order(int first, int second, int expected) {
+  int status;
+  pid_t child = spawn_role("ordered", 0, 0);
+  CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+  CHECK(kill(child, first) == 0 && kill(child, second) == 0);
+  CHECK(kill(child, SIGCONT) == 0);
+  CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == expected);
+}
+
+// Blocking both signals lets the worker check what continued it after the
+// session leader died. The worker and its parent share the foreground group.
+static void foreground_worker(int report) {
+  sigset_t blocked, pending;
+  CHECK(sigemptyset(&blocked) == 0 && sigaddset(&blocked, SIGHUP) == 0);
+  CHECK(sigaddset(&blocked, SIGCONT) == 0);
+  CHECK(sigprocmask(SIG_SETMASK, &blocked, NULL) == 0);
+  CHECK(raise(SIGSTOP) == 0);
+  CHECK(sigpending(&pending) == 0);
+  CHECK(sigismember(&pending, SIGHUP) == 1 && sigismember(&pending, SIGCONT) == 1);
+  write_byte(report, 'C');
+  _exit(0);
+}
+
+static void terminal_leader(int slave, int report) {
+  CHECK(setsid() > 0 && ioctl(slave, TIOCSCTTY, 0) == 0);
+  struct sigaction action = {.sa_handler = SIG_DFL};
+  CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+  sigset_t empty;
+  CHECK(sigemptyset(&empty) == 0 && sigprocmask(SIG_SETMASK, &empty, NULL) == 0);
+  pid_t worker = spawn_role("foreground", report, 0);
+  int status;
+  CHECK(waitpid(worker, &status, WUNTRACED) == worker && WIFSTOPPED(status));
+  CHECK(raise(SIGSTOP) == 0);
+  _exit(44);
+}
+
+static void test_master_hangup(void) {
+  int master, slave, report[2], status;
+  CHECK(openpty(&master, &slave, NULL, NULL, NULL) == 0);
+  CHECK(pipe(report) == 0);
+  set_cloexec(master);
+  set_cloexec(report[0]);
+  CHECK(fcntl(slave, F_SETFD, 0) == 0);
+  pid_t leader = spawn_role("terminal", slave, report[1]);
+  CHECK(close(slave) == 0 && close(report[1]) == 0);
+  CHECK(waitpid(leader, &status, WUNTRACED) == leader && WIFSTOPPED(status));
+  CHECK(close(master) == 0);
+  CHECK(waitpid(leader, &status, 0) == leader && WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGHUP);
+  read_byte(report[0], 'C');
+  CHECK(close(report[0]) == 0);
+}
+
 int main(int argc, char **argv) {
   self_path = argv[0];
   if (argc >= 4) {
     const char *role = argv[1];
     int a1 = atoi(argv[2]);
     int a2 = atoi(argv[3]);
+    if (strcmp(role, "ordered") == 0) ordered_child();
+    if (strcmp(role, "foreground") == 0) foreground_worker(a1);
+    if (strcmp(role, "terminal") == 0) terminal_leader(a1, a2);
+    if (strcmp(role, "stopped") == 0) stopped_child(a1, a2);
     if (strcmp(role, "exit") == 0) _exit(a1);
     if (strcmp(role, "pgrp-exit") == 0) {
       CHECK(setpgid(0, 0) == 0);
@@ -407,5 +549,16 @@ int main(int argc, char **argv) {
   test_waitid_matrix();
   test_sigchld_siginfo_and_nocldstop();
   test_auto_reap_and_posix_spawn();
+  test_stopped_delivery(KILL_FIRST);
+  test_stopped_delivery(CONTINUE_FATAL);
+  test_stopped_delivery(IGNORE_CONT);
+  test_stopped_delivery(BLOCK_CONT);
+  print_pass("5:stopped_delivery=ok");
+  test_signal_order(SIGHUP, SIGSEGV, SIGSEGV);
+  test_signal_order(SIGTERM, SIGSYS, SIGSYS);
+  test_signal_order(SIGUSR1, SIGTERM, SIGTERM);
+  print_pass("6:signal_order=ok");
+  test_master_hangup();
+  print_pass("7:master_hangup=ok");
   return 0;
 }

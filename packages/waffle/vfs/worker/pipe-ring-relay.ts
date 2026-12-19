@@ -428,7 +428,7 @@ export class PipeRingRelay {
         const observed = Atomics.load(end.notification, 0)
         const result =
           target.direction === PipeDirection.READ
-            ? Number(read(end, bytes, fifo).res)
+            ? Number(read(end, bytes, bytes.byteLength, fifo).res)
             : end.tryWrite([bytes])
         if (result >= 0) return result
         if (result !== -PipeErrno.AGAIN)
@@ -550,11 +550,12 @@ export class PipeRingRelay {
 }
 
 /**
- * A read into `into`. Linux's `pipe_read` returns 0 only with no writers and no bytes left, so a FIFO
- * read that meets an earlier writer's end of file after another one opened waits for the relay.
+ * A read of up to `asked` bytes into `into`, which may hold fewer. Linux's `pipe_read` returns 0 only
+ * with no writers and no bytes left, so a FIFO read that meets an earlier writer's end of file after
+ * another one opened waits for the relay.
  */
-function read(end: PipeEndpoint, into: Uint8Array, fifo: boolean): RelayReply {
-  const result = end.tryRead([into])
+function read(end: PipeEndpoint, into: Uint8Array, asked: number, fifo: boolean): RelayReply {
+  const result = end.tryRead([into], asked)
   if (result !== 0 || !fifo || into.byteLength === 0 || !end.resumesAfterEnd(into.byteLength))
     return { res: BigInt(result), replyBytes: Math.max(result, 0) }
   return { res: BigInt(-PipeErrno.AGAIN), replyBytes: 0 }
@@ -568,7 +569,7 @@ function transfer(
   reply: Uint8Array,
   fifo: boolean,
 ): RelayReply {
-  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), fifo)
+  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), count, fifo)
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
   if (op === EndpointIoOp.UNREAD) return { res: BigInt(end.unreadBytes()), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)

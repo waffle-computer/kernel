@@ -72,22 +72,38 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
 }
 
 /**
- * Resolve the directory or file at `path`, or fail `STORAGE_RESTART_REQUIRED` when the browser
- * answers `InvalidStateError`. Chromium does that for the whole site once a handle from before a
- * clear created, opened or removed something, until the site is cleared again. No handle contention
- * looks like this, so no wait or retry ends it.
+ * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
+ * Compare handles only. A second listing can itself go stale and delete the replacement's files.
+ * If the comparison fails, keep the original I/O error.
  */
-export async function resolveForOpen<T>(path: string, resolve: () => Promise<T>): Promise<T> {
+async function stillCurrent(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
-    return await resolve()
+    return await root.isSameEntry(await requireOpfsRoot())
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Only the initial listing can report a failure of the current OPFS root. A child lookup may be
+ * using a permanently stale handle. Never replay it or start another election here. The caller
+ * can retry the whole open, which acquires a new root before resolving any children.
+ */
+export async function resolveForOpen<T>(
+  path: string,
+  operation: Promise<T>,
+  initialRoot?: FileSystemDirectoryHandle,
+): Promise<T> {
+  try {
+    return await operation
   } catch (error) {
     if (domErrorName(error) !== "InvalidStateError") throw error
     const detail = storageErrorDetail(error, path)
+    const current = initialRoot && (await stillCurrent(initialRoot))
     throw new VfsError(
-      VfsErrorCode.StorageRestartRequired,
+      current ? VfsErrorCode.StorageRestartRequired : VfsErrorCode.IoError,
       OPFS_VFS,
-      `OPFS ${path} could not be opened (${detail.name}: ${detail.message}); ` +
-        "the browser's storage for this site fails until the site's data is cleared again",
+      `OPFS ${path} could not be opened (${detail.name}: ${detail.message})`,
       { detail },
     )
   }
@@ -98,8 +114,8 @@ export type OpfsEntry = Pick<FileSystemHandle, "kind" | "name">
 
 /**
  * The listing part of an OPFS directory handle. Not `entries()`, nor the handle's own iterator,
- * which is the same: WebKit 27.2 crashes the whole page when a Worker stops while it waits for one
- * of their results, also when the page is reloaded or closed.
+ * which is the same: WebKit 27.2 can crash the whole page when a Worker stops while it waits for
+ * one of their results, including on a reload or navigation.
  */
 export interface ListedDirectory {
   values(): AsyncIterable<OpfsEntry>

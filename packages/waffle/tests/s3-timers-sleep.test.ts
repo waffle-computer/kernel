@@ -16,6 +16,7 @@ import {
   addLogicalMember,
   deliverLogicalJobControlSignal,
   requestLogicalStop,
+  reconcilePendingLogicalStops,
   serveGuestSignalDisposition,
   serveGuestSignalMask,
 } from "../proc/owner/stop.js"
@@ -38,6 +39,9 @@ import {
 } from "../proc/owner/timers.js"
 import {
   fenceSignalClaims,
+  jobStopToken,
+  pendingSignalBits,
+  signalBit,
   publishSignal,
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
@@ -410,6 +414,48 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       expect(pending.claim(row, Signal.SIGTSTP)).toBeNull()
     }
   })
+
+  test.each([Signal.SIGALRM, Signal.SIGUSR2])(
+    "timer signal %i expires during a stop and acts before the process runs again",
+    (signal) => {
+      const { clock, env, timers, row, logicalPid, fatalEvents } = createTimerTestEnv()
+      const { root } = env.image
+      if (signal === Signal.SIGALRM) {
+        timers.itimerSet(logicalPid, ItimerWhich.REAL, {
+          intervalSec: 0n,
+          intervalUsec: 0n,
+          valueSec: 0n,
+          valueUsec: 1000n,
+        })
+      } else {
+        const id = timers.timerCreate(
+          logicalPid,
+          TimerClock.MONOTONIC,
+          TimerNotify.SIGNAL,
+          signal,
+          0,
+          0,
+        )
+        timers.timerSettime(logicalPid, id, 0, {
+          intervalSec: 0n,
+          intervalNsec: 0,
+          valueSec: 0n,
+          valueNsec: 1_000_000,
+        })
+      }
+      requestLogicalStop(root, logicalPid, Signal.SIGSTOP)
+      const token = jobStopToken(controlLoad(row.signals.jobStop!, 0))
+      controlStore(row.signals.jobStopAck!, 0, token)
+      reconcilePendingLogicalStops(root)
+      clock.advanceMs(1)
+      expect(fatalEvents).toEqual([])
+      expect(readOutcome(row.signals.outcome)).toBeNull()
+      expect(pendingSignalBits(row.signals.signalState)).toBe(signalBit(signal))
+      deliverLogicalJobControlSignal(root, logicalPid, [row], Signal.SIGCONT)
+      expect(readOutcome(row.signals.outcome)?.code).toBe(signal)
+      expect(pendingSignalBits(row.signals.signalState)).toBe(0n)
+    },
+  )
 
   test("timer-generated SIGCONT: (a) blocked handler resumes once + delivers 1 SI_TIMER on unblock; (b) SIG_IGN resumes + delivers 0", () => {
     // (a) Blocked SIGCONT handler: expiry resumes immediately, unblock delivers exactly 1 SI_TIMER.
