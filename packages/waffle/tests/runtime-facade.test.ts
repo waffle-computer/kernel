@@ -3,7 +3,13 @@ import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { collectGarbage } from "./collect-garbage.ts"
 import { posix } from "node:path"
-import { createRuntime, type Runtime, type RuntimeOptions } from "../index.js"
+import {
+  createRuntime,
+  runtimeAvailability,
+  RuntimeAvailabilityState,
+  type Runtime,
+  type RuntimeOptions,
+} from "../index.js"
 import { type RuntimeConsumer } from "../adapter/host.js"
 import { supervisedHost } from "./support/process-host.ts"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
@@ -14,6 +20,7 @@ import type { ProcessContext } from "../proc/types.js"
 import { adoptPageRoot } from "./support/page-root.ts"
 import { inProcessOwner } from "./owner-page-helpers.ts"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
+import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { runtimeStopControlPath } from "./fixtures/runtime-stop-control.js"
 import { onAbandonedTest, swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
@@ -226,23 +233,27 @@ test("filesystem connection setup failure never leaves an unowned worker", () =>
   expect(create().disposed).toBe(false)
 })
 
-test("kernel Worker constructor failure stops the OPFS I/O Worker and closes its untransferred ports", () => {
+test("kernel Worker constructor failure stops the OPFS I/O Worker and closes its untransferred ports", async () => {
   const tracked = trackClosedPorts()
   const disarmPorts = onAbandonedTest(() => tracked.restore())
   const transferred: MessagePort[] = []
   let constructed = 0
+  class StagedIo extends TestOpfsWorker {
+    override postMessage(message: { port: MessagePort }) {
+      transferred.push(message.port)
+    }
+    override terminate() {
+      events.push("opfs-io:stop")
+      super.terminate()
+    }
+  }
+  const io = new StagedIo()
+  io.delayExit = true
   const restoreWorker = swapGlobalWorker(
-    class extends EventTarget {
+    class {
       constructor() {
-        super()
-        // The OPFS I/O Worker starts first; the kernel Worker that would own its port fails.
         if (++constructed > 1) throw new Error("worker unavailable")
-      }
-      postMessage(message: { port?: MessagePort }) {
-        if (message.port) transferred.push(message.port)
-      }
-      terminate() {
-        events.push("opfs-io:stop")
+        return io
       }
     },
   )
@@ -259,6 +270,9 @@ test("kernel Worker constructor failure stops the OPFS I/O Worker and closes its
     tracked.restore()
     restoreWorker()
     disarmPorts()
+    const owner = runtimeAvailability()
+    io.exit()
+    if (owner.state !== RuntimeAvailabilityState.Free) await owner.released()
   }
   expect(create().disposed).toBe(false)
 })
@@ -1579,6 +1593,7 @@ test.each([
       sameRejection: !success,
       sameDisposal: true,
       retainedWhilePending: true,
+      observedOutcome: true,
       guardHeld: !success,
       sameToken: !success,
       events: (consumer ? ["consumer:revoke"] : []).concat(
