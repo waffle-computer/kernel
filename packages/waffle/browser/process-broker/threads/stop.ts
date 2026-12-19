@@ -3,10 +3,10 @@ import { readOutcome } from "../../../proc/outcome.js"
 import type { RuntimeWorkerMessage } from "../../worker/contracts.js"
 import type { WorkerMessageType } from "../../worker/message-types.js"
 import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
-import type { StopDrain, WorkerImage } from "../worker-image.js"
+import type { WorkerImage } from "../worker-image.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
-import { revokeMainAttachments } from "./main-revocation.js"
+import { processRuns, revokeMainAttachments } from "./main-revocation.js"
 import { threadEndProven } from "./thread-end.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 
@@ -185,11 +185,15 @@ async function stopThreadWorkerNow(
   const drain =
     record.ownerImage === undefined
       ? undefined
-      : host.images.processOwnerImageDrain(record.ownerImage, () => retired)
+      : host.images.processOwnerImageDrain(
+          record.ownerImage,
+          () => retired,
+          () => processRuns(main),
+        )
   let proven = false
   try {
     await worker.alias.stop({
-      idle: () => (ended ? endThread(host, main, record, drain) : record.revocation!),
+      idle: () => (ended ? endThread(host, main, record) : record.revocation!),
       terminate: async () => {
         // A thread that returned has no guest code left to unwind; one its process stops does.
         const returned = image.guestEnded
@@ -225,11 +229,10 @@ async function endThread(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   record: ThreadImageRecord,
-  drain: StopDrain | undefined,
 ): Promise<void> {
   const { charges, image } = record.worker
   try {
-    await image.endThread(drain)
+    image.endThread()
     const unmapped = record.sibling && (await host.filesystem.endLane!(record.sibling))
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {
