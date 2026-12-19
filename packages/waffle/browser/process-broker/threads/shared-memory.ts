@@ -85,6 +85,8 @@ export function createSharedGuest(
       backing,
       alias,
       threads: new Map(),
+      workers: new Set(),
+      nextWorker: MAIN_THREAD_ID + 1,
       sealed: false,
       ended: false,
     }
@@ -170,7 +172,7 @@ export function transferSharedGuest(shared: SharedGuestImages): WebAssembly.Memo
 /**
  * The main image of a threaded process stopped. Its alias settles once its Worker's exit is
  * proven; an unproven exit keeps the backing charged as debt. The backing retires after the
- * `images` fence, which needs every image's stop started first: the thread images' stops
+ * `images` fence, which needs every image's stop started first: the thread Workers' stops
  * started with the main image's, and each starts its alias stop before it settles.
  */
 export function retireSharedGuest(
@@ -202,8 +204,7 @@ async function fenceSharedGuest(
   shared: SharedGuestImages,
   aliasStop: Promise<unknown>,
 ): Promise<void> {
-  const threadStops = Array.from(shared.threads.values(), (record) => record.stopped.promise)
-  await Promise.allSettled(threadStops)
+  await Promise.allSettled(Array.from(shared.workers, ({ exited }) => exited.promise))
   const workersSettled = Promise.allSettled([child.revocation, aliasStop])
   await workersSettled
   try {

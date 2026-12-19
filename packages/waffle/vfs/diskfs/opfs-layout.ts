@@ -1,5 +1,11 @@
 import { MAX_EXTENT_ID } from "./format.js"
-import { domErrorName, listed, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
+import {
+  domErrorName,
+  isCurrentOpfsRoot,
+  listed,
+  requireOpfsRoot,
+  resolveForOpen,
+} from "./storage-availability.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -10,6 +16,7 @@ export const OpfsIoKind = Object.freeze({
   OPEN: "open",
   PROVISION: "provision",
   READ: "read",
+  EXTENT_LENGTHS: "extent-lengths",
   READ_BATCH: "read-batch",
   READ_AHEAD: "read-ahead",
   WRITE_RUNS: "write-runs",
@@ -17,6 +24,7 @@ export const OpfsIoKind = Object.freeze({
   PUBLISH_ROOT: "publish-root",
   TRUNCATE_EXTENT: "truncate-extent",
   RECLAIM_EXTENT: "reclaim-extent",
+  HOLD_RESERVE: "hold-reserve",
   /** Only read `meta` and answer whether the open volume's storage is still its own. */
   CHECK: "check",
   /** Let go of every handle but keep the port: a later `OPEN` attaches the volume again. */
@@ -51,6 +59,9 @@ export function workspaceCatalogSlotName(slot: 0 | 1): string {
 
 /** File a diskfs OPFS volume creates first and holds as its ownership lease. */
 export const DISKFS_OPFS_META = "meta"
+
+/** File a diskfs OPFS volume holds quota with; see `SpaceReserve`. It never holds data. */
+export const DISKFS_OPFS_RESERVE = "reserve"
 
 /** A diskfs OPFS extent file name: `e` and the extent ID in canonical decimal. */
 const DISKFS_OPFS_EXTENT = /^e(0|[1-9]\d{0,9})$/
@@ -132,7 +143,7 @@ export class StorageRoot {
       await this.opfs.getDirectoryHandle(other)
       return made
     } catch (error) {
-      await takeBack(this.opfs, name)
+      await takeBack(this.opfs, name, error)
       throw error
     }
   }
@@ -142,7 +153,7 @@ export class StorageRoot {
 export function findStorageRoot(context: string): Promise<StorageRoot | undefined> {
   return pastRaces(async () => {
     const opfs = await requireOpfsRoot(context)
-    return { value: await electedRoot(opfs, await listRoots(opfs)) }
+    return { value: await electedRoot(opfs) }
   })
 }
 
@@ -158,15 +169,14 @@ export function findStorageRoot(context: string): Promise<StorageRoot | undefine
  * So no two candidates are ever both marked. A page that finds storage without a suffix in that
  * listing gives up its candidate: a page still running an older Waffle made it, and may save there.
  *
- * In Chromium, a create or a removal through a handle from before a clear breaks the site's OPFS,
- * while a lookup only fails. So a candidate is created through a fresh OPFS root, and every later
- * one of these calls follows a lookup or a listing, through that root, that fails if a clear came
- * first.
+ * Use a fresh root to create a candidate. Chromium can break the site's OPFS on a stale create
+ * or removal. Even a lookup or listing overtaken by a clear can delete files saved since then.
+ * No handle check is atomic with the following call.
  */
 export function ensureStorageRoot(context: string): Promise<StorageRoot> {
   return pastRaces(async () => {
     const opfs = await requireOpfsRoot(context)
-    const elected = await electedRoot(opfs, await listRoots(opfs))
+    const elected = await electedRoot(opfs)
     // A clear during the search looks like a root without a mark, so a new one starts afresh.
     return { value: elected ?? (await proposeRoot(await requireOpfsRoot(context))) }
   })
@@ -177,7 +187,7 @@ async function pastRaces<T>(attempt: () => Promise<{ readonly value: T }>): Prom
   let failure: unknown
   for (let count = 0; count < MAX_ATTEMPTS; count++) {
     try {
-      return (await resolveForOpen(DISKFS_OPFS_ROOT, attempt)).value
+      return (await resolveForOpen(DISKFS_OPFS_ROOT, attempt())).value
     } catch (error) {
       if (!RACE_ERRORS.has(domErrorName(error))) throw error
       failure = error
@@ -220,10 +230,12 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
  * that no page can mark one later and hide what is saved here. A candidate that is not listed yet
  * is made after this storage, and its page finds it and gives up.
  */
-async function electedRoot(
-  opfs: FileSystemDirectoryHandle,
-  { names, unsuffixed, suffixes }: FoundRoots,
-): Promise<StorageRoot | undefined> {
+async function electedRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot | undefined> {
+  const { names, unsuffixed, suffixes } = await resolveForOpen(
+    DISKFS_OPFS_ROOT,
+    listRoots(opfs),
+    opfs,
+  )
   for (const suffix of suffixes) {
     if (await isMarked(opfs, suffix)) return new StorageRoot(opfs, suffix, names)
   }
@@ -259,20 +271,26 @@ async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot
     if (await isMarked(opfs, suffix)) return proposed
     throw new DOMException("Another page removed this candidate", "NotFoundError")
   } catch (error) {
-    // Out of the others' way. A candidate that is marked after all stays, and the next try finds it.
-    await takeBack(opfs, proposed.disks)
+    await takeBack(opfs, proposed.disks, error)
     throw error
   }
 }
 
 /**
- * Remove the empty directory `name` this page made, if it is still there. A failed lookup means it
- * went with a clear, or another page removed it: then nothing is left to remove.
+ * A clear can surface as NotFoundError too. A lookup through the old root can delete files a
+ * new page has saved. Leave an unverified candidate for the next election.
  */
-async function takeBack(opfs: FileSystemDirectoryHandle, name: string): Promise<void> {
+async function takeBack(
+  opfs: FileSystemDirectoryHandle,
+  name: string,
+  error: unknown,
+): Promise<void> {
+  if (domErrorName(error) === "InvalidStateError" || !(await isCurrentOpfsRoot(opfs))) return
   try {
+    // removeEntry can delete a file too. Verify the directory, then account for a clear
+    // while the browser was returning it.
     await opfs.getDirectoryHandle(name)
-    await opfs.removeEntry(name)
+    if (await isCurrentOpfsRoot(opfs)) await opfs.removeEntry(name)
   } catch {
     // It is gone, or holds something and stays.
   }
@@ -293,7 +311,7 @@ async function removeCandidate(
     await opfs.removeEntry(name)
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return
-    if (!(await lostMark(opfs, name))) throw error
+    if (domErrorName(error) === "InvalidStateError" || !(await lostMark(opfs, name))) throw error
   }
 }
 

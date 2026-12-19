@@ -27,7 +27,7 @@ export function canConfirmImageExit(child: RuntimeChild): boolean {
     shared.wakeSignalWait?.()
   }
   for (const thread of shared.threads.values()) {
-    if (!thread.posted || thread.workerImage.guestEnded) continue
+    if (!thread.posted || thread.worker.image.guestEnded) continue
     thread.threadPark.wake()
     thread.wakeSignalWait?.()
     ended = false

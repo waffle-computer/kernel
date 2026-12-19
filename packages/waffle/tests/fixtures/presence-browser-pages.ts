@@ -59,6 +59,19 @@ export function waitForSettled(page: Page, role: PresenceRole): Promise<Presence
   return within(call, CALL_CAP_MS, `the wait for the role ${role}`)
 }
 
+/**
+ * Wait until `page`'s runtime, which saved a file, has taken its space reserve: the last thing it
+ * does to its storage by itself. The site's data cleared after that, it keeps its files open until
+ * another page asks it or it closes.
+ */
+export function waitForReserve(page: Page): Promise<void> {
+  const call = page.evaluate(
+    (cap) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.waitForReserve(cap),
+    ROLE_CAP_MS,
+  )
+  return within(call, CALL_CAP_MS, "the wait for the space reserve")
+}
+
 export function snapshot(page: Page): Promise<PresenceSnapshot> {
   const call = page.evaluate(() =>
     (globalThis as unknown as PageHandle).__waffleWorkspacePresence.snapshot(),
@@ -113,6 +126,19 @@ export function assertFollows(
       follower.state.leaderId === leader.state.leaderId,
     `${what}: expected to follow ${leader.state.leaderId}, saw ${JSON.stringify(follower.state)}`,
   )
+}
+
+/** Only a follower that heard this leader's `intact` must end without starting after a clear. */
+export async function followBeforeClear(follower: Page, leader: Page, name: string): Promise<void> {
+  const led = await snapshot(leader)
+  await joinNamed(follower, name)
+  const ready = await waitFor(
+    follower,
+    () => snapshot(follower),
+    (seen) => seen.followsIntact,
+    `the follower receives intact from ${led.state.leaderId} before clearing ${name}`,
+  )
+  assertFollows(ready, led, "Before clearing the site")
 }
 
 export async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {

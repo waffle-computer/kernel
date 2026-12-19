@@ -49,8 +49,10 @@ must be integers between 1 and 65535. The defaults are 80 columns and 24
 rows. The foreground process group receives `SIGWINCH` and can query
 `TIOCGWINSZ`. Command exit leaves the master open for reuse. When removing
 a pane, call `terminal.close()` even if a read is pending. Closing the
-master ends output and triggers `SIGHUP` and `SIGCONT` for the controlling
-session. Cancelling the reader alone only stops output consumption.
+master ends output and sends `SIGHUP` and `SIGCONT` to the session leader.
+When the leader exits, the former foreground group gets both signals unless
+the leader has acquired another controlling terminal. Cancelling the reader
+alone only stops output consumption.
 
 ## Guest job control
 

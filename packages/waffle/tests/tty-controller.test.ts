@@ -1,3 +1,6 @@
+import { EpollCtlOp, EpollEventFlag } from "../core/wasi/event-fd-constants.js"
+import { createEpollState, EpollRegistry } from "../vfs/kernel/epoll.js"
+import { CanonicalOfd, OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { describe, expect, test } from "bun:test"
 import {
@@ -20,7 +23,12 @@ import { describeResource, DescriptorTable } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { ProcessABI } from "../proc/abi.js"
-import { allocateOwnerRequestArea, OwnerLaneView, OwnerRequestLane } from "../proc/owner/lane.js"
+import {
+  allocateOwnerRequestArea,
+  OWNER_DOORBELL_BYTES,
+  OwnerLaneView,
+  OwnerRequestLane,
+} from "../proc/owner/lane.js"
 import {
   encodeOwnerTtyClose,
   encodeOwnerTtyIoctl,
@@ -341,6 +349,145 @@ function flowPair(hooks?: ControllerHooks) {
   return { controller, table, c, m, s, t, apply, input, parkWrite }
 }
 
+test("a delayed setter publishes a newly readable line before returning", async () => {
+  await checkFirstPoll(false)
+})
+
+test("a delayed setter repeats an already collected input edge before returning", async () => {
+  await checkFirstPoll(true)
+})
+
+async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
+  const { controller, table, c, m, s, t, input } = flowPair()
+  const caller = { contextKey: 1, pid: c.pid, isMainClaim: true }
+  const registry = new EpollRegistry({ ttyTables: new Map([[caller.contextKey, table]]) })
+  const state = createEpollState(0)
+  const epOfd = new CanonicalOfd({ kind: OfdResourceKind.EPOLL, state })
+  registry.bindEpollOfd(epOfd)
+  const targetOfd = new CanonicalOfd({
+    kind: OfdResourceKind.TTY,
+    endpointId: s.endpointId,
+    role: s.role,
+  })
+  const poll = () => registry.evaluate(state, caller, 1, true).events.length
+  try {
+    await registry.ctl({
+      epOfd,
+      targetOfd,
+      targetFd: 3,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLET,
+      data: 1n,
+      caller,
+      fds: new ProcessFdTable(undefined, { lockOwnerPid: c.pid }),
+    })
+    // Consume the first edge for a complete line but leave the bytes unread.
+    input(alreadyReadable ? "x\n" : "x")
+    expect(poll()).toBe(Number(alreadyReadable))
+    expect(poll()).toBe(0)
+    t.lflag &= ~TermiosLFlag.ICANON
+    const payload = new Uint8Array(TERMIOS_BYTES)
+    encodeTermios(t, payload)
+    const area = allocateOwnerRequestArea()
+    const guest = new OwnerRequestLane(area, new SharedArrayBuffer(OWNER_DOORBELL_BYTES))
+    const owner = new OwnerLaneView(area)
+    const id = guest.publish(encodeOwnerTtyIoctl(s.endpointId, TtyIoctl.TCSETSW, 0, payload))
+    expect(owner.claim()).toBeDefined()
+    let events: number | undefined
+    const park: TtyParkContext = {
+      onPark: () => owner.park(id),
+      tryClaim: () => owner.claimParked(id),
+      complete(result) {
+        owner.complete(id, result)
+        // Run the guest and filesystem before the owner gets another instruction.
+        expect(guest.result(id)).toBe(0)
+        events = poll()
+      },
+    }
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, payload, park)).toEqual({
+      kind: "parked",
+    })
+    const echo = alreadyReadable ? "x\r\n" : "x"
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode(echo) })
+    expect([events, poll()]).toEqual([1, 0])
+  } finally {
+    registry.releaseOfd(targetOfd)
+    registry.releaseOfd(epOfd)
+    controller.dispose()
+  }
+}
+
+test("a setter resumed after master close still gets its reply", () => {
+  let stopped = false
+  const { controller, c, m, input, apply } = flowPair({ isCallerStopped: () => stopped })
+  input("x")
+  const setter = makeParkHarness()
+  expect(apply(TtyIoctl.TCSETSW, setter.park)).toEqual({ kind: "parked" })
+  stopped = true
+  controller.closeHold(c.holder, m.endpointId)
+  expect(setter.completed).toBeUndefined()
+  stopped = false
+  controller.onProcessContinued(c.logicalPid, new Set())
+  expect(setter.completed?.result).toBe(0)
+  expect(controller.parkedWaiterCount).toBe(0)
+  controller.dispose()
+})
+
+test("freeing the terminal during a waiter pass answers each claimed setter once", () => {
+  const { controller, c, m, input, apply } = flowPair()
+  input("x")
+  const replies: number[] = []
+  const first = makeParkHarness()
+  const second = makeParkHarness()
+  const park: TtyParkContext = {
+    ...second.park,
+    tryClaim() {
+      if (!second.park.tryClaim()) return false
+      controller.dispose()
+      return true
+    },
+    complete(result) {
+      replies.push(result)
+    },
+  }
+  expect(apply(TtyIoctl.TCSETSW, first.park).kind).toBe("parked")
+  expect(apply(TtyIoctl.TCSETSW, park).kind).toBe("parked")
+  expect(controller.read(c, m.endpointId, 1, true)).toMatchObject({ result: 1 })
+  expect(first.completed?.result).toBe(0)
+  expect(replies).toEqual([0])
+  expect(controller.liveCount).toBe(0)
+})
+
+test("a parked read sees the remaining line and a parked write sees its output at completion", () => {
+  const { controller, table, c, s, t, apply, input } = flowPair()
+  t.lflag &= ~TermiosLFlag.ECHO
+  apply(TtyIoctl.TCSETS)
+  const replies: number[] = []
+  const park: TtyParkContext = {
+    onPark() {},
+    tryClaim: () => true,
+    complete(result, payload) {
+      replies.push(result)
+      const slot = table.readSlot(s.slot)
+      if (payload) {
+        expect(payload).toEqual(enc.encode("a\n"))
+        expect(slot.slave.nbytes).toBe(2)
+        return
+      }
+      expect(slot.master.nbytes).toBe(1)
+    },
+  }
+  expect(controller.read(c, s.endpointId, 8, false, park)).toEqual({ kind: "parked" })
+  input("a\nb\n")
+  input("\x13")
+  expect(controller.write(c, s.endpointId, enc.encode("x"), false, park)).toEqual({
+    kind: "parked",
+  })
+  input("\x11")
+  expect(replies).toEqual([2, 1])
+  controller.dispose()
+})
+
 describe("IXON writer admission and master visibility", () => {
   test.each(["start", "clear", "close"])(
     "a parked writer cannot claim space until %s",
@@ -396,6 +543,7 @@ describe("IXON writer admission and master visibility", () => {
       const lf = parkWrite("\n")
       const notify = table.notificationCell(s.slot, s.role)
       const before = Atomics.load(notify, 0)
+      const { slaveInSeq, slaveOutSeq } = table.readSlot(s.slot)
       if (setter) {
         t.iflag &= ~TermiosIFlag.IXON
         const w = makeParkHarness()
@@ -407,12 +555,43 @@ describe("IXON writer admission and master visibility", () => {
       } else {
         input("\x11")
       }
-      expect(Atomics.load(notify, 0)).toBe(before)
+      // Applying the parked setter wakes the unread input, not the output watch.
+      expect(Atomics.load(notify, 0)).toBe(before + Number(setter))
+      expect(table.readSlot(s.slot)).toMatchObject({
+        slaveInSeq: slaveInSeq + Number(setter),
+        slaveOutSeq,
+      })
       expect(cr.completed?.result).toBe(1)
       expect(lf.completed).toBeUndefined()
       expect(table.readiness(s.slot, s.generation, s.role).writable).toBe(false)
       expect(controller.read(c, m.endpointId, 2, true)).toMatchObject({ result: 2 })
       expect(lf.completed?.result).toBe(1)
+      controller.dispose()
+    },
+  )
+
+  test.each(["applied", "cancelled", "interrupted"])(
+    "a delayed TCSAFLUSH leaves no extra input edge when %s",
+    (outcome) => {
+      const { controller, table, c, m, s, apply, input } = flowPair()
+      input("x\n")
+      const before = table.readSlot(s.slot)
+      expect(before.slave.readable).toBe(true)
+      const setter = makeParkHarness()
+      expect(apply(TtyIoctl.TCSETSF, setter.park)).toEqual({ kind: "parked" })
+      expect(table.readSlot(s.slot).slaveInSeq).toBe(before.slaveInSeq)
+      if (outcome === "cancelled") setter.cancel()
+      if (outcome === "interrupted") {
+        controller.onProcessContinued(c.logicalPid, new Set([c.imageKey]))
+        expect(setter.completed?.result).toBe(-EINTR)
+      }
+      expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: 3 })
+      if (outcome === "applied") expect(setter.completed?.result).toBe(0)
+      if (outcome === "cancelled") expect(setter.completed).toBeUndefined()
+      const after = table.readSlot(s.slot)
+      expect(after.slaveInSeq).toBe(before.slaveInSeq)
+      expect(after.slave.readable).toBe(outcome !== "applied")
+      expect(after.slave.nbytes).toBe(outcome === "applied" ? 0 : 2)
       controller.dispose()
     },
   )
@@ -735,15 +914,12 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(controller.controllingSlotOf(leader.logicalPid)).toBe(m.slot)
     expect(signals).toEqual([])
 
-    // Session leader exit under live master detaches session & signals fg group SIGHUP+SIGCONT,
+    // Session leader exit under a live master detaches the session and sends HUP alone,
     // while master stays live and slave can be reopened cleanly!
     controller.onSessionLeaderExit(100)
     expect(table.foregroundGroup(m.slot, leader.sid)).toBeUndefined()
     expect(controller.controllingSlotOf(leader.logicalPid)).toBeUndefined()
-    expect(signals).toEqual([
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP },
-      { kind: "group", sid: 100, pgid: 101, signal: Signal.SIGCONT },
-    ])
+    expect(signals).toEqual([{ kind: "group", sid: 100, pgid: 101, signal: Signal.SIGHUP }])
     // Slave reopen under live master succeeds and foreign session can now take ctty!
     const reopened = controller.openSlaveBySlot(foreign, m.slot, m.generation, 0)
     expect(controller.controllingSlotOf(foreign.logicalPid)).toBe(m.slot)
@@ -903,6 +1079,28 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     controller.dispose()
   })
 
+  test("acquiring a new controlling terminal forgets the old foreground group", () => {
+    const { controller, signals } = makeController()
+    const leader = makeCaller()
+    const open = () => {
+      const master = controller.openPtmx(leader, 0)
+      controller.ioctl(leader, master.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      const slave = controller.openPeerByMaster(leader, master.endpointId, 0)
+      return { master, slave }
+    }
+    const { master, slave } = open()
+    controller.ioctl(leader, slave.endpointId, TtyIoctl.TIOCSPGRP, 101, new Uint8Array(0))
+    controller.closeHold(leader.holder, master.endpointId)
+    expect(signals.map((entry) => entry.kind)).toEqual(["leader", "leader"])
+    signals.length = 0
+    open()
+    controller.onSessionLeaderExit(leader.sid)
+    expect(signals).toEqual([
+      { kind: "group", sid: leader.sid, pgid: leader.pgid, signal: Signal.SIGHUP },
+    ])
+    controller.dispose()
+  })
+
   test("forced image retirement holding inherited master closes pair and wakes parked slave readers/writers", () => {
     const { controller, signals } = makeController()
     const parent = makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: 100 })
@@ -936,7 +1134,13 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(signals).toEqual([
       { kind: "leader", sid: 100, signal: Signal.SIGHUP },
       { kind: "leader", sid: 100, signal: Signal.SIGCONT },
+    ])
+    signals.length = 0
+    controller.onSessionLeaderExit(parent.sid)
+    controller.onSessionLeaderExit(parent.sid)
+    expect(signals).toEqual([
       { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGHUP },
+      { kind: "group", sid: 100, pgid: 100, signal: Signal.SIGCONT },
     ])
     controller.dispose()
   })

@@ -17,6 +17,19 @@ by path. A site-only change can skip runtime checks. Browser matrices, libc
 tests and the site build have their own conditions. Check the selected jobs
 before interpreting a skipped result.
 
+[Main CI](../.github/workflows/ci-main.yml) lets an ordinary run finish while one
+push waits. Before entering the queue, a first attempt checks the current tip of
+`main`. An older ordinary push skips the checks and supplies no gate evidence. If routing
+fails or the tip is unavailable, the checks run independently. GitHub can still
+reorder jobs between the tip read and queue entry.
+
+A red run can cover several merges. Path filters and the complexity report
+compare the pushed commit with the nearest first-parent ancestor that
+passed the full gate. CI looks back up to 100 first parents and 100 successful push
+runs, including successful reruns with matching gate evidence. Release smoke and
+manual runs cannot advance the base. If the lookup fails or finds no match, CI runs
+all checks and reports complexity for the current revision.
+
 The [complexity report](#cross-language-complexity-scorecard) and production
 reachability reports are advisory. The runtime artifact summary compares
 bundle bytes with the merge base. See [measurement methods](benchmarks/).
@@ -32,7 +45,10 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   Shipped code may not call `releaseLock()` on a stream reader: in WebKit a garbage collection
   during the call can freeze the page for good
   ([bug 326046](https://bugs.webkit.org/show_bug.cgi?id=326046)). Read the stream to its end or
-  call `reader.cancel()`, then drop the reader. Tests and Node-only tools are exempt.
+  call `reader.cancel()`, then drop the reader. Use `atomicsWait` or `sleep` for blocking waits
+  so JavaScriptCore can collect garbage while a Worker sleeps. Outside the native implementation,
+  lint rejects `Atomics.wait` and `globalThis.Atomics` in shipped code. Use the bare `Atomics`
+  name for other operations. The rule cannot follow aliases. Tests and Node-only tools are exempt.
 - `check:owners` checks [the owners map](architecture/owners.md) against production imports,
   each resolved to a file, so path spellings, re-exports, namespace and side-effect imports and
   literal dynamic `import()` (with its literal decoded) and inline `import("…").Type` all count. Owner paths must exist; owner modules may be imported

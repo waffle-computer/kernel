@@ -213,6 +213,7 @@ export class SocketTransfers {
   private async reserveRing(source: HeldPipeRing, pid: number): Promise<HeldPipeRing> {
     const holdId = allocateDescriptionId()
     const ring = await this.hooks.inherit(source, pid, holdId)
+    if (!ring) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
     return { ...source, holdId, kernelOwned: true, ring: { ...ring, directoryWake: false } }
   }
 

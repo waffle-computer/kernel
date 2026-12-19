@@ -48,7 +48,7 @@ export interface GcMetrics {
   readonly reclamationDisabled: boolean
 }
 
-interface GcPinnedRevision {
+export interface GcPinnedRevision {
   readonly fileBlocksRoot: DiskfsRoots["fileBlocks"]
   readonly pinnedPending: ReadonlyMap<bigint, Uint8Array>
   readonly btree: CowBTree | undefined
@@ -60,7 +60,7 @@ export interface DiskfsGcHost {
   readonly allocator: DiskfsAllocator
   /** Read at the start of each cycle: a commit between cycles flips it. */
   readonly activeSlot: () => 0 | 1
-  readonly workingRoots: DiskfsRoots
+  readonly workingRoots: () => DiskfsRoots
   readonly pendingBlocks: ReadonlyMap<bigint, Uint8Array>
   /** Iterated once per cycle; it must yield the revisions pinned at that moment every time. */
   readonly pinnedRevisions: Iterable<GcPinnedRevision>
@@ -99,6 +99,12 @@ export class PagedMarkSet {
     const wasSet = (page[word]! & bitMask) !== 0
     page[word] = page[word]! | bitMask
     return !wasSet
+  }
+
+  has(pbn: bigint): boolean {
+    const { extent, block } = unpackPbn(pbn)
+    const word = this.pages.get(extent)?.[block >>> WORD_SHIFT] ?? 0
+    return (word & (1 << (block & BIT_MASK))) !== 0
   }
 
   /** Append maximal runs below limit that are neither live nor already free or reserved. */
@@ -153,19 +159,23 @@ export class PagedMarkSet {
   }
 }
 
-const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
+/** The trees that operations change. Each commit writes the allocator's own ones anew. */
+export const CONTENT_TREE_KEYS: readonly (keyof DiskfsRoots)[] = [
   "inodes",
   "openOrphans",
   "dirEntries",
   "fileBlocks",
   "reverseLinks",
-  "extents",
   "receipts",
   "stages",
   "retiringTrees",
+]
+
+export const ALL_TREE_KEYS: readonly (keyof DiskfsRoots)[] = CONTENT_TREE_KEYS.concat(
+  "extents",
   "freeIntervals",
   "reservedIntervals",
-]
+)
 
 async function traceSingleRootSet(
   host: DiskfsGcHost,
@@ -410,7 +420,7 @@ export async function runBoundedTracingGc(
   // Mark working roots, uncommitted pending blocks, and ALL runtime RevisionReader pins!
   await traceSingleRootSet(
     host,
-    host.workingRoots,
+    host.workingRoots(),
     marks,
     tracedNodes,
     verifiedDataFromDisk,
@@ -451,9 +461,11 @@ export async function runBoundedTracingGc(
   }
 
   // Step 7 (§7.4): Reclaim completely empty non-zero extents via exclusive `RECLAIMING` state!
+  // An earlier cycle that failed may have left some half removed.
   let extentsReclaimed = 0
-  if (reclaimEmpty && emptyActiveExtents.length > 0) {
-    extentsReclaimed = await reclaimEmptyExtentsList(host, emptyActiveExtents)
+  if (reclaimEmpty) {
+    const empty = Array.from(host.allocator.getReclaimingExtents()).concat(emptyActiveExtents)
+    extentsReclaimed = await reclaimEmptyExtentsList(host, empty)
   }
 
   const durationMs = performance.now() - startedAt
