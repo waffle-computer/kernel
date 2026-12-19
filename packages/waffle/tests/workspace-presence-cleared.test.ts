@@ -700,7 +700,8 @@ test("a parked page shown to a leader of another version asks it once", async ()
   await hearsAll(origin, parked)
   expect(parked.probes).toBe(asked + 1)
   reattach.resolve()
-  await followsIntact(parked, leader)
+  await follows(parked, leader)
+  expect(parked.presence.state.wait).toBe(PresenceWait.OtherVersion)
 })
 
 test("a leader parked before the clear comes back to nothing, and ends", async () => {
