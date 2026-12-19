@@ -97,9 +97,13 @@ test.skipIf(process.platform !== "linux")(
       expect(existsSync(second.path)).toBe(false)
     } catch (error) {
       errors.push(error)
-    } finally {
+    }
+    try {
       stop()
       await retireCopies(copies, cwd, errors)
+    } catch (error) {
+      errors.push(error)
+    } finally {
       for (const signal of signals) process.off(signal, stop)
     }
     if (errors.length === 1) throw errors[0]
