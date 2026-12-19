@@ -549,6 +549,7 @@ describe("guest spawn and exec take no filesystem lane from the admitted control
         cancellation: new AbortController(),
         signalClaim: SignalClaim.MAIN,
         allocateShared,
+        controlGrant: { kind: "unbounded" },
         postMessage() {},
         checkActive() {},
         checkIoActive() {},
