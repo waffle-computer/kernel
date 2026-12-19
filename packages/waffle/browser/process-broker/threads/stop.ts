@@ -51,18 +51,23 @@ export async function stopExecSiblings(
   for (const result of results) if (result.status === "rejected") throw result.reason
 }
 
-/** A thread image whose start was never posted: release what it attached and its admission. */
+/**
+ * A thread image whose start was never posted: release what it attached and its admission. A
+ * refused post aborts its image, and then so does the launch that posted it.
+ */
 export function abortThreadImage(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   record: ThreadImageRecord,
 ): void {
-  if (record.posted) return
   const { worker } = record
+  if (record.posted || worker.thread !== record) return
   worker.state = ThreadWorkerState.STOPPING
   try {
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
     record.threadPark.abortUnposted()
+    // A stop that began first ends the Worker, settles its alias and reports its own failure.
+    if (worker.stopping) return
     const terminated = worker.image.acquired
       ? worker.image.terminate(true, undefined, () => {})
       : undefined
@@ -74,8 +79,7 @@ export function abortThreadImage(
       worker.alias.abortBeforeTransfer()
       return
     }
-    const stopping = stopAbortedAlias(worker, terminated)
-    worker.stopping ??= stopping.finally(() => workerLeft(main, worker))
+    worker.stopping = stopAbortedAlias(worker, terminated).finally(() => workerLeft(main, worker))
     worker.stopping.catch((error) => host.images.report(error))
   } finally {
     threadLeft(host, main, record, true)
@@ -242,7 +246,7 @@ async function endThread(
 
 /**
  * The thread is over: its id and its place in the process are free. `proven` says that nothing of
- * it can still run a transfer on a pipe. A launch that failed can end its thread twice.
+ * it can still run a transfer on a pipe. An abort can end a thread whose Worker is being stopped.
  */
 function threadLeft(
   host: ThreadLaunchHost,

@@ -152,7 +152,6 @@ async function buildThreadImage(
     ),
     ticket,
     alias,
-    source,
     provesEnd: pool !== undefined,
     state: ThreadWorkerState.RUNNING,
     launch: 1,

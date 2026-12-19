@@ -3466,10 +3466,10 @@ detached thread has no joiner: like on Linux, it holds its place until its exit 
 kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
 then.
 
-A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
-counts against the page limit and the memory ledger until then. An image is leaving once its
-stop began, and for 1 second after its thread announced its exit, since the Worker stops just
-after the announcement. A thread that announces and keeps running stops counting as leaving after
+A thread image holds its Worker and its charged memory until its Worker stops, so it counts
+against the page limit and the memory ledger until then. Its filesystem lane goes back as soon as
+[the thread has ended](#when-a-thread-ends). An image is leaving once its stop began, and for 1
+second after its thread announced its exit, since the Worker stops just after the announcement. A thread that announces and keeps running stops counting as leaving after
 that second. A spawn that finds no room for its image, under the page limit or in the ledger,
 waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
 since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
@@ -3494,8 +3494,8 @@ charged, and the image keeps its place under the page limit, until the Worker's 
 
 Messages the thread counted on its attachment port may still arrive after that. Only the Worker's
 stop waits for them and gives up on those that never came. The page closes the port, and only once
-they all arrived: Firefox drops a message that carries shared memory when its sender closes the
-port before the message was read.
+they all arrived or it gave up on them. The Worker never does: Firefox drops a message that carries
+shared memory when its sender closes the port before the message was read.
 
 The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
 with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped

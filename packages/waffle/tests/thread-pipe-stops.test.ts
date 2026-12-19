@@ -3,6 +3,7 @@ import type { ThreadImageRecord } from "../browser/process-broker/image-records.
 import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { awaitWord, GO, NEVER, spawnThread, threaded } from "./fixtures/sibling-guests.js"
@@ -109,14 +110,14 @@ function watchReports() {
   return { reports, reported, restore }
 }
 
-/** The exit of a thread's Worker is never proven. A process's main Worker keeps its proof. */
-function withholdExits(threads: ReadonlyMap<ThreadImageRecord, unknown>): () => void {
+/** The exits of the Workers of `threads` are never proven. Every other Worker keeps its proof. */
+function withholdExits(threads: () => readonly ThreadImageRecord[]): () => void {
   const { detachExitObserver } = WorkerImage.prototype
   const spy = spyOn(WorkerImage.prototype, "detachExitObserver").mockImplementation(function (
     this: WorkerImage,
   ) {
     const detached = detachExitObserver.call(this)
-    if (!Array.from(threads.keys()).some(({ worker }) => worker.image === this)) return detached
+    if (!threads().some(({ worker }) => worker.image === this)) return detached
     const whenExited = (settled: (proven: boolean) => void) => settled(false)
     return Object.assign(detached, { observer: { whenExited } })
   })
@@ -141,7 +142,7 @@ test.each(stops)(
   async ({ returns, proof, exits, report }) => {
     const { reports, reported, restore } = watchReports()
     cleanups.push(restore)
-    if (!exits) cleanups.push(withholdExits(reports))
+    if (!exits) cleanups.push(withholdExits(() => Array.from(reports.keys())))
     if (!proof)
       launch.images.hold = (message) => {
         const { type } = message as { type?: unknown }
@@ -177,6 +178,34 @@ test(
     expect((await launch.program.settled(await command)).exit).toMatchObject({ code: 0 })
     // The second thread starts.
     expect(reported()).toBe([Report.STOPPED, Report.STOPPED].join())
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a start the page could not post ends once, also when its Worker's exit is not proven",
+  async () => {
+    const { reports, reported, restore } = watchReports()
+    const refused = () => Array.from(reports.keys()).slice(0, 1)
+    const terminations = spyOn(WorkerImage.prototype, "terminate")
+    const unhandled: unknown[] = []
+    const note = (reason: unknown) => void unhandled.push(reason)
+    process.on("unhandledRejection", note)
+    cleanups.push(restore, withholdExits(refused))
+    cleanups.push(() => terminations.mockRestore())
+    cleanups.push(() => void process.off("unhandledRejection", note))
+    const command = launch.start(await threaded(awaitWord(GO) + spawnThread() + spawnThread(), ""))
+    await eventually(() => launch.images.memories.size, 1)
+    launch.images.refusedThreadPosts = 1
+    launch.images.signal(GO)
+    expect((await (await command).result).exit).toMatchObject({ code: 0 })
+    const phases = () => launch.program.backings().map(({ phase }) => phase)
+    await eventually(() => phases().join(), ChargeState.Debt)
+    const [image] = refused().map(({ worker }) => worker.image)
+    expect(terminations.mock.contexts.filter((each) => each === image)).toHaveLength(1)
+    // The second thread starts.
+    expect(reported()).toBe([Report.STOPPED, Report.STOPPED].join())
+    expect(unhandled).toEqual([])
   },
   TEST_CAP_MS,
 )
