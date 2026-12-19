@@ -63,7 +63,8 @@ export function enterHeldGuest(imports: WebAssembly.Imports): WebAssembly.Instan
   const guest = held
   held = undefined
   if (!guest) return undefined
-  for (const late of guest.imports) {
+  for (let i = 0; i < guest.imports.length; i++) {
+    const late = guest.imports[i]!
     const real = imports[late.module]?.[late.name]
     if (typeof real !== "function") return undefined
     late.bind(real as Import)
