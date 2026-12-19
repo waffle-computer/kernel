@@ -222,7 +222,6 @@ export const enforcedModules = [
   "proc/tty/client.ts",
   "browser/worker.ts",
   "browser/worker/contracts.ts",
-  "browser/worker/graphics.ts",
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
   "browser/worker/copy-fence.ts",
