@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { OpfsEntry } from "../../vfs/diskfs/storage-availability.js"
 
 /**
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
- * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
+ * `getFile()`, `values()`, recursive `removeEntry()`, and exclusive synchronous access handles
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
  * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
  * `isSameEntry` compares paths, and a file handle's `getFile()` reads whatever file its path
@@ -434,15 +435,16 @@ export class FakeOpfsDirectory {
     this.directories.delete(name)
   }
 
-  async *entries(): AsyncIterableIterator<[string, { readonly kind: "file" | "directory" }]> {
+  /** The only listing here, because the others crash a page in WebKit: see `ListedDirectory`. */
+  async *values(): AsyncIterableIterator<OpfsEntry> {
     this.hooks.onList?.(this.prefix)
     this.reach(this.prefix, false)
     if (this.root.broken) throw brokenOriginError()
     for (const name of this.directories.keys()) {
-      yield [name, { kind: "directory" }]
+      yield { name, kind: "directory" }
     }
     for (const name of this.files.keys()) {
-      yield [name, { kind: "file" }]
+      yield { name, kind: "file" }
     }
   }
 }

@@ -50,7 +50,7 @@ function disks(storage: FakeBrowserStorage): FakeOpfsDirectory {
 
 async function names(dir: FakeOpfsDirectory): Promise<string[]> {
   const found: string[] = []
-  for await (const [name] of dir.entries()) found.push(name)
+  for await (const { name } of dir.values()) found.push(name)
   return found
 }
 

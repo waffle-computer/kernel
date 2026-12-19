@@ -62,6 +62,7 @@ const runners = [
   "tests/s3-epoll-browser-runner.ts",
   "tests/masked-poll-browser-runner.ts",
   "tests/guest-exit-browser-runner.ts",
+  "tests/sleeping-workers-browser-runner.ts",
   "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   operationDiagnosticsRunner,

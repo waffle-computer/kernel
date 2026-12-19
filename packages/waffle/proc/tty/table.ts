@@ -23,6 +23,9 @@ import {
   DataViewConstructor,
   dataViewGetUint32,
   dataViewSetUint32,
+  MapConstructor,
+  mapGet,
+  mapSet,
   objectFreeze,
   typedArrayBuffer,
   typedArrayByteLength,
@@ -426,6 +429,13 @@ export interface TtySlotPublish {
   readonly masterIngressSpace?: number
   readonly slaveReadsNeverWait?: boolean
   readonly slaveWriteRoom?: number
+  /**
+   * A count that moves each time the master gets output to read. The readable bytes alone cannot
+   * tell: a read can make room that waiting bytes fill before the next publish.
+   */
+  readonly masterArrivals?: number
+  /** The same for input the slave can read. */
+  readonly slaveArrivals?: number
   readonly masterEndpointId?: number
   readonly slaveEndpointId?: number
 }
@@ -453,6 +463,11 @@ export class TtyTableWriter {
   private readonly groups: BigInt64Array
   private readonly consoleCell: BigInt64Array
   private readonly onSlotNotify: ((slot: number) => void) | undefined
+  /** The arrivals each slot last published, by role. */
+  private readonly arrivals = {
+    master: new MapConstructor<number, number>(),
+    slave: new MapConstructor<number, number>(),
+  }
   constructor(buffer: SharedArrayBuffer, onSlotNotify?: (slot: number) => void) {
     this.words = checkedTtyTable(buffer)
     this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
@@ -488,6 +503,8 @@ export class TtyTableWriter {
     const masterSpace = (state.masterIngressSpace ?? 0) | 0
     const slaveNbytes = (state.slave.nbytes ?? 0) | 0
     const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
+    const masterArrived = this.arrived(this.arrivals.master, slot, state.masterArrivals)
+    const slaveArrived = this.arrived(this.arrivals.slave, slot, state.slaveArrivals)
 
     const seq = atomicsLoad(this.words, base + W_SEQ)
     atomicsStore(this.words, base + W_SEQ, (seq + 1) | 0)
@@ -514,19 +531,29 @@ export class TtyTableWriter {
       masterSpace,
       prevSlaveBits,
       nextSlaveBits,
-      prevSlaveNbytes,
-      slaveNbytes,
+      masterArrived,
+      slaveArrived,
     )
     atomicsStore(this.words, base + W_SEQ, (seq + 2) | 0)
 
     const masterChanged =
       slotChanged ||
+      masterArrived ||
       prevMasterBits !== nextMasterBits ||
       prevMasterNbytes !== masterNbytes ||
       prevMasterSpace !== masterSpace
     const slaveChanged =
-      slotChanged || prevSlaveBits !== nextSlaveBits || prevSlaveNbytes !== slaveNbytes
+      slotChanged ||
+      slaveArrived ||
+      prevSlaveBits !== nextSlaveBits ||
+      prevSlaveNbytes !== slaveNbytes
     this.notifyPublished(slot, base, masterChanged, slaveChanged)
+  }
+  /** Whether bytes arrived since `slot`'s last publish. */
+  private arrived(last: Map<number, number>, slot: number, arrivals = 0): boolean {
+    const changed = (mapGet(last, slot) ?? 0) !== arrivals
+    if (changed) mapSet(last, slot, arrivals)
+    return changed
   }
   private bumpRoleEpochs(
     base: number,
@@ -539,12 +566,12 @@ export class TtyTableWriter {
     masterSpace: number,
     prevSlaveBits: number,
     nextSlaveBits: number,
-    prevSlaveNbytes: number,
-    slaveNbytes: number,
+    masterArrived: boolean,
+    slaveArrived: boolean,
   ): void {
     const masterInEdge =
       slotChanged ||
-      masterNbytes > prevMasterNbytes ||
+      masterArrived ||
       becameSet(prevMasterBits, nextMasterBits, READY_READABLE) ||
       becameSet(prevMasterBits, nextMasterBits, READY_HANGUP)
     const masterOutEdge =
@@ -553,7 +580,7 @@ export class TtyTableWriter {
       becameSet(prevMasterBits, nextMasterBits, READY_WRITABLE)
     const slaveInEdge =
       slotChanged ||
-      slaveNbytes > prevSlaveNbytes ||
+      slaveArrived ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_READABLE) ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_HANGUP)
     const slaveOutEdge =
