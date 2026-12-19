@@ -440,6 +440,10 @@ export class KernelSocketEndpoint {
   /** A connection whose listener closed before accepting it; its close resets the peer. */
   abandoned = false
   fdsClosed = false
+  /** Sends that moved some bytes and have more to send (`holdForSend`). */
+  private sendsInParts = 0
+  /** The last descriptor closed during such a send, which then closes the socket. */
+  private closeAfterSends: NetNamespace | undefined
   destroyed = false
 
   readonly pendingAccepts: PendingAcceptEntry[] = []
@@ -538,6 +542,10 @@ export class KernelSocketEndpoint {
   takeSendError(): number {
     if (this.domain === NetDomain.UNIX) return 0
     return this.takeSoError()
+  }
+
+  peekSendError(): number {
+    return this.domain === NetDomain.UNIX ? 0 : this.soError
   }
 
   peekSoError(): number {
@@ -1224,10 +1232,15 @@ export class KernelSocketEndpoint {
    * Fired immediately when the fs-kernel drops the last open descriptor (`onLastFdClosed`).
    * Unregisters listeners, fails parked backlog waiters with `ECONNREFUSED`, cancels any
    * `waitingOnListener` back-pointer with `EBADF`, closes unclaimed accepted peers and active
-   * transport, and wakes all local waiters — even while a Page pin still defers `onLastRef`.
+   * transport, and wakes all local waiters — even while a Page pin still defers `onLastRef`. Only a
+   * send that moved some bytes defers it (`holdForSend`).
    */
   markLastFdClosed(namespace: NetNamespace): void {
     if (this.fdsClosed) return
+    if (this.sendsInParts > 0) {
+      this.closeAfterSends = namespace
+      return
+    }
     this.fdsClosed = true
     this.state = SocketState.Closed
     if (this.activeConnectAttempt?.outcome.kind === ConnectOutcome.Pending) {
@@ -1259,9 +1272,26 @@ export class KernelSocketEndpoint {
     return this.domain !== NetDomain.UNIX && this.lingerOn && this.lingerSec === 0
   }
 
+  /**
+   * Keep the socket open for a send that moved some bytes, until the returned function runs. The
+   * rest must go to the same peer, also when another thread closed or replaced the descriptor.
+   */
+  holdForSend(): () => void {
+    this.sendsInParts++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      this.sendsInParts--
+      const namespace = this.closeAfterSends
+      if (this.sendsInParts === 0 && namespace) this.markLastFdClosed(namespace)
+    }
+  }
+
   /** Fired when the fs-kernel drops the final reference (`onLastRef`, after all pins release). */
   destroy(namespace: NetNamespace): void {
     if (this.destroyed) return
+    this.sendsInParts = 0
     this.markLastFdClosed(namespace)
     this.destroyed = true
     // Any still-claimed accept entries belong to a dead owner, which never accepted them.

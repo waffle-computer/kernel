@@ -435,27 +435,24 @@ test("a batch is extended only directly after its own stream's frame", async () 
   ])
 })
 
-for (const maxQueuedBatches of [1, undefined])
-  test(`a frame started by the wake for the one before extends its batch, capacity ${maxQueuedBatches ?? "default"}`, async () => {
-    const v = volume()
-    const { rootInode } = v.driver
-    const file = await v.file(rootInode, "file")
-    const stream = Symbol("stream")
-    const nested = Promise.withResolvers<void>()
-    let wakes = 0
-    const watch = v.watch(rootInode, {
-      ...(maxQueuedBatches === undefined ? {} : { maxQueuedBatches }),
-      onWake: () => {
-        if (++wakes === 1) nested.resolve(v.written(file, stream))
-      },
+test("a frame that a waiting reader answers the one before with is a batch of its own", async () => {
+  const v = volume()
+  const { rootInode } = v.driver
+  const file = await v.file(rootInode, "file")
+  const stream = Symbol("stream")
+  const watch = v.watch(rootInode, { maxQueuedBatches: 1 })
+  const answered = watch.iterable[Symbol.asyncIterator]()
+    .next()
+    .then(async ({ value }) => {
+      await v.written(file, stream)
+      return value
     })
-    await v.written(file, stream)
-    await nested.promise
-    expect(await take(watch, 1)).toMatchObject([{ kind: "changes", mutation: 2n }])
-    expect(wakes).toBe(1)
-    await v.written(file)
-    expect(await take(watch, 1)).toMatchObject([{ kind: "changes", mutation: 3n }])
-  })
+  await v.written(file, stream)
+  expect(await answered).toMatchObject({ kind: "changes", mutation: 1n })
+  // The answer is unread, so the stream's next frame extends it.
+  await v.written(file, stream)
+  expect(await take(watch, 1)).toMatchObject([{ kind: "changes", mutation: 3n }])
+})
 
 test("a batch read while its extending frame is looking up parents is not delivered again", async () => {
   const v = volume()
@@ -563,17 +560,29 @@ test("an overflow handed to a waiting reader does not stand in for the next one"
   expect((await take(watch, 2)).map(describe)).toEqual(["gap overflow", "modify file"])
 })
 
-test("a watch is already retired when its terminal gap wakes it", async () => {
+test("a watch is already retired when a waiting reader gets its terminal gap", async () => {
   const v = volume()
-  const sizes: number[] = []
-  const watch: Opened = v.watch(v.driver.rootInode, {
-    onWake: () => {
-      sizes.push(v.manager.size)
-      watch.close()
-    },
+  const watch = v.watch(v.driver.rootInode)
+  const iterator = watch.iterable[Symbol.asyncIterator]()
+  const read = iterator.next().then((result) => {
+    const open = v.manager.size
+    watch.close()
+    return { result, open }
   })
+  const after = iterator.next()
   v.manager.invalidateMount("source", "replaced")
-  expect(sizes).toEqual([0])
+  expect(await read).toEqual({
+    result: { done: false, value: { kind: "gap", reason: "replaced" } },
+    open: 0,
+  })
+  expect(await after).toEqual({ done: true, value: undefined })
+  expect(await iterator.next()).toEqual({ done: true, value: undefined })
+})
+
+test("closing a watch from its disposal keeps the unread terminal gap", async () => {
+  const v = volume()
+  const watch: Opened = v.watch(v.driver.rootInode, { onDispose: () => watch.close() })
+  v.manager.invalidateMount("source", "replaced")
   const iterator = watch.iterable[Symbol.asyncIterator]()
   expect(await iterator.next()).toEqual({ done: false, value: { kind: "gap", reason: "replaced" } })
   expect(await iterator.next()).toEqual({ done: true, value: undefined })

@@ -2,7 +2,7 @@ import type { SharedGuestAlias } from "../../../memory/shared-guest.js"
 import type { Ticket } from "../../../memory/reservations.js"
 import type { WorkerSource } from "../../worker/source.js"
 import type { ThreadImageRecord } from "../image-records.js"
-import type { WorkerImage } from "../worker-image.js"
+import type { StopDrain, WorkerImage } from "../worker-image.js"
 
 // A thread's end and its Worker's end are two events. `THREAD_ENDED` proves the first: nothing of
 // the thread runs any more, so its ids, lanes and place in the process are free. The Worker's
@@ -42,6 +42,8 @@ export interface ThreadWorkerRecord {
   state: ThreadWorkerState
   /** Counts the Worker's launches. Its messages about a thread's end name the one they mean. */
   launch: number
+  /** The attachment ports of its ended threads that still miss messages the threads posted. */
+  late: readonly StopDrain[]
   /** What its ended threads left mapped. */
   readonly charges: WorkerCharge[]
   /** The bytes of every buffer its threads were given, which its realm may hold until it exits. */

@@ -203,13 +203,14 @@ export class SharedGuestBackings {
           record.aliases.values().next().value?.phase !== AliasPhase.Reserved
         )
           throw new Error("fork: destination backing is not hidden")
-        const bytes = new Uint8Array(source.buffer)
-        const delta = bytes.byteLength - target.buffer.byteLength
+        const image = source.buffer
+        const size = image.byteLength
+        const delta = size - target.buffer.byteLength
         if (delta < 0) throw new Error("fork: invalid source extent")
         if (delta) target.grow(delta / PAGE_BYTES)
         const buffer = target.buffer
         this.trackSharedGuestBuffer(record, buffer)
-        new Uint8Array(buffer).set(bytes)
+        new Uint8Array(buffer, 0, size).set(new Uint8Array(image, 0, size))
         if (Atomics.load(new Int32Array(buffer, guard.address, 1), 0) !== guard.complete)
           throw new Error("fork: incomplete shared initializer")
       },

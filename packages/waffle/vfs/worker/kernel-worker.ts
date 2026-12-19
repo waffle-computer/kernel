@@ -6,6 +6,7 @@ import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import { SyncCaller } from "../engine-helpers.js"
 import { VfsEngine } from "../engine.js"
 import { throwFailures, workspaceFailure } from "../shared/failures.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
@@ -223,7 +224,7 @@ export interface KernelWorkerHostOptions {
     create: boolean,
     spec: KernelWorkerMountConfig,
     signal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
@@ -565,13 +566,13 @@ export class VfsKernelWorkerHost {
   }
 
   private scheduleBackgroundSync(): void {
-    if (this.disposed || !this.initialized || this.mountedDisks.length === 0) return
+    if (this.disposed || !this.initialized || this.ownedDisks().length === 0) return
     if (this.bgSyncTimer !== undefined) clearTimeout(this.bgSyncTimer)
     this.bgSyncTimer = setTimeout(() => {
       this.bgSyncTimer = undefined
-      if (this.disposed || this.mountedDisks.length === 0) return
+      if (this.disposed || this.ownedDisks().length === 0) return
       const retry = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
-      void this.engine.syncAll().then(retry, retry)
+      void this.engine.syncAll(SyncCaller.KERNEL).then(retry, retry)
     }, 40)
   }
 
@@ -966,7 +967,7 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.SYNC:
-        return ok(req.id, await this.engine.syncAll())
+        return ok(req.id, await this.engine.syncAll(SyncCaller.PAGE))
       case KernelRequestType.PARK_STORAGE:
         return ok(req.id, await (await this.storageParkLoaded()).park())
       case KernelRequestType.REATTACH_STORAGE:
@@ -1327,7 +1328,7 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     const openSignal = this.lifetime.signal
     const report = this.startupStageReport()
-    const { target, releaseLock } = await this.lockDisk(
+    const { target, unlockDisk } = await this.lockDisk(
       workspace,
       spec,
       config,
@@ -1353,7 +1354,7 @@ export class VfsKernelWorkerHost {
         target.create,
         spec,
         openSignal,
-        releaseLock,
+        unlockDisk,
         report && ((detail) => report({ stage: RuntimeStartupStage.StorageHandoff, detail })),
       )
       const disk = opened.disk
@@ -1398,7 +1399,7 @@ export class VfsKernelWorkerHost {
           () => {},
         )
       await opened?.close().catch(() => {})
-      releaseLock?.()
+      unlockDisk?.()
       throw error
     }
   }
@@ -1414,7 +1415,7 @@ export class VfsKernelWorkerHost {
     create: boolean,
     spec: KernelWorkerMountConfig,
     openSignal: AbortSignal,
-    releaseLock: (() => void) | undefined,
+    unlockDisk: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
     return openOpfsVolume(this.opfsVolumeHost(), {
@@ -1422,7 +1423,7 @@ export class VfsKernelWorkerHost {
       create,
       spec,
       openSignal,
-      releaseLock,
+      unlockDisk,
       onHandoffWait,
     })
   }
@@ -1488,14 +1489,14 @@ export class VfsKernelWorkerHost {
     signal: AbortSignal,
   ): Promise<(() => void) | undefined> {
     const config = { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs: 0 }
-    const { releaseLock } = await this.lockDisk(
+    const { unlockDisk } = await this.lockDisk(
       volume.workspace,
       volume.spec,
       config,
       signal,
       (id) => this.page.completeCatalogPublication(id, signal),
     )
-    return releaseLock
+    return unlockDisk
   }
 
   private async runCancellableExecutableRequest<T>(

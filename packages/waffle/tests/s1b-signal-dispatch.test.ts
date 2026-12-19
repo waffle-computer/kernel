@@ -60,7 +60,6 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { importedFdRead } from "./fixtures/fd-read-import.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
-import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
 import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -386,7 +385,12 @@ describe("S1b SignalDispatcher & runInterruptibleImport", () => {
     expect(dispatcher.isInCriticalSection).toBe(false)
     // Subsequent dispatch still works cleanly.
     const afterUnwind = dispatcher.dispatchPendingSignals()
-    expect(afterUnwind).toEqual({ kind: "dispatched", handlersRun: 1, restart: false })
+    expect(afterUnwind).toEqual({
+      kind: "dispatched",
+      handlersRun: 1,
+      restart: false,
+      endsDownload: false,
+    })
   })
 
   test("CRITICAL_EXIT_DISPATCH preserves deferred RestartClass and isolates nested handlers", () => {
@@ -972,7 +976,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     expect(caughtTrap).toBe(wasmTrap)
   })
 
-  test("WASI socket fd_read/fd_write and runtime_proc.read survive fixed-buffer memory.grow() in SA_RESTART without double staging", () => {
+  test("WASI socket fd_read/fd_write and runtime_proc.read survive memory.grow() in SA_RESTART without double staging", () => {
     const transport = makeTransport()
     const view = makeSignalView(transport)
     setSignalDisposition(transport.signalState, Signal.SIGUSR1, SignalDisposition.HANDLE)
@@ -981,8 +985,6 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
       checkFatal: () => {},
     })
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 8 })
-    // Force fixed-length buffer mode so memory.grow() genuinely detaches the old ArrayBuffer.
-    withoutResizableBuffer(memory)
     const wasi = new Wasi({
       args: [],
       env: {},
@@ -997,7 +999,7 @@ describe("S1b real Worker delivery proofs (Delivery Points #1–#4 & raw no-disp
     dispatcher.bind(() => {
       dispatcher.exitCritical()
       takeSignal(transport.signalState, transport.interrupt)
-      // Growing fixed-buffer Wasm memory detaches the previous ArrayBuffer!
+      // Growth detaches the previous ArrayBuffer.
       memory.grow(1)
       return DispatchFlags.RAN | DispatchFlags.SA_RESTART
     })

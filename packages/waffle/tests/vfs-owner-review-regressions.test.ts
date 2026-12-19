@@ -8,6 +8,7 @@ import type { ContextLaneCharges } from "../browser/shared-fs-lanes.js"
 import { connectRuntimeView, createRuntime, type RootedFilesystem, type Runtime } from "../index.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import { SyncCaller } from "../vfs/engine-helpers.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { ENOENT as WASI_ENOENT } from "../core/control/errno.js"
@@ -2605,7 +2606,7 @@ test("a driver whose root publication faulted never reports a later save", async
   expect(await rejection(driver.sync(0n))).toMatchObject({ errno: Errno.EIO })
   disk.faults.failMetaFlush = false
   expect(await rejection(driver.sync(0n))).toMatchObject({ errno: Errno.EIO })
-  expect(await rejection(engine.syncAll())).toMatchObject({ errno: Errno.EIO })
+  expect(await rejection(engine.syncAll(SyncCaller.PAGE))).toMatchObject({ errno: Errno.EIO })
   await root.close()
   await driver.release()
   expect(driver.isReleased).toBe(true)

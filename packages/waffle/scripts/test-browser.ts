@@ -105,6 +105,12 @@ const parallel: SuiteBatch[] = [
         engines: ["chromium", "firefox"],
         targetEngines: ["chromium", "firefox"],
       },
+      // WebKit does not limit how many WebAssembly memories a page may hold.
+      {
+        runner: "tests/memory-limit-browser-runner.ts",
+        engines: ["chromium", "firefox"],
+        targetEngines: ["chromium", "firefox"],
+      },
     ],
   },
 ]

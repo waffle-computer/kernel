@@ -1,14 +1,17 @@
 import { EINTR } from "../core/control/errno.js"
+import { ProcessError } from "../core/control/errors.ts"
 import { controlLoad, controlWait, type ControlCells } from "./control.js"
 import {
   Int32ArrayConstructor,
   Uint8ArrayConstructor,
   atomicsAdd,
+  atomicsCompareExchange,
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
   decodeUtf8,
   encodeUtf8Prefix,
+  isSharedArrayBuffer,
   objectFreeze,
   stringIncludes,
   typedArraySet,
@@ -19,8 +22,16 @@ import { describeStartError, START_DIAGNOSTIC_BYTES } from "./start-diagnostic.t
 /** Int32 words ahead of the diagnostic bytes of an exec completion buffer. */
 const ExecCompletionWord = objectFreeze({ STATE: 0, RESULT: 1, LENGTH: 2 } as const)
 const EXEC_COMPLETION_WORDS = 3
-/** Values of `ExecCompletionWord.STATE`. */
-const ExecCompletionState = objectFreeze({ PENDING: 0, PUBLISHED: 1 } as const)
+/**
+ * Values of `ExecCompletionWord.STATE`. One exchange from `PENDING` decides between the caller, which
+ * withdraws the exec for a signal it handles, and the page, which is about to seal the process.
+ */
+const ExecCompletionState = objectFreeze({
+  PENDING: 0,
+  PUBLISHED: 1,
+  CANCELLED: 2,
+  CLAIMED: 3,
+} as const)
 const EXEC_COMPLETION_DIAGNOSTIC_AT = 12
 const EXEC_COMPLETION_CLEAR = 0
 export const EXEC_COMPLETION_BYTES = EXEC_COMPLETION_DIAGNOSTIC_AT + START_DIAGNOSTIC_BYTES
@@ -41,7 +52,8 @@ export interface ExecAccessWaitHooks {
   registerRevocation?(hook: () => void): () => void
   checkFatal(): void
   afterJobControlAction(): void
-  pending(): boolean
+  /** Runs the handlers of pending signals. True if one of them ends the wait. */
+  interrupted(): boolean
   wait?(milliseconds: number, word: ControlCells, expected: number): void
 }
 
@@ -64,7 +76,7 @@ export function waitForExecAccess(wake: Int32Array, hooks: ExecAccessWaitHooks):
         settled = true
         return ready
       }
-      if (hooks.pending()) {
+      if (hooks.interrupted()) {
         const raced = ticket.cancel()
         settled = true
         return raced ?? -EINTR
@@ -78,13 +90,19 @@ export function waitForExecAccess(wake: Int32Array, hooks: ExecAccessWaitHooks):
   }
 }
 
+/** The completion buffer a message carries, if it is one. */
+export function execCompletion(value: unknown): SharedArrayBuffer | undefined {
+  if (!isSharedArrayBuffer(value) || value.byteLength !== EXEC_COMPLETION_BYTES) return undefined
+  return value
+}
+
 export function publishExecCompletion(
   buffer: SharedArrayBuffer,
   result: number,
   error?: unknown,
 ): void {
   const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
-  if (atomicsLoad(words, ExecCompletionWord.STATE) !== ExecCompletionState.PENDING) return
+  if (atomicsLoad(words, ExecCompletionWord.STATE) === ExecCompletionState.PUBLISHED) return
   const bytes = new Uint8ArrayConstructor(
     buffer,
     EXEC_COMPLETION_DIAGNOSTIC_AT,
@@ -101,6 +119,35 @@ export function publishExecCompletion(
   atomicsStore(words, ExecCompletionWord.STATE, ExecCompletionState.PUBLISHED)
 }
 
+function leavePending(buffer: SharedArrayBuffer, next: number): boolean {
+  const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
+  const { PENDING } = ExecCompletionState
+  return atomicsCompareExchange(words, ExecCompletionWord.STATE, PENDING, next) === PENDING
+}
+
+/**
+ * The caller withdraws its exec. True if it won: the page then rolls back and publishes a result,
+ * which the caller still waits for. False once the page claimed the exec or published a result.
+ */
+export function cancelExecCompletion(buffer: SharedArrayBuffer): boolean {
+  return leavePending(buffer, ExecCompletionState.CANCELLED)
+}
+
+/** The page takes the exec past the point where its caller can withdraw it. False if it did. */
+export function claimExecCompletion(buffer: SharedArrayBuffer): boolean {
+  return leavePending(buffer, ExecCompletionState.CLAIMED)
+}
+
+/** The result of an exec its caller withdrew for a signal it handles. */
+export function execWithdrawn(): ProcessError {
+  return new ProcessError(EINTR, "exec was interrupted by a signal")
+}
+
+export function execCompletionCancelled(buffer: SharedArrayBuffer): boolean {
+  const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
+  return atomicsLoad(words, ExecCompletionWord.STATE) === ExecCompletionState.CANCELLED
+}
+
 /** Return a completion buffer to its pending state before the next fork-exec resolve. */
 export function resetExecCompletion(buffer: SharedArrayBuffer): void {
   const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
@@ -113,7 +160,7 @@ export function readExecCompletion(
   buffer: SharedArrayBuffer,
 ): { readonly result: number; readonly diagnostic: string } | null {
   const words = new Int32ArrayConstructor(buffer, 0, EXEC_COMPLETION_WORDS)
-  if (atomicsLoad(words, ExecCompletionWord.STATE) === ExecCompletionState.PENDING) return null
+  if (atomicsLoad(words, ExecCompletionWord.STATE) !== ExecCompletionState.PUBLISHED) return null
   const length = atomicsLoad(words, ExecCompletionWord.LENGTH)
   const copy = new Uint8ArrayConstructor(length)
   typedArraySet(copy, new Uint8ArrayConstructor(buffer, EXEC_COMPLETION_DIAGNOSTIC_AT, length))

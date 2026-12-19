@@ -20,7 +20,11 @@ export function installRelayedEndpoints(
   table: DescriptorTable,
   wait: RelayedPipeWait,
 ): void {
-  const direct = new DirectPipeCache(connection.attachGeneration, connection.bootstrapClaim)
+  const direct = new DirectPipeCache(
+    connection.attachGeneration,
+    connection.bootstrapClaim,
+    wait.threaded,
+  )
   const initial = connection.initialPipeMaps
   if (initial) {
     for (let i = 0; i < initial.length; i++) direct.receive(initial[i])

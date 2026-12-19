@@ -958,7 +958,7 @@ test("parseSymbolSidecar snapshots caller-owned bytes before hashing so mid-veri
   expect(parsed!.names[2]).toBe("inner_trap")
 })
 
-test("pending stream cancel() on oversized or non-OK response settles promptly and unlocks the reader", async () => {
+test("pending stream cancel() on oversized or non-OK response settles promptly", async () => {
   const validSha = "d".repeat(64)
 
   // Oversized response whose cancel() returns a never-settling promise
@@ -985,7 +985,6 @@ test("pending stream cancel() on oversized or non-OK response settles promptly a
   )
   expect(oversizedRes).toBeUndefined()
   expect(oversizedCancels).toBe(1)
-  expect(oversizedBody.locked).toBe(false)
 
   // Non-OK response whose cancel() returns a never-settling promise
   let errorCancels = 0

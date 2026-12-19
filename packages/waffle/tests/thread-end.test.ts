@@ -367,12 +367,16 @@ test("an ended thread's pipe reservation and claimed releases return before its 
   )
   enterPipeReservation(claim)
   enterClaimedReleases(claim)
-  const drain = { drain: () => undefined, terminated: () => void calls.push("drained") }
-  await image.endThread(drain)
-  const ended = ["drained", `recover ${owner}`, "releases lost", `acknowledge ${owner}`]
+  const drain = {
+    pending: () => true,
+    drain: () => void calls.push("drain"),
+    terminated: () => void calls.push("written off"),
+  }
+  image.endThread()
+  const ended = [`recover ${owner}`, "releases lost", `acknowledge ${owner}`]
   expect(calls).toEqual(ended)
-  // The Worker's own stop repeats none of it.
+  // The Worker's own stop repeats none of it. Only then are the thread's missing messages lost.
   await image.terminate(true, undefined, () => {}, drain)
-  expect(calls).toEqual(ended.concat("terminate"))
+  expect(calls).toEqual(ended.concat("drain", "terminate", "written off"))
   pool.dispose()
 })

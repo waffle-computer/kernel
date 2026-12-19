@@ -6,7 +6,7 @@ import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
 import type { StopDrain, WorkerImage } from "../worker-image.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
-import { revokeMainAttachments } from "./main-revocation.js"
+import { processRuns, revokeMainAttachments } from "./main-revocation.js"
 import { keepWorker } from "./reuse.js"
 import { threadEndProven } from "./thread-end.js"
 import { ThreadWorkerState, type ThreadWorkerRecord, type WorkerCharge } from "./worker-record.js"
@@ -66,7 +66,7 @@ export function abortThreadImage(
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
     record.threadPark.abortUnposted()
     const terminated = worker.image.acquired
-      ? worker.image.terminate(true, undefined, () => {})
+      ? worker.image.terminate(true, undefined, () => {}, workerDrain(worker))
       : undefined
     // An alias never launched aborts with its admission: no Worker was given its memory. A
     // launched alias may be held by its Worker, so it settles on the Worker's exit proof.
@@ -82,7 +82,7 @@ export function abortThreadImage(
     worker.stopping ??= stopping.finally(() => workerLeft(main, worker))
     worker.stopping.catch((error) => host.images.report(error))
   } finally {
-    threadLeft(main, record)
+    threadLeft(host, main, record)
     if (!worker.stopping) workerLeft(main, worker)
   }
 }
@@ -230,16 +230,14 @@ export function stopThreadWorker(
 }
 
 /** Stop a Worker whose thread ended, or is ending, on its own proof. */
-async function stopEndedWorker(
-  { alias, charges, image }: ThreadWorkerRecord,
-  ending: Promise<void>,
-): Promise<void> {
+async function stopEndedWorker(worker: ThreadWorkerRecord, ending: Promise<void>): Promise<void> {
+  const { alias, charges, image } = worker
   let proven = false
   try {
     await alias.stop({
       idle: () => ending,
       terminate: async () => {
-        await image.terminate(true, undefined, () => {})
+        await image.terminate(true, undefined, () => {}, workerDrain(worker))
         proven = await exitProof(image)
         if (!proven) throw unprovenExit()
       },
@@ -270,7 +268,7 @@ async function stopRunningWorker(
           returned || main.replacing === true,
           undefined,
           () => host.images.signalStop(main.context.pid),
-          drain,
+          workerDrain(worker, drain),
         )
         if (record.ownerImage !== undefined)
           host.images.processOwnerImageStopSettled(record.ownerImage)
@@ -283,8 +281,25 @@ async function stopRunningWorker(
   } finally {
     settleCharges(worker.charges, proven)
     main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
-    threadLeft(main, record)
-    host.terminalOutputs.service(main.identity.rootPid)
+    threadLeft(host, main, record)
+  }
+}
+
+/**
+ * What the Worker's stop drains: the port of the thread it ends, and those of ended threads whose
+ * messages are still on their way.
+ */
+function workerDrain({ late }: ThreadWorkerRecord, thread?: StopDrain): StopDrain {
+  const drains = late.concat(thread ?? [])
+  return {
+    pending: () => drains.some(({ pending }) => pending()),
+    drain: () => {
+      const waits = drains.flatMap(({ drain }) => drain() ?? [])
+      return waits.length ? Promise.all(waits).then(() => {}) : undefined
+    },
+    terminated: () => {
+      for (const { terminated } of drains) terminated()
+    },
   }
 }
 
@@ -304,7 +319,11 @@ async function revokedDrain(
     (error) => host.images.report(error),
   )
   if (record.ownerImage === undefined) return undefined
-  return host.images.processOwnerImageDrain(record.ownerImage, () => retired)
+  return host.images.processOwnerImageDrain(
+    record.ownerImage,
+    () => retired,
+    () => processRuns(main),
+  )
 }
 
 /**
@@ -318,22 +337,24 @@ async function endThread(
 ): Promise<void> {
   const { charges, image } = record.worker
   try {
-    await image.endThread(await revokedDrain(host, main, record))
+    const drain = await revokedDrain(host, main, record)
+    image.endThread()
+    record.worker.late = record.worker.late.concat(drain ?? []).filter(({ pending }) => pending())
     const unmapped = record.sibling && (await host.filesystem.endLane!(record.sibling))
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {
     for (const charge of main.attachments?.end(record) ?? []) charges.push(charge)
-    threadLeft(main, record)
-    host.terminalOutputs.service(main.identity.rootPid)
+    threadLeft(host, main, record)
   }
 }
 
 /** The thread is over: its id and its place in the process are free. */
-function threadLeft(main: RuntimeChild, record: ThreadImageRecord): void {
+function threadLeft(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadImageRecord): void {
   main.sharedGuest?.threads.delete(record.tid)
   record.worker.thread = undefined
   record.output?.retire()
   record.started.resolve(false)
+  host.terminalOutputs.service(main.identity.rootPid)
 }
 
 /** The Worker is gone, or its exit can't be proven: its place on the page is free. */

@@ -257,6 +257,7 @@ function admitWorker(
     provesEnd: pool !== undefined,
     state: ThreadWorkerState.RUNNING,
     launch: 1,
+    late: [],
     charges: [],
     mappedBytes: 0,
     failed: false,
@@ -564,7 +565,7 @@ function siblingLane(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadI
   const filesystem = host.filesystem
   return {
     connect: () => {
-      if (!filesystem.connectSibling)
+      if (!filesystem.connectSibling || !filesystem.endLane)
         throw new ProcessError(ProcessErrno.AGAIN, "filesystem has no sibling lanes")
       const creator = creatorLane(main, record.creator)
       record.sibling = filesystem.connectSibling(

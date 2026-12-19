@@ -1,4 +1,5 @@
 import type { ProcessObservationSource } from "./observation.js"
+import type { KeptDownloads } from "./supervisor/kept-downloads.js"
 import type { SpawnFinalizer } from "./supervisor/spawn-finalizer.js"
 import type { ExecutableLeaseHandle, ResolvedExecutable } from "./registry.js"
 import type { ControlCells } from "./control.js"
@@ -103,6 +104,8 @@ export interface ProcessRecord {
   commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
+  /** Made by the first exec that is withdrawn while it waits for its program. */
+  keptDownloads?: KeptDownloads
   replacementCleanup?: Promise<void>
   /** The image one exec is staging to replace, until that exec begins or rolls back. */
   staging?: ProcessImage
@@ -157,6 +160,14 @@ export const ReplacementPhase = objectFreeze({
   CANCELLED: "cancelled",
 } as const)
 
+/** How far an exec's search for its program is. */
+export const ResolutionPhase = objectFreeze({
+  RUNNING: "running",
+  /** Its exec was withdrawn, but the next one waits for the same download. */
+  KEPT: "kept",
+  SETTLED: "settled",
+} as const)
+
 export interface ProcessReplacement {
   readonly caller?: ExecCaller
   /** The calling thread's CPU time, which the seal leaves to the new program. */
@@ -171,6 +182,15 @@ export interface ProcessReplacement {
   publish(): Promise<void>
   readonly descriptors: DescriptorTable
   state: { phase: (typeof ReplacementPhase)[keyof typeof ReplacementPhase] }
+  /** The caller withdrew the exec, so it can no longer be claimed. */
+  withdrawn(): boolean
+  /** Take the exec past the point where its caller can withdraw it. False if it did. */
+  claim(): boolean
+  resolution: (typeof ResolutionPhase)[keyof typeof ResolutionPhase]
+  /** The guest's call this exec is an attempt of. */
+  readonly call?: string
+  /** Let the resolution outlive this replacement. Returns its release, unless it has settled. */
+  keepDownload(): (() => void) | undefined
   install(successor: ProcessImage): boolean
   discard(): Promise<void>
   cancel(error?: unknown): Promise<void>

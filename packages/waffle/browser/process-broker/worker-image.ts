@@ -504,16 +504,14 @@ export class WorkerImage {
   /**
    * The image's thread ended for good while its Worker lives on: release now what only a thread can
    * hold, so nothing of it waits for the Worker's exit. Nothing is left running to leave a section.
+   * What the thread posted on its attachment port is only late, not lost, until the Worker stops.
    */
-  async endThread(attachments?: StopDrain): Promise<void> {
+  endThread(): void {
     if (this.#threadEnded) return
     const claim = this.#claim!
     const pipes = this.#pipes!
     closeStopAdmission(claim)
-    const draining = attachments?.drain()
-    if (draining) await draining
     this.#threadEnded = true
-    attachments?.terminated()
     this.releaseSections(claim, pipes)
     pipes.acknowledgeWorkerStopped(this.#reservationOwner)
   }
@@ -552,14 +550,14 @@ export class WorkerImage {
       // A Worker inside neither section is ended in this same turn.
       const inSection = running ? closeStopAdmission(claim) : undefined
       if (inSection !== undefined) await leaveStopSections(claim, inSection, this.#stopUnwindMs)
-      const draining = running ? attachments?.drain() : undefined
+      const draining = attachments?.drain()
       if (draining) await draining
       ended = this.endWorker(worker)
     } finally {
       group?.stopRequested(this.#stopped)
     }
     await ended
-    if (running) attachments?.terminated()
+    attachments?.terminated()
     worker.onmessage = null
     worker.onerror = null
     this.#worker = undefined
@@ -643,10 +641,12 @@ export class WorkerImage {
 
 /**
  * The image's attachment port around its Worker's terminate(), which in Firefox drops what
- * the Worker posted just before it. `drain` waits, bounded, for what the image counted, or
- * returns undefined when nothing is missing; `terminated` refuses what never arrived.
+ * the Worker posted just before it. `pending` tells whether something the image counted has yet to
+ * arrive. `drain` waits for that, bounded, or returns undefined when nothing is missing;
+ * `terminated` refuses what never arrived.
  */
 export interface StopDrain {
+  pending(): boolean
   drain(): Promise<void> | undefined
   terminated(): void
 }

@@ -5,7 +5,7 @@ const THREAD_END_WAIT_MS = 250
 
 /**
  * Whether `worker`'s thread ended within the limit, before anything else stopped the Worker. A miss
- * says nothing about the next thread: the bootstrap that reports a return always reports the end.
+ * says nothing about the next thread: Waffle's bootstrap reports the end once its last work settles.
  */
 export async function threadEndProven({
   ended,

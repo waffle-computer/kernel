@@ -67,9 +67,11 @@ Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot chang
 schedules its threads. The `sched_*` scheduler calls, `pthread_getschedparam`,
 `pthread_setschedparam` and `pthread_setschedprio` report that, accept a request for it, and refuse
 any other policy or priority with the error an unprivileged Linux thread gets. Linux would grant
-`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. `pthread_create`
-checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers declare these calls, so
-a program that defines its own static versions must remove them.
+`SCHED_BATCH`, `SCHED_IDLE` and `SCHED_RESET_ON_FORK`; here they fail with `EPERM`. The `sched_*`
+calls that take a process ID accept 0 and, with `waffle-process.o`, the caller's own process or
+thread ID. Another process's ID fails with `EPERM`, even to read its policy, which Linux allows.
+`pthread_create` checks the attributes' policy only with `PTHREAD_EXPLICIT_SCHED`. The headers
+declare these calls, so a program that defines its own static versions must remove them.
 
 - For [continuation fork](host-abi.md#continuation-fork), define
   `_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o` and prepare

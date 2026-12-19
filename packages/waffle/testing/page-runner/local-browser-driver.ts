@@ -68,6 +68,9 @@ export class LocalBrowserDriver implements Driver {
     // Give the browser a sibling, not another nested layer in its socket-path budget.
     await this.lifecycle.init(dirname(this.scratch))
     this.context = await this.createContext()
+    // Chromium holds the first request until it has read the new profile's cookie database, which can
+    // take seconds on a busy disk. Waiting here keeps that out of the first page's time limit.
+    await this.context.cookies()
     this.page = this.context.pages()[0] ?? (await this.context.newPage())
     this.pages.set("root", this.page)
     this.page.on("console", (message) => {
