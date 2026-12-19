@@ -1,6 +1,9 @@
 import { VfsEngine, TmpfsDriver, ROOT_CALLER } from "../vfs/index.js"
 import { PublicRootedHandle } from "../vfs/public/handles.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import { withPendingContent } from "../vfs/transport/pending-wait.js"
+import { RemoteObjectTable } from "../vfs/worker/remote-objects.js"
+import { RemoteObjectClient } from "../vfs/worker/remote-client.js"
 import { LazyPathEventType } from "../vfs/worker/protocol.js"
 import {
   OpenFlagBit,
@@ -37,6 +40,10 @@ function options(content = bytes, mode = 0o755) {
     size: BigInt(content.length),
     sha256: new Bun.CryptoHasher("sha256").update(content).digest("hex"),
   }
+}
+
+function neverSettles(): Promise<never> {
+  return new Promise(() => {})
 }
 
 function guest(fs: SharedFilesystem) {
@@ -106,7 +113,7 @@ for (const driver of ["tmpfs", "diskfs"]) {
       downloads.push(signal)
       calls++
       requested.resolve(file)
-      await new Promise<void>(() => {})
+      await neverSettles()
     })
     await root.createPending("tool", options())
     await root.link("tool", "alias")
@@ -259,7 +266,7 @@ for (const driver of ["tmpfs", "diskfs"]) {
     const requested = Promise.withResolvers<AbortSignal>()
     fs.servePending(async (_, signal) => {
       requested.resolve(signal)
-      await new Promise<void>(() => {})
+      await neverSettles()
     })
     await root.createPending("tool", options(bytes, 0o777))
     const file = await root.stat("tool")
@@ -288,7 +295,7 @@ for (const driver of ["tmpfs", "diskfs"]) {
         const requested = Promise.withResolvers<void>()
         const registration = fs.servePending(async () => {
           requested.resolve()
-          await new Promise<void>(() => {})
+          await neverSettles()
         })
         const opening = client.open(path, { access: "read" })
         await requested.promise
@@ -356,7 +363,7 @@ for (const driver of ["tmpfs", "diskfs"]) {
       fs.servePending(async (_, signal) => {
         calls++
         entered.resolve(signal)
-        await new Promise<void>(() => {})
+        await neverSettles()
       })
       const first = client.open(path, { access: "read" })
       const signal = await entered.promise
@@ -416,8 +423,7 @@ test("diskfs reopens a pending inode, then the same inode with all its bytes", a
   expect((await complete.root.readFile("tool")).bytes).toEqual(bytes)
 })
 
-async function volume(driver: TmpfsDriver | DiskfsDriver) {
-  const engine = new VfsEngine()
+async function volume(driver: TmpfsDriver | DiskfsDriver, engine = new VfsEngine()) {
   await engine.mount({ at: "/", driver })
   const root = new PublicRootedHandle(
     Symbol("owner"),
@@ -529,3 +535,58 @@ for (const fault of [
     expect((await after.readFile("tool")).bytes).toEqual(bytes)
   })
 }
+
+test("a pending lookup that finishes after a fill cannot start another download", async () => {
+  const engine = new VfsEngine()
+  const driver = new TmpfsDriver()
+  cleanup.push(() => driver.release())
+  const root = await volume(driver, engine)
+  await root.createPending("tool", options())
+  const file = await root.stat("tool")
+  let requests = 0
+  const registry = {
+    isEmpty: true,
+    epoch: 0,
+    match: () => undefined,
+    materialize: async () => {},
+    servePending: async () => {
+      requests++
+    },
+  }
+  let walks = 0
+  const read = async () => {
+    try {
+      return await root.readFile("tool")
+    } catch (error) {
+      // The second walk is subscribed. Complete the first reader's fill while
+      // this reader still has the pending result from that walk.
+      if (++walks === 2) await fill(root, file)
+      throw error
+    }
+  }
+  const result = await withPendingContent(engine, registry, undefined, Errno.EINTR, read)
+  expect(result.bytes).toEqual(bytes)
+  expect(requests).toBe(0)
+})
+
+test("a successful remote fill releases its stage and a refused fill leaves it usable", async () => {
+  const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), { formatIfEmpty: true })
+  cleanup.push(() => driver.release())
+  const table = new RemoteObjectTable()
+  const client = new RemoteObjectClient((id, method, args) => table.call(id, method, args))
+  const local = await volume(driver)
+  const root = client.revive(table.encode(local)) as RootedFilesystem
+  await root.createPending("tool", options())
+  const file = await root.stat("tool")
+  const content = await stage(root)
+  const handle = client.handleOf(content)
+  const wrong = { ...file, ino: file.ino + 1n }
+  await expect(root.fillPending(wrong, content, durable)).rejects.toMatchObject({
+    errno: Errno.ESTALE,
+  })
+  expect(table.get(handle)).toBeDefined()
+  await root.fillPending(file, content, durable)
+  expect((await root.readFile("tool")).bytes).toEqual(bytes)
+  await root.close()
+  expect(() => table.get(handle)).toThrow("Unknown or released kernel object")
+})

@@ -194,6 +194,7 @@ export interface RemoteObjectRef {
 
 /** Members of a kernel object whose results the page and the kernel Worker treat specially. */
 export const RemoteMethod = objectFreeze({
+  FILL_PENDING: "fillPending",
   WATCH: "watch",
   READDIR: "readdir",
   READ: "read",

@@ -3,18 +3,21 @@ import { DOWNLOAD_SHIFT, LaneCancel, WORD_CANCEL } from "./lane-layout.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 import type { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
-import { ContentPending } from "../shared/pending.js"
+import { ContentPending, pendingKey } from "../shared/pending.js"
 import type { PendingFile } from "../types.js"
 const unavailable = () => new VfsErrnoError(Errno.EIO, "Pending content unavailable")
 
 /** A waiter owns one page request across namespace changes. Rewalk on every change,
  * including a rename, truncation or fill by somebody other than the handler. */
 class PendingWait {
-  private change = Promise.withResolvers<void>()
+  private change?: ReturnType<typeof Promise.withResolvers<void>>
   private controller: AbortController | undefined
-  private file: string | undefined
+  private key: string | undefined
   private failure: Error | undefined
-  private readonly wake = () => this.change.resolve()
+  private readonly wake = () => {
+    this.change?.resolve()
+    this.change = undefined
+  }
 
   constructor(
     private readonly engine: VfsEngine,
@@ -42,27 +45,28 @@ class PendingWait {
     for (;;) {
       if (signal?.aborted) throw new VfsErrnoError(this.cancelErrno, "Download interrupted")
       const failure = this.failure
-      this.change = Promise.withResolvers<void>()
+      const change = Promise.withResolvers<void>()
+      this.change = change
       try {
         return await attempt()
       } catch (error) {
         if (!(error instanceof ContentPending)) throw error
-        await this.wait(error.file, failure)
+        // A fill, replacement or cancellation may have won while the lookup returned.
+        if (!this.change) continue
+        const key = pendingKey(error.file)
+        if (key !== this.key) this.request(error.file, key)
+        if (failure && this.failure === failure) throw failure
+        await change.promise
       }
     }
   }
-  private wait(file: PendingFile, failure: Error | undefined): Promise<void> {
-    if (file.version.file !== this.file) this.request(file)
-    if (failure && this.failure === failure) throw failure
-    return this.change.promise
-  }
 
-  private request(file: PendingFile): void {
+  private request(file: PendingFile, key: string): void {
     if (!this.registry.servePending) throw unavailable()
     this.controller?.abort()
     const controller = new AbortController()
     this.controller = controller
-    this.file = file.version.file
+    this.key = key
     this.failure = undefined
     const complete = (error?: unknown) => {
       if (controller.signal.aborted) return

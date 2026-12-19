@@ -24,7 +24,7 @@ const REMOTE_METHODS = new Set([
   "chmod",
   "setTimes",
   "createPending",
-  "fillPending",
+  RemoteMethod.FILL_PENDING,
   "stageFile",
   "stageTree",
   "replaceFile",
@@ -165,6 +165,11 @@ export class RemoteObjectTable {
       throw error
     }
     if (RELEASING_METHODS.has(method) || isFinishedStep(method, result)) this.release(handle)
+    // A successful fill consumes the stage argument. A failed fill leaves it available for retry.
+    if (method === RemoteMethod.FILL_PENDING) {
+      const [, stage] = args
+      this.release((stage as RemoteHandleArg).remoteHandle)
+    }
     if (readInto) return { kind: RemoteValueKind.READ, bytes: readInto.subarray(0, Number(result)) }
     const encoded = this.encode(result)
     if (method === RemoteMethod.WATCH && encoded.kind === RemoteValueKind.REMOTE) {
