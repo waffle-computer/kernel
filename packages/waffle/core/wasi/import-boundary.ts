@@ -12,11 +12,14 @@ import type { DescriptorTable } from "../descriptors.js"
 import type { WasiOptions } from "./constants.js"
 import { importFailureErrno } from "./import-failure.js"
 
+/** The module of a memory group's shared memory and futex calls. */
+const RUNTIME_SHM_MODULE = "runtime_shm"
+
 /** The modules whose imports are system calls. A handler that is due runs before one returns. */
 const SYSTEM_CALL_MODULES: ReadonlySet<string> = new Set([
   WasmImportModule.RuntimeProc,
   WasmImportModule.RuntimeNet,
-  WasmImportModule.RuntimeShm,
+  RUNTIME_SHM_MODULE,
 ])
 
 /** `runtime_proc` imports that decide for themselves whether a handler runs before they return. */
