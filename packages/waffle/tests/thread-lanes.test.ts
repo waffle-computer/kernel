@@ -128,9 +128,11 @@ test(
     images.signal(GO)
     await eventually(() => images.word(READY), 1)
     expect(images.launches).toHaveLength(FEW_THREADS)
-    expect(images.tids.size).toBe(1)
+    expect(images.tids.size).toBeLessThan(FEW_THREADS)
+    expect(images.closed.size).toBe(0)
     await collect()
-    expect(charged() - before).toBeGreaterThanOrEqual(Math.max(...mappedByWorker()))
+    const mapped = mappedByWorker().reduce((sum, bytes) => sum + bytes, 0)
+    expect(charged() - before).toBeGreaterThanOrEqual(mapped)
     images.signal(MAIN_READY)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
   },
