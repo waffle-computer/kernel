@@ -978,7 +978,7 @@ export class PagePresence implements WorkspacePresence {
 
   private storage(change: StorageChange, loss: OwnerLoss | undefined): void {
     if (change === StorageChange.Abandoned) {
-      if (this.attempt) this.attempt.abandoned = true
+      if (this.attempt?.launched) this.attempt.abandoned = true
       return
     }
     const leadership = this.leadership

@@ -4,6 +4,7 @@ import { PresenceRole, PresenceWait } from "../workspaces.js"
 import { PageSignal, StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import {
+  FakeRuntime,
   follows,
   leads,
   PresenceWorld,
@@ -47,6 +48,24 @@ test("a hidden join waits before the start callback and releases only one visibl
   page.page.emit(PageSignal.Visible)
   await leads(page)
   expect(starts(page)).toBe(1)
+})
+
+test("a predecessor abandoned on pagehide cannot restart a failed successor", async () => {
+  const old = memoryRuntime()
+  const page = origin().open("waiting")
+  const opening = new FakeRuntime(page, StorageParkPolicy.Hidden)
+  cleanup.push(() => opening.dispose())
+  const failure = new Error("successor failed")
+  page.failStart = failure
+  await waiting(page)
+  // A persisted pagehide/pageshow pair with no visibilitychange leaves the same turn waiting.
+  page.page.emit(PageSignal.Stashed, PageSignal.Restored)
+  await opening.dispose()
+  expect(page.startSignals).toHaveLength(0)
+  await old.dispose()
+  await until(() => page.role === PresenceRole.Ended, "failed successor to end presence")
+  expect(page.presence.state.error).toBe(failure)
+  expect(page.startSignals).toHaveLength(1)
 })
 
 const orders = [
