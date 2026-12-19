@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-A rejected process launch now releases the terminal references it inherited. Previously, a closed terminal could keep a PTY slot occupied and cause later opens to fail with `ENOSPC`.
+When the process owner refuses a launch during registration, it now releases the terminal references transferred for that launch. Previously, a closed terminal could keep a PTY slot occupied and cause later opens to fail with `ENOSPC`.
