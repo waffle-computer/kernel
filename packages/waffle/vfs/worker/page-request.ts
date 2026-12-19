@@ -28,14 +28,22 @@ export class PageRequests {
 
   constructor(private readonly emit: () => KernelEventSink | undefined) {}
 
-  /** Pipe, FIFO and cell relays use undefined for a refusal. Only lease requests propagate errors. */
+  /** For a FIFO pipe or a cell, where a page that fails and one that refuses mean the same. */
   ask<T>(message: (request: number) => KernelWorkerNotification): Promise<T | undefined> {
     return this.request<T>(message).catch(() => undefined)
   }
 
-  /** Like `ask`, but propagates decoded page errors (`VfsErrnoError` / `VfsError`) instead of returning `undefined`. */
-  askOrThrow<T>(message: (request: number) => KernelWorkerNotification): Promise<T | undefined> {
-    return this.request<T>(message)
+  /**
+   * Like `ask`, but rejects with the decoded page error (`VfsErrnoError` / `VfsError`), or with
+   * `EIO` when there is no page to ask or it stopped first. `undefined` is then the page's answer.
+   */
+  async askOrThrow<T>(
+    message: (request: number) => KernelWorkerNotification,
+  ): Promise<T | undefined> {
+    const value = await this.request<T>(message)
+    if (value === undefined && (this.stopped || !this.emit()))
+      throw new VfsErrnoError(Errno.EIO, "The page stopped before it answered")
+    return value
   }
 
   /**
