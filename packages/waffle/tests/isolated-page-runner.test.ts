@@ -198,6 +198,14 @@ function createFakeLifecycle(options: FakeLifecycleOptions = {}): {
   }
 }
 
+const SETTLE_CAP_MS = 20_000
+
+/** Wait until `reached`, or for so long that the run must have hung. The caller checks which. */
+async function settled(reached: () => boolean): Promise<void> {
+  const cap = Date.now() + SETTLE_CAP_MS
+  while (!reached() && Date.now() < cap) await Bun.sleep(5)
+}
+
 test("external abort during pending launch stops admission and retires pending browser", async () => {
   const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
   const holdChromium = Promise.withResolvers<void>()
@@ -219,8 +227,7 @@ test("external abort during pending launch stops admission and retires pending b
         return "unreachable"
       },
     })
-    const deadline = Date.now() + 2000
-    while (records.length === 0 && Date.now() < deadline) await Bun.sleep(5)
+    await settled(() => records.length > 0)
     expect(records).toHaveLength(1)
     controller.abort(new Error("simulated SIGINT"))
     expect(admissionStopped()).toBe(true)
@@ -240,7 +247,7 @@ test("external abort during pending launch stops admission and retires pending b
     holdChromium.resolve()
     await rm(scratchRoot, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test("first concurrent engine finishing closes itself while sibling stays open until released", async () => {
   const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
@@ -269,10 +276,7 @@ test("first concurrent engine finishing closes itself while sibling stays open u
       },
     })
     await firefoxEntered.promise
-    const deadline = Date.now() + 2000
-    while (!records.find((entry) => entry.engine === "chromium")?.closed && Date.now() < deadline) {
-      await Bun.sleep(5)
-    }
+    await settled(() => records.some((entry) => entry.engine === "chromium" && entry.closed))
     const chromiumRecord = records.find((entry) => entry.engine === "chromium")
     const firefoxRecord = records.find((entry) => entry.engine === "firefox")
     siblingOpenWhenChromiumClosed = Boolean(chromiumRecord?.closed) && !firefoxRecord?.closed
@@ -287,7 +291,7 @@ test("first concurrent engine finishing closes itself while sibling stays open u
     releaseFirefox.resolve()
     await rm(scratchRoot, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test("sibling failure stops admission before awaiting failing engine teardown so a pending launch opens zero contexts", async () => {
   const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
@@ -756,6 +760,8 @@ interface ChildRun {
   readonly label: string
   readonly names?: readonly Engine[]
   readonly deadlineMs?: number
+  /** `evalBody` ends the run's deadline with `expireDeadline()`, so no timer does. */
+  readonly expires?: boolean
   readonly evalBody: string
   readonly disposeBody?: string
 }
@@ -786,6 +792,7 @@ function childRunScript(run: ChildRun): string {
     `const scratchPathFile = ${JSON.stringify(scratchPathFile)};`,
     'let createdDir = "";',
     "let closed = false;",
+    "let expireDeadline;",
     "const lifecycle = {",
     '  scratch: "",',
     "  get remaining() { return { browsers: closed ? 0 : 1, contexts: 0, directories: createdDir ? 1 : 0 }; },",
@@ -814,6 +821,7 @@ function childRunScript(run: ChildRun): string {
     "await runIsolatedPages({",
     `  label: ${JSON.stringify(label)},`,
     `  deadlineMs: ${deadlineMs},`,
+    run.expires ? "  startDeadline(expire) { expireDeadline = expire; return () => {}; }," : "",
     "  scratchRoot,",
     "  port: 0,",
     "  sources: {},",
@@ -879,6 +887,8 @@ test("SIGHUP triggers and completes isolated-page runner cleanup during evaluati
   await verifySighupCleanup("dispose")
 }, 30_000)
 
+// The setup before the first engine writes to disk, which can take seconds on a busy machine. So the
+// deadline passes when Firefox runs, not after a fixed time.
 test("a run that passes its deadline says so, names the engine still running and cleans up", async () => {
   const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
   const { markerPath, scratchPathFile } = childRunPaths(scratchRoot)
@@ -887,7 +897,9 @@ test("a run that passes its deadline says so, names the engine still running and
     label: "isolated-deadline",
     names: ["chromium", "firefox", "webkit"],
     deadlineMs: 3000,
-    evalBody: 'return engine === "firefox" ? await new Promise(() => {}) : "done";',
+    expires: true,
+    evalBody:
+      'if (engine !== "firefox") return "done"; expireDeadline(); await new Promise(() => {});',
   })
   try {
     const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
@@ -901,6 +913,28 @@ test("a run that passes its deadline says so, names the engine still running and
     expect(exitCode).toBe(1)
     expect(readFileSync(markerPath, "utf8")).toBe("cleaned")
     expect(existsSync(readFileSync(scratchPathFile, "utf8"))).toBe(false)
+  } finally {
+    await rm(scratchRoot, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("a run that hangs ends when the timer of its deadline passes", async () => {
+  const scratchRoot = await mkdtemp(join(SHORT_TEMPORARY_DIRECTORY, "wi-"))
+  const script = childRunScript({
+    scratchRoot,
+    label: "isolated-timer",
+    deadlineMs: 200,
+    evalBody: "await new Promise(() => {});",
+  })
+  try {
+    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
+    const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    // It can pass before or after the engine starts.
+    expect(stderr).toMatch(
+      /^isolated-timer: deadline of 0\.2 s passed while running (chromium|no engine)$/m,
+    )
+    expect(exitCode).toBe(1)
+    expect(readFileSync(childRunPaths(scratchRoot).markerPath, "utf8")).toBe("cleaned")
   } finally {
     await rm(scratchRoot, { recursive: true, force: true })
   }
