@@ -748,6 +748,10 @@ Job control on controlling terminals follows POSIX semantics:
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
   ignored or blocked).
+- Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
+  exits, the former foreground group gets both signals. Acquiring another controlling terminal
+  clears the saved group. If the leader exits with a PTY still attached, its foreground group
+  gets `SIGHUP`. A newly orphaned stopped group also gets `SIGCONT`.
 - A process group becomes newly orphaned when its last member whose parent lives in a different
   process group of the same session exits or leaves the group. If the newly orphaned group contains
   at least one stopped logical process, the process owner sends `SIGHUP` followed by `SIGCONT` to
@@ -1703,8 +1707,15 @@ in the row's `jobStopAck`.
   logical stop, advances `jobStop` to the next even token, wakes all parked workers, and publishes
   an unconsumed `CONTINUED` event if the process had completed a stop (while also delivering
   `SIGCONT` to a registered handler if caught and unblocked).
-- `SIGKILL` (and fatal unblocked signals on continue or teardown) always wins over a parked stop:
-  workers exit the stop park immediately once a fatal outcome is selected.
+- During a logical stop, `SIGKILL` ends the process immediately. Other fatal defaults stay pending,
+  including signals sent to the process group and timer expiries. The owner applies pending
+  defaults before releasing the parked workers on `SIGCONT`. A signal every thread blocks stays
+  pending. Ignored signals are discarded at send unless blocked. A stop signal discards pending
+  `SIGCONT`, and even a blocked or ignored `SIGCONT` resumes the process.
+- A caught signal and a fatal default can both be pending at continue. On Linux, a handler
+  selected first can run before termination if its `sa_mask` blocks the fatal signal. In
+  Waffle only libc knows that mask. The process owner applies the fatal default before any
+  handler can run.
 
 `runtime_proc.kill(pid, 0)` and `runtime_proc.kill_job(job, 0)` perform the POSIX
 null-signal probe on execution handles and job IDs: they validate the signal number
@@ -1807,8 +1818,12 @@ outside a send (a timer expiry, a child's exit, or a terminal job-control signal
 chosen thread. A process-directed signal whose disposition ignores it, or whose default does, is
 discarded as soon as any thread leaves it unblocked, so a handler installed later never sees it.
 While every thread blocks it, it stays pending. A thread that waits for such a signal in
-`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises. Signals
-that become deliverable together act lowest first, and a stop holds the rest back until `SIGCONT`.
+`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises.
+When resuming a stopped process or routing shared defaults to secondary threads, the owner
+takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
+signals. Within each set the lowest number goes first. A stop holds the rest back until
+`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
+signal number still wins.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
