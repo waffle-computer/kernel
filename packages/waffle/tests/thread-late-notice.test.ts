@@ -20,6 +20,7 @@ import {
   PATHS,
   PIPE,
   READ_BUFFER,
+  READY,
   ROOT_FD,
   SiblingGuests,
   spawnThread,
