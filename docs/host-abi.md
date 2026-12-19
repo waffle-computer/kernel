@@ -2059,7 +2059,7 @@ Every `catch` in the code that a guest Worker loads has to let the overflow out,
 `rethrowStackExhaustion` as its first line. `tests/overflow-catches.test.ts` reads each of them and
 fails for one that could turn the error into an errno, collect it or drop it. A `catch` that may
 keep it, for example one that runs only after the guest has left, needs an entry with the reason in
-`tooling/overflow-waivers.ts`.
+`tests/overflow-catches/waivers.ts`.
 
 ### Kernel-internal waits are killable only
 

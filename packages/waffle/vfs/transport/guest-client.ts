@@ -4,7 +4,6 @@ import {
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
-  isStackExhaustion,
   workerWrites,
 } from "../../proc/intrinsics/core.js"
 import {
@@ -23,6 +22,7 @@ import {
 import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
+import { LaneUse } from "./lane-use.js"
 import { dupSlot } from "./slot-description.js"
 import { storeGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
@@ -166,6 +166,7 @@ export class VfsGuestClient {
   private readonly onRequest: (opcode: number) => void
   /** The lane's release section, marked on its image's bootstrap claim word. */
   private readonly releases: LaneReleaseSection
+  private readonly use: LaneUse
   private readonly attachGeneration: number
   private attachReady: boolean
   private cancelAttachWait: (() => void) | undefined
@@ -177,17 +178,9 @@ export class VfsGuestClient {
   private ownerLost = false
   private caller: CallerContext
   private callerGeneration = 1
-  private nextIncarnation = 1
-  private activeIncarnation = 0
   /** The guest call the lane's requests belong to and the WASI rights they run under. */
   private readonly calls: CallScope
   private activePinDescId = 0
-  private inFlight = false
-  /**
-   * The stack overflow that cut off a request, or the releases of its reply. The guest ends. Its
-   * lane stays in flight until then, because the kernel may still be working on the request.
-   */
-  private cutOff: unknown
   private readonly statCache: GuestStatCache
 
   constructor(options: GuestClientOptions) {
@@ -207,6 +200,7 @@ export class VfsGuestClient {
     this.beforeWriteFrame = options.beforeWriteFrame ?? ignoreEvent
     this.onRequest = options.onRequest ?? ignoreEvent
     this.releases = new LaneReleaseSection(options.bootstrapClaim, options.onReleasesClaimed)
+    this.use = new LaneUse(this.releases)
     this.ownerEpoch = options.ownerEpoch
     this.attachGeneration =
       (options.attachGeneration ?? atomicsLoad(this.view.ctrl, WORD_TARGET_GENERATION)) | 0
@@ -364,34 +358,13 @@ export class VfsGuestClient {
     this.replyWake?.()
   }
 
-  /**
-   * The releases the last reply handed this lane have run (or never will): leave the image's
-   * release section, so a stop waiting on it ends the Worker.
-   */
-  private releasesRan(): void {
-    this.releases.end()
-  }
-
-  /**
-   * Make the releases that the last reply handed this lane, then leave the release section. A stack
-   * overflow leaves it open, so the stop of the image reports them as lost.
-   */
+  /** Make the releases that the last reply handed this lane. */
   runReleases<T>(run: () => T): T {
-    let result: T
-    try {
-      result = run()
-    } catch (error) {
-      this.cutOff = error
-      this.inFlight = true
-      if (!this.keepsCutOff(error)) this.releasesRan()
-      throw error
-    }
-    this.releasesRan()
-    return result
+    return this.use.runReleases(run)
   }
 
   close(): void {
-    if (this.cutOff === undefined) this.releasesRan()
+    this.use.close()
     this.unpinSlot()
     this.statCache.clear()
     this.ownerLost = true
@@ -1106,26 +1079,9 @@ export class VfsGuestClient {
   // ---- Exclusive Lane Lock & Protocol Helpers ----
 
   private acquireLane(): number {
-    if (this.inFlight)
-      throw this.cutOff ?? new VfsErrnoError(Errno.EBUSY, "VFS lane already has an active request")
-    // Releases a caller left unrun are gone by the next request; never hold a stop on them.
-    this.releasesRan()
+    this.use.assertFree()
     this.assertOwnerLive()
-    this.inFlight = true
-    const inc = this.nextIncarnation++
-    this.activeIncarnation = inc
-    return inc
-  }
-
-  /**
-   * Free the lane after `error`, the current `cutOff`, unless it is a stack overflow. The caller
-   * records it first: this check may find no stack left either, and then the lane stays cut off.
-   */
-  private keepsCutOff(error: unknown): boolean {
-    if (isStackExhaustion(error)) return true
-    this.cutOff = undefined
-    this.inFlight = false
-    return false
+    return this.use.begin()
   }
 
   private withLaneSync<T>(fn: (inc: number) => T, control?: SyncWaitControl): T {
@@ -1133,11 +1089,11 @@ export class VfsGuestClient {
     try {
       this.waitForAttachSync(control)
       const result = fn(inc)
-      this.inFlight = false
+      this.use.end()
       return result
     } catch (error) {
-      this.cutOff = error
-      this.keepsCutOff(error)
+      this.use.cutOff = error
+      this.use.keepsCutOff(error)
       throw error
     } finally {
       // Framed transfers can drain their lane while a copy is in progress.
@@ -1156,7 +1112,7 @@ export class VfsGuestClient {
     } finally {
       this.cancelAttachWait = undefined
       this.attachCancelled = false
-      this.inFlight = false
+      this.use.end()
     }
   }
 

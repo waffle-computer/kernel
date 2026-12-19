@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises"
 import { relative, resolve } from "node:path"
 import ast from "typescript-api"
-import { waivedCatches, type WaivedCatch } from "./overflow-waivers.ts"
+import { waivedCatches, type WaivedCatch } from "./waivers.ts"
 
 export interface OverflowCatch {
   readonly file: string
@@ -306,10 +306,10 @@ export function catchesKeepingOverflow(sources: readonly ast.SourceFile[]): Over
   return found
 }
 
-const root = resolve(import.meta.dir, "..")
+const root = resolve(import.meta.dir, "../..")
 
 /** The runtime's own modules that a guest Worker can load, without what only types name. */
-export async function guestWorkerModules(): Promise<string[]> {
+async function guestWorkerModules(): Promise<string[]> {
   const built = await Bun.build({
     entrypoints: [resolve(root, "browser/preview1-worker.ts")],
     target: "browser",

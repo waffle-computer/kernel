@@ -4,7 +4,7 @@ import {
   guestWorkerSources,
   parseSource,
   reportOverflowCatches,
-} from "../tooling/overflow-catches.ts"
+} from "./overflow-catches/scan.ts"
 import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 
 // No `catch` in a guest Worker may keep a stack overflow, or the guest would run on after it.
