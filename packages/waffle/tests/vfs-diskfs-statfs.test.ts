@@ -22,7 +22,15 @@ const KEEP_TAILS = { minTailTruncateBlocks: Number(CAP) }
 const cleanup: (() => Promise<void>)[] = []
 
 afterEach(async () => {
-  while (cleanup.length) await cleanup.pop()!()
+  const errors: unknown[] = []
+  while (cleanup.length) {
+    try {
+      await cleanup.pop()!()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, "Diskfs statistics cleanup failed")
 })
 
 async function mount(disk = new FaultingMemoryDisk(), maxBlocks = CAP) {
@@ -303,7 +311,7 @@ class ObservedDisk extends FaultingMemoryDisk {
   }
 }
 
-test("only the path walk needs disk reads, and repeated polls leave dirty work alone", async () => {
+test("only the path walk needs extent reads, and repeated polls leave dirty work alone", async () => {
   const memory = new ObservedDisk()
   const { root, driver } = await mount(memory)
   await write(root, 8)
