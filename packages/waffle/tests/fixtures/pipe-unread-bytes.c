@@ -1,6 +1,7 @@
 // FIONREAD gives the unread bytes of a pipe or FIFO on both of its ends, and a terminal's on the
 // side that reads them. The first thread, another thread and a child process all get the same count.
-// Each line has the counts of the read end and the write end, or of the one that is still open.
+// Each line has the counts of the read end and the write end, or of the one that is still open. "all"
+// is as many bytes as the pipe holds.
 // The same program runs on Linux; both print pipe-unread-bytes.expected.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -16,6 +17,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include "pipe-bytes.h"
 
 #define CHECK(expression)                                                        \
   do {                                                                           \
@@ -25,7 +27,7 @@
     }                                                                            \
   } while (0)
 
-enum { PIPE_BYTES = 65536, CLOSED = -1, ARRIVAL_CHECKS = 10000 };
+enum { CLOSED = -1, ARRIVAL_CHECKS = 10000 };
 
 struct ends {
   int read;
@@ -48,10 +50,17 @@ static void arrive(const struct ends *ends, int count) {
   for (int i = 0; i < ARRIVAL_CHECKS && unread(ends->read) != count; i++) usleep(1000);
 }
 
+static void show_end(int fd) {
+  if (fd == CLOSED) return;
+  int count = unread(fd);
+  if (count > 0 && count == pipe_bytes(fd)) printf(" all");
+  else printf(" %d", count);
+}
+
 static void show(const char *asker, const struct ends *ends) {
   printf("%s", asker);
-  if (ends->read != CLOSED) printf(" %d", unread(ends->read));
-  if (ends->write != CLOSED) printf(" %d", unread(ends->write));
+  show_end(ends->read);
+  show_end(ends->write);
 }
 
 static void *show_from_thread(void *ends) {
@@ -104,9 +113,10 @@ static void write_and_read(struct ends *ends) {
 }
 
 static void fill(struct ends *ends) {
-  put(ends, PIPE_BYTES);
+  const int capacity = checked_pipe_bytes(ends->write);
+  put(ends, capacity);
   ask("full", ends);
-  for (int left = PIPE_BYTES; left > 0;) {
+  for (int left = capacity; left > 0;) {
     ssize_t got = read(ends->read, bytes, left);
     CHECK(got > 0);
     left -= got;
@@ -204,13 +214,13 @@ int main(int argc, char **argv) {
     show(", child", &ends);
     return 0;
   }
-  const char *path = "/tmp/pipe-unread-bytes";
+  const char *path = "pipe-unread-bytes.fifo";
   unlink(path);
   CHECK(mkfifo(path, 0600) == 0);
   exercise("pipe", open_pipe(false), open_pipe(false));
   exercise("pipe shared with children", open_pipe(true), open_pipe(true));
   struct ends fifo = open_fifo(path, false);
-  const char *second = "/tmp/pipe-unread-bytes-2";
+  const char *second = "pipe-unread-bytes-2.fifo";
   unlink(second);
   CHECK(mkfifo(second, 0600) == 0);
   exercise("FIFO", fifo, open_fifo(second, false));
