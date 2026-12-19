@@ -20,6 +20,7 @@ import {
 import { createThreadRuntime } from "../threads-runtime-host.js"
 import { ThreadImageWorkers } from "../threads-runtime-images.js"
 import { deadline, until } from "../threads-runtime-regression-controls.js"
+import { REQUESTING } from "./refused-request.js"
 
 // Guests that swallow everything an import throws, in Bun or a browser page. Their memory is
 // shared, so the page sees a guest that ran on even when no import of it answers any more.
@@ -86,7 +87,7 @@ const nestedDispatch = when(
 export interface SwallowingGuest {
   readonly name: string
   readonly source: Uint8Array<ArrayBuffer>
-  /** Sent once the guest blocks. */
+  /** Sent once the guest blocks or makes its kernel request. */
   readonly send?: number
   readonly exit: { readonly kind: string; readonly code: number }
 }
@@ -108,7 +109,7 @@ export const signaledThreadChdir: SwallowingGuest = {
   source: guestModule({
     imports,
     initial: i32(0).concat(call(Import.SPAWN), DROP, wait32(PARKED)),
-    secondary: swallow(signal(READY).concat(i32(ROOT), call(Import.CHDIR), DROP)).concat(runOn),
+    secondary: swallow(i32(ROOT).concat(call(Import.CHDIR), DROP)).concat(runOn),
   }),
   send: Signal.SIGTERM,
   exit: { kind: "signaled", code: Signal.SIGTERM },
@@ -196,20 +197,24 @@ function holdStops(images: ThreadImageWorkers): () => Promise<void> {
   }
 }
 
-/** Run `guest` in `preview1` Workers; `local` runs load the Worker sources directly. */
-export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean, preview1?: URL) {
+/**
+ * Run `guest` in Workers; `local` runs load the Worker sources directly. `refused` is the entry of
+ * Workers whose kernel requests are refused, and the signal is sent once the guest makes one.
+ */
+export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean, refused?: URL) {
   const images = new ThreadImageWorkers()
   const restore = images.install()
-  const stopped = preview1 ? holdStops(images) : undefined
+  const stopped = refused ? holdStops(images) : undefined
+  const ready = refused ? REQUESTING : READY
   const errors: string[] = []
-  const runtime = createThreadRuntime(local, errors, undefined, preview1)
+  const runtime = createThreadRuntime(local, errors, undefined, refused)
   try {
     const programs = [{ path: PATH, source: async () => guest.source }]
     await installPrograms(runtime, [defineProgramPackage({ name: "swallows", programs })])
     // Nothing ever arrives on stdin: a read waits until something ends the guest.
     const command = runtime.spawn(PATH, [], { stdin: new ReadableStream<Uint8Array>() })
     if (guest.send !== undefined) {
-      await until(() => images.memories.size === 1 && images.word(READY) === 1, "a blocking guest")
+      await until(() => images.memories.size === 1 && images.word(ready) === 1, "a blocking guest")
       await command.signal(guest.send)
     }
     const { exit: ended, stderr } = await deadline(command.result, "the guest did not end")
