@@ -40,6 +40,7 @@ import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
 import { DrivenPage } from "./driven-page.js"
 import { FakeLocks } from "./fake-locks.js"
+import { PresenceInbox } from "./presence-inbox.js"
 
 export const WORKSPACE = "presence-ws"
 
@@ -197,6 +198,7 @@ export class PresenceWorld {
 
 /** One page: its lifecycle, its presence, and every runtime it started. */
 export class TestPage {
+  readonly inbox = new PresenceInbox()
   readonly page: DrivenPage
   readonly lifecycle: PageLifecycle
   /** The lock manager this page got when it opened. */
@@ -217,6 +219,8 @@ export class TestPage {
   afterReady: Promise<void> | undefined
   /** A parked runtime's reattach waits until this settles. */
   beforeReattach: Promise<void> | undefined
+  /** A storage check waits for this before it reads the volume's identity. */
+  beforeCheck: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
   slowAbort: Promise<void> | undefined
   /**
@@ -259,7 +263,7 @@ export class TestPage {
     this.presence = new PagePresence(
       WORKSPACE,
       { start: (startup) => this.start(startup) },
-      this.host,
+      this.inbox.observe(WORKSPACE, this.host),
     )
     this.presence.onChange = (state) => this.states.push(state)
   }
@@ -441,6 +445,7 @@ export class FakeRuntime implements LeaderRuntime {
 
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
+    if (this.page.beforeCheck) await this.page.beforeCheck
     if (!this.handles) return
     if (this.storage === this.page.world.storage && !this.wiped) return
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
@@ -547,20 +552,11 @@ export async function follows(page: TestPage, leader: TestPage, capMs?: number):
 
 /** Waits until `page` follows `leader` and heard that the leader's storage is still its own. */
 export async function followsIntact(page: TestPage, leader: TestPage): Promise<void> {
-  await follows(page, leader)
-  const { posted } = page.world.channels
-  const asked = posted.findLastIndex(
-    ({ page: from, message }) => from === page.name && message.kind === PresenceMessageKind.Probe,
+  await until(
+    () =>
+      page.presence.state.leaderId === leader.name && page.inbox.followsIntact(page.presence.state),
+    `${page.name} follows ${leader.name} and heard its storage is intact`,
   )
-  const confirmed = () =>
-    posted
-      .slice(asked)
-      .some(
-        ({ page: from, message }) =>
-          from === leader.name && message.kind === PresenceMessageKind.Intact,
-      )
-  await until(confirmed, `${leader.name} says its storage is intact`)
-  for (let turn = 0; turn < 10; turn++) await Bun.sleep(1)
 }
 
 /** The runtimes `page` started, aborted ones included. */
