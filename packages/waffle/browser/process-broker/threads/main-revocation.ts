@@ -31,9 +31,9 @@ export function lostImageReleases(host: ImageHost, child: RuntimeChild, tid: num
   )
 }
 
-/** Whether a shared guest epoch has live thread images or a spare-pool membership to stop. */
+/** Whether a shared guest epoch has thread Workers or a spare-pool membership to stop. */
 export function hasThreadStops(shared: SharedGuestImages | undefined): boolean {
-  return shared !== undefined && (shared.threads.size > 0 || shared.releaseSpare !== undefined)
+  return shared !== undefined && (shared.workers.size > 0 || shared.releaseSpare !== undefined)
 }
 
 /**

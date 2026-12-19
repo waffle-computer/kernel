@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1Executor, resolvePreview1Executor } from "./worker/preview1.js"
+import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -11,6 +11,7 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
+import { reportThreadEnded, settleThread } from "./worker/thread-end.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -234,19 +235,6 @@ export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<
   return bootstrap(request, await preview1BootstrapExecutor(request))
 }
 
-async function preview1BootstrapExecutor(request: RuntimeWorkerRequest): Promise<WorkerExecutor> {
-  try {
-    return await resolvePreview1Executor(request)
-  } catch (error) {
-    return {
-      ...preview1Executor,
-      setup() {
-        throw error
-      },
-    }
-  }
-}
-
 /** Internal entry point for the broker envelope. Executor requests never contain the binding. */
 export async function bootstrapObservedPreview1(
   envelope: ObservedPreview1Bootstrap,
@@ -281,6 +269,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
+  if (req.threadEntry) await reportThreadEnded(req.threadEntry.launch, hooks.postToHost)
 }
 function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
   return Boolean(
@@ -318,6 +307,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // The relays load beside the rest of bootstrap and install before the first adoption.
   const relays = loadRelays(fs, threaded)
   relays.catch(() => {})
+  const background: (Promise<unknown> | undefined)[] = [lifetimeReady, relays]
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
     req.notifications,
     fs,
@@ -716,6 +706,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(() => fs.dispose())
     postToHost({
       type: WorkerMessageType.THREAD_RETURNED,
+      launch: req.threadEntry!.launch,
       ...("error" in result ? { error: describeWorkerError(result.error) } : {}),
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
@@ -972,6 +963,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     graphics = await prepareGraphics(req, () => boundMemory, checkActive)
     const processModules = requestedProcessModules(req, loads.loadProcessClient)
     const supervisedWaits = loadSupervisedWaits(req)
+    background.push(processModules?.client, processModules?.host, supervisedWaits)
     const runtime = processModules ? await processModules.client : null
     const setup = () => {
       startStep(memorySampler, "runtime-loaded")
@@ -1567,6 +1559,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   } finally {
     try {
       await pendingFinish
+      await settleThread(req, background)
     } finally {
       detachTerminalListeners(removeListener, host, onError, onRejection)
     }

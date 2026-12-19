@@ -544,7 +544,7 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
 
       await writePatternFile(root, "seed.bin", 40, 0x22)
       await root.sync()
-      // Large FileStage append (> 16 dirty blocks) triggers flushPendingBlocksToDiskOnly()!
+      // Large FileStage append (> 16 dirty blocks) spills its blocks early!
       const stage = await drv.openFileStage({ mode: 0o644 })
       await drv.appendFileStage(stage, new Uint8Array(24 * BLOCK_SIZE).fill(0x99))
       await writePatternFile(root, "pinned.bin", 20, 0x66)

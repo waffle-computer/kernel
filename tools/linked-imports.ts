@@ -678,7 +678,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     {
       runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
       runtime_proc:
-        "claim_signal clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status setpgid signal signal_mask spawn start_status waitid",
+        "claim_signal clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status setpgid setsid signal signal_mask signal_pending spawn start_status tty_ioctl tty_openpt waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_read fd_seek fd_write poll_oneoff proc_exit",
     },

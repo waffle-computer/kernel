@@ -37,15 +37,16 @@ function childIdentityWithPoisonedSharedBuffer(parent: VfsIdentity): VfsIdentity
 
 async function filesystemLanes(runtime: Runtime, transport: ProcessFilesystem): Promise<void> {
   const connection = runtime.filesystem.fork()
-  const { connectSibling, detachLane, reserveSuccessor } = transport
+  const { connectSibling, endLane, reserveSuccessor } = transport
   try {
-    check(connectSibling && detachLane && reserveSuccessor, "missing filesystem transport")
+    check(connectSibling && endLane && reserveSuccessor, "missing filesystem transport")
     const child = childIdentityWithPoisonedSharedBuffer(connection)
     transport.connect(child).port.close()
     await transport.reap(child)
     const sibling = connectSibling(connection)
     sibling.port.close()
-    await detachLane(sibling)
+    const unmapped = await endLane(sibling)
+    unmapped()
     check(
       sibling.contextKey === connection.contextKey,
       "sibling did not inherit its process identity",

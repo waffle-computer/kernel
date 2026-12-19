@@ -11,13 +11,14 @@ import {
 import { constants, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Writable } from "node:stream"
-import { CommandCleanupError, startOwned } from "./owned-command.ts"
+import { CommandCleanupError, startOwned, type OwnedOptions } from "./owned-command.ts"
 
 export interface QualityStep {
   readonly gate: string
   readonly command: readonly string[]
   readonly standardsNative: boolean
   readonly isolateReportDir?: boolean
+  readonly deadline?: Pick<OwnedOptions, "timeoutMs" | "timeoutStartsAfter" | "onDeadline">
   /** Runs alone in its own serial phase after all preceding phases complete and drain. */
   readonly exclusive?: boolean
 }
@@ -34,6 +35,8 @@ export interface RunQualityOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly standardsBin?: string
   readonly recordTimeoutMs?: number
+  /** A fresh readiness handshake per recorder. Normally the deadline starts at spawn. */
+  readonly recordTimeoutStartsAfter?: () => Promise<void>
   readonly concurrency?: number
   readonly signal?: AbortSignal
   readonly stdout?: WritableLike
@@ -45,6 +48,7 @@ interface ResolvedOptions {
   readonly env: NodeJS.ProcessEnv
   readonly standardsBin: string
   readonly recordTimeoutMs: number
+  readonly recordTimeoutStartsAfter?: () => Promise<void>
   readonly concurrency: number
   readonly stdout: WritableLike
   readonly stderr: WritableLike
@@ -582,7 +586,9 @@ async function spawnStep(
       cwd: options.cwd,
       env: stepEnv(step, options.env),
       output: "pipe",
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      timeoutMs: step.deadline?.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+      timeoutStartsAfter: step.deadline?.timeoutStartsAfter,
+      onDeadline: step.deadline?.onDeadline,
       signal,
       onStdout: (chunk) => {
         options.stdout.write(chunk)
@@ -677,6 +683,7 @@ async function recordCustomStep(
       cwd: options.cwd,
       env: options.env,
       timeoutMs: options.recordTimeoutMs,
+      timeoutStartsAfter: options.recordTimeoutStartsAfter?.(),
       signal,
     }).result
     if (result.timedOut) {
@@ -886,6 +893,7 @@ export async function runQualitySteps(options: RunQualityOptions = {}): Promise<
     env: options.env ?? process.env,
     standardsBin: options.standardsBin ?? defaultStandardsBin,
     recordTimeoutMs: options.recordTimeoutMs ?? DEFAULT_RECORD_TIMEOUT_MS,
+    recordTimeoutStartsAfter: options.recordTimeoutStartsAfter,
     concurrency: resolveConcurrency(options.concurrency),
     stdout: options.stdout ?? process.stdout,
     stderr: options.stderr ?? process.stderr,

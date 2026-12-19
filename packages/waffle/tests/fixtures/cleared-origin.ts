@@ -73,6 +73,8 @@ export function clearAfterFirstRemoval(
 export async function breakOrigin(storage: FakeBrowserStorage): Promise<void> {
   const stale = await volumeDir(storage, "other-page")
   storage.opfs.clearBucket()
-  await stale.getFileHandle("probe", { create: true }).catch(() => {})
+  await stale.getFileHandle("probe", { create: true }).catch((error: unknown) => {
+    if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error
+  })
   if (!storage.opfs.originBroken) throw new Error("The stale create left the origin working")
 }

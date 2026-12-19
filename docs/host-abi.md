@@ -457,10 +457,11 @@ against [the thread limits](#thread-limits) and its task leaves `/proc`. Its sig
 with the announcement: `thread_id_of` and `thread_kill` no longer find it, process-directed
 signals no longer reach it, and the owner drops every signal still pending on it, so a handler
 for a signal queued before the announcement never runs after it. Its own `thread_spawn`, mask,
-pending and claim requests return `-ESRCH`. Its image keeps its Worker, its memory, its place in
-a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
-code that depends on being a member of the process, and libc runs none. The kernel trusts the
-announcement only with its counts and its signals, never with memory or Workers.
+pending and claim requests return `-ESRCH`. Its image keeps its place in a job stop's quorum and
+its fork fence until [the thread has ended](#when-a-thread-ends), and its memory until its Worker
+stops. The thread must run no more guest code that depends on being a member of the process, and
+libc runs none. The kernel trusts the announcement only with its counts and its signals, never
+with memory or Workers.
 
 | Condition                                                                  | Result                      |
 | -------------------------------------------------------------------------- | --------------------------- |
@@ -747,6 +748,10 @@ Job control on controlling terminals follows POSIX semantics:
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
   ignored or blocked).
+- Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
+  exits, the former foreground group gets both signals. Acquiring another controlling terminal
+  clears the saved group. If the leader exits with a PTY still attached, its foreground group
+  gets `SIGHUP`. A newly orphaned stopped group also gets `SIGCONT`.
 - A process group becomes newly orphaned when its last member whose parent lives in a different
   process group of the same session exits or leaves the group. If the newly orphaned group contains
   at least one stopped logical process, the process owner sends `SIGHUP` followed by `SIGCONT` to
@@ -1142,6 +1147,12 @@ with `ENOENT` and relative or empty `searchPath` entries are skipped rather than
 to `request.cwd` or launch metadata, while absolute executables and absolute interpreters still
 succeed. Explicit-fd `exec` (`exactDescriptors` omitted or `false`) clears exact-table mode and
 applies its explicit `cwd` and descriptor bindings.
+
+Other threads may close, replace or open descriptors while an exact `exec` runs. The kernel copies the
+table in one step, as Linux does, and the new program gets what each number held at that moment. A
+number that another thread closed is left out. A number that it replaced brings the new file with its
+own `FD_CLOEXEC` flag, never a mix of the two. An `exec` that fails changes nothing in the caller's
+own table.
 
 `runtime_proc.spawn` also accepts:
 
@@ -1702,8 +1713,15 @@ in the row's `jobStopAck`.
   logical stop, advances `jobStop` to the next even token, wakes all parked workers, and publishes
   an unconsumed `CONTINUED` event if the process had completed a stop (while also delivering
   `SIGCONT` to a registered handler if caught and unblocked).
-- `SIGKILL` (and fatal unblocked signals on continue or teardown) always wins over a parked stop:
-  workers exit the stop park immediately once a fatal outcome is selected.
+- During a logical stop, `SIGKILL` ends the process immediately. Other fatal defaults stay pending,
+  including signals sent to the process group and timer expiries. The owner applies pending
+  defaults before releasing the parked workers on `SIGCONT`. A signal every thread blocks stays
+  pending. Ignored signals are discarded at send unless blocked. A stop signal discards pending
+  `SIGCONT`, and even a blocked or ignored `SIGCONT` resumes the process.
+- A caught signal and a fatal default can both be pending at continue. On Linux, a handler
+  selected first can run before termination if its `sa_mask` blocks the fatal signal. In
+  Waffle only libc knows that mask. The process owner applies the fatal default before any
+  handler can run.
 
 `runtime_proc.kill(pid, 0)` and `runtime_proc.kill_job(job, 0)` perform the POSIX
 null-signal probe on execution handles and job IDs: they validate the signal number
@@ -1806,8 +1824,12 @@ outside a send (a timer expiry, a child's exit, or a terminal job-control signal
 chosen thread. A process-directed signal whose disposition ignores it, or whose default does, is
 discarded as soon as any thread leaves it unblocked, so a handler installed later never sees it.
 While every thread blocks it, it stays pending. A thread that waits for such a signal in
-`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises. Signals
-that become deliverable together act lowest first, and a stop holds the rest back until `SIGCONT`.
+`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises.
+When resuming a stopped process or routing shared defaults to secondary threads, the owner
+takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
+signals. Within each set the lowest number goes first. A stop holds the rest back until
+`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
+signal number still wins.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a
@@ -3516,16 +3538,17 @@ detached thread has no joiner: like on Linux, it holds its place until its exit 
 kernel, so a program that refills a full process from detached threads can see `-EAGAIN` until
 then.
 
-A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
-counts against the page limit and the memory ledger until then. An image is leaving once its
-stop began, and for 1 second after its thread announced its exit, since the Worker stops just
-after the announcement. A thread that announces and keeps running stops counting as leaving after
-that second. A spawn that finds no room for its image, under the page limit or in the ledger,
-waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
-since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
-is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
-when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, is
-refused with `-EAGAIN`. After an `exec` the caller [ends instead](#process-image-replacement).
+A thread image holds its Worker and its charged memory until its Worker stops, so it counts
+against the page limit and the memory ledger until then. Its filesystem lane goes back as soon as
+[the thread has ended](#when-a-thread-ends). An image is leaving once its stop began, and for 1
+second after its thread announced its exit, since the Worker stops just after the announcement. A
+thread that announces and keeps running stops counting as leaving after that second. A spawn that
+finds no room for its image, under the page limit or in the ledger, waits for a leaving image to
+stop, in order. Its wait is at most 5 seconds from its first refusal, since a stop can hang: when
+a stop frees room another spawn takes, it waits again only for what is left of those 5 seconds.
+With no image leaving it returns `-EAGAIN` at once. A spawn still waiting when its process exits,
+is killed or replaced by `exec`, or when the runtime is disposed, is refused with `-EAGAIN`. After
+an `exec` the caller [ends instead](#process-image-replacement).
 
 A pool that joins all its threads and starts as many again briefly holds both sets of images,
 so it needs room for twice its threads in the ledger until the joined Workers stop. On a runtime
@@ -3533,6 +3556,25 @@ whose budget does not cover that, the new spawns wait for the stops instead of f
 
 `Threads:` in `/proc/self/status` counts the threads that have neither announced their exit nor
 retired.
+
+### When a thread ends
+
+A thread and its Worker end at two different moments. After `wasi_thread_start` returns, the
+bootstrap finishes what it started for the thread and posts `thread-ended`. The page then frees
+everything that was the thread's: its ids, its filesystem lane and that lane's pin, its sockets'
+lane, its park registration and its place in the process owner. The bytes its Worker maps stay
+charged, and the image keeps its place under the page limit, until the Worker's exit is proven.
+
+Messages the thread counted on its attachment port may still arrive after that. Only the Worker's
+stop waits for them and gives up on those that never came. The page closes the port, and only once
+they all arrived or it gave up on them. The Worker never does: Firefox drops a message that carries
+shared memory when its sender closes the port before the message was read.
+
+The page waits at most 250 milliseconds for `thread-ended`. Without it the thread ends together
+with its Worker, as it also does when the thread trapped, reported a cleanup failure, was stopped
+by its process, or uses graphics. A miss concerns that thread only: the page waits for the next one
+again. A Worker script of an embedder's own that imports Waffle's bootstrap sends the message
+without further work.
 
 ### Resource limits
 

@@ -41,6 +41,7 @@ export type RuntimeFilesystem = Omit<
   | "abandon"
   | "handOutLanes"
   | "detachLane"
+  | "endLane"
   | "revokeLane"
   | "retirePredecessor"
   | "beginShutdown"

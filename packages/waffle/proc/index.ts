@@ -115,6 +115,7 @@ export {
 export type {
   TtyEndpointTransport,
   DecodedTtyEndpoint,
+  DecodedTtyEndpoint as TtyEndpointDescriptor,
   OwnerTtyRequestReply,
   OwnerTtyRunner,
 } from "./tty/endpoint.js"
@@ -122,7 +123,6 @@ export { TtyController } from "./tty/controller.js"
 export type { TtyCaller } from "./tty/caller.js"
 export type {
   TtyControllerHost,
-  TtyEndpointDescriptor,
   TtyOpResult,
   TtyParkContext,
   TtyTransferRecord,

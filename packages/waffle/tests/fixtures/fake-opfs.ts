@@ -6,7 +6,7 @@ import type { OpfsEntry } from "../../vfs/diskfs/storage-availability.js"
  * `getFile()`, `values()`, recursive `removeEntry()`, and exclusive synchronous access handles
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
  * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
- * `isSameEntry` compares paths, and a file handle's `getFile()` reads whatever file its path
+ * `isSameEntry` compares paths within a bucket, and a file handle's `getFile()` reads whatever file its path
  * reaches now, or fails `NotFoundError` when nothing does. `clearBucket()` clears site data the way
  * Chromium 159 does, stale handles and all, and `clearAndSever()` the way WebKit 27.2 does.
  */
@@ -60,6 +60,8 @@ export interface FakeOpfsHooks {
   write?(name: string): void
   /** Whether a write to `name` stores nothing and answers 0, as Firefox's does over its quota. */
   writesNothing?(name: string): boolean
+  /** Runs before a sync handle sets the length of `name`; a throw fails the change. */
+  truncate?(name: string, size: number): void
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
@@ -167,6 +169,7 @@ function syncAccessHandle(
     },
     truncate(size: number): void {
       requireOpen()
+      hooks.truncate?.(name, size)
       const next = new Uint8Array(size)
       next.set(file.bytes.subarray(0, Math.min(size, file.bytes.byteLength)))
       file.bytes = next
@@ -193,6 +196,8 @@ export class FakeOpfsDirectory {
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
   private broken = false
+  /** On the root: OPFS was used again since the last clear. */
+  private reopened = false
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
   /** On the root: a clear has started and cannot end. */
@@ -213,12 +218,15 @@ export class FakeOpfsDirectory {
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
    * no path reaches again. A create, a sync handle open or a remove through a handle made before
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
-   * `InvalidStateError` until the site is cleared again. Lookups and reads through such a handle only
-   * fail. Calls on the root itself always reach the new bucket; `handle()` is what a page gets.
+   * `InvalidStateError` until the site is cleared again. The fake models lookup failures. Only the
+   * persistent browser tests exercise Chromium deleting the new bucket's files on a stale read.
+   * Calls on the root itself always reach the new bucket. `handle()` is what a page gets.
    */
   clearBucket(): void {
     this.clearFiles()
     this.bucket++
+    this.reopened = false
+    this.broken = false
   }
 
   /** Clear only the site's files, as Chromium can: handles from before keep working. */
@@ -295,7 +303,9 @@ export class FakeOpfsDirectory {
   }
 
   async isSameEntry(other: unknown): Promise<boolean> {
-    return isSameEntry(this, other)
+    return (
+      other instanceof FakeOpfsDirectory && this.bucket === other.bucket && isSameEntry(this, other)
+    )
   }
 
   /**
@@ -339,6 +349,7 @@ export class FakeOpfsDirectory {
 
   /** Put an empty directory at `name`, as an earlier page left it. */
   addDirectory(name: string): void {
+    this.root.reopened = true
     this.directories.set(name, new FakeOpfsDirectory(this.hooks, this.childPath(name), this.root))
   }
 
@@ -365,6 +376,7 @@ export class FakeOpfsDirectory {
     this.reach(name, Boolean(options?.create))
     this.requireAttached()
     if (options?.create && this.root.broken) throw brokenOriginError()
+    this.root.reopened ||= options?.create === true
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
@@ -432,11 +444,19 @@ export class FakeOpfsDirectory {
     this.directories.delete(name)
   }
 
-  /** The only listing here, because the others crash a page in WebKit: see `ListedDirectory`. */
+  /**
+   * The only listing here. `entries()` and iterating the handle itself can crash a page in WebKit:
+   * see `ListedDirectory`. Through a root from before a clear, Chromium answers `InvalidStateError`
+   * instead of `NotFoundError` once a page used OPFS again, even though the new page can still create files.
+   */
   async *values(): AsyncIterableIterator<OpfsEntry> {
     this.hooks.onList?.(this.prefix)
+    const stale = this !== this.root && this.bucket !== this.root.bucket
+    if (stale && this.prefix === "" && this.root.reopened && !this.root.severs)
+      throw brokenOriginError()
     this.reach(this.prefix, false)
     if (this.root.broken) throw brokenOriginError()
+    this.root.reopened = true
     for (const name of this.directories.keys()) {
       yield { name, kind: "directory" }
     }

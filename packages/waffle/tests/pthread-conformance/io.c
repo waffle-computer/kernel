@@ -30,6 +30,36 @@ static void pipeline(void) {
   say("pipe %d bytes then EOF\n", total);
 }
 
+enum { leavers = 24 };
+
+static void *open_and_leave(void *arg) {
+  int *ends = arg;
+  REQUIRE(pipe(ends) == 0);
+  REQUIRE(write(ends[1], "ready", 5) == 5);
+  return NULL;
+}
+
+static void *close_and_leave(void *arg) {
+  REQUIRE(close(*(int *)arg) == 0);
+  return NULL;
+}
+
+// Each thread returns right after its last pipe call, so what it just opened or closed must
+// outlive it.
+static void leave(void) {
+  for (int i = 0; i < leavers; i++) {
+    int ends[2];
+    join(start(open_and_leave, ends));
+    pthread_t closer = start(close_and_leave, &ends[1]);
+    char bytes[8];
+    REQUIRE(read(ends[0], bytes, sizeof bytes) == 5 && !memcmp(bytes, "ready", 5));
+    REQUIRE(read(ends[0], bytes, sizeof bytes) == 0);
+    join(closer);
+    REQUIRE(close(ends[0]) == 0);
+  }
+  say("%d pipes outlived the threads that opened and closed them\n", leavers);
+}
+
 static pthread_barrier_t barrier;
 static int shared, replacement;
 
@@ -219,6 +249,7 @@ static void concurrent_files(int appending) {
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   if (!strcmp(argv[1], "pipe")) pipeline();
+  else if (!strcmp(argv[1], "leave")) leave();
   else if (!strcmp(argv[1], "nonblock")) pipe_nonblock();
   else if (!strcmp(argv[1], "pipe2")) pipe_flags();
   else if (!strcmp(argv[1], "replace")) replace_during_reads();

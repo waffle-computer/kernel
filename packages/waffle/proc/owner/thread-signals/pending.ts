@@ -13,7 +13,7 @@ import {
   signalMask,
   stopsByDefault,
 } from "../../signals.js"
-import { ProcessErrno, ProcessError } from "../../types.js"
+import { ProcessErrno, ProcessError, Signal } from "../../types.js"
 import type { ClaimedSignalInfo } from "../timer-codec.js"
 import type { PendingSignals } from "./store.ts"
 
@@ -143,9 +143,18 @@ export interface SharedDefaultAction {
   readonly fate: Exclude<ThreadSignalFate, typeof ThreadSignalFate.CAUGHT>
 }
 
+/** Linux next_signal prefers these numbers even for a process-directed kill. */
+const SYNCHRONOUS_MASK =
+  signalBit(Signal.SIGILL) |
+  signalBit(Signal.SIGTRAP) |
+  signalBit(Signal.SIGBUS) |
+  signalBit(Signal.SIGFPE) |
+  signalBit(Signal.SIGSEGV) |
+  signalBit(Signal.SIGSYS)
+
 /**
- * The shared signals the main image blocks but some secondary leaves unblocked and no handler
- * catches, lowest first, the order Linux's `next_signal` takes them in. Any thread that would
+ * Shared signals a secondary (or, on resume, the main image) leaves unblocked and no handler
+ * catches, synchronous signals first and then lowest number first. Any thread that would
  * take one acts for the whole process, whatever the main thread's mask.
  */
 export function sharedDefaultActions(
@@ -153,12 +162,15 @@ export function sharedDefaultActions(
   cells: ControlCells,
   shared: bigint,
   protectedInit: boolean,
+  resuming = false,
 ): SharedDefaultAction[] {
   let open = 0n
   for (const thread of threads) open |= CATCHABLE_SIGNALS_MASK & ~thread.signals.mask
   const actions: SharedDefaultAction[] = []
-  for (let rest = shared & open & signalMask(cells); rest !== 0n;) {
-    const signal = lowestSignal(rest)
+  const blocked = signalMask(cells)
+  const eligible = resuming ? open | ~blocked : open & blocked
+  for (let rest = shared & eligible; rest !== 0n;) {
+    const signal = lowestSignal(rest & SYNCHRONOUS_MASK || rest)
     rest &= ~signalBit(signal)
     const fate = fateOf(cells, signal, protectedInit)
     if (fate !== ThreadSignalFate.CAUGHT) actions.push({ signal, fate })

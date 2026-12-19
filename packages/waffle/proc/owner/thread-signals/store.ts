@@ -17,8 +17,11 @@ import {
   type PublishedSignalAction,
   QueuedValueAction,
   SignalAction,
+  SIGNAL_QUEUED_PENDING,
   signalBit,
 } from "../../signals.js"
+import type { OwnerRoot } from "../spawn.ts"
+import { holdStoppedDefault } from "./shared.ts"
 import { type ClaimedQueuedSignal, type ClaimedQueuedValue, SiCode } from "../timer-codec.js"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
@@ -178,9 +181,16 @@ export class PendingSignals {
   }
 
   /** Deliver a timer's expiry. One the cell keeps pending joins `shared` beside any other record. */
-  publishExpiry(row: DirectoryProcess, signal: number, expiry: TimerExpiry): PublishedSignalAction {
+  publishExpiry(
+    root: OwnerRoot,
+    row: DirectoryProcess,
+    signal: number,
+    expiry: TimerExpiry,
+  ): PublishedSignalAction {
     const { signalState, interrupt } = row.signals
-    const action = publishTimerPendingBit(signalState, signal, interrupt)
+    const action = holdStoppedDefault(root, row, signal, SIGNAL_QUEUED_PENDING)
+      ? SignalAction.BLOCKED
+      : publishTimerPendingBit(signalState, signal, interrupt)
     if (action === SignalAction.HANDLED || action === SignalAction.BLOCKED)
       this.entry(row.processIdentity.pid).shared.add(signal, expiry)
     return action

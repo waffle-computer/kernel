@@ -33,7 +33,8 @@ export async function ownerWithThreads(cleanup: (() => void)[], threads = 1) {
   const register = (key: number, process: typeof leader) => owner.register(key, process, CALLER)
   const leaderLane = register(LEADER_IMAGE, leader)
   const child = reserveOwnerChild(leader)
-  const main = register(MAIN_IMAGE, child)
+  const mainPark = new SharedArrayBuffer(PARK_LANE_BYTES)
+  const main = owner.register(MAIN_IMAGE, child, CALLER, mainPark)
   const secondaries: { lane: OwnerRequestLane; parkLane: SharedArrayBuffer; key: number }[] = []
   for (let index = 0; index < threads; index++) {
     const launches = pages.filter((m) => m.type === OwnerPageType.THREAD_LAUNCH).length
@@ -59,7 +60,7 @@ export async function ownerWithThreads(cleanup: (() => void)[], threads = 1) {
     expect(await laneResult(main, spawn)).toBe(index + 2)
     secondaries.push({ lane: new OwnerRequestLane(area, doorbell), parkLane, key })
   }
-  return { ...owner, leaderLane, child, main, secondaries }
+  return { ...owner, leaderLane, child, main, mainPark, secondaries }
 }
 
 /** `ownerWithThreads` with one secondary, named as the `thread_id_of` tests use it. */
