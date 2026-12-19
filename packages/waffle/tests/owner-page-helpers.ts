@@ -19,7 +19,7 @@ import type {
   OwnerSpawnLaunchPayload,
   OwnerSpawnStep,
 } from "../proc/owner/spawn.js"
-import { ProcessError, type SpawnRequest } from "../proc/types.js"
+import { ProcessErrno, ProcessError, type SpawnRequest } from "../proc/types.js"
 import {
   allocateOwnerRequestArea,
   OWNER_DOORBELL_BYTES,
@@ -198,19 +198,17 @@ export async function spawnFromRoot(
 
 /**
  * A command root's host spawn, as `runCommand` makes it: `client` publishes on the command
- * image's own lane. `shape` rewrites the described plan before it is published.
+ * image's own lane.
  */
 export function commandSpawn(
   broker: BrowserProcessBroker,
   root: WorkerProcessTransport,
   client: WorkerProcessClient,
   request: SpawnRequest,
-  shape?: (plan: OwnerSpawnPlan) => OwnerSpawnPlan,
 ): Promise<number> {
   return broker.commandSpawn(root, (owner) => {
     client.options.processOwner = owner
-    if (!shape) return publishHostSpawn(client, client.pid, request)
-    return publishPlan(client, shape(client.ownerRequest(client.pid, request)))
+    return publishHostSpawn(client, client.pid, request)
   })
 }
 
@@ -240,7 +238,11 @@ export function publishRaw(
 }
 
 /** Publish an already described (possibly forged) plan for `client` and wait for its result. */
-async function publishPlan(client: WorkerProcessClient, plan: OwnerSpawnPlan): Promise<number> {
+export async function publishPlan(
+  client: WorkerProcessClient,
+  plan: OwnerSpawnPlan,
+  signal: AbortSignal,
+): Promise<number> {
   const { lane, id } = publishRaw(
     client.options.processOwner!,
     encodeOwnerRequest(plan.request),
@@ -253,6 +255,9 @@ async function publishPlan(client: WorkerProcessClient, plan: OwnerSpawnPlan): P
       if (result < 0) throw new ProcessError(-result, "spawn refused")
       return result
     }
+    // Once claimed, the owner must finish rollback and publish its reply.
+    if (signal.aborted && lane.cancel(id))
+      throw new ProcessError(ProcessErrno.CANCELED, "spawn cancelled before claim")
     const wait = atomicsWaitAsyncFor(client.wake, 0, sequence, 60_000)
     if (wait.async && (await wait.value) === "timed-out") throw new Error("owner spawn hung")
   }
@@ -407,6 +412,7 @@ export class InProcessOwnerWorker {
   }
 
   private toPage(message: OwnerPageMessage): void {
+    if (this.terminated) return
     this.beforePost?.(message)
     if (message.type === "launch" && message.payload.kind === "spawn") {
       this.payloads.set(message.payload.transport.pid, message.payload)
