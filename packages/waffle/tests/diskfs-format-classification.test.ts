@@ -312,6 +312,7 @@ describe("root record decoding", () => {
       allocatedBlocks: 2n,
       highWaterMark: 4n,
       roots: createEmptyRoots(),
+      borrowedBlocks: 0,
       ...change,
     })
     const ref = { pbn: 1n, incarnation: 3n, crc: crc32(page, 0, CRC_OFFSET) }

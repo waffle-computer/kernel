@@ -42,6 +42,13 @@ export interface ExtentDisk {
   publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void>
   truncateExtent(extent: number, blockCount: number): Promise<void>
   reclaimExtent(extent: number): Promise<void>
+  /**
+   * Keep `bytes` of storage aside instead of what was kept before, or as much as before if left
+   * out. Answers how much that is. See `SpaceReserve`.
+   */
+  holdReserve?(bytes?: number): Promise<number>
+  /** File lengths in whole blocks, in request order, on storage that charges by file length. */
+  extentLengths?(extents: readonly number[]): Promise<readonly number[]>
   close(): Promise<void>
 }
 

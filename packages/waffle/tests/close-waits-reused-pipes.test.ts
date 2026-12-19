@@ -3,9 +3,11 @@ import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { ServedPipes } from "../browser/process-broker/pipes/served.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { OwnPipeBuffers } from "../proc/pipe/own-buffers.js"
+import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { servesUse } from "../proc/pipe/reuse.js"
 import { PipeController, PipePublicationRegistry } from "../proc/pipes.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { Errno } from "../vfs/errno.js"
 import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
 import {
   blockedWindow,
@@ -207,3 +209,36 @@ test("of two waiting requests for a pipe's last reference, only the first releas
   expect(retired).toEqual([pipeId])
   broker.dispose()
 })
+
+test.each([LANES_ROOT + 1, LANES_ROOT, undefined])(
+  "a waiting release checks attachment root %p before dropping the reservation",
+  async (root) => {
+    const { program, broker } = reusingProgram()
+    const served = new ServedPipes(broker, {
+      rootOf: () => LANES_ROOT,
+      noticesArrived: () => false,
+    })
+    const controller = program.open()
+    const reader = controller.retain(PIPE_PID, PipeDirection.READ)
+    try {
+      const shared = new SharedPipe(controller.sharedHandle())
+      const reservation = shared.reserve(PIPE_PID, PipeDirection.WRITE)
+      const { pipeId, pid, mode, slot, incarnation } = reservation
+      const pending = served.release(reservation, LANES_ROOT)
+      broker.attach(reader.handle(), root)
+      served.attached(pipeId)
+      if (root === LANES_ROOT + 1) {
+        await expect(pending).rejects.toMatchObject({ errno: Errno.ENOTSUP })
+        expect(shared.holds(pid, mode, slot, incarnation)).toBe(true)
+        shared.release(reservation)
+        return
+      }
+      expect(await pending).toBe(true)
+      expect(shared.holds(pid, mode, slot, incarnation)).toBe(false)
+    } finally {
+      reader.close()
+      broker.dispose()
+      controller.dispose()
+    }
+  },
+)

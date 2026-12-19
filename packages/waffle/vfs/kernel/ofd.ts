@@ -46,6 +46,8 @@ import {
   type CloseReleases,
   type EndpointRelease,
   type HeldPipeRing,
+  type InheritedEnd,
+  inheritEnds,
   type PipeRingBinding,
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
@@ -208,6 +210,7 @@ export async function dropEntries(entries: readonly ProcessFdEntry[]): Promise<v
  * refcounted OFDs, enforces POSIX close-any record-lock release, and supports atomic `fork`.
  */
 const EMPTY_DIRTY_SLOTS: ReadonlySet<number> = new Set()
+const NO_DESCRIPTIONS: ReadonlySet<CanonicalOfd> = new Set()
 
 export class ProcessFdTable {
   private _lockOwnerPid: number
@@ -1459,7 +1462,11 @@ export class ProcessFdTable {
    * reservations for `pid` on one pipe never race in the kernel; none once `child` exited. A FIFO
    * end keeps its ring reservation on the description, not here, so the child shares it and takes
    * none. An exec can reserve from `reserved` before the child has slots. Its final snapshot
-   * retires unused reservations and inherits only newly needed references. Rejects with
+   * retires unused reservations and inherits only newly needed references.
+   *
+   * Returns the pipe ends nothing serves. The page learns of a new pipe from the Worker that made
+   * it, so a pipe whose thread was stopped right after `pipe()` can be unknown to it. Nobody has
+   * its memory any more, and `child` holds no reference on it. Rejects with
    * `ENOTSUP` for a context that runs for no task, which has no pid to reserve
    * for; the caller retires `child`, which releases what was inherited.
    */
@@ -1468,11 +1475,11 @@ export class ProcessFdTable {
     pid: number,
     keep?: readonly number[],
     reserved?: readonly ProcessFdEntry[],
-  ): Promise<void> {
+  ): Promise<ReadonlySet<CanonicalOfd>> {
     const hooks = this.holdHooks
-    if (!hooks) return
+    if (!hooks) return NO_DESCRIPTIONS
     const sources = this.inheritedSources(child, keep, reserved)
-    if (sources.length === 0) return
+    if (sources.length === 0) return NO_DESCRIPTIONS
     if (!Number.isInteger(pid) || pid <= 0) {
       throw new VfsErrnoError(Errno.ENOTSUP, "A context with no task cannot hold a pipe end")
     }
@@ -1481,33 +1488,13 @@ export class ProcessFdTable {
     const fullFork = child.staged && keep === undefined && this.lockOwnerPid !== child.lockOwnerPid
     const taking = fullFork ? Promise.withResolvers<void>() : undefined
     if (taking) child.trackReclaim(taking.promise)
-    for (const { ofd } of sources) ofd.pinIo()
-    let next = 0
-    try {
-      while (next < sources.length && !child.exited) {
-        const { ofd, source } = sources[next]!
-        const holdId = allocateDescriptionId()
-        const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
-        child.holdInherited(
-          ofd,
-          {
-            ...source,
-            ring: { ...ring, directoryWake: source.ring.directoryWake },
-            holdId,
-          },
-          reserved !== undefined,
-        )
-        // Past this one before its unpin settles, so a rejected unpin never runs twice.
-        next++
-        await ofd.unpinIo()
-      }
-    } finally {
-      try {
-        for (let index = next; index < sources.length; index++) await sources[index]!.ofd.unpinIo()
-      } finally {
-        taking?.resolve()
-      }
-    }
+    const inherited = inheritEnds(sources, {
+      hooks,
+      pid,
+      stopped: () => child.exited,
+      adopt: (ofd, held) => child.holdInherited(ofd, held, reserved !== undefined),
+    })
+    return inherited.finally(() => taking?.resolve())
   }
 
   /**
@@ -1518,8 +1505,8 @@ export class ProcessFdTable {
     child: ProcessFdTable,
     keep: readonly number[] | undefined,
     reserved: readonly ProcessFdEntry[] | undefined,
-  ): { readonly ofd: CanonicalOfd; readonly source: HeldPipeRing }[] {
-    const sources: { readonly ofd: CanonicalOfd; readonly source: HeldPipeRing }[] = []
+  ): InheritedEnd<CanonicalOfd>[] {
+    const sources: InheritedEnd<CanonicalOfd>[] = []
     const kept = keep === undefined ? undefined : new Set(keep)
     const seen = new Set<CanonicalOfd>()
     for (const entry of reserved ?? child.entries.values()) {
@@ -1610,7 +1597,14 @@ export class ProcessFdTable {
 
   /** Synchronously detach every `FD_CLOEXEC` entry for `exec()`; release them with `releaseDetachedEntries`. */
   detachCloexec(): ProcessFdEntry[] {
-    const detached = Array.from(this.entries.values()).filter((entry) => entry.cloexec)
+    return this.detach((entry) => entry.cloexec)
+  }
+  /** Detach every descriptor of these descriptions. */
+  detachDescriptions(gone: ReadonlySet<CanonicalOfd>): ProcessFdEntry[] {
+    return this.detach((entry) => gone.has(entry.ofd))
+  }
+  private detach(chosen: (entry: ProcessFdEntry) => boolean): ProcessFdEntry[] {
+    const detached = Array.from(this.entries.values()).filter(chosen)
     for (const entry of detached) {
       this.entries.delete(entry.fd)
       entry.ofd.unbindSlotTable(this)

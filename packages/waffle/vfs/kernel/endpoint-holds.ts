@@ -1,6 +1,8 @@
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import { allocateDescriptionId } from "./canonical-ofd.js"
 
 /** What a held endpoint is: a pipe end's ring, or a terminal endpoint the process owner keeps. */
 export const HeldEndpointKind = objectFreeze({
@@ -67,7 +69,10 @@ export type PipeEndRetirement = Extract<
 export interface EndpointHoldHooks {
   /** Whether lanes may hand the kernel their endpoints: the page serves the kernel's requests. */
   holdsEndpoints(): boolean
-  /** Release a retired endpoint's reference once it is unpinned. */
+  /**
+   * Release a retired endpoint's reference once it is unpinned. Settles without one when nothing
+   * serves the pipe any more, and rejects when the reference could not be released.
+   */
   retire(retirement: EndpointRetirement): Promise<void>
   /** The kernel no longer holds hold `holdId`'s endpoint and never releases it. */
   ended(holdId: bigint): void
@@ -76,13 +81,21 @@ export interface EndpointHoldHooks {
    * direction, as the new hold `holdId`: the ring that reference names. A spawn child or an exec
    * successor whose table cloned the slot holds it, so its lanes reach the end through the relay
    * and its last close releases it. The ring's wake word is the source's, which the table copies.
-   * Rejects with the kernel's errno when the pipe is not served or `pid` cannot reserve on it.
+   * `undefined` when nothing serves the pipe: no realm that could still use it maps its memory.
+   * Rejects when the page could not answer that, and with the kernel's errno when `pid` cannot
+   * reserve on it.
    */
   inherit(
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">>
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined>
+}
+
+/** Refuse a child whose program named a pipe end that nothing serves any more. */
+export function requireServed(unserved: ReadonlySet<unknown>): void {
+  if (unserved.size > 0)
+    throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
 }
 
 /** The part of a held description these holds read. */
@@ -90,6 +103,59 @@ export interface HeldDescription {
   /** An operation in flight pins the description. */
   readonly pinned: boolean
   whenUnpinned(): Promise<void>
+}
+
+/** A description whose ring a new table inherits, and the hold it inherits from. */
+export interface InheritedEnd<D> {
+  readonly ofd: D
+  readonly source: HeldPipeRing
+}
+
+interface PinnableDescription extends HeldDescription {
+  pinIo(): void
+  unpinIo(): Promise<void> | void
+}
+
+interface EndInheritance<D> {
+  readonly hooks: EndpointHoldHooks
+  /** The process that reserves. */
+  readonly pid: number
+  /** The new table needs no more ends. */
+  stopped(): boolean
+  /** The new table's own hold on the end. */
+  adopt(description: D, held: HeldPipeRing): void
+}
+
+/** Reserve each end for a new table (`ProcessFdTable.inheritHolds`). Returns the unserved ones. */
+export async function inheritEnds<D extends PinnableDescription>(
+  ends: readonly InheritedEnd<D>[],
+  { hooks, pid, stopped, adopt }: EndInheritance<D>,
+): Promise<ReadonlySet<D>> {
+  const left = new Set<D>()
+  for (const { ofd } of ends) ofd.pinIo()
+  let next = 0
+  try {
+    while (next < ends.length && !stopped()) {
+      const { ofd, source } = ends[next]!
+      const holdId = allocateDescriptionId()
+      const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
+      if (ring) {
+        adopt(ofd, {
+          ...source,
+          ring: { ...ring, directoryWake: source.ring.directoryWake },
+          holdId,
+        })
+      } else {
+        left.add(ofd)
+      }
+      // Past this one before its unpin settles, so a rejected unpin never runs twice.
+      next++
+      await ofd.unpinIo()
+    }
+  } finally {
+    for (let index = next; index < ends.length; index++) await ends[index]!.ofd.unpinIo()
+  }
+  return left
 }
 
 /** An endpoint the kernel told a closing lane to release. */

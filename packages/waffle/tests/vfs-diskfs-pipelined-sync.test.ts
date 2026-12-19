@@ -15,7 +15,9 @@ import {
   VfsKernelDispatcher,
 } from "../vfs/transport/index.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
+import type { EpochBlocks } from "../vfs/diskfs/commit/epoch-blocks.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
+import type { PendingBlockStore } from "../vfs/diskfs/revision-pins.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 
 /** A memory disk whose root barrier (`publishRoot`) can be held open while the guest keeps working. */
@@ -319,10 +321,13 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     await driver.appendFileStage(stage, new Uint8Array(BLOCK_SIZE).fill(0x98))
     disk.releaseBarriers()
     await sync
-    const owned = (driver as unknown as { epochAllocatedPbns: Set<bigint> }).epochAllocatedPbns
-    const pending = (driver as unknown as { pendingBlocks: Map<bigint, Uint8Array> }).pendingBlocks
+    const { blocks, pendingBlocks: pending } = driver as unknown as {
+      blocks: EpochBlocks
+      pendingBlocks: PendingBlockStore
+    }
+    const owned = blocks.uncommitted.flatMap((pbns) => Array.from(pbns))
     // Only the working epoch's allocations stay rollback-owned.
-    expect(owned.size).toBeGreaterThan(0)
+    expect(owned.length).toBeGreaterThan(0)
     for (const pbn of owned) expect(pending.has(pbn)).toBe(true)
   })
 

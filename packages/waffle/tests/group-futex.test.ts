@@ -7,7 +7,7 @@ import {
   WAIT_EPOCH,
   WAIT_WIDTH,
 } from "../group/protocol.ts"
-import { CLOSED_WAIT_NOTIFIES, MemoryGroups, type MemberLease } from "../group/state.ts"
+import { MemoryGroups, type MemberLease } from "../group/state.ts"
 import { FIRST_SLEEP_MS } from "../proc/intrinsics/core.ts"
 import type { FutexFixtureRequest } from "./fixtures/group-futex-worker.ts"
 import {
@@ -161,12 +161,6 @@ async function stoppedOutcome(f: ReturnType<typeof launch>): Promise<void> {
   expect(outcome.error).toContain("memory group member stopped")
 }
 
-async function injectedCompletion(f: ReturnType<typeof launch>): Promise<void> {
-  expect((await f.next("injected-wait-completion")).closed).toBe(1)
-  await stoppedOutcome(f)
-  expect(Atomics.load(f.cells, WAIT_EPOCH)).toBe(2)
-}
-
 function gate() {
   const cells = new Int32Array(new SharedArrayBuffer(4))
   gates.push(cells)
@@ -243,10 +237,25 @@ for (const width of [4, 8] as const) {
     expect(Atomics.load(f.cells, WAIT_EPOCH)).toBe(4)
   })
 
+  test(`wait${width * 8} closed during a long gap stops before the next step`, async () => {
+    const { reserve } = setup()
+    const lease = reserve()
+    const pause = gate()
+    const f = launch(lease, { width, stage: "between-steps", gate: pause.buffer })
+    f.start()
+    expect((await f.next("native-entry")).timeout).toBe(FIRST_SLEEP_MS)
+    expect((await f.next("gate")).stage).toBe("between-steps")
+    // Keep the Worker alive and off the guest word through the entire close, as during a collection.
+    lease.stopRequested()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    pause.release()
+    await completionAfterSeal(f, "diagnostic")
+  }, 10_000)
+
   test(`source protocol with injected completion: wait${width * 8} seal and exact D1 notifications`, async () => {
     await wholeGroupSeal(width, "source")
   }, 10_000)
-  test(`diagnostic without native termination: wait${width * 8} can park after a lease-only seal`, async () => {
+  test(`diagnostic without native termination: wait${width * 8} stops after one step past the seal`, async () => {
     await wholeGroupSeal(width, "diagnostic")
   }, 10_000)
   test(`Bun native termination before marking joins wait${width * 8} at the before-park gate`, async () => {
@@ -278,22 +287,11 @@ function nativeStop(worker: Worker, lease: MemberLease): void | Promise<void> {
 async function completionAfterSeal(
   f: ReturnType<typeof launch>,
   kind: "source" | "diagnostic",
-  notify: typeof Atomics.notify,
 ): Promise<void> {
-  if (kind === "source") {
-    await injectedCompletion(f)
-    return
-  }
-  // Destructive diagnostic, deliberately after sealing without a native termination flag. The
-  // member can park after the seal's notify. Another one ends that wait, ours or the seal's next.
-  let stopped = false
-  const outcome = stoppedOutcome(f).finally(() => {
-    stopped = true
-  })
-  await notifyWaiter(() =>
-    stopped ? 1 : notify(new Int32Array(f.request.memory.buffer), f.addr / 4, 1),
-  )
-  await outcome
+  if (kind === "source") expect((await f.next("injected-wait-completion")).closed).toBe(1)
+  const outcome = await f.next(["native-entry", "result", "stopped"])
+  expect(outcome.event).toBe("stopped")
+  expect(outcome.error).toContain("memory group member stopped")
   expect(Atomics.load(f.cells, WAIT_EPOCH)).toBe(2)
 }
 
@@ -325,19 +323,15 @@ async function wholeGroupSeal(width: 4 | 8, kind: "source" | "diagnostic"): Prom
     ])
     expect(await Promise.all([first, second])).toEqual(["ok", "ok"])
     expect(() => groups.admit(99, "futex", a.group)).toThrow("admission is closed")
-    const before = observed.calls.length
     a.stopRequested()
     b.stopRequested()
-    expect(observed.calls).toHaveLength(before)
-    // Both members are still in their waits, so the seal notifies again for whoever missed it.
-    const missed = [rawWait(buffer, 64, width), rawWait(buffer, 80, width)]
-    expect(await Promise.all(missed)).toEqual(["ok", "ok"])
+    expect(observed.calls).toHaveLength(2)
     pause.release()
-    await completionAfterSeal(f, kind, observed.native)
-    await completionAfterSeal(g, kind, observed.native)
+    await completionAfterSeal(f, kind)
+    await completionAfterSeal(g, kind)
     a.stopped()
     b.stopped()
-    expect(observed.calls.length).toBeLessThanOrEqual(2 * CLOSED_WAIT_NOTIFIES)
+    expect(observed.calls).toHaveLength(2)
     expect(groups.snapshot()).toEqual([])
     expect(observed.native(new Int32Array(buffer), 24, 1)).toBe(1)
     expect(await unrelated).toBe("ok")
@@ -483,7 +477,13 @@ for (const width of [4, 8] as const) {
       b = reserve(a),
       pause = gate()
     launch(b)
-    const stale = launch(a, { width, stage: "after-entry", gate: pause.buffer })
+    // Model Chromium's single native wait so the stale waiter stays parked until the reuse wake.
+    const stale = launch(a, {
+      width,
+      stage: "after-entry",
+      gate: pause.buffer,
+      waitControl: "unbounded",
+    })
     stale.start()
     await enteredGap(stale)
     // Released with no native stop: the thread passed its closed check and parks after this.
@@ -556,7 +556,7 @@ for (const width of [4, 8] as const) {
   test(`source protocol with injected completion: wait${width * 8} staggered A/B/C reuse and exact retired notifications`, async () => {
     await staggeredSeal(width, "source")
   }, 10_000)
-  test(`diagnostic without native termination: wait${width * 8} retired and current workers can park after sealing`, async () => {
+  test(`diagnostic without native termination: wait${width * 8} retired and current workers stop after one step`, async () => {
     await staggeredSeal(width, "diagnostic")
   }, 10_000)
 }
@@ -612,14 +612,14 @@ async function staggeredSeal(width: 4 | 8, kind: "source" | "diagnostic"): Promi
     expect(Reflect.get(owner, "retiredWaits")).toEqual([])
     expect(() => groups.admit(99, "futex", c.group)).toThrow("admission is closed")
     pause.release()
-    await completionAfterSeal(f, kind, observed.native)
-    await completionAfterSeal(g, kind, observed.native)
-    await completionAfterSeal(h, kind, observed.native)
+    await completionAfterSeal(f, kind)
+    await completionAfterSeal(g, kind)
+    await completionAfterSeal(h, kind)
     a.stopRequested()
     a.failed()
     a.stopped()
     c.stopped()
-    expect(observed.calls.length).toBeLessThanOrEqual(3 * CLOSED_WAIT_NOTIFIES)
+    expect(observed.calls).toHaveLength(3)
     expect(groups.snapshot()).toEqual([])
     expect(Reflect.get(owner, "retiredWaits")).toEqual([])
   } finally {

@@ -25,7 +25,13 @@ import {
 import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
-import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
+import {
+  ExecReservation,
+  placeSurvivors,
+  type ExecSelection,
+  type ExecSnapshot,
+} from "./exec-successor.js"
+import { requireServed } from "./endpoint-holds.js"
 import type { ProcessSemaphores } from "../shared/process-semaphores.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
@@ -445,13 +451,14 @@ export class FsContextTable {
     const previous = child.cwdRef
     child.cwdRef = source.cwdRef ? this.engine.cloneRetainedDirectory(source.cwdRef) : undefined
     child.cwdGeneration++
-    await Promise.all([
-      source.fds.inheritHolds(child.fds, child.taskPid),
+    const [left] = await Promise.all([
+      this.leaveOutUnserved(source, child),
       this.releaseCwdSnapshot(previous),
     ])
     const stagedCwd = await this.reconstructCwd(contextKey)
+    if (!child.alive) throw new VfsErrnoError(Errno.ESRCH, "Exec reservation retired")
     child.exec = { source }
-    return { slots, stagedCwd }
+    return { slots: placeSurvivors(child.fds, slots, left), stagedCwd }
   }
 
   /**
@@ -518,9 +525,11 @@ export class FsContextTable {
     child: FsContext,
     keep?: readonly number[],
     fork = false,
+    snapshot = false,
   ): Promise<void> {
     try {
-      await source.fds.inheritHolds(child.fds, child.taskPid, keep)
+      if (snapshot) await this.leaveOutUnserved(source, child)
+      else requireServed(await source.fds.inheritHolds(child.fds, child.taskPid, keep))
       if (!child.alive) {
         throw new VfsErrnoError(Errno.ESRCH, `Process ${child.contextKey} retired during staging`)
       }
@@ -528,6 +537,20 @@ export class FsContextTable {
       child.fds.retireHolds()
       return rejectStage(err, this.retireContext(child.contextKey), fork)
     }
+  }
+
+  /**
+   * `inheritHolds` for a copy of the whole table. A pipe that nothing serves is left out: no realm
+   * has its memory any more (`ProcessFdTable.inheritHolds`). Returns the numbers left out.
+   */
+  private async leaveOutUnserved(
+    source: FsContext,
+    child: FsContext,
+  ): Promise<ReadonlySet<number>> {
+    const unserved = await source.fds.inheritHolds(child.fds, child.taskPid)
+    const left = child.fds.detachDescriptions(unserved)
+    await child.fds.releaseDetachedEntries(left)
+    return new Set(left.map((entry) => entry.fd))
   }
 
   /**
@@ -698,7 +721,7 @@ export class FsContextTable {
             childFds,
             parent.contextKey,
           ),
-        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true),
+        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true, true),
         readTtyFlags: (staged) => this.readStagedTtyFlags(staged),
         reconstructCwd: (staged) => this.reconstructStagedCwd(staged),
         retireContext: (key) => this.retireContext(key),

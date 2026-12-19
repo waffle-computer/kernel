@@ -56,6 +56,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // An EPOLLET reader that waits again after a short read gets every byte of a pipe and a FIFO.
+  {
+    name: "pipe-short-reads",
+    programPath: "/bin/pipe-short-reads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   // FIONREAD on both ends of pipes, FIFOs and terminals, asked by two threads and a child.
   {
     name: "pipe-unread-bytes",

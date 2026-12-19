@@ -1017,6 +1017,10 @@ export class DescriptorTable {
     }
     return fds
   }
+  /** Whether `fd` is still the slot `descriptor` describes. Another thread may have changed it. */
+  holds(fd: number, descriptor: Descriptor): boolean {
+    return this.#validate(fd, false) === descriptor
+  }
   /** Live descriptor bindings in ascending fd order, including preopens and close-on-exec entries. */
   snapshotAll(): {
     readonly fd: number

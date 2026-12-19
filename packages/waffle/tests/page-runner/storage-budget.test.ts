@@ -13,12 +13,22 @@ import {
   storageSupervisorBudget,
 } from "../../testing/storage-run-budget.js"
 
+test("only runners that can clear storage list the repair regression", () => {
+  const repair = ({ label }: { label: string }) => label.includes("second clear during diagnosis")
+  expect(storageInventory().some(repair)).toBe(false)
+  expect(storageInventory(true).some(repair)).toBe(true)
+})
+
 test("storage deadlines cover every selected case and repeat plus setup and cleanup", () => {
   expect(storageCaseDeadlineMs).toBe(
     browserLaunchTimeoutMs + browserNavigationTimeoutMs + storageWorkerTimeoutMs,
   )
-  for (const filter of [undefined, "OPFS diskfs physical size stays bounded"]) {
-    const selected = storageInventory().filter(
+  for (const filter of [
+    undefined,
+    "OPFS diskfs physical size stays bounded",
+    "second clear during diagnosis",
+  ]) {
+    const selected = storageInventory(true).filter(
       (item) => !filter || item.label.includes(filter),
     ).length
     for (const repeat of [1, 4]) {

@@ -1,5 +1,6 @@
 import type { PipeReservation, PipeSharedHandle } from "../../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../../proc/worker-pipes.js"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
 import { NoticeWaits, type NoticeWaitsHost } from "../notice-waits.js"
 
 /**
@@ -21,8 +22,9 @@ export class ServedPipes {
 
   /**
    * Pipe `pipeId`'s shared state, once a lane of fs context `installer` installed an end of it.
-   * `undefined` when the notice can no longer arrive, when every reference closed, or when the
-   * pipe was attached for another root than the installer's.
+   * `undefined` when the notice can no longer arrive or every reference closed, so that nobody has
+   * the pipe. Rejects with `ENOTSUP` for a pipe attached for another root than the installer's,
+   * which still exists.
    */
   async sharedHandle(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined> {
     const rootPid = this.host.rootOf(installer)
@@ -46,14 +48,16 @@ export class ServedPipes {
 
   /** Pipe `pipeId` as it is now, for an installer of root `rootPid`. */
   #served(pipeId: string, rootPid: number | undefined): PipeSharedHandle | undefined {
-    return this.#foreign(pipeId, rootPid) ? undefined : this.pipes.sharedHandle(pipeId)
+    const handle = this.pipes.sharedHandle(pipeId)
+    if (handle && this.#foreign(pipeId, rootPid))
+      throw new VfsErrnoError(Errno.ENOTSUP, "The pipe belongs to another root")
+    return handle
   }
 
   /**
-   * Whether the pipe was attached for another root than `rootPid`. The check covers each map the
-   * kernel asks for, not each description: descriptions that name a pipe the kernel already maps
-   * share that mapping. A pipe attached with no root, such as one a refused descriptor's cleanup
-   * attached, belongs to none, and a gone installer's root is unknown.
+   * Whether the pipe was attached for another root than `rootPid`. The page checks both map and
+   * release requests. Descriptions of a pipe the kernel already maps share that mapping.
+   * A rootless attachment belongs to no root. Once the installer is gone, its root is unknown.
    */
   #foreign(pipeId: string, rootPid: number | undefined): boolean {
     const attached = this.pipes.rootOf(pipeId)

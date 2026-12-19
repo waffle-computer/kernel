@@ -80,10 +80,14 @@ export interface RelayReply {
   readonly replyFlags?: number
 }
 
-/** The page no longer serves a pipe whose ring reference the kernel must release. */
+/** The kernel could not map a pipe whose ring reference it must release. */
 class PipeRingFault extends Error {
-  constructor(pipeId: string) {
-    super(`Pipe ${pipeId} is not served to the kernel, so a ring reference it holds leaked`)
+  constructor(pipeId: string, cause?: unknown) {
+    const reason = cause instanceof Error ? `: ${cause.message}` : ""
+    super(
+      `Pipe ${pipeId} is not served to the kernel, so a ring reference it holds leaked${reason}`,
+      { cause },
+    )
     this.name = "PipeRingFault"
   }
 }
@@ -91,6 +95,8 @@ class PipeRingFault extends Error {
 interface MappedPipe {
   handle?: ServedPipe
   readonly pipe: Promise<SharedPipe | undefined>
+  /** Why the page could not answer. Absent when it answered that it does not serve the pipe. */
+  failure?: unknown
   /** Holds and FIFO nodes that may still relay through or release by this mapping. */
   readonly users: Set<bigint>
 }
@@ -334,8 +340,9 @@ export class PipeRingRelay {
   }
 
   /**
-   * Release a retired end's ring reference once nothing pins the end. Rejects when the page no
-   * longer serves the pipe, so the reference could not be released.
+   * Release a retired end's ring reference once nothing pins the end. A page that answers that it
+   * has no such pipe leaves nothing to release. Rejects when the page could not answer or refused,
+   * so the reference could not be released.
    */
   retire(retirement: PipeEndRetirement): Promise<void> {
     return this.release(retirement)
@@ -344,16 +351,23 @@ export class PipeRingRelay {
   /**
    * One more reference on `source`'s pipe for process `pid`, in `source`'s direction, for the new
    * hold `user`: map the pipe under `source`'s installer, then reserve. `user` then shares the
-   * mapping until it ends. Rejects with the kernel's errno when the page does not serve the pipe
-   * or `pid` cannot reserve on it, ending `user` first.
+   * mapping until it ends. `undefined` when the page answers that it does not serve the pipe.
+   * Rejects when it could not answer, and with the kernel's errno when `pid` cannot reserve on the
+   * pipe. Each of these ends `user` first.
    */
   async reserve(
     source: Omit<InstalledPipeTarget, "user">,
     pid: number,
     user: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">> {
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined> {
+    const mapped = this.mapping({ ...source, user })
+    const pipe = await mapped.pipe
+    if (!pipe) {
+      this.ended(user)
+      if (mapped.failure !== undefined) throw mapped.failure
+      return undefined
+    }
     try {
-      const pipe = await this.use({ ...source, user })
       if (!this.mappedBy(user, pipe))
         throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
       const reservation = pipe.reserve(pid, source.direction)
@@ -419,7 +433,7 @@ export class PipeRingRelay {
         const observed = Atomics.load(end.notification, 0)
         const result =
           target.direction === PipeDirection.READ
-            ? Number(read(end, bytes, fifo).res)
+            ? Number(read(end, bytes, bytes.byteLength, fifo).res)
             : end.tryWrite([bytes])
         if (result >= 0) return result
         if (result !== -PipeErrno.AGAIN)
@@ -486,8 +500,11 @@ export class PipeRingRelay {
       throw new PipeRingFault(ring.pipeId)
     }
     try {
-      const pipe = await this.use({ ...retirement, user: retirement.holdId })
-      if (!pipe) throw new PipeRingFault(retirement.ring.pipeId)
+      const mapped = this.mapping({ ...retirement, user: retirement.holdId })
+      const pipe = await mapped.pipe
+      if (mapped.failure !== undefined)
+        throw new PipeRingFault(retirement.ring.pipeId, mapped.failure)
+      if (!pipe) return
       await retirement.unpinned
       if (!this.mappedBy(retirement.holdId, pipe)) throw new PipeRingFault(retirement.ring.pipeId)
       pipe.release(pipeReservation(retirement))
@@ -496,31 +513,42 @@ export class PipeRingRelay {
     }
   }
 
-  private use({ ring, user, installer }: InstalledPipeTarget): Promise<SharedPipe | undefined> {
+  /** The pipe of `target`, or `undefined` when the page refused it or failed to answer. */
+  private use(target: InstalledPipeTarget): Promise<SharedPipe | undefined> {
+    return this.mapping(target).pipe
+  }
+
+  private mapping({ ring, user, installer }: InstalledPipeTarget): MappedPipe {
     const pipeId = ring.pipeId
     const mapped = this.pipes.get(pipeId) ?? this.map(pipeId, installer)
     mapped.users.add(user)
     this.users.set(user, pipeId)
-    return mapped.pipe
+    return mapped
   }
 
   /**
    * Ask the page for pipe `pipeId` on behalf of `installer`. A mapping it serves is shared by every
-   * hold that names the pipe until the last one ends. A refusal answers only the holds already
-   * waiting on it and is not kept: the page refuses an installer, not a pipe, so the next hold
-   * that names the pipe asks again.
+   * hold that names the pipe until the last one ends. A refusal or a failure answers only the
+   * holds already waiting on it and is not kept: the page refuses an installer, not a pipe, so the
+   * next hold that names the pipe asks again.
    */
   private map(pipeId: string, installer: number): MappedPipe {
     const users = new Set<bigint>()
-    const pipe = this.source.map(pipeId, installer).then((handle) => {
-      if (handle) {
-        const pipe = new SharedPipe(handle)
-        mapped.handle = handle
-        return pipe
-      }
+    const refused = () => {
       this.refused(pipeId, users)
       return undefined
-    })
+    }
+    const adopt = (handle: ServedPipe | undefined) => {
+      if (!handle) return refused()
+      const pipe = new SharedPipe(handle)
+      mapped.handle = handle
+      return pipe
+    }
+    const fail = (error: unknown) => {
+      mapped.failure = error
+      return refused()
+    }
+    const pipe = this.source.map(pipeId, installer).then(adopt).catch(fail)
     const mapped: MappedPipe = { pipe, users }
     this.pipes.set(pipeId, mapped)
     return mapped
@@ -535,11 +563,12 @@ export class PipeRingRelay {
 }
 
 /**
- * A read into `into`. Linux's `pipe_read` returns 0 only with no writers and no bytes left, so a FIFO
- * read that meets an earlier writer's end of file after another one opened waits for the relay.
+ * A read of up to `asked` bytes into `into`, which may hold fewer. Linux's `pipe_read` returns 0 only
+ * with no writers and no bytes left, so a FIFO read that meets an earlier writer's end of file after
+ * another one opened waits for the relay.
  */
-function read(end: PipeEndpoint, into: Uint8Array, fifo: boolean): RelayReply {
-  const result = end.tryRead([into])
+function read(end: PipeEndpoint, into: Uint8Array, asked: number, fifo: boolean): RelayReply {
+  const result = end.tryRead([into], asked)
   if (result !== 0 || !fifo || into.byteLength === 0 || !end.resumesAfterEnd(into.byteLength))
     return { res: BigInt(result), replyBytes: Math.max(result, 0) }
   return { res: BigInt(-PipeErrno.AGAIN), replyBytes: 0 }
@@ -553,7 +582,7 @@ function transfer(
   reply: Uint8Array,
   fifo: boolean,
 ): RelayReply {
-  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), fifo)
+  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), count, fifo)
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
   if (op === EndpointIoOp.UNREAD) return { res: BigInt(end.unreadBytes()), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)

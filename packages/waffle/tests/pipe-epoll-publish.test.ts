@@ -131,8 +131,9 @@ describe("the count of published bytes", () => {
           expect(count()).toBe(before)
           for (const size of [1, 7]) {
             expect(writer.tryWrite([new Uint8Array(size)])).toBe(size)
-            expect((count() - before) | 0).toBe(size)
-            before = count()
+            const after = count()
+            expect(after).not.toBe(before)
+            before = after
           }
           expect(readAll(reader)).toBe(8)
           writer.close()

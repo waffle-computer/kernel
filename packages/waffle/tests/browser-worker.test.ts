@@ -275,13 +275,45 @@ async function fixture(
   }
 }
 
+test("a thread that failed to start has not ended while its bootstrap still loads a relay", async () => {
+  const owner = await ownerSpawns()
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
+  const relay = Promise.withResolvers<never>()
+  const returned = Promise.withResolvers<void>()
+  const done = fixture(
+    {
+      setup() {
+        queueMicrotask(returned.resolve)
+        throw new Error("no setup")
+      },
+      run: () => 0,
+    },
+    {
+      ...owner,
+      parkLane,
+      threadEntry: { tid: 2, startArg: 0, rooted: true, launch: 1 },
+      loads: { loadRelay: () => relay.promise },
+    },
+  )
+  await returned.promise
+  expect(await Promise.race([done, Bun.sleep(50)])).toBeUndefined()
+  relay.reject(new Error("no relay"))
+  const { messages } = await done
+  expect(messages.slice(-2)).toEqual([
+    { type: "thread-returned", launch: 1, error: expect.stringContaining("no setup") },
+    { type: "thread-ended", launch: 1 },
+  ])
+})
+
 test.each(["main", "secondary"] as const)(
   "exit selected during %s setup still gets a terminal report",
   async (image) => {
     const owner = await ownerSpawns()
     const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
     Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
-    const threadEntry = image === "secondary" ? { tid: 2, startArg: 0, rooted: true } : undefined
+    const threadEntry =
+      image === "secondary" ? { tid: 2, startArg: 0, rooted: true, launch: 1 } : undefined
     const exit = { kind: "exited", code: 41 } as const
     const outcome = workerProcessState(owner.runtimeProcess).signals.outcome
     let entered = false
@@ -300,7 +332,10 @@ test.each(["main", "secondary"] as const)(
     )
     expect(entered).toBe(false)
     if (threadEntry) {
-      expect(messages.at(-1)).toEqual({ type: "thread-returned" })
+      expect(messages.slice(-2)).toEqual([
+        { type: "thread-returned", launch: 1 },
+        { type: "thread-ended", launch: 1 },
+      ])
       expect(readOutcome(outcome)).toBeNull()
       expect(order.at(-1)).toBe("filesystem release")
       return
