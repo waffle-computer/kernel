@@ -3614,9 +3614,10 @@ the rest. They use no [CPU time](#cpu-time), have no row in `/proc` and do not c
 - A Worker that no thread took for 30 seconds stops. A page in the background may stop it later.
 - An idle Worker keeps its place under the page limit. A thread launch that finds no place or no
   room in the ledger stops the one that was idle longest, of any process, and waits for it. A
-  Preview 1 program or `exec` refused for memory stops all of them, waits at most 5 seconds for
-  them and for those already stopping, and tries once more. A `fork` refused for memory stops none
-  and fails with `ENOMEM`.
+  Preview 1 launch or `exec` refused synchronously for memory during admission can stop all idle
+  Workers. If any stop or are already stopping, admission waits at most 5 seconds and retries
+  once. Once the new program has been posted to its Worker, an asynchronous memory refusal
+  returns `ENOMEM` without a retry. A `fork` refused for memory stops none and fails with `ENOMEM`.
 - An error that surfaces in an idle Worker ends that Worker and is reported. It never reaches the
   process's next thread.
 

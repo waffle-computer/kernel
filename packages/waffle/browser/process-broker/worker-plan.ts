@@ -85,7 +85,7 @@ export class WorkerAdmissions {
       declaration && createSharedGuest(this.host, transport, declaration),
     )
     const { ticket, sharedGuest } = admitted
-    const preloaded = sharedGuest ? undefined : this.preload(ticket, preload)
+    const preloaded = sharedGuest ? undefined : this.preload(admitted, laneId, preload)
     this.reserved.set(transport, { ...admitted, preloaded })
     return {
       preloaded,
@@ -100,12 +100,15 @@ export class WorkerAdmissions {
   }
 
   private preload(
-    ticket: Ticket,
+    { ticket, buffers }: WorkerAdmission,
+    laneId: number,
     start: (ticket: Ticket) => PreloadedImage | undefined,
   ): PreloadedImage | undefined {
     try {
       return start(ticket)
     } catch (error) {
+      // The kernel already wakes this park. A retry must claim the same one.
+      if (buffers.preAttachedVfs) this.parks.stageForLane(laneId, buffers.threadPark)
       ticket.abort()
       throw error
     }
