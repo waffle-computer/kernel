@@ -1,5 +1,5 @@
 import { MAX_EXTENT_ID } from "./format.js"
-import { domErrorName, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
+import { domErrorName, listed, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -199,17 +199,9 @@ interface FoundRoots {
   readonly suffixes: readonly string[]
 }
 
-interface ListedDirectory {
-  entries(): AsyncIterable<readonly [string, Pick<FileSystemHandle, "kind">]>
-}
-
-function listed(dir: FileSystemDirectoryHandle): ReturnType<ListedDirectory["entries"]> {
-  return (dir as unknown as ListedDirectory).entries()
-}
-
 async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
   const names = new Set<string>()
-  for await (const [name, { kind }] of listed(opfs)) {
+  for await (const { name, kind } of listed(opfs)) {
     if (kind === DIRECTORY_HANDLE) names.add(name)
   }
   return {
@@ -314,8 +306,8 @@ async function removeCandidate(
  */
 async function lostMark(opfs: FileSystemDirectoryHandle, name: string): Promise<boolean> {
   let holdsSomething = false
-  for await (const [child] of listed(await opfs.getDirectoryHandle(name))) {
-    if (child === STORAGE_ROOT_MARK) return false
+  for await (const child of listed(await opfs.getDirectoryHandle(name))) {
+    if (child.name === STORAGE_ROOT_MARK) return false
     holdsSomething = true
   }
   return holdsSomething

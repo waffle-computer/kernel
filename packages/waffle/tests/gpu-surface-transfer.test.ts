@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { createDisplayOwner, type DisplaySurface } from "../browser/display/owner.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
 import { DisplayService } from "../browser/display/service.js"
+import { PresentMode } from "../browser/gpu/protocol.js"
 import { GpuSurfaces } from "../browser/gpu/surfaces.js"
 import * as gpuServiceModule from "../browser/gpu/service.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
@@ -677,6 +678,7 @@ for (const failureAt of ["frame", "context"] as const) {
       usage: 2,
       alphaMode: "opaque",
       viewFormats: [],
+      presentMode: PresentMode.fifo,
     })
     expect(surfaces.acquire(reference).kind).toBe("ready")
     const visible = owner.get(1),

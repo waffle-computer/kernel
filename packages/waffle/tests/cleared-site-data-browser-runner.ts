@@ -20,6 +20,7 @@ import {
   assert,
   assertOutdated,
   electedLeader,
+  followBeforeClear,
   joinNamed,
   openReadyPage,
   type PageHandle,
@@ -206,8 +207,7 @@ async function leaderAndFollower(site: Site): Promise<void> {
   const leader = await openLeader(site)
   await write(leader, "/before.txt", "before")
   const follower = await openReadyPage(site.context, site.origin)
-  await joinNamed(follower, WORKSPACE)
-  await waitForSettled(follower, PresenceRole.Follower)
+  await followBeforeClear(follower, leader, WORKSPACE)
   await site.clear(leader)
   await focus(leader)
   await assertOutdated(leader, 1, "The old leader")

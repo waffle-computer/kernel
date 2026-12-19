@@ -3,7 +3,12 @@ import expected from "./fixtures/gpu/expected.json"
 import { decodeCall, safeGpuNumber, wireObject, type WireObject } from "../browser/gpu/codec.ts"
 import { DescriptorLowering } from "../browser/gpu/lowering.ts"
 import { HandleTable } from "../browser/gpu/handles.ts"
-import { GPU_TERMINAL, GpuResourceError, checkedSpan } from "../browser/gpu/protocol.ts"
+import {
+  GPU_TERMINAL,
+  GpuResourceError,
+  PresentMode,
+  checkedSpan,
+} from "../browser/gpu/protocol.ts"
 import { GpuScheduler } from "../browser/gpu/scheduler.ts"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import {
@@ -233,6 +238,7 @@ describe("generated-layout GPU replay", () => {
           alphaMode: "opaque",
           width: 640,
           height: 480,
+          presentMode: PresentMode.fifo,
         },
       ])
       context.connection.replay.handles.reserve(handle(8), "texture")
