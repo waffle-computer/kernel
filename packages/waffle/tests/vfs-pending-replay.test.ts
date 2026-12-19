@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { EBADF, EINTR } from "../core/control/errno.js"
+import { RestartClass } from "../core/control/signal-restart.js"
+import { O_CREAT } from "../core/wasi/preview1-flags.js"
 import { signalBit } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import type { OpenRequest, OpenResult, OpenScenario } from "./fixtures/pending-open-worker.js"
@@ -18,6 +20,8 @@ const guest = compileWat(
   (import "wasi_snapshot_preview1" "path_filestat_get" (func $stat (param i32 i32 i32 i32 i32)(result i32)))
   (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32)(result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (import "env" "oflags" (global $oflags i32))
+  (import "env" "exitCritical" (func $exitCritical))
   (memory (export "memory") 1)
   (data (i32.const 200) "toolpeer")
   (func (export "handle") (param $closing i32)(result i32) (local $errno i32)
@@ -26,8 +30,10 @@ const guest = compileWat(
     (if (local.get $closing) (then (return (call $close (i32.const 3)))))
     (i32.const 0))
   (func (export "_start")
-    (call $exit (call $open (i32.const 3) (i32.const 1) (i32.const 200) (i32.const 4)
-      (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400)))))`,
+    (call $open (i32.const 3) (i32.const 1) (i32.const 200) (i32.const 4)
+      (global.get $oflags) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 400))
+    (call $exitCritical)
+    (call $exit)))`,
 )
 
 const STARTED = 1
@@ -88,11 +94,26 @@ test("an unclaimed SIGALRM leaves the resumed open parked until SIGINT", async (
   expect(result.pending).toBe(signalBit(Signal.SIGALRM) | signalBit(Signal.SIGINT))
 })
 
-test("a deferred handler leaves the lane free and lets go of its download", async () => {
-  const result = await open({ deferred: true })
-  expect(result).toMatchObject({ code: EINTR, handlers: 0, opens: 1, aborted: true })
-  expect(result.pending).toBe(signalBit(Signal.SIGINT))
-})
+for (const oflags of [0, O_CREAT]) {
+  const path = oflags === O_CREAT ? "O_CREAT" : "existing"
+  for (const deferred of [Signal.SIGALRM, Signal.SIGINT]) {
+    const alarm = deferred === Signal.SIGALRM
+    const signal = alarm ? "SIGALRM" : "SIGINT"
+    test(`${path} open keeps the download decision through deferred ${signal}`, async () => {
+      const result = await open({ deferred, oflags })
+      expect(result).toMatchObject({
+        code: EINTR,
+        handlers: 1,
+        opens: 1,
+        pending: 0n,
+        restartAtExit: alarm ? 1 : 0,
+        recorded: [RestartClass.DOWNLOAD],
+        dropGrants: [0],
+        aborted: true,
+      })
+    })
+  }
+}
 
 test("a stop on the initial open keeps its download through continue", async () => {
   const result = await open({ stopAt: 1 })

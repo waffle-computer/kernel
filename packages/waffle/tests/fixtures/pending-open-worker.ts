@@ -1,5 +1,5 @@
 import { createWorkerSignalView } from "../../browser/worker/fork-controller.js"
-import { DispatchFlags } from "../../core/control/signal-restart.js"
+import { DispatchFlags, type RestartClassValue } from "../../core/control/signal-restart.js"
 import { Wasi } from "../../core/wasi.js"
 import { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
@@ -7,6 +7,7 @@ import {
   pendingSignalBits,
   requestSignal,
   setSignalDisposition,
+  signalBit,
   signalPending,
   SignalDisposition,
   takeSignal,
@@ -27,7 +28,8 @@ import { guestFunction } from "./publication-wasm.js"
 export interface OpenScenario {
   readonly raw?: boolean
   readonly stopAt?: number
-  readonly deferred?: boolean
+  readonly deferred?: Signal
+  readonly oflags?: number
   readonly close?: boolean
   readonly restart?: boolean
 }
@@ -44,6 +46,8 @@ export interface OpenResult {
   readonly stops: number
   readonly handlers: number
   readonly pending: bigint
+  readonly restartAtExit: number | undefined
+  readonly recorded: readonly RestartClassValue[]
   readonly dropGrants: number[]
   readonly idle: boolean
 }
@@ -51,13 +55,22 @@ export interface OpenResult {
 const MAX_ATTEMPTS = 64
 const NOT_STARTED = 0
 
+class OpenDispatcher extends SignalDispatcher {
+  readonly recorded: RestartClassValue[] = []
+
+  override recordDeferredRestartClass(cls: RestartClassValue): void {
+    this.recorded.push(cls)
+    super.recordDeferredRestartClass(cls)
+  }
+}
+
 function run(input: OpenRequest): OpenResult {
   const { connection, module, started } = input
   const ctrl = new Int32Array(connection.sab)
   const signals = createLocalSignalTransport()
   setSignalDisposition(signals.signalState, Signal.SIGINT, SignalDisposition.HANDLE)
   setSignalDisposition(signals.signalState, Signal.SIGALRM, SignalDisposition.HANDLE)
-  const dispatcher = new SignalDispatcher({
+  const dispatcher = new OpenDispatcher({
     signalView: () => createWorkerSignalView(signals),
     checkFatal() {},
   })
@@ -82,7 +95,8 @@ function run(input: OpenRequest): OpenResult {
         throw new Error("pending open did not start")
     }
     stopped = opens === input.stopAt
-    if (opens === 1 && !stopped) requestSignal(signals, input.raw ? Signal.SIGALRM : Signal.SIGINT)
+    const signal = input.deferred ?? (input.raw ? Signal.SIGALRM : Signal.SIGINT)
+    if (opens === 1 && !stopped) requestSignal(signals, signal)
     if (input.stopAt && opens === input.stopAt + 1) postMessage({ fill: true })
     // Bound a regression that keeps withdrawing on the one unclaimed alarm.
     if (input.raw && opens === MAX_ATTEMPTS) requestSignal(signals, Signal.SIGINT)
@@ -111,7 +125,15 @@ function run(input: OpenRequest): OpenResult {
       stops++
     },
   })
-  const instance = new WebAssembly.Instance(module, wasi.imports(module))
+  let restartAtExit: number | undefined
+  function exitCritical() {
+    if (!input.deferred) return
+    if (handlers !== 0 || pendingSignalBits(signals.signalState) !== signalBit(input.deferred))
+      throw new Error("signal was not deferred")
+    restartAtExit = dispatcher.exitCriticalAndDispatch()
+  }
+  const env = { exitCritical, oflags: input.oflags ?? 0 }
+  const instance = new WebAssembly.Instance(module, wasi.imports(module, { env }))
   if (!input.raw)
     dispatcher.bind(() => {
       if (!idle()) throw new Error("handler on a live VFS request")
@@ -126,7 +148,17 @@ function run(input: OpenRequest): OpenResult {
     active = true
   })
   const pending = pendingSignalBits(signals.signalState)
-  return { code, opens, stops, handlers, dropGrants, idle: idle(), pending }
+  return {
+    code,
+    opens,
+    stops,
+    handlers,
+    dropGrants,
+    idle: idle(),
+    pending,
+    restartAtExit,
+    recorded: dispatcher.recorded,
+  }
 }
 
 self.onmessage = ({ data }: MessageEvent<OpenRequest>) => {

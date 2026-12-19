@@ -1,3 +1,4 @@
+import { EINTR } from "./control/errno.js"
 import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
@@ -11,6 +12,18 @@ export class FilesystemError extends Error {
     message = `filesystem errno ${errno}`,
   ) {
     super(message)
+  }
+}
+
+/**
+ * The download wait already decided this open's interruption. Retain throws it and create
+ * returns it as an error result. Neither should dispatch the same signal again as a FIFO open.
+ */
+export class InterruptedDownload extends FilesystemError {
+  readonly error = this.errno
+
+  constructor() {
+    super(EINTR)
   }
 }
 
