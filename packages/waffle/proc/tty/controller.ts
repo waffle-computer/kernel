@@ -52,17 +52,9 @@ import {
 import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
 import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
-import { TtyRoleWord } from "./endpoint.js"
+import { encodeTtyDescriptorReply, type DecodedTtyEndpoint } from "./endpoint.js"
 
-export interface TtyEndpointDescriptor {
-  readonly slot: number
-  readonly generation: number
-  readonly endpointId: number
-  readonly role: TtyRole
-  readonly viaCtty?: boolean
-}
-
-export interface TtyTransferRecord extends TtyEndpointDescriptor {
+export interface TtyTransferRecord extends DecodedTtyEndpoint {
   readonly transferId: number
 }
 
@@ -119,13 +111,6 @@ export type TtyOpResult =
 
 const MAX_TTY_ENDPOINT_ID = 0xffff_ffff
 
-/** Byte offsets of the little-endian u32 fields of an endpoint descriptor reply. */
-const TTY_DESCRIPTOR_SLOT_OFFSET = 0
-const TTY_DESCRIPTOR_GENERATION_OFFSET = 4
-export const TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET = 8
-const TTY_DESCRIPTOR_ROLE_OFFSET = 12
-const TTY_DESCRIPTOR_BYTES = 16
-
 interface TtyPair {
   readonly slot: number
   readonly generation: number
@@ -169,22 +154,6 @@ function fail(errno: number, message: string): ProcessError {
 function encodeU32(value: number): Uint8Array {
   const out = new Uint8Array(Uint32Array.BYTES_PER_ELEMENT)
   new DataView(out.buffer).setUint32(0, value >>> 0, true)
-  return out
-}
-
-function endpointRoleWord(info: TtyEndpointDescriptor): number {
-  if (info.role === TtyRole.MASTER) return TtyRoleWord.MASTER
-  return info.viaCtty ? TtyRoleWord.CONTROLLING : TtyRoleWord.SLAVE
-}
-
-/** Encode a TTY endpoint descriptor reply payload. */
-export function encodeTtyDescriptorReply(info: TtyEndpointDescriptor): Uint8Array {
-  const out = new Uint8Array(TTY_DESCRIPTOR_BYTES)
-  const view = new DataView(out.buffer)
-  view.setUint32(TTY_DESCRIPTOR_SLOT_OFFSET, info.slot >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_GENERATION_OFFSET, info.generation >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET, info.endpointId >>> 0, true)
-  view.setUint32(TTY_DESCRIPTOR_ROLE_OFFSET, endpointRoleWord(info), true)
   return out
 }
 
@@ -285,7 +254,7 @@ export class TtyController {
   }
 
   /** Allocate a new PTY master/slave slot and grant one master hold to `caller.holder`. */
-  openPtmx(caller: TtyCaller, flags: number): TtyEndpointDescriptor {
+  openPtmx(caller: TtyCaller, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty_openpt flags")
     if (this.nextEndpointId > MAX_TTY_ENDPOINT_ID - 1) {
       throw fail(ENOSPC, "TTY endpoint IDs exhausted")
@@ -333,7 +302,7 @@ export class TtyController {
       readonly owner?: { readonly uid: number; readonly gid: number }
       readonly console?: boolean
     },
-  ): TtyEndpointDescriptor {
+  ): DecodedTtyEndpoint {
     const caller = options?.owner
       ? { ...HOST_TTY_CALLER, uid: options.owner.uid, gid: options.owner.gid }
       : HOST_TTY_CALLER
@@ -426,11 +395,7 @@ export class TtyController {
   }
 
   /** Open the slave peer of an already-held master endpoint (`tty_open_peer` / `TIOCGPTPEER`). */
-  openPeerByMaster(
-    caller: TtyCaller,
-    masterEndpointId: number,
-    flags: number,
-  ): TtyEndpointDescriptor {
+  openPeerByMaster(caller: TtyCaller, masterEndpointId: number, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty_open_peer flags")
     const entry = this.requireHeldEndpoint(caller.holder, masterEndpointId)
     if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "descriptor is not a PTY master")
@@ -443,7 +408,7 @@ export class TtyController {
     slot: number,
     expectedGeneration: number,
     flags: number,
-  ): TtyEndpointDescriptor {
+  ): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty open flags")
     const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
     if (!pair || pair.generation !== expectedGeneration || !pair.openable) {
@@ -467,7 +432,7 @@ export class TtyController {
   }
 
   /** Open the caller's controlling terminal (`/dev/tty`). */
-  openControllingTty(caller: TtyCaller, flags: number): TtyEndpointDescriptor {
+  openControllingTty(caller: TtyCaller, flags: number): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid /dev/tty open flags")
     const pair = this.controllingPairFor(caller)
     if (!pair || !pair.openable) throw fail(ENXIO, "process has no controlling terminal")
@@ -484,7 +449,7 @@ export class TtyController {
    * another lane: `EBADF` unless the process epoch holds it. It adds no hold; the adopting lane
    * uses the epoch's.
    */
-  describeHeld(caller: TtyCaller, endpointId: number): TtyEndpointDescriptor {
+  describeHeld(caller: TtyCaller, endpointId: number): DecodedTtyEndpoint {
     const entry = this.requireHeldEndpoint(caller.holder, endpointId)
     return {
       slot: entry.pair.slot,
@@ -519,7 +484,7 @@ export class TtyController {
   }
 
   /** Adopt a transfer hold exactly once into holder `target` on admission. */
-  adoptTransfer(target: number, transferId: number): TtyEndpointDescriptor {
+  adoptTransfer(target: number, transferId: number): DecodedTtyEndpoint {
     const record = this.transfers.get(transferId)
     if (!record) throw fail(EBADF, "unknown or already-adopted TTY transfer")
     this.transfers.delete(transferId)
@@ -1178,7 +1143,7 @@ export class TtyController {
     return { kind: "done", result: 0 }
   }
 
-  private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): TtyEndpointDescriptor {
+  private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): DecodedTtyEndpoint {
     if (!pair.openable || !pair.discipline.masterOpen)
       throw fail(ENOENT, "PTY is no longer openable")
     if (pair.locked) throw fail(EIO, "PTY slave is locked")
