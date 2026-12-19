@@ -5,7 +5,7 @@ import { RESERVE_BYTES, SpaceReserve } from "../vfs/diskfs/commit/space-reserve.
 import { Errno, VfsEngine } from "../vfs/index.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import type { VfsRootedFilesystem } from "../vfs/rooted.js"
-import { SiteDisk, accepted, randomFrom } from "./fixtures/site-disk.ts"
+import { SiteDisk, accepted } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 /**

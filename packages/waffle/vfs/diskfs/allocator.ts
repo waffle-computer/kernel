@@ -591,11 +591,18 @@ export class DiskfsAllocator {
 
   /** The free blocks in the order that `reuseFirst` takes them. */
   private *placesToReuse(): Generator<bigint, undefined> {
-    for (const written of [true, false])
-      for (const { startPbn, blockCount } of this.freeIntervals)
-        for (let pbn = startPbn; pbn < startPbn + blockCount; pbn++)
-          if (this.isWritten(pbn) === written) yield pbn
+    for (const written of [true, false]) {
+      for (const pbn of this.freeBlocks()) {
+        if (this.isWritten(pbn) === written) yield pbn
+      }
+    }
     return undefined
+  }
+
+  private *freeBlocks(): Generator<bigint> {
+    for (const { startPbn, blockCount } of this.freeIntervals) {
+      for (let pbn = startPbn; pbn < startPbn + blockCount; pbn++) yield pbn
+    }
   }
 
   /** On a full site: end the extents before the spare blocks that would make their files longer. */
