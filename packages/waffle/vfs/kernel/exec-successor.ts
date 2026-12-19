@@ -215,7 +215,8 @@ export function placeSurvivors(
     child.dup2(slot.fd, fd, { move: true })
     return { ...slot, fd }
   })
-  return placed.sort((a, b) => a.fd - b.fd)
+  placed.sort((a, b) => a.fd - b.fd)
+  return placed
 }
 
 /** The slot the sender exported a stream from, while it is still that slot. */

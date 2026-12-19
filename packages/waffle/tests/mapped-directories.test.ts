@@ -9,6 +9,7 @@ import { ServedAttachments } from "../browser/process-broker/served-attachments.
 import { KERNEL_FIFO_HOLDER_PID } from "../proc/identity.ts"
 import { PipeController, PipePublicationRegistry } from "../proc/pipes.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { Errno } from "../vfs/errno.js"
 
 /** No root of the pipe tests here has a notice in flight, and no installer's root is known. */
 const ARRIVED: NoticeWaitsHost = { rootOf: () => undefined, noticesArrived: () => true }
@@ -276,10 +277,14 @@ test("a pipe is served only to an installer of the root it was attached for", as
         noTerminals,
         () => {},
       )
-      const mapped = await server.map(pipe.id, INSTALLER)
-      // Another root's pipe is unknown to this installer; a rootless one belongs to no root.
-      expect(mapped?.id).toBe(root === ROOT_PID + 1 ? undefined : pipe.id)
-      if (mapped) server.unmap(pipe.id)
+      const mapping = server.map(pipe.id, INSTALLER)
+      // Another root's pipe still exists, so the answer is a refusal. A rootless one belongs to no root.
+      if (root === ROOT_PID + 1) {
+        await expect(mapping).rejects.toMatchObject({ errno: Errno.ENOTSUP })
+        continue
+      }
+      expect((await mapping)?.id).toBe(pipe.id)
+      server.unmap(pipe.id)
     } finally {
       pipe.dispose()
     }
