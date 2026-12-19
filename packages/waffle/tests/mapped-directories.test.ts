@@ -262,10 +262,11 @@ test("a root that retires with no FIFO pipe left collects its holder row at once
   pipes.dispose()
 })
 
-test("a pipe is served only to an installer of the root it was attached for", async () => {
-  // The installer's process lives under `ROOT_PID`, and nothing is in flight.
-  const host: NoticeWaitsHost = { rootOf: () => ROOT_PID, noticesArrived: () => true }
-  for (const root of [ROOT_PID + 1, ROOT_PID, undefined]) {
+test.each([ROOT_PID + 1, ROOT_PID, undefined])(
+  "pipe mapping checks the installer against attachment root %p",
+  async (root) => {
+    // The installer's process lives under `ROOT_PID`, and nothing is in flight.
+    const host: NoticeWaitsHost = { rootOf: () => ROOT_PID, noticesArrived: () => true }
     const { kernel } = kernelLedger()
     const pipe = attachedPipe(root, host)
     try {
@@ -281,12 +282,12 @@ test("a pipe is served only to an installer of the root it was attached for", as
       // Another root's pipe still exists, so the answer is a refusal. A rootless one belongs to no root.
       if (root === ROOT_PID + 1) {
         await expect(mapping).rejects.toMatchObject({ errno: Errno.ENOTSUP })
-        continue
+        return
       }
       expect((await mapping)?.id).toBe(pipe.id)
       server.unmap(pipe.id)
     } finally {
       pipe.dispose()
     }
-  }
-})
+  },
+)
