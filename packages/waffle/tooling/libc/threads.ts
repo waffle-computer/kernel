@@ -49,6 +49,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // FIONREAD on both ends of pipes, FIFOs and terminals, asked by two threads and a child.
+  {
+    name: "pipe-unread-bytes",
+    programPath: "/bin/pipe-unread-bytes",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   // ppoll and pselect under a temporary mask on a secondary thread, and pthread_cancel in them.
   {
     name: "libc-ppoll-threads",
