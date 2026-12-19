@@ -3,7 +3,7 @@ import type { DiskfsAllocator } from "./allocator.js"
 import type { CowBTree } from "./btree.js"
 import { EXTENT_STATE_ACTIVE, decodeFileBlock, encodeFileBlock, verifyDataBlock } from "./codec.js"
 import { BLOCKS_PER_EXTENT, unpackPbn, type PhysicalRef } from "./format.js"
-import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics } from "./gc.js"
+import { CONTENT_TREE_KEYS, runBoundedTracingGc, type DiskfsGcHost, type GcMetrics } from "./gc.js"
 import type { DiskfsRoots } from "./root-record.js"
 
 export interface CompactionOptions {
@@ -178,19 +178,10 @@ async function relocateMetadataTrees(
   roots: DiskfsRoots,
   targets: ReadonlySet<number>,
 ): Promise<number> {
-  const keys: (keyof DiskfsRoots)[] = [
-    "inodes",
-    "openOrphans",
-    "dirEntries",
-    "fileBlocks",
-    "reverseLinks",
-    "receipts",
-    "stages",
-    "retiringTrees",
-  ]
+  const moves = (pbn: bigint) => targets.has(unpackPbn(pbn).extent)
   let total = 0
-  for (const k of keys) {
-    const res = await btree.rewriteNodesInExtents(roots[k], targets)
+  for (const k of CONTENT_TREE_KEYS) {
+    const res = await btree.rewriteNodes(roots[k], { moves })
     roots[k] = res.root
     total += res.relocatedNodes
   }

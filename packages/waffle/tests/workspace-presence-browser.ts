@@ -15,6 +15,8 @@ import {
   type SharedTerminal,
   type WorkspacePresence,
 } from "../workspaces.js"
+import { RESERVE_BYTES } from "../vfs/diskfs/commit/space-reserve.js"
+import { DISKFS_OPFS_RESERVE, findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
@@ -80,6 +82,11 @@ export interface PresencePageApi {
   joinReturning(id: string): void
   /** Resolves once no page holds the workspace's locks, or rejects after `timeoutMs`. */
   waitUntilFree(id: string, timeoutMs: number): Promise<void>
+  /**
+   * Resolves once the volume this page leads holds its whole space reserve, which it takes in the
+   * background a while after it first saves a file, or rejects after `timeoutMs`.
+   */
+  waitForReserve(timeoutMs: number): Promise<void>
   /**
    * Resolves once this page settles in `role`, or rejects after `timeoutMs`: a leader once its
    * runtime is ready, a follower once its leader's runtime is (it waits on nothing).
@@ -227,6 +234,21 @@ function leading(): SharedFilesystem {
   return filesystem
 }
 
+/** The size of the reserve file of the volume this page joined: 0 while there is none. */
+async function reserveBytes(): Promise<number> {
+  try {
+    const root = await findStorageRoot("The reserve cannot be read")
+    if (!root) return 0
+    const volumes = await root.openDisks(false)
+    const volume = await volumes.getDirectoryHandle(joined)
+    const reserve = await volume.getFileHandle(DISKFS_OPFS_RESERVE)
+    return (await reserve.getFile()).size
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return 0
+    throw error
+  }
+}
+
 function take(id: string, membership: WorkspacePresence): void {
   joined = id
   presence = membership
@@ -302,6 +324,14 @@ const pageApi: PresencePageApi = {
     const deadline = performance.now() + timeoutMs
     while (!(await nobodyRuns(navigator.locks, id))) {
       if (performance.now() > deadline) throw new Error(`Workspace ${id} is still held`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  },
+
+  async waitForReserve(timeoutMs) {
+    const deadline = performance.now() + timeoutMs
+    while ((await reserveBytes()) < RESERVE_BYTES) {
+      if (performance.now() > deadline) throw new Error(`The volume ${joined} took no full reserve`)
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
   },
