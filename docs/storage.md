@@ -205,8 +205,8 @@ a commit that adds data has to leave 16 MiB in the reserve and in free blocks in
 files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
 a delete, unless those records grow.
 
-An open snapshot of any file keeps everything the volume had saved or waiting when it was opened.
-All of that counts as in use until it closes, so a delete frees nothing before then.
+An open snapshot of any file over 256 bytes keeps everything the volume had saved or waiting when it
+was opened. All of that counts as in use until it closes, so a delete frees nothing before then.
 
 The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
 counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new

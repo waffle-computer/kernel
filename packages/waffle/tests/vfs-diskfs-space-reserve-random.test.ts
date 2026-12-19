@@ -99,6 +99,7 @@ class Program {
     this.unsaved = false
   }
 
+  /** Called after a change: the collection that may run before it publishes a root without it. */
   private noteChange(): void {
     this.changed = true
     this.unsaved = true
@@ -111,14 +112,15 @@ class Program {
   async write(blocks: number, name = `f${this.created++}`): Promise<boolean> {
     const fill = 1 + this.random(255)
     const temporary = `${name}.new`
-    this.noteChange()
     const written = await accepted(this.writeBytes(temporary, blocks, fill))
     if (!written) {
       await accepted(this.root.unlink(temporary).catch(() => undefined))
+      this.noteChange()
       return false
     }
     this.waiting += blocks
     await this.root.rename(temporary, name)
+    this.noteChange()
     this.files.set(name, { blocks, fill })
     return true
   }
@@ -141,8 +143,8 @@ class Program {
     if (from === undefined) return
     const to = this.random(2) === 0 ? this.pick()! : `f${this.created++}`
     if (from === to) return
-    this.noteChange()
     await this.root.rename(from, to)
+    this.noteChange()
     this.files.set(to, this.files.get(from)!)
     this.files.delete(from)
   }
@@ -152,17 +154,17 @@ class Program {
     if (name === undefined) return
     const { blocks, fill } = this.files.get(name)!
     const left = 1 + this.random(blocks)
-    this.noteChange()
     const file = await this.root.open(name, { access: "readwrite" })
     await file.truncate(BigInt(left * BLOCK_SIZE))
     await file.close()
+    this.noteChange()
     this.files.set(name, { blocks: left, fill })
   }
 
   async unlink(name = this.pick()): Promise<number> {
     if (name === undefined) return 0
-    this.noteChange()
     await this.root.unlink(name)
+    this.noteChange()
     const { blocks } = this.files.get(name)!
     this.files.delete(name)
     return blocks
@@ -176,8 +178,9 @@ class Program {
   }
 
   async closeOpen(): Promise<void> {
-    if (this.open.length > 0) this.noteChange()
+    if (this.open.length === 0) return
     for (const file of this.open.splice(0)) await file.close()
+    this.noteChange()
   }
 
   async openRevision(): Promise<void> {
@@ -237,8 +240,10 @@ class Program {
     }
   }
 
-  sync(): Promise<boolean> {
-    return accepted(this.root.sync())
+  async sync(): Promise<boolean> {
+    const synced = await accepted(this.root.sync())
+    if (synced) this.unsaved = false
+    return synced
   }
 
   private async mustSync(): Promise<void> {

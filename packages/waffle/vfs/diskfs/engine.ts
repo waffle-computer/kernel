@@ -291,7 +291,8 @@ export class DiskfsDriver implements FilesystemDriver {
     this.committed = this.captureSnapshot()
     if (!readOnly && options.autoGc !== false) {
       const reserve = SpaceReserve.of(disk)
-      this.room = reserve && new CommitRoom(this.commitRoomHost(), reserve)
+      this.room =
+        reserve && new CommitRoom(this.commitRoomHost(), reserve, rootRecord.borrowedBlocks)
       this.gcSchedule = new DiskfsGcSchedule(this.gcScheduleHost(), reserve, options.autoGc)
     }
   }
@@ -1554,6 +1555,7 @@ export class DiskfsDriver implements FilesystemDriver {
     try {
       if (checked) await this.room?.requireRoom()
       const root = await this.withOpRollback(() => this.writeEpoch(options))
+      this.room?.noteBorrowed(root.borrowedBlocks)
       this.commitFailure = undefined
       return this.freezeEpoch(root, options)
     } catch (error) {
@@ -1593,6 +1595,7 @@ export class DiskfsDriver implements FilesystemDriver {
       allocatedBlocks: this.allocator.currentAllocatedBlocks,
       highWaterMark: this.allocator.currentHighWaterMark,
       roots: this.roots,
+      borrowedBlocks: this.room?.borrowedAfter(options?.pendingGcFree !== undefined) ?? 0,
     })
     this.blocks.place(rootPbn, root.rootPage)
     await this.blocks.write()

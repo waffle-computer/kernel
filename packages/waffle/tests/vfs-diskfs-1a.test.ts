@@ -679,6 +679,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           allocatedBlocks: 20n,
           highWaterMark: 10n,
           roots: createEmptyRoots(),
+          borrowedBlocks: 0,
         })
         const badRootCrc = crc32(badRootPage, 0, BLOCK_SIZE - 4)
         expect(() =>

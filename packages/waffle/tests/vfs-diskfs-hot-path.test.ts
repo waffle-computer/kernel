@@ -501,6 +501,7 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
       allocatedBlocks: 12n,
       highWaterMark: 12n,
       roots: createEmptyRoots(),
+      borrowedBlocks: 0,
     })
 
     const expectedCrc = crc32(encoded.rootPage, 0, BLOCK_SIZE - 4)

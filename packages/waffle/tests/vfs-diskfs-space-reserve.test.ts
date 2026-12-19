@@ -346,8 +346,8 @@ test("a volume that holds its reserve does nothing more when it is opened again"
   const volume = await open(again)
   expect(requests).toBe(0)
   await write(volume.root, "more", 1)
-  // How long the reserve is, which the first commit has to know too.
-  expect(requests).toBe(1)
+  expect(requests).toBe(0)
+  // The first commit has to know how long the reserve is.
   await volume.root.sync()
   expect({ requests, published }).toEqual({ requests: 1, published: 1 })
   await volume.close()
@@ -602,21 +602,31 @@ test("writes beside an open revision do not use up the room of the reserve", asy
   await close()
 })
 
-test("what only a revision holds of unsaved files counts as added", async () => {
-  const { root, disk, close } = await openReserving(0, "small")
-  await write(root, "waiting", SAVED)
-  const revision = await root.openRevision("waiting")
-  await root.unlink("waiting")
-  await root.unlink("small")
-  disk.held.length = 0
-  expect(await accepted(root.sync())).toBe(false)
-  expect(disk.held).toEqual([])
-  await revision.close()
-  await root.sync()
-  expect(await savedNames(disk)).toEqual(["saved"])
-  expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
-  await close()
-})
+/** Files that were never saved: their data, or only the records that name them. */
+const UNSAVED = [
+  { kind: "data", files: 0, blocks: MOST_WAITING / 2 },
+  { kind: "records", files: 4_000, blocks: 1 },
+]
+
+test.each(UNSAVED)(
+  "$kind of deleted unsaved files that a revision holds counts as added",
+  async ({ files, blocks }) => {
+    const { root, disk, close } = await openReserving(20, "small")
+    await write(root, "waiting", blocks)
+    for (let file = 0; file < files; file++) await write(root, `empty${file}`, 0)
+    const revision = await root.openRevision("waiting")
+    for (let file = 0; file < files; file++) await root.unlink(`empty${file}`)
+    await root.unlink("waiting")
+    await root.unlink("small")
+    expect(await accepted(root.sync())).toBe(false)
+    expect(disk.reserved).toBeGreaterThanOrEqual(FULL_RESERVE)
+    await revision.close()
+    await root.sync()
+    expect(await savedNames(disk)).toEqual(["saved"])
+    expect(disk.reserved).toBeGreaterThan(FULL_RESERVE - FEW_RECORDS)
+    await close()
+  },
+)
 
 /** A small file that waits further from the start than any other, so it is sure to move. */
 const LAST = "last"

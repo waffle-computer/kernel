@@ -18,7 +18,7 @@ const FIXED_COLLECTION_BLOCKS = 30
  */
 const DELETE_BLOCKS = 38
 
-/** How many blocks commits that used the reserve may leave behind before they are collected. */
+/** How many blocks commits that used the reserve may take from the room before they are collected. */
 const WORN_BLOCKS = 64
 
 /** The length of a volume's extent files, and how much of them may be allocated, in blocks. */
@@ -45,6 +45,16 @@ export interface CommitRoomHost {
   collect(): Promise<void>
 }
 
+/** What a commit does with the reserve. */
+interface Loan {
+  /** How much the reserve held before. */
+  readonly held: number
+  /** How much of it stays back for the collection. */
+  readonly kept: number
+  /** How many blocks the saved state grows by. */
+  readonly growth: number
+}
+
 /** Writes a commit and freezes it. A `checked` one asks `requireRoom` first. */
 export type CommitAttempt = (checked: boolean) => Promise<CommitBarrier>
 
@@ -63,30 +73,28 @@ export type CommitAttempt = (checked: boolean) => Promise<CommitBarrier>
  * revisions: it does not matter when, or in which session, something was deleted.
  *
  * Blocks that wait for a collection are of no use to a commit, and no collection can run while writes
- * wait. So what a commit that used the reserve left behind is collected before the next write, also by
- * the next session if this one ends in between. Only where the reserve could be taken back at once may
- * a few such commits share a collection.
+ * wait. So what a commit that used the reserve left behind is collected before the next write. Each root
+ * says how much that is, so the next session does it if this one ends in between. Only where the reserve
+ * could be taken back at once may a few such commits share a collection.
  *
  * ZFS keeps slop space, and btrfs a global reserve, for the same reason.
  */
 export class CommitRoom {
-  /** How much the reserve held before the last commit used it. `settle` is owed then. */
-  private lentFrom: number | undefined
-  /** A commit may have used the reserve and not been collected, in an earlier session for all we know. */
-  private unsettled = true
-  /** The most that was at hand since the last collection, up to a full reserve. */
-  private most = 0
+  /** Set from when a commit may use the reserve until `settle`. */
+  private loan: Loan | undefined
   /** What the volume has saved, looked up once for each commit that others fail after. */
   private found: { readonly saved: AllocatorSnapshot; readonly live: LiveBlocks } | undefined
 
   constructor(
     private readonly host: CommitRoomHost,
     private readonly reserve: SpaceReserve,
+    /** What commits with a loan took beyond what they saved, since the last collection. */
+    private borrowed: number,
   ) {}
 
   /** Whether the commit that was just frozen has to be settled. */
   get owed(): boolean {
-    return this.lentFrom !== undefined
+    return this.loan !== undefined
   }
 
   /** Whether the reserve is not whole, so the volume's files may not get any longer. */
@@ -100,11 +108,8 @@ export class CommitRoom {
    */
   async requireRoom(): Promise<void> {
     const { host } = this
-    // Formatting does not wait for the reserve, and comes after no other session.
-    if (host.saved().allocatedBlocks === 0n) {
-      this.unsettled = false
-      return
-    }
+    // Formatting does not wait for the reserve.
+    if (host.saved().allocatedBlocks === 0n) return
     const working = host.workingFiles()
     const held = await this.reserve.blocks()
     if (held === undefined || working.free + held >= RESERVE_BLOCKS) return
@@ -124,37 +129,50 @@ export class CommitRoom {
       const held = isNoSpace(error) ? await this.reserve.blocks() : undefined
       if (held === undefined) throw error
       // Whatever keeps the trees from being read, the commit failed for lack of space.
-      const kept = await this.blocksToKeep(held).catch(() => undefined)
-      if (kept === undefined) throw error
-      await this.reserve.keepOnly(kept)
-      return await this.commitLent(attempt, Math.min(held, RESERVE_BLOCKS))
+      const loan = await this.loanFor(held).catch(() => undefined)
+      if (!loan) throw error
+      return await this.commitWith(loan, attempt)
     }
   }
 
-  private async commitLent(attempt: CommitAttempt, held: number): Promise<CommitBarrier> {
+  private async commitWith(loan: Loan, attempt: CommitAttempt): Promise<CommitBarrier> {
+    await this.reserve.keepOnly(loan.kept)
+    this.loan = loan
     try {
-      const barrier = await attempt(false)
-      this.lentFrom = held
-      return barrier
+      return await attempt(false)
     } catch (error) {
-      await this.takeBack(held)
+      this.loan = undefined
+      await this.takeBack(loan)
       throw error
     }
   }
 
+  /** What `borrowed` is once this commit lands, for its root. A collection `frees` all of it. */
+  borrowedAfter(frees: boolean): number {
+    const { host, loan } = this
+    if (frees) return 0
+    if (!loan) return this.borrowed
+    const taken = blocksInUse(host.workingFiles()) - blocksInUse(filesOf(host.saved()))
+    return this.borrowed + Math.max(0, taken - Math.max(0, loan.growth))
+  }
+
+  /** The commit with that root is frozen. */
+  noteBorrowed(blocks: number): void {
+    this.borrowed = blocks
+  }
+
   /** After a commit landed: if it used the reserve, free what it left behind and hold that again. */
   async settle(): Promise<void> {
-    const held = this.lentFrom
-    if (held === undefined) return
-    this.lentFrom = undefined
-    if ((await this.takeBack(held)) && !(await this.isWorn())) return
-    this.unsettled = true
+    const { loan } = this
+    if (!loan) return
+    this.loan = undefined
+    if ((await this.takeBack(loan)) && this.borrowed <= WORN_BLOCKS) return
     await this.collect()
   }
 
   /** Whether `settleEarlier` has to run before the next operation. */
   get owesCollection(): boolean {
-    if (!this.unsettled || this.reserve.unavailable) return false
+    if (this.borrowed <= WORN_BLOCKS || this.reserve.unavailable) return false
     return this.host.canCollect() && !this.host.hasUncommittedWork()
   }
 
@@ -163,22 +181,22 @@ export class CommitRoom {
     const { host } = this
     const files = host.workingFiles()
     if (files.free < RESERVE_BLOCKS) await this.reserve.take()
-    const atHand = await this.atHand()
-    if (atHand === undefined) return
+    const held = await this.reserve.blocks()
+    if (held === undefined) return
+    const atHand = files.free + held
     // A commit that used the reserve left enough for this, and less might be all that a delete has.
     if (atHand < RESERVE_BLOCKS && atHand >= collectionBlocks(files)) return this.collect()
-    this.unsettled = false
-    this.most = atHand
+    this.borrowed = 0
   }
 
   private async collect(): Promise<void> {
     if (!this.host.canCollect()) return
     try {
       await this.host.collect()
-      this.unsettled = false
-      this.most = (await this.atHand()) ?? 0
+      this.borrowed = 0
     } catch {
-      // It left the saved state as it was. The next operation that finds nothing waiting tries again.
+      // It left the saved state as it was, but may have emptied the reserve.
+      await this.reserve.take()
     }
   }
 
@@ -197,37 +215,23 @@ export class CommitRoom {
     return attempt(false)
   }
 
-  /** What a commit that may use the reserve finds. Undefined while the disk does not say. */
-  private async atHand(): Promise<number | undefined> {
-    const { free } = this.host.workingFiles()
-    if (free >= RESERVE_BLOCKS) return RESERVE_BLOCKS
-    const held = await this.reserve.blocks()
-    return held === undefined ? undefined : Math.min(free + held, RESERVE_BLOCKS)
-  }
-
-  private async isWorn(): Promise<boolean> {
-    const atHand = await this.atHand()
-    if (atHand === undefined) return false
-    this.most = Math.max(this.most, atHand)
-    return atHand < this.most - WORN_BLOCKS
-  }
-
-  /** Hold `blocks` again, or else what there is room for. */
-  private async takeBack(blocks: number): Promise<boolean> {
-    if (await this.reserve.restore(blocks)) return true
+  /** Hold as much as before again, or else what there is room for. */
+  private async takeBack({ held }: Loan): Promise<boolean> {
+    if (await this.reserve.restore(Math.min(held, RESERVE_BLOCKS))) return true
     await this.reserve.take()
     return false
   }
 
-  /** How much of the `held` reserve stays back from this commit. Undefined if it may use none of it. */
-  private async blocksToKeep(held: number): Promise<number | undefined> {
+  /** Undefined if this commit may use nothing of the reserve. */
+  private async loanFor(held: number): Promise<Loan | undefined> {
     const { host } = this
     const { added, dropped } = await host.compare()
+    const growth = added - dropped
     // This is what the room is kept for, and its collection fits beside it.
-    if (added <= dropped && added <= DELETE_BLOCKS) return 0
-    if (added > dropped && !(await this.leavesRoom(added - dropped, held))) return undefined
+    if (growth <= 0 && added <= DELETE_BLOCKS) return { held, kept: 0, growth }
+    if (growth > 0 && !(await this.leavesRoom(growth, held))) return undefined
     const files = host.workingFiles()
-    return Math.max(0, collectionBlocks(files) - files.free)
+    return { held, kept: Math.max(0, collectionBlocks(files) - files.free), growth }
   }
 
   private async leavesRoom(growth: number, held: number): Promise<boolean> {
@@ -252,6 +256,10 @@ function filesOf(saved: AllocatorSnapshot): FileBlocks {
   let free = saved.reservedBlocks.length
   for (const { blockCount } of saved.freeIntervals) free += Number(blockCount)
   return { length: Number(saved.allocatedBlocks), free }
+}
+
+function blocksInUse({ length, free }: FileBlocks): number {
+  return length - free
 }
 
 /**
