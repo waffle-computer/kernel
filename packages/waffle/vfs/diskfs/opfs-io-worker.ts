@@ -488,7 +488,9 @@ export class OpfsIoWorkerEngine {
    */
   private async storageLostInstead(kind: OpfsIoRequest["kind"], error: unknown): Promise<unknown> {
     if (this.storageLost || ANSWERED_AFTER_LOSS.has(kind)) return error
-    if (!this.metaImage || error instanceof OpfsRootCheckError) return error
+    if (!this.metaImage) return error
+    // A failed comparison forbids a path read, but the browser can close the lease as we wait.
+    if (error instanceof OpfsRootCheckError) return this.leaseClosed ? this.loseStorage() : error
     const moved = await this.storageMoved().catch(() => false)
     return moved ? this.loseStorage() : error
   }
@@ -523,7 +525,7 @@ export class OpfsIoWorkerEngine {
 
   /** Even reading meta through a stale bucket can delete a new bucket's files in Chromium. */
   private async verifyVolumeOpen(): Promise<void> {
-    if (!(await isCurrentOpfsRoot(this.volumeRoot!))) throw this.loseStorage()
+    if (this.leaseClosed || !(await isCurrentOpfsRoot(this.volumeRoot!))) throw this.loseStorage()
     await this.verifyStorage()
   }
 

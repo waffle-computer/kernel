@@ -210,6 +210,33 @@ test.each([
   },
 )
 
+test.each(["before", "during"])(
+  "the browser closing the lease %s a failed root check takes precedence",
+  async (when) => {
+    const storage = withBrowserStorage()
+    const dir = "closed-lease"
+    const request = await openEngine(dir)
+    const volume = await volumeDir(storage, dir)
+    let checks = 0
+    const unavailable = async () => {
+      checks++
+      if (when === "during") storage.opfs.clearAndSever()
+      throw new DOMException("cannot check", "UnknownError")
+    }
+    afterLookup(volume, EXTENT, () => {
+      if (when === "before") storage.opfs.clearAndSever()
+      storage.setGetDirectory(unavailable)
+    })
+
+    expect(await request(PROVISION)).toMatchObject(LOST)
+    expect(checks).toBe(when === "before" ? 0 : 1)
+    expect(await request({ kind: OpfsIoKind.READ_META, slot: 0 })).toMatchObject(LOST)
+    const meta = `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`
+    expect(storage.openedSyncHandles).toEqual([meta])
+    expect(storage.readFiles).toEqual([meta, meta])
+  },
+)
+
 test("an inconclusive meta read after lookup preserves the volume and releases the only extent permit", async () => {
   const storage = withBrowserStorage()
   const dir = "unreadable-before-open"
