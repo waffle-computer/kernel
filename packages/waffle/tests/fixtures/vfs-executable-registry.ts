@@ -175,6 +175,8 @@ export interface MockVfsRegistryFixture {
 
 /** Build a lightweight VFS-lease `ExecutableRegistry` backed by a lookup callback or `TestVfs`. */
 export function createMockVfsExecutableRegistry(options: {
+  /** These files have metadata now, but only a lease gets their eventual bytes. */
+  readonly pendingProbes?: ReadonlySet<string> | undefined
   readonly lookup: (
     path: string,
     cwdContext?: ExecutableCwdContext,
@@ -232,6 +234,8 @@ export function createMockVfsExecutableRegistry(options: {
     bindings,
     async probe(path, cwdContext, signal) {
       const hit = await toProbe(path, cwdContext, signal)
+      if (hit && options.pendingProbes?.has(hit.probe.path))
+        return { ...hit.probe, pending: true, prefix: new Uint8Array(0) }
       return hit?.probe
     },
     async acquireLease(path, cwdContext, signal) {
