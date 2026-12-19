@@ -42,7 +42,11 @@ for (const tickMs of [0.005, 1])
     })
 
 test("the sleeps double up to the longest one", () => {
-  const { wait, sleeps } = simulated(1, 0, Array.from({ length: 12 }, () => "timed-out").concat("ok") as Result[])
+  const { wait, sleeps } = simulated(
+    1,
+    0,
+    Array.from({ length: 12 }, () => "timed-out").concat("ok") as Result[],
+  )
   expect(wait(word(), 0, 0)).toBe("ok")
   const doubled = Array.from({ length: 13 }, (_, step) => FIRST_SLEEP_MS * 2 ** step)
   expect(sleeps).toEqual(doubled.map((ms) => Math.min(ms, LONGEST_SLEEP_MS)))

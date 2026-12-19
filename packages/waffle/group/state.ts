@@ -326,7 +326,10 @@ export interface MemberLease {
 
 const SMALL_REGION = 32 * 1024
 const UNIT = 16
-/** How often a closed wait is notified, a timer turn apart. A waiter is between two sleeps for microseconds. */
+/**
+ * How often a closed wait is notified, a timer turn apart. A waiter is between two sleeps for
+ * microseconds.
+ */
 export const CLOSED_WAIT_NOTIFIES = 3
 
 const identified: GroupLifetimeAck = Object.freeze({ identified: true })
@@ -1003,8 +1006,9 @@ export class MemoryGroupOwner {
 
   /**
    * Wake the member of a closed wait without changing the guest's word. Between two sleeps of one
-   * wait (`sleep` in `proc/intrinsics/core`) nobody waits there and the notify is lost, so a member that is
-   * still in the same wait gets another one. A Worker that is gone never leaves it, so this ends.
+   * wait (`sleep` in `proc/intrinsics/core`) nobody waits there and the notify is lost, so a
+   * member that is still in the same wait gets another one. A Worker that is gone never leaves it,
+   * so this ends.
    */
   private wakeClosedWait(cells: Int32Array, notifies: number): void {
     const epoch = this.notifyWait(cells)

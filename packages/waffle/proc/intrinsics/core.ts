@@ -35,7 +35,10 @@ const GARBAGE_BYTES = 1024
 
 // The pure marks keep all of this out of Workers that never sleep.
 /** Only JavaScriptCore, which Bun runs on too, puts this property on its errors. */
-export const isJavaScriptCore = /* @__PURE__ */ Object.hasOwn(/* @__PURE__ */ new Error(), "sourceURL")
+export const isJavaScriptCore = /* @__PURE__ */ Object.hasOwn(
+  /* @__PURE__ */ new Error(),
+  "sourceURL",
+)
 /** Kept, so that no compiler can leave the allocation out. */
 let garbage: Uint8Array | undefined
 

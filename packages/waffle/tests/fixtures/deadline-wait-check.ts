@@ -30,9 +30,9 @@ export interface DeadlineCall {
  * to come before the runtime's own: the guest's reading before the call, then the return time of
  * the previous native wait in the same call. The runtime reads the same clock later, so a correct
  * timeout never exceeds that bound, however the Worker is scheduled or however late the OS wakes
- * it. In JavaScriptCore one long wait is several native ones (`sleep` in `proc/intrinsics/core`), timed from
- * the first of them: the later ones may ask for what passed before that first one and a clock tick
- * on top. A call may return without a native wait only on a path where the runtime correctly skips
+ * it. In JavaScriptCore one long wait is several native ones (`sleep` in `proc/intrinsics/core`),
+ * timed from the first of them: the later ones may ask for what passed before that first one and a
+ * clock tick on top. A call may return without a native wait only on a path where the runtime correctly skips
  * parking, and only with evidence from the guest's side, not the runtime's result alone:
  * "not-equal" needs a sampled value that really changed, "closed" needs the set to be disposed,
  * and "timed-out" needs the guest's clock at or past the deadline.
@@ -54,7 +54,8 @@ function callFailure(deadline: number, call: DeadlineCall): string | null {
     // NaN and Infinity both park until notified, so neither may pass the bound.
     if (!Number.isFinite(wait.timeout) || wait.timeout < 0)
       return "deadline wait requested a non-finite or negative timeout"
-    if (wait.timeout > deadline - known + late) return "absolute deadline restarted after an early wake"
+    if (wait.timeout > deadline - known + late)
+      return "absolute deadline restarted after an early wake"
     known = wait.returnedAt
     late ||= wait.enteredAt - call.startedAt + CLOCK_TICK_MS
   }
