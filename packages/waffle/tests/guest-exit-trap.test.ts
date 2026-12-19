@@ -6,6 +6,8 @@ import { observeWorkerWrites } from "../proc/intrinsics/core.js"
 import {
   catchAllOutcomes,
   runSwallowingGuest,
+  signaledReader,
+  signaledThreadChdir,
   swallowingGuests,
 } from "./fixtures/guest-exit-run.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -221,6 +223,21 @@ test("an image that could not trap still leaves at every later import", () => {
 })
 
 // Through the real runtime and Workers.
+for (const [image, guest] of Object.entries({
+  "main image": signaledReader,
+  "secondary thread": signaledThreadChdir,
+}))
+  test(
+    `a killed guest's ${image} never sees the errno of a request that the kernel refused because it died`,
+    async () => {
+      const worker = new URL("./fixtures/refused-hold-worker.ts", import.meta.url)
+      const { exit, ranOn } = await runSwallowingGuest(guest, true, { refused: worker })
+      expect(exit).toMatchObject(guest.exit)
+      expect(ranOn).toBe(false)
+    },
+    TEST_CAP_MS,
+  )
+
 for (const guest of swallowingGuests)
   test(
     `a guest that catches everything ends with ${guest.name}`,

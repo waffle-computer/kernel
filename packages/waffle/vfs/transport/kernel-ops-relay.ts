@@ -13,6 +13,7 @@ import {
   RIGHT_FD_TELL,
   RIGHT_FD_WRITE,
   RIGHT_POLL_FD_READWRITE,
+  RIGHTS_PIPE_UNREAD,
 } from "../../core/rights.js"
 import { syntheticFileFromCode, syntheticFileLength } from "../../core/synthetic-files.js"
 import { objectFreeze } from "../../proc/intrinsics/core.ts"
@@ -56,6 +57,7 @@ function relayRight(op: number): { readonly right: bigint; readonly anyOf: boole
   if (op === EndpointIoOp.READ) return { right: RIGHT_FD_READ, anyOf: false }
   if (op === EndpointIoOp.WRITE) return { right: RIGHT_FD_WRITE, anyOf: false }
   if (op === EndpointIoOp.POLL) return { right: RIGHT_POLL_FD_READWRITE, anyOf: false }
+  if (op === EndpointIoOp.UNREAD) return { right: RIGHTS_PIPE_UNREAD, anyOf: true }
   if (op === EndpointIoOp.SEEK) return { right: RIGHT_FD_SEEK, anyOf: false }
   // Reading the offset is a seek by 0 from the cursor: either right authorizes it, as in `fd_seek`.
   if (op === EndpointIoOp.TELL) return { right: RIGHT_FD_TELL | RIGHT_FD_SEEK, anyOf: true }
@@ -160,11 +162,12 @@ async function servePipeIo(
   }
 }
 
-/** The direction a relayed operation on a FIFO end moves bytes in; a poll looks both ways. */
+/** The direction a relayed operation on a FIFO end moves bytes in; a poll or a count looks both ways. */
 function fifoDirections(op: number): readonly PipeDirection[] {
   if (op === EndpointIoOp.READ) return [PipeDirection.READ]
   if (op === EndpointIoOp.WRITE) return [PipeDirection.WRITE]
-  if (op === EndpointIoOp.POLL) return [PipeDirection.READ, PipeDirection.WRITE]
+  if (op === EndpointIoOp.POLL || op === EndpointIoOp.UNREAD)
+    return [PipeDirection.READ, PipeDirection.WRITE]
   throw new VfsErrnoError(Errno.EINVAL, `A FIFO end does not serve relay op ${op}`)
 }
 

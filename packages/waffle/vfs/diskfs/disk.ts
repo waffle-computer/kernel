@@ -47,6 +47,8 @@ export interface ExtentDisk {
    * out. Answers how much that is. See `SpaceReserve`.
    */
   holdReserve?(bytes?: number): Promise<number>
+  /** File lengths in whole blocks, in request order, on storage that charges by file length. */
+  extentLengths?(extents: readonly number[]): Promise<readonly number[]>
   close(): Promise<void>
 }
 

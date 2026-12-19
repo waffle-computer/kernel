@@ -21,7 +21,7 @@ import {
   observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
-import { importsGpu } from "./display/gpu-imports.js"
+import { prepareGraphics } from "./display/prepare-graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
 import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
 import {
@@ -88,6 +88,7 @@ import {
   processOutcome,
   readOutcome,
   markStarted,
+  settledCheck,
   waitStatus,
 } from "../proc/outcome.js"
 // Process bootstrap shared by preview1 commands and injected guest executors.
@@ -133,27 +134,6 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
-/**
- * The graphics imports an image links. A program that links WebGPU starts without a graphics
- * session too, as a Linux program linked to GPU libraries starts on a machine without a GPU.
- */
-async function prepareGraphics(
-  req: Pick<RuntimeWorkerRequest, "graphics" | "module">,
-  memory: () => WebAssembly.Memory | undefined,
-  live: () => void,
-): Promise<GraphicsGuest | undefined> {
-  const connection = req.graphics
-  if (!connection && !importsGpu(req.module)) return undefined
-  const { createAbsentGraphicsGuest, createGraphicsGuest } = await import("./gpu/guest.js")
-  live()
-  const bound = () => {
-    const value = memory()
-    if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
-    return value
-  }
-  if (!connection) return createAbsentGraphicsGuest(bound, live)
-  return createGraphicsGuest(connection, bound, live)
-}
 import {
   atomicsStore,
   closePort,
@@ -357,6 +337,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // A delayed physical Worker can start after its process incarnation was collected.
   // Acquire shared authority inside the cleanup boundary, not after opening fs but before try.
   let outcome: OutcomeWord | null = null
+  let isSettled: (() => boolean) | undefined
+  const bindOutcome = (word: OutcomeWord | null) => {
+    outcome = word
+    isSettled = word ? settledCheck(word) : undefined
+  }
   let observer: ProcessObserver | undefined
   let terminated = false
   let replaced = false
@@ -441,9 +426,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (exitClaimant) atomicsStore(exitClaimant, 0, tid)
     claimed = true
   }
-  /** The owner refuses an image's requests only after the arbiter names the exec that replaces it. */
+  /**
+   * The owner refuses an image's requests only after the arbiter names the exec that replaces it,
+   * and a dead process's only after its outcome is published: whoever ends a process publishes the
+   * outcome first and only then revokes what its images use. So one read of the outcome decides.
+   */
   const checkRefusal = () => {
     if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
+    if (isSettled?.()) checkFatal()
   }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
@@ -855,7 +845,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     checkActive()
     const sharedOutcome = initialProcessOutcome(req, executor, acquire)
-    outcome = sharedOutcome || isolated ? outcomeWord(sharedOutcome) : null
+    bindOutcome(sharedOutcome || isolated ? outcomeWord(sharedOutcome) : null)
     if (observation && outcome) validateObservationOutcome(observation, outcome)
     if (req.memoryObservation) {
       const publish = req.runtimeProcess ? memoryPublisher(req.runtimeProcess) : undefined
@@ -881,7 +871,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (runtimeState) {
       arbiter = runtimeState.signals.arbiter
       isThreadMember = runtimeState.processKind === "thread"
-      outcome = runtimeState.signals.outcome
+      bindOutcome(runtimeState.signals.outcome)
       requestedSignal = runtimeState.signals.requestedSignal
       bindImageParks(
         req,
@@ -1314,6 +1304,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             output,
             cancellation,
             allocateShared,
+            controlGrant: req.controlGrant,
             postMessage: (message) => postToHost(message),
             checkActive,
             checkIoActive,

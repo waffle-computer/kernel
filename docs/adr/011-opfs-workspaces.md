@@ -76,13 +76,24 @@ What that earlier page saves is hidden, not deleted. The electing page could lis
 its mark, but by then another page may have saved work under the suffix, so it cannot take the mark
 back.
 
-In Chromium, after a clear of every storage type, a create or a removal through a handle from before
-it breaks OPFS for the whole site, while a lookup only fails. So a page creates its candidate
-through a fresh OPFS root, and each removal and each mark follows a lookup, through that root, of a
-directory that must still be there. If a clear took it, the election starts again from a fresh root,
-and nothing is cleaned up: the clear already did that. A clear that lands between the lookup and the
-call after it can still break the site, because no call checks and acts at once. Clearing the data
-once more repairs that.
+In Chromium 159 a create, open or removal through a handle from before a clear of all storage types
+can leave the site's OPFS unusable. A page therefore creates its candidate through a fresh OPFS
+root. No check is atomic with the next call. Even a lookup or listing can do harm if a clear
+overtakes it. In a persistent profile, listing an old root after a new page saved files deleted
+those files, including the election mark. The directories remained, and another election chose
+a different suffix. A successful directory create cannot tell us the files survived.
+
+The initial root listing can fail with `InvalidStateError` both when the site is broken and when
+only that handle is stale. Chromium distinguishes the two buckets in `isSameEntry`, even though
+both roots have the same path. Waffle compares the failed root with a newly obtained root without
+reading its contents. Only a match yields `STORAGE_RESTART_REQUIRED`. A mismatch, an inconclusive
+comparison or a later `InvalidStateError` ends the open with an I/O error. Waffle never lists the
+root again to diagnose the failure or retries a lookup on a captured child handle. A new open
+starts with a new root.
+
+Another tab can repair storage after the comparison, so the error cannot establish that a clear
+would be safe. Waffle cannot prevent Chromium from deleting files when a clear overtakes the
+original operation or when an old page closes a sync handle.
 
 Opening a root never creates a directory that existed when the page found the root. If a clear
 removed it meanwhile, the open fails. Creating it again would save files where no later page looks,
@@ -91,9 +102,16 @@ is created, and it is removed again if the other half has gone by then and it is
 In WebKit, creating a volume's directory also creates a missing parent, so a volume open that a
 clear overtakes could still bring the parent back without its mark. Only the page that opened it
 would then use it. This did not happen in 250 rounds of clearing WebKit and Firefox during an open.
+In WebKit 27.2 a create through an old handle brought the parent back after `removeEntry`, but after a
+`Clear-Site-Data` response it failed with `UnknownError` and left nothing. Waffle never removes a
+marked root with `removeEntry`, so no way to get here is known. Safari's own dialog for clearing data
+was not tested, so pages still allow for such a directory.
 
-An election removes only empty directories. One with files but no mark is never used, and it stays
-until the next clear.
+An election removes only empty directories. One that holds something but no mark lost its mark to a
+clear, and a page from before the clear wrote there since. Nothing is saved in a root before its
+mark is made, and a root is marked once, so this directory can never be marked again. A page
+therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
+stays until the next clear.
 
 ## Consequences
 

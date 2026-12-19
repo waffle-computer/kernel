@@ -679,6 +679,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           allocatedBlocks: 20n,
           highWaterMark: 10n,
           roots: createEmptyRoots(),
+          borrowedBlocks: 0,
         })
         const badRootCrc = crc32(badRootPage, 0, BLOCK_SIZE - 4)
         expect(() =>
@@ -930,9 +931,9 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           removeEntry: async (fileName: string) => {
             files.delete(fileName)
           },
-          async *entries() {
-            yield [DISKFS_OPFS_ROOT, { kind: "directory" }] as const
-            for (const name of files.keys()) yield [name, { kind: "file" }] as const
+          async *values() {
+            yield { name: DISKFS_OPFS_ROOT, kind: "directory" } as const
+            for (const name of files.keys()) yield { name, kind: "file" } as const
           },
         }
         const origNavigator = globalThis.navigator
@@ -1399,8 +1400,8 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     }
     const dirMock = {
       getDirectoryHandle: async () => dirMock,
-      async *entries() {
-        yield [DISKFS_OPFS_ROOT, { kind: "directory" }] as const
+      async *values() {
+        yield { name: DISKFS_OPFS_ROOT, kind: "directory" } as const
       },
       getFileHandle: async (fileName: string) => ({
         name: fileName,

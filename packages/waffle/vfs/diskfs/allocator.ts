@@ -13,6 +13,7 @@ import {
   type ExtentStateRecord,
   type FreeIntervalRecord,
 } from "./codec.js"
+import type { ExtentDisk } from "./disk.js"
 import {
   BLOCKS_PER_EXTENT,
   NULL_PHYSICAL_REF,
@@ -107,6 +108,7 @@ export class DiskfsAllocator {
   private readonly extentCursors = new Map<number, number>()
   /** Where the disk's part of each extent ends. Blocks past it were allocated but never written. */
   private readonly writtenEnds = new Map<number, number>()
+  private needsMeasurement = false
   private readonly savepoints: AllocatorSavepoint[] = []
   private allocatedBlocks = 0n
   private highWaterMark = 0n
@@ -236,6 +238,7 @@ export class DiskfsAllocator {
       }
     }
     this.findWrittenEnds()
+    this.needsMeasurement = true
     this.dirtyTrees = false
   }
 
@@ -249,6 +252,18 @@ export class DiskfsAllocator {
     }
   }
 
+  /** Recheck the estimate made on open. A revision may have held unwritten blocks at the end. */
+  async measureFiles(disk: ExtentDisk): Promise<void> {
+    if (!this.needsMeasurement || !disk.extentLengths) return
+    const ids: number[] = []
+    for (const [id, end] of this.writtenEnds) {
+      if (end > 0 && this.extents.get(id)?.state === EXTENT_STATE_ACTIVE) ids.push(id)
+    }
+    const lengths = await disk.extentLengths(ids)
+    for (const [index, id] of ids.entries()) this.writtenEnds.set(id, lengths[index]!)
+    this.needsMeasurement = false
+  }
+
   /** The disk holds its extents at least up to these blocks. */
   noteWritten(addresses: Iterable<BlockAddress>): void {
     for (const { extent, block } of addresses) {
@@ -256,9 +271,34 @@ export class DiskfsAllocator {
     }
   }
 
-  private isWritten(pbn: bigint): boolean {
+  /** Whether the disk holds this block. An extent's file may end before blocks it has allocated. */
+  isWritten(pbn: bigint): boolean {
     const { extent, block } = unpackPbn(pbn)
     return block < (this.writtenEnds.get(extent) ?? 0)
+  }
+
+  /**
+   * Only the part of each file the allocator can reach. A crash before truncation or a rollback
+   * after a spill can leave a longer file, even one whose entire extent has gone away.
+   */
+  get blocksOnDisk(): number {
+    let blocks = 0
+    for (const [id, cursor] of this.extentCursors) {
+      blocks += Math.min(cursor, this.writtenEnds.get(id) ?? 0)
+    }
+    return blocks
+  }
+
+  /** The free and spare blocks that can be written without making a file longer. */
+  get freeBlocksOnDisk(): number {
+    let blocks = 0
+    for (const { startPbn, blockCount } of this.freeIntervals) {
+      const { extent, block } = unpackPbn(startPbn)
+      const onDisk = (this.writtenEnds.get(extent) ?? 0) - block
+      blocks += Math.max(0, Math.min(Number(blockCount), onDisk))
+    }
+    for (const pbn of this.reservedBlocks) if (this.isWritten(pbn)) blocks++
+    return blocks
   }
 
   captureSnapshot(): AllocatorSnapshot {

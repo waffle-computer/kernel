@@ -7,11 +7,11 @@ import { ProcessError } from "../../core/control/errors.js"
 import {
   PipeErrno,
   type PipeEndpoint,
-  type PipeEpollReadiness,
   type PipeReservation,
   type PipeSharedHandle,
 } from "../../proc/pipes.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
+import type { PipeEpollReadiness } from "../../proc/pipe/epoll.js"
 import { SharedPipe } from "../../proc/pipe/shared-pipe.js"
 import type { FifoPipe, FifoReservation } from "../kernel/fifo.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
@@ -322,7 +322,8 @@ export class PipeRingRelay {
     reply: Uint8Array,
   ): Promise<RelayReply> {
     const pipe = await (target.adopted ? this.adopted(target.user) : this.use(target))
-    if (!pipe) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+    if (!this.mappedBy(target.user, pipe))
+      throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
     const fifo = target.adopted === true
     return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, fifo)
   }
@@ -348,7 +349,8 @@ export class PipeRingRelay {
   ): Promise<Omit<PipeRing, "directoryWake">> {
     try {
       const pipe = await this.use({ ...source, user })
-      if (!pipe) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
+      if (!this.mappedBy(user, pipe))
+        throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
       const reservation = pipe.reserve(pid, source.direction)
       return {
         pipeId: reservation.pipeId,
@@ -412,7 +414,7 @@ export class PipeRingRelay {
         const observed = Atomics.load(end.notification, 0)
         const result =
           target.direction === PipeDirection.READ
-            ? Number(read(end, bytes, fifo).res)
+            ? Number(read(end, bytes, bytes.byteLength, fifo).res)
             : end.tryWrite([bytes])
         if (result >= 0) return result
         if (result !== -PipeErrno.AGAIN)
@@ -438,6 +440,14 @@ export class PipeRingRelay {
     if (!pipe) throw new PipeRingFault(reservation.ring.pipeId)
     await unpinned
     pipe.release(pipeReservation(reservation))
+  }
+
+  /**
+   * Whether `user` still maps `pipe`. Checked after a wait, in the turn that touches the pipe: once
+   * it is unmapped, its buffer may serve another pipe.
+   */
+  private mappedBy(user: bigint, pipe: SharedPipe | undefined): pipe is SharedPipe {
+    return pipe !== undefined && this.users.get(user) === pipe.id && this.pipes.has(pipe.id)
   }
 
   /** The pipe `user` adopted, while it maps it. */
@@ -466,6 +476,7 @@ export class PipeRingRelay {
       const pipe = await this.use({ ...retirement, user: retirement.holdId })
       if (!pipe) throw new PipeRingFault(retirement.ring.pipeId)
       await retirement.unpinned
+      if (!this.mappedBy(retirement.holdId, pipe)) throw new PipeRingFault(retirement.ring.pipeId)
       pipe.release(pipeReservation(retirement))
     } finally {
       this.ended(retirement.holdId)
@@ -511,11 +522,12 @@ export class PipeRingRelay {
 }
 
 /**
- * A read into `into`. Linux's `pipe_read` returns 0 only with no writers and no bytes left, so a FIFO
- * read that meets an earlier writer's end of file after another one opened waits for the relay.
+ * A read of up to `asked` bytes into `into`, which may hold fewer. Linux's `pipe_read` returns 0 only
+ * with no writers and no bytes left, so a FIFO read that meets an earlier writer's end of file after
+ * another one opened waits for the relay.
  */
-function read(end: PipeEndpoint, into: Uint8Array, fifo: boolean): RelayReply {
-  const result = end.tryRead([into])
+function read(end: PipeEndpoint, into: Uint8Array, asked: number, fifo: boolean): RelayReply {
+  const result = end.tryRead([into], asked)
   if (result !== 0 || !fifo || into.byteLength === 0 || !end.resumesAfterEnd(into.byteLength))
     return { res: BigInt(result), replyBytes: Math.max(result, 0) }
   return { res: BigInt(-PipeErrno.AGAIN), replyBytes: 0 }
@@ -529,8 +541,9 @@ function transfer(
   reply: Uint8Array,
   fifo: boolean,
 ): RelayReply {
-  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), fifo)
+  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), count, fifo)
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
+  if (op === EndpointIoOp.UNREAD) return { res: BigInt(end.unreadBytes()), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)
   const state = end.readiness()
   let bits = 0

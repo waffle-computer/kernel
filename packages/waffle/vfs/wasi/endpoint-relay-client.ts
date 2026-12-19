@@ -107,8 +107,8 @@ export function endpointRelayClient(
       const direct = directPipes?.tryIo(client, slot, EndpointIoOp.READ, chunks, immediate)
       if (direct === NOT_READY) return undefined
       if (typeof direct === "number") return direct
-      const count = Math.min(totalLength(chunks), LANE_PAYLOAD_BYTES)
-      const reply = invoke(EndpointIoOp.READ, slot, count, undefined, immediate)
+      // The whole size, though one reply carries less: the pipe has to know that the read fell short.
+      const reply = invoke(EndpointIoOp.READ, slot, totalLength(chunks), undefined, immediate)
       const countRead = transferResult(reply, immediate)
       if (countRead !== undefined && countRead > 0)
         scatter(reply.payload.subarray(0, countRead), chunks)
@@ -145,6 +145,9 @@ export function endpointRelayClient(
         hangup: (bits & EndpointReadiness.HANGUP) !== 0,
         nbytes: Number(reply.res >> ENDPOINT_POLL_NBYTES_SHIFT),
       }
+    },
+    unreadBytes(slot) {
+      return result(invoke(EndpointIoOp.UNREAD, slot, 0))
     },
     nonBlocking(slot) {
       // The shared slot table publishes the description's flags; a lane without one asks.

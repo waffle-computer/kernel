@@ -183,6 +183,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     commands: ["kill-only", "kill-only-reordered"],
   },
   {
+    id: "waffle-tty-edge-events",
+    packageName: "waffle",
+    commands: ["tty-edge-events"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
     id: "waffle-thread-signal-mask",
     packageName: "waffle",
     commands: ["thread-signal-mask"],
@@ -198,6 +204,18 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     id: "waffle-pipe-reads",
     packageName: "waffle",
     commands: ["pipe-reads"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
+    id: "waffle-pipe-short-reads",
+    packageName: "waffle",
+    commands: ["pipe-short-reads"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
+    id: "waffle-pipe-unread-bytes",
+    packageName: "waffle",
+    commands: ["pipe-unread-bytes"],
     target: "wasm32-wasip1-threads",
   },
   {

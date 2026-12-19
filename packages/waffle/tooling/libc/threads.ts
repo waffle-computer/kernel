@@ -49,10 +49,31 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // An EPOLLET reader that waits again after a short read gets every byte of a pipe and a FIFO.
+  {
+    name: "pipe-short-reads",
+    programPath: "/bin/pipe-short-reads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
+  // FIONREAD on both ends of pipes, FIFOs and terminals, asked by two threads and a child.
+  {
+    name: "pipe-unread-bytes",
+    programPath: "/bin/pipe-unread-bytes",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   // ppoll and pselect under a temporary mask on a secondary thread, and pthread_cancel in them.
   {
     name: "libc-ppoll-threads",
     programPath: "/bin/ppoll-threads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
+  // Events of an EPOLLET watch on both sides of a terminal, with a blocked writer and without.
+  {
+    name: "tty-edge-events",
+    programPath: "/bin/tty-edge-events",
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },

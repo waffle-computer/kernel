@@ -1,5 +1,50 @@
 # @waffle-os/relay
 
+## 0.0.206
+
+### Patch Changes
+
+- Updated dependencies [0d72008]
+- Updated dependencies [ca6c131]
+- Updated dependencies [84c49e7]
+- Updated dependencies [6d307f2]
+- Updated dependencies [22e2832]
+- Updated dependencies [4ac6f3c]
+- Updated dependencies [9ae49a6]
+- Updated dependencies [75a519a]
+- Updated dependencies [b45576a]
+- Updated dependencies [d0cd02f]
+- Updated dependencies [d8a50b2]
+- Updated dependencies [54b2697]
+  - @waffle-os/runtime@0.0.206
+
+## 0.0.205
+
+### Patch Changes
+
+- e96723f: Program downloads, command input, network requests and the relay client no longer freeze a page in Safari. They called `releaseLock()` on stream readers, and a garbage collection that starts during that call can stop the page or Worker for good ([WebKit bug 326046](https://bugs.webkit.org/show_bug.cgi?id=326046)).
+
+  A stream you pass to Waffle now stays locked after Waffle is done with it. This affects a command's `stdin`, the streams an outbound connector returns, and the output of a terminal passed to `shareTerminal`. Give each command its own `stdin` stream: a finished one passed to a second command used to read as empty and now throws. Waffle also cancels a `stdin` stream or preview request body that gives it something other than bytes.
+
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [a084270]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+- Updated dependencies [e96723f]
+  - @waffle-os/runtime@0.0.205
+
 ## 0.0.204
 
 ### Patch Changes

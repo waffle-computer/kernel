@@ -47,6 +47,7 @@ export type {
   SharedGuestStopReceipt,
 } from "./shared-guest.js"
 
+import { CollectionPrompt } from "./collection-prompt.js"
 import {
   bytes,
   pages,
@@ -70,7 +71,10 @@ export interface SharedMemorySnapshot {
   readonly budgetBytes: number | null
   readonly reservedBytes: number
   readonly availableBytes: number | null
+  /** Charged bytes whose release waits for the engine to collect them. */
   readonly awaitingReleaseBytes: number
+  /** Bytes that no longer count against the budget but that the engine has not collected yet. */
+  readonly uncollectedBytes: number
   readonly debtBytes: number
   readonly effectiveBudgetBytes: number | null
   readonly contradictions: readonly SharedMemoryContradiction[]
@@ -308,6 +312,24 @@ function refundable(holder: Holder, unprovenGroup: boolean): boolean {
   return false
 }
 
+/**
+ * The part of the budget that memory may occupy after it stopped counting and before the engine
+ * collected it.
+ */
+const UNCOLLECTED_SHARE = 1 / 2
+
+/**
+ * Whether a holder may stop counting before the engine collects it. That takes proof that no one
+ * can read or write the backing again: every Worker that received it stopped, every other mapper
+ * said it let go, no embedder got it, and the page dropped its own handles. `retire()` gives that
+ * proof for a program's memory after its fence passed.
+ */
+function finished(holder: Holder): boolean {
+  if (holder.scope !== "shared-guest" || holder.state !== ChargeState.AwaitingCollection)
+    return false
+  return !holder.exposed && !holder.unproven
+}
+
 export class SharedMemoryLedger {
   private next = 1
   private readonly holders = new ReservationHolders()
@@ -317,8 +339,9 @@ export class SharedMemoryLedger {
   private readonly values = new WeakMap<object, Holder>()
   private readonly headrooms = new WeakMap<Headroom, Holder>()
   /**
-   * Page backing that disposal returned to admission before its collection receipt. The engine
-   * may still hold it, so a native refusal counts it toward the cap it records.
+   * Page backing whose charge returned to admission before its collection receipt, on disposal or
+   * because a new charge needed the room. The engine may still hold it, so a native refusal
+   * counts it toward the cap it records.
    */
   private readonly uncollected = new Set<Holder>()
   /** Group memory wrappers already handed out, each with its own receipt. */
@@ -335,6 +358,7 @@ export class SharedMemoryLedger {
       receive,
     ) => new FinalizationRegistry(receive),
     private readonly allocateSharedGuest = nativeSharedGuestMemory,
+    private readonly prompt = new CollectionPrompt(),
   ) {
     validatePlatform(platform)
     this.finalizer = finalizer((id) => this.collectReceipt(id))
@@ -352,14 +376,18 @@ export class SharedMemoryLedger {
     this.weakReceipts.delete(id)
     holder.receipts--
     if (this.uncollected.has(holder)) {
-      if (!holder.receipts) this.uncollected.delete(holder)
+      if (holder.receipts) return
+      this.uncollected.delete(holder)
+      this.prompt.collected()
       return
     }
     if (holder.receipts || holder.state === ChargeState.Debt || holder.deferred || holder.unproven)
       return
     if (holder.scope === "shared-guest" && holder.state !== ChargeState.AwaitingCollection) return
     this.holders.delete(holder)
+    if (holder.scope !== "shared-guest") return
     this.sharedGuests.forget(holder)
+    this.prompt.collected()
   }
 
   openRuntime(platform: SharedMemoryPlatform): RuntimeReservations {
@@ -419,8 +447,10 @@ export class SharedMemoryLedger {
       snapshot: () => this.snapshot(),
       check: (plan) => {
         try {
-          this.validatePlan(plan, this.validateSharedAlias(runtime, plan))
-          return { kind: "admitted" }
+          const requested = this.planBytes(plan, this.validateSharedAlias(runtime, plan))
+          if (this.roomFor(requested)) return { kind: "admitted" }
+          const error = new SharedMemoryAdmissionError(this.refusal(requested))
+          return { kind: "refused", error }
         } catch (error) {
           if (!(error instanceof SharedMemoryAdmissionError)) throw error
           return { kind: "refused", error }
@@ -450,6 +480,7 @@ export class SharedMemoryLedger {
       reservedBytes: reserved,
       availableBytes: effective === null ? null : Math.max(0, effective - reserved),
       awaitingReleaseBytes: this.total(ChargeState.AwaitingCollection),
+      uncollectedBytes: this.uncollectedBytes(),
       debtBytes: this.total(ChargeState.Debt),
       effectiveBudgetBytes: effective,
       contradictions: this.contradictions.slice(),
@@ -475,18 +506,63 @@ export class SharedMemoryLedger {
     if (this.platform.kind === "unbounded") return this.ceiling
     return Math.min(this.platform.budgetBytes, this.ceiling ?? Infinity)
   }
+  /** Admit a new charge, or refuse it and change nothing. */
   private capacity(requested: number): void {
+    const before = this.holders.reservedBytes
+    const uncounted = this.roomFor(requested)
+    if (!uncounted) {
+      const refusal = this.refusal(requested)
+      if (requested <= refusal.available + this.finishedBytes()) this.prompt.refused()
+      throw new SharedMemoryAdmissionError(refusal)
+    }
+    if (!uncounted.length) return
+    for (const holder of uncounted) {
+      this.releaseOwned(holder)
+      this.sharedGuests.forget(holder)
+    }
+    const newBytes = before - this.holders.reservedBytes
+    this.prompt.uncount(newBytes, this.uncollectedBytes(), this.uncollectedLimit())
+  }
+  /**
+   * The finished programs' memories to stop counting so that a charge fits, oldest first. They
+   * stay charged until a charge needs their bytes, because the engine still holds them. It may
+   * not collect them for minutes while the page is idle, so waiting for that would refuse starts
+   * for memory no program uses. An engine that runs out of address space collects them itself
+   * before it refuses. It does not do that for touched pages, so `UNCOLLECTED_SHARE` limits how
+   * much the page can hold beyond its budget. Returns nothing if the charge doesn't fit.
+   */
+  private roomFor(requested: number): readonly Holder[] | undefined {
     const budget = this.effectiveBudget()
-    if (budget === null) return
-    const available = Math.max(0, budget - this.holders.reservedBytes)
-    if (requested <= available) return
-    throw new SharedMemoryAdmissionError({
+    if (budget === null) return []
+    const available = budget - this.holders.reservedBytes
+    let missing = requested - available
+    if (missing <= 0) return []
+    let allowed = this.uncollectedLimit() - this.uncollectedBytes()
+    const uncounted: Holder[] = []
+    for (const holder of this.holders.values()) {
+      if (!finished(holder) || holder.chargedBytes > allowed) continue
+      uncounted.push(holder)
+      allowed -= holder.chargedBytes
+      missing -= holder.chargedBytes
+      if (missing <= 0) return uncounted
+    }
+    return undefined
+  }
+  private finishedBytes(): number {
+    let total = 0
+    for (const holder of this.holders.values()) if (finished(holder)) total += holder.chargedBytes
+    return total
+  }
+  private refusal(requested: number) {
+    const budget = this.effectiveBudget() ?? Infinity
+    return {
       kind: SharedMemoryRefusalKind.BUDGET,
       requested: bytes(requested),
-      available: bytes(available),
+      available: bytes(Math.max(0, budget - this.holders.reservedBytes)),
       budget: bytes(budget),
       awaitingRelease: bytes(this.total(ChargeState.AwaitingCollection)),
-    })
+      uncollected: bytes(this.uncollectedBytes()),
+    }
   }
   private record(
     runtime: symbol,
@@ -671,14 +747,15 @@ export class SharedMemoryLedger {
     const holder = this.values.get(value)
     if (holder) holder.state = ChargeState.Debt
   }
-  private validatePlan(plan: ProcessPlan, alias?: SharedGuestAliasRecord): void {
+  /** What admitting a plan charges. */
+  private planBytes(plan: ProcessPlan, alias?: SharedGuestAliasRecord): number {
     if (plan.guest.kind === "undeclared" && this.effectiveBudget() !== null)
       throw new SharedMemoryAdmissionError({
         kind: SharedMemoryRefusalKind.CONFIGURATION,
         configuration: "undeclared-module-memory",
       })
     const group = typeof plan.group === "object" ? chargeBytes(this.platform, plan.group.create) : 0
-    this.capacity(guestBytes(this.platform, plan.guest) + group + this.quotaHeadroom(plan, alias))
+    return guestBytes(this.platform, plan.guest) + group + this.quotaHeadroom(plan, alias)
   }
   /** An image joining its process's bounded quota adds no control headroom of its own. */
   private quotaHeadroom(plan: ProcessPlan, alias?: SharedGuestAliasRecord): number {
@@ -687,7 +764,7 @@ export class SharedMemoryLedger {
   }
   private admit(runtime: symbol, plan: ProcessPlan): Ticket {
     const alias = this.validateSharedAlias(runtime, plan)
-    this.validatePlan(plan, alias)
+    this.capacity(this.planBytes(plan, alias))
     const amount = guestBytes(this.platform, plan.guest)
     const guest =
       plan.guest.kind === "declared"
@@ -1026,6 +1103,9 @@ export class SharedMemoryLedger {
     holder.state = ChargeState.AwaitingCollection
     // Only page-constructed backing can outlive the release; a promise or headroom has none.
     if (holder.receipts && (holder.value || holder.memory)) this.uncollected.add(holder)
+  }
+  private uncollectedLimit(): number {
+    return (this.effectiveBudget() ?? Infinity) * UNCOLLECTED_SHARE
   }
   private uncollectedBytes(): number {
     let total = 0

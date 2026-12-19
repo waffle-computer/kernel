@@ -128,6 +128,19 @@ export function assertFollows(
   )
 }
 
+/** Only a follower that heard this leader's `intact` must end without starting after a clear. */
+export async function followBeforeClear(follower: Page, leader: Page, name: string): Promise<void> {
+  const led = await snapshot(leader)
+  await joinNamed(follower, name)
+  const ready = await waitFor(
+    follower,
+    () => snapshot(follower),
+    (seen) => seen.followsIntact,
+    `the follower receives intact from ${led.state.leaderId} before clearing ${name}`,
+  )
+  assertFollows(ready, led, "Before clearing the site")
+}
+
 export async function assertOutdated(page: Page, starts: number, what: string): Promise<void> {
   const ended = await waitForSettled(page, PresenceRole.Ended)
   assert(

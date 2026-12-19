@@ -1,0 +1,23 @@
+tcsetattr: readable and writable slave watches get another event
+slave: nothing written, 0 events
+slave: 5 bytes, 1 events, then 0
+slave: read 3 of 5, 0 events
+slave: 3 more bytes, 1 events
+slave: read all 5, 0 events, read -1, 0 events
+slave: 4 bytes, read 4 before waiting, 0 events
+slave: writes up to 300, reads of 200000: every byte arrived
+slave: writes up to 200000, reads of 200000: every byte arrived
+slave: writes up to 200000, reads of 4096: every byte arrived
+master: nothing written, 0 events
+master: 5 bytes, 1 events, then 0
+master: read 3 of 5, 0 events
+master: 3 more bytes, 1 events
+master: read all 5, 0 events, read -1, 0 events
+master: 4 bytes, read 4 before waiting, 0 events
+master: writes up to 300, reads of 200000: every byte arrived
+master: writes up to 200000, reads of 200000: every byte arrived
+master: writes up to 200000, reads of 4096: every byte arrived
+lines: half a line, 0 events
+lines: the rest, 1 events, read 5
+lines: two lines, 1 events, read 4, 0 events, read 4
+lines: an end of file behind a line, 1 events, read 6, read 0

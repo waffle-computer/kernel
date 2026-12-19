@@ -71,7 +71,7 @@ function volume(storage: Storage, name: string) {
 async function snapshot(storage: Storage, name: string): Promise<Map<string, Uint8Array>> {
   const dir = volume(storage, name)
   const files = new Map<string, Uint8Array>()
-  for await (const [entry] of dir.entries()) files.set(entry, dir.peekFile(entry)!)
+  for await (const { name: file } of dir.values()) files.set(file, dir.peekFile(file)!)
   return files
 }
 

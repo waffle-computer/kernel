@@ -216,9 +216,11 @@ When the budget runs out and every failure was contention, startup fails with `V
 `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and message and the OPFS
 file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
 workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
-error. An `InvalidStateError` while resolving the volume's directories or `meta`, or the catalog's,
-fails with `STORAGE_RESTART_REQUIRED`: no handle contention raises it there, and Chromium raises it
-for a site whose OPFS stays broken until its data is cleared again.
+error. If the initial OPFS root listing fails with `InvalidStateError`, Waffle compares that root
+with a newly acquired root using `isSameEntry`. A match yields `STORAGE_RESTART_REQUIRED`.
+A stale root, a failed comparison or the same error while opening a child gives an I/O error.
+Retry the whole open to acquire fresh handles. Never clear site data automatically. See
+[storage recovery](troubleshooting.md#vfserror-with-code-storage_restart_required).
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first or parks its hidden page (see
@@ -267,7 +269,7 @@ asynchronous messages.
 All lanes of a process share its descriptor numbers, but a pipe end lives in the Worker that
 created it, as a ring in shared memory. A lane that installs a pipe end hands the kernel its
 reference to the ring. Another lane of the process, in its own Worker, reads, writes and polls that
-end with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
+end, and counts its unread bytes, with `ENDPOINT_IO` requests, which the kernel serves from its own mapping of the pipe. The
 kernel asks the page for that mapping the first time it needs it and drops it once no end it holds
 uses the pipe. A pipe a guest creates in its Worker reaches the page as a notice on its image's
 attachment port, which the image counts before the lane installs an end, so the kernel's request
@@ -275,13 +277,14 @@ can arrive first. The request names the fs context that installed the end, and t
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
 installer of the root it was attached for. It checks each map the kernel asks for, and the
 kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. A pipe whose notice can no longer arrive
-is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
-reported. The process's last close of an end, from any lane, releases the reference: the
-closing lane releases it itself when it installed the end and no operation is still using it, and
-the kernel releases it otherwise, once those operations finish. A closing lane that goes away before
-it reads the reply leaves the release to the kernel. A process with one lane makes no extra
-request, and the kernel never maps its pipes.
+the next end that names the pipe asks again. While a process runs on after one of its threads
+returned, the page ends that thread's Worker only once the notices it counted arrived, or after 60
+seconds. A pipe whose notice can no longer arrive is answered with nothing: a transfer through it
+fails with `ENOTSUP`, and a release it needed is reported. The process's last close of an end, from
+any lane, releases the reference: the closing lane releases it itself when it installed the end and
+no operation is still using it, and the kernel releases it otherwise, once those operations finish.
+A closing lane that goes away before it reads the reply leaves the release to the kernel. A process
+with one lane makes no extra request, and the kernel never maps its pipes.
 
 The first kernel request under a WASI grant binds the call to the open descriptions of its
 descriptor operands. A sibling can close or replace either number immediately. The call continues

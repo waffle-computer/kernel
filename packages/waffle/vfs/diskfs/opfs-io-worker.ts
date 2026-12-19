@@ -33,7 +33,7 @@ import {
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
 import { closedByBrowser, fileGone, MetaImage } from "./opfs-identity.js"
-import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import { hasExtentFile } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
   classifyOpenFailure,
@@ -49,6 +49,7 @@ import {
   requireSyncAccessHandleCapable,
   resolveForOpen,
   storageErrorDetail,
+  type ListedDirectory,
 } from "./storage-availability.js"
 import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
@@ -83,6 +84,12 @@ export type OpfsIoRequest =
       readonly kind: typeof OpfsIoKind.READ
       readonly extent: number
       readonly block: number
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.EXTENT_LENGTHS
+      readonly extents: readonly number[]
     }
   | {
       readonly id: number
@@ -181,6 +188,7 @@ export type OpfsIoResponse =
       readonly openToken?: ArrayBuffer
       /** `HOLD_RESERVE`: the length of the reserve. */
       readonly reserved?: number
+      readonly lengths?: readonly number[]
     }
   | (OpfsIoFailure & {
       readonly id: number
@@ -285,6 +293,12 @@ class OpfsHandleOpenError extends Error {
   }
 }
 
+/** Firefox can report its native no-space error when truncate tries to extend a file. */
+const NO_SPACE_ERRORS: ReadonlySet<string | undefined> = new Set([
+  "QuotaExceededError",
+  "NS_ERROR_FILE_NO_DEVICE_SPACE",
+])
+
 function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
@@ -292,8 +306,12 @@ function workerFailure(
   if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
-  if (error instanceof VfsError && error.code === VfsErrorCode.StorageRestartRequired) {
-    return { code: OpfsIoErrorCode.STORAGE_RESTART_REQUIRED, detail: error.detail }
+  if (error instanceof VfsError) {
+    const code =
+      error.code === VfsErrorCode.StorageRestartRequired
+        ? OpfsIoErrorCode.STORAGE_RESTART_REQUIRED
+        : OpfsIoErrorCode.EIO
+    return { code, detail: error.detail }
   }
   if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
     return { code: OpfsIoErrorCode.CORRUPT_DISK }
@@ -306,7 +324,7 @@ function workerFailure(
   }
   const name = domErrorName(error)
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
-  if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
+  if (NO_SPACE_ERRORS.has(name)) return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
 }
 
@@ -524,6 +542,10 @@ export class OpfsIoWorkerEngine {
         const buf = await this.readBlock(req.extent, req.block)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
+      case OpfsIoKind.EXTENT_LENGTHS: {
+        const lengths = await this.extentLengths(req.extents)
+        return { response: { id: req.id, ok: true, lengths }, transfer: [] }
+      }
       case OpfsIoKind.READ_BATCH: {
         const buf = await this.readBatch(req.addresses)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
@@ -576,7 +598,7 @@ export class OpfsIoWorkerEngine {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
@@ -609,12 +631,11 @@ export class OpfsIoWorkerEngine {
     this.closeAll()
     const root = await storageRoot(create, "OPFS storage is unavailable")
     const volumePath = `${root.disks}/${dirName}`
-    const disksDir = await resolveForOpen(root.disks, () => root.openDisks(create))
-    const dir = await resolveForOpen(volumePath, () =>
-      disksDir.getDirectoryHandle(dirName, { create }),
-    )
+    const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
+    const dir = await resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create }))
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await resolveForOpen(`${volumePath}/${DISKFS_OPFS_META}`, () =>
+    const metaFile = await resolveForOpen(
+      `${volumePath}/${DISKFS_OPFS_META}`,
       this.openMetaFile(dir, dirName, create),
     )
     requireSyncAccessHandleCapable(metaFile)
@@ -805,6 +826,15 @@ export class OpfsIoWorkerEngine {
   private assertWritableVolume(): void {
     if (this.faulted) throw new Error("OPFS volume faulted after flush failure; reopen required")
     if (this.readOnly || !this.dirHandle) throw new Error("Read-only or closed volume")
+  }
+
+  private async extentLengths(extents: readonly number[]): Promise<number[]> {
+    const lengths: number[] = []
+    for (const extent of extents) {
+      const slot = await this.reserveAndAcquireExtent(extent, false)
+      lengths.push(Math.floor(slot.handle.getSize() / BLOCK_SIZE))
+    }
+    return lengths
   }
 
   private async provisionExtent(extent: number): Promise<void> {
@@ -1028,10 +1058,10 @@ export class OpfsIoWorkerEngine {
   ): Promise<OpfsSyncAccessHandle> {
     checkHandoffBudget(handoffMs)
     const root = await storageRoot(create, "OPFS workspace catalog is unavailable")
-    const dir = await resolveForOpen(root.catalog, () => root.openCatalog(create))
+    const dir = await resolveForOpen(root.catalog, root.openCatalog(create))
     const name = workspaceCatalogSlotName(slot)
     const path = `${root.catalog}/${name}`
-    const file = await resolveForOpen(path, () => dir.getFileHandle(name, { create }))
+    const file = await resolveForOpen(path, dir.getFileHandle(name, { create }))
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>

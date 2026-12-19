@@ -1,5 +1,5 @@
 // Type-only imports are erased. The command clock precedes every runtime import.
-import type { Browser, BrowserContext, Page } from "playwright"
+import type { Browser, BrowserContext, ConsoleMessage, Page } from "playwright"
 import type { LaunchedBrowserProcesses } from "../testing/browser-processes.js"
 type NavigationObservation = import("./process-navigation-observer.js").NavigationObservation
 
@@ -20,7 +20,9 @@ const { resolve } = await import("node:path")
 const { tmpdir } = await import("node:os")
 const { chromium, firefox, webkit } = await import("playwright")
 const { launchTracked } = await import("../testing/browser-processes.js")
-const { installClientWorker } = await import("./process-recycling-browser.js")
+const { CASE_STEP_DONE } = await import("./process-recycling-browser.js")
+const { installClientWorker } = await import("./process-test-worker.js")
+const { withinProgressLimit } = await import("./progress-limit.js")
 const {
   NavigationObservation,
   finishNavigationEngine,
@@ -164,26 +166,20 @@ const interrupt = () => onSignal("SIGINT"),
   terminate = () => onSignal("SIGTERM")
 process.once("SIGINT", interrupt)
 process.once("SIGTERM", terminate)
-// Both limits only stop a hang. The slowest case seen in CI took 26 s, in Firefox on a slow runner.
+// Both limits only stop a hang, so they count the time since the last progress. Firefox on a slow CI
+// runner takes 2 minutes for the case that spawns 64 Workers, but 2 s for each of them. The slowest
+// case that reports no steps took 19 s there.
 const CASE_LIMIT_MS = 120_000
+/** For what no case covers: the builds, the browser launches and teardown. */
 const RUN_LIMIT_MS = 600_000
-const deadline = setTimeout(() => {
+const stalledRun = setTimeout(() => {
   const unfinished = Array.from(browsers, ({ name }) => name).join(", ") || "no engine"
-  onSignal(`its deadline of ${RUN_LIMIT_MS / 1000} s while running ${unfinished}`)
+  onSignal(`no progress for ${RUN_LIMIT_MS / 1000} s while running ${unfinished}`)
 }, RUN_LIMIT_MS)
 
 /** Fail with the case's name when `work` hangs. Closing the page then stops whatever still runs. */
-async function withinCaseLimit<T>(label: string, work: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const hung = new Promise<never>((_, reject) => {
-    const error = new Error(`${label}: still running after ${CASE_LIMIT_MS / 1000} s`)
-    timer = setTimeout(() => reject(error), CASE_LIMIT_MS)
-  })
-  try {
-    return await Promise.race([work, hung])
-  } finally {
-    clearTimeout(timer)
-  }
+function withinCaseLimit<T>(label: string, work: Promise<T>): Promise<T> {
+  return withinProgressLimit(label, CASE_LIMIT_MS, () => work)
 }
 
 type ProcessTests = typeof import("./process-recycling-browser.js")
@@ -241,11 +237,22 @@ function listPages(page: Page): Promise<string[][]> {
 }
 
 function runCase(page: Page, label: string): Promise<string> {
-  const run = page.evaluate(async (label) => {
-    const modulePath = "/tests.js"
-    return ((await import(modulePath)) as ProcessTests).runProcessBrowserCase(label)
-  }, label)
-  return withinCaseLimit(label, run)
+  return withinProgressLimit(label, CASE_LIMIT_MS, async (progress) => {
+    const onConsole = (message: ConsoleMessage) => {
+      if (message.text() !== CASE_STEP_DONE) return
+      stalledRun.refresh()
+      progress()
+    }
+    page.on("console", onConsole)
+    try {
+      return await page.evaluate(async (label) => {
+        const modulePath = "/tests.js"
+        return ((await import(modulePath)) as ProcessTests).runProcessBrowserCase(label)
+      }, label)
+    } finally {
+      page.off("console", onConsole)
+    }
+  })
 }
 
 /**
@@ -263,6 +270,7 @@ async function runSharedPage(
   const runRemaining = async (page: Page, observation: NavigationObservation) => {
     for (; next < labels.length; next++) {
       active()
+      stalledRun.refresh()
       observation.startCase(labels[next]!)
       await runCase(page, labels[next]!)
       console.log(`  PASS ${name}: ${labels[next]}`)
@@ -378,6 +386,18 @@ try {
   if (!build.success) throw new AggregateError(build.logs, "Process browser fixture bundle failed")
   const script = build.outputs[0]!
   const worker = `(${installClientWorker.toString()})();`
+  const processWorkerBuild = await Bun.build({
+    entrypoints: [resolve(import.meta.dir, "process-test-worker.ts")],
+    target: "browser",
+  })
+  if (!processWorkerBuild.success)
+    throw new AggregateError(processWorkerBuild.logs, "Process test Worker bundle failed")
+  const processBootstrapBuild = await Bun.build({
+    entrypoints: [resolve(import.meta.dir, "process-test-bootstrap.ts")],
+    target: "browser",
+  })
+  if (!processBootstrapBuild.success)
+    throw new AggregateError(processBootstrapBuild.logs, "Process bootstrap case bundle failed")
   const cellWorkerBuild = await Bun.build({
     entrypoints: [resolve(import.meta.dir, "fixtures/browser-cell-clone.ts")],
     target: "browser",
@@ -479,6 +499,10 @@ try {
       if (path === "/cell-worker.js") return new Response(cellWorkerBuild.outputs[0]!, { headers })
       if (path === "/cell-fs-worker.js") return new Response(cellFsBuild.outputs[0]!, { headers })
       if (path === "/tests.js") return new Response(script, { headers })
+      if (path === "/process-test-worker.js")
+        return new Response(processWorkerBuild.outputs[0]!, { headers })
+      if (path === "/process-test-bootstrap.js")
+        return new Response(processBootstrapBuild.outputs[0]!, { headers })
       if (path === "/process-client.js") return new Response(worker, { headers })
       if (path === "/") {
         const response = new Response("<!doctype html><title>Process transport tests</title>", {
@@ -501,7 +525,7 @@ try {
 } catch (error) {
   outcome = { kind: "rejected", reason: error }
 } finally {
-  clearTimeout(deadline)
+  clearTimeout(stalledRun)
   try {
     await cleanup()
   } catch (error) {

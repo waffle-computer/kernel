@@ -1,9 +1,11 @@
 import { resolve } from "node:path"
-import { installClientWorker } from "../process-recycling-browser.js"
+import { installClientWorker } from "../process-test-worker.js"
 import type { PreparationContext } from "@waffle-os/runtime/testing/page-runner"
 
 const sources = {
   "/tests.js": "process-recycling-browser.ts",
+  "/process-test-worker.js": "process-test-worker.ts",
+  "/process-test-bootstrap.js": "process-test-bootstrap.ts",
   "/cell-worker.js": "fixtures/browser-cell-clone.ts",
   "/cell-fs-worker.js": "../browser/fs-worker.ts",
   "/process-owner-worker.js": "../browser/process-owner-worker.ts",
