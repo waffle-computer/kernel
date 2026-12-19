@@ -261,6 +261,15 @@ export interface SurfaceView {
   readonly id: string
 }
 
+/** @public The leader's endpoint for a shared terminal. */
+export interface SharedTerminalLocal extends BootedTerminal {
+  /**
+   * Send a terminal emulator reply without taking size control. Returns the number of bytes
+   * accepted. Retry the remainder after writable() if the terminal accepts zero bytes.
+   */
+  reply(bytes: Uint8Array): number
+}
+
 /**
  * @public A terminal the leader page shares with views of its runtime; `shareTerminal` from
  * `@waffle-os/runtime/workspaces` makes one.
@@ -273,7 +282,7 @@ export interface SharedTerminal {
    * Its reads pace the terminal's output, its input and size count as the leader's, and closing
    * it closes the terminal.
    */
-  readonly local: BootedTerminal
+  readonly local: SharedTerminalLocal
 }
 
 /** @public One shared terminal a view may watch, and whether it may type into it. */

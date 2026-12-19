@@ -74,9 +74,9 @@ export function storageErrorDetail(error: unknown, file: string): StorageErrorDe
 /**
  * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
  * Compare handles only. A second listing can itself go stale and delete the replacement's files.
- * If the comparison fails, keep the original I/O error.
+ * If the comparison fails, neither diagnose broken storage nor attempt cleanup through this root.
  */
-async function stillCurrent(root: FileSystemDirectoryHandle): Promise<boolean> {
+export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
     return await root.isSameEntry(await requireOpfsRoot())
   } catch {
@@ -99,7 +99,7 @@ export async function resolveForOpen<T>(
   } catch (error) {
     if (domErrorName(error) !== "InvalidStateError") throw error
     const detail = storageErrorDetail(error, path)
-    const current = initialRoot && (await stillCurrent(initialRoot))
+    const current = initialRoot && (await isCurrentOpfsRoot(initialRoot))
     throw new VfsError(
       current ? VfsErrorCode.StorageRestartRequired : VfsErrorCode.IoError,
       OPFS_VFS,

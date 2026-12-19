@@ -3,61 +3,28 @@ import {
   ATTACHMENT_DRAIN_MS,
   AttachmentJoins,
 } from "../browser/process-broker/spawn-attachments.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { AttachmentPortType } from "../proc/owner/attachment.js"
 import { WaitIdOptions, WaitIdType } from "../proc/types.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
+import { lastPipeGuest, makePipe, PIPE_TEXT } from "./fixtures/last-pipe-guest.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
   awaitWord,
   bytes,
   DONE,
   GO,
-  iovec,
-  keep,
-  loaded,
   MAIN_COUNT,
-  MAIN_IOV,
-  PATHS,
-  PIPE,
   READ_BUFFER,
-  ROOT_FD,
   SiblingGuests,
   spawnThread,
   THREAD_COUNT,
-  THREAD_IOV,
   threaded,
 } from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 // The page hears of a guest's pipe on the attachment port of the image that made it. A busy page can
 // read that notice long after the image is over. The pipe belongs to the process all the same.
-
-const TEXT = "ready"
-/** The first descriptors after the root preopen, which the pipe's ends take. */
-const READ_END = ROOT_FD + 1
-const WRITE_END = ROOT_FD + 2
-
-const makePipe = [
-  `(drop (call $pipe (i32.const ${PIPE})))`,
-  iovec(THREAD_IOV, PATHS, TEXT.length),
-  keep(
-    0,
-    `(call $fd_write ${loaded(PIPE + 4)} (i32.const ${THREAD_IOV}) (i32.const 1) (i32.const ${THREAD_COUNT}))`,
-  ),
-].join("\n")
-/** Read the text, close the write end, then read the end of the pipe. */
-const readPipe = [
-  iovec(MAIN_IOV, READ_BUFFER, 2 * TEXT.length),
-  keep(
-    1,
-    `(call $fd_read (i32.const ${READ_END}) (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`,
-  ),
-  keep(2, `(call $fd_close (i32.const ${WRITE_END}))`),
-  keep(
-    3,
-    `(call $fd_read (i32.const ${READ_END}) (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${THREAD_COUNT}))`,
-  ),
-].join("\n")
 
 let guests: SiblingGuests
 let errors: Mock<typeof console.error>
@@ -100,6 +67,12 @@ function lateNotice() {
   return { intercept, restore }
 }
 
+/** Keeps the thread's proof of its end from the page for good. */
+function neverEnded(message: unknown) {
+  const { type } = message as { type?: unknown }
+  return type === WorkerMessageType.THREAD_ENDED ? new Promise<void>(() => {}) : undefined
+}
+
 /** What main saw of the pipe, and what the page reported. */
 const outcome = () => ({
   answers: guests.answers(4),
@@ -108,18 +81,21 @@ const outcome = () => ({
   reports: errors.mock.calls.map(String),
 })
 
-test(
-  "a pipe whose notice arrives late outlives the thread that made it",
-  async () => {
+test.each([
+  { name: "proves its end", proves: true },
+  { name: "does not prove its end in time", proves: false },
+])(
+  "a pipe whose notice arrives late outlives the thread that made it, which $name",
+  async ({ proves }) => {
     const notice = lateNotice()
     try {
-      const main = [bytes(PATHS, TEXT), awaitWord(GO), spawnThread(), awaitWord(DONE), readPipe]
-      const command = await guests.start(await threaded(main.join("\n"), makePipe))
+      const command = await guests.start(await lastPipeGuest())
       guests.workers.interceptAttachments = notice.intercept
+      if (!proves) guests.workers.hold = neverEnded
       await eventually(() => guests.workers.memories.size, 1)
       guests.workers.signal(GO)
       expect((await guests.program.settled(command)).exit).toMatchObject({ code: 0 })
-      expect(outcome()).toEqual({ answers: [0, 0, 0, 0], text: TEXT, after: 0, reports: [] })
+      expect(outcome()).toEqual({ answers: [0, 0, 0, 0], text: PIPE_TEXT, after: 0, reports: [] })
     } finally {
       notice.restore()
     }

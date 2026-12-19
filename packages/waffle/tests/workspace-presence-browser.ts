@@ -1,5 +1,6 @@
 import type { SharedFilesystemOptions } from "../browser/shared-fs-state.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { VfsError, type VfsErrorCode } from "../vfs/runtime-error.js"
 import {
   joinWorkspace,
   PresenceRole,
@@ -26,6 +27,8 @@ import { PresenceInbox } from "./fixtures/presence-inbox.js"
 /** One page's view of its presence, as the runner reads it. */
 export interface PresenceSnapshot {
   readonly state: PresenceState
+  /** Keep the typed error code when Playwright serializes the page's Error. */
+  readonly errorCode: VfsErrorCode | undefined
   /** Runtimes this page started, in order. */
   readonly starts: number
   /** State changes this page heard since it joined. */
@@ -351,6 +354,7 @@ const pageApi: PresencePageApi = {
     const own = current()
     return {
       state: own.state,
+      errorCode: own.state.error instanceof VfsError ? own.state.error.code : undefined,
       starts: started.length,
       changes,
       leaseEnded: own.lease?.signal.aborted ?? true,

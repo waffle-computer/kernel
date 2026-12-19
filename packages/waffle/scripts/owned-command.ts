@@ -46,7 +46,11 @@ function signalOwned(target: number, signal: NodeJS.Signals | 0): boolean {
     process.kill(target, signal)
     return true
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+    const { code } = error as NodeJS.ErrnoException
+    if (code === "ESRCH") return false
+    // XNU's killpg1 skips zombies and reports EPERM if no member can receive the signal.
+    // The group still exists. Keep checking until ESRCH or fail at the retirement deadline.
+    if (process.platform === "darwin" && target < 0 && code === "EPERM") return true
     throw error
   }
 }
@@ -236,10 +240,9 @@ export interface OwnedOptions {
   /** Start a command's deadline after its readiness handshake, rather than spawn. */
   timeoutStartsAfter?: Promise<void>
   /**
-   * An environment variable to carry this command's token instead of the owner variable. The
-   * processes the command starts then see no owner, so each owns its own commands as an
-   * outermost owner would, while teardown still reaches every process carrying the marker. For
-   * a test runner whose tests own commands themselves.
+   * Carry this token separately, leaving any inherited owner intact. Without an inherited
+   * owner the child can start independent groups. Only Linux tracks those groups by marker,
+   * so callers that must retire all descendants portably must keep the default.
    */
   marker?: string
 }

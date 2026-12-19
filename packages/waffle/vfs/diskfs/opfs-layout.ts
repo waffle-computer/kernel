@@ -1,5 +1,11 @@
 import { MAX_EXTENT_ID } from "./format.js"
-import { domErrorName, listed, requireOpfsRoot, resolveForOpen } from "./storage-availability.js"
+import {
+  domErrorName,
+  isCurrentOpfsRoot,
+  listed,
+  requireOpfsRoot,
+  resolveForOpen,
+} from "./storage-availability.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -271,18 +277,20 @@ async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot
 }
 
 /**
- * Remove the empty directory this page made, if still there. After InvalidStateError even a
- * lookup may harm the replacement bucket. The next election can remove an empty candidate.
+ * A clear can surface as NotFoundError too. A lookup through the old root can delete files a
+ * new page has saved. Leave an unverified candidate for the next election.
  */
 async function takeBack(
   opfs: FileSystemDirectoryHandle,
   name: string,
   error: unknown,
 ): Promise<void> {
-  if (domErrorName(error) === "InvalidStateError") return
+  if (domErrorName(error) === "InvalidStateError" || !(await isCurrentOpfsRoot(opfs))) return
   try {
+    // removeEntry can delete a file too. Verify the directory, then account for a clear
+    // while the browser was returning it.
     await opfs.getDirectoryHandle(name)
-    await opfs.removeEntry(name)
+    if (await isCurrentOpfsRoot(opfs)) await opfs.removeEntry(name)
   } catch {
     // It is gone, or holds something and stays.
   }
