@@ -28,6 +28,8 @@ interface RootOptions {
   readonly contextKey: number
   /** The page acknowledges each fatal signal notice before the owner answers its requester. */
   readonly acknowledgeSignals?: boolean
+  /** The PID that reaps orphans in a booted system. */
+  readonly reaperPid?: number
   /** Process rows in the directory; 8 unless given. */
   readonly capacity?: number
 }
@@ -78,6 +80,7 @@ function attachRoot(
   const leader = createWorkerProcessTransport({
     identity,
     capacity: root.capacity ?? DEFAULT_CAPACITY,
+    reaperPid: root.reaperPid,
   })
   const pipes = new PipePublicationRegistry()
   pipes.registerProcess(leader.pid)

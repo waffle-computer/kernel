@@ -29,6 +29,46 @@ export function closedSequence(generation: number, bits: number, hideHangup: boo
   return state ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
 }
 
+/** Bytes after which a 32-bit byte count comes back to the same value. */
+const COUNTED_BYTES = 2 ** 32
+
+/**
+ * How many scans found news for a reader: bytes a writer published, or a step of the handoff word (a
+ * relay delivery, or a short read that left bytes behind). The two are compared apart, because in one
+ * sum a step could make up for bytes that a wrapped count lacks.
+ *
+ * The byte count alone looks the same after exactly 4 GiB without an edge. Each write takes a ticket
+ * and carries at most one capacity, so that many bytes need many tickets, whose 64-bit count does not
+ * wrap. Half as many already count as news, since some writes may have taken theirs before the last
+ * edge. Writes that find the pipe full take tickets too, so very many of those can be an early edge.
+ */
+export class ReadableEdges {
+  private count = 0
+  private published = 0
+  private handoff = 0
+  private tickets = 0n
+  private readonly wrapTickets: number
+
+  constructor(capacity: number) {
+    this.wrapTickets = COUNTED_BYTES / capacity / 2
+  }
+
+  /** The count after one more scan. */
+  scan(published: number, handoff: number, tickets: bigint): number {
+    if (
+      published === this.published &&
+      handoff === this.handoff &&
+      tickets - this.tickets < this.wrapTickets
+    )
+      return this.count
+    this.published = published
+    this.handoff = handoff
+    this.tickets = tickets
+    this.count = (this.count + 1) | 0
+    return this.count
+  }
+}
+
 /**
  * How many times a scan found the write end writable again. Linux wakes writers only when a read
  * makes room in a full pipe, so a read of a pipe with room is no new edge. A pipe that filled

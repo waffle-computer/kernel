@@ -86,24 +86,28 @@ still holds when
   on this or another connection: `surface-lost` comes in their place;
 - the guest itself unconfigures or releases the surface, or closes the connection: nothing comes.
 
-If a validation never settles, its frame keeps its credit and its commit gets no answer. A
-compositor that waits for each answer then commits nothing more, and the guest meets `timeout` once
-64 frames owe their credit. Configuring the surface again ends this: the guest gets every credit
-back, the waiting commit is refused, and the surface takes frames again.
+A `mailbox` frame keeps its credit until validation settles. Its commit waits for validation
+only while the binding holds the image. A replaced frame's commit succeeds immediately.
+If validation stalls on a held frame and the compositor waits for its commit, the guest can reach
+`timeout` at 64 frames. Reconfiguring the surface returns all credits and rejects pending commits.
 
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
-The page calls `binding.commit(ticket)` once for every ticket. Its promise resolves after
-publication. With `mailbox` it also resolves once the frame was replaced, or is valid and a newer
-one was presented after it, even on a hidden page and even if that newer one is gone. From then on
-the frame is shown or gives way, so a compositor can release the buffer, answer its frame callbacks
-and commit the next one. The promise rejects for a frame that failed, was abandoned or was cancelled.
+The page calls `binding.commit(ticket)` once per ticket it wants to publish. The promise resolves
+after publication. With `mailbox` it also resolves on replacement or once the frame is valid and
+a newer frame has been staged, even on a hidden page or if the newer frame is gone.
+The compositor can then release the buffer, answer frame callbacks and commit the next frame.
+If a held frame fails, is abandoned or is cancelled, the binding rejects its commit,
+even if the compositor sends it later. An early success stands even if publication fails
+or the window is unmapped.
+
 The worker keeps the previous visible size and image until a page frame tick finds both
-the ready image and its matching commit. Direct frames carry page authorization already, and count
-as valid from the start: a late validation error is reported with `present-failed`, but the frame may
-have been shown or have replaced another by then.
+the ready image and its matching commit. Direct frames already have page authorization and can
+appear before validation finishes. A late validation error triggers `present-failed` if the frame
+is still pending or was shown. A direct frame replaced before display reports no such error.
+
 Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
@@ -2611,7 +2615,7 @@ shm_publication_open(token, kind, out{primary, primary_addr, primary_len,
 shm_withdraw(token) -> 0                              publishing incarnation only, once
 futex_wait32(addr, expected: i32, timeout_ns: i64) -> 0 ok, 1 not-equal, 2 timed-out
 futex_wait64(addr, expected: i64, timeout_ns: i64) -> same
-futex_wake(addr, count) -> number woken (sync waiters, then watches in registration order)
+futex_wake(addr, count) -> native waiters notified plus pending watches hit
 futex_watch(addr, expected: i32, out{id}) -> 0
 futex_unwatch(id) -> 0
 parallelism() -> the group's reported parallelism
@@ -2625,20 +2629,29 @@ group ends. Fixed backing is reserved separately at group creation. See
 profile's bounds and their limits.
 
 `group_grow` chunks need not be contiguous with earlier ones. A negative `timeout_ns` waits
-forever; `count` `0xffffffff` wakes every waiter. Waits must be 4- or 8-byte aligned.
-Both widths wait natively on the guest address. Raw JavaScript `Atomics.notify` and Wasm
-`memory.atomic.notify` interoperate with them; `futex_wake` also wakes raw waiters.
+forever. Both widths require natural alignment and use the guest address. JavaScript
+`Atomics.notify` and Wasm `memory.atomic.notify` can wake a parked member. `futex_wake` spends
+`count` first on native waiters, including raw JS and Wasm waiters, then on pending watches
+in registration order. Use `0xffffffff` to wake all.
+
+In JavaScriptCore, waits longer than 16 ms use successive native waits with one deadline.
+The waiter loses its place in the queue at each step. A bare notify between steps is lost.
+Change the word before notifying and recheck the condition on return. If the word still
+differs at the next step, the wait returns `0` even if `futex_wake` returned zero or used
+the count for a watch. More waiters can therefore make progress than the return value indicates.
 
 After every admitted agent has had native termination attempted, with no reserved member
 or earlier unresolved admission, the owner irreversibly seals the group to new members.
-Only then it closes each current or retired incarnation's private wait record and notifies
-every waiter on each recorded pending address. A raw non-member waiter on that same cell may
-receive a teardown-only spurious `ok`; callers must recheck their condition. Normal operation
-and stopping one member with live siblings add no wakes or deadline changes. On WebKit,
-an individually terminated worker can stay parked until a normal notify reaches it, and
-Chromium can leave one parked, or still running, briefly after `terminate()` returns. Releasing a member
-therefore closes its record without a wake: if a later notify wakes it, typically from the
-member that reused its pages, its wait throws instead of returning to guest code.
+It closes each current or retired incarnation's private wait record before notifying all
+waiters once on its pending address. A raw waiter on the same cell may receive a spurious
+`ok` during teardown. Releasing one member with live siblings closes its record without
+notifying the address.
+
+A member checks for closure before waiting, before each further step and on return. A closed
+wait throws instead of resuming guest code on pages another member may now own. A notify
+between the check and the native wait can miss. A stepped waiter can then sleep for one more
+step, at most 10 s. On engines that use a single native wait, closure alone cannot end that
+sleep. It needs Worker termination, a later notify or a timeout.
 
 An external root's embedder calls its exact `RootMemoryGroupMember.terminating()` in
 `finally` immediately after invoking native terminate, before awaiting its result, including
