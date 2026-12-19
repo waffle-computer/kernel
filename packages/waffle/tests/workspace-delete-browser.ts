@@ -1,5 +1,5 @@
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { opfsVolumeDirectory } from "../testing/storage-allocation.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { workspaces as api } from "../workspaces.js"
 
@@ -36,15 +36,7 @@ async function captureErrno(work: Promise<unknown>): Promise<number> {
 }
 
 async function hasOpfsVolumeDir(id: string): Promise<boolean> {
-  try {
-    const root = await navigator.storage.getDirectory()
-    const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
-    await disks.getDirectoryHandle(id, { create: false })
-    return true
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "NotFoundError") return false
-    throw error
-  }
+  return Boolean(await opfsVolumeDirectory(id))
 }
 
 const pageApi: DeletePageApi = {

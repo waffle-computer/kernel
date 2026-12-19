@@ -73,6 +73,10 @@
       "no-restricted-properties": [
         "error",
         {
+          "property": "releaseLock",
+          "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+        },
+        {
           "object": "Atomics",
           "property": "wait",
           "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
@@ -80,12 +84,30 @@
       ]
     },
     "overrides": [
+      // The one module that calls `Atomics.wait`, and code that measures or checks native waits.
       {
         "files": [
           "packages/waffle/proc/intrinsics/sleep.ts",
-          "packages/*/tests/**",
           "packages/*/testing/**",
           "packages/*/tooling/**"
+        ],
+        "rules": {
+          "no-restricted-properties": [
+            "error",
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+            }
+          ]
+        }
+      },
+      // Tests and Node-only tools never run in a page, or only in one they control.
+      {
+        "files": [
+          "**/tests/**",
+          "packages/waffle/scripts/**",
+          "packages/waffle/testing/page-runner/safari-driver.ts",
+          "tools/**"
         ],
         "rules": { "no-restricted-properties": "off" }
       },
@@ -162,6 +184,11 @@
               "object": "globalThis",
               "property": "require",
               "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
+            },
+            // This list replaces the one above, so it repeats the entry.
+            {
+              "property": "releaseLock",
+              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
             }
           ]
         }
@@ -257,6 +284,7 @@
           "tests/fixtures/{preopen-node,signal-step,wasi-command}-host.ts",
           "tests/fixtures/{diagnostic,start-failure}-public.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
+          "tests/storage-root-election-worker.ts",
           "tests/network-{failure,growth,resource,signal}-control.ts",
           "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the

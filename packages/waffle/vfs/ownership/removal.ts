@@ -46,7 +46,7 @@ export interface WorkspaceRemovalOps {
   writeDeleted(id: WorkspaceId): Promise<void>
   /** Remove `id`'s row from the catalog strictly if it is still `state === "draft"`. */
   deleteDraftRow(id: WorkspaceId): Promise<void>
-  /** Idempotently delete `<OPFS root>/waffle-disks/<id>` (`NotFoundError` = ok). */
+  /** Idempotently delete the volume directory of `id` (`NotFoundError` = ok). */
   removeVolumeDirectory(id: WorkspaceId): Promise<void>
 }
 

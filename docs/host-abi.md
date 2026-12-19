@@ -1054,15 +1054,13 @@ raw VFS `\0asm` header detection) and returns `0` or a negative WASI errno: `-EN
 The result is point-in-time: `spawn` and `exec` revalidate the live file and binding at commit.
 
 Worker guests submit `exec_access` over an 8-byte shared completion cell owned by
-`WorkerProcessClient` (lazily allocated and reused only after observing completion) and wait on
-the process directory wake word using sample-before-check ordering with no timer backstop. A
-deliverable handled signal atomically cancels a pending cell, detaches it so no unsettled cell is
-reused, and passes the interruption to the `RestartClass.SYS` signal-restart loop: when the guest
-exports `__waffle_signal_dispatch`, the host attempts to dispatch pending handled signals and
-retries the query only when dispatch completes with either no handler having run or the first
-handler that ran requesting `SA_RESTART`, returning `-EINTR` (`-27`) otherwise (including when dispatch is
-deferred or capped); when the guest has no dispatcher, `-EINTR` (`-27`) is returned directly with
-the signal left pending. Fatal signals unwind immediately. The broker bounds total in-flight VFS
+`WorkerProcessClient` and wait on
+the process directory wake word using sample-before-check ordering with no timer backstop. A query
+that a signal handler makes while another one still waits gets its own cell. A cell is used again only
+after its query has read the answer. The wait can be for a [download](#signals-during-a-download), so a deliverable handled signal runs its handler
+while the query stays in flight. Only a signal that ends such a wait cancels the pending cell,
+detaches it so no unsettled cell is reused, and returns `-EINTR` (`-27`). So does a signal whose
+dispatch is deferred or capped. Fatal signals unwind immediately. The broker bounds total in-flight VFS
 `exec-access` queries per process (including cancelled queries still settling in the VFS) to 8,
 returning `-EAGAIN` (`-6`) when full, and aborts in-flight checks on revocation, image
 replacement, or disposal.
@@ -1158,6 +1156,43 @@ new image's memory and Worker ticket at this point. Both images count against
 the page budget until the old Workers stop. Near the limit, `exec` can return
 `-ENOMEM` even if the new program would fit on its own. The old program can
 keep running and try again.
+
+#### Signals during a download
+
+A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
+On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
+far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+
+- A handled signal runs its handler at once, during the download.
+- The call then goes on waiting for the same download.
+- It returns `-EINTR` only if a handler without `SA_RESTART` took `SIGINT`, `SIGTERM`, `SIGHUP` or
+  `SIGQUIT`, the signals that ask a program to end. When several handlers ran, one of these is
+  enough. A `pthread_cancel` that can act at the call ends it too.
+- A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
+  signals ends its wait. It stays pending, and the call returns `-EINTR`.
+
+No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
+example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
+The same goes for a repeating `SIGALRM`.
+
+Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
+by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
+keeps its own download, so one that a handler calls neither shares nor ends the download of the call it
+interrupted. The call lets go of it when it returns, when a handler jumps out of it or exits, and
+when another program replaces the process. When signals keep
+coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
+keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
+signal, so there one of the four can wait for the handler of a lower one, up to the same second. A job stop does
+the same, and the `exec` goes on after `SIGCONT`. After `-EINTR` the program is as it was before the
+call, and the download stops unless something else waits for it.
+
+This ends once the program is there and the owner is about to commit. From then on only a fatal
+signal ends the wait.
+
+A Phase 1 `fork()` child is not a process of its own until its `exec` commits, so no signal can reach
+it during the wait, and its parent's signals wait too, as with `vfork`.
+
+#### The commit
 
 The process owner commits to one caller and closes thread admission. The runtime stops the
 other threads and waits for their in-flight filesystem operations to commit or
@@ -1889,7 +1924,8 @@ delivery points:
 
 1. Interrupted blocking imports (`Wasi` `fd_read`/`fd_write`/`fd_pread`/`fd_pwrite`/`poll_oneoff`,
    `runtime_fs.fd_flock`/`fd_lock`/`sem_wait`, `runtime_proc.read`/`write`/`tty_ioctl`/`wait_job(0)`/`poll`/`ppoll`,
-   owner-backed `runtime_proc.exec_access`, `runtime_proc.spawn` unclaimed cancellation, and
+   owner-backed `runtime_proc.exec_access`, `runtime_proc.exec` before its commit,
+   `runtime_proc.spawn` unclaimed cancellation, and
    `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
    results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
 2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) on the main image whenever
