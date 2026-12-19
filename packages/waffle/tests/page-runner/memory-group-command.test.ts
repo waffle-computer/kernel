@@ -16,6 +16,11 @@ import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmp
  * child at a time, and the compiler's start guard is the longest child limit.
  */
 const compilerStartCapMs = 30_000
+/**
+ * How long the fake compiler runs when nothing stops it. A loaded host can stall this process for
+ * seconds after the compiler started, and the cancellation still has to find it running.
+ */
+const compilerRunSeconds = 60
 setDefaultTimeout(testCap(1, compilerStartCapMs))
 
 const disposal = "memory group members | guard: A live page runtime already owns this page"
@@ -198,7 +203,7 @@ async function cancelFixtureCompile(startDelay: number): Promise<void> {
       `#!/bin/sh
 sleep ${startDelay}
 printf '%s' "$PPID" > ${JSON.stringify(parentFile)}
-sleep 3
+sleep ${compilerRunSeconds}
 printf finished > ${JSON.stringify(finishedFile)}
 exit 1
 `,

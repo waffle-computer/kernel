@@ -858,12 +858,13 @@ export class ProcessSupervisor {
       claim: () => staged.claim?.() ?? true,
       resolution: ResolutionPhase.RUNNING,
       keepDownload: () => {
-        if (replacement.resolution !== ResolutionPhase.RUNNING) return undefined
+        if (replacement.resolution !== ResolutionPhase.RUNNING) return false
         replacement.resolution = ResolutionPhase.KEPT
-        return () => {
-          replacement.resolution = ResolutionPhase.SETTLED
-          stopResolving()
-        }
+        return true
+      },
+      releaseDownload: () => {
+        replacement.resolution = ResolutionPhase.SETTLED
+        stopResolving()
       },
       install: (successor) => {
         if (!this.replacementActive(record, replacement)) return false
@@ -927,9 +928,8 @@ export class ProcessSupervisor {
     const record = this.table.get(pid)
     const replacement = record?.replacement
     if (!replacement?.withdrawn()) return Promise.resolve()
-    const { call, request } = replacement
-    if (call !== undefined)
-      (record!.keptDownloads ??= new KeptDownloads()).keep(call, request, replacement.keepDownload)
+    const { call } = replacement
+    if (call !== undefined) (record!.keptDownloads ??= new KeptDownloads()).keep(call, replacement)
     return replacement.cancel(execWithdrawn())
   }
   /** `call` returned, so nothing waits any more for the program its withdrawn exec asked for. */
@@ -964,8 +964,9 @@ export class ProcessSupervisor {
       const kept = replacement.resolution === ResolutionPhase.KEPT
       replacement.resolution = ResolutionPhase.SETTLED
       if (call === undefined) return
-      if (kept || (found && this.replacementActive(record, replacement)))
-        record.keptDownloads?.settle(call)
+      if (kept) record.keptDownloads?.ended(call, replacement)
+      else if (found && this.replacementActive(record, replacement))
+        record.keptDownloads?.found(call)
     }
     try {
       active()
