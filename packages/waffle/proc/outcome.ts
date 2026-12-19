@@ -302,6 +302,18 @@ export function readOutcome(word: OutcomeWord): ProcessExit | null {
   const encoded = load(word)
   return (encoded & OUTCOME_TAG_MASK) === 0n ? null : decodeOutcome(encoded)
 }
+/** The tag lies in the low half of the word, so `settledCheck` reads no BigInt. */
+const OUTCOME_TAG_BITS = NumberConstructor(OUTCOME_TAG_MASK)
+/**
+ * Whether the process of `word` has a result, for a caller that asks after every failing import.
+ * Only the Worker that runs one of the process's images may keep it: its row is not free for another
+ * process before that Worker has stopped, so this never reads a later process's result.
+ */
+export function settledCheck(word: OutcomeWord): () => boolean {
+  const view = cells(word)
+  const low = new Int32ArrayConstructor(typedArrayBuffer(view), typedArrayByteOffset(view), 1)
+  return () => (atomicsLoad(low, 0) & OUTCOME_TAG_BITS) !== 0
+}
 /** True when the winning outcome is a row-local signaled thread death. */
 export function readOutcomeLocalSignal(word: OutcomeWord): boolean {
   const encoded = load(word)
