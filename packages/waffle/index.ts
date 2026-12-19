@@ -1,3 +1,8 @@
+export {
+  runtimeAvailability,
+  RuntimeAvailabilityState,
+  type RuntimeAvailability,
+} from "./core/control/page-owner.js"
 export { BootOutcomeKind, createRuntime, PowerAction } from "./runtime.js"
 export { connectRuntimeView } from "./vfs/public/view.js"
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"

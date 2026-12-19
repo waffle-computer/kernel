@@ -317,7 +317,8 @@ export class SharedFilesystem {
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
-   * persistent OPFS root loads on its first use.
+   * persistent OPFS root loads on its first use. If construction throws before returning an
+   * instance, `observeStartupStop` reports the outstanding stop or its synchronous failure.
    */
   constructor(
     options: SharedFilesystemOptions = {},
@@ -325,6 +326,9 @@ export class SharedFilesystem {
     reservations?: RuntimeReservations,
     embedderKernel = false,
     lifecycle?: Pick<PageLifecycle, "watch">,
+    private readonly observeStartupStop?: (
+      result: Promise<void> | FilesystemStartupStopError,
+    ) => void,
   ) {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
@@ -409,7 +413,7 @@ export class SharedFilesystem {
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.opfsIo = opfsIo
@@ -418,7 +422,7 @@ export class SharedFilesystem {
       worker = createModuleWorker(serviceWorkerSource(RuntimeService.Filesystem, workerSource))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.kernelWorker = worker
@@ -537,7 +541,8 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs) this.watchLifecycle(ownership?.park, lifecycle)
+    if (rootIsDiskfs)
+      this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -579,7 +584,7 @@ export class SharedFilesystem {
       return step()
     } catch (error) {
       abort?.()
-      stopAfterFailure(error, () => this.stopWorkers())
+      stopAfterFailure(error, () => this.stopWorkers(), this.observeStartupStop)
       // Construction throws with no instance left to retire; report an unproven stop directly.
       if (!this.kernelStopped)
         throw new FilesystemStartupStopError(error, new Error("Kernel Worker exit is unproven"))

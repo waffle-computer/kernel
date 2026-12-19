@@ -482,12 +482,22 @@ export function attemptStop(stop: () => void | Promise<void>): void {
 }
 
 /** Stops what a failed startup started; a stop that throws replaces `failure` with proof of it. */
-export function stopAfterFailure(failure: unknown, stop: () => void | Promise<void>): void {
+export function stopAfterFailure(
+  failure: unknown,
+  stop: () => void | Promise<void>,
+  observe?: (result: Promise<void> | FilesystemStartupStopError) => void,
+): void {
+  let pending: void | Promise<void>
   try {
-    void stop()?.catch(() => {})
+    pending = stop()
   } catch (error) {
-    throw new FilesystemStartupStopError(failure, error)
+    const retained = new FilesystemStartupStopError(failure, error)
+    observe?.(retained)
+    throw retained
   }
+  if (!pending) return
+  if (observe) observe(pending)
+  else void pending.catch(() => {})
 }
 
 export async function lookupPathOnHost(

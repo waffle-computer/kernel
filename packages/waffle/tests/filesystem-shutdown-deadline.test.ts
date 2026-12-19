@@ -3,7 +3,7 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import { FilesystemSection } from "../core/filesystem-section.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
-import { createRuntime } from "../index.js"
+import { createRuntime, runtimeAvailability, RuntimeAvailabilityState } from "../index.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { Errno } from "../vfs/errno.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
@@ -222,7 +222,23 @@ test("a disposal whose final sync fails clears its deadline and reports only the
   expect(deadlines.pending()).toEqual([])
   await pastDeadline()
   // The Workers stopped, so the page is free despite the failure.
+  expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
   expect(Reflect.get(globalThis, ownerKey)).toBeUndefined()
+})
+
+test("a final sync error reported after release cannot mark a successor unavailable", async () => {
+  const runtime = deadlineRuntime(async (dispose) => {
+    await dispose()
+    throw new Error("old sync failed")
+  })
+  await runtime.filesystem.ready()
+  const owner = runtimeAvailability()
+  if (owner.state !== RuntimeAvailabilityState.Held) throw new Error("Expected the original owner")
+  const successor = owner.released().then(() => deadlineRuntime())
+  const failure = await runtime.dispose().catch((error: unknown) => error)
+  expect(String(failure)).toContain("old sync failed")
+  await (await successor).filesystem.ready()
+  expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Held)
 })
 
 test("a construction rolled back after the kernel started leaves no deadline armed", async () => {

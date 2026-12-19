@@ -1,5 +1,5 @@
 import { FilesystemStartupStopError } from "../../browser/shared-fs.js"
-import { createRuntime } from "../../index.js"
+import { createRuntime, runtimeAvailability, RuntimeAvailabilityState } from "../../index.js"
 import { Errno } from "../../vfs/errno.js"
 import type { MountSpec } from "../../vfs/public/types.js"
 import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
@@ -137,22 +137,63 @@ async function construct(stopFailsAgain: boolean) {
   // hangs until the test's cap.
   await shutdown.promise
   await retried.promise
-  const report = { stopFailure, carriesBoth, guardHeld, shutdownRequested: true, stops }
+  const availability = runtimeAvailability()
+  if (availability.state === RuntimeAvailabilityState.Held)
+    await availability.changed(new AbortController().signal)
+  const outcome = runtimeAvailability()
+  const report = {
+    stopFailure,
+    carriesBoth,
+    guardHeld,
+    shutdownRequested: true,
+    stops,
+    retirement: outcome.state,
+    originalFailure:
+      outcome.state === RuntimeAvailabilityState.Unavailable && outcome.error === thrown,
+  }
   if (stopFailsAgain) return report
   return { ...report, successor: await successorAfterRelease() }
 }
 
 /** The page is freed, so a successor runtime starts; a page never freed hangs until the test's cap. */
 export async function successorAfterRelease(): Promise<boolean> {
-  while (Reflect.get(globalThis, Symbol.for("waffle.runtime.owner")) !== undefined)
-    await Bun.sleep(1)
+  const owner = runtimeAvailability()
+  if (owner.state !== RuntimeAvailabilityState.Free) await owner.released()
   const successor = createRuntime({ filesystem: { storage: "memory" } })
   await successor.filesystem.ready()
   await successor.dispose()
   return true
 }
 
+/** Construction of the filesystem itself throws. No instance remains to retry the stop. */
+function failedOpening() {
+  const failure = new Error("opening failed")
+  const stop = new Error("physical stop failed")
+  const Kernel = kernelWorkerClass({
+    onStop() {
+      throw stop
+    },
+  })
+  try {
+    createRuntime({
+      workers: { fs: () => new Kernel() as unknown as Worker },
+      onStartupStage() {
+        throw failure
+      },
+    })
+  } catch (error) {
+    const owner = runtimeAvailability()
+    return {
+      unavailable: owner.state === RuntimeAvailabilityState.Unavailable && owner.error === error,
+      startup: error instanceof FilesystemStartupStopError && error.cause === failure,
+      stop: error instanceof FilesystemStartupStopError && error.errors.includes(stop),
+    }
+  }
+  throw new Error("Opening unexpectedly succeeded")
+}
+
 const modes: Record<string, () => Promise<unknown>> = {
+  opening: async () => failedOpening(),
   construction: () => construct(true),
   "construction-retry": () => construct(false),
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { FilesystemStartupStopError, SharedFilesystem } from "../browser/shared-fs.js"
-import { createRuntime } from "../index.js"
+import { createRuntime, runtimeAvailability, RuntimeAvailabilityState } from "../index.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { Errno } from "../vfs/errno.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
@@ -217,6 +217,10 @@ test("dispose after a failed startup still reports a new teardown failure", asyn
 
 /** A kept-page case of `kept-page-startup.ts`, in its own process. */
 const keptPage = (...args: string[]) => pageReport(keptPageStartupPath, ...args)
+
+test("a failed opening with no instance and no pending stop is unavailable immediately", async () => {
+  expect(await keptPage("opening")).toEqual({ unavailable: true, startup: true, stop: true })
+}, 40_000)
 
 test("a refused startup whose kernel cannot stop is shut down, unlocked, and keeps the page", async () => {
   expect(await keptPage()).toEqual({
@@ -852,6 +856,8 @@ test("a runtime whose construction fails and whose stop succeeds on retry frees 
     guardHeld: true,
     shutdownRequested: true,
     stops: 2,
+    retirement: "free",
+    originalFailure: false,
     // The retry proved it stopped: the runtime returned its charges and freed the page.
     successor: true,
   })
@@ -862,6 +868,8 @@ test("a runtime whose construction fails and whose filesystem cannot stop keeps 
     // The construction failure and the stop failure both reach the embedder.
     stopFailure: true,
     carriesBoth: true,
+    retirement: "unavailable",
+    originalFailure: true,
     // A Worker that did not stop may still map its lanes: no successor starts over them.
     guardHeld: true,
     // The live kernel still gets its shutdown request, which releases its workspace locks, and
@@ -1035,3 +1043,20 @@ test("dispose joining pending OPFS exit proof retries a transient kernel termina
   const retry = memoryRuntime()
   await retry.filesystem.ready()
 })
+
+test("a bounded disposal rejects while late I/O proof can still release the page", async () => {
+  withBrowserStorage()
+  const harness = failingOpfsRuntime({ name: "delayed-exit" })
+  expect(await rejection(harness.runtime.filesystem.ready())).toMatchObject({ errno: Errno.ENOENT })
+  const error = await rejection(harness.runtime.dispose())
+  expect(String(error)).toContain("Kernel Worker exit is unproven")
+  expect(harness.counts().kernelStops).toBe(0)
+  const owner = runtimeAvailability()
+  if (owner.state !== RuntimeAvailabilityState.Held)
+    throw new Error("Expected retirement to continue")
+  const changed = owner.changed(new AbortController().signal)
+  harness.deliverOpfsClose()
+  await changed
+  expect(harness.counts()).toMatchObject({ opfsStops: 1, kernelStops: 1 })
+  expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+}, 30_000)

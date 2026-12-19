@@ -309,7 +309,7 @@
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",
           // Launched in a separate process: Bun, Node --expose-gc, or Node with a real kernel Worker.
           "tests/child-diagnostic-worker.ts",
-          "tests/fixtures/{descriptor-lookups,root-return-gc,stable-memory-reader}.ts",
+          "tests/fixtures/{descriptor-lookups,root-return-gc,runtime-anchor-loss,stable-memory-reader}.ts",
           "tests/fixtures/{exec,kernel-dispose,kernel-exit}-node-control.ts",
           "tests/fixtures/{lifetime-live,group-member}-node-control.ts",
           "tests/fixtures/lifetime-node-worker.ts",
