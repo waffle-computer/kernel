@@ -61,7 +61,6 @@ export function abortThreadImage(
   const { worker } = record
   worker.state = ThreadWorkerState.STOPPING
   try {
-    host.pipeReturns.imageStopped(main.identity.rootPid, record)
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
     record.threadPark.abortUnposted()
     const terminated = worker.image.acquired
@@ -79,7 +78,7 @@ export function abortThreadImage(
     worker.stopping ??= stopping.finally(() => workerLeft(main, worker))
     worker.stopping.catch((error) => host.images.report(error))
   } finally {
-    threadLeft(main, record)
+    threadLeft(host, main, record, true)
     if (!worker.stopping) workerLeft(main, worker)
   }
 }
@@ -216,10 +215,7 @@ async function stopThreadWorkerNow(
     for (const settle of worker.charges) settle(proven)
     if (!ended) {
       main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
-      if (proven) host.pipeReturns.imageStopped(main.identity.rootPid, record)
-      else host.pipeReturns.imageUnproven(main.identity.rootPid, record)
-      threadLeft(main, record)
-      host.terminalOutputs.service(main.identity.rootPid)
+      threadLeft(host, main, record, proven)
     }
   }
 }
@@ -240,19 +236,30 @@ async function endThread(
     if (unmapped) charges.push((proven) => proven && unmapped())
   } finally {
     for (const charge of main.attachments?.end(record) ?? []) charges.push(charge)
-    // The proof covers every transfer the thread ran on a pipe.
-    host.pipeReturns.imageStopped(main.identity.rootPid, record)
-    threadLeft(main, record)
-    host.terminalOutputs.service(main.identity.rootPid)
+    threadLeft(host, main, record, true)
   }
 }
 
-/** The thread is over: its id and its place in the process are free. */
-function threadLeft(main: RuntimeChild, record: ThreadImageRecord): void {
+/**
+ * The thread is over: its id and its place in the process are free. `proven` says that nothing of
+ * it can still run a transfer on a pipe. A launch that failed can end its thread twice.
+ */
+function threadLeft(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  record: ThreadImageRecord,
+  proven: boolean,
+): void {
+  const { worker } = record
+  if (worker.thread !== record) return
+  worker.thread = undefined
+  const { rootPid } = main.identity
+  if (proven) host.pipeReturns.imageStopped(rootPid, record)
+  else host.pipeReturns.imageUnproven(rootPid, record)
   main.sharedGuest?.threads.delete(record.tid)
-  record.worker.thread = undefined
   record.output?.retire()
   record.started.resolve(false)
+  host.terminalOutputs.service(rootPid)
 }
 
 /** The Worker is gone, or its exit can't be proven: its place on the page is free. */

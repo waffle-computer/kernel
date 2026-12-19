@@ -29,16 +29,14 @@ import {
 } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
-import { WorkerAdmissions } from "./worker-plan.js"
+import { validateSharedMemoryLaunch, WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
 import { SocketLaneManager, type LaneProcess } from "./socket-lanes.js"
 import {
-  sharedMemoryModuleDeclaration,
   moduleMemoryDeclarations,
   type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
-import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost } from "./threads/launch.js"
 import {
@@ -1644,45 +1642,4 @@ export class ProcessImages {
       this.host.report(error)
     }
   }
-}
-
-/** A command root's own buffers: its process directory, exec transfer buffer and pipe registry. */
-function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
-  options: WorkerLaunchOptions<T>,
-): ReturnType<typeof sharedMemoryModuleDeclaration> {
-  const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
-  if (sharedMemory && options.memoryGroup) {
-    throw new Error("A shared-memory guest takes no memory group")
-  }
-  if (
-    sharedMemory &&
-    !sharedMemory.threaded &&
-    options[preview1Launch] !== true &&
-    "sharedMemory" in options.request &&
-    options.request.sharedMemory !== undefined
-  ) {
-    return undefined
-  }
-  if (sharedMemory) return sharedMemory
-  const moduleImports = WebAssembly.Module.imports(options.request.module)
-  if (
-    moduleImports.some(
-      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
-    )
-  ) {
-    throw new Error("Threaded Preview 1 requires validated source bytes")
-  }
-  if (
-    options[preview1Launch] === true &&
-    !options.memoryGroup &&
-    moduleImports.some(
-      (entry) =>
-        entry.kind === "memory" &&
-        entry.module === WasmImportModule.Env &&
-        entry.name === WASM_MEMORY_NAME,
-    )
-  ) {
-    throw new Error("Shared-memory Preview 1 requires validated source bytes")
-  }
-  return undefined
 }
