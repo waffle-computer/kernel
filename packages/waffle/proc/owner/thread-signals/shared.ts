@@ -14,6 +14,7 @@ import {
   stopsByDefault,
   pendingDeliveries,
   PendingSource,
+  lowestSignal,
   signalBit,
   takeMaskedPendingSignalWithInfo,
   wakeParkWord,
@@ -24,7 +25,6 @@ import type { SignalThread } from "../threads.ts"
 import { type ClaimedSignalInfo, SiCode } from "../timer-codec.js"
 import {
   claimThreadSignal,
-  lowestSignal,
   routeSharedSignals,
   sharedDefaultActions,
   type SignalTarget,

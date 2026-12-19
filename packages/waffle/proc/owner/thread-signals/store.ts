@@ -206,6 +206,11 @@ export class PendingSignals {
       this.sync(row, signal)
   }
 
+  /** Signals sent to the main thread alone, before a mask change consumes their records. */
+  mainPending(logicalPid: number): bigint {
+    return this.processes.get(logicalPid)?.main.bits() ?? 0n
+  }
+
   /** The signals with a record in the process's shared set. */
   sharedPending(logicalPid: number): bigint {
     return this.processes.get(logicalPid)?.shared.bits() ?? 0n

@@ -462,6 +462,55 @@ function orphanGroup(f: ThreadedProcess) {
   f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: LEADER_IMAGE })
 }
 
+for (const [first, second, winner] of [
+  [Signal.SIGHUP, Signal.SIGSEGV, Signal.SIGSEGV],
+  [Signal.SIGSYS, Signal.SIGTERM, Signal.SIGSYS],
+  [Signal.SIGSYS, Signal.SIGSEGV, Signal.SIGSEGV],
+  [Signal.SIGTERM, Signal.SIGHUP, Signal.SIGHUP],
+] as const) {
+  test(`main unblocks ${first} and ${second}, process ends by ${winner}`, async () => {
+    const { f, t } = await blockedEverywhere(first, second)
+    expect(await t.pending()).toBe(bits(first, second))
+    expect(await f.mainMask(SignalMaskHow.UNBLOCK, bits(first, second))).toBe(0)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: winner,
+    })
+  })
+
+  test(`secondary unblocks private ${first} and ${second}, process ends by ${winner}`, async () => {
+    const f = await threadedProcess(1)
+    const t = f.thread(0)
+    const set = bits(first, second)
+    expect(await t.mask(SignalMaskHow.BLOCK, set)).toBe(0)
+    for (const signal of [first, second])
+      expect(await f.ask(f.main, encodeOwnerThreadKill(MAIN_THREAD_ID + 1, signal))).toBe(0)
+    expect(await t.pending()).toBe(set)
+    expect(await t.mask(SignalMaskHow.SETMASK, 0n)).toBe(0)
+    expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+      kind: ProcessExitKind.SIGNALED,
+      code: winner,
+    })
+  })
+}
+
+test("main takes its own fatal default before a synchronous signal queued for the process", async () => {
+  const f = await threadedProcess(0)
+  const set = bits(Signal.SIGSYS, Signal.SIGTERM)
+  expect(await f.mainMask(SignalMaskHow.BLOCK, set)).toBe(0)
+  expect(await f.ask(f.main, encodeOwnerSigqueue(f.child.pid, Signal.SIGSYS, 42))).toBe(0)
+  expect(await f.ask(f.main, encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGTERM))).toBe(0)
+  expect(f.processPending(Signal.SIGSYS)).toBe(true)
+  expect(f.processPending(Signal.SIGTERM)).toBe(true)
+  expect(await f.mainMask(SignalMaskHow.UNBLOCK, set)).toBe(0)
+  expect(readOutcome(f.row().signals.outcome)).toMatchObject({
+    kind: ProcessExitKind.SIGNALED,
+    code: Signal.SIGTERM,
+  })
+  expect(f.processPending(Signal.SIGSYS)).toBe(false)
+  expect(f.processPending(Signal.SIGTERM)).toBe(false)
+})
+
 describe("a default that ends or stops the process", () => {
   test("two stop signals unblocked together stop it on the lower one", async () => {
     const { f, unblockOnThread } = await blockedEverywhere(Signal.SIGTTIN, Signal.SIGTSTP)

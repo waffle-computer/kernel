@@ -1821,8 +1821,9 @@ While every thread blocks it, it stays pending. A thread that waits for such a s
 When resuming a stopped process or routing shared defaults to secondary threads, the owner
 takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
 signals. Within each set the lowest number goes first. A stop holds the rest back until
-`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
-signal number still wins.
+`SIGCONT`. When a thread unblocks several fatal signals at once, it takes signals sent to
+that thread before signals sent to the process. Within each pending set, the same priority
+determines which signal ends the process.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a

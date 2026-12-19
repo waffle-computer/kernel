@@ -939,8 +939,14 @@ export function serveGuestSignalMask(
       fatalSignal: preSwept.length > 0 ? Signal.SIGKILL : 0,
     }
   }
-  const change = changeSignalMask(selfRow.signals.signalState, how, set, selfRow.signals.interrupt)
   const logicalPid = selfRow.processIdentity.pid
+  const change = changeSignalMask(
+    selfRow.signals.signalState,
+    how,
+    set,
+    selfRow.signals.interrupt,
+    image.root.pendingSignals?.mainPending(logicalPid),
+  )
   const protectedInit = isProtectedInit(image.root, logicalPid)
   if (change.consumedQueuedSignals)
     image.root.pendingSignals?.dropSignals(selfRow, change.consumedQueuedSignals)

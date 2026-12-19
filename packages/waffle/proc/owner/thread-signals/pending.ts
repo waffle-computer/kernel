@@ -5,6 +5,8 @@ import { objectFreeze } from "../../intrinsics.ts"
 import {
   CATCHABLE_SIGNALS_MASK,
   defaultSignalTerminates,
+  lowestSignal,
+  nextDefaultSignal,
   SIGNAL_SEALED,
   signalBit,
   SignalDisposition,
@@ -13,7 +15,7 @@ import {
   signalMask,
   stopsByDefault,
 } from "../../signals.js"
-import { ProcessErrno, ProcessError, Signal } from "../../types.js"
+import { ProcessErrno, ProcessError } from "../../types.js"
 import type { ClaimedSignalInfo } from "../timer-codec.js"
 import type { PendingSignals } from "./store.ts"
 
@@ -79,14 +81,6 @@ export function changedMask(previous: bigint, how: number, set: bigint): bigint 
   throw new ProcessError(ProcessErrno.INVAL, "invalid signal mask operation")
 }
 
-/** The signal a set's lowest bit names, or 0 for the empty set. */
-export function lowestSignal(set: bigint): number {
-  if (set === 0n) return 0
-  let signal = 1
-  while ((set & signalBit(signal)) === 0n) signal++
-  return signal
-}
-
 /** What delivering a thread's signal does under the process's current disposition. */
 export const ThreadSignalFate = objectFreeze({
   /** A handler runs on the thread: the signal stays pending until the thread claims it. */
@@ -143,15 +137,6 @@ export interface SharedDefaultAction {
   readonly fate: Exclude<ThreadSignalFate, typeof ThreadSignalFate.CAUGHT>
 }
 
-/** Linux next_signal prefers these numbers even for a process-directed kill. */
-const SYNCHRONOUS_MASK =
-  signalBit(Signal.SIGILL) |
-  signalBit(Signal.SIGTRAP) |
-  signalBit(Signal.SIGBUS) |
-  signalBit(Signal.SIGFPE) |
-  signalBit(Signal.SIGSEGV) |
-  signalBit(Signal.SIGSYS)
-
 /**
  * Shared signals a secondary (or, on resume, the main image) leaves unblocked and no handler
  * catches, synchronous signals first and then lowest number first. Any thread that would
@@ -170,7 +155,7 @@ export function sharedDefaultActions(
   const blocked = signalMask(cells)
   const eligible = resuming ? open | ~blocked : open & blocked
   for (let rest = shared & eligible; rest !== 0n;) {
-    const signal = lowestSignal(rest & SYNCHRONOUS_MASK || rest)
+    const signal = nextDefaultSignal(rest)
     rest &= ~signalBit(signal)
     const fate = fateOf(cells, signal, protectedInit)
     if (fate !== ThreadSignalFate.CAUGHT) actions.push({ signal, fate })
@@ -192,7 +177,7 @@ function publishThreadHint(record: ThreadSignals, pending: bigint, cells: Contro
 
 /** The process-wide default actions a delivery left for the owner to run. */
 export interface ThreadDelivery {
-  /** The lowest terminating default delivered, or 0. */
+  /** The highest-priority terminating default delivered, or 0. */
   readonly fatal: number
   /** The lowest stopping default delivered, or 0. */
   readonly stop: number
@@ -213,7 +198,7 @@ export function deliverThreadSignals(
 ): ThreadDelivery {
   const pending = store.threadPending(thread.key)
   let delivered = 0n
-  let fatal = 0
+  let fatalSignals = 0n
   let stop = 0
   for (let rest = pending & ~thread.signals.mask; rest !== 0n;) {
     const signal = lowestSignal(rest)
@@ -222,12 +207,12 @@ export function deliverThreadSignals(
     const fate = fateOf(cells, signal, protectedInit)
     if (fate === ThreadSignalFate.CAUGHT) continue
     delivered |= bit
-    if (fate === ThreadSignalFate.TERMINATE) fatal ||= signal
+    if (fate === ThreadSignalFate.TERMINATE) fatalSignals |= bit
     if (fate === ThreadSignalFate.STOP) stop ||= signal
   }
   if (delivered !== 0n) store.discardThread(thread.key, delivered)
   publishThreadHint(thread.signals, pending & ~delivered, cells)
-  return { fatal, stop }
+  return { fatal: nextDefaultSignal(fatalSignals), stop }
 }
 
 /**

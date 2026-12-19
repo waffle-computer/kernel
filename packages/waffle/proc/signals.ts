@@ -137,6 +137,29 @@ function signalCell(signal: number): boolean {
 export function signalBit(signal: number): bigint {
   return 1n << BigIntConstructor(signal - 1)
 }
+/** The signal a set's lowest bit names, or 0 for the empty set. */
+export function lowestSignal(set: bigint): number {
+  if (set === 0n) return 0
+  let signal = 1
+  while ((set & signalBit(signal)) === 0n) signal++
+  return signal
+}
+
+/** Linux next_signal prefers these numbers even for a process-directed kill. */
+const SYNCHRONOUS_MASK =
+  signalBit(Signal.SIGILL) |
+  signalBit(Signal.SIGTRAP) |
+  signalBit(Signal.SIGBUS) |
+  signalBit(Signal.SIGFPE) |
+  signalBit(Signal.SIGSEGV) |
+  signalBit(Signal.SIGSYS)
+
+/** Linux takes the lowest synchronous signal if present, otherwise the lowest signal. */
+export function nextDefaultSignal(set: bigint): number {
+  if (set === 0n) return 0
+  return lowestSignal(set & SYNCHRONOUS_MASK || set)
+}
+
 const END_REQUESTS =
   signalBit(Signal.SIGINT) |
   signalBit(Signal.SIGTERM) |
@@ -419,7 +442,7 @@ export function pendingSignalBits(state: ControlCells): bigint {
 export interface SignalMaskChange {
   /** The mask before the change. */
   readonly previous: bigint
-  /** A pending terminating signal this change unblocked; the caller claims its outcome. */
+  /** The highest-priority terminating signal this change unblocked. The caller claims its outcome. */
   readonly fatal: number
   /** Present when an unblocked default stop signal was consumed (and no fatal signal won). */
   readonly stop?: number
@@ -437,11 +460,12 @@ export function changeSignalMask(
   how: number,
   set: bigint,
   interrupt?: ControlCells,
+  mainPending = 0n,
 ): SignalMaskChange {
   if (how !== SignalMaskHow.BLOCK && how !== SignalMaskHow.UNBLOCK && how !== SignalMaskHow.SETMASK)
     throw new ProcessError(ProcessErrno.INVAL, "invalid signal mask operation")
   let previousMask = 0n,
-    fatal = 0,
+    fatalSignals = 0n,
     stop = 0
   let consumedQueuedSignals: number[] | undefined
   for (let signal = 1; signal <= 64; signal++) {
@@ -461,7 +485,7 @@ export function changeSignalMask(
       return blocked ? cell | SIGNAL_BLOCKED : unblockedCell(signal, cell)
     })
     if (previous & SIGNAL_BLOCKED) previousMask |= bit
-    if (claimsFatal) fatal ||= signal
+    if (claimsFatal) fatalSignals |= bit
     if (claimsStop) stop ||= signal
     if ((previous & SIGNAL_BLOCKED) === 0 || (next & SIGNAL_BLOCKED) !== 0) continue
     if ((next & DISPOSITION_MASK) === SignalDisposition.HANDLE) {
@@ -475,7 +499,8 @@ export function changeSignalMask(
   }
   return {
     previous: previousMask,
-    fatal,
+    // Linux dequeues a thread's own signals before shared ones. Only a winning CAS counts.
+    fatal: nextDefaultSignal(fatalSignals & mainPending || fatalSignals),
     ...(stop ? { stop } : {}),
     ...(consumedQueuedSignals ? { consumedQueuedSignals } : {}),
   }

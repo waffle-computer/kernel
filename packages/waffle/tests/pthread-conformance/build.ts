@@ -180,6 +180,7 @@ const cases = {
     mask: 0,
     wait: 0,
   },
+  priority: { process: 0, main: 0, secondary: 0, mixed: 0 },
   pending: {
     separate: 0,
     shared: 0,
