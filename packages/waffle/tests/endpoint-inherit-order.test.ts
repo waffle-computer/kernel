@@ -229,16 +229,21 @@ async function withoutServer<T>(reservations: readonly Reservation[], staging: P
   return staging
 }
 
-/** The pipe ends of the source are still there, and closing them releases nothing. */
-async function expectNothingToRelease(
+/**
+ * The pipe ends of the source are still there, and closing them asks for a release of each. The relay
+ * finds that there is nothing to release (`pipe-map-failure.test.ts`).
+ */
+async function expectSourceReleases(
   { parent, read, write }: Awaited<ReturnType<typeof parentWithPipe>>,
   retired: readonly EndpointRetirement[],
 ): Promise<void> {
   expect(parent.fds.listEntries().map((entry) => entry.fd)).toEqual([read, write])
+  expect(retired).toHaveLength(0)
   parent.fds.close(read)
   parent.fds.close(write)
   await settle()
-  expect(retired).toHaveLength(0)
+  const released = retired.map((end) => end.kind === HeldEndpointKind.PIPE_RING && end.direction)
+  expect(released).toEqual(["read", "write"])
 }
 
 test("a fork leaves out a pipe that nothing serves", async () => {
@@ -259,7 +264,7 @@ test("a fork leaves out a pipe that nothing serves", async () => {
     expect(result.vfsEntries).toEqual([])
     expect(source.table.getProcess(child)!.fds.listEntries()).toEqual([])
   }
-  await expectNothingToRelease(source, retired)
+  await expectSourceReleases(source, retired)
 })
 
 test("exec leaves out a pipe that nothing serves", async () => {
@@ -276,7 +281,7 @@ test("exec leaves out a pipe that nothing serves", async () => {
     expect(child.fds.listEntries()).toEqual([])
     await table.retireContext(successor)
   }
-  await expectNothingToRelease(source, retired)
+  await expectSourceReleases(source, retired)
 })
 
 test("a child that names a pipe that nothing serves is refused", async () => {

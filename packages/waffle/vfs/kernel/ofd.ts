@@ -1523,7 +1523,6 @@ export class ProcessFdTable {
       pid,
       stopped: () => child.exited,
       adopt: (ofd, held) => child.holdInherited(ofd, held, reserved !== undefined),
-      answered: (ofd, served) => this.holds?.answered(ofd, served),
     })
     return inherited.finally(() => taking?.resolve())
   }

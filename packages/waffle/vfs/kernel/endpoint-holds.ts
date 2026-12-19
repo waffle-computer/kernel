@@ -41,8 +41,6 @@ export type HeldPipeRing = PipeRingBinding & {
   readonly direction: PipeDirection
   /** This hold's id, from the description id space (`allocateDescriptionId`). */
   readonly holdId: bigint
-  /** Nothing serves the pipe any more, so there is no reference to release. */
-  readonly unserved?: boolean
 }
 
 /** An endpoint a descriptor table holds for its lanes. */
@@ -69,7 +67,10 @@ export type PipeEndRetirement = Extract<
 export interface EndpointHoldHooks {
   /** Whether lanes may hand the kernel their endpoints: the page serves the kernel's requests. */
   holdsEndpoints(): boolean
-  /** Release a retired endpoint's reference once it is unpinned. */
+  /**
+   * Release a retired endpoint's reference once it is unpinned. Settles without one when nothing
+   * serves the pipe any more, and rejects when the reference could not be released.
+   */
   retire(retirement: EndpointRetirement): Promise<void>
   /** The kernel no longer holds hold `holdId`'s endpoint and never releases it. */
   ended(holdId: bigint): void
@@ -121,14 +122,12 @@ interface EndInheritance<D> {
   stopped(): boolean
   /** The new table's own hold on the end. */
   adopt(description: D, held: HeldPipeRing): void
-  /** Whether anything serves the end's pipe. */
-  answered(description: D, served: boolean): void
 }
 
 /** Reserve each end for a new table (`ProcessFdTable.inheritHolds`). Returns the unserved ones. */
 export async function inheritEnds<D extends PinnableDescription>(
   ends: readonly InheritedEnd<D>[],
-  { hooks, pid, stopped, adopt, answered }: EndInheritance<D>,
+  { hooks, pid, stopped, adopt }: EndInheritance<D>,
 ): Promise<ReadonlySet<D>> {
   const left = new Set<D>()
   for (const { ofd } of ends) ofd.pinIo()
@@ -138,11 +137,12 @@ export async function inheritEnds<D extends PinnableDescription>(
       const { ofd, source } = ends[next]!
       const holdId = allocateDescriptionId()
       const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
-      answered(ofd, ring !== undefined)
       if (ring) {
-        const own = { ...ring, directoryWake: source.ring.directoryWake }
-        // The new reference is real, so it is released whatever an earlier answer said of `source`.
-        adopt(ofd, { ...source, ring: own, holdId, unserved: false })
+        adopt(ofd, {
+          ...source,
+          ring: { ...ring, directoryWake: source.ring.directoryWake },
+          holdId,
+        })
       } else {
         left.add(ofd)
       }
@@ -214,13 +214,6 @@ export class EndpointHolds<D extends HeldDescription> {
   ring(description: D): HeldPipeRing | undefined {
     const held = this.held.get(description)
     return held?.kind === HeldEndpointKind.PIPE_RING ? held : undefined
-  }
-
-  /** The page answered whether it serves `description`'s pipe. The last answer counts. */
-  answered(description: D, served: boolean): void {
-    const held = this.ring(description)
-    if (held && (held.unserved === true) === served)
-      this.held.set(description, { ...held, unserved: !served })
   }
 
   /**
@@ -295,10 +288,6 @@ export class EndpointHolds<D extends HeldDescription> {
   }
 
   private retire(description: HeldDescription, endpoint: HeldEndpoint): Promise<void> {
-    if (endpoint.kind === HeldEndpointKind.PIPE_RING && endpoint.unserved) {
-      this.hooks.ended(endpoint.holdId)
-      return Promise.resolve()
-    }
     return this.hooks.retire({ ...endpoint, unpinned: description.whenUnpinned() })
   }
 }

@@ -75,10 +75,14 @@ export interface RelayReply {
   readonly replyFlags?: number
 }
 
-/** The page no longer serves a pipe whose ring reference the kernel must release. */
+/** The kernel could not map a pipe whose ring reference it must release. */
 class PipeRingFault extends Error {
-  constructor(pipeId: string) {
-    super(`Pipe ${pipeId} is not served to the kernel, so a ring reference it holds leaked`)
+  constructor(pipeId: string, cause?: unknown) {
+    const reason = cause instanceof Error ? `: ${cause.message}` : ""
+    super(
+      `Pipe ${pipeId} is not served to the kernel, so a ring reference it holds leaked${reason}`,
+      { cause },
+    )
     this.name = "PipeRingFault"
   }
 }
@@ -331,8 +335,9 @@ export class PipeRingRelay {
   }
 
   /**
-   * Release a retired end's ring reference once nothing pins the end. Rejects when the page no
-   * longer serves the pipe, so the reference could not be released.
+   * Release a retired end's ring reference once nothing pins the end. A page that answers that it
+   * has no such pipe leaves nothing to release. Rejects when the page could not answer or refused,
+   * so the reference could not be released.
    */
   retire(retirement: PipeEndRetirement): Promise<void> {
     return this.release(retirement)
@@ -482,8 +487,11 @@ export class PipeRingRelay {
 
   private async release(retirement: PipeEndRetirement): Promise<void> {
     try {
-      const pipe = await this.use({ ...retirement, user: retirement.holdId })
-      if (!pipe) throw new PipeRingFault(retirement.ring.pipeId)
+      const mapped = this.mapping({ ...retirement, user: retirement.holdId })
+      const pipe = await mapped.pipe
+      if (mapped.failure !== undefined)
+        throw new PipeRingFault(retirement.ring.pipeId, mapped.failure)
+      if (!pipe) return
       await retirement.unpinned
       if (!this.mappedBy(retirement.holdId, pipe)) throw new PipeRingFault(retirement.ring.pipeId)
       pipe.release(pipeReservation(retirement))
