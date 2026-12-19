@@ -162,6 +162,8 @@ async function openAtWithLazyRetry(
     return await open()
   } catch (err) {
     if (!isVfsErrnoError(err) || err.errno !== Errno.ENOENT) throw err
+    // The rewalk left the pending file. A prefix wait has its own cancellation.
+    host.downloads?.endRequest()
     releaseMutationAuthority(req.caller)
     const logicalPath = lazyPaths.isEmpty
       ? undefined
@@ -253,6 +255,8 @@ async function finishFifoOpen(
   slot: FdSlotReservation,
 ): Promise<void> {
   const { req, proc } = call
+  // A replacement FIFO waits for its partner, never for the previous download.
+  host.downloads?.endRequest()
   const fd = await installFifo(host.processTable, {
     file,
     options,

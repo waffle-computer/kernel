@@ -1,3 +1,11 @@
+import { SUCCESS } from "../core/control/errno.js"
+import { withRelayLanes, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import {
+  RelayLaneOp,
+  PIPE_WRITE_RIGHTS,
+  PIPE_READ_RIGHTS,
+  type OpenResult,
+} from "./fixtures/relay-lane-ops.js"
 import { VfsEngine, TmpfsDriver, ROOT_CALLER } from "../vfs/index.js"
 import { PublicRootedHandle } from "../vfs/public/handles.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
@@ -590,3 +598,68 @@ test("a successful remote fill releases its stage and a refused fill leaves it u
   await root.close()
   expect(() => table.get(handle)).toThrow("Unknown or released kernel object")
 })
+
+test("a prefix materializer cannot inherit the download for an unlinked file", async () => {
+  const { root, fs, client } = await mount()
+  await root.createPending("tool", options())
+  const started = Promise.withResolvers<AbortSignal>()
+  fs.servePending((_, signal) => {
+    started.resolve(signal)
+    return neverSettles()
+  })
+  const prefix = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const registration = fs.registerLazyPaths({ prefixes: ["/mnt"] }, async () => {
+    prefix.resolve()
+    await release.promise
+  })
+  const open = client.open(path, { access: "read" })
+  const downloading = await started.promise
+  await root.unlink("tool")
+  await prefix.promise
+  const obsolete = downloading.aborted
+  release.resolve()
+  await expect(open).rejects.toMatchObject({ errno: Errno.ENOENT })
+  registration.dispose()
+  expect(obsolete).toBe(true)
+})
+
+test(
+  "a replacement FIFO drops the last download waiter before rendezvous",
+  async () => {
+    await withRelayLanes(
+      async (lanes) => {
+        const root = await lanes.sharedFs.root("/")
+        expect(lanes.mkfifo("pipe")).toBe(SUCCESS)
+        const started = Promise.withResolvers<AbortSignal>()
+        lanes.sharedFs.servePending((_, signal) => {
+          started.resolve(signal)
+          return neverSettles()
+        })
+        await root.createPending("tool", options())
+        const opening = lanes.b.run<OpenResult>(RelayLaneOp.OPEN, 0, {
+          text: "tool",
+          rights: PIPE_READ_RIGHTS,
+        })
+        const downloading = await started.promise
+        const creating = Promise.withResolvers<void>()
+        lanes.beforeNextCreate(creating.resolve)
+        await root.rename("pipe", "tool")
+        await creating.promise
+        const obsolete = downloading.aborted
+        const { lane } = await lanes.laneOfA()
+        const writer = await lane.run<OpenResult>(RelayLaneOp.OPEN, 0, {
+          text: "tool",
+          rights: PIPE_WRITE_RIGHTS,
+        })
+        expect(writer.errno).toBe(SUCCESS)
+        expect((await opening).errno).toBe(SUCCESS)
+        expect(await lane.run(RelayLaneOp.CLOSE, writer.fd)).toEqual({ errno: SUCCESS })
+        await root.close()
+        expect(obsolete).toBe(true)
+      },
+      { fifos: true },
+    )
+  },
+  TEST_CAP_MS,
+)
