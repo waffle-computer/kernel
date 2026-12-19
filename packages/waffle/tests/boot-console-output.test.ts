@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "bun:test"
 import { createRuntime, type BootedSystem, type Runtime } from "../index.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
@@ -163,7 +164,7 @@ test(
   "a process owner that fails during a console read of the shutdown is the reason the stop reports",
   async () => {
     // Its own process: what else a lost process owner reports is not this test's concern.
-    const script = new URL("./fixtures/console-owner-failure.ts", import.meta.url).pathname
+    const script = fileURLToPath(new URL("./fixtures/console-owner-failure.ts", import.meta.url))
     const run = await startOwned([process.execPath, script], {
       timeoutMs: TEST_CAP_MS,
       output: "pipe",
