@@ -69,9 +69,26 @@
           "name": "name",
           "message": "Use an explicit local name, not the browser worker/window global."
         }
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          "property": "releaseLock",
+          "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
+        }
       ]
     },
     "overrides": [
+      // Tests and Node-only tools never run in a page, or only in one they control.
+      {
+        "files": [
+          "**/tests/**",
+          "packages/waffle/scripts/**",
+          "packages/waffle/testing/page-runner/safari-driver.ts",
+          "tools/**"
+        ],
+        "rules": { "no-restricted-properties": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {

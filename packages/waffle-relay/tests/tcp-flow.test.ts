@@ -163,7 +163,6 @@ test("payload merged with an open reply enters the client frame decoder", async 
     decoder.eof()
   } finally {
     await client.reset(3)
-    client.release()
   }
 })
 
@@ -348,7 +347,6 @@ test("ordinary reader rejects oversized backing and copies before a reused read 
     await expect(channel.read()).rejects.toBeInstanceOf(TcpFailure)
   } finally {
     await channel.reset(3)
-    channel.release()
   }
 })
 
