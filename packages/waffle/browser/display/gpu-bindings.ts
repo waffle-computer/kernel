@@ -14,7 +14,8 @@ export interface DisplayGpuBinding {
   /**
    * Resolves once the compositor is done with the frame's buffer: after it was published, or on a
    * mailbox surface once the frame was replaced or is valid with a newer one staged after it.
-   * Rejects for a frame that failed, was abandoned or was cancelled.
+   * Failure, abandonment and cancellation reject only a pending commit.
+   * An early success stands even if publication fails or the window is unmapped.
    */
   commit(ticket: number): Promise<void>
   abandon(ticket: number): Promise<void>

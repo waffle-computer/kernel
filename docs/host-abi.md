@@ -86,24 +86,27 @@ still holds when
   on this or another connection: `surface-lost` comes in their place;
 - the guest itself unconfigures or releases the surface, or closes the connection: nothing comes.
 
-If a validation never settles, its frame keeps its credit and its commit gets no answer. A
-compositor that waits for each answer then commits nothing more, and the guest meets `timeout` once
-64 frames owe their credit. Configuring the surface again ends this: the guest gets every credit
-back, the waiting commit is refused, and the surface takes frames again.
+A `mailbox` frame keeps its credit until validation settles. Its commit waits for validation
+only while the binding holds the image. A replaced frame's commit succeeds immediately.
+If validation stalls on a held frame and the compositor waits for its commit, the guest can reach
+`timeout` at 64 frames. Reconfiguring the surface returns all credits and rejects pending commits.
 
 The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
 at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
 presentation. A positive ticket identifies one staged image and never repeats on that binding.
 
-The page calls `binding.commit(ticket)` once for every ticket. Its promise resolves after
-publication. With `mailbox` it also resolves once the frame was replaced, or is valid and a newer
-one was presented after it, even on a hidden page and even if that newer one is gone. From then on
-the frame is shown or gives way, so a compositor can release the buffer, answer its frame callbacks
-and commit the next one. The promise rejects for a frame that failed, was abandoned or was cancelled.
+The page calls `binding.commit(ticket)` once per ticket it wants to publish. The promise resolves
+after publication. With `mailbox` it also resolves on replacement or once the frame is valid and
+a newer frame has been staged, even on a hidden page or if the newer frame is gone.
+The compositor can then release the buffer, answer frame callbacks and commit the next frame.
+Failure, abandonment and cancellation reject only a pending commit. An early success stands
+even if publication fails or the window is unmapped.
+
 The worker keeps the previous visible size and image until a page frame tick finds both
-the ready image and its matching commit. Direct frames carry page authorization already, and count
-as valid from the start: a late validation error is reported with `present-failed`, but the frame may
-have been shown or have replaced another by then.
+the ready image and its matching commit. Direct frames already have page authorization and can
+appear before validation finishes. A late validation error triggers `present-failed` if the frame
+is still pending or was shown. A direct frame replaced before display reports no such error.
+
 Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
