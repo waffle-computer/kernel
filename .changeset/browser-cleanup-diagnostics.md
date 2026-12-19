@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-The browser test runner now reports which processes are still present after its five-second SIGKILL confirmation window and preserves the original close error as the cause.
+When browser processes outlive the five-second SIGKILL confirmation window, the test runner now includes their process state and kernel wait channel when available.
