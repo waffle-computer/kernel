@@ -1813,10 +1813,12 @@ outside a send (a timer expiry, a child's exit, or a terminal job-control signal
 chosen thread. A process-directed signal whose disposition ignores it, or whose default does, is
 discarded as soon as any thread leaves it unblocked, so a handler installed later never sees it.
 While every thread blocks it, it stays pending. A thread that waits for such a signal in
-`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises. When
-several shared defaults become deliverable together, the owner takes `SIGILL`, `SIGTRAP`,
-`SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other signals. Within each set the
-lowest number goes first. A stop holds the rest back until `SIGCONT`.
+`sigtimedwait` therefore needs it blocked in every thread, as `sigwaitinfo(2)` advises.
+When resuming a stopped process or routing shared defaults to secondary threads, the owner
+takes `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`, `SIGSEGV` and `SIGSYS` first, then the other
+signals. Within each set the lowest number goes first. A stop holds the rest back until
+`SIGCONT`. When the main thread unblocks several pending fatal signals at once, the lowest
+signal number still wins.
 Logical PID 1 is never ended or stopped this way: its defaults discard. libc parks a main thread
 that called `pthread_exit` with delivery deferred but its mask unchanged, so a caught signal that
 mask leaves unblocked still goes to the parked main image and runs no handler; Linux gives it to a

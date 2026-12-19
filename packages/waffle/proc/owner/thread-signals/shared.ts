@@ -1,4 +1,4 @@
-import { controlCasCommitted, controlLoad } from "../../control.js"
+import { controlCasCommitted, type ControlCells, controlLoad } from "../../control.js"
 import { readOutcome } from "../../outcome.js"
 import { unpackSigchldInfo } from "../../directory/admission.js"
 import { isProtectedInit } from "../../directory/boot-state.js"
@@ -56,14 +56,22 @@ export function holdStoppedDefault(
     const { signalState, outcome, requestedSignal } = row.signals
     if (readOutcome(outcome) || controlLoad(requestedSignal, 0) === Signal.SIGKILL) return false
     if (signalDisposition(signalState, signal) !== SignalDisposition.DEFAULT) return false
-    for (;;) {
-      const cell = controlLoad(signalState, signal)
-      if (cell & (SIGNAL_SEALED | SIGNAL_BLOCKED)) return false
-      if (controlCasCommitted(signalState, signal, cell, cell | bit)) return true
-    }
+    return markStoppedDefaultPending(signalState, signal, bit)
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
     return false
+  }
+}
+
+function markStoppedDefaultPending(
+  signalState: ControlCells,
+  signal: number,
+  bit: typeof SIGNAL_PENDING | typeof SIGNAL_QUEUED_PENDING,
+): boolean {
+  for (;;) {
+    const cell = controlLoad(signalState, signal)
+    if (cell & (SIGNAL_SEALED | SIGNAL_BLOCKED)) return false
+    if (controlCasCommitted(signalState, signal, cell, cell | bit)) return true
   }
 }
 
