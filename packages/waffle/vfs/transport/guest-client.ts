@@ -21,7 +21,7 @@ import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
 import { dupSlot } from "./slot-description.js"
-import type { GrantRequirement } from "./grant-requirements.js"
+import { NO_GRANT_REQUIREMENTS, type GrantRequirement } from "./grant-requirements.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import {
   listSharedSlots,
@@ -1186,38 +1186,52 @@ export class VfsGuestClient {
     payload: Uint8Array,
     control?: SyncWaitControl,
   ): TerminalReply {
-    while (true) {
-      let retryForStop = false
-      const reply = this.withLaneSync((inc) => {
-        // An attach in flight can enable guest writes from a different realm.
-        // Reject the copy before the page can ever refuse the parent's mapping.
-        if (opcode === VfsOpcode.MMAP_SHARED_ATTACH) workerWrites?.park(true)
-        this.writeSingleRequest(inc, opcode, flags, arg0, arg1, arg2, payload)
-        if (!control) {
-          const st = waitForNonActiveSync(this, this.park)
-          if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
-          return this.collectTerminalReply(inc)
-        }
-        // Keep cancellation and retry owned by the signal/job protocol. A copy
-        // only delays return after the original operation has settled.
-        workerWrites?.park()
-        const waited = waitCancellableSync(this, this.park, control)
-        if (waited.state === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
-        const terminal = this.collectTerminalReply(inc)
-        if (waited.stoppedByJob && terminal.errno === Errno.EINTR) {
-          retryForStop = true
-        }
-        return terminal
-      }, control)
-      if (retryForStop) {
-        control?.parkIfJobStopped?.()
-        if (control?.interruptPending?.() === true) return reply
-        continue
+    let download: bigint | undefined
+    let retryForStop = false
+    const request = (inc: number) => {
+      // An attach in flight can enable guest writes from a different realm.
+      // Reject the copy before the page can ever refuse the parent's mapping.
+      if (opcode === VfsOpcode.MMAP_SHARED_ATTACH) workerWrites?.park(true)
+      const key = download
+      const wireArg2 = key === undefined ? arg2 : arg2 | (key << DOWNLOAD_SHIFT)
+      this.writeSingleRequest(inc, opcode, flags, arg0, arg1, wireArg2, payload)
+      // A replay consumes its key. Only another withdrawal can supply a new one.
+      download = undefined
+      if (!control) {
+        const st = waitForNonActiveSync(this, this.park)
+        if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
+        return this.collectTerminalReply(inc)
       }
-      if (control?.isJobStopped?.() === true) {
-        control.parkIfJobStopped?.()
+      // Keep cancellation and retry owned by the signal/job protocol. A copy
+      // only delays return after the original operation has settled.
+      workerWrites?.park()
+      const waited = waitCancellableSync(this, this.park, control, key !== undefined)
+      if (waited.state === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
+      const terminal = this.collectTerminalReply(inc)
+      retryForStop = waited.stoppedByJob && terminal.errno === Errno.EINTR
+      return terminal
+    }
+    if (!control) return this.withLaneSync(request)
+    const shouldRetry = () => {
+      if (retryForStop || control.isJobStopped?.()) control.parkIfJobStopped?.()
+      if (download === undefined) return retryForStop && !control.interruptPending?.()
+      return !control.interruptPending?.() || control.signalsEndDownload?.() === false
+    }
+    try {
+      for (;;) {
+        const reply = this.withLaneSync(request, control)
+        if (reply.replyFlags & ReplyFlagBit.DOWNLOAD) download = BigInt(reply.replyEpoch)
+        // A handler can close or replace the directory. Release the old borrow
+        // before it runs, and publish the original requirements again on replay.
+        const retry =
+          download === undefined
+            ? shouldRetry()
+            : this.calls.withGrantRights(NO_GRANT_REQUIREMENTS, shouldRetry)
+        if (!retry) return reply
       }
-      return reply
+    } finally {
+      if (download !== undefined)
+        this.runSimpleSync(VfsOpcode.DROP_DOWNLOAD, 0, download, 0n, 0n, EMPTY)
     }
   }
 
@@ -1653,29 +1667,7 @@ export class VfsGuestClient {
     payload: Uint8Array = EMPTY,
     control?: SyncWaitControl,
   ): TerminalReply {
-    const first = this.runSimpleSync(opcode, flags, arg0, arg1, arg2, payload, control)
-    if (!(first.replyFlags & ReplyFlagBit.DOWNLOAD)) return first
-    let reply = first
-    while (reply.replyFlags & ReplyFlagBit.DOWNLOAD) {
-      const key = BigInt(reply.replyEpoch)
-      let resumed = false
-      try {
-        if (control?.interruptPending?.() && control.signalsEndDownload?.()) return reply
-        reply = this.runSimpleSync(
-          opcode,
-          flags,
-          arg0,
-          arg1,
-          arg2 | (key << DOWNLOAD_SHIFT),
-          payload,
-          control,
-        )
-        resumed = true
-      } finally {
-        if (!resumed) this.runSimpleSync(VfsOpcode.DROP_DOWNLOAD, 0, key, 0n, 0n, EMPTY)
-      }
-    }
-    return reply
+    return this.runSimpleSync(opcode, flags, arg0, arg1, arg2, payload, control)
   }
 }
 
