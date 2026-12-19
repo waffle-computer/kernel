@@ -1,8 +1,7 @@
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
 import { assert } from "./process-test-worker.js"
 import { bootstrap, RuntimeWorkerSignal, type RuntimeWorkerMessage } from "../browser/worker.js"
-import { claimOutcome } from "../proc/outcome.js"
-import type { WorkerProcessClient, workerProcessState } from "../proc/worker-client.js"
+import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
   allocateVfsIdentity,
   createIdentityAllocator,
@@ -32,11 +31,11 @@ function connectFilesystemIdentity(identity: VfsIdentity): {
 }
 
 /** Stop in setup before WASI preopens: this tests the real bootstrap's checkActive
- * closure without a filesystem service or an emulated Worker/Atomics implementation. */
-export async function bootstrapCheckActive(
-  client: WorkerProcessClient,
-  state: ReturnType<typeof workerProcessState>,
-) {
+ * closure without a filesystem service or an emulated Worker/Atomics implementation.
+ * `signalProcess` ends the process with signal 9 through the caller's own state. This module has its
+ * own copy of the process code, which shares the process's memory but not the caller's objects.
+ * @browserEntry Called outside the import graph by the test Worker. */
+export async function bootstrapCheckActive(client: WorkerProcessClient, signalProcess: () => void) {
   const connection = connectFilesystemIdentity(createFilesystemIdentity())
   const messages: RuntimeWorkerMessage[] = []
   let live = false,
@@ -55,7 +54,7 @@ export async function bootstrapCheckActive(
         setup(context) {
           context.checkActive()
           live = true
-          claimOutcome(state.signals.outcome, { kind: "signaled", code: 9 })
+          signalProcess()
           try {
             context.checkActive()
           } catch (error) {

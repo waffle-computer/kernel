@@ -19,12 +19,11 @@ import type { IntrinsicsReport } from "./fixtures/process-intrinsics.ts"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { revokeVfsIdentity as revokeFilesystem } from "../vfs/runtime-bridge.js"
 
-import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import { directoryJobs, directorySlots } from "../proc/directory.js"
 import { ProcessTable } from "../proc/table.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessErrno, ProcessError, type ProcessExit, type SpawnRequest } from "../proc/types.js"
+import { ProcessErrno, type ProcessExit } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import {
   createWorkerProcessTransport,
@@ -39,8 +38,6 @@ import {
   assert,
   emptyCodec,
   equal,
-  snapshot,
-  spawnRequest,
   type Command,
   type Failure,
   type MutationResult,
@@ -599,6 +596,7 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       async run(f) {
         const pid = await f.spawn(),
           job = f.job(pid)
+        await f.call(pid, { operation: "load-bootstrap" })
         await f.call(pid, { operation: "poison-intrinsics" })
         try {
           const completion = f.supervisor.waitForExit(f.pid, pid)

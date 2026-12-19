@@ -40,11 +40,12 @@ export type Command =
       operation:
         | "poison-intrinsics"
         | "restore-intrinsics"
+        | "load-bootstrap"
         | "bootstrap-check-active"
         | "pipe-intrinsics"
     }
   | { operation: "exit"; code: number }
-export type Request = { id: number } & (
+type Request = { id: number } & (
   | { operation: "init"; transport: WorkerProcessTransport; processOwner?: WorkerProcessOwner }
   | Command
 )
@@ -119,8 +120,11 @@ export async function installClientWorker(
   }
 }
 
-/** The one case that needs the whole bootstrap of a program, which is most of its module. */
-async function bootstrapCase(): Promise<typeof import("./process-test-bootstrap.js")> {
+/**
+ * For the one case that needs a program's whole bootstrap, which is three times this module. Load it
+ * before replacing any intrinsics: it keeps the ones it finds, as a program's Worker does.
+ */
+async function loadBootstrap(): Promise<typeof import("./process-test-bootstrap.js")> {
   const modulePath = "/process-test-bootstrap.js"
   return await import(modulePath)
 }
@@ -133,6 +137,7 @@ export function installProcessTestWorker(): void {
   let client: WorkerProcessClient | undefined
   let captured: ReturnType<typeof workerProcessState> | undefined
   let poisoned: ReturnType<typeof poisonProcessIntrinsics> | undefined
+  let programBootstrap: typeof import("./process-test-bootstrap.js") | undefined
   globalThis.onmessage = async (
     event: MessageEvent<Request | HeldPipeRequest | PublishRequest>,
   ) => {
@@ -218,8 +223,15 @@ export function installProcessTestWorker(): void {
           result = poisoned?.restore()
           poisoned = undefined
           break
+        case "load-bootstrap":
+          if (poisoned) throw new Error("The bootstrap must load before intrinsics are replaced")
+          programBootstrap = await loadBootstrap()
+          break
         case "bootstrap-check-active":
-          result = await (await bootstrapCase()).bootstrapCheckActive(client, captured!)
+          if (!programBootstrap) throw new Error("The bootstrap is not loaded")
+          result = await programBootstrap.bootstrapCheckActive(client, () =>
+            claimOutcome(captured!.signals.outcome, { kind: "signaled", code: 9 }),
+          )
           break
         case "pipe-intrinsics":
           result = exercisePrivatePipes()
@@ -352,7 +364,7 @@ function exercisePrivatePipes(): IntrinsicsReport {
   return report
 }
 
-export function snapshot(state: ReturnType<typeof workerProcessState>) {
+function snapshot(state: ReturnType<typeof workerProcessState>) {
   return {
     pid: state.pid,
     job: state.job,
@@ -485,7 +497,7 @@ function exerciseControls(state: ReturnType<typeof workerProcessState>): number 
   return exercised
 }
 
-export function spawnRequest(job: number): SpawnRequest {
+function spawnRequest(job: number): SpawnRequest {
   return { executable: "fixture", argv: ["fixture"], env: {}, cwd: "/", job, fds: [] }
 }
 export function assert(condition: unknown, message: string): asserts condition {
