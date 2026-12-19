@@ -142,6 +142,7 @@ interface TtyPair {
   masterHolds: number
   slaveHolds: number
   transferHolds: number
+  termiosApplied: boolean
   wakingWaiters: boolean
   readonly waiters: TtyWaiter[]
 }
@@ -305,6 +306,7 @@ export class TtyController {
       masterHolds: 0,
       slaveHolds: 0,
       transferHolds: 0,
+      termiosApplied: false,
       wakingWaiters: false,
       waiters: [],
     }
@@ -1084,6 +1086,7 @@ export class TtyController {
       for (const s of pair.discipline.flush(TtyFlushSelector.TCIFLUSH)) signals.push(s)
     }
     for (const s of pair.discipline.setTermiosNow(next)) signals.push(s)
+    pair.termiosApplied = true
     return signals
   }
 
@@ -1670,7 +1673,10 @@ export class TtyController {
 
   private publish(pair: TtyPair): void {
     if (this.slots[pair.slot] !== pair) return
+    const termiosApplied = pair.termiosApplied
+    pair.termiosApplied = false
     this.writer.publish(pair.slot, {
+      termiosApplied,
       generation: pair.generation,
       live: true,
       openable: pair.openable,
