@@ -19,7 +19,7 @@ static void open_pipe(void) {
   check(pipe(ends) == 0, "pipe");
   for (int end = 0; end < 2; end++)
     check(fcntl(ends[end], F_SETFL, O_NONBLOCK) == 0, "set O_NONBLOCK");
-  capacity = pipe_bytes(ends[1]);
+  capacity = checked_pipe_bytes(ends[1]);
 }
 
 static void close_pipe(void) {

@@ -53,7 +53,7 @@ static void arrive(const struct ends *ends, int count) {
 static void show_end(int fd) {
   if (fd == CLOSED) return;
   int count = unread(fd);
-  if (count == pipe_bytes(fd)) printf(" all");
+  if (count > 0 && count == pipe_bytes(fd)) printf(" all");
   else printf(" %d", count);
 }
 
@@ -113,7 +113,7 @@ static void write_and_read(struct ends *ends) {
 }
 
 static void fill(struct ends *ends) {
-  const int capacity = pipe_bytes(ends->write);
+  const int capacity = checked_pipe_bytes(ends->write);
   put(ends, capacity);
   ask("full", ends);
   for (int left = capacity; left > 0;) {

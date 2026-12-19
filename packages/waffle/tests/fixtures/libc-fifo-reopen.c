@@ -74,8 +74,9 @@ static void run(const char *name, int reopened_first) {
     reader = open_end(O_RDONLY);
   }
   check(read(reader, buffer, sizeof buffer) < 0 && errno == EAGAIN, "read empty FIFO");
+  const int capacity = checked_pipe_bytes(writer);
   fill(writer);
-  check(sent >= pipe_bytes(writer), "fill the pipe");
+  check(sent >= capacity, "fill the pipe");
   check(wait_for(reader, POLLIN, -1) & POLLIN, "bytes to leave unread");
   check(close(reader) == 0, "leave bytes unread");
   reader = open_end(O_RDONLY);
