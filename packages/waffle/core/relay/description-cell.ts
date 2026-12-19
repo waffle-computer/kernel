@@ -17,6 +17,8 @@ export interface PipeFlags {
   readonly buffer: SharedArrayBuffer
   /** Consumed once, by the install immediately following a paired pipe notice. */
   posted: string | undefined
+  /** The filesystem kernel has the cell, and writes it when the description's flags change. */
+  kernelWrites: boolean
 }
 
 export interface CellPublisher {

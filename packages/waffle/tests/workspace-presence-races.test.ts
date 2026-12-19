@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { PageSignal, StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
-import { PresenceRole, PresenceWait } from "../vfs/ownership/presence.js"
+import { PresenceRole, type PresenceState, PresenceWait } from "../vfs/ownership/presence.js"
 import {
   LeaderPhase,
   leaderLockName,
@@ -23,6 +23,7 @@ import {
   type PageLocks,
   PresenceWorld,
   starts,
+  type TestPage,
   until,
   WORKSPACE,
 } from "./fixtures/presence-pages.js"
@@ -276,6 +277,70 @@ test("leave() from the first onChange that says a page follows leaves no lock re
   await left.promise
   expect(b.role).toBe(PresenceRole.Ended)
   expect(origin.locks.entries("b")).toBe(0)
+})
+
+/** Have `page` leave from an abort listener on `signal`. Answers once it left, with the role it has. */
+async function leavesOnAbort(page: TestPage, signal: AbortSignal): Promise<PresenceState["role"]> {
+  const left = Promise.withResolvers<void>()
+  signal.addEventListener("abort", () => left.resolve(page.presence.leave()), { once: true })
+  await left.promise
+  return page.role
+}
+
+test("leave() from the abort of a start another leader ended stays ended", async () => {
+  const origin = world()
+  const boot = Promise.withResolvers<void>()
+  const b = origin.open("b")
+  b.beforeStorage = boot.promise
+  await until(() => starts(b) === 1, "b starts", CAP_MS)
+  const left = leavesOnAbort(b, b.startSignals[0]!)
+  const a = origin.open("a")
+  await until(() => b.startSignals[0]!.aborted, "a's lead aborts b's start", CAP_MS)
+  boot.resolve()
+  expect(await left).toBe(PresenceRole.Ended)
+  expect(b.states.at(-1)).toEqual({ role: PresenceRole.Ended })
+  expect(origin.locks.entries("b")).toBe(0)
+  expect(origin.channels.openChannels(b)).toBe(0)
+  await leads(a)
+})
+
+test("leave() from the abort of a start a page from before a clear ended stays ended", async () => {
+  const origin = world()
+  const old = origin.open("old")
+  await leads(old)
+  const disposal = Promise.reject(new Error("the I/O Worker did not stop"))
+  disposal.catch(() => {})
+  old.slowDispose = disposal
+  origin.clearSiteData()
+  // It answers only once the new page has begun to start.
+  origin.channels.hold(old)
+  const boot = Promise.withResolvers<void>()
+  const next = origin.open("next")
+  next.beforeStorage = boot.promise
+  await until(() => starts(next) === 1, "next starts", CAP_MS)
+  const left = leavesOnAbort(next, next.startSignals[0]!)
+  origin.channels.release(old)
+  await until(() => next.startSignals[0]!.aborted, "the old page aborts next's start", CAP_MS)
+  const asked = next.probes
+  boot.resolve()
+  expect(await left).toBe(PresenceRole.Ended)
+  expect(next.states.at(-1)).toEqual({ role: PresenceRole.Ended })
+  await Bun.sleep(next.host.quietWindowMs * 2)
+  expect(next.probes).toBe(asked)
+  expect(origin.channels.openChannels(next)).toBe(0)
+})
+
+test("leave() from the abort of the lease a park ends stays ended", async () => {
+  const origin = world()
+  const a = origin.open("a", { park: StorageParkPolicy.Hidden })
+  await leads(a)
+  const left = leavesOnAbort(a, a.presence.lease!.signal)
+  a.page.emit(PageSignal.Hidden)
+  expect(await left).toBe(PresenceRole.Ended)
+  expect(a.states.at(-1)).toEqual({ role: PresenceRole.Ended })
+  expect(a.live).toBeUndefined()
+  expect(origin.locks.entries("a")).toBe(0)
+  expect(origin.channels.openChannels(a)).toBe(0)
 })
 
 test("leave() withdraws a liveness request still queued", async () => {

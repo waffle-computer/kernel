@@ -142,6 +142,7 @@ function publishCell(publisher: CellPublisher, endpoint: KernelEndpoint): string
   if (flags) {
     const posted = flags.posted
     flags.posted = undefined
+    flags.kernelWrites = true
     return posted ?? publisher.post({ kind: CellKind.PIPE_FLAGS, buffer: flags.buffer })
   }
   if (endpoint.ttyFlags) {

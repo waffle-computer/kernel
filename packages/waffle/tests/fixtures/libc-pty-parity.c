@@ -4,7 +4,9 @@
 // child; forkpty; daemon; controlling-terminal acquisition; ttyname, the /dev/pts
 // listing and the /dev/fd, /proc/self/fd and /dev/std* link texts. Built
 // natively and with Waffle's continuation-fork profile; both print
-// libc-pty-parity.expected. Terminal numbers never reach the output.
+// libc-pty-parity.expected. Terminal numbers never reach the output. A native
+// run prints the mode and group its own /dev/pts is mounted with, which
+// linux-parity-devpts.ts puts into what it expects.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -26,8 +28,7 @@
 #define TIOCGPTLCK _IOR('T', 0x39, int)
 #endif
 
-// devpts gives a new slave this group (tty) and mode, as Linux mounts it.
-enum { TTY_GROUP = 5, SLAVE_MODE = 0620, ROWS = 31, COLUMNS = 97, LINE_MAX_BYTES = 256 };
+enum { ROWS = 31, COLUMNS = 97, LINE_MAX_BYTES = 256 };
 static const char pts_prefix[] = "/dev/pts/";
 
 static const char *error_name(int error) {
@@ -124,9 +125,9 @@ static void check_multiplexer(void) {
   char fd_link[64], dev_fd_link[64];
   snprintf(fd_link, sizeof fd_link, "/proc/self/fd/%d", slave);
   snprintf(dev_fd_link, sizeof dev_fd_link, "/dev/fd/%d", slave);
-  say("slave: chr=%d mode=%o owner=%d tty-group=%d isatty=%d ttyname=%d\n",
-      S_ISCHR(info.st_mode), (unsigned)(info.st_mode & 07777), info.st_uid == getuid(),
-      info.st_gid == TTY_GROUP, isatty(slave), name != NULL && !strcmp(name, slave_path));
+  say("slave: chr=%d mode=%o group=%u owner=%d isatty=%d ttyname=%d\n", S_ISCHR(info.st_mode),
+      (unsigned)(info.st_mode & 07777), (unsigned)info.st_gid, info.st_uid == getuid(),
+      isatty(slave), name != NULL && !strcmp(name, slave_path));
   say("links: proc-fd=%d dev-fd=%d\n", link_is(fd_link, slave_path),
       link_is(dev_fd_link, slave_path));
   say("ptsname_r: short-buffer=%s\n",
