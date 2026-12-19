@@ -882,11 +882,12 @@ export class ProcessOwnerHost {
   /**
    * The drain before image `key`'s Worker is terminated. A fenced image, one whose outcome is
    * published or whose admission closed, can no longer have a request admitted, so what it
-   * counted is waited for within `ATTACHMENT_DRAIN_MS`; an unfenced one gets no extra time.
+   * counted is waited for within `ATTACHMENT_DRAIN_MS`, and for longer while its process runs on
+   * without it (`processRuns`); an unfenced one gets no extra time.
    */
-  imageDrain(key: number, fenced: () => boolean): StopDrain {
+  imageDrain(key: number, fenced: () => boolean, processRuns?: () => boolean): StopDrain {
     return {
-      drain: () => this.joins.drain(key, fenced() ? ATTACHMENT_DRAIN_MS : 0),
+      drain: () => this.joins.drain(key, fenced() ? ATTACHMENT_DRAIN_MS : 0, processRuns),
       terminated: () => this.joins.terminated(key),
     }
   }

@@ -338,6 +338,38 @@ test("a drain that runs out refuses the missing ids at once, without the loss ba
   expect(f.reports).toEqual([])
 })
 
+test("a drain waits past its cap while the process runs, and a late notice still arrives", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  let asked = 0
+  const draining = f.joins.drain(7, 1, () => ++asked > 0)!
+  await until(() => asked > 3, "the cap to pass")
+  expect(join7(f).drain).toBeDefined()
+  f.post({ type: "pipe", handle: { id: "p" } })
+  await draining
+  f.joins.terminated(7)
+  expect(join7(f).abandoned).toBeUndefined()
+  expect(f.forwarded).toEqual([[7, 1, "accepted"]])
+})
+
+test("a drain ends soon after the process it waited for ends", async () => {
+  const f = joinFixture()
+  f.state.announced = 1
+  let asked = 0
+  await f.joins.drain(7, 1, () => ++asked < 3)
+  expect(asked).toBe(3)
+})
+
+test("a notice that is really lost ends a running process's drain at the loss backstop", async () => {
+  const f = joinFixture({ lossMs: 20 })
+  f.state.announced = 1
+  await f.joins.drain(7, 1, () => true)
+  f.joins.terminated(7)
+  f.joins.ownerSettled(7)
+  f.joins.stopSettled(7)
+  expect(f.joins.has(7)).toBe(false)
+})
+
 test("a protocol violation ends a drain that waits only for attachments", async () => {
   const f = joinFixture()
   Object.assign(f.state, { attached: 1, published: 1 })

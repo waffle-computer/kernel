@@ -275,7 +275,9 @@ can arrive first. The request names the fs context that installed the end, and t
 the notice by the rule a cursor request follows (below). The page serves a pipe only to an
 installer of the root it was attached for. It checks each map the kernel asks for, and the
 kernel's ends that name a pipe it already maps share that mapping. A refused map is not kept, so
-the next end that names the pipe asks again. A pipe whose notice can no longer arrive
+the next end that names the pipe asks again. While a process runs on without one of its images, after a
+thread returned or during an exec, the page ends that image's Worker only once its counted notices
+arrived, or after 60 seconds. A pipe whose notice can no longer arrive
 is answered with nothing: a transfer through it fails with `ENOTSUP`, and a release it needed is
 reported. The process's last close of an end, from any lane, releases the reference: the
 closing lane releases it itself when it installed the end and no operation is still using it, and

@@ -489,7 +489,8 @@ export class BrowserProcessBroker {
         processOwnerImageStopSettled: (key) => this.owners.host.imageStopSettled(key),
         processOwnerImageStopped: (key, unmapped) => this.owners.host.imageStopped(key, unmapped),
         notifyExecutionStopped: (key) => this.owners.host.notifyImageStopped(key),
-        processOwnerImageDrain: (key, fenced) => this.owners.host.imageDrain(key, fenced),
+        processOwnerImageDrain: (key, fenced, processRuns) =>
+          this.owners.host.imageDrain(key, fenced, processRuns),
         launchState: (context) => this.launches.state(context),
         nativeReturn: (pid) => this.nativeLaunchReturns.get(pid),
         takeController: (pid) => this.controllers.takeForImage(pid),
