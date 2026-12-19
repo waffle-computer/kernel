@@ -21,6 +21,8 @@ import { ProcessError as TypesError, ProcessErrno as TypesErrno } from "../proc/
 import { ProcessError as PublicError, ProcessErrno as PublicErrno } from "../proc/index.ts"
 import { FilesystemSection, isRevoked } from "../core/filesystem-section.js"
 import { isVfsIdentityRevoked } from "../vfs/runtime-bridge.js"
+import { LaneState, WORD_OWNER_EPOCH, WORD_STATE } from "../vfs/transport/lane-layout.js"
+import { createTestIdentity } from "./fixtures/vfs-test-identity.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -89,6 +91,20 @@ test("control and filesystem reexports preserve constructor and function identit
   expect(typeof FilesystemSection).toBe("function")
   expect(typeof isRevoked).toBe("function")
   expect(typeof isVfsIdentityRevoked).toBe("function")
+})
+
+// The core repeats the lane's layout, because it imports no VFS code.
+for (const [name, state] of Object.entries(LaneState))
+  test(`a filesystem lane in state ${name} is ${state === LaneState.OWNER_LOST ? "" : "not "}revoked`, () => {
+    const identity = createTestIdentity()
+    Atomics.store(new Int32Array(identity.sab), WORD_STATE, state)
+    expect(isRevoked(identity)).toBe(state === LaneState.OWNER_LOST)
+  })
+
+test("a filesystem lane with another owner epoch is revoked", () => {
+  const identity = createTestIdentity()
+  Atomics.store(new Int32Array(identity.sab), WORD_OWNER_EPOCH, identity.ownerEpoch + 1)
+  expect(isRevoked(identity)).toBe(true)
 })
 
 function unrelatedCapture(): never {
