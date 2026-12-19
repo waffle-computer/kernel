@@ -54,6 +54,18 @@ export function mainAttachmentDrain(host: ImageHost, child: RuntimeChild): StopD
   return host.processOwnerImageDrain(child.ownerImage, fenced)
 }
 
+/**
+ * Whether `child`'s process has not ended. Its parent can collect it before its last Worker
+ * stopped, and the outcome can't be read after that.
+ */
+export function processRuns(child: RuntimeChild): boolean {
+  try {
+    return readOutcome(child.context.outcome) === null
+  } catch {
+    return false // collected
+  }
+}
+
 /** The revocation state a process image keeps for its main thread's attachments. */
 export interface MainRevocationState {
   readonly attachments?: ThreadAttachmentEpoch

@@ -6,7 +6,7 @@ import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
 import type { StopDrain, WorkerImage } from "../worker-image.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
-import { revokeMainAttachments } from "./main-revocation.js"
+import { processRuns, revokeMainAttachments } from "./main-revocation.js"
 import { keepWorker } from "./reuse.js"
 import { threadEndProven } from "./thread-end.js"
 import { ThreadWorkerState, type ThreadWorkerRecord, type WorkerCharge } from "./worker-record.js"
@@ -322,7 +322,7 @@ async function revokedDrain(
   return host.images.processOwnerImageDrain(
     record.ownerImage,
     () => retired,
-    () => readOutcome(main.context.outcome) === null,
+    () => processRuns(main),
   )
 }
 
