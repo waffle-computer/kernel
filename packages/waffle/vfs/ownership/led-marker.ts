@@ -2,7 +2,7 @@
  * Remembers in `localStorage` that a page led a workspace, for workspace presence. Clearing the
  * site's data removes it, so while it is there no page from before a clear can hold the workspace's
  * files. Nothing here touches OPFS: in Chromium a lookup there after a clear can leave the site's
- * OPFS failing until the browser restarts. See ADR 013.
+ * OPFS failing until it is cleared again. See ADR 013.
  */
 const markerName = (workspace: string): string => `waffle-presence-led:${workspace}`
 
