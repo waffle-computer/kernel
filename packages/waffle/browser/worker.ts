@@ -11,6 +11,7 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
+import { endIdleWatch, leaveWorkerIdle, settleThread } from "./worker/thread-end.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -125,11 +126,9 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
   isThreadedWorkerRequest,
-  loadProcessModulesFor,
   loadSupervisedWaits,
   installSupervisedWaits,
   requestedProcessModules,
-  startPreloadedThread,
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
@@ -204,6 +203,8 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
+export { preloadImage, preloadThread } from "./worker/dependencies.js"
+
 /** Instantiate one process using explicit capabilities; never creates a page runtime. */
 export function bootstrap<R extends RuntimeWorkerRequest>(
   req: R,
@@ -212,17 +213,6 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   loads: WorkerBootstrapLoads = {},
 ): Promise<void> {
   return bootstrapWorker(req, executor, host, undefined, loads)
-}
-
-/** The entry has no process or allocation grant until its bootstrap arrives. */
-export function preloadThread(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  loadModules: (
-    shared: boolean,
-  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
-): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreloadedThread(lifetime, postToHost, loadModules)
 }
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
@@ -250,6 +240,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
+  endIdleWatch()
   if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
   const hooks = captureWorkerHost(host)
   if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
@@ -263,6 +254,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
+  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
 }
 async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   req: R,
@@ -290,6 +282,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // The relays load beside the rest of bootstrap and install before the first adoption.
   const relays = loadRelays(fs, threaded)
   relays.catch(() => {})
+  const background: (Promise<unknown> | undefined)[] = [lifetimeReady, relays]
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
     req.notifications,
     fs,
@@ -693,6 +686,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(() => fs.dispose())
     postToHost({
       type: WorkerMessageType.THREAD_RETURNED,
+      launch: req.threadEntry!.launch,
       ...("error" in result ? { error: describeWorkerError(result.error) } : {}),
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
@@ -979,6 +973,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     graphics = await prepareGraphics(req, () => boundMemory, checkActive)
     const processModules = requestedProcessModules(req, loads.loadProcessClient)
     const supervisedWaits = loadSupervisedWaits(req)
+    background.push(processModules?.client, processModules?.host, supervisedWaits)
     const runtime = processModules ? await processModules.client : null
     const setup = () => {
       startStep(memorySampler, "runtime-loaded")
@@ -1574,6 +1569,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   } finally {
     try {
       await pendingFinish
+      await settleThread(req, background)
     } finally {
       detachTerminalListeners(removeListener, host, onError, onRejection)
     }

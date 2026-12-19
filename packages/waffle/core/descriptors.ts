@@ -256,6 +256,10 @@ export class DescriptorTable {
     const errno = this.#control?.reserveFd(fd) ?? 0
     if (errno !== 0) throw new FilesystemError(errno, `descriptor ${fd} cannot be reserved`)
   }
+  /** Let this table's closes release terminals other lanes of the process installed. */
+  releaseTerminalsWith(release: (endpointId: number) => void): void {
+    this.#control?.releaseTerminalsWith?.(release)
+  }
   /** Build the stream of an adopted slot of kind `slotKind` (the fs kernel's `SlotKind`). */
   setSlotMaterializer(slotKind: number, materialize: SlotMaterializer): void {
     mapSet(this.#materializers, slotKind, materialize)
@@ -1020,6 +1024,10 @@ export class DescriptorTable {
       if (live && live.preopen === undefined) arrayAppend(fds, fd)
     }
     return fds
+  }
+  /** Whether `fd` is still the slot `descriptor` describes. Another thread may have changed it. */
+  holds(fd: number, descriptor: Descriptor): boolean {
+    return this.#validate(fd, false) === descriptor
   }
   /** Live descriptor bindings in ascending fd order, including preopens and close-on-exec entries. */
   snapshotAll(): {

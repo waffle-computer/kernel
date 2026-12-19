@@ -33,6 +33,8 @@ const runners = [
   "n1-runtime-net",
   "threads-runtime",
   "thread-limits",
+  "idle-thread-worker",
+  "thread-last-notice",
   "link",
   "display-shm",
   "guest-watch",
@@ -779,6 +781,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(stackOverflowRunner))).toEqual([
     JSON.stringify([stackOverflowRunner, "chromium", "firefox"]),
     JSON.stringify([stackOverflowRunner, "webkit"]),
+  ])
+  const idleThreadRunner = "tests/idle-thread-worker-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(idleThreadRunner))).toEqual([
+    JSON.stringify([idleThreadRunner, "chromium", "firefox"]),
+    JSON.stringify([idleThreadRunner, "webkit"]),
   ])
   const bootClockRunner = "tests/boot-clock-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(bootClockRunner))).toEqual([

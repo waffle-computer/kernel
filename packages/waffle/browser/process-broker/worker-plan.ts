@@ -3,6 +3,7 @@ import {
   sharedMemoryModuleDeclaration,
   type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
+import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { GroupMemoryShape } from "../../memory/charges.js"
 import {
   GroupPlan,
@@ -10,8 +11,12 @@ import {
   type ProcessPlan,
   type Ticket,
 } from "../../memory/reservations.js"
+import { preview1Launch } from "../../programs/preview1.js"
+import type { RuntimeWorkerRequest } from "../worker.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
 import type { SharedGuestImages } from "./image-records.js"
+import type { PreloadedImage } from "./exec/preloaded-image.js"
+import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { retainGraphicsControls } from "./graphics-launch.js"
 import {
@@ -36,6 +41,8 @@ export interface WorkerAdmission {
   readonly ticket: Ticket
   readonly buffers: ImageControlBuffers
   readonly sharedGuest: SharedGuestImages | undefined
+  /** The Worker of an `exec`, which already has the program's private memory. */
+  readonly preloaded?: PreloadedImage
 }
 
 /** A normal launch admits its image on demand. Exec can reserve the same plan before commit. */
@@ -48,27 +55,62 @@ export class WorkerAdmissions {
     private readonly groupShape: () => GroupMemoryShape,
   ) {}
 
+  /**
+   * The charges come first, then the Worker that `preload` starts. A Worker that an earlier attempt
+   * of the same `exec` started keeps its ticket. The lane's controls belong to this attempt.
+   */
   reserve(
     transport: WorkerProcessTransport,
     executable: string,
     laneId: number,
     module: WebAssembly.Module,
-  ) {
+    kept: PreloadedImage | undefined,
+    preload: (ticket: Ticket) => PreloadedImage | undefined,
+  ): ReplacementReservation {
+    if (kept) {
+      const buffers = allocateImageControlBuffers(this.parks, laneId, transport.pid)
+      const { ticket } = kept
+      this.reserved.set(transport, { ticket, buffers, sharedGuest: undefined, preloaded: kept })
+      const release = () => {
+        this.reserved.delete(transport)
+      }
+      return { preloaded: kept, release }
+    }
     const declaration = sharedMemoryModuleDeclaration(module)
-    const admission = this.admit(
+    const admitted = this.admit(
       transport,
       executable,
       laneId,
       { request: { module } },
       declaration && createSharedGuest(this.host, transport, declaration),
     )
-    this.reserved.set(transport, admission)
-    return () => {
-      if (!this.reserved.delete(transport)) return
-      admission.ticket.abort()
-      if (!admission.sharedGuest) return
-      abandonSharedGuest(this.host, admission.sharedGuest)
-      return admission.sharedGuest.retiring
+    const { ticket, sharedGuest } = admitted
+    const preloaded = sharedGuest ? undefined : this.preload(admitted, laneId, preload)
+    this.reserved.set(transport, { ...admitted, preloaded })
+    return {
+      preloaded,
+      release: () => {
+        if (!this.reserved.delete(transport) || preloaded) return
+        ticket.abort()
+        if (!sharedGuest) return
+        abandonSharedGuest(this.host, sharedGuest)
+        return sharedGuest.retiring
+      },
+    }
+  }
+
+  private preload(
+    { ticket, buffers }: WorkerAdmission,
+    laneId: number,
+    start: (ticket: Ticket) => PreloadedImage | undefined,
+  ): PreloadedImage | undefined {
+    try {
+      return start(ticket)
+    } catch (error) {
+      // The kernel already wakes this park. A retry must claim the same one.
+      if (buffers.preAttachedVfs) this.parks.stageForLane(laneId, buffers.threadPark)
+      ticket.abort()
+      throw error
     }
   }
 
@@ -157,4 +199,48 @@ function workerGroupPlan(
 ): ProcessPlan["group"] {
   if (options.memoryGroup !== "new") return options.memoryGroup ? GroupPlan.JOIN : GroupPlan.NONE
   return { create: groupShape() }
+}
+
+/**
+ * The shared memory a launch's module declares, for an image Waffle gives one. Refuses a module
+ * whose threads or shared memory its launch cannot serve.
+ */
+export function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
+  options: WorkerLaunchOptions<T>,
+): ReturnType<typeof sharedMemoryModuleDeclaration> {
+  const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
+  if (sharedMemory && options.memoryGroup) {
+    throw new Error("A shared-memory guest takes no memory group")
+  }
+  if (
+    sharedMemory &&
+    !sharedMemory.threaded &&
+    options[preview1Launch] !== true &&
+    "sharedMemory" in options.request &&
+    options.request.sharedMemory !== undefined
+  ) {
+    return undefined
+  }
+  if (sharedMemory) return sharedMemory
+  const moduleImports = WebAssembly.Module.imports(options.request.module)
+  if (
+    moduleImports.some(
+      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+    )
+  ) {
+    throw new Error("Threaded Preview 1 requires validated source bytes")
+  }
+  if (
+    options[preview1Launch] === true &&
+    !options.memoryGroup &&
+    moduleImports.some(
+      (entry) =>
+        entry.kind === "memory" &&
+        entry.module === WasmImportModule.Env &&
+        entry.name === WASM_MEMORY_NAME,
+    )
+  ) {
+    throw new Error("Shared-memory Preview 1 requires validated source bytes")
+  }
+  return undefined
 }

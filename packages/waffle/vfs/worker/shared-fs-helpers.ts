@@ -37,6 +37,7 @@ import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
 export interface PathStat {
+  readonly pending?: true
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"
   /**
    * The filesystem holding the node: each mount, such as the root store, `/tmp`, `/proc` or
@@ -161,6 +162,7 @@ function mapKind(kind: VfsPathStat["kind"]): PathStat["kind"] {
 function toPublicPathStat(st: VfsPathStat): PathStat {
   return {
     kind: mapKind(st.kind),
+    ...(st.pending ? { pending: true as const } : {}),
     dev: Number(st.dev),
     ino: Number(st.ino),
     nlink: Number(st.nlink),
@@ -482,12 +484,22 @@ export function attemptStop(stop: () => void | Promise<void>): void {
 }
 
 /** Stops what a failed startup started; a stop that throws replaces `failure` with proof of it. */
-export function stopAfterFailure(failure: unknown, stop: () => void | Promise<void>): void {
+export function stopAfterFailure(
+  failure: unknown,
+  stop: () => void | Promise<void>,
+  observe?: (result: Promise<void> | FilesystemStartupStopError) => void,
+): void {
+  let pending: void | Promise<void>
   try {
-    void stop()?.catch(() => {})
+    pending = stop()
   } catch (error) {
-    throw new FilesystemStartupStopError(failure, error)
+    const retained = new FilesystemStartupStopError(failure, error)
+    observe?.(retained)
+    throw retained
   }
+  if (!pending) return
+  if (observe) observe(pending)
+  else void pending.catch(() => {})
 }
 
 export async function lookupPathOnHost(

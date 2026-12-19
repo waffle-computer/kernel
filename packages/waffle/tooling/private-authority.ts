@@ -140,6 +140,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Page-owned fence joining for the broker and retirement, not imported by the guest bootstrap.",
   "proc/supervisor/kept-downloads.ts":
     "Page-owned downloads of withdrawn execs, not imported by the guest bootstrap.",
+  "proc/supervisor/kept-images.ts":
+    "Page-owned program Workers of withdrawn execs, not imported by the guest bootstrap.",
   "proc/supervisor/retirement.ts": "Page-owned exit confirmation and physical consumer retirement.",
   "proc/supervisor/spawn-finalizer.ts":
     "Page-owned one-shot spawn finalizer state machine, not imported by the guest bootstrap.",
@@ -225,6 +227,7 @@ export const enforcedModules = [
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
   "browser/worker/copy-fence.ts",
+  "browser/worker/held-guest.ts",
   "browser/display/prepare-graphics.ts",
   "browser/worker/cpu-clock.ts",
   "browser/worker/host-hooks.ts",

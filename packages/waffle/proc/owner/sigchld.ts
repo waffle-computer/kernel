@@ -1,4 +1,4 @@
-import { controlCas, controlLoad } from "../control.js"
+import { controlLoad } from "../control.js"
 import {
   SigchldCode,
   SigchldFlags,
@@ -28,6 +28,7 @@ import {
   SIGNAL_SEALED,
   SignalDisposition,
   unfenceSignalConfirm,
+  armSignalHint,
   wakeParkWord,
   type SignalRequestResult,
   SignalAction,
@@ -161,7 +162,7 @@ function coalescePendingSigchld(
     return { action: SignalAction.IGNORE, outcome: null }
   }
   try {
-    controlCas(target.signals.interrupt, 0, 0, Signal.SIGCHLD)
+    armSignalHint(target.signals.interrupt, Signal.SIGCHLD)
   } catch (error) {
     if (isCollectedProcess(error)) return undefined
     throw error

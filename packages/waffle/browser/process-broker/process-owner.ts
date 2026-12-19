@@ -865,6 +865,7 @@ export class ProcessOwnerHost {
    */
   imageDrain(key: number, fenced: () => boolean, processRuns?: () => boolean): StopDrain {
     return {
+      pending: () => this.joins.pending(key),
       drain: () => this.joins.drain(key, fenced() ? ATTACHMENT_DRAIN_MS : 0, processRuns),
       terminated: () => this.joins.terminated(key),
     }

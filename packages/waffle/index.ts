@@ -1,3 +1,8 @@
+export {
+  runtimeAvailability,
+  RuntimeAvailabilityState,
+  type RuntimeAvailability,
+} from "./core/control/page-owner.js"
 export { BootOutcomeKind, createRuntime, PowerAction } from "./runtime.js"
 export { connectRuntimeView } from "./vfs/public/view.js"
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"
@@ -26,6 +31,7 @@ export type {
   RuntimeViewGrants,
   SealedTree,
   SharedTerminal,
+  SharedTerminalLocal,
   SurfaceCapability,
   SurfaceView,
   SymlinkPublishOptions,
@@ -55,6 +61,10 @@ export type {
   OpenOptions,
   // What `RootedFilesystem.stat` returns; the root `PathStat` is `runtime.filesystem.stat`'s.
   PathStat as VfsPathStat,
+  PendingIdentity,
+  PendingOptions,
+  PendingFile,
+  PendingHandler,
   RootOptions,
   SyncResult,
   UnlinkOptions,

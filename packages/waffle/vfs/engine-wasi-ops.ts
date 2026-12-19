@@ -1,3 +1,4 @@
+import { requireContent } from "./shared/pending.js"
 import { authorizeMutation } from "./mutation-authority.js"
 import { clampDirPageLimit, joinPathComponents } from "./bytes.js"
 import type { VfsEngine } from "./engine.js"
@@ -71,6 +72,8 @@ export async function reopenOpenFile(
   const inode = await mount.driver.getattr(caller, source.inode)
   validateOpenTarget({ inode, mountFlags: mount.flags, createdNow: false, options, caller })
   admit?.()
+  if (!options.truncate && options.access !== OpenAccess.PATH)
+    requireContent(inode, mount.driver.kind)
   host.retainMountRef(mount.id)
   await retainReopenResources(mount, inode, () => host.releaseMountRef(mount.id))
   const admission = admitDriverDescription(mount.driver, caller, inode.ino, options)
@@ -117,9 +120,10 @@ export async function truncateOpenFile(
   if (inode.kind !== NodeKinds.FILE) {
     throw new VfsErrnoError(Errno.EINVAL, "Only a regular file can be truncated")
   }
-  const file = await reopenOpenFile(engine, source, { access: OpenAccess.WRITE }, caller)
+  const truncate = size === 0n && !growOnly
+  const file = await reopenOpenFile(engine, source, { access: OpenAccess.WRITE, truncate }, caller)
   try {
-    await file.truncate(size, growOnly ? { growOnly: true } : undefined)
+    if (!truncate) await file.truncate(size, growOnly ? { growOnly: true } : undefined)
   } finally {
     await file.close({ skipPosixRelease: true })
   }
@@ -407,6 +411,8 @@ export async function openTarget(
     options,
     caller: policy.caller,
   })
+  if (!options.truncate && options.access !== OpenAccess.PATH)
+    requireContent(target.inode, target.mount.driver.kind)
   // Pin mount and inode refs BEFORE awaiting async getattr or serialized O_TRUNC.
   host.retainMountRef(target.mount.id)
   let inodeRetained = false

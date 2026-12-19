@@ -28,6 +28,8 @@ export interface ExtentDisk {
   readonly initialMetaSlots?: readonly [Uint8Array, Uint8Array]
   /** Requests wait at a closed gate while the volume is parked; no collection starts. */
   readonly holding?: boolean
+  /** For cached reads, throw a gate failure or return a wakeup to recheck after a park. */
+  waitIfParked?(): Promise<void> | undefined
   provisionExtent(extent: number): Promise<void>
   read(address: BlockAddress, into: Uint8Array): Promise<void>
   readBatch?(addresses: readonly BlockAddress[]): Promise<readonly Uint8Array[]>
@@ -42,6 +44,13 @@ export interface ExtentDisk {
   publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void>
   truncateExtent(extent: number, blockCount: number): Promise<void>
   reclaimExtent(extent: number): Promise<void>
+  /**
+   * Keep `bytes` of storage aside instead of what was kept before, or as much as before if left
+   * out. Answers how much that is. See `SpaceReserve`.
+   */
+  holdReserve?(bytes?: number): Promise<number>
+  /** File lengths in whole blocks, in request order, on storage that charges by file length. */
+  extentLengths?(extents: readonly number[]): Promise<readonly number[]>
   close(): Promise<void>
 }
 

@@ -1,6 +1,7 @@
 import { parkLaneStopAck } from "../../core/control/park-lane.js"
 import { epochAdmits } from "../../proc/directory/arbiter.js"
 import { WorkerCopyFence } from "./copy-fence.js"
+import { enterHeldGuest } from "./held-guest.js"
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import type { GroupMember, GroupMemberHooks } from "../../group/member.js"
 import {
@@ -327,7 +328,7 @@ export function instantiateGuestModule<R extends RuntimeWorkerRequest>(
 ): Promise<WebAssembly.Instance> | WebAssembly.Instance {
   if (!executor.instantiate) {
     validateDirectModuleExports(module, groupMemory)
-    return new WebAssembly.Instance(module, instanceImports)
+    return enterHeldGuest(instanceImports) ?? new WebAssembly.Instance(module, instanceImports)
   }
   return Promise.race([
     executor.instantiate(instanceImports, { ...bindingsContext, bindMemory, enterGuest }),

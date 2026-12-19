@@ -620,14 +620,41 @@ export interface DecodedTtyEndpoint {
   readonly viaCtty?: boolean
 }
 
+/** Byte offsets of the little-endian u32 fields of an endpoint descriptor reply. */
+const TTY_DESCRIPTOR_SLOT_OFFSET = 0
+const TTY_DESCRIPTOR_GENERATION_OFFSET = 4
+export const TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET = 8
+const TTY_DESCRIPTOR_ROLE_OFFSET = 12
+const TTY_DESCRIPTOR_BYTES = 16
+
+function endpointRoleWord(info: DecodedTtyEndpoint): number {
+  if (info.role === TtyRole.MASTER) return TtyRoleWord.MASTER
+  return info.viaCtty ? TtyRoleWord.CONTROLLING : TtyRoleWord.SLAVE
+}
+
+/** Encode a TTY endpoint descriptor reply payload. */
+export function encodeTtyDescriptorReply(info: DecodedTtyEndpoint): Uint8Array {
+  const out = new Uint8ArrayConstructor(TTY_DESCRIPTOR_BYTES)
+  const view = new DataViewConstructor(typedArrayBuffer(out))
+  dataViewSetUint32(view, TTY_DESCRIPTOR_SLOT_OFFSET, info.slot >>> 0, true)
+  dataViewSetUint32(view, TTY_DESCRIPTOR_GENERATION_OFFSET, info.generation >>> 0, true)
+  dataViewSetUint32(view, TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET, info.endpointId >>> 0, true)
+  dataViewSetUint32(view, TTY_DESCRIPTOR_ROLE_OFFSET, endpointRoleWord(info), true)
+  return out
+}
+
 export function decodeTtyEndpointReply(payload: Uint8Array): DecodedTtyEndpoint {
-  if (typedArrayByteLength(payload) < 16)
+  if (typedArrayByteLength(payload) < TTY_DESCRIPTOR_BYTES)
     throw new ProcessError(EIO, "malformed TTY endpoint reply")
-  const view = new DataViewConstructor(typedArrayBuffer(payload), typedArrayByteOffset(payload), 16)
-  const slot = dataViewGetUint32(view, 0, true)
-  const generation = dataViewGetUint32(view, 4, true)
-  const endpointId = dataViewGetUint32(view, 8, true)
-  const roleWord = dataViewGetUint32(view, 12, true)
+  const view = new DataViewConstructor(
+    typedArrayBuffer(payload),
+    typedArrayByteOffset(payload),
+    TTY_DESCRIPTOR_BYTES,
+  )
+  const slot = dataViewGetUint32(view, TTY_DESCRIPTOR_SLOT_OFFSET, true)
+  const generation = dataViewGetUint32(view, TTY_DESCRIPTOR_GENERATION_OFFSET, true)
+  const endpointId = dataViewGetUint32(view, TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET, true)
+  const roleWord = dataViewGetUint32(view, TTY_DESCRIPTOR_ROLE_OFFSET, true)
   if (
     roleWord !== TtyRoleWord.MASTER &&
     roleWord !== TtyRoleWord.SLAVE &&

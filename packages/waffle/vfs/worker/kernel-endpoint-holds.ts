@@ -73,7 +73,7 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
     source: HeldPipeRing,
     pid: number,
     holdId: bigint,
-  ): Promise<Omit<PipeRing, "directoryWake">> {
+  ): Promise<Omit<PipeRing, "directoryWake"> | undefined> {
     const relay = await this.server()
     const { ring, installer, direction } = source
     return relay.reserve({ ring, installer, direction }, pid, holdId)
@@ -124,12 +124,19 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   private source(): PipeRingSource {
     return {
       map: (pipeId, installer) => this.request(pipeId, installer),
+      release: (reservation, installer) =>
+        this.page.askOrThrow<true>((request) => ({
+          type: PipeRingEventType.RELEASE_END,
+          reservation,
+          installer,
+          request,
+        })),
       unmap: (pipeId) => this.emit()?.({ type: PipeRingEventType.RELEASED, pipeId }),
     }
   }
 
   private request(pipeId: string, installer: number): Promise<ServedPipe | undefined> {
-    return this.page.ask<ServedPipe>((request) => ({
+    return this.page.askOrThrow<ServedPipe>((request) => ({
       type: PipeRingEventType.REQUEST,
       pipeId,
       installer,

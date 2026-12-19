@@ -27,14 +27,16 @@ export function check(value: unknown, label: string): asserts value {
 
 export function deadline<T>(
   promise: Promise<T>,
-  label: string,
-  capMs: number = HANG_CAP_MS,
+  label: string | (() => string),
+  limitMs = HANG_CAP_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout>
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(label)), capMs)
+      timer = setTimeout(() => {
+        reject(new Error(typeof label === "string" ? label : label()))
+      }, limitMs)
     }),
   ]).finally(() => clearTimeout(timer))
 }

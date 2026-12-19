@@ -213,11 +213,17 @@ export class SocketTransfers {
   private async reserveRing(source: HeldPipeRing, pid: number): Promise<HeldPipeRing> {
     const holdId = allocateDescriptionId()
     const ring = await this.hooks.inherit(source, pid, holdId)
+    if (!ring) throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
     return { ...source, holdId, kernelOwned: true, ring: { ...ring, directoryWake: false } }
   }
 
-  private retire(ring: HeldPipeRing, unpinned: Promise<void> = Promise.resolve()) {
-    return this.hooks.retire({ ...ring, unpinned })
+  /** Release a ring reference, once nothing pins the description it came with, if any. */
+  private retire(ring: HeldPipeRing, ofd?: CanonicalOfd) {
+    return this.hooks.retire({
+      ...ring,
+      pinned: ofd?.pinned ?? false,
+      unpinned: ofd?.whenUnpinned() ?? Promise.resolve(),
+    })
   }
 
   /** Validate the whole vector before the first retain. Pin the source rings until the
@@ -254,7 +260,7 @@ export class SocketTransfers {
   private async drop(entries: readonly Held[]) {
     const releases: Promise<void>[] = []
     for (const entry of entries) {
-      if (entry.ring) releases.push(this.retire(entry.ring, entry.ofd.whenUnpinned()))
+      if (entry.ring) releases.push(this.retire(entry.ring, entry.ofd))
       releases.push(entry.ofd.drop())
     }
     await Promise.all(releases)

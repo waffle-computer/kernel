@@ -14,7 +14,7 @@ import { OwnerPipeDirectory } from "../../proc/owner/pipes/directory.js"
 import { ProcessOwnerService, type OwnerPageMessage } from "../../proc/owner/service.js"
 import type { OwnerImage } from "../../proc/owner/spawn.js"
 import { createSpawnStartReceiptStore } from "../../proc/owner/sigchld.js"
-import { createLogicalStopStore } from "../../proc/owner/stop.js"
+import { createLogicalStopStore, runSharedDefault } from "../../proc/owner/stop.js"
 import { PendingSignals } from "../../proc/owner/thread-signals/store.ts"
 import {
   createOwnerTimerStore,
@@ -136,6 +136,7 @@ export function installOwnerTimers(
   const root: { -readonly [Key in keyof OwnerImage["root"]]: OwnerImage["root"][Key] } = image.root
   const pending = new PendingSignals()
   const timers = createOwnerTimerStore(() => image.root, pending, callbacks, clock)
+  root.runSharedDefault = (row, action) => runSharedDefault(root, row, action)
   root.pendingSignals = pending
   root.timers = timers
   return { timers, pending }

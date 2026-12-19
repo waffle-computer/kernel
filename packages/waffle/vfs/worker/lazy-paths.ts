@@ -1,7 +1,7 @@
+import type { PendingFile } from "../types.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import {
   matchesAnyLazyPrefix,
-  normalizeLazyPath,
   normalizeLazyPrefix,
   type LazyPathLookup,
   type LazyPathMatch,
@@ -11,7 +11,6 @@ import type { PageRequests } from "./page-request.js"
 import { LazyPathEventType } from "./protocol.js"
 
 interface RegistrationEntry {
-  readonly paths: Set<string>
   readonly prefixes: Set<string>
 }
 
@@ -43,7 +42,7 @@ class RetryMaterializationAbort extends Error {
 }
 
 /**
- * Kernel-worker registry of consumer-registered lazy paths and directory prefixes.
+ * Kernel-worker registry of consumer-registered directory prefixes.
  * Keeps an O(1) empty fast-path so warm boots and ordinary ENOENTs incur zero page RPCs,
  * tracks a monotonic epoch across `register`/`markMaterialized`/`dispose` to close miss races,
  * wakes active waiters whose path is published via `markMaterialized`, and issues one independent
@@ -52,15 +51,24 @@ class RetryMaterializationAbort extends Error {
 export class LazyPathRegistry implements LazyPathLookup {
   private readonly registrations = new Map<number, RegistrationEntry>()
   private readonly active = new Set<ActiveMaterialization>()
-  private totalPaths = 0
   private totalPrefixes = 0
   private _epoch = 0
+  private readonly pendingEnd = new AbortController()
   private parkedEnded = false
 
   constructor(private readonly page: PageRequests) {}
 
+  servePending(file: PendingFile, signal: AbortSignal): Promise<void> {
+    return this.page.requestWithAbort<void>(
+      (request) => ({ type: LazyPathEventType.PENDING, request, file }),
+      (request) => ({ type: LazyPathEventType.CANCEL, request }),
+      AbortSignal.any([signal, this.pendingEnd.signal]),
+      () => new VfsErrnoError(Errno.ECANCELED, "Pending file request cancelled"),
+    )
+  }
+
   get isEmpty(): boolean {
-    return this.totalPaths === 0 && this.totalPrefixes === 0
+    return this.totalPrefixes === 0
   }
 
   get epoch(): number {
@@ -69,12 +77,9 @@ export class LazyPathRegistry implements LazyPathLookup {
 
   register(registrationId: number, spec: LazyPathSpec): void {
     if (this.registrations.has(registrationId)) this.unregister(registrationId)
-    const paths = new Set<string>()
-    for (const raw of spec.paths) paths.add(normalizeLazyPath(raw))
     const prefixes = new Set<string>()
-    for (const raw of spec.prefixes ?? []) prefixes.add(normalizeLazyPrefix(raw))
-    this.registrations.set(registrationId, { paths, prefixes })
-    this.totalPaths += paths.size
+    for (const raw of spec.prefixes) prefixes.add(normalizeLazyPrefix(raw))
+    this.registrations.set(registrationId, { prefixes })
     this.totalPrefixes += prefixes.size
     this._epoch++
   }
@@ -82,12 +87,6 @@ export class LazyPathRegistry implements LazyPathLookup {
   markMaterialized(registrationId: number, spec: Partial<LazyPathSpec>): void {
     const entry = this.registrations.get(registrationId)
     if (!entry) return
-    const donePaths = new Set<string>()
-    for (const raw of spec.paths ?? []) {
-      const normalized = normalizeLazyPath(raw)
-      donePaths.add(normalized)
-      if (entry.paths.delete(normalized)) this.totalPaths--
-    }
     const donePrefixes = new Set<string>()
     for (const raw of spec.prefixes ?? []) {
       const normalized = normalizeLazyPrefix(raw)
@@ -95,10 +94,10 @@ export class LazyPathRegistry implements LazyPathLookup {
       if (entry.prefixes.delete(normalized)) this.totalPrefixes--
     }
     this._epoch++
-    if (donePaths.size === 0 && donePrefixes.size === 0) return
+    if (donePrefixes.size === 0) return
     for (const pending of Array.from(this.active)) {
       if (pending.registrationId !== registrationId) continue
-      if (donePaths.has(pending.path) || matchesAnyLazyPrefix(donePrefixes, pending.path)) {
+      if (matchesAnyLazyPrefix(donePrefixes, pending.path)) {
         pending.abort({ kind: AbortReasonKind.MATERIALIZED })
       }
     }
@@ -108,7 +107,6 @@ export class LazyPathRegistry implements LazyPathLookup {
     const entry = this.registrations.get(registrationId)
     if (entry) {
       this.registrations.delete(registrationId)
-      this.totalPaths -= entry.paths.size
       this.totalPrefixes -= entry.prefixes.size
       this._epoch++
     }
@@ -122,7 +120,6 @@ export class LazyPathRegistry implements LazyPathLookup {
   match(normalizedPath: string): LazyPathMatch | undefined {
     if (this.isEmpty) return undefined
     for (const [registrationId, entry] of this.registrations) {
-      if (entry.paths.has(normalizedPath)) return { registrationId, path: normalizedPath }
       if (entry.prefixes.size > 0 && matchesAnyLazyPrefix(entry.prefixes, normalizedPath)) {
         return { registrationId, path: normalizedPath }
       }
@@ -205,6 +202,7 @@ export class LazyPathRegistry implements LazyPathLookup {
   /** Disposal: permanently stop new materializations and abort every in-flight waiter immediately. */
   endParkedWaits(): void {
     this.parkedEnded = true
+    this.pendingEnd.abort()
     for (const pending of Array.from(this.active)) {
       pending.abort({
         kind: AbortReasonKind.CANCEL,

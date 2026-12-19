@@ -422,7 +422,7 @@ test("discarding a pending ignored default cannot clear a racing KILL wake", () 
     expected: number,
     replacement: number,
   ) => {
-    if (!raced && word === f.record.interrupt && expected === 17 && replacement === 0) {
+    if (!raced && word === f.record.interrupt && expected < 0 && replacement === 0) {
       raced = true
       requestSignal(f.record, 9)
     }
@@ -509,13 +509,7 @@ for (const race of ["reregister", "kill", "terminal"] as const)
       expected: number,
       replacement: number,
     ) => {
-      if (
-        ready &&
-        !raced &&
-        word === f.record.interrupt &&
-        expected === signal &&
-        replacement === 0
-      ) {
+      if (ready && !raced && word === f.record.interrupt && expected < 0 && replacement === 0) {
         raced = true
         if (race === "reregister") {
           f.abi.imports.signal!(signal, 2)
@@ -586,7 +580,7 @@ test("a delayed rearm scan can leave an advisory hint but cannot interrupt job w
       armed &&
       !raced &&
       word === interruptCells &&
-      Number(BigInt.asIntN(32, expected)) === 0 &&
+      Number(BigInt.asIntN(32, expected)) < 0 &&
       Number(BigInt.asIntN(32, replacement)) === 10
     ) {
       raced = true

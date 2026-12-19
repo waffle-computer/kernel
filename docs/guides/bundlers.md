@@ -139,7 +139,7 @@ URL causes a module MIME error.
 - `isolationHeaders: false` disables dev and preview header injection when your proxy sets them.
 - `excludeOptimizeDeps: [...]` appends extra package names to Vite's `optimizeDeps.exclude` list alongside Waffle packages.
 
-`waffle()` also builds each Worker, including your app's own, as one ES module file. Every command, fork child and thread starts a new Worker, and a split one would load its chunks again in stages. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
+`waffle()` also builds each Worker, including your app's own, as one ES module file. Every command and fork child starts a new Worker, as a thread does when its process has no idle one. A split Worker would load its chunks again in stages. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
 Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again, so a command that forks costs two requests.
 

@@ -6,10 +6,18 @@ export interface FutexFixtureRequest {
   addr: number
   mode?: "provider" | "raw" | "statuses"
   gate?: SharedArrayBuffer
-  stage?: "address" | "width" | "epoch" | "pre-wait" | "after-entry" | "exit" | "post-closed"
+  stage?:
+    | "address"
+    | "width"
+    | "epoch"
+    | "pre-wait"
+    | "after-entry"
+    | "between-steps"
+    | "exit"
+    | "post-closed"
   throwWait?: boolean
-  /** Source-protocol control only. Never evidence of native parking or release. */
-  waitControl?: "injected-ok"
+  /** Inject a completion, or keep the first park unbounded to model engines without steps. */
+  waitControl?: "injected-ok" | "unbounded"
   repeat?: number
 }
 
@@ -62,7 +70,10 @@ onmessage = async ({ data }: MessageEvent<FutexFixtureRequest>) => {
       postMessage({ event: "injected-wait-completion", closed: load(cells, 12) })
       return "ok"
     }
-    return wait(array, index, value, timeout)
+    if (data.waitControl === "unbounded") return wait(array, index, value)
+    const result = wait(array, index, value, timeout)
+    if (result === "timed-out") gate("between-steps")
+    return result
   }) as typeof Atomics.wait
   const { createGroupMember } = await import("../../group/member.ts")
   const member = createGroupMember(data.request, { checkActive() {} })

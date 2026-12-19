@@ -442,6 +442,7 @@ async function broker(): Promise<void> {
     launchCommand: unexpectedCommand,
     stopImage: unexpectedCommand,
     reserveReplacement: unexpectedCommand,
+    replacementRoom: unexpectedCommand,
     commitReplacement: unexpectedCommand,
     commitExec: unexpectedCommand,
     replacementFailed: unexpectedCommand,

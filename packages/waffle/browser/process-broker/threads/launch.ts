@@ -2,8 +2,8 @@ import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
+import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { GroupPlan, type RuntimeReservations } from "../../../memory/reservations.js"
-import { AliasAdmission } from "../../../memory/shared-guest-phases.js"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerProcessMessage } from "../../../proc/worker-client.js"
@@ -27,11 +27,11 @@ import type {
 import type { ProcessEgress } from "../network-egress.js"
 import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
 import type { GraphicsConnection, GraphicsGrant } from "../../display/protocol.js"
+import type { TerminalOutputReader } from "../../terminal-output.js"
 import type { PipeReturns } from "../pipes/returns.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
-  DetachWitness,
   filesystemAttachment,
   ownerAttachment,
   parkAttachment,
@@ -46,17 +46,17 @@ import {
   registerOwnerWithThreadPark,
   type ThreadParkManager,
 } from "./park.js"
-import {
-  lostImageReleases,
-  processRuns,
-  revokeMainAttachments,
-  settleExecLane,
-} from "./main-revocation.js"
-import { WorkerImage } from "../worker-image.js"
+import { lostImageReleases, settleExecLane } from "./main-revocation.js"
+import { WorkerImage, type PreparedWorker } from "../worker-image.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { preview1Launch } from "../../../programs/preview1.js"
-import { ProcessThreadImages, type BuiltThreadImage } from "./images.js"
+import { ProcessThreadImages, type BuiltThreadImage, type IdleThreadWorkers } from "./images.js"
+import { noRoom } from "./memory-room.js"
+import { takeWorker, threadBytes } from "./reuse.js"
+import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
+import { abortThreadImage, stopThreadWorker, threadReturned, workerFailed } from "./stop.js"
 import { ThreadWorkerPool } from "./worker-pool.js"
+export { stopExecSiblings, stopThreadImages } from "./stop.js"
 
 // The page's thread component: it builds each secondary thread image of a threaded process
 // through the same image steps as the process's main image (the shared alias guest plan, the
@@ -108,8 +108,15 @@ export type ThreadProcessEnd = Extract<
 
 /** The runtime's thread component; `launch` answers every `THREAD_LAUNCH` of every process. */
 export function createThreadImages(host: ThreadLaunchHost): ProcessThreadImages {
+  const idle: IdleThreadWorkers = {
+    serves: ({ pid, mainImage }) => {
+      const shared = host.mainImage(pid, mainImage)?.sharedGuest
+      return shared !== undefined && (host.workers.threads?.idleOf(shared) ?? 0) > 0
+    },
+    evict: () => host.workers.threads?.evict() ?? false,
+  }
   const images: ProcessThreadImages = new ProcessThreadImages(
-    { build: (payload) => buildThreadImage(host, payload, images) },
+    { build: (payload) => buildThreadImage(host, payload, images), idle },
     {
       threadReady: (key) => host.images.threadReady(key),
       threadFailed: (ticket) => host.images.threadFailed(ticket),
@@ -117,43 +124,6 @@ export function createThreadImages(host: ThreadLaunchHost): ProcessThreadImages 
     },
   )
   return images
-}
-
-/**
- * Stop every thread image of `main`'s process, after the process's own stop started: their
- * Workers end and their aliases settle. Resolves once every alias stop started.
- */
-export function stopThreadImages(host: ThreadLaunchHost, main: RuntimeChild): Promise<void>[] {
-  const shared = main.sharedGuest
-  if (!shared) return []
-  const stops = Array.from(shared.threads.values(), (record) => stopThreadImage(host, main, record))
-  if (shared.releaseSpare) stops.push(shared.releaseSpare())
-  return stops
-}
-
-/**
- * Finish each selected bootstrap before closing its peers. Start every revocation in
- * one turn, then join the stops. The caller remains parked on its own live lane.
- */
-export async function stopExecSiblings(
-  host: ThreadLaunchHost,
-  main: RuntimeChild,
-  caller: number,
-  stopMain: () => Promise<void>,
-): Promise<void> {
-  const threads = Array.from(main.sharedGuest!.threads.values()).filter(
-    (record) => record.ownerImage !== caller,
-  )
-  const includeMain = main.ownerImage !== caller
-  const bootstraps = threads.map((record) => record.workerImage.settleBootstrap())
-  if (includeMain) bootstraps.push(main.workerImage!.settleBootstrap())
-  await Promise.all(bootstraps)
-  if (includeMain) void revokeMainAttachments(main)
-  for (const record of threads) record.revocation ??= revokeThread(main, record)
-  const stops = threads.map((record) => stopThreadImage(host, main, record))
-  if (includeMain) stops.push(stopMain())
-  const results = await Promise.allSettled(stops)
-  for (const result of results) if (result.status === "rejected") throw result.reason
 }
 
 async function buildThreadImage(
@@ -176,27 +146,16 @@ async function buildThreadImage(
     ? (host.workers.threads ??= new ThreadWorkerPool((error) => host.images.report(error), images))
     : undefined
   shared.threadAttachment ??= (name, thread) => threadAttachment(host, main, name, thread)
-  const { backing } = shared
-  const alias = backing.alias(payload.tid)
-  const { ticket, memory, claim, threadPark } = admitThreadImage(host, main, payload, {
-    alias,
-    owner: backing.owner,
-  })
+  // Nothing is awaited before this, so no two launches take the same idle Worker.
+  const reused = pool && reuseWorker(host, main, pool, payload)
+  const admitted = reused ?? admitWorker(host, main, shared, pool, payload)
+  const { worker, memory, claim, threadPark } = admitted
   const record: ThreadImageRecord = {
     tid: payload.tid,
     startArg: payload.startArg,
     spawnTicket: payload.ticket,
     creator: payload.creator,
-    ticket,
-    alias,
-    workerImage: new WorkerImage(
-      processStartRecord(main.context),
-      memory,
-      claim,
-      main.context.outcome,
-      host.pipes,
-      { releasesLost: () => lostImageReleases(host.images, main, payload.tid) },
-    ),
+    worker,
     threadPark,
     memory,
     claim,
@@ -204,28 +163,28 @@ async function buildThreadImage(
     entered: false,
     started: Promise.withResolvers<boolean>(),
     stopBegan: Promise.withResolvers<void>(),
-    stopped: Promise.withResolvers<void>(),
+    over: Promise.withResolvers<void>(),
   }
+  worker.thread = record
+  shared.workers.add(worker)
+  // A Worker that waits for another thread settles this first, when it becomes idle.
+  void worker.exited.promise.then(record.over.resolve)
   shared.threads.set(record.tid, record)
   let posted: PostedAttachments
   let key: number
   try {
+    // Before the owner attachment: until that binds the spawn, a launch without room can try again.
+    record.output = openTerminalOutput(host, main, worker)
     posted = main.attachments.attach({ tid: record.tid })
     // The owner attachment registered the image; without an owner it never launches.
     if (record.ownerImage === undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "the thread's process has no owner")
     key = record.ownerImage
-    record.output = host.terminalOutputs.open(main.identity.rootPid)
-    record.workerImage.construct(
-      host.workers,
-      source,
-      () => ticket.launched(),
-      undefined,
-      (error) => host.images.report(error),
-      pool?.take(source),
-    )
+    if (!reused) constructWorker(host, main, worker, pool?.take(source))
   } catch (error) {
     abortThreadImage(host, main, record)
+    if (record.ownerImage !== undefined && noRoom(error))
+      throw new ProcessError(ProcessErrno.AGAIN, "no room for a thread the owner already bound")
     throw error
   }
   return {
@@ -234,13 +193,116 @@ async function buildThreadImage(
       publishThreadImage(host, main, record, posted, payload)
       if (!pool) return
       shared.releaseSpare ??= joinPool(main, shared, pool)
-      pool.fill(source)
+      pool.fill(source, shared)
     },
     abort: () => abortThreadImage(host, main, record),
     started: record.started.promise,
     stopping: record.stopBegan.promise,
-    stopped: record.stopped.promise,
+    stopped: record.over.promise,
+    workerExited: reused ? undefined : worker.exited.promise,
   }
+}
+
+/** The thread's terminal buffer. Its bytes return once its Worker, which maps it, is gone. */
+function openTerminalOutput(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  { charges }: ThreadWorkerRecord,
+): TerminalOutputReader {
+  const output = host.terminalOutputs.open(main.identity.rootPid)
+  const charge = host.reservations.charge("control", output.connection.buffer)
+  if (!charge) return output
+  // The page drops its own reference when the thread ends, long before the Worker does.
+  charge.defer()
+  charges.push((proven) => (proven ? charge.release() : charge.unproven()))
+  return output
+}
+
+/** One thread's launch on a Worker, with the buffers the page made for that thread. */
+type AdmittedThread = { readonly worker: ThreadWorkerRecord } & ReturnType<
+  typeof allocateThreadImageBuffers
+>
+
+/** Run the thread on an idle Worker of its process image, if it has one. */
+function reuseWorker(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  pool: ThreadWorkerPool,
+  payload: ThreadLaunchPayload,
+): AdmittedThread | undefined {
+  const shared = main.sharedGuest!
+  if (!pool.idleOf(shared)) return undefined
+  // A refusal here leaves the Worker idle.
+  const buffers = allocateThreadImageBuffers(host.threadParks, payload.pid)
+  const worker = takeWorker(shared, pool)!
+  const prepared = worker.image.handOver()
+  worker.image = threadWorkerImage(host, main, payload, buffers)
+  constructWorker(host, main, worker, prepared)
+  return { worker, ...buffers }
+}
+
+/** Admit a new Worker for the thread; `constructWorker` starts it. */
+function admitWorker(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  shared: SharedGuestImages,
+  pool: ThreadWorkerPool | undefined,
+  payload: ThreadLaunchPayload,
+): AdmittedThread {
+  const { backing } = shared
+  const alias = backing.alias(shared.nextWorker++)
+  const { ticket, ...buffers } = admitThreadImage(host, main, payload, {
+    alias,
+    owner: backing.owner,
+  })
+  const worker: ThreadWorkerRecord = {
+    image: threadWorkerImage(host, main, payload, buffers),
+    ticket,
+    alias,
+    provesEnd: pool !== undefined,
+    state: ThreadWorkerState.RUNNING,
+    launch: 1,
+    late: [],
+    charges: [],
+    mappedBytes: 0,
+    earlierBytes: 0,
+    failed: false,
+    ended: Promise.withResolvers<boolean>(),
+    exited: Promise.withResolvers<void>(),
+  }
+  return { worker, ...buffers }
+}
+
+function threadWorkerImage(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  { tid }: ThreadLaunchPayload,
+  { memory, claim }: Pick<AdmittedThread, "memory" | "claim">,
+): WorkerImage {
+  return new WorkerImage(
+    processStartRecord(main.context),
+    memory,
+    claim,
+    main.context.outcome,
+    host.pipes,
+    { releasesLost: () => lostImageReleases(host.images, main, tid) },
+  )
+}
+
+function constructWorker(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  { image, ticket }: ThreadWorkerRecord,
+  prepared: PreparedWorker | undefined,
+): void {
+  image.construct(
+    host.workers,
+    main.sharedGuest!.launch!.worker,
+    () => ticket.launched(),
+    undefined,
+    (error) => host.images.report(error),
+    prepared,
+  )
 }
 
 /** Stop speculative loading at revocation. Physical stop joins the same proof. */
@@ -311,7 +373,7 @@ function publishThreadImage(
     hostIdentity: host.hostIdentity,
     bootEpochNs: host.bootEpochNs,
     memoryObservation: record.memory.buffer,
-    controlGrant: record.ticket.control,
+    controlGrant: record.worker.ticket.control,
     ...claimBootstrapCapabilities(record.claim.buffer, {
       filesystem: sibling,
       runtimeProcess: main.transport,
@@ -323,11 +385,12 @@ function publishThreadImage(
     parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
     copyControl: record.threadPark.copyControl,
     exitClaimant: shared.exitClaimant,
-    sharedMemory: record.alias.transfer().memory,
+    sharedMemory: workerMemory(record.worker),
     threaded: true,
-    threadEntry: { tid: record.tid, startArg, rooted },
+    threadEntry: { tid: record.tid, startArg, rooted, launch: record.worker.launch },
     continuation,
   }
+  record.worker.mappedBytes += threadBytes(request)
   const operations = host.enrollOperations(main, record.tid)
   if (operations) record.operationCapture = operations.captureId
   const events: Parameters<WorkerImage["publish"]>[3] = {
@@ -335,13 +398,16 @@ function publishThreadImage(
     error: (event) => {
       event.preventDefault()
       const error = event.error ?? new Error(event.message)
+      if (record.worker.state === ThreadWorkerState.IDLE)
+        return workerFailed(host, main, record.worker, describeError(error))
       // A Wasm start section can select exit before THREAD_STARTED reaches the page.
       const claimant = confirmClaimantCrash(main, record.tid)
       if (!record.entered && !claimant) {
-        if (record.stopping) return
-        const detail = error instanceof Error ? error.message : String(error)
-        host.images.report(new Error(`thread ${record.tid}: ${detail}`))
-        void stopThreadImage(host, main, record).catch((stopError) => host.images.report(stopError))
+        if (record.worker.state === ThreadWorkerState.STOPPING) return
+        host.images.report(new Error(`thread ${record.tid}: ${describeError(error)}`))
+        void stopThreadWorker(host, main, record.worker).catch((stopError) =>
+          host.images.report(stopError),
+        )
         return
       }
       host.processFailed(main, record, error)
@@ -350,10 +416,16 @@ function publishThreadImage(
   }
   const hooks = main.continuation && host.images.continuationHooks?.()
   if (hooks && continuation) {
-    const probe = probeFork(hooks, host.reservations, record.workerImage, record.threadPark, events)
+    const probe = probeFork(
+      hooks,
+      host.reservations,
+      record.worker.image,
+      record.threadPark,
+      events,
+    )
     Object.assign(continuation, { probe })
   }
-  record.workerImage.publish(request, undefined, operations, events)
+  record.worker.image.publish(request, undefined, operations, events)
   record.posted = true
   host.socketLanes.publish(
     record.socketLane,
@@ -363,6 +435,15 @@ function publishThreadImage(
     host.laneProcess(main.context.pid, main.generation, main.graphics),
     record.threadPark,
   )
+}
+
+/** The process memory for a Worker's first thread, or for a later one. */
+function workerMemory({ alias, launch }: ThreadWorkerRecord): WebAssembly.Memory {
+  return launch === 1 ? alias.transfer().memory : alias.reuse()
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function threadMessage(
@@ -381,14 +462,18 @@ function threadMessage(
       record.started.resolve(true)
       return
     case WorkerMessageType.THREAD_RETURNED:
-      if (data.error && !threadEnding(main, record))
-        host.images.report(new Error(`thread ${record.tid}: ${data.error}`))
-      if (data.cleanupErrors?.length)
-        host.images.report(new Error(`thread ${record.tid}: ${data.cleanupErrors.join("; ")}`))
-      void stopThreadImage(host, main, record).catch((error) => host.images.report(error))
+      if (data.launch !== record.worker.launch) return
+      void threadReturned(host, main, record, data).catch((error) => host.images.report(error))
+      return
+    case WorkerMessageType.THREAD_ENDED:
+      if (data.launch === record.worker.launch) record.worker.ended.resolve(true)
+      return
+    case WorkerMessageType.IDLE_FAILED:
+      workerFailed(host, main, record.worker, data.message)
       return
     case WorkerMessageType.SHARED_CONTROL_ALLOCATION:
-      record.workerImage.controlAllocated(data.buffer)
+      record.worker.mappedBytes += sharedArrayBufferMaxByteLength(data.buffer)
+      record.worker.image.controlAllocated(data.buffer)
       return
     case WorkerMessageType.TERMINAL_OUTPUT:
       host.terminalOutputs.service(main.identity.rootPid)
@@ -408,6 +493,7 @@ function threadMessage(
     // cannot replace it and deliver output through the terminal buffer.
     case WorkerLifetimeType.REPORT:
     case WorkerMessageType.PHASE:
+    case WorkerMessageType.IMAGE_PRELOADED:
     case WorkerMessageType.DEFAULT_SIGNAL:
     case WorkerMessageType.PAUSE_FORK:
     case WorkerMessageType.RESTORE_READY:
@@ -416,145 +502,6 @@ function threadMessage(
     case OutputStream.STDERR:
       return
   }
-}
-
-/**
- * Whether the process of `record` ends or the page stops this thread. What the thread still needed
- * to start may then be revoked under it at any step, so its error is no failure to report.
- */
-function threadEnding(main: RuntimeChild, record: ThreadImageRecord): boolean {
-  return record.stopping !== undefined || readOutcome(main.context.outcome) !== null
-}
-
-/** A thread image whose start was never posted: release what it attached and its admission. */
-function abortThreadImage(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadImageRecord) {
-  if (record.posted) return
-  try {
-    main.sharedGuest?.threads.delete(record.tid)
-    host.pipeReturns.imageStopped(main.identity.rootPid, record)
-    const thread = { tid: record.tid }
-    main.attachments?.detach(thread, DetachWitness.UNPOSTED)
-    record.threadPark.abortUnposted()
-    record.output?.retire()
-    const terminated = record.workerImage.acquired
-      ? record.workerImage.terminate(true, undefined, () => {})
-      : undefined
-    // An alias never launched aborts with its admission: no Worker was given its memory. A
-    // launched alias may be held by its Worker, so it settles on the Worker's exit proof.
-    if (record.ticket.admission === AliasAdmission.Admitted) {
-      record.ticket.abort()
-      record.alias.abortBeforeTransfer()
-      terminated?.catch((error) => host.images.report(error))
-      return
-    }
-    stopAbortedAlias(record, terminated).catch((error) => host.images.report(error))
-  } finally {
-    record.started.resolve(false)
-    record.stopped.resolve()
-  }
-}
-
-function stopAbortedAlias(
-  record: ThreadImageRecord,
-  terminated: Promise<void> | undefined,
-): Promise<unknown> {
-  return record.alias.stop({
-    idle: () => {},
-    terminate: async () => {
-      await terminated
-      if (!(await exitProof(record.workerImage)))
-        throw new Error(`thread ${record.tid}'s Worker exit is unproven`)
-    },
-    cleanup: () => {},
-  })
-}
-
-/**
- * Stop one thread image: revoke its attachments, end its Worker, and settle its alias once the
- * Worker's exit is proven. An unproven exit keeps the backing charged as debt.
- */
-function stopThreadImage(
-  host: ThreadLaunchHost,
-  main: RuntimeChild,
-  record: ThreadImageRecord,
-): Promise<void> {
-  record.stopping ??= stopThreadImageNow(host, main, record).finally(() => {
-    main.sharedGuest?.threads.delete(record.tid)
-    record.started.resolve(false)
-    record.stopped.resolve()
-  })
-  record.stopBegan.resolve()
-  return record.stopping
-}
-
-async function stopThreadImageNow(
-  host: ThreadLaunchHost,
-  main: RuntimeChild,
-  record: ThreadImageRecord,
-): Promise<void> {
-  const thread = { tid: record.tid }
-  // As main's stop does, an unstarted bootstrap is retired before any of its ports' peers close.
-  if (!record.revocation) await record.workerImage.settleBootstrap()
-  record.revocation ??= revokeThread(main, thread)
-  // The revoked owner attachment closed the image to new claims: what it counted is drained.
-  let retired = false
-  await record.revocation.then(
-    () => void (retired = true),
-    (error) => host.images.report(error),
-  )
-  const drain =
-    record.ownerImage === undefined
-      ? undefined
-      : host.images.processOwnerImageDrain(
-          record.ownerImage,
-          () => retired,
-          () => processRuns(main),
-        )
-  let proven = false
-  try {
-    await record.alias.stop({
-      idle: () => record.revocation!,
-      terminate: async () => {
-        // A thread that returned has no guest code left to unwind; one its process stops does.
-        const returned = record.workerImage.guestEnded
-        await record.workerImage.terminate(
-          returned || main.replacing === true,
-          undefined,
-          () => host.images.signalStop(main.context.pid),
-          drain,
-        )
-        if (record.ownerImage !== undefined)
-          host.images.processOwnerImageStopSettled(record.ownerImage)
-        proven = await exitProof(record.workerImage)
-        if (!proven) throw new Error(`thread ${record.tid}'s Worker exit is unproven`)
-        if (record.sibling) await host.filesystem.detachLane?.(record.sibling)
-      },
-      cleanup: () => {},
-    })
-  } finally {
-    main.attachments?.detach(thread, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
-    if (proven) host.pipeReturns.imageStopped(main.identity.rootPid, record)
-    else host.pipeReturns.imageUnproven(main.identity.rootPid, record)
-    record.output?.retire()
-    host.terminalOutputs.service(main.identity.rootPid)
-  }
-}
-
-function revokeThread(main: RuntimeChild, thread: AttachedThread): Promise<void> {
-  try {
-    return main.attachments?.revoke(thread) ?? Promise.resolve()
-  } catch {
-    // revoke records the joined settlement before rethrowing a synchronous refusal.
-    return main.attachments!.revoke(thread)
-  }
-}
-
-/** Whether the Worker's physical exit was proven; its `whenExited` settles once either way. */
-function exitProof(image: WorkerImage): Promise<boolean> {
-  const { observer } = image.detachExitObserver()
-  const { promise, resolve } = Promise.withResolvers<boolean>()
-  observer.whenExited(resolve)
-  return promise
 }
 
 /**
@@ -599,6 +546,10 @@ function threadAttachment(
         register: () => registerThreadOwner(host, main, record),
         retire: (key) => host.images.retireProcessOwnerImage(key),
         stopped: (key, proven) => host.images.processOwnerImageStopped(key, proven),
+        ended: (key) => {
+          host.images.processOwnerImageStopSettled(key)
+          host.images.notifyExecutionStopped(key)
+        },
       })
     default:
       throw new ProcessError(ProcessErrno.AGAIN, `no thread attachment ${name}`)
@@ -611,7 +562,7 @@ function creatorLane(main: RuntimeChild, key: number) {
   if (main.ownerImage === key && shared.mainAttachGeneration !== undefined)
     return { laneId: main.filesystem.laneId, generation: shared.mainAttachGeneration }
   for (const thread of shared.threads.values()) {
-    if (thread.ownerImage !== key || thread.stopping) continue
+    if (thread.ownerImage !== key || thread.worker.state !== ThreadWorkerState.RUNNING) continue
     const lane = thread.sibling
     if (lane?.attachGeneration !== undefined)
       return { laneId: lane.laneId, generation: lane.attachGeneration }
@@ -624,7 +575,7 @@ function siblingLane(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadI
   const filesystem = host.filesystem
   return {
     connect: () => {
-      if (!filesystem.connectSibling)
+      if (!filesystem.connectSibling || !filesystem.endLane)
         throw new ProcessError(ProcessErrno.AGAIN, "filesystem has no sibling lanes")
       const creator = creatorLane(main, record.creator)
       record.sibling = filesystem.connectSibling(
@@ -640,7 +591,9 @@ function siblingLane(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadI
       return main.replacing && revoked ? settleExecLane(main, revoked) : revoked
     },
     stopped: (proven: boolean) => {
-      if (!record.posted && proven && record.sibling) void filesystem.detachLane?.(record.sibling)
+      if (record.posted || !proven || !record.sibling) return
+      const settled = filesystem.endLane!(record.sibling).then((unmapped) => unmapped())
+      settled.catch(() => {}) // A kernel that can't answer reports that itself.
     },
   }
 }

@@ -6,8 +6,9 @@ import {
   runtimeInterpreterLaunchers,
   type CommandOwner,
 } from "./browser/command-owner.js"
+import { PageRuntimeOwner } from "./core/control/page-owner.js"
 import { programFsOwners } from "./programs/fs-owner.js"
-import type { WorkerSource } from "./browser/worker/source.js"
+import { RuntimeService, serviceWorkerSource, type WorkerSource } from "./browser/worker/source.js"
 import {
   createRuntimeTerminalShell,
   isRuntimeTerminal,
@@ -288,8 +289,6 @@ export interface Runtime {
   dispose(): Promise<void>
 }
 
-const ownerKey = Symbol.for("waffle.runtime.owner")
-const owners = globalThis as typeof globalThis & { [ownerKey]?: object }
 type PhysicalStop = () => void | Promise<void>
 
 function joinStop({
@@ -342,9 +341,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   const processOwnerWorker = options.workers?.processOwner
   const filesystemWorker = options.workers?.fs
   const opfsIo = options.workers?.opfsIo
-  if (owners[ownerKey] !== undefined) throw new Error("A live page runtime already owns this page")
-  const token: { display?: Promise<RuntimeDisplayOwner | undefined>; disposal?: Promise<void> } = {}
-  owners[ownerKey] = token
+  const owner = new PageRuntimeOwner()
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
   let reservations: RuntimeReservations
@@ -361,9 +358,15 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
     )
   } catch (error) {
-    if (owners[ownerKey] === token) delete owners[ownerKey]
+    owner.release()
     throw error
   }
+  const releaseConstruction = () => {
+    reservations.dispose()
+    restoreControlAllocator()
+    owner.release()
+  }
+  let startupStop: Promise<void> | FilesystemStartupStopError | undefined
   let filesystem: SharedFilesystem
   let identities: ProcessIdentityAllocator
   let registry: ExecutableRegistry | undefined
@@ -384,29 +387,24 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       options.onStartupStage,
       reservations,
       isEmbedderKernel(filesystemWorker),
+      undefined,
+      (result) => {
+        startupStop = result
+      },
     )
   } catch (error) {
-    // As in a failed disposal, Workers that did not stop keep the charges and this page's guard.
-    if (error instanceof FilesystemStartupStopError) throw error
-    reservations.dispose()
-    restoreControlAllocator()
-    if (owners[ownerKey] === token) delete owners[ownerKey]
+    // No instance escaped. The stop already requested by the constructor owns the proof.
+    if (startupStop instanceof FilesystemStartupStopError) owner.unavailable(startupStop)
+    else if (startupStop) void startupStop.then(releaseConstruction, () => owner.unavailable(error))
+    else releaseConstruction()
     throw error
   }
-  const releaseConstruction = () => {
-    reservations.dispose()
-    restoreControlAllocator()
-    if (owners[ownerKey] === token) delete owners[ownerKey]
-  }
-  const releaseOnceStopped = () => {
-    if (filesystem.stopped) releaseConstruction()
-  }
-  /** Release once the filesystem's whole disposal, not a caller's bounded wait on it, settles. */
-  const releaseOnceRetired = () => {
-    void filesystem
-      .retire()
-      .catch(() => {})
-      .then(releaseOnceStopped)
+  const releaseOnceRetired = (failure: unknown) => {
+    const settled = () => {
+      if (filesystem.stopped) releaseConstruction()
+      else owner.unavailable(failure)
+    }
+    void filesystem.retire().then(settled, settled)
   }
   /**
    * A construction failed after the filesystem started: stop its Workers and free this page, as a
@@ -417,12 +415,12 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     try {
       filesystem.abandon(failure)
     } catch (kept) {
-      releaseOnceRetired()
+      releaseOnceRetired(kept)
       throw kept
     }
     // A requested stop is not a proven one: an unproven kernel exit keeps the page until its proof.
     if (filesystem.stopped) releaseConstruction()
-    else releaseOnceRetired()
+    else releaseOnceRetired(failure)
     throw failure
   }
   /** A construction step after the filesystem started; see `abandonConstruction`. */
@@ -606,7 +604,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   }
   const finishDisposal = (prepared: Promise<() => Promise<void>>, retry: boolean) => {
     const { promise, resolve, reject } = Promise.withResolvers<void>()
-    disposal = token.disposal = promise
+    disposal = owner.disposal = promise
     void prepared
       .then(
         (finish) => finish(),
@@ -621,6 +619,8 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           resolve()
         },
         (error: unknown) => {
+          // The full attempt settled. A possible future retry is not pending work.
+          owner.unavailable(error)
           if (host?.ownerStopFailure || filesystem.kernelStopFailure) disposal = undefined
           else disposalPreparation = undefined
           reject(error)
@@ -651,7 +651,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           revokeLane: (identity) => filesystem.revokeLane(identity),
           retirePredecessor: (identity, successor, cancelled) =>
             filesystem.retirePredecessor(identity, successor, cancelled),
-          detachLane: (sibling) => filesystem.detachLane(sibling),
+          endLane: (lane) => filesystem.endLane(lane),
           revoke: (identity) => filesystem.revoke(identity),
           reap: (identity) => filesystem.reapProcess(identity),
           quiesce: (identity) => filesystem.quiesce(identity),
@@ -687,6 +687,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
         onProcessAdmission: options.onProcessAdmission,
         observeOperations,
         notificationWorker: options.workers?.notification,
+        preview1Worker: () => serviceWorkerSource(RuntimeService.Preview1, preview1Worker),
         processOwnerWorker,
         memoryGroups: options.memoryGroups,
         assertProgramsCoherent: () => programCollection.assertCoherent(),
@@ -918,7 +919,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
         displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
         return displayOwner
       })
-      token.display = ownedDisplay
+      owner.display = ownedDisplay
       displayActivation ??= ownedDisplay.then((owner) => {
         assertLive()
         if (!owner) throw new Error("Runtime is disposed")
@@ -1056,7 +1057,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           restoreControlAllocator()
           adapters.clear()
           bindings.clear()
-          if (owners[ownerKey] === token) delete owners[ownerKey]
+          owner.release()
           throwFailures(failures.concat(stopErrors))
         }
       })

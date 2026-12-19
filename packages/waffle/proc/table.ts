@@ -1,5 +1,6 @@
 import type { ProcessObservationSource } from "./observation.js"
 import type { KeptDownloads } from "./supervisor/kept-downloads.js"
+import type { KeptImages, PreloadedProgram } from "./supervisor/kept-images.js"
 import type { SpawnFinalizer } from "./supervisor/spawn-finalizer.js"
 import type { ExecutableLeaseHandle, ResolvedExecutable } from "./registry.js"
 import type { ControlCells } from "./control.js"
@@ -106,6 +107,8 @@ export interface ProcessRecord {
   replacement?: ProcessReplacement
   /** Made by the first exec that is withdrawn while it waits for its program. */
   keptDownloads?: KeptDownloads
+  /** Made by the first exec that is withdrawn while its new program's Worker starts. */
+  keptImages?: KeptImages
   replacementCleanup?: Promise<void>
   /** The image one exec is staging to replace, until that exec begins or rolls back. */
   staging?: ProcessImage
@@ -173,6 +176,8 @@ export interface ProcessReplacement {
   /** The calling thread's CPU time, which the seal leaves to the new program. */
   readonly threadCpuMicros: number
   releaseImage?: () => Promise<void> | void
+  /** Holds the new program's memory until that program's image takes it over. */
+  preloaded?: PreloadedProgram
   admission?: ReplacementAdmission
   readonly image: ProcessImage
   request: Readonly<SpawnRequest>

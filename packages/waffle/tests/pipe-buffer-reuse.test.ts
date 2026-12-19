@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { PipeReturns, inheritedPipes } from "../browser/process-broker/pipes/returns.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { createSharedControlAllocator, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
+import { PipeControl, PipeMode } from "../proc/pipe/control.js"
 import { OwnPipeBuffers, type OwnPipeBuffersOptions } from "../proc/pipe/own-buffers.js"
 import { BUFFER_USE_AT, returnPipeBuffer, wantPipeBuffer } from "../proc/pipe/reuse.js"
 import {
@@ -136,6 +137,21 @@ describe("a program uses the buffer of a pipe it closed again", () => {
     expect(control(buffer)).toEqual(control(newPipeBuffer(LIMITS)))
   })
 
+  test("a reused pipe does not pay for the epoll watch of the old one", () => {
+    const page = program()
+    const old = page.open()
+    const mode = () => Atomics.load(new Int32Array(old.handle.buffer), PipeControl.MODE)
+    new SharedPipe(old.handle).epollState(RIGHT_FD_READ)
+    expect(mode()).toBe(PipeMode.WATCHED)
+    page.close(old)
+    page.ownerAnswers()
+    const next = page.open()
+    expect(next.handle.buffer).toBe(old.handle.buffer)
+    expect(mode()).toBe(0)
+    new SharedPipe(next.handle).epollState(RIGHT_FD_READ)
+    expect(mode()).toBe(PipeMode.WATCHED)
+  })
+
   test("pipes closed unread leave no page taken and none shared by two writers", () => {
     const limits = { capacity: 65_536, maxWriters: 4, maxReaders: 4 }
     const half = limits.capacity / 2
@@ -207,6 +223,9 @@ describe("a program uses the buffer of a pipe it closed again", () => {
       expect(end.tryWrite([bytes("x")])).toBe(-PipeErrno.BADF)
       expect(end.readiness()).toMatchObject({ writable: false, hangup: true })
     }
+    for (const end of [old.reader, child, old.writer, childWriter])
+      expect(end.unreadBytes()).toBe(-PipeErrno.BADF)
+    expect([next.reader.unreadBytes(), next.writer.unreadBytes()]).toEqual([3, 3])
     for (const end of [child, childWriter, old.reader, old.writer]) end.close()
     expect(next.reader.live && next.writer.live).toBe(true)
     expect(next.reader.handle().lifetime).toBe(old.reader.handle().lifetime)

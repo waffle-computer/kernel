@@ -63,7 +63,7 @@ export function execSeal(
       root.pendingSignals?.threadPending(key),
       threadCpuMicros,
     )
-    if (image.threadSignals) dropMainSignals(root, image.handle)
+    if (image.threadSignals) adoptExecSignals(root, image.handle, key)
     spawns?.seal(threads, pid, generation)
     return { type, id, ok: true }
   } catch (error) {
@@ -71,9 +71,9 @@ export function execSeal(
   }
 }
 
-function dropMainSignals(root: OwnerRoot, handle: DirectoryHandle): void {
+function adoptExecSignals(root: OwnerRoot, handle: DirectoryHandle, key: number): void {
   const row = directoryState({ directory: root.directory, pid: handle.pid, slot: handle.slot })
-  root.pendingSignals?.dropMain(row)
+  root.pendingSignals?.adoptExecThread(row, key)
 }
 
 export function execCommit(

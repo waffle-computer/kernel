@@ -24,14 +24,15 @@ such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/ru
 codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
 `runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
-| Error                                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                                                                                                                                                                                 |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                                                                                                                                                                             |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The browser refused to open the workspace's OPFS directories with `InvalidStateError`. Chromium does this for the whole site after its data was cleared while a page was opening or creating files. `detail` names the path and carries the browser's error. Retrying does not help: clear the site's data again, which an app can do with a `Clear-Site-Data: "storage"` response from its server, and reload. |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                                                                                                                                                                                            |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                                                                                                                                                                                |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                                                                                                                                                                                           |
+| Error                                             | Meaning                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                    |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
+| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                               |
+| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                            |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
 
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
@@ -155,7 +156,47 @@ An `unmount()` whose own commit fails leaves the volume mounted, so `dispose()` 
 one. To learn of a failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. That
 covers detached volumes too. Called while the last close is still saving one, it waits for that
 commit. If the last close of a volume lost writes, the syncs that run meanwhile fail, or else the
-next one does, once, whatever the close itself reported.
+next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
+that already failed with the same cause does not count, so you can hear of one failure twice.
+
+### Start another runtime on the same page
+
+A call to `dispose()` can reject while a Worker is still stopping. A final sync error can also
+reject the call after the Worker has stopped. Keep the error for reporting whether the save
+succeeded. To decide whether to start again, read `runtimeAvailability()` from
+`@waffle-os/runtime`. It also works when `createRuntime()` threw before returning a runtime.
+
+- `RuntimeAvailabilityState.Free` means the page has no owner. Only `createRuntime()` claims it.
+- `RuntimeAvailabilityState.Held` covers a running runtime, startup and unfinished cleanup.
+  Start disposal before waiting for your own runtime. Await `snapshot.changed(signal)` and read
+  `runtimeAvailability()` again. Another owner may have claimed the page.
+- `RuntimeAvailabilityState.Unavailable` means cleanup failed and the page remains occupied.
+  `snapshot.error` holds the failure. End the start attempt.
+
+Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot before disposal
+to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
+Aborting either wait rejects it with the signal's reason and leaves shutdown running.
+
+## Diskfs capacity
+
+On a persistent workspace, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` report the whole Diskfs
+volume in 4 KiB blocks. A bind mount of a subdirectory reports the same counts and device number.
+Check `ST_RDONLY` on the mount you use. A read-only bind can show room for growth even though
+writes through it fail with `EROFS`.
+
+- `f_blocks` is the configured capacity, 2 GiB by default. File data and filesystem records share
+  it. The two superblock slots and the separate OPFS reserve file sit outside this budget.
+- `f_bfree` counts unused capacity and reusable blocks. Pending writes already take space.
+  Blocks set aside for metadata stay in use. Deleted data can still belong to an open file, an
+  older revision or a recovery root. Space returns when the allocator can reuse it.
+- `f_bavail` is how many of those blocks ordinary growth can use while leaving room for commits,
+  recovery and operations such as deletes. A write can need extra blocks to update file records.
+  A volume opened directly for reading skips crash recovery and counts the allocations on disk
+  with the recovery work known to that view.
+
+Reading the counts does not save changes or check the browser's storage quota. Even with room
+left in the volume, a write or sync can fail with `ENOSPC`. A retryable quota or I/O error leaves
+pending writes charged and does not by itself set `f_bavail` to zero or make the mount read-only.
 
 ## When storage is full
 
@@ -182,12 +223,43 @@ ones in an extent file; places with waiting data after them still count. Deletin
 last therefore helps at once.
 
 Deleting a saved file frees its space only after a commit without it, about a second after the last
-commit, and not while other writes wait to be saved: the next commit has to fit those too. If it does
-not, delete the unsaved files written last, or free space elsewhere on the site.
+commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
+therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
+commit that finds no room may use it in two cases:
 
-Renaming a saved file, `chmod` and setting times rewrite the volume's own records, and the new copies
-add to what the next commit has to fit. After such changes to many files it can stay too large even
-with every unsaved file deleted, until space is freed elsewhere on the site.
+- The volume then holds no more than before: what was deleted or cut short since the last commit is
+  at least as much as what was written.
+- After freeing everything that was deleted, also in earlier sessions, the volume and the site have
+  room for a whole reserve again.
+
+On a full site, delete at least as much saved data as is waiting for a sync. Allow some extra space
+for the volume's own records. The next sync can then save both changes if the waiting data and
+those records fit in the reserve and the free space together. If more is waiting, delete some of
+that data too, or free space elsewhere on the site. The records take under half a megabyte on a
+small volume and up to 6 MiB on a full 2 GiB volume with many small gaps.
+
+The volume collects the deleted blocks and refills the reserve. Small commits can share a
+collection while there is still room for the next delete. If the page closes between a large
+commit and its collection, the next session checks for room before the first write. Opening the
+volume itself does not wait for this collection.
+
+The price is that new writes reach the limit up to 16 MiB earlier. Once the site has no more room,
+a commit that adds data has to leave 16 MiB in the reserve and in free blocks inside the extent
+files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
+a delete, unless those records grow.
+
+A snapshot of a file larger than 256 bytes keeps the whole file data tree and the blocks waiting
+to be saved when it opened. Even a delete of another file in that tree cannot free its blocks until
+the snapshot closes. On the first shortage after reopening a volume, Waffle checks the extent file
+lengths. Blocks a snapshot held only in memory never count as free space on disk.
+
+The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
+counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new
+room, or about a second after another one, and keeps it between sessions. On a site with less room
+it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. If
+the file cannot be opened, the volume saves without a reserve and asks again in the same way. A
+delete that empties no whole extent file makes room inside the volume but gives none back to the
+site, so after many small ones the reserve can stay smaller.
 
 Nothing limits how much a program can write before the first commit is refused: one that never
 pauses postpones the background commit, and its writes wait in memory.
@@ -196,6 +268,14 @@ A failure while the commit itself is being made final is different: a flush that
 Worker that stopped, or storage the browser took away. The kernel cannot tell then what reached the
 disk, so it does not try again. Reads return the last saved data, and every later write and sync on
 the volume fails until it is mounted again.
+
+Each volume has its own 2 GiB limit, including filesystem records. Waffle keeps up to 1 MiB
+within that limit for deletes, overwrites and changes to file attributes. This space comes out of
+the volume's block budget and takes no extra site quota.
+
+If a write still fails with `ENOSPC` after a collection, repeating it skips the scan of the
+volume's trees. Waffle checks again for a smaller write, when deletes or shorter files free
+space, when a snapshot releases blocks, or after a delay based on the cost of the last scan.
 
 ## Park a hidden page
 
@@ -316,6 +396,11 @@ what it created before it rejects. Every page passes the same workspace name to 
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views.                 |
 | `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                                              |
 | `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                                       |
+
+While `role` is `"starting"`, `wait: "retirement"` means this page is waiting for a previous
+runtime to release it. Presence calls `start` only once the page is free. If cleanup leaves
+the page unavailable, presence ends with the error. Hiding the page, following another leader
+or leaving cancels the wait.
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's
@@ -439,21 +524,22 @@ engine. Tests clear the site under open pages in all three engines with a `Clear
 header, and in Chromium also the way the developer tools do. Nothing automates the clearing dialogs
 of Firefox and Safari, so those are untested.
 
-After Chromium clears every storage type, a create, a sync handle open or a removal through a
-handle from before the clear fails with `NotFoundError`, and it also breaks OPFS for the whole
-site: every directory create after it waits about 12 seconds and then fails with
-`InvalidStateError`. Reloading or removing the files does not end that. Clearing the site's data once
-more does, in any of the ways above, and so does restarting the browser. The volume therefore checks its storage before each of these
-calls, including each retry while it waits for a file another handle holds, and the open waiting
-for `meta` stops once `meta` is gone. `workspaces.remove` and `eraseCorrupt`, while they wait for a
-volume's files, look its directory up again from a fresh OPFS root before each retry, and a volume
-the clear took counts as removed. A workspace catalog operation that waits for a held catalog
-slot stops the same way once the slot is gone and rejects with `OWNER_LOST`, and
-`STORAGE_RESTART_REQUIRED` from the catalog reaches `workspaces` calls unchanged. Only a page whose
-own code keeps such a handle across the clear, or a clear that lands between a check and its call,
-can still break the site. With a page that created, wrote and removed files without a pause, 16 of 60
-clears did. A runtime that opens in a broken site fails with `VfsError` code
-`STORAGE_RESTART_REQUIRED`.
+After Chromium clears every storage type, a create, sync handle open or removal through an old
+handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidStateError` even
+after a reload. A volume checks its storage before these calls and before each retry while waiting
+for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
+and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
+If a catalog slot disappears while a writer waits for it, the write fails with `OWNER_LOST`.
+
+In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
+sync handle can delete files saved **after** the clear. A clear can overtake an operation already
+in progress. Close the site's tabs before clearing data.
+
+When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
+listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
+workspace catalog. If the root changed or Waffle cannot compare the handles, retry the open from
+a fresh page. A second clear can repair the browser's storage but erases new work too.
+See [troubleshooting](troubleshooting.md#vfserror-with-code-storage_restart_required).
 
 Firefox does not finish a clear while a Worker of the site waits for a file to open, and that open
 never returns. Until the Worker stops, pages cannot reach the site's OPFS. A check that finds the

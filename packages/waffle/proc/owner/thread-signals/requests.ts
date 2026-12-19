@@ -13,6 +13,7 @@ import {
   isCatchableSignal,
   isJobControlSignal,
   QueuedValueAction,
+  lowestSignal,
   signalBit,
   stopsByDefault,
   wakeParkWord,
@@ -39,7 +40,6 @@ import {
   deliverableThreadSignal,
   deliverThreadSignals,
   ignoredAtSend,
-  lowestSignal,
   type SignalTarget,
   threadPendingSignals,
   type ThreadDelivery,
@@ -65,7 +65,7 @@ import {
   ThreadOwnerRequestKind,
   type ThreadSignalWaitClaim,
 } from "../thread-codec.ts"
-import { SiCode } from "../timer-codec.js"
+import type { ClaimedQueuedValue, SelfSendCode } from "../timer-codec.js"
 import type { PendingSignals } from "./store.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
@@ -104,14 +104,16 @@ function withPid(pids: readonly number[], pid: number): number[] {
 /**
  * Guest `thread_kill(local, sig)`: `tgkill` within the caller's process, in one owner turn. The
  * target is looked up as `thread_id_of` looks it up (`SRCH`); `sig` 0 only probes it. A process
- * that selected exit or sealed an exec takes nothing. To the main image it is process delivery to
- * the caller's own row, and `SIGKILL` and `SIGSTOP` act process-wide wherever they are sent. Any
- * other signal follows Linux's order on the target secondary (`sendToThread`).
+ * that selected its exit takes nothing, and an image of a sealed exec is refused (`SRCH`). To the
+ * main image it is process delivery to the caller's own row, and `SIGKILL` and `SIGSTOP` act
+ * process-wide wherever they are sent. Any other signal follows Linux's order on the target
+ * secondary (`sendToThread`).
  */
 export function serveThreadKill(
   image: OwnerImage,
   selector: number,
   signal: number,
+  code: SelfSendCode,
 ): GuestSignalOutcome {
   const sig = signal === 0 ? 0 : checkedSignalNumber(signal)
   if (selector < MAIN_THREAD_ID || selector >= THREAD_ID_LIMIT)
@@ -123,13 +125,14 @@ export function serveThreadKill(
   if (readArbiter(row.signals.arbiter).kind !== ArbiterState.RUNNING) return sweptOnly(preSwept)
   const target = threads.signalTarget(image, selector)
   if (sig === 0) return sweptOnly(preSwept)
-  if (!isCatchableSignal(sig)) return deliverToCallerRow(image, row, sig, preSwept)
+  const sent = { code, pid: row.processIdentity.pid, uid: image.caller.uid, value: 0 }
+  if (!isCatchableSignal(sig)) return deliverToCallerRow(image, row, sig, sent, preSwept)
   if (target.tid === MAIN_THREAD_ID && isJobControlSignal(sig))
-    return sendJobControlToMain(image, row, target, sig, preSwept)
-  if (target.tid === MAIN_THREAD_ID) return deliverToCallerRow(image, row, sig, preSwept)
+    return sendJobControlToMain(image, row, target, sig, sent, preSwept)
+  if (target.tid === MAIN_THREAD_ID) return deliverToCallerRow(image, row, sig, sent, preSwept)
   // A member's thread has no mask of its own and blocks every catchable signal for good.
   if (!isSignalThread(target)) return sweptOnly(preSwept)
-  return sendToThread(image, row, target, sig, preSwept)
+  return sendToThread(image, row, target, sig, sent, preSwept)
 }
 
 /**
@@ -144,6 +147,7 @@ function sendToThread(
   row: DirectoryProcess,
   target: SignalThread,
   signal: number,
+  sent: ClaimedQueuedValue,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
   const root = image.root
@@ -153,10 +157,8 @@ function sendToThread(
   const protectedInit = isProtectedInit(root, logicalPid)
   const members = directoryLogicalMembers(root.directory, logicalPid)
   if (stopsByDefault(signal)) discardLogicalPending(root, [Signal.SIGCONT], members)
-  if (!ignoredAtSend(target.signals, cells, signal, protectedInit)) {
-    const sent = { code: SiCode.SI_TKILL, pid: logicalPid, uid: image.caller.uid, value: 0 }
+  if (!ignoredAtSend(target.signals, cells, signal, protectedInit))
     store.addThread(target.key, signal, sent)
-  }
   const delivery = deliverThreadSignals(store, target, cells, protectedInit)
   const caught = deliverableThreadSignal(store, target, signal)
   // A blocked signal stays pending: a `sigtimedwait` on the thread takes it.
@@ -170,7 +172,7 @@ function sendToThread(
 /**
  * A job-control signal sent to the main image. Linux applies the send-time effects to the
  * whole process, as `sendToThread` does, then keeps the signal in the main thread's own set. A
- * caught or blocked one is queued with `tgkill`'s siginfo, which keeps it the main image's; any
+ * caught or blocked one is queued there with its siginfo, and no secondary takes it; any
  * other takes the process's job-control path, where its default stops or continues the process.
  */
 function sendJobControlToMain(
@@ -178,14 +180,16 @@ function sendJobControlToMain(
   row: DirectoryProcess,
   main: ThreadImage,
   signal: number,
+  sent: ClaimedQueuedValue,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
   const root = image.root
   const logicalPid = row.processIdentity.pid
   const members = directoryLogicalMembers(root.directory, logicalPid)
   if (stopsByDefault(signal)) discardLogicalPending(root, [Signal.SIGCONT], members)
-  const action = queueJobControlForMain(image, row, signal)
-  if (action === QueuedValueAction.REFUSED) return deliverToCallerRow(image, row, signal, preSwept)
+  const action = queueJobControlForMain(image, row, signal, sent)
+  if (action === QueuedValueAction.REFUSED)
+    return deliverToCallerRow(image, row, signal, sent, preSwept)
   if (signal === Signal.SIGCONT) {
     const handled = action === QueuedValueAction.HANDLED ? main.key : undefined
     continueForThread(root, logicalPid, members, handled)

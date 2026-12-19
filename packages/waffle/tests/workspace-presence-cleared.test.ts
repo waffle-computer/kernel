@@ -17,6 +17,7 @@ import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 import { collect } from "./fixtures/mirror-views.js"
 import {
+  follows,
   followsIntact,
   leads,
   type PageLocks,
@@ -324,6 +325,49 @@ test("a waiting page that is hidden and shown does not give the old page up soon
   expect(next.presence.state).toEqual({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
   expect(next.probes).toBeLessThanOrEqual(asked + 1)
   expect(starts(next)).toBe(0)
+})
+
+async function pendingCheck() {
+  const origin = world()
+  const old = origin.open("old")
+  const check = Promise.withResolvers<void>()
+  old.beforeCheck = check.promise
+  await leads(old)
+  const follower = origin.open("follower", { probeWindowMs: 600_000 })
+  await follows(follower, old)
+  expect(follower.presence.state.wait).toBeUndefined()
+  expect(old.said(PresenceMessageKind.Intact)).toBe(0)
+  return { origin, old, follower, check }
+}
+
+test("a follower can start if the clear keeps the locks and beats the first check", async () => {
+  const { origin, old, follower, check } = await pendingCheck()
+  origin.clearKeepingLocks()
+  origin.led = false
+  check.resolve()
+  await outdated(old)
+  await leads(follower)
+  expect(follower.lifecycle.outdated).toBe(false)
+  expect(starts(follower)).toBe(1)
+})
+
+test("a follower that received intact from its leader ends without starting after a clear", async () => {
+  const { origin, old, follower, check } = await pendingCheck()
+  origin.channels.hold(follower)
+  check.resolve()
+  await until(() => old.said(PresenceMessageKind.Intact) > 0, "the leader confirms its storage")
+  expect(follower.inbox.followsIntact(follower.presence.state)).toBe(false)
+  origin.channels.release(follower)
+  await followsIntact(follower, old)
+  expect(follower.inbox.followsIntact({ ...follower.presence.state, leaderId: "other" })).toBe(
+    false,
+  )
+  origin.clearKeepingLocks()
+  origin.led = false
+  old.page.emit(PageSignal.Focused)
+  await outdated(old)
+  await outdated(follower)
+  expect(starts(follower)).toBe(0)
 })
 
 /** The clears that leave old and new pages with the same locks. */
@@ -656,7 +700,8 @@ test("a parked page shown to a leader of another version asks it once", async ()
   await hearsAll(origin, parked)
   expect(parked.probes).toBe(asked + 1)
   reattach.resolve()
-  await followsIntact(parked, leader)
+  await follows(parked, leader)
+  expect(parked.presence.state.wait).toBe(PresenceWait.OtherVersion)
 })
 
 test("a leader parked before the clear comes back to nothing, and ends", async () => {

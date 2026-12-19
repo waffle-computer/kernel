@@ -1,4 +1,5 @@
 import { createRuntime, type Runtime, type RuntimeOptions } from "../../runtime.js"
+import { runtimeAvailability, RuntimeAvailabilityState } from "../../index.js"
 import { BrowserProcessBroker } from "../../browser/process-broker.js"
 import { inProcessOwner } from "../owner-page-helpers.js"
 import { startApp } from "./app-launch.js"
@@ -186,6 +187,7 @@ async function exercise(mode: string, failure: unknown, events: string[]) {
   if (mode === "host") siblingStop.resolve()
   await stopStarted.promise
   const retainedWhilePending =
+    runtimeAvailability().state === RuntimeAvailabilityState.Held &&
     !events.includes("filesystem:stop") &&
     Reflect.get(globalThis, Symbol.for("waffle.runtime.owner")) === token
   if (mode === "multiple") siblingStop.reject(siblingFailure)
@@ -195,6 +197,12 @@ async function exercise(mode: string, failure: unknown, events: string[]) {
   else if (mode !== "sync") originalStop.reject(failure)
   const settled = await result
   const repeated = await observe(runtime.dispose())
+  const outcome = runtimeAvailability()
+  const observedOutcome =
+    settled.status === "fulfilled"
+      ? outcome.state === RuntimeAvailabilityState.Free
+      : outcome.state === RuntimeAvailabilityState.Unavailable &&
+        Object.is(outcome.error, settled.reason)
   let guardHeld = false
   let next: Runtime | undefined
   try {
@@ -218,6 +226,7 @@ async function exercise(mode: string, failure: unknown, events: string[]) {
       Object.is(settled.reason, repeated.reason),
     sameDisposal: runtime.dispose() === disposal,
     retainedWhilePending,
+    observedOutcome,
     guardHeld,
     sameToken,
     events,

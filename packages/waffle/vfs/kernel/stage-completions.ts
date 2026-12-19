@@ -36,7 +36,7 @@ export class StageCompletions {
 
   start(req: StageContextRequest): Promise<StageContextResult | PendingStage> {
     const ack = Promise.withResolvers<StageContextResult | PendingStage>()
-    // Only a resolved FIFO hands the rest of the action loop to the record. Ordinary opens
+    // A resolved FIFO or a pending file hands the rest of the action loop to the record. Ordinary opens
     // finish in this turn. No FIFO allocation or reservation precedes the handoff.
     const task: Promise<StageContextResult> = this.table.stageContext(req, (child, parent) => {
       if (this.closed || !child.alive || !parent.alive) throw stageGone()

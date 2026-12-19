@@ -4,7 +4,12 @@ import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_RESERVE,
+  DISKFS_OPFS_ROOT,
+  findStorageRoot,
+} from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -36,14 +41,22 @@ import {
   type StorageAllocationHooks,
 } from "./storage-allocation.js"
 import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
-import { clearAtEveryLookup } from "./storage-cleared-lookup.js"
+import {
+  breakSite,
+  clearAtEveryLookup,
+  clearBeforeCleanup,
+  clearDuringDiagnosis,
+  clearUnderNewPage,
+} from "./storage-cleared-lookup.js"
 import {
   clearWhileExtentReclaimWaits,
   clearWhileVolumeRemovalWaits,
 } from "./storage-cleared-removal.js"
 import { startGuestWriter } from "./storage-guest-writer.js"
-import { clearSiteData } from "./storage-runner-request.js"
+import { clearAll, clearSiteData } from "./storage-runner-request.js"
 import { firstMessage, holdOpfsFile } from "./storage-sync-hold.js"
+
+export { saveWorkspace } from "./storage-cleared-lookup.js"
 
 /** One browser storage case. `run()` owns every workspace it allocates. */
 export interface BrowserStorageTest {
@@ -54,6 +67,8 @@ export interface BrowserStorageTest {
 }
 
 interface WorkspaceCase {
+  /** Requires the runner to clear all site data under an open page. */
+  readonly requiresClear?: boolean
   readonly label: string
   /** Number of independent workspaces the case opens, suffixed `-0`, `-1`, ... */
   readonly workspaces: number
@@ -211,13 +226,15 @@ function expectUnsupported(message: string): (error: unknown) => void {
   }
 }
 
-/** Bytes a closed OPFS diskfs volume occupies across its files. */
+/** Bytes a closed OPFS diskfs volume occupies across its files, without the room it holds back. */
 async function physicalBytes(workspace: string): Promise<number> {
   const dir = await opfsVolumeDirectory(workspace)
   if (!dir) throw new Error(`No OPFS volume for ${workspace}`)
   let total = 0
   for await (const { kind, name } of listed(dir)) {
-    if (kind === "file") total += (await (await dir.getFileHandle(name)).getFile()).size
+    if (kind === "file" && name !== DISKFS_OPFS_RESERVE) {
+      total += (await (await dir.getFileHandle(name)).getFile()).size
+    }
   }
   return total
 }
@@ -915,6 +932,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
       "clearing all site data under a live runtime is storage-lost and leaves the site's OPFS working",
     workspaces: 1,
     profileOnDisk: true,
+    requiresClear: true,
     run: clearAllUnderLiveRuntime,
   },
   {
@@ -922,6 +940,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
       "a create through a handle from before clearing all site data is STORAGE_RESTART_REQUIRED",
     workspaces: 1,
     profileOnDisk: true,
+    requiresClear: true,
     run: staleCreateAfterClearAll,
   },
   {
@@ -941,7 +960,29 @@ const workspaceCases: readonly WorkspaceCase[] = [
     label: "clearing all site data before a lookup of the storage root leaves OPFS working",
     workspaces: 1,
     profileOnDisk: true,
+    requiresClear: true,
     run: (_open, _physical, workspace) => clearAtEveryLookup(workspace(0)),
+  },
+  {
+    label: "a clear that a new page followed asks for no second clear",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearUnderNewPage(workspace(0)),
+  },
+  {
+    label: "candidate cleanup after a clear preserves a new page's files and storage root",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearBeforeCleanup(workspace(0)),
+  },
+  {
+    label: "a second clear during diagnosis preserves the new page's files and storage root",
+    workspaces: 1,
+    profileOnDisk: true,
+    requiresClear: true,
+    run: (_open, _physical, workspace) => clearDuringDiagnosis(workspace(0)),
   },
 ]
 
@@ -1131,7 +1172,7 @@ async function clearAllUnderLiveRuntime(open: OpenWorkspace): Promise<void> {
   await filesystem.sync()
   const lost = Promise.withResolvers<OwnerLoss>()
   filesystem.onOwnershipLost = (loss) => lost.resolve(loss)
-  if (!(await clearSiteData(ClearStorageTypes.All))) return
+  await clearAll()
   const bytes = new Uint8Array(CLEARED_WRITE_BYTES).fill(1)
   for (let file = 0; file < CLEARED_WRITES; file++) {
     await filesystem.writeFile(`/after-${file}.bin`, bytes).catch(() => {})
@@ -1169,16 +1210,7 @@ async function staleCreateAfterClearAll(
   _physical: (index: number) => Promise<number>,
   workspace: (index: number) => string,
 ): Promise<void> {
-  const disks = await (
-    await navigator.storage.getDirectory()
-  ).getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
-  const stale = await disks.getDirectoryHandle(workspace(0), { create: true })
-  if (!(await clearSiteData(ClearStorageTypes.All))) return
-  const probe = await stale.getFileHandle("probe", { create: true }).then(
-    () => "created",
-    (error: unknown) => (error instanceof DOMException ? error.name : String(error)),
-  )
-  check(probe === "NotFoundError", `A create into cleared storage gave ${probe}`)
+  await breakSite(workspace(0))
 
   const error: unknown = await open(0).catch((reason: unknown) => reason)
   check(
@@ -1188,7 +1220,7 @@ async function staleCreateAfterClearAll(
     `Expected STORAGE_RESTART_REQUIRED with the browser's InvalidStateError, got ${String(error)}`,
   )
 
-  if (!(await clearSiteData(ClearStorageTypes.All))) throw new Error("The second clear did not run")
+  await clearAll()
   const created = await createDisksRoot()
   check(created === "created", `The site's OPFS stayed broken after a second clear: ${created}`)
 }
@@ -1247,9 +1279,11 @@ export function listStorageTests(opfs: readonly BrowserStorageTest[]): ListedTes
 export function opfsStorageTests(
   filesystemWorkerURL?: string | URL,
   allocation?: StorageAllocationHooks,
+  canClear = false,
 ): BrowserStorageTest[] {
   if (filesystemWorkerURL === undefined) return []
-  return workspaceCases.map(({ label, workspaces, profileOnDisk, run }) => ({
+  const cases = workspaceCases.filter((test) => canClear || !test.requiresClear)
+  return cases.map(({ label, workspaces, profileOnDisk, run }) => ({
     label: `OPFS ${label}`,
     profileOnDisk: profileOnDisk === true,
     async run() {

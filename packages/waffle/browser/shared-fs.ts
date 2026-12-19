@@ -85,6 +85,7 @@ import {
   type SyncResult,
   type VolumeId,
   StorageBackend,
+  type PendingHandler,
 } from "../vfs/types.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
@@ -317,7 +318,8 @@ export class SharedFilesystem {
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
-   * persistent OPFS root loads on its first use.
+   * persistent OPFS root loads on its first use. If construction throws before returning an
+   * instance, `observeStartupStop` reports the whole cleanup or its terminal synchronous failure.
    */
   constructor(
     options: SharedFilesystemOptions = {},
@@ -325,6 +327,9 @@ export class SharedFilesystem {
     reservations?: RuntimeReservations,
     embedderKernel = false,
     lifecycle?: Pick<PageLifecycle, "watch">,
+    private readonly observeStartupStop?: (
+      result: Promise<void> | FilesystemStartupStopError,
+    ) => void,
   ) {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
@@ -409,7 +414,7 @@ export class SharedFilesystem {
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.opfsIo = opfsIo
@@ -418,7 +423,7 @@ export class SharedFilesystem {
       worker = createModuleWorker(serviceWorkerSource(RuntimeService.Filesystem, workerSource))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.kernelWorker = worker
@@ -537,7 +542,8 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs) this.watchLifecycle(ownership?.park, lifecycle)
+    if (rootIsDiskfs)
+      this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -579,12 +585,36 @@ export class SharedFilesystem {
       return step()
     } catch (error) {
       abort?.()
-      stopAfterFailure(error, () => this.stopWorkers())
+      const observe = this.observeStartupStop
+      stopAfterFailure(
+        error,
+        () => this.stopWorkers(),
+        observe && this.readyPromise !== undefined
+          ? (stop) => observe(this.joinStartupStop(stop))
+          : observe,
+      )
       // Construction throws with no instance left to retire; report an unproven stop directly.
       if (!this.kernelStopped)
         throw new FilesystemStartupStopError(error, new Error("Kernel Worker exit is unproven"))
       throw error
     }
+  }
+
+  /**
+   * Once the readiness handlers are installed, a refused init can still retry a throwing stop
+   * through failStartup. Join that attempt without requesting another stop or bounding its proof.
+   */
+  private joinStartupStop(stop: Promise<void> | FilesystemStartupStopError): Promise<void> {
+    const attempt = stop instanceof FilesystemStartupStopError ? Promise.reject(stop) : stop
+    return attempt.catch(async (failure: unknown) => {
+      if (this.kernelStopFailed) await this.readyPromise.catch(() => {})
+      // An ownership abort can have taken over cleanup before the init reply.
+      if (this.disposal) await this.disposal.catch(() => {})
+      if (this.kernelStopped) return
+      const retry = this.opfsStopAttempt ?? this.kernelExit
+      if (retry) return retry
+      throw failure
+    })
   }
 
   /** An aborted startup disposes the filesystem, cancelling a waiting workspace lock. */
@@ -1079,17 +1109,27 @@ export class SharedFilesystem {
     )
   }
 
-  /** Only a physical stop can release this image's pin, even when it is the former main. */
+  /** The image's Worker is gone: its lane, pin and bytes return, even when it is the former main. */
   detachLane(identity: VfsIdentity): Promise<void> {
-    const lane = this.siblingLanes.forget(identity) ?? identity
-    wakeVfsLaneLost(lane, this.parks.viewFor(lane.laneId))
-    const detach = this.track(this.host.detachGuestLane(lane.laneId, { releasePin: true }))
-    const settled = detach.then(() => {
-      if (!this.lanes.delete(lane.laneId)) this.charges.unpin(lane.contextKey, lane.laneId, true)
-      this.parks.releaseForLane(lane.laneId)
-    })
+    const settled = this.endLane(identity).then((unmapped) => unmapped())
     void settled.catch(() => {})
     return settled
+  }
+
+  /**
+   * The lane's thread ended, so the kernel lets go of the lane and its pin. Its Worker may still map
+   * the lane: call the result once that Worker's exit is proven, which returns the bytes.
+   */
+  async endLane(identity: VfsIdentity): Promise<() => void> {
+    const lane = this.siblingLanes.forget(identity) ?? identity
+    wakeVfsLaneLost(lane, this.parks.viewFor(lane.laneId))
+    await this.track(this.host.detachGuestLane(lane.laneId, { releasePin: true }))
+    const primary = this.lanes.delete(lane.laneId)
+    if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, false)
+    this.parks.releaseForLane(lane.laneId)
+    return () => {
+      if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, true)
+    }
   }
 
   fork(): VfsConnection {
@@ -1639,8 +1679,15 @@ export class SharedFilesystem {
     return this.hostOps.probeExecutable(path, cwd, signal)
   }
 
+  /** Share one download per pending file across guest opens and executable leases. */
+  servePending(handler: PendingHandler): { dispose(): void } {
+    if (this.sealed || this.ownershipLost || this.disposed)
+      throw new FilesystemError(ECANCELED, "Filesystem is disposed")
+    return this.host.servePending(handler)
+  }
+
   /**
-   * Register exact normalized paths and optional directory prefixes that materialize lazily on
+   * Register directory prefixes that materialize lazily on
    * `ENOENT` across guest path lookups and executable probes/leases, outside serialized mutations.
    */
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {

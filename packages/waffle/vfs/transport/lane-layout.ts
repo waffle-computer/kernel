@@ -141,10 +141,14 @@ export const LaneState = objectFreeze({
   OWNER_LOST: 6,
 } as const)
 
+export const DOWNLOAD_SHIFT = 32n
+
 /** Cancel-request word: set by the guest, cleared when a request is published or a lane attaches. */
 export const LaneCancel = objectFreeze({
   NONE: 0,
   REQUESTED: 1,
+  /** A handler may restart this download after the lane is idle. */
+  WITHDRAW: 2,
 } as const)
 
 /**
@@ -414,6 +418,8 @@ export const VfsOpcode = {
   SEM_POST: 108,
   /** Read the count of semaphore `arg0` into `res`. */
   SEM_VALUE: 109,
+  /** Drop the interrupted download identified by arg0 when a handler ends the wait. */
+  DROP_DOWNLOAD: 110,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -616,7 +622,7 @@ export const CLOSE_ENTRY_HELD = 0x8000_0000
 
 /**
  * `ENDPOINT_IO` operations. On a pipe end `READ`, `WRITE` and `POLL` move bytes or report the
- * ring's readiness. A synthetic file's text is the same in every realm, so the kernel relays only
+ * ring's readiness, and `UNREAD` replies the bytes in the pipe, from either end. A synthetic file's text is the same in every realm, so the kernel relays only
  * its description's offset: `READ` claims up to `arg1` bytes and replies the claimed span's start
  * in `res` (the file length once the offset is at the end), `SEEK` moves the offset by `arg1` (a signed 64-bit delta) from the `VirtualWhence`
  * in the request payload's first byte and replies the new offset, and `TELL` replies the offset.
@@ -627,6 +633,7 @@ export const EndpointIoOp = objectFreeze({
   POLL: 2,
   SEEK: 3,
   TELL: 4,
+  UNREAD: 5,
 } as const)
 export type EndpointIoOp = (typeof EndpointIoOp)[keyof typeof EndpointIoOp]
 
@@ -784,6 +791,8 @@ export const ReplyFlagBit = objectFreeze({
   FORK_SNAPSHOT: 1 << 5,
   /** READLINK_AT's link is a descriptor magic link: its text names an open file, never a path. */
   MAGIC_LINK: 1 << 6,
+  /** EINTR left a download under replyEpoch. Resume in OPENAT/TRUNCATE_AT arg2's high word. */
+  DOWNLOAD: 1 << 7,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

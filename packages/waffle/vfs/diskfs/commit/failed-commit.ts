@@ -1,3 +1,4 @@
+import { Errno, VfsErrnoError } from "../../errno.js"
 import { MutationKind, type InodeId, type PreparedMutation } from "../../types.js"
 
 /**
@@ -21,14 +22,17 @@ export function mayFreeSpace(tx: PreparedMutation): boolean {
   return !INODE_MUTATIONS.has(tx.kind)
 }
 
+/** A write or truncate may need the inode to tell whether it adds data. */
+export function mayGrow(tx: PreparedMutation): boolean {
+  return !FREEING_MUTATIONS.has(tx.kind) && !INODE_MUTATIONS.has(tx.kind)
+}
+
 /** Whether a full volume still takes `tx`. A truncate may also make a file longer, as a write does. */
 export async function fitsFullVolume(
   tx: PreparedMutation,
   sizeOf: (inode: InodeId) => Promise<bigint | undefined>,
 ): Promise<boolean> {
-  if (tx.kind !== MutationKind.TRUNCATE) {
-    return FREEING_MUTATIONS.has(tx.kind) || INODE_MUTATIONS.has(tx.kind)
-  }
+  if (tx.kind !== MutationKind.TRUNCATE) return !mayGrow(tx)
   const size = await sizeOf(tx.inode)
   return size === undefined || tx.size <= size
 }
@@ -38,6 +42,10 @@ const RETRY_FOR_WRITE_MS = 1_000
 
 /** Waiting blocks below which looking for ones nothing names is not worth a walk. */
 const DROP_MIN_BLOCKS = 64
+
+export function isNoSpace(error: unknown): boolean {
+  return error instanceof VfsErrnoError && error.errno === Errno.ENOSPC
+}
 
 /** The last commit failed without faulting the volume, and its writes wait in memory. */
 export class FailedCommit {

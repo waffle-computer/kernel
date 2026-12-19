@@ -302,6 +302,7 @@ export function createWiredSupervisor(options: FixtureOptions, realm: ProcessRea
     staleImage: options.staleImage ?? (() => {}),
     replacementFailed: options.replacementFailed ?? (() => {}),
     reserveReplacement: options.reserveReplacement ?? (() => undefined),
+    replacementRoom: options.replacementRoom ?? (() => undefined),
     commitReplacement: options.commitReplacement ?? exec.commitReplacement,
     stopImage: exec.stopImage,
     commitExec: options.commitExec ?? exec.commitExec,

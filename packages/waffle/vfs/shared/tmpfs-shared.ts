@@ -1,3 +1,4 @@
+import { pendingBlocks } from "./pending.js"
 import { FILE_SEAL_ALL, FileSeal } from "../../core/wasi/memfd-seals.js"
 import { bytesToKey } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -411,6 +412,7 @@ export function buildTmpInodeRecord(
     readonly atimeNs: bigint
     readonly mtimeNs: bigint
     readonly ctimeNs: bigint
+    readonly pendingDigest?: string
     readonly fileIdentity: string
     readonly contentSeq: bigint
     readonly metadataSeq: bigint
@@ -430,7 +432,10 @@ export function buildTmpInodeRecord(
     gid: node.gid,
     nlink: node.nlink,
     size: node.size,
-    blocks: BigInt(node.pages.size * (BLOCK_SIZE / 512)) + mappedBlockCount(node),
+    ...(node.pendingDigest ? { pendingDigest: node.pendingDigest } : {}),
+    blocks: node.pendingDigest
+      ? pendingBlocks(node.size)
+      : BigInt(node.pages.size * (BLOCK_SIZE / 512)) + mappedBlockCount(node),
     atimeNs: node.atimeNs,
     mtimeNs: node.mtimeNs,
     ctimeNs: node.ctimeNs,

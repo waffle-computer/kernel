@@ -42,10 +42,31 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // Every thread sees a pipe, FIFO or terminal end closed once close or dup2 returns.
+  {
+    name: "close-visibility",
+    programPath: "/bin/close-visibility",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   // A pipe read goes on across writes, with one reader, two threads or two processes.
   {
     name: "pipe-reads",
     programPath: "/bin/pipe-reads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
+  // An EPOLLET reader that waits again after a short read gets every byte of a pipe and a FIFO.
+  {
+    name: "pipe-short-reads",
+    programPath: "/bin/pipe-short-reads",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
+  // FIONREAD on both ends of pipes, FIFOs and terminals, asked by two threads and a child.
+  {
+    name: "pipe-unread-bytes",
+    programPath: "/bin/pipe-unread-bytes",
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },

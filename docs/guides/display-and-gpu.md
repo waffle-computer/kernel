@@ -91,8 +91,10 @@ both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
    publish the image or `await binding.abandon(ticket)` to discard it.
    Commit resolves after publication. With `mailbox` it also resolves once the frame was replaced,
    or is valid and a newer one was presented after it.
-   Commit every ticket in either case. A zero ticket needs no action.
-   Publication or cancellation frees the slot.
+   Commit or abandon every positive ticket. A zero ticket needs no action.
+   If you wait for each commit before sending the next, commit in presentation order.
+   On a hidden page the newest commit can wait for a frame tick and block older tickets
+   from returning their credits.
 
 A host managing connections directly can use
 `display.grant({ surfaces, gpu: true })`. To add a window on an open

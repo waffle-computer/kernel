@@ -2,6 +2,7 @@ import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sys
 import { buildContinuationFixtures } from "../tests/continuation-fork-tooling.ts"
 import { prepareContinuationGate } from "./libc/continuation.ts"
 import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
+import type { CapturedResult } from "./libc/captured-command.ts"
 import {
   cachedFixtureFiles,
   linkedInventoryFixtures,
@@ -58,7 +59,6 @@ import { signalCases } from "../tests/signal-libc-runtime.ts"
 import {
   CommandCleanupError,
   confirmsRetirement,
-  type OwnedResult,
   runOwned,
   startOwned,
 } from "../scripts/owned-command.ts"
@@ -330,28 +330,32 @@ async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Pro
     })
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
+    // The suite runs many commands with one executable, at the same time.
+    console.error(`Failed command: ${command.join(" ")}`)
     throw error
   }
 }
 /** Captured output under the same ownership: abort and deadline retire the command's whole
  * process tree, and unconfirmed retirement keeps scratch. */
-async function capture(command: string[], cwd = repo, timeoutMs = 60_000): Promise<OwnedResult> {
+async function capture(command: string[], cwd = repo, timeoutMs = 60_000): Promise<CapturedResult> {
   try {
-    return await startOwned(command, {
+    const result = await startOwned(command, {
       cwd,
       signal: controller.signal,
       output: "pipe",
       timeoutMs,
       env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     }).result
+    return { ...result, command }
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
     throw error
   }
 }
-function assertCompleted(result: OwnedResult): void {
-  assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
-  assert.equal(result.exitCode, 0, result.stderr)
+function assertCompleted({ command, exitCode, stopped, stdout, stderr }: CapturedResult): void {
+  if (exitCode === 0 && !stopped) return
+  const end = stopped ? "stopped before completion" : `exited ${exitCode}`
+  assert.fail(`${command.join(" ")} ${end}\n${stdout}${stderr}`)
 }
 // The native-compared fixtures whose Waffle build links the sockets object. All open sockets but
 // libc-ppoll, whose imports must match linux-parity-libc.test.ts's build, which always links it.

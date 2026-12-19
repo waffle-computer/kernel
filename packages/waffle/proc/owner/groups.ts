@@ -311,12 +311,12 @@ export function reconcileOwnerGroupLifecycles(
   onSignalNotice?: (outcome: GuestSignalOutcome) => void,
 ): void {
   const liveLogicalPids = collectLiveLogicalPids(root.directory)
-  const signalledFgGroups = new Set<string>()
-  for (const sid of root.ttys.attachedSessionIds()) {
+  const hungUpGroups = new Set<string>()
+  for (const sid of root.ttys.trackedSessionIds()) {
     if (liveLogicalPids.has(sid)) continue
     const detached = root.ttys.onSessionLeaderExit(sid)
     if (detached && detached.pgid > 0) {
-      signalledFgGroups.add(`${detached.sid}:${detached.pgid}`)
+      hungUpGroups.add(`${detached.sid}:${detached.pgid}`)
     }
   }
   for (const logicalPid of root.ttys.trackedLogicalPids()) {
@@ -335,9 +335,12 @@ export function reconcileOwnerGroupLifecycles(
     const members = liveLogicalPidsInGroup(root.directory, sid, pgid, liveLogicalPids)
     if (members.length === 0) continue
     const anyCompleted = members.some((pid) => hasCompletedLogicalStop(root, pid))
-    if (anyCompleted && !signalledFgGroups.has(key)) {
+    if (anyCompleted && !hungUpGroups.has(key)) {
       const hup = deliverTtyGroupSignal(root, sid, pgid, Signal.SIGHUP)
       if (hup.pids.length > 0) onSignalNotice?.(hup)
+    }
+    // An attached PTY sent HUP alone. Orphaning still continues the stopped group.
+    if (anyCompleted) {
       const cont = deliverTtyGroupSignal(root, sid, pgid, Signal.SIGCONT)
       if (cont.pids.length > 0) onSignalNotice?.(cont)
     }
@@ -487,6 +490,6 @@ export function serveGuestSignalSend(
     case OwnerRequestKind.KILL_GROUP:
       return serveGuestKillGroup(image, frame.pgid, frame.signal)
     case OwnerRequestKind.THREAD_KILL:
-      return serveThreadKill(image, frame.selector, frame.signal)
+      return serveThreadKill(image, frame.selector, frame.signal, frame.code)
   }
 }

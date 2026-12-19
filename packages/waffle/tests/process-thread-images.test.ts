@@ -3,10 +3,10 @@ import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread
 import {
   ProcessThreadImages,
   type BuiltThreadImage,
-  type ThreadImageClock,
   type ThreadImageSteps,
   type ThreadImageWaits,
 } from "../browser/process-broker/threads/images.ts"
+import type { ThreadImageClock } from "../browser/process-broker/threads/clock.ts"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.ts"
 import {
   SharedMemoryAdmissionError,
@@ -14,6 +14,7 @@ import {
 } from "../memory/shared-memory-refusal.ts"
 import { bytes } from "../memory/platform.ts"
 import { ProcessErrno, ProcessError } from "../proc/types.ts"
+import { manualClock } from "./fixtures/manual-clock.ts"
 
 const FIRST_KEY = 100
 const MAIN_IMAGE = 1
@@ -36,7 +37,7 @@ function payload(ticket: number): ThreadLaunchPayload {
 }
 
 /** A built image the test drives: it records admit and abort, and settles start and stop on cue. */
-function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
+function image(key: number, options: { readonly admitThrows?: Error } = {}) {
   const started = Promise.withResolvers<boolean>()
   const stopping = Promise.withResolvers<void>()
   const stopped = Promise.withResolvers<void>()
@@ -45,7 +46,7 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
     key,
     admit() {
       calls.push("admit")
-      if (options.admitThrows) throw new Error("admission failed")
+      if (options.admitThrows) throw options.admitThrows
     },
     abort() {
       calls.push("abort")
@@ -53,35 +54,13 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
     started: started.promise,
     stopping: stopping.promise,
     stopped: stopped.promise,
+    workerExited: stopped.promise,
   }
   return { built, calls, started, stopping, stopped }
 }
 
 /** Waits no test outlasts, unless it shortens one. */
 const LONG_WAITS: ThreadImageWaits = { stopMs: HANG_CAP_MS, exitGraceMs: HANG_CAP_MS }
-
-/** A clock the test moves by hand: a wait expires only when the test advances past it. */
-function manualClock() {
-  let now = 0
-  let nextId = 0
-  const timers = new Map<number, { readonly at: number; readonly fire: () => void }>()
-  const clock: ThreadImageClock = {
-    now: () => now,
-    after(ms, fire) {
-      const id = nextId++
-      timers.set(id, { at: now + ms, fire })
-      return () => timers.delete(id)
-    },
-  }
-  /** Move time forward by `ms`, firing each timer that comes due, earliest first. */
-  function advance(ms: number): void {
-    now += ms
-    const due = Array.from(timers).filter(([, timer]) => timer.at <= now)
-    due.sort(([, a], [, b]) => a.at - b.at)
-    for (const [id, timer] of due) if (timers.delete(id)) timer.fire()
-  }
-  return { clock, advance }
-}
 
 function component(
   build: ThreadImageSteps["build"],
@@ -164,7 +143,7 @@ describe("page thread images", () => {
   })
 
   test("an image that cannot be admitted is reported failed and aborted", async () => {
-    const refused = image(FIRST_KEY, { admitThrows: true })
+    const refused = image(FIRST_KEY, { admitThrows: new Error("admission failed") })
     const { threads, replies } = component(async () => refused.built)
     threads.launch(payload(3))
     await settle()
@@ -391,6 +370,22 @@ describe("page thread images", () => {
     await settle()
     expect(retried.calls).toEqual(["admit"])
     expect(replies.failed).toEqual([])
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a ledger refusal after the image was built is final, even while an image is leaving", async () => {
+    const leaving = image(FIRST_KEY)
+    const refused = image(FIRST_KEY + 1, { admitThrows: budgetRefusal() })
+    const builds = [leaving, refused]
+    const { threads, replies } = component(async () => builds.shift()!.built)
+    threads.launch(payload(0))
+    await settle()
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(1))
+    await settle()
+    expect(refused.calls).toEqual(["admit", "abort"])
+    expect(threads.queued).toBe(0)
+    expect(replies.failed).toEqual([1])
     expect(replies.reported).toEqual([])
   })
 

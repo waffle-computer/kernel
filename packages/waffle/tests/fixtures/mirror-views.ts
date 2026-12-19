@@ -8,6 +8,7 @@ import { ObservedView } from "../../vfs/ownership/observed-view.js"
 import { connectPortView, ViewClient } from "../../vfs/ownership/view-client.js"
 import {
   TERMINAL_RESET,
+  ViewMessageKind,
   type LeaderMessage,
   type ViewerMessage,
   type ViewLink,
@@ -112,12 +113,20 @@ export function registryView(
     ended: () => {},
   })
   channel.port2.onmessage = (event: MessageEvent) => client.receive(event.data)
+  const traffic = { inputs: 0, detached: false, acknowledgements: [] as number[] }
   const leaderLink: ViewLink<LeaderMessage> = {
-    post: (message, transfer = []) => channel.port1.postMessage(message, transfer),
+    post: (message, transfer = []) => {
+      if (message.kind === ViewMessageKind.InputAck) traffic.acknowledgements.push(message.bytes)
+      channel.port1.postMessage(message, transfer)
+    },
     close: () => channel.port1.close(),
   }
   const receive = registry.attach(id, leaderLink, grants)
-  channel.port1.onmessage = (event: MessageEvent) => receive(event.data)
+  channel.port1.onmessage = (event: MessageEvent<ViewerMessage>) => {
+    receive(event.data)
+    if (event.data.kind === ViewMessageKind.Input) traffic.inputs++
+    if (event.data.kind === ViewMessageKind.Detach) traffic.detached = true
+  }
   cleanup.push(() => view.disconnect())
   const hold = () => {
     flight.held = true
@@ -126,7 +135,7 @@ export function registryView(
     flight.held = false
     for (const message of flight.queue.splice(0)) channel.port2.postMessage(message)
   }
-  return { view, client, viewer: channel.port2, hold, deliver }
+  return { view, client, viewer: channel.port2, hold, deliver, traffic }
 }
 
 export function only(view: RuntimeView): RemoteTerminal {

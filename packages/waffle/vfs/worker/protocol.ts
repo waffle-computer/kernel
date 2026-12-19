@@ -7,7 +7,7 @@ import {
 import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
@@ -21,6 +21,8 @@ import type {
   MountInfo,
   RootOptions,
   VfsExecutableProbe,
+  PendingFile,
+  PendingIdentity,
 } from "../types.js"
 import type { MountSpec } from "../public/types.js"
 import type { WorkspaceBusy } from "../diskfs/workspace-lock.js"
@@ -192,10 +194,23 @@ export interface RemoteObjectRef {
 
 /** Members of a kernel object whose results the page and the kernel Worker treat specially. */
 export const RemoteMethod = objectFreeze({
+  FILL_PENDING: "fillPending",
+  REPLACE_FILE: "replaceFile",
+  REPLACE_CONTENT: "replaceContent",
+  ABORT: "abort",
   WATCH: "watch",
   READDIR: "readdir",
   READ: "read",
 } as const)
+
+/** These methods take ownership of their second argument on success. */
+export function consumesFileStage(method: string): boolean {
+  return (
+    method === RemoteMethod.REPLACE_FILE ||
+    method === RemoteMethod.REPLACE_CONTENT ||
+    method === RemoteMethod.FILL_PENDING
+  )
+}
 
 /** The `kind` of a value crossing the kernel boundary. */
 export const RemoteValueKind = objectFreeze({
@@ -1102,14 +1117,12 @@ export type KernelWorkerRequest =
       readonly id: number
       readonly type: typeof KernelRequestType.REGISTER_LAZY_PATHS
       readonly registrationId: number
-      readonly paths: readonly string[]
-      readonly prefixes?: readonly string[]
+      readonly prefixes: readonly string[]
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED
       readonly registrationId: number
-      readonly paths?: readonly string[]
       readonly prefixes?: readonly string[]
     }
   | {
@@ -1218,6 +1231,7 @@ interface HostLastRefDropNotification {
 /** The notifications the kernel sends the page about the pipe rings it holds. */
 export const PipeRingEventType = objectFreeze({
   REQUEST: "pipe-ring-request",
+  RELEASE_END: "pipe-ring-release-end",
   RELEASED: "pipe-ring-released",
   FAULT: "pipe-ring-fault",
   CREATE: "pipe-ring-create",
@@ -1229,11 +1243,24 @@ type PipeRingEventType = (typeof PipeRingEventType)[keyof typeof PipeRingEventTy
  * transfer or release a reference. The page answers the `PipeSharedHandle`, once the pipe's notice
  * from the root of fs context `installer`, which installed the end, arrived, or `undefined` when it
  * no longer serves the pipe, as `ANSWER_PAGE_REQUEST` for `request`, and keeps the pipe's buffers
- * until `RELEASED` or the kernel's proven stop.
+ * until `RELEASED` or the kernel's proven stop. It answers an error for a pipe it serves to another
+ * root, since that pipe's references are still real.
  */
 interface HostPipeRingRequestNotification {
   readonly type: typeof PipeRingEventType.REQUEST
   readonly pipeId: string
+  readonly installer: number
+  readonly request: number
+}
+
+/**
+ * The kernel releases the reference `reservation` names on a pipe it does not map. The page releases
+ * it once the pipe's notice arrived, as for `REQUEST`, and answers `true`, or `undefined` when it no
+ * longer serves the pipe, as `ANSWER_PAGE_REQUEST` for `request`.
+ */
+interface HostPipeRingReleaseEndNotification {
+  readonly type: typeof PipeRingEventType.RELEASE_END
+  readonly reservation: PipeReservation
   readonly installer: number
   readonly request: number
 }
@@ -1393,6 +1420,8 @@ interface HostWatchWakeNotification {
 /** Notifications the kernel sends the page for lazy path materialization and cancellation. */
 export const LazyPathEventType = objectFreeze({
   MATERIALIZE: "lazy-path-materialize",
+  PENDING: "pending-content",
+  FILLED: "content-filled",
   CANCEL: "lazy-path-cancel",
 } as const)
 type LazyPathEventType = (typeof LazyPathEventType)[keyof typeof LazyPathEventType]
@@ -1432,6 +1461,7 @@ export type KernelWorkerNotification =
   | HostLastFdClosedNotification
   | HostLastRefDropNotification
   | HostPipeRingRequestNotification
+  | HostPipeRingReleaseEndNotification
   | HostPipeRingReleasedNotification
   | HostPipeRingFaultNotification
   | HostPipeRingCreateNotification
@@ -1447,6 +1477,12 @@ export type KernelWorkerNotification =
   | HostSocketEpollWatchNotification
   | HostSocketEpollUnwatchNotification
   | HostWatchWakeNotification
+  | {
+      readonly type: typeof LazyPathEventType.PENDING
+      readonly request: number
+      readonly file: PendingFile
+    }
+  | { readonly type: typeof LazyPathEventType.FILLED; readonly file: PendingIdentity }
   | HostLazyPathMaterializeNotification
   | HostLazyPathCancelNotification
 

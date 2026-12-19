@@ -1,0 +1,68 @@
+pipe
+  empty: main 0 0, thread 0 0
+  5 written: main 5 5, thread 5 5
+  2 read: main 3 3, thread 3 3
+  4 more written: main 7 7, thread 7 7
+  all read: main 0 0, thread 0 0
+  full: main all all, thread all all
+  all read: main 0 0, thread 0 0
+  5 written, then the write end closed: main 5, thread 5
+  all read: main 0, thread 0
+  5 written, then the read end closed: main 5, thread 5
+pipe shared with children
+  empty: main 0 0, thread 0 0, child 0 0
+  5 written: main 5 5, thread 5 5, child 5 5
+  2 read: main 3 3, thread 3 3, child 3 3
+  4 more written: main 7 7, thread 7 7, child 7 7
+  all read: main 0 0, thread 0 0, child 0 0
+  full: main all all, thread all all, child all all
+  all read: main 0 0, thread 0 0, child 0 0
+  5 written, then the write end closed: main 5, thread 5, child 5
+  all read: main 0, thread 0, child 0
+  5 written, then the read end closed: main 5, thread 5, child 5
+FIFO
+  empty: main 0 0, thread 0 0, child 0 0
+  5 written: main 5 5, thread 5 5, child 5 5
+  2 read: main 3 3, thread 3 3, child 3 3
+  4 more written: main 7 7, thread 7 7, child 7 7
+  all read: main 0 0, thread 0 0, child 0 0
+  full: main all all, thread all all, child all all
+  all read: main 0 0, thread 0 0, child 0 0
+  5 written, then the write end closed: main 5, thread 5, child 5
+  all read: main 0, thread 0, child 0
+  5 written, then the read end closed: main 5, thread 5, child 5
+FIFO with its read end opened again
+  empty: main 0 0, thread 0 0, child 0 0
+  5 written: main 5 5, thread 5 5, child 5 5
+  2 read: main 3 3, thread 3 3, child 3 3
+  4 more written: main 7 7, thread 7 7, child 7 7
+  all read: main 0 0, thread 0 0, child 0 0
+  full: main all all, thread all all, child all all
+  all read: main 0 0, thread 0 0, child 0 0
+  5 written, then the write end closed: main 5, thread 5, child 5
+  all read: main 0, thread 0, child 0
+  5 written, then the read end closed: main 5, thread 5, child 5
+FIFO opened to read and write
+  empty: main 0 0, thread 0 0, child 0 0
+  5 written: main 5 5, thread 5 5, child 5 5
+  2 read: main 3 3, thread 3 3, child 3 3
+  4 more written: main 7 7, thread 7 7, child 7 7
+  all read: main 0 0, thread 0 0, child 0 0
+  full: main all all, thread all all, child all all
+  all read: main 0 0, thread 0 0, child 0 0
+raw terminal, input
+  empty: main 0 0, thread 0 0, child 0 0
+  a line and a half written: main 7 0, thread 7 0, child 7 0
+  the second line ended: main 8 0, thread 8 0, child 8 0
+  4 read: main 4 0, thread 4 0, child 4 0
+raw terminal, output
+  5 written: main 5 0, thread 5 0, child 5 0
+  all read: main 0 0, thread 0 0, child 0 0
+canonical terminal, input
+  empty: main 0 0, thread 0 0, child 0 0
+  a line and a half written: main 4 0, thread 4 0, child 4 0
+  the second line ended: main 8 0, thread 8 0, child 8 0
+  4 read: main 4 0, thread 4 0, child 4 0
+canonical terminal, output
+  5 written: main 5 0, thread 5 0, child 5 0
+  all read: main 0 0, thread 0 0, child 0 0

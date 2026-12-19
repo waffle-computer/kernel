@@ -197,11 +197,27 @@ function holdStops(images: ThreadImageWorkers): () => Promise<void> {
   }
 }
 
+interface GuestRun {
+  /** Workers whose kernel requests are refused. The signal is sent once the guest makes one. */
+  readonly refused?: URL
+  /** Gets each step before it starts, for a page that stops answering. */
+  readonly report?: (line: string) => void
+}
+
 /**
- * Run `guest` in Workers; `local` runs load the Worker sources directly. `refused` is the entry of
- * Workers whose kernel requests are refused, and the signal is sent once the guest makes one.
+ * Run `guest` in Workers; `local` runs load the Worker sources directly. Every wait has a limit that
+ * names the guest and the step.
  */
-export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean, refused?: URL) {
+export async function runSwallowingGuest(
+  guest: SwallowingGuest,
+  local: boolean,
+  { refused, report = () => {} }: GuestRun = {},
+) {
+  const step = <T>(name: string, work: () => Promise<T>): Promise<T> => {
+    const label = `${guest.name}: ${name}`
+    report(label)
+    return deadline(work(), `${label} did not finish`)
+  }
   const images = new ThreadImageWorkers()
   const restore = images.install()
   const stopped = refused ? holdStops(images) : undefined
@@ -210,24 +226,33 @@ export async function runSwallowingGuest(guest: SwallowingGuest, local: boolean,
   const runtime = createThreadRuntime(local, errors, undefined, refused)
   try {
     const programs = [{ path: PATH, source: async () => guest.source }]
-    await installPrograms(runtime, [defineProgramPackage({ name: "swallows", programs })])
+    await step("install", () =>
+      installPrograms(runtime, [defineProgramPackage({ name: "swallows", programs })]),
+    )
     // Nothing ever arrives on stdin: a read waits until something ends the guest.
     const command = runtime.spawn(PATH, [], { stdin: new ReadableStream<Uint8Array>() })
-    if (guest.send !== undefined) {
-      await until(() => images.memories.size === 1 && images.word(ready) === 1, "a blocking guest")
-      await command.signal(guest.send)
+    const { send } = guest
+    if (send !== undefined) {
+      await step("reach its blocking call", () =>
+        until(() => images.memories.size === 1 && images.word(ready) === 1, "a blocking guest"),
+      )
+      await step("take the signal", () => command.signal(send))
     }
-    const { exit: ended, stderr } = await deadline(command.result, "the guest did not end")
-    await stopped?.()
+    const { exit: ended, stderr } = await step("end", () => command.result)
+    if (stopped) await step("stop its images", stopped)
     return {
       exit: { kind: ended?.kind, code: ended && "code" in ended ? ended.code : undefined },
       ranOn: images.word(RAN_ON) === 1,
       stderr: new TextDecoder().decode(stderr.bytes),
       errors,
     }
+  } catch (error) {
+    // The disposal below can fail too, and its error would replace this one.
+    report(`${guest.name}: ${String(error)}`)
+    throw error
   } finally {
     restore()
-    await runtime.dispose()
+    await step("dispose the runtime", () => runtime.dispose())
   }
 }
 

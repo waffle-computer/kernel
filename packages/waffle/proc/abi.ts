@@ -252,6 +252,11 @@ export interface ProcessService extends TimerService, LimitService {
    */
   threadKill?(selector: number, signal: number): number
   /**
+   * Whether the main image sends itself this signal with `threadKill`, so that it stays the main
+   * image's own. Without it, or without a process owner, every such signal is delivered locally.
+   */
+  raisesThroughOwner?(signal: number): boolean
+  /**
    * `thread_exit`: the calling secondary announces its exit before libc wakes a joiner, returning
    * 0 or a negated errno. Without it, `thread_exit` returns ENOSYS.
    */
@@ -559,7 +564,9 @@ export class ProcessABI {
           this.childMode ? -NOSYS : this.execAccess(ptr!, length!, cwdPtr!, cwdLength!),
         ),
       spawn: (ptr, length) =>
-        this.result(() => (this.childMode ? -NOSYS : this.spawn(ptr!, length!))),
+        this.childMode
+          ? this.delivering(() => -NOSYS)
+          : this.result(() => this.spawn(ptr!, length!)),
       spawn_error: (pid, ptr, capacity) =>
         this.result(() => this.spawnDiagnostic(pid!, ptr!, capacity!)),
       exec: (ptr, length) => this.result(() => this.exec(ptr!, length!)),
@@ -613,9 +620,9 @@ export class ProcessABI {
           this.childMode ? -ProcessErrno.CHILD : this.waitId(idtype!, id!, waitOptions!, outPtr!),
         ),
       wait_job: (job, flags, ptr) =>
-        this.result(() =>
-          this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
-        ),
+        flags === JobWait.CLEANUP
+          ? this.result(() => this.waitJob(job!, flags, ptr!))
+          : this.delivering(() => this.waitJob(job!, flags!, ptr!)),
       children_cpu_time: (out) => {
         const result = this.result(() => this.childrenCpuTime(out!))
         return result < 0 ? -result : 0
@@ -877,6 +884,14 @@ export class ProcessABI {
     } catch (error) {
       return -hostErrorErrno(error)
     }
+  }
+  /** `result` for an import that answers for its own handlers: one that is due runs even when the
+   * call fails before it waits. */
+  private delivering(operation: () => number): number {
+    const value = this.result(operation)
+    const dispatcher = this.options.signalDispatcher
+    if (dispatcher?.deliveryHinted) dispatcher.dispatchAfterEffect()
+    return value
   }
   private memory(): WebAssembly.Memory {
     return typeof this.options.memory === "function" ? this.options.memory() : this.options.memory
@@ -1412,6 +1427,7 @@ export class ProcessABI {
     atomicsNotify(wake, 0)
   }
   private waitJob(job: number, flags: number, ptr: number): number {
+    if (this.childMode) return -ProcessErrno.CHILD
     if (flags !== JobWait.BLOCK && flags !== JobWait.POLL && flags !== JobWait.CLEANUP)
       return -ProcessErrno.INVAL
     if (flags === JobWait.CLEANUP) return this.cleanupWait(job, ptr)

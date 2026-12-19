@@ -65,12 +65,15 @@ export interface LastRefDrop {
   readonly cellId?: string
 }
 
+type LastRefHook = (drop: LastRefDrop) => void | Promise<void>
+
 interface CanonicalOfdOptions {
   readonly nonBlock?: boolean
   readonly append?: boolean
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
-  readonly onLastRef?: (drop: LastRefDrop) => void
+  /** Tears the resource down; its drop waits for a promise it returns. */
+  readonly onLastRef?: LastRefHook
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
 }
 
@@ -162,7 +165,7 @@ export class CanonicalOfd {
   private resourceClosed = false
   private pinRegistry: PinWordRegistry | undefined
   private onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
-  private onLastRef: ((drop: LastRefDrop) => void) | undefined
+  private onLastRef: LastRefHook | undefined
   private onFinalRelease: ((ofd: CanonicalOfd) => void) | undefined
   private ioPinsZeroResolvers: (() => void)[] = []
   private finalizePromise: Promise<void> | undefined
@@ -193,7 +196,7 @@ export class CanonicalOfd {
   /** Attach default pin registry and close/drop callbacks when installed into a context table. */
   attachDropHooks(
     pinRegistry: PinWordRegistry | undefined,
-    onLastRef: ((drop: LastRefDrop) => void) | undefined,
+    onLastRef: LastRefHook | undefined,
     onLastFdClosed?: (drop: LastRefDrop) => void,
     onFinalRelease?: (ofd: CanonicalOfd) => void,
   ): void {
@@ -313,7 +316,8 @@ export class CanonicalOfd {
       releaseTimerfdState(res.state)
     } else if (isDirectPlaneResource(res)) {
       const drop = buildLastRefDrop(this)
-      if (drop) this.onLastRef?.(drop)
+      const torn = drop && this.onLastRef?.(drop)
+      if (torn) await torn
     }
     this.onFinalRelease?.(this)
   }

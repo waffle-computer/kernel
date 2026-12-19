@@ -9,6 +9,7 @@ import {
   memfdCreateViaClient,
   mmapSharedAttachViaClient,
   mmapSharedDetachViaClient,
+  openFailure,
   openRelativeViaClient,
   probeViaClient,
   statAtCachedViaClient,
@@ -1159,6 +1160,7 @@ export class VfsWasiFileSystem implements FileSystem {
       size,
       0n,
       encodePathBytes(rel),
+      this.pathWaitControl,
     )
     return posixToWasiErrno(reply.errno)
   }
@@ -1173,6 +1175,7 @@ export class VfsWasiFileSystem implements FileSystem {
       size,
       0n,
       new Uint8Array(0),
+      this.pathWaitControl,
     )
     return posixToWasiErrno(reply.errno)
   }
@@ -1340,7 +1343,7 @@ export class VfsWasiFileSystem implements FileSystem {
       if (err instanceof VfsErrnoError) return { error: posixToWasiErrno(err.errno) }
       throw err
     }
-    if (reply.errno !== 0) return { error: posixToWasiErrno(reply.errno) }
+    if (reply.errno !== 0) return openFailure(reply)
     const fd = Number(reply.res)
     const description = grant === undefined ? undefined : decodeSlotReply(fd, reply)
     // Starts at refCount 0: openInode's retain() takes it to 1 and fd_close's release() closes it.

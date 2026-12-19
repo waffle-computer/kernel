@@ -17,7 +17,7 @@ import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
-import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type {
   MountManager,
   MountSpec,
@@ -35,6 +35,7 @@ import type {
   RootOptions,
   SyncResult,
   VolumeId,
+  PendingHandler,
 } from "../types.js"
 import {
   REPLY_SEND_FAILED,
@@ -251,19 +252,17 @@ export class VfsWorkerHostClient extends HostPathRequests {
     this.worker = worker
     this.ownedLocks = ownsWorker ? (locks ?? (bunWorkers ? undefined : lifetimeLocks())) : undefined
     this.lazyPaths = new LazyPathsHost({
-      register: (registrationId, paths, prefixes) => {
+      register: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.REGISTER_LAZY_PATHS,
           registrationId,
-          paths,
-          ...(prefixes !== undefined ? { prefixes } : {}),
+          prefixes,
         }).catch(() => {})
       },
-      markMaterialized: (registrationId, paths, prefixes) => {
+      markMaterialized: (registrationId, prefixes) => {
         void this.call({
           type: KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED,
           registrationId,
-          ...(paths !== undefined ? { paths } : {}),
           ...(prefixes !== undefined ? { prefixes } : {}),
         }).catch(() => {})
       },
@@ -689,6 +688,15 @@ export class VfsWorkerHostClient extends HostPathRequests {
       this.inPipeOrder(pipeId, () =>
         this.answerPage(request, () => this.endpointServer?.map(pipeId, installer)),
       )
+      return
+    }
+    if (data.type === PipeRingEventType.RELEASE_END) {
+      const { reservation, installer, request } = data
+      // The page waits for the pipe's notice itself, and the kernel maps nothing to order it with.
+      void this.answerPage(request, () => {
+        if (!this.endpointServer) throw new VfsErrnoError(Errno.EIO, "No pipe server is available")
+        return this.endpointServer.release(reservation, installer)
+      })
       return
     }
     if (data.type === PipeRingEventType.CREATE) {
@@ -1239,6 +1247,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
     return this.callPaged<SyncResult[]>({ type: KernelRequestType.SYNC }, appendPage)
   }
 
+  servePending(handler: PendingHandler): { dispose(): void } {
+    return this.lazyPaths.servePending(handler)
+  }
+
   registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
     return this.lazyPaths.register(spec, materialize)
   }
@@ -1604,6 +1616,11 @@ export interface KernelEndpointServer {
    * the kernel FIFO holder row of that context's root; `undefined` when the root is not adopted.
    */
   create(opener: number): PipeSharedHandle | undefined
+  /**
+   * Release the reference `reservation` names, which a lane of fs context `installer` installed,
+   * once its pipe was attached; `undefined` once nothing will serve the pipe.
+   */
+  release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps pipe `pipeId`. */
   unmap(pipeId: string): void
   /**

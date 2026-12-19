@@ -193,7 +193,7 @@ async function fixture(
       connectSibling: (identity, park, creator) => fs.connectSibling(identity, park, creator),
       revokeLane: (identity) => fs.revokeLane(identity),
       retirePredecessor: (...args) => fs.retirePredecessor(...args),
-      detachLane: (sibling) => fs.detachLane(sibling),
+      endLane: (lane) => fs.endLane(lane),
       revoke: (identity) => fs.revoke(identity),
       reap: (identity) => fs.reap(identity),
       quiesce: (identity) => fs.quiesce(identity),
@@ -2393,7 +2393,11 @@ async function threadedSnapshot(secondary: boolean) {
   let retired = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => retired++ },
+    {
+      onLastRef: () => {
+        retired++
+      },
+    },
   )
   table.installAt(target, pipe, { cloexec: true })
   expect(pinning.pinSlot(target, SlotKind.PIPE)?.descId).toBe(pipe.slotDescId)
@@ -2540,10 +2544,12 @@ test("a failed sibling detach after seal kills the process and rolls back its re
   const f = await fixture(async () => 0, withheldFinalization(512))
   const main = await threadedSource(f, 1)
   const sibling = f.workers[1]!
-  const detach = f.fs.detachLane.bind(f.fs)
-  f.fs.detachLane = async (identity) => {
-    await detach(identity)
-    if (identity.laneId === sibling.request.filesystem.laneId) throw new Error("lost detach proof")
+  const end = f.fs.endLane.bind(f.fs)
+  f.fs.endLane = async (identity) => {
+    const unmapped = await end(identity)
+    if (identity.laneId !== sibling.request.filesystem.laneId) return unmapped
+    unmapped()
+    throw new Error("lost detach proof")
   }
   let successor = 0
   f.hooks.onRequest = (req) => {
@@ -2853,7 +2859,11 @@ async function execWithWaiter(secondary: boolean, threaded = secondary) {
   let closed = 0
   const pipe = new CanonicalOfd(
     { kind: "pipe-end", endpointId: 101, direction: "write" },
-    { onLastRef: () => closed++ },
+    {
+      onLastRef: () => {
+        closed++
+      },
+    },
   )
   f.processTable.requireProcess(context).fds.installAt(PIPE_FD, pipe, { cloexec: true })
   const exec = () =>

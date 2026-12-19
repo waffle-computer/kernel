@@ -119,6 +119,11 @@ export class WorkerExitObserver {
     worker.addEventListener("close", onClose)
   }
 
+  /** Whether this observer will see the exit: a Worker that never identified itself has no proof. */
+  get provable(): boolean {
+    return this.outcome === undefined && (this.watchingClose || this.watch?.ready === true)
+  }
+
   get armed(): boolean {
     return this.watch !== undefined
   }
@@ -262,6 +267,14 @@ async function leaveStopSections(
   }
 }
 
+/** A Worker that already runs, with its exit proof. */
+export interface PreparedWorker {
+  readonly worker: Worker
+  readonly exit: WorkerExitObserver
+  /** What the Worker's exit settles, if it is charged before its launch. */
+  readonly charge?: LaunchedTicket
+}
+
 /** Owns one native Worker and the allocation receipt for that image. */
 export class WorkerImage {
   #start?: ProcessStartRecord
@@ -278,6 +291,8 @@ export class WorkerImage {
   /** A preload already owns its exit proof, even if the later guest post fails. */
   #preloaded = false
   #retiredUnstarted = false
+  /** Its thread's end was proven: only the Worker is left to stop. */
+  #threadEnded = false
   #grouped = false
   #exit = new WorkerExitObserver()
   readonly #reservationOwner: number
@@ -313,12 +328,13 @@ export class WorkerImage {
     commit: () => LaunchedTicket,
     graphics: GraphicsGrant | undefined,
     report: (error: unknown) => void,
-    prepared?: { readonly worker: Worker; readonly exit: WorkerExitObserver },
+    prepared?: PreparedWorker,
   ): void {
     const worker = (this.#worker = prepared?.worker ?? pool.take(source))
     if (prepared) {
       this.#preloaded = true
       this.#exit = prepared.exit
+      this.#launched = prepared.charge
     } else this.#exit.watchClose(worker)
     if (this.#start) markStart(this.#start, "worker-constructed")
     const launched = (this.#launched = commit())
@@ -404,6 +420,28 @@ export class WorkerImage {
     return this.#worker !== undefined
   }
 
+  /** Whether its Worker is `worker`. */
+  runs(worker: object): boolean {
+    return this.#worker === worker
+  }
+
+  /** Whether the Worker's exit, whenever it comes, will be proven. */
+  get exitProvable(): boolean {
+    return this.#exit.provable
+  }
+
+  /**
+   * Give the Worker of an ended thread to the next launch, with the observer of its exit. This
+   * image has nothing left to stop.
+   */
+  handOver(): PreparedWorker {
+    const worker = this.#worker
+    if (!worker || !this.#threadEnded) throw new Error("Worker image has no idle Worker")
+    this.#worker = undefined
+    this.clearLiveState()
+    return { worker, exit: this.#exit }
+  }
+
   get guestEnded(): boolean {
     return this.#guestEnded
   }
@@ -469,6 +507,21 @@ export class WorkerImage {
     this.retireUnstarted()
   }
 
+  /**
+   * The image's thread ended for good while its Worker lives on: release now what only a thread can
+   * hold, so nothing of it waits for the Worker's exit. Nothing is left running to leave a section.
+   * What the thread posted on its attachment port is only late, not lost, until the Worker stops.
+   */
+  endThread(): void {
+    if (this.#threadEnded) return
+    const claim = this.#claim!
+    const pipes = this.#pipes!
+    closeStopAdmission(claim)
+    this.#threadEnded = true
+    this.releaseSections(claim, pipes)
+    pipes.acknowledgeWorkerStopped(this.#reservationOwner)
+  }
+
   async terminate(
     replacing: boolean,
     group: MemberLease | undefined,
@@ -483,11 +536,12 @@ export class WorkerImage {
     }
     const claim = this.#claim!
     const pipes = this.#pipes!
+    const running = !this.#threadEnded
     let ended: Promise<void> | undefined
     // A busy Wasm thread cannot reliably be terminated on iOS Safari. Select SIGKILL
     // and allow bounded unwind first. Exec replacement stops the image without ending
     // the process. See "Stop polling" in docs/host-abi.md.
-    if (!replacing) {
+    if (!replacing && running) {
       signalStop()
       const unwinding = this.guestUnwound(group)
       if (unwinding) await unwinding
@@ -500,7 +554,7 @@ export class WorkerImage {
     if (identifying) await identifying
     try {
       // A Worker inside neither section is ended in this same turn.
-      const inSection = closeStopAdmission(claim)
+      const inSection = running ? closeStopAdmission(claim) : undefined
       if (inSection !== undefined && !this.#faulted)
         await leaveStopSections(claim, inSection, this.#stopUnwindMs)
       const draining = attachments?.drain()
@@ -511,17 +565,25 @@ export class WorkerImage {
     }
     await ended
     attachments?.terminated()
-    if (clearPipeReservation(claim)) pipes.recoverReservations(this.#reservationOwner)
     worker.onmessage = null
     worker.onerror = null
     this.#worker = undefined
-    // A lost release is reported on its own; the Worker's exit proof still frees its memory.
-    if (releasesClaimed(claim)) this.#releasesLost?.()
+    if (running) this.releaseSections(claim, pipes)
     if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
     else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
-    if (this.#posted && this.#reservationOwner > 0)
+    if (running && this.#posted && this.#reservationOwner > 0)
       this.#exit.whenExited(pipeExitHandler(new WeakRef(pipes), this.#reservationOwner))
     this.clearLiveState()
+  }
+
+  /**
+   * Give back what the thread held when it stopped inside one of its two sections. A stop that
+   * overlaps another one brings its own `claim` and `pipes`, which the image may have cleared.
+   */
+  private releaseSections(claim: Int32Array<SharedArrayBuffer>, pipes: ImagePipes): void {
+    if (clearPipeReservation(claim)) pipes.recoverReservations(this.#reservationOwner)
+    // A lost release is reported on its own; the Worker's exit proof still frees its memory.
+    if (releasesClaimed(claim)) this.#releasesLost?.()
   }
 
   private armLifetime(
@@ -586,10 +648,12 @@ export class WorkerImage {
 
 /**
  * The image's attachment port around its Worker's terminate(), which in Firefox drops what
- * the Worker posted just before it. `drain` waits, bounded, for what the image counted, or
- * returns undefined when nothing is missing; `terminated` refuses what never arrived.
+ * the Worker posted just before it. `pending` tells whether something the image counted has yet to
+ * arrive. `drain` waits for that, bounded, or returns undefined when nothing is missing;
+ * `terminated` refuses what never arrived.
  */
 export interface StopDrain {
+  pending(): boolean
   drain(): Promise<void> | undefined
   terminated(): void
 }

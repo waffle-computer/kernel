@@ -97,10 +97,10 @@ export interface SharedGuestBacking {
   readonly id: symbol
   readonly owner: BackingOwner
   /**
-   * Reserves the alias of the process image (main or thread) `tid`. Every image holds its own
-   * filesystem connection and controls.
+   * Reserves the alias of one Worker that will map the memory, which `worker` names within the
+   * process. Every image holds its own filesystem connection and controls.
    */
-  alias(tid: number): SharedGuestAlias
+  alias(worker: number): SharedGuestAlias
   /**
    * Accounts for a non-guest service mapper (such as `waffle-fs`) that borrows the backing's
    * `WebAssembly.Memory`. The backing cannot retire until every attached mapper acknowledges detach.
@@ -116,6 +116,8 @@ export interface SharedGuestBacking {
 export interface SharedGuestAlias {
   readonly id: symbol
   transfer(): Readonly<{ memory: WebAssembly.Memory; alias: symbol }>
+  /** The memory again, for the next thread of the Worker it was already transferred to. */
+  reuse(): WebAssembly.Memory
   abortBeforeTransfer(): void
   stop(lifecycle: SharedGuestStop): Promise<SharedGuestStopReceipt>
   failed(cause: unknown): void

@@ -56,7 +56,6 @@ import {
   claimedSignalPending,
   stopsByDefault,
   takeMaskedPendingSignalWithInfo,
-  SIGNAL_BLOCKED,
   takeSignalWithInfo,
   threadSignalHint,
   threadSignalSet,
@@ -66,7 +65,7 @@ import {
   SignalDispositionOutcome,
 } from "../signals.js"
 import {
-  isStandardClaim,
+  isChildClaim,
   MAX_HOST_TIMEOUT_MS,
   RAW_TIMESPEC_BYTES,
   SiCode,
@@ -217,11 +216,11 @@ interface ClaimedManagedQueuedSignal {
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
 /**
- * A claimed signal's record: a queued sender's pid, uid and value, a timer's id, value and overrun,
- * or the code, pid and status of a standard delivery a secondary took.
+ * A claimed signal's record: a sender's pid, uid and value, a timer's id, value and overrun, or a
+ * child's code, pid and status.
  */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
-  if (isStandardClaim(queued)) {
+  if (isChildClaim(queued)) {
     const { code, pid, status } = queued
     writeRawSiginfo(view, { code, pid, status })
     return
@@ -353,6 +352,8 @@ interface ManagedSignalService {
   threadSignalWait?(set: bigint): ThreadSignalWaitClaim | undefined
   /** `thread_kill` within the caller's process; returns 0 or a negated errno. */
   threadKill?(selector: number, signal: number): number
+  /** Whether the main image sends itself this signal with `threadKill`. */
+  raisesThroughOwner?(signal: number): boolean
   isBooted?(): boolean
 }
 
@@ -528,26 +529,23 @@ export function createManagedSignalBackend(
   }
 
   /**
-   * `raise` of a signal the main image blocks, sent through the owner as `thread_kill(1, sig)`:
-   * it stays the main image's own (`SI_TKILL`), so no secondary takes it from the process. Without
-   * a process owner the process has no secondary, and `-ENOSYS` sends it the local way.
+   * `raise` on a main image that blocks the signal or has started a thread, sent through the owner
+   * as `thread_kill(1, sig)`: it stays the main image's own (`SI_TKILL`), so no secondary takes it
+   * from the process or passes it to a program it execs. `-ENOSYS` sends it the local way.
    */
-  const raiseBlockedOnMain = (sig: number): number => {
-    if (host.inChildMode() || !host.service.threadKill) return -ENOSYS
-    if ((controlLoad(host.signalView.signals.signalState, sig) & SIGNAL_BLOCKED) === 0)
-      return -ENOSYS
-    const result = host.service.threadKill(MAIN_THREAD_ID, sig)
+  const raiseOwnedByMain = (sig: number): number => {
+    if (host.inChildMode() || !host.service.raisesThroughOwner?.(sig)) return -ENOSYS
+    const result = host.service.threadKill!(MAIN_THREAD_ID, sig)
     host.checkFatal()
+    host.afterJobControlAction()
+    dispatchIfDeliverable()
     return result
   }
 
   const jobControlSignal = (signal: number, baseMode: number): number => {
     if (baseMode === RuntimeSignalMode.RAISE) {
-      const directed = raiseBlockedOnMain(signal)
-      if (directed !== -ENOSYS) {
-        host.afterJobControlAction()
-        return directed
-      }
+      const directed = raiseOwnedByMain(signal)
+      if (directed !== -ENOSYS) return directed
       if (host.service.signalDisposition) {
         host.service.kill(host.pid, signal)
       } else {
@@ -586,6 +584,7 @@ export function createManagedSignalBackend(
   }
 
   const claimNextSignal = (waitMask?: bigint): ClaimedManagedSignal | null => {
+    const resolveOnOwner = host.service.claimQueuedSignal !== undefined && !host.inChildMode()
     for (let attempts = 0; attempts < 64; attempts++) {
       const claimed =
         waitMask === undefined
@@ -593,12 +592,14 @@ export function createManagedSignalBackend(
               host.signalView.signals.signalState,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
           : takeMaskedPendingSignalWithInfo(
               host.signalView.signals.signalState,
               waitMask,
               host.signalView.signals.interrupt,
               host.signalView.signals.sigchldInfo,
+              resolveOnOwner,
             )
       host.checkFatal()
       if (claimed.signal === 0) return null
@@ -660,7 +661,7 @@ export function createManagedSignalBackend(
   }
 
   const raiseStandardSignal = (sig: number): number => {
-    const directed = raiseBlockedOnMain(sig)
+    const directed = raiseOwnedByMain(sig)
     if (directed !== -ENOSYS) return directed
     if (
       !host.inChildMode() &&
@@ -739,36 +740,39 @@ export function createManagedSignalBackend(
       return outcome === SignalDispositionOutcome.NONE ? 0 : defaultSignal(sig)
     })
 
-  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number =>
-    host.runResult(() => {
-      host.checkFatal()
-      const noDispatch = (how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0
-      const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
-      if (
-        setPtr !== 0 &&
-        (!Number.isInteger(how) ||
-          (baseHow !== SignalMaskHow.BLOCK &&
-            baseHow !== SignalMaskHow.UNBLOCK &&
-            baseHow !== SignalMaskHow.SETMASK))
-      ) {
-        return -ProcessErrno.INVAL
-      }
-      // Validate both guest spans before mutating the signal mask.
-      const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
-      const set =
-        setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
-      if (member) return memberMask(baseHow, set, old)
-      if (thread) {
-        const previous = threadOwnMask(host, baseHow, set)
-        if (old) dataViewSetBigUint64(old, 0, previous, true)
-        if (set !== undefined && !noDispatch) dispatchIfDeliverable()
-        return 0
-      }
-      const { result } = applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal)
-      if (result !== 0) return result
-      if (set !== undefined && !noDispatch) dispatchIfDeliverable()
+  const changeMask = (how: number, setPtr: number, oldPtr: number): number => {
+    host.checkFatal()
+    const baseHow = how & ~RuntimeSigmaskFlags.NO_DISPATCH
+    if (
+      setPtr !== 0 &&
+      (!Number.isInteger(how) ||
+        (baseHow !== SignalMaskHow.BLOCK &&
+          baseHow !== SignalMaskHow.UNBLOCK &&
+          baseHow !== SignalMaskHow.SETMASK))
+    ) {
+      return -ProcessErrno.INVAL
+    }
+    // Validate both guest spans before mutating the signal mask.
+    const old = oldPtr === 0 ? undefined : host.view(oldPtr, SIGSET_BYTES)
+    const set =
+      setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
+    if (member) return memberMask(baseHow, set, old)
+    if (thread) {
+      const previous = threadOwnMask(host, baseHow, set)
+      if (old) dataViewSetBigUint64(old, 0, previous, true)
       return 0
-    })
+    }
+    return applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal).result
+  }
+
+  /** A due handler runs before any return without `NO_DISPATCH`, also when the call only reads the
+   * mask or is refused. A call that sends a mask looks at the cells, the others at the hint. */
+  const signalMaskImport = (how: number, setPtr: number, oldPtr: number): number => {
+    const result = host.runResult(() => changeMask(how, setPtr, oldPtr))
+    if ((how & RuntimeSigmaskFlags.NO_DISPATCH) !== 0) return result
+    if (setPtr !== 0 || host.dispatcher?.deliveryHinted) dispatchIfDeliverable()
+    return result
+  }
 
   const claimThreadSignal = (infoPtr: number): number => {
     if (!host.service.claimQueuedSignal) return -ENOSYS

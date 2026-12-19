@@ -14,6 +14,8 @@ export const RelayLaneOp = {
   WRITE: "write",
   CLOSE: "close",
   DUP: "dup",
+  /** `dup2(fd, target)`: the new descriptor, or a negative errno. */
+  DUP_TO: "dup-to",
   READINESS: "readiness",
   GRANTED_POLL: "granted-poll",
   /** The kernel slot (`fd`, incarnation) the lane's descriptor `fd` binds. */

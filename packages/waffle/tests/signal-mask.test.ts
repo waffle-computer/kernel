@@ -358,7 +358,12 @@ function processABI(
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
   threadSignals: Pick<
     ProcessService,
-    "claimQueuedSignal" | "threadSignalPending" | "threadKill" | "signalDisposition" | "isBooted"
+    | "claimQueuedSignal"
+    | "threadSignalPending"
+    | "threadKill"
+    | "raisesThroughOwner"
+    | "signalDisposition"
+    | "isBooted"
   > = {},
   parkIfStopped?: () => void,
 ) {
@@ -629,9 +634,11 @@ test("a thread image sends a raised job-control signal to its whole process", ()
   }
 })
 
-test("the main image raises a signal it blocks as a thread_kill to itself", () => {
+test("the main image raises a signal as a thread_kill to itself where its client says so", () => {
   const sent: number[][] = []
+  let throughOwner = true
   const main = processABI(SignalClaim.MAIN, undefined, undefined, {
+    raisesThroughOwner: () => throughOwner,
     threadKill: (selector, signal) => {
       sent.push([selector, signal])
       return 0
@@ -645,7 +652,8 @@ test("the main image raises a signal it blocks as a thread_kill to itself", () =
     expect(main.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
     expect(sent).toEqual([[MAIN_THREAD_ID, SIGUSR1]])
     expect(controlLoad(main.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
-    // One it leaves unblocked is its own delivery at once, with no owner turn.
+    // Otherwise it is its own delivery at once, with no owner turn.
+    throughOwner = false
     expect(main.abi.imports.signal_mask!(UNBLOCK, MASK_IN, 0)).toBe(0)
     expect(main.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
     expect(sent.length).toBe(1)
@@ -658,7 +666,9 @@ test("the main image raises a signal it blocks as a thread_kill to itself", () =
 test("a blocked raise stays the main image's in a booted runtime, for SIGCHLD and job control", () => {
   const sent: number[][] = []
   const killed: number[] = []
+  let throughOwner = true
   const main = processABI(SignalClaim.MAIN, (_pid, signal) => killed.push(signal), undefined, {
+    raisesThroughOwner: () => throughOwner,
     threadKill: (selector, signal) => {
       sent.push([selector, signal])
       return 0
@@ -677,7 +687,8 @@ test("a blocked raise stays the main image's in a booted runtime, for SIGCHLD an
       expect(main.abi.imports.signal!(signal, RuntimeSignalMode.RAISE)).toBe(0)
     expect(sent).toEqual(raised.map((signal) => [MAIN_THREAD_ID, signal]))
     expect(killed).toEqual([])
-    // One the main image leaves unblocked is its own whichever way it is sent.
+    // One a lone main image leaves unblocked is its own whichever way it is sent.
+    throughOwner = false
     expect(main.abi.imports.signal_mask!(UNBLOCK, MASK_IN, 0)).toBe(0)
     expect(main.abi.imports.signal!(Signal.SIGCHLD, RuntimeSignalMode.RAISE)).toBe(0)
     expect(killed).toEqual([Signal.SIGCHLD])
