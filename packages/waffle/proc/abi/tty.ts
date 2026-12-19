@@ -1,7 +1,8 @@
-import { EIO, ENOSYS } from "../../core/control/errno.js"
+import { EIO, ENOSYS, SUCCESS } from "../../core/control/errno.js"
 import { isStream } from "../../core/descriptor-binding.js"
-import { describeResource, type DescriptorTable } from "../../core/descriptors.js"
-import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
+import { describeResource, type Descriptor, type DescriptorTable } from "../../core/descriptors.js"
+import { openedDescriptor, withDescriptor } from "../../core/wasi/descriptor-call.js"
+import { orReplaced } from "../../core/wasi/stream-hold.js"
 import {
   dataViewGetUint32,
   dataViewSetUint32,
@@ -18,6 +19,7 @@ import {
   RIGHT_FD_READ,
   RIGHT_FD_WRITE,
   RIGHT_POLL_FD_READWRITE,
+  RIGHTS_PIPE_UNREAD,
 } from "../../core/rights.js"
 import { decodeTtyEndpointReply, TtyEndpoint } from "../tty/endpoint.js"
 import {
@@ -79,10 +81,38 @@ function ttyEndpoint(descriptors: DescriptorTable, fd: number): TtyEndpoint {
   return entry.resource
 }
 
-/** `FIONREAD` on a pipe or FIFO end, or `undefined` for any other descriptor. */
+function unreadBytes({ resource }: Descriptor): number | undefined {
+  return isStream(resource) ? resource.unreadBytes?.() : undefined
+}
+
+function isPipeEnd(descriptors: DescriptorTable, fd: number): boolean {
+  const resource = openedDescriptor(descriptors, fd)?.resource
+  return resource !== undefined && isStream(resource) && resource.unreadBytes !== undefined
+}
+
+/**
+ * `FIONREAD` on a pipe or FIFO end: the count or a negative errno, or `undefined` for any other
+ * descriptor. When another thread replaces the descriptor during the count, the answer is the
+ * replacement's, which need not be a pipe.
+ */
 function pipeUnreadBytes(descriptors: DescriptorTable, fd: number): number | undefined {
-  const resource = openedDescriptor(descriptors, fd >>> 0)?.resource
-  return resource && isStream(resource) ? resource.unreadBytes?.() : undefined
+  if (!isPipeEnd(descriptors, fd)) return undefined
+  let unread: number | undefined
+  const error = withDescriptor(
+    descriptors,
+    fd,
+    RIGHTS_PIPE_UNREAD,
+    (entry) => {
+      const counted = unreadBytes(entry)
+      unread = counted === undefined ? undefined : orReplaced(entry, counted)
+      return SUCCESS
+    },
+    true,
+  )
+  const result = error === SUCCESS ? unread : -error
+  // Only a pipe needs those rights, so a refusal says nothing about a replacement of another kind.
+  if (result !== undefined && result < 0 && !isPipeEnd(descriptors, fd)) return undefined
+  return result
 }
 
 export function runTtyOpenpt(host: TtyAbiHost, flags: number, outPtr: number): number {
@@ -128,7 +158,7 @@ export function runTtyOpenPeer(
 
 export function runTtyIoctl(host: TtyAbiHost, fd: number, request: number, argPtr: number): number {
   const req = request >>> 0
-  const unread = req === TtyIoctl.FIONREAD ? pipeUnreadBytes(host.descriptors, fd) : undefined
+  const unread = req === TtyIoctl.FIONREAD ? pipeUnreadBytes(host.descriptors, fd >>> 0) : undefined
   if (unread !== undefined) {
     const out = host.view(argPtr, 4)
     if (unread < 0) return unread

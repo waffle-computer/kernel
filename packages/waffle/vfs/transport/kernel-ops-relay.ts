@@ -13,6 +13,7 @@ import {
   RIGHT_FD_TELL,
   RIGHT_FD_WRITE,
   RIGHT_POLL_FD_READWRITE,
+  RIGHTS_PIPE_UNREAD,
 } from "../../core/rights.js"
 import { syntheticFileFromCode, syntheticFileLength } from "../../core/synthetic-files.js"
 import { objectFreeze } from "../../proc/intrinsics/core.ts"
@@ -56,9 +57,7 @@ function relayRight(op: number): { readonly right: bigint; readonly anyOf: boole
   if (op === EndpointIoOp.READ) return { right: RIGHT_FD_READ, anyOf: false }
   if (op === EndpointIoOp.WRITE) return { right: RIGHT_FD_WRITE, anyOf: false }
   if (op === EndpointIoOp.POLL) return { right: RIGHT_POLL_FD_READWRITE, anyOf: false }
-  // Linux's `pipe_ioctl` answers on either end, whatever the descriptor may do with it.
-  if (op === EndpointIoOp.UNREAD)
-    return { right: RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_POLL_FD_READWRITE, anyOf: true }
+  if (op === EndpointIoOp.UNREAD) return { right: RIGHTS_PIPE_UNREAD, anyOf: true }
   if (op === EndpointIoOp.SEEK) return { right: RIGHT_FD_SEEK, anyOf: false }
   // Reading the offset is a seek by 0 from the cursor: either right authorizes it, as in `fd_seek`.
   if (op === EndpointIoOp.TELL) return { right: RIGHT_FD_TELL | RIGHT_FD_SEEK, anyOf: true }
