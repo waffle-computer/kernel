@@ -183,6 +183,7 @@ function buildTerminalShell(
   }
 
   let outputController!: ReadableStreamDefaultController<Uint8Array>
+  /** The stream takes nothing more: it ended, its reader cancelled it, or a failed pull errored it. */
   let streamClosed = false
   const outputSink: TerminalOutputSink = {
     enqueue(chunk: Uint8Array): void {
@@ -225,7 +226,12 @@ function buildTerminalShell(
             return
           }
         }
-        await loaded.pullOutput(outputSink)
+        try {
+          await loaded.pullOutput(outputSink)
+        } catch (error) {
+          streamClosed = true
+          throw error
+        }
       },
       cancel() {
         outputCancelled = true
@@ -309,12 +315,12 @@ function buildTerminalShell(
         terminal.close()
         return
       }
-      if (loaded.closeAndDrain) {
-        await loaded.closeAndDrain(outputSink)
-      } else {
+      try {
+        await loaded.closeAndDrain?.(outputSink)
+      } finally {
         outputSink.close()
+        terminal.close()
       }
-      terminal.close()
     })()
     return drainPromise
   }

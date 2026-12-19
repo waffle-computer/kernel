@@ -144,7 +144,9 @@ async function waitForBootCleanup(
  * End the system's terminals as Linux does when their programs are gone: output the programs wrote
  * stays readable, then the stream ends. The rest of each queue (at most `TTY_OUTPUT_CAP` bytes)
  * moves to the page's stream, so this never waits for the host to read. A stopped process owner
- * rejects the reads, which ends the stream after what the page already has.
+ * rejects the reads, which ends the stream after what the page already has. A terminal that fails
+ * to drain reports it through its own `closeAndDrain()`: it neither keeps the others from ending
+ * nor replaces the system's outcome or the process owner's fault.
  */
 async function endBootTerminals(
   consoleTerminal: BootedTerminal | undefined,
@@ -153,7 +155,7 @@ async function endBootTerminals(
   const terminals = Array.from(extraTerminals)
   if (consoleTerminal) terminals.push(consoleTerminal)
   extraTerminals.clear()
-  await Promise.all(terminals.map((terminal) => terminal.closeAndDrain()))
+  await Promise.allSettled(terminals.map((terminal) => terminal.closeAndDrain()))
 }
 
 async function runBootTeardown(

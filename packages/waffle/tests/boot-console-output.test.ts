@@ -3,9 +3,12 @@ import { createRuntime, type BootedSystem, type Runtime } from "../index.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import type { OwnerControlMessage, OwnerPageMessage } from "../proc/owner/service.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { startOwned } from "../scripts/owned-command.ts"
+import { reported } from "./fixtures/console-owner-failure-report.js"
 import { consoleWriterWat, DONE_FILE, Ending, expected, QUEUE } from "./fixtures/console-writer.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 // What programs wrote to a terminal before the system stopped reaches the host in full, whenever
 // the host reads it, and the stop never waits for the host to read.
@@ -154,4 +157,18 @@ test(
     await booted.result
   },
   TEST_CAP_MS,
+)
+
+test(
+  "a process owner that fails during a console read of the shutdown is the reason the stop reports",
+  async () => {
+    // Its own process: what else a lost process owner reports is not this test's concern.
+    const script = new URL("./fixtures/console-owner-failure.ts", import.meta.url).pathname
+    const run = await startOwned([process.execPath, script], {
+      timeoutMs: TEST_CAP_MS,
+      output: "pipe",
+    }).result
+    expect(run.stdout, run.stderr).toBe(`${JSON.stringify(reported)}\n`)
+  },
+  SUBPROCESS_TEST_MS,
 )
