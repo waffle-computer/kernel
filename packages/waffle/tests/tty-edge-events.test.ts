@@ -7,6 +7,7 @@ import {
   createDefaultTermios,
   encodeTermios,
   TERMIOS_BYTES,
+  TermiosCC,
   TermiosLFlag,
   TermiosOFlag,
   TtyFlushSelector,
@@ -44,15 +45,18 @@ const Step = {
 type Step = (typeof Step)[keyof typeof Step]
 const STEPS = Object.values(Step)
 
-function rawTermios(): Uint8Array {
+function rawTermios(min = 1, canonical = false): Uint8Array {
   const termios = createDefaultTermios()
   termios.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
+  if (canonical) termios.lflag |= TermiosLFlag.ICANON
+  termios.cc[TermiosCC.VMIN] = min
   termios.oflag &= ~TermiosOFlag.OPOST
   const payload = new Uint8Array(TERMIOS_BYTES)
   encodeTermios(termios, payload)
   return payload
 }
 const RAW = rawTermios()
+const CANON = rawTermios(1, true)
 
 /** A raw terminal, read on one side and written on the other. */
 function terminal(masterReads: boolean) {
@@ -101,11 +105,13 @@ function terminal(masterReads: boolean) {
     const { endpointId } = reader
     const result = controller.read(CALLER, endpointId, size, !blocking, park(true))
     if (result.kind === "done" && result.result !== -EAGAIN) taken += result.result
+    return result.kind === "done" ? result.result : undefined
   }
   const write = (bytes: Uint8Array) =>
     void controller.write(CALLER, writer.endpointId, bytes, false, park(false))
 
   let last = look()
+  notified = false
   let missed: string | undefined
   const wait = () => {
     const now = look()
@@ -132,7 +138,23 @@ function terminal(masterReads: boolean) {
     [Step.WAIT]: wait,
   }
   return {
+    look,
+    write,
+    read,
+    set: (settings = RAW, request: number = TtyIoctl.TCSETS) =>
+      controller.ioctl(CALLER, slave.endpointId, request, 0, settings),
+    edge() {
+      const now = look()
+      const changed = now.seq !== last.seq
+      if (changed) expect(notified).toBe(true)
+      last = now
+      notified = false
+      return now.readable && changed
+    },
     run: (step: Step) => steps[step](),
+    get notified() {
+      return notified
+    },
     get missed() {
       return missed
     },
@@ -148,7 +170,7 @@ function* orders(length: number): Generator<readonly Step[]> {
   for (const rest of orders(length - 1)) for (const step of STEPS) yield [step].concat(rest)
 }
 
-describe("an edge-triggered watch gets an event for every arrival and for nothing else", () => {
+describe("edge-triggered events during reads, writes and flushes", () => {
   for (const masterReads of [false, true])
     test(`every order of 4 steps, reading the ${masterReads ? "master" : "slave"}`, () => {
       const wrong: string[] = []
@@ -159,4 +181,49 @@ describe("an edge-triggered watch gets an event for every arrival and for nothin
       }
       expect(wrong.slice(0, 5)).toEqual([])
     })
+})
+
+test("tcsetattr repeats a slave input edge only while input is readable", () => {
+  const tty = terminal(false)
+  tty.set()
+  expect(tty.notified).toBe(false)
+  expect(tty.edge()).toBe(false)
+  tty.write(new Uint8Array(3))
+  expect(tty.edge()).toBe(true)
+  for (const settings of [RAW, CANON, RAW]) {
+    tty.set(settings)
+    expect(tty.edge()).toBe(true)
+    expect(tty.edge()).toBe(false)
+  }
+  tty.set(rawTermios(4))
+  expect(tty.look().readable).toBe(false)
+  expect(tty.edge()).toBe(false)
+  tty.set()
+  expect(tty.edge()).toBe(true)
+  tty.set(RAW, TtyIoctl.TCSETSW)
+  expect(tty.edge()).toBe(true)
+  tty.set(RAW, TtyIoctl.TCSETSF)
+  expect(tty.look().waiting).toBe(0)
+  expect(tty.edge()).toBe(false)
+})
+
+test("tcsetattr leaves unread master output alone", () => {
+  const tty = terminal(true)
+  tty.write(new Uint8Array(3))
+  expect(tty.edge()).toBe(true)
+  tty.set()
+  expect(tty.edge()).toBe(false)
+})
+
+test("an end of file behind an unread line gives another edge without adding bytes", () => {
+  const tty = terminal(false)
+  tty.set(CANON)
+  tty.write(new TextEncoder().encode("one\n"))
+  expect(tty.edge()).toBe(true)
+  tty.write(Uint8Array.of(createDefaultTermios().cc[TermiosCC.VEOF]!))
+  expect(tty.edge()).toBe(true)
+  expect(tty.look().waiting).toBe(4)
+  expect(tty.read(MAX_READ)).toBe(4)
+  expect(tty.read(MAX_READ)).toBe(0)
+  expect(tty.look().readable).toBe(false)
 })

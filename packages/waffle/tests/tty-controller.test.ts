@@ -396,6 +396,7 @@ describe("IXON writer admission and master visibility", () => {
       const lf = parkWrite("\n")
       const notify = table.notificationCell(s.slot, s.role)
       const before = Atomics.load(notify, 0)
+      const { slaveInSeq, slaveOutSeq } = table.readSlot(s.slot)
       if (setter) {
         t.iflag &= ~TermiosIFlag.IXON
         const w = makeParkHarness()
@@ -407,7 +408,12 @@ describe("IXON writer admission and master visibility", () => {
       } else {
         input("\x11")
       }
-      expect(Atomics.load(notify, 0)).toBe(before)
+      // Applying the parked setter wakes the unread input, not the output watch.
+      expect(Atomics.load(notify, 0)).toBe(before + Number(setter))
+      expect(table.readSlot(s.slot)).toMatchObject({
+        slaveInSeq: slaveInSeq + Number(setter),
+        slaveOutSeq,
+      })
       expect(cr.completed?.result).toBe(1)
       expect(lf.completed).toBeUndefined()
       expect(table.readiness(s.slot, s.generation, s.role).writable).toBe(false)

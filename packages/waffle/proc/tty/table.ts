@@ -436,6 +436,7 @@ export interface TtySlotPublish {
   readonly masterArrivals?: number
   /** The same for input the slave can read. */
   readonly slaveArrivals?: number
+  readonly termiosApplied?: boolean
   readonly masterEndpointId?: number
   readonly slaveEndpointId?: number
 }
@@ -504,7 +505,11 @@ export class TtyTableWriter {
     const slaveNbytes = (state.slave.nbytes ?? 0) | 0
     const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
     const masterArrived = this.arrived(this.arrivals.master, slot, state.masterArrivals)
-    const slaveArrived = this.arrived(this.arrivals.slave, slot, state.slaveArrivals)
+    // Linux wakes slave readers even for identical settings. Keep this out of the
+    // input epoch that restarts interbyte timers on blocking reads.
+    const slaveInputEdge =
+      this.arrived(this.arrivals.slave, slot, state.slaveArrivals) ||
+      (state.termiosApplied === true && state.slave.readable && !state.slave.hangup)
 
     const seq = atomicsLoad(this.words, base + W_SEQ)
     atomicsStore(this.words, base + W_SEQ, (seq + 1) | 0)
@@ -532,7 +537,7 @@ export class TtyTableWriter {
       prevSlaveBits,
       nextSlaveBits,
       masterArrived,
-      slaveArrived,
+      slaveInputEdge,
     )
     atomicsStore(this.words, base + W_SEQ, (seq + 2) | 0)
 
@@ -544,7 +549,7 @@ export class TtyTableWriter {
       prevMasterSpace !== masterSpace
     const slaveChanged =
       slotChanged ||
-      slaveArrived ||
+      slaveInputEdge ||
       prevSlaveBits !== nextSlaveBits ||
       prevSlaveNbytes !== slaveNbytes
     this.notifyPublished(slot, base, masterChanged, slaveChanged)
@@ -567,7 +572,7 @@ export class TtyTableWriter {
     prevSlaveBits: number,
     nextSlaveBits: number,
     masterArrived: boolean,
-    slaveArrived: boolean,
+    slaveInputEdge: boolean,
   ): void {
     const masterInEdge =
       slotChanged ||
@@ -580,7 +585,7 @@ export class TtyTableWriter {
       becameSet(prevMasterBits, nextMasterBits, READY_WRITABLE)
     const slaveInEdge =
       slotChanged ||
-      slaveArrived ||
+      slaveInputEdge ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_READABLE) ||
       becameSet(prevSlaveBits, nextSlaveBits, READY_HANGUP)
     const slaveOutEdge =

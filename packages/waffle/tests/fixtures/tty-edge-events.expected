@@ -1,3 +1,4 @@
+tcsetattr: only readable slave input gives another event
 slave: nothing written, 0 events
 slave: 5 bytes, 1 events, then 0
 slave: read 3 of 5, 0 events
