@@ -696,21 +696,25 @@ export class ProcessOwnerService {
       return
     }
     const root = this.roots.get(message.root)
-    if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root))) {
-      this.refuseImage(message)
-      return
-    }
+    if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root)))
+      return this.refuseBeforeAdoption(message, root)
     const image = this.mainImage(root, message)
     const row = this.liveRow(image)
-    if (message.parkLane && !admitsMainImage(image, row)) {
-      this.refuseImage(message)
-      return
-    }
+    if (message.parkLane && !admitsMainImage(image, row))
+      return this.refuseBeforeAdoption(message, root)
     if (message.ttyTransfers && !adoptImageTtyTransfers(root, image, message.ttyTransfers)) {
       this.refuseImage(message)
       return
     }
     this.installMain(image, message, row)
+  }
+
+  // Posting a main image hands its transfers to the owner. A refused image never gets
+  // a holder to retire. Fork restores keep their transfers with the fork attempt.
+  private refuseBeforeAdoption(message: MainRegistration, root: OwnerRoot | undefined): void {
+    if (root && message.ttyTransfers)
+      for (const id of message.ttyTransfers) root.ttys.releaseTransfer(id)
+    this.refuseImage(message)
   }
 
   private mainImage(root: OwnerRoot, message: MainRegistration, restored = false): OwnerImage {
