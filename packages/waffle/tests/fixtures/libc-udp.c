@@ -4,7 +4,9 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <limits.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
@@ -69,6 +71,44 @@ static void send4(int fd, in_port_t port, const char *text) {
   struct sockaddr_in to = loopback4(port);
   size_t len = strlen(text);
   CHECK(sendto(fd, text, len, 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)len);
+}
+
+static void test_interfaces(void) {
+  struct ifaddrs *head = NULL;
+  CHECK(getifaddrs(&head) == 0);
+  CHECK(head && head->ifa_next && !head->ifa_next->ifa_next);
+  int ipv4 = 0, ipv6 = 0;
+  for (const struct ifaddrs *link = head; link; link = link->ifa_next) {
+    CHECK(strcmp(link->ifa_name, "lo") == 0);
+    CHECK(link->ifa_flags == (IFF_UP | IFF_RUNNING | IFF_LOOPBACK));
+    CHECK(link->ifa_addr && link->ifa_netmask);
+    int family = link->ifa_addr->sa_family;
+    CHECK(link->ifa_netmask->sa_family == family);
+    socklen_t size;
+    if (family == AF_INET) {
+      const struct sockaddr_in *addr = (const struct sockaddr_in *)link->ifa_addr;
+      const struct sockaddr_in *mask = (const struct sockaddr_in *)link->ifa_netmask;
+      CHECK(addr->sin_port == 0 && addr->sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+      CHECK(mask->sin_addr.s_addr == htonl(IN_CLASSA_NET));
+      size = sizeof *addr;
+      ipv4++;
+    } else {
+      CHECK(family == AF_INET6);
+      const struct sockaddr_in6 *addr = (const struct sockaddr_in6 *)link->ifa_addr;
+      const struct sockaddr_in6 *mask = (const struct sockaddr_in6 *)link->ifa_netmask;
+      CHECK(addr->sin6_port == 0 && IN6_IS_ADDR_LOOPBACK(&addr->sin6_addr));
+      struct in6_addr full;
+      memset(&full, 0xff, sizeof full);
+      CHECK(IN6_ARE_ADDR_EQUAL(&mask->sin6_addr, &full));
+      size = sizeof *addr;
+      ipv6++;
+    }
+    int fd = socket(family, SOCK_DGRAM, 0);
+    CHECK(fd >= 0 && bind(fd, link->ifa_addr, size) == 0);
+    CHECK(port_of(fd) != 0 && close(fd) == 0);
+  }
+  CHECK(ipv4 == 1 && ipv6 == 1);
+  freeifaddrs(head);
 }
 
 static void test_echo(void) {
@@ -473,6 +513,7 @@ static int run_child(int fd, unsigned port) {
 int main(int argc, char **argv) {
   if (argc == 4 && strcmp(argv[1], "--child") == 0)
     return run_child(atoi(argv[2]), (unsigned)atoi(argv[3]));
+  test_interfaces();
   test_echo();
   test_flag_matrix();
   test_nonblocking_poll();

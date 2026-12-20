@@ -9,6 +9,7 @@ import {
   ELOOP,
   ENOENT,
   ENOSYS,
+  ENOTCAPABLE,
   ENOTDIR,
 } from "../core/control/errno.js"
 import { encodePathBytes } from "../core/path-bytes.js"
@@ -24,14 +25,20 @@ import { STATFS_RECORD_BYTES, SYSINFO_RECORD_BYTES } from "../core/wasi/system-r
 import { DevfsDriver } from "../vfs/devfs.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
-import { statfsAt } from "../vfs/engine-wasi-ops.js"
+import { statfsAt, statfsOpenFile } from "../vfs/engine-wasi-ops.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
 import { LOAD_FRACTION_BITS } from "../vfs/kernel/proc-load.js"
 import { encodeSysinfo } from "../vfs/kernel/sysinfo.js"
 import { encodeStatfs, FsMagic, StatfsFlag, type FilesystemStatus } from "../vfs/kernel/statfs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { BLOCK_SIZE, NAME_MAX, ROOT_CALLER, type CallerContext } from "../vfs/types.js"
+import {
+  BLOCK_SIZE,
+  NAME_MAX,
+  ROOT_CALLER,
+  type CallerContext,
+  type FilesystemDriver,
+} from "../vfs/types.js"
 import {
   PROBE_MEMORY_BYTES,
   probeErrno,
@@ -266,17 +273,136 @@ test("statfs needs search permission on every directory it walks", async () => {
   await rejectsWith(engineStatfs(engine, "/tmp/anything"), Errno.ENOENT)
 })
 
-test("a filesystem without the statfs hook answers ENOSYS", async () => {
+test("Diskfs reports the same volume through paths, open files and a read-only bind", async () => {
   const engine = new VfsEngine()
   await mountDefaultEphemeral(engine)
   const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), {
     formatIfEmpty: true,
-    volumeId: "statfs-hookless",
+    autoGc: false,
   })
+  const source = await engine.mount({
+    at: "/disk",
+    driver,
+    createMountPoint: true,
+    nodev: true,
+    noexec: true,
+  })
+  const root = await engine.openRoot("/disk")
+  const file = await root.open("note", { access: "readwrite", create: true })
+  await file.write(new Uint8Array(BLOCK_SIZE).fill(7))
+  await root.symlink("/tmp", "scratch")
+  const bind = await engine.bindMount(root, "/ro", {
+    createMountPoint: true,
+    readOnly: true,
+  })
+  const directory = await engine.openPath("/disk", { access: "read", directory: true })
+  const pathOnly = await engine.openPath("/ro/note", { access: "path" })
   try {
-    await engine.mount({ at: "/disk", driver, type: "diskfs", createMountPoint: true })
-    await rejectsWith(engineStatfs(engine, "/disk"), Errno.ENOSYS)
+    const status = await engineStatfs(engine, "/disk")
+    expect(status.flags).toBe(StatfsFlag.VALID | StatfsFlag.NODEV | StatfsFlag.NOEXEC)
+    expect(status.fsid).toBe((await engine.statPath("/disk/note")).dev)
+    expect(status.usage.blocks).toBe(BigInt(2 ** 31 / BLOCK_SIZE))
+    const bytes = new Uint8Array(STATFS_RECORD_BYTES)
+    encodeStatfs(status, bytes)
+    expect(decoder.decode(bytes.subarray(0, 4))).toBe("WAFF")
+    expect(decodeStatfs(bytes)).toMatchObject({
+      flags: 0x2c,
+      bsize: BLOCK_SIZE,
+      frsize: BLOCK_SIZE,
+      namelen: NAME_MAX,
+      files: 0n,
+      ffree: 0n,
+    })
+    expect(await statfsOpenFile(engine, directory)).toEqual(status)
+    expect(await statfsOpenFile(engine, file)).toEqual(status)
+    expect(await engineStatfs(engine, "/disk/note")).toEqual(status)
+    expect(await engineStatfs(engine, "/disk/scratch")).toEqual(await engineStatfs(engine, "/tmp"))
+    const link = encodePathBytes("/disk/scratch")
+    const walk = { caller: ROOT_CALLER, cwd: undefined, follow: false, rooted: true }
+    expect(await statfsAt(engine, link, walk)).toEqual(status)
+    const restricted = await engineStatfs(engine, "/ro/note")
+    expect(restricted).toEqual({
+      ...status,
+      flags: StatfsFlag.VALID | StatfsFlag.RDONLY | StatfsFlag.NODEV | StatfsFlag.NOEXEC,
+    })
+    encodeStatfs(restricted, bytes)
+    expect(decodeStatfs(bytes).flags).toBe(0x2d)
+    expect(await statfsOpenFile(engine, pathOnly)).toEqual(restricted)
+    await rejectsWith(engine.openPath("/ro/note", { access: "write" }), Errno.EROFS)
+    await rejectsWith(engineStatfs(engine, "/disk/absent"), Errno.ENOENT)
+    await engine.chmodPath("/disk", 0o700)
+    const caller = { ...ROOT_CALLER, uid: 1000, gid: 1000 }
+    await rejectsWith(statfsAt(engine, link, { ...walk, caller }), Errno.EACCES)
+    await root.unlink("note")
+    expect(await statfsOpenFile(engine, file)).toEqual(await engineStatfs(engine, "/disk"))
   } finally {
+    await pathOnly.close()
+    await directory.close()
+    await file.close()
+    await root.close()
+    await engine.unmount(bind.id)
+    await engine.unmount(source.id)
+  }
+})
+
+test("a detached descriptor keeps its Diskfs volume when another mount takes its path", async () => {
+  const engine = new VfsEngine()
+  await mountDefaultEphemeral(engine)
+  const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), {
+    formatIfEmpty: true,
+    autoGc: false,
+  })
+  const mounted = await engine.mount({ at: "/disk", driver, createMountPoint: true })
+  const descriptor = await engine.openPath("/disk", { access: "read", directory: true })
+  const original = await engineStatfs(engine, "/disk")
+  await engine.unmount(mounted.id, { detach: true })
+  const replacement = await engine.mount({ at: "/disk", driver: new TmpfsDriver() })
+  expect((await engineStatfs(engine, "/disk")).fsid).not.toBe(original.fsid)
+  expect(await statfsOpenFile(engine, descriptor)).toEqual(original)
+  await descriptor.close()
+  await driver.whenReleased()
+  expect(() => statfsOpenFile(engine, descriptor)).toThrow(
+    expect.objectContaining({ errno: Errno.ESTALE }),
+  )
+  await engine.unmount(replacement.id)
+})
+
+/** Mount only the required operations so a new optional hook cannot silently enter this case. */
+function requiredDriver(inner: TmpfsDriver): FilesystemDriver {
+  return {
+    kind: inner.kind,
+    volumeId: inner.volumeId,
+    devId: inner.devId,
+    rootInode: inner.rootInode,
+    readOnlyDriver: inner.readOnlyDriver,
+    lookup: inner.lookup.bind(inner),
+    getattr: inner.getattr.bind(inner),
+    readlink: inner.readlink.bind(inner),
+    readPages: inner.readPages.bind(inner),
+    readRange: inner.readRange.bind(inner),
+    readDirectory: inner.readDirectory.bind(inner),
+    apply: inner.apply.bind(inner),
+    sync: inner.sync.bind(inner),
+    captureRevision: inner.captureRevision.bind(inner),
+    releaseRevision: inner.releaseRevision.bind(inner),
+    retainOpen: inner.retainOpen.bind(inner),
+    releaseOpen: inner.releaseOpen.bind(inner),
+    getDirectoryParent: inner.getDirectoryParent.bind(inner),
+    getParentLinks: inner.getParentLinks.bind(inner),
+    release: inner.release.bind(inner),
+  }
+}
+
+test("a filesystem without the statfs hook answers ENOSYS", async () => {
+  const engine = new VfsEngine()
+  const driver = requiredDriver(new TmpfsDriver({ budget: engine.tmpfsBudget }))
+  await engine.mount({ at: "/", driver })
+  const directory = await engine.openPath("/", { access: "read", directory: true })
+  try {
+    await rejectsWith(engineStatfs(engine, "/"), Errno.ENOSYS)
+    await rejectsWith(statfsOpenFile(engine, directory), Errno.ENOSYS)
+  } finally {
+    await directory.close()
     await driver.release()
   }
 })
@@ -588,6 +714,19 @@ test("a named FIFO is on the filesystem that holds its name, not pipefs", async 
   expect(statfsOf(records, "fstatfs fifo").type).toBe(Number(FsMagic.TMPFS))
   expect(probeOk(records, "fstatfs fifo")).toEqual(probeOk(records, "statfs tmp"))
   expect(probeOk(records, "statfs fifo")).toEqual(probeOk(records, "statfs tmp"))
+})
+
+test("fstatfs checks the descriptor and its stat right", async () => {
+  const records = await runFdLinksProbe([
+    ["open", { op: "open", path: "tmp", out: R.file, rights: RIGHT_FD_READ }],
+    ["denied", { op: "fstatfs", fd: R.file }],
+    ["close", { op: "close", fd: R.file }],
+    ["closed", { op: "fstatfs", fd: R.file }],
+  ])
+  expect(probeErrno(records, "open")).toBe(0)
+  expect(probeErrno(records, "denied")).toBe(ENOTCAPABLE)
+  expect(probeErrno(records, "close")).toBe(0)
+  expect(probeErrno(records, "closed")).toBe(EBADF)
 })
 
 test("a path-only descriptor reports the filesystem of the inode it names", async () => {

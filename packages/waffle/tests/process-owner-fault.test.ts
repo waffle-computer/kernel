@@ -34,11 +34,12 @@ import { PipeController, PipePublicationRegistry, type PipeSharedHandle } from "
 import { pipeSharedHandle } from "../proc/pipe/shared-pipe.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessTable } from "../proc/table.js"
-import type { ChildExitEvent, ProcessContext } from "../proc/types.js"
+import { ProcessErrno, type ChildExitEvent, type ProcessContext } from "../proc/types.js"
 import {
   createWorkerProcessTransport,
   ownerAttachmentPort,
   WorkerProcessClient,
+  wakeWorkerProcess,
   workerProcessState,
   type OwnerSpawnPlan,
   type WorkerProcessOwner,
@@ -64,6 +65,7 @@ import {
   noDescriptors,
   spawnableFilesystem,
   pipeFreeOwnerHost,
+  publishPlan,
   publishRaw,
 } from "./owner-page-helpers.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
@@ -248,6 +250,8 @@ async function fixture(options: FixtureOptions = {}) {
     codec: noDescriptors,
     postMessage() {},
   })
+  const cancel = new AbortController()
+  let pending: Promise<PromiseSettledResult<number | undefined>> | undefined
   return {
     broker,
     root,
@@ -257,12 +261,37 @@ async function fixture(options: FixtureOptions = {}) {
     launched,
     exited,
     /** A host spawn from the command root, as `runCommand` sends it. */
-    spawn: async (shape?: (plan: OwnerSpawnPlan) => OwnerSpawnPlan) =>
-      commandSpawn(broker, root, host, request, shape),
+    spawn: async () => commandSpawn(broker, root, host, request),
+    spawnWithKernelFd() {
+      if (pending) throw new Error("the fixture has only one kernel spawn lane")
+      let producer: Promise<number> | undefined
+      const spawn = broker.commandSpawn(root, (channel) => {
+        host.options.processOwner = channel
+        const plan = vfsRequest(host.ownerRequest(host.pid, request))
+        producer = publishPlan(host, plan, cancel.signal)
+        return producer
+      })
+      // The broker can reject the caller while the producer still waits on its lane.
+      pending = Promise.allSettled([spawn, producer]).then(([, reply]) => reply)
+      return spawn
+    },
     worker: () => owner.workers[0]!,
     async close() {
       descriptors.dispose()
-      await broker.dispose().catch(() => {})
+      if (!pending) return broker.dispose().catch(() => {})
+      let reply
+      try {
+        await broker.dispose()
+      } finally {
+        // A terminated in-process Worker drops messages but its claimed turn still runs.
+        // Deliver stop proof directly so rollback can finish before the producer returns.
+        kernel.lose()
+        owner.workers[0]?.service.handle({ type: OwnerControlType.KERNEL_STOPPED })
+        cancel.abort()
+        wakeWorkerProcess(root)
+        reply = await settles(pending, "the kernel spawn and its producer")
+      }
+      return reply
     },
   }
 }
@@ -302,16 +331,37 @@ test("an owner error between the prepare and commit turns refuses the spawn and 
 
 test("terminating the owner while it waits on SPAWN_FDS fences the port that created the record", async () => {
   const f = await fixture()
+  let producer
   try {
-    const spawn = f.spawn(vfsRequest)
+    const spawn = f.spawnWithKernelFd()
     await until(() => f.kernel.cloning(), "SPAWN_FDS")
     f.worker().fail("terminated during SPAWN_FDS")
     await expectTornDown(f, spawn)
     // The kernel reaps whatever is still pending under the fenced tag.
     expect(f.kernel.fenced).toEqual([7])
+    expect(idleDirectoryAdmission(f.root.directory)).toBeUndefined()
   } finally {
-    await f.close()
+    producer = await f.close()
   }
+  expect(producer).toMatchObject({ status: "rejected", reason: { errno: ProcessErrno.IO } })
+  expect(f.kernel.held).toBe(1)
+  expect(idleDirectoryAdmission(f.root.directory)).toBeDefined()
+})
+
+test("teardown cancels a kernel spawn the terminated owner never claimed", async () => {
+  const f = await fixture()
+  let producer
+  try {
+    const spawn = f.spawnWithKernelFd()
+    // Fail synchronously, before the in-process Worker can process its first message.
+    f.worker().fail()
+    await expectTornDown(f, spawn)
+  } finally {
+    producer = await f.close()
+  }
+  expect(producer).toMatchObject({ status: "rejected", reason: { errno: ProcessErrno.CANCELED } })
+  expect(f.kernel.held).toBe(0)
+  expect(idleDirectoryAdmission(f.root.directory)).toBeDefined()
 })
 
 /** Park one host spawn between turn P (enrolled) and turn C (unpublished). */
@@ -691,7 +741,7 @@ test("a receipt that attached before the fault refuses when its admission turn c
 test("losing the VFS kernel while the owner waits on SPAWN_FDS refuses that spawn", async () => {
   const f = await fixture()
   try {
-    const spawn = f.spawn(vfsRequest).catch((error: unknown) => error)
+    const spawn = f.spawnWithKernelFd().catch((error: unknown) => error)
     await until(() => f.kernel.cloning(), "SPAWN_FDS")
     f.kernel.lose()
     // The kernel may have taken the clone, so its rollback keeps the stamp unit until

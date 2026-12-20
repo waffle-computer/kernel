@@ -14,13 +14,13 @@ describes this checkout.
 | Runtime                       | [`@waffle-os/runtime@0.0.179`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179) at [6e3bce3a](https://github.com/waffle-computer/kernel/commit/6e3bce3a) | [Workspace package](../../packages/waffle/package.json) with unreleased changes |
 | Runtime `waffleHostInterface` | 6                                                                                                                                                                   | 8                                                                              |
 | Program set                   | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands                                                        | Base sources require interface 8 and include threaded `dd`, 36 commands in all |
-| Waffle wasi-libc              | `waffle-v0.4.10`                                                                                                                                                    | [`waffle-v0.4.32`](../../packages/waffle/scripts/wasi-libc.json)                |
+| Waffle wasi-libc              | `waffle-v0.4.10`                                                                                                                                                    | [`waffle-v0.4.33`](../../packages/waffle/scripts/wasi-libc.json)                |
 | Filesystem storage            | `memory`, `opfs`, `indexeddb`, `auto`                                                                                                                               | `memory` by default, `opfs` for persistence                                    |
 
 ## Signal delivery and libc
 
-Rebuild guests that install signal handlers with `waffle-v0.4.32` when using this
-kernel. Older libc builds can deadlock if a handler calls `close` while the
+Rebuild guests that install signal handlers with `waffle-v0.4.32` or later when
+using this kernel. Older libc builds can deadlock if a handler calls `close` while the
 interrupted thread holds the preopen lock. Older kernels can delay delivery
 past a system call even with the new libc. The host interface number alone
 does not tell you whether a pair has both fixes. See

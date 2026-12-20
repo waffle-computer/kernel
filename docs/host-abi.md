@@ -3309,11 +3309,14 @@ supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_
 
 - tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
   budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
+- Diskfs reports `0x46464157` (the bytes `WAFF`) and the
+  [volume's virtual capacity](storage.md#diskfs-capacity) in 4096-byte blocks.
+  Both inode counts are zero because there is no fixed inode pool.
 - procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
 - devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
   every node beneath it, with zero counts and `ST_RDONLY`;
 - a host mount reports the host filesystem's own answer;
-- a filesystem without the hook, diskfs among them, answers `ENOSYS`.
+- a filesystem without the hook answers `ENOSYS`.
 
 `path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
 link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed

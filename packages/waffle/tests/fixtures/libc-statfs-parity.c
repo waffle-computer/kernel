@@ -117,6 +117,23 @@ static void check_sysinfo(void) {
       get_nprocs_conf() >= get_nprocs());
 }
 
+static void check_loadavg(void) {
+  enum { WINDOWS = 3, ATTEMPTS = 8 };
+  for (int attempt = 0; attempt < ATTEMPTS; ++attempt) {
+    struct sysinfo before, after;
+    double loads[WINDOWS] = {-1, -1, -1};
+    check(sysinfo(&before) == 0, "sysinfo before getloadavg");
+    check(getloadavg(loads, WINDOWS) == WINDOWS, "getloadavg");
+    check(sysinfo(&after) == 0, "sysinfo after getloadavg");
+    // A load update between the calls makes this sample inconclusive.
+    if (memcmp(before.loads, after.loads, sizeof before.loads) != 0) continue;
+    for (int i = 0; i < WINDOWS; ++i)
+      check(loads[i] == before.loads[i] / (double)(1UL << SI_LOAD_SHIFT), "load average");
+    return;
+  }
+  check(0, "no stable load sample");
+}
+
 static void check_random(void) {
   unsigned char first[RANDOM_BYTES] = {0}, second[RANDOM_BYTES] = {0};
   say("getrandom: default=%d nonblock=%d insecure=%d empty=%d\n",
@@ -157,6 +174,7 @@ static void check_mount(void) {
 int main(void) {
   check_types();
   check_sysinfo();
+  check_loadavg();
   check_random();
   check_mount();
   return 0;
