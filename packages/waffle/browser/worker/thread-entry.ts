@@ -72,7 +72,7 @@ export interface ThreadEntrySteps {
  * it enter, then run `wasi_thread_start`. A return ends only this image; `proc_exit` is the
  * process's exit, as from any image.
  */
-export async function runThreadEntry(steps: ThreadEntrySteps): Promise<WorkerResult> {
+export function runThreadEntry(steps: ThreadEntrySteps): WorkerResult {
   steps.reportStarted()
   const stopped = () => {
     steps.checkActive()
@@ -81,6 +81,6 @@ export async function runThreadEntry(steps: ThreadEntrySteps): Promise<WorkerRes
   if (!awaitThreadEnter(steps.parkLane, stopped)) return { threadReturned: true }
   steps.entering()
   const returned = steps.wasi.enterThread(steps.instance, steps.entry.tid, steps.entry.startArg)
-  const exited = steps.continuation ? await steps.continuation.complete(returned) : returned
+  const exited = steps.continuation ? steps.continuation.complete(returned) : returned
   return exited === null ? { threadReturned: true } : { code: exited }
 }

@@ -24,7 +24,8 @@ import {
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
 } from "../browser/worker/contracts.js"
-import { CommandContinuation, ForkError } from "../browser/worker/continuation.js"
+import { CommandContinuation } from "../browser/worker/continuation.js"
+import { ForkError } from "../browser/worker/continuation-types.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand } from "../browser/worker/restore.js"
 import { EAGAIN } from "../core/control/errno.js"

@@ -93,6 +93,9 @@ interface CacheLimits {
   readonly maxRevisionIndexEntries: number
 }
 
+const DEFAULT_MODULE_CACHE_CAPACITY = 64
+const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
+
 export const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
 
 const cacheLimits: CacheLimits = {
@@ -140,7 +143,7 @@ export class InterruptModuleCache {
   private readonly wafflify?: WafflifyPage
   private processWasm?: ReturnType<typeof pageWafflify>
   constructor(
-    private readonly capacity = 16,
+    private readonly capacity = DEFAULT_MODULE_CACHE_CAPACITY,
     private readonly store: AdmittedModuleStore | null = null,
     limits: Partial<CacheLimits> = {},
     options: InterruptModuleCacheOptions = {},
@@ -959,19 +962,22 @@ export function realmAdmittedStore(create = cacheStorageAdmittedStore): Admitted
 
 /** The runtime owns this binding. Its cache must never retain a previous page's ledger. */
 export interface WafflifyBinding {
-  readonly reservations: WafflifyPage["reservations"]
+  readonly reservations?: WafflifyPage["reservations"]
+  readonly bounded?: boolean
   cache?: InterruptModuleCache
 }
 
 function compiler(binding?: WafflifyBinding): InterruptModuleCache {
-  if (!binding) return (modules ??= new InterruptModuleCache(16, realmAdmittedStore()))
+  if (!binding)
+    return (modules ??= new InterruptModuleCache(
+      DEFAULT_MODULE_CACHE_CAPACITY,
+      realmAdmittedStore(),
+    ))
   return (binding.cache ??= new InterruptModuleCache(
-    16,
+    DEFAULT_MODULE_CACHE_CAPACITY,
     realmAdmittedStore(),
-    {},
-    {
-      wafflify: { reservations: binding.reservations },
-    },
+    binding.bounded ? { maxRetainedBytes: BOUNDED_MAX_RETAINED_BYTES } : {},
+    binding.reservations ? { wafflify: { reservations: binding.reservations } } : {},
   ))
 }
 

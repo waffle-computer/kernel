@@ -353,6 +353,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
   let reservations: RuntimeReservations
+  let bounded = false
   let restoreControlAllocator: () => void
   try {
     receipts = snapshotPreparedReceipts(options.preparedReceipts)
@@ -361,6 +362,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     // Only omission selects the default; null, foreign and recovered defaults are refused.
     const platform =
       declared === undefined ? defaultSharedMemoryPlatform : validateDeclaration(declared)
+    bounded = platform.kind === "bounded"
     reservations = pageSharedMemoryLedger(platform).openRuntime(platform)
     restoreControlAllocator = installSharedControlAllocator((length) =>
       reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
@@ -439,7 +441,13 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       return abandonConstruction(error)
     }
   }
-  const compiler = useWafflify ? { reservations: { admit: reservations.admit } } : undefined
+  const compiler =
+    useWafflify || bounded
+      ? {
+          ...(useWafflify ? { reservations: { admit: reservations.admit } } : {}),
+          bounded,
+        }
+      : undefined
   const adapters = new Map<string, AdapterExecution>()
   const bindings = new ExecutableBindingStore<RegisteredExecutable | ScriptExecutable>({
     statFileIdentity: (path) => filesystem.statFileIdentity(path),

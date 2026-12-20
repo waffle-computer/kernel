@@ -246,6 +246,7 @@ export const enforcedModules = [
   "browser/worker/fork-controller.ts",
   "browser/worker/dependencies.ts",
   "browser/worker/capture.ts",
+  "browser/worker/continuation-types.ts",
   "browser/worker/continuation.ts",
   "browser/worker/restore.ts",
   "browser/worker/standalone-proc-imports.ts",

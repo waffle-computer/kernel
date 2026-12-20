@@ -69,6 +69,36 @@ export type ProgramDefinition = {
     }
 )
 
+/**
+ * Memoize a dynamic import promise once resolved, clearing the in-flight entry on rejection so a
+ * transient load failure can recover on the next call.
+ */
+export function memoizeLoad<T>(load: () => Promise<T>): () => T | Promise<T> {
+  let loaded: T | undefined
+  let pending: Promise<T> | undefined
+  return () => {
+    if (loaded !== undefined) return loaded
+    if (pending) return pending
+    const attempt = load().then(
+      (value) => {
+        loaded = value
+        pending = undefined
+        return value
+      },
+      (error: unknown) => {
+        if (pending === attempt) pending = undefined
+        throw error
+      },
+    )
+    pending = attempt
+    return attempt
+  }
+}
+
+const loadWasmCompileHelpers = memoizeLoad(() =>
+  Promise.all([import("../interrupt/loader-internal.js"), import("../memory/declarations.js")]),
+)
+
 /** Validates program registrations and shares each loader, so a program compiles once. */
 export function createProgramDefinitions({
   assertLive,
@@ -119,13 +149,11 @@ export function createProgramDefinitions({
         assertLive()
         // Load compiler helpers before invoking the source loader so function-loader output
         // reserves active budget and takes its private snapshot with no intervening await.
+        const helpers = loadWasmCompileHelpers()
         const [
           { compileInterruptibleOwned, programStage },
           { inspectSharedMemorySource, declareSharedMemoryModule },
-        ] = await Promise.all([
-          import("../interrupt/loader-internal.js"),
-          import("../memory/declarations.js"),
-        ])
+        ] = Array.isArray(helpers) ? helpers : await helpers
         assertLive()
         const sourceStart = sourceTime()
         const bytes = typeof ownedSource === "function" ? await ownedSource() : ownedSource
@@ -293,13 +321,11 @@ export async function compileLeasedWasm(
     lease.release()
   }
   try {
+    const helpers = loadWasmCompileHelpers()
     const [
       { compileInterruptibleRevision, MAX_ACTIVE_REWRITE_BYTES },
       { inspectSharedMemorySource, declareSharedMemoryModule },
-    ] = await Promise.all([
-      import("../interrupt/loader-internal.js"),
-      import("../memory/declarations.js"),
-    ])
+    ] = Array.isArray(helpers) ? helpers : await helpers
     const compiled = await compileInterruptibleRevision(
       `${lease.fileIdentity}\0${lease.contentVersion}`,
       lease.size,
