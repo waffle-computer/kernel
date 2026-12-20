@@ -758,6 +758,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const owner = activate()
       return revisions.outputs.open(
         {
+          serviceDrained: () => owner.retirementStarted.then((retirement) => retirement.settled),
           claim(key) {
             assertLive()
             checkQuota(key)

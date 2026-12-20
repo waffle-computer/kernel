@@ -15,6 +15,7 @@ function endpoint() {
   let used = 0
   const opening = revisions.outputs.open(
     {
+      serviceDrained: () => Promise.resolve(),
       claim: () => ++used,
       release: () => {
         used--
@@ -246,4 +247,85 @@ test("exactly 32 disjoint regions preserve their individual bounds", () => {
   const root = { id: 1, x: 0, y: 0, width: 128, height: 80 }
   const areas = Array.from({ length: 32 }, (_, i) => ({ x: 3 * i, y: 2, width: 1, height: 1 }))
   expect(sceneDamage(root, [root], [root], new Map([[1, areas]]))).toEqual(areas)
+})
+
+test("a refused frame stays usable and explicit retirement is synchronous before drain", async () => {
+  const e = endpoint()
+  const output = await e.opening
+  const d = destination()
+  const refused = output.attach({ ...d.target, current: () => false })
+  e.ready(2)
+  d.frames.get(1)!()
+  e.done(2)
+  await expect(refused).rejects.toThrow("Stale")
+  expect(output.retired.aborted).toBe(false)
+  const accepted = output.attach(d.target)
+  e.ready(3)
+  d.frames.get(2)!()
+  e.done(3)
+  await accepted
+  expect(d.result()).toEqual([1, 1])
+  let count = 0
+  output.retired.addEventListener("abort", () => {
+    count++
+    void output.dispose()
+  })
+  const drain = output.dispose()
+  expect(output.retired.aborted).toBe(true)
+  expect(count).toBe(1)
+  expect(e.used()).toBe(1)
+  expect(output.dispose()).toBe(drain)
+  expect(e.sent.filter((r) => r.command.op === OutputOp.close)).toHaveLength(1)
+  e.done(4)
+  await drain
+  expect(count).toBe(1)
+  expect(e.used()).toBe(0)
+})
+
+test("service loss revokes the idle and decided outputs once before their service drains", async () => {
+  const revisions = new RevisionLatchController()
+  const service = Promise.withResolvers<void>()
+  let claims = 0
+  const port = {
+    claim: () => ++claims,
+    release: () => {
+      claims--
+    },
+    post: () => {},
+    serviceDrained: () => service.promise,
+  }
+  const open = async () => {
+    const promise = revisions.outputs.open(port, 1, 1, 1)
+    revisions.outputs.receive({ root: claims, ticket: 1, result: { status: OutputResult.done } })
+    return promise
+  }
+  const idle = await open()
+  const active = await open()
+  const d = destination()
+  const install = active.attach(d.target)
+  const image = { width: 1, height: 1, close() {} } as ImageBitmap
+  revisions.outputs.receive({ root: 2, ticket: 2, result: { status: OutputResult.ready, image } })
+  d.frames.get(1)!()
+  expect(d.result()).toEqual([1, 1])
+  const retired: number[] = []
+  let drained = 0
+  for (const output of [idle, active]) {
+    output.retired.addEventListener("abort", () => {
+      retired.push(output.root.id)
+      void output.dispose().then(() => {
+        drained++
+      })
+    })
+  }
+  revisions.failAll("service lost")
+  expect(retired).toEqual([1, 2])
+  revisions.failAll("repeat")
+  revisions.outputs.receive({ root: 2, ticket: 2, result: { status: OutputResult.done } })
+  await expect(install).rejects.toThrow("retired")
+  expect(drained).toBe(0)
+  expect(retired).toEqual([1, 2])
+  service.resolve()
+  await Promise.all([idle.dispose(), active.dispose()])
+  expect(drained).toBe(2)
+  expect(claims).toBe(0)
 })

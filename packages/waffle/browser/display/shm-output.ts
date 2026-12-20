@@ -32,6 +32,8 @@ export interface ShmTarget {
 }
 
 export interface ShmOutput {
+  /** Revokes the binding immediately on explicit retirement or loss, even when idle. */
+  readonly retired: AbortSignal
   readonly root: ShmImage
   createImage(): Promise<ShmImage>
   retire(image: ShmImage): Promise<void>
@@ -43,6 +45,7 @@ export interface ShmOutput {
   present(target: ShmTarget, layers: readonly ShmPlacement[], batch?: ShmBatch): Promise<void>
   /** Reinstall the last committed scene without advancing it. */
   attach(target: ShmTarget): Promise<void>
+  /** Resolves after the close receipt or, on service loss, after service termination. */
   dispose(): Promise<void>
 }
 

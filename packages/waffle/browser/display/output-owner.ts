@@ -15,6 +15,7 @@ import {
 } from "./shm-output.js"
 
 interface OutputPort {
+  serviceDrained(): Promise<void>
   claim(imageId: number): number
   release(imageId: number): void
   post(request: OutputRequest, transfer: Transferable[]): void
@@ -83,6 +84,7 @@ class OutputOwner {
   #ticket = 0
   #closed = false
   #released = false
+  readonly #retirement = new AbortController()
   readonly #drain = Promise.withResolvers<void>()
   #closingTicket?: number
   constructor(
@@ -101,7 +103,10 @@ class OutputOwner {
     this.#forget = forget
     const root = Object.freeze({ id })
     this.#images.add(root)
+    // Retirement can precede the first caller joining a failed drain.
+    void this.#drain.promise.catch(() => {})
     const api: ShmOutput = {
+      retired: this.#retirement.signal,
       root,
       createImage: () => this.#createImage(),
       retire: (image) => this.#retire(image),
@@ -272,6 +277,7 @@ class OutputOwner {
       return
     }
     const abort = () => {
+      if (this.#closed) return
       pending.cancel?.()
       this.#decide(pending, new Error("Output cancelled"))
     }
@@ -352,6 +358,7 @@ class OutputOwner {
       this.#closed = true
       const pending = this.#pending
       pending?.reject(new Error("Output retired"))
+      this.#retirement.abort()
       remove(this.#sink)
       this.#sink = undefined
       if (pending?.cancel) {
@@ -360,7 +367,7 @@ class OutputOwner {
       }
       if (send && !pending?.target) this.#close()
     }
-    if (!send) this.#release()
+    if (!send) this.#release(true)
     return this.#drain.promise
   }
   #close() {
@@ -372,10 +379,10 @@ class OutputOwner {
         [],
       )
     } catch {
-      this.#release()
+      this.#release(true)
     }
   }
-  #release() {
+  #release(lost = false) {
     if (this.#released) return
     this.#released = true
     this.#pending = undefined
@@ -383,6 +390,6 @@ class OutputOwner {
     this.#batches.clear()
     for (let i = 0; i < this.#images.size; i++) this.#port.release(this.#imageId)
     this.#images.clear()
-    this.#drain.resolve()
+    this.#drain.resolve(lost ? this.#port.serviceDrained() : undefined)
   }
 }
