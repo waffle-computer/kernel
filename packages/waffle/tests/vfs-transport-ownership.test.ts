@@ -1,3 +1,8 @@
+import {
+  drain,
+  mounted as publicationVolume,
+  observe as observePublication,
+} from "./fixtures/diskfs-publication.js"
 import { PROCFS_OPTIONS } from "./fixtures/ephemeral-mounts.js"
 import {
   activeScratchBytes,
@@ -605,6 +610,33 @@ describe("VFS Phase 1 Transport & Ownership", () => {
 
     guest.close()
     await dispatcher.close()
+  })
+
+  test("a guest stat cached during publication is invalidated by rollback", async () => {
+    await using volume = await publicationVolume()
+    const supervisor = new LaneSupervisor()
+    const dispatcher = new VfsKernelDispatcher(volume.engine, supervisor)
+    const { guest } = attachGuest(supervisor, dispatcher, ROOT_CALLER)
+    try {
+      const lookup = () => guest.stat("/link", false)
+      await expectErrno(lookup(), Errno.ENOENT)
+      const gate = volume.disk.holdRoot()
+      const change = observePublication(volume.link())
+      await gate.entered.promise
+      await drain()
+      expect((await lookup()).kind).toBe("symlink")
+      const before = guest.cacheStats.hits
+      expect((await lookup()).kind).toBe("symlink")
+      expect(guest.cacheStats.hits).toBe(before + 1)
+      volume.disk.faults.failMetaWrite = true
+      gate.release.resolve()
+      await expectErrno(change.work, Errno.EIO)
+      await expectErrno(lookup(), Errno.ENOENT)
+    } finally {
+      volume.disk.resume()
+      guest.close()
+      await dispatcher.close()
+    }
   })
 
   test("namespaceEpoch guest stat/ENOENT cache invalidates on every mutation, mount/unmount, metadata change, host write, virtual mount, and 31-bit wrap", async () => {

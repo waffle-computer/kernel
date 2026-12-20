@@ -4,11 +4,9 @@ import { assertUnsealedDirectory } from "../permissions.js"
 import {
   BLOCK_SIZE,
   MAX_FILE_SIZE,
-  type CommitReceipt,
   type EntryVersion,
   type InodeId,
   type InodeRecord,
-  type VolumeId,
 } from "../types.js"
 import type { BTreeEntry, CowBTree } from "./btree.js"
 import {
@@ -71,14 +69,12 @@ export interface StageCommitOptions {
 }
 
 export interface DiskfsStageHost extends DiskDirEntryOps {
-  readonly volumeId: VolumeId
   readonly btree: CowBTree
   readonly roots: DiskfsRoots
   readonly committedReceiptsRoot: PhysicalRef
   readonly activeStages: Map<bigint, FileStageHandle>
   readonly ownerEpoch: bigint
   readonly commitSequence: bigint
-  readonly mutationSeq: bigint
   readonly readOnlyDriver: boolean
   readonly released: boolean
   allocIno(): bigint
@@ -90,6 +86,7 @@ export interface DiskfsStageHost extends DiskDirEntryOps {
   onStageCreated(): void
   onStageRemoved(): void
   onOrphanRemoved(): void
+  tryGetInodeRecord(ino: InodeId): Promise<InodeRecord | undefined>
   requireInode(ino: InodeId): Promise<DiskInode>
   requireDirectory(ino: InodeId): Promise<DiskInode>
   putInode(node: DiskInode): Promise<void>
@@ -307,14 +304,7 @@ async function checkIdempotentStageReceipt(
   parentIno: InodeId,
   name: Uint8Array,
   options: StageCommitOptions,
-): Promise<
-  | {
-      readonly targetIno: InodeId
-      readonly entryVersion: EntryVersion
-      readonly receipt: CommitReceipt
-    }
-  | undefined
-> {
+): Promise<ReceiptRecord | undefined> {
   if (options.opId === undefined) return undefined
   const existingRaw = await host.btree.get(host.committedReceiptsRoot, encodeOpIdKey(options.opId))
   if (!existingRaw) return undefined
@@ -324,15 +314,41 @@ async function checkIdempotentStageReceipt(
   if (!bytesEqual(rec.fingerprint, callerFp) || !bytesEqual(rec.bindingDigest, binding)) {
     throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId arguments or content mismatch")
   }
+  return rec
+}
+
+/** Apply or replay a staged file in the same savepoint as its optional freeze. */
+export async function applyDiskFileStage(
+  host: DiskfsStageHost,
+  stage: FileStageHandle,
+  parentIno: InodeId,
+  name: Uint8Array,
+  options: StageCommitOptions,
+) {
+  const saved = await checkIdempotentStageReceipt(host, stage, parentIno, name, options)
+  if (saved) {
+    await deleteStageRecord(host, stage)
+    return replayStage(host, saved)
+  }
+  host.markDirty()
+  return applyStageCommitMutations(host, stage, parentIno, name, options)
+}
+
+async function replayStage(host: DiskfsStageHost, saved: ReceiptRecord) {
+  const current = await host.tryGetInodeRecord(saved.targetIno)
+  const matches =
+    current &&
+    current.fileIdentity === saved.entryVersion.file &&
+    current.contentVersion === saved.entryVersion.content &&
+    current.metadataVersion === saved.entryVersion.metadata
   return {
-    targetIno: rec.targetIno,
-    entryVersion: rec.entryVersion,
-    receipt: {
-      kind: "durable",
-      volume: host.volumeId,
-      commit: rec.commitSequence,
-      throughMutation: rec.mutationSeq,
-    },
+    targetIno: saved.targetIno,
+    ...(matches ? { inode: current } : {}),
+    entryVersion: saved.entryVersion,
+    mutationSeq: saved.mutationSeq,
+    replayed: true,
+    replayedDurable: true,
+    replayedCommit: saved.commitSequence,
   }
 }
 
@@ -342,7 +358,7 @@ async function applyStageCommitMutations(
   parentIno: InodeId,
   name: Uint8Array,
   options: StageCommitOptions,
-): Promise<{ readonly inode: InodeRecord; readonly entryVersion: EntryVersion }> {
+) {
   validateEntryName(name)
   const parent = await host.requireDirectory(parentIno)
   assertUnsealedDirectory(host.toRecord(parent))
@@ -433,75 +449,11 @@ async function applyStageCommitMutations(
       entryVersion,
     )
   }
-  return { inode: record, entryVersion }
-}
-
-export interface DiskfsStageCommitResult {
-  readonly targetIno: InodeId
-  readonly inode?: InodeRecord
-  readonly entryVersion: EntryVersion
-  readonly mutationSeq: bigint
-  readonly receipt: CommitReceipt
-  readonly replayed: boolean
-}
-
-/** What committing a stage needs from the volume beyond the stage host. */
-export interface DiskfsStageCommitHost {
-  readonly stages: DiskfsStageHost
-  withOpRollback<T>(fn: () => Promise<T>): Promise<T>
-  tryGetInodeRecord(ino: InodeId): Promise<InodeRecord | undefined>
-  /** Run `op` and, when `durable`, commit it; a commit that fails undoes it. */
-  applyOp<T>(
-    durable: boolean,
-    op: () => Promise<T>,
-  ): Promise<{ readonly result: T; readonly receipt: CommitReceipt }>
-  mutationSeq(): bigint
-}
-
-/** On the commit chain: publish a streamed FileStage, or replay the receipt its opId left. */
-export async function commitDiskFileStage(
-  host: DiskfsStageCommitHost,
-  stage: FileStageHandle,
-  parentIno: InodeId,
-  name: Uint8Array,
-  options: StageCommitOptions & { readonly durable?: boolean },
-): Promise<DiskfsStageCommitResult> {
-  const { stages } = host
-  if (stage.closed || !stages.activeStages.has(stage.stageId)) {
-    throw new VfsErrnoError(Errno.EBADF, "FileStage is closed")
-  }
-  const idempotent = await checkIdempotentStageReceipt(stages, stage, parentIno, name, options)
-  if (idempotent) {
-    await host.withOpRollback(() => cleanupFileStage(stages, stage))
-    const current = await host.tryGetInodeRecord(idempotent.targetIno)
-    const matchesVersion =
-      current !== undefined &&
-      current.fileIdentity === idempotent.entryVersion.file &&
-      current.contentVersion === idempotent.entryVersion.content &&
-      current.metadataVersion === idempotent.entryVersion.metadata
-    return {
-      targetIno: idempotent.targetIno,
-      ...(matchesVersion ? { inode: current } : {}),
-      entryVersion: idempotent.entryVersion,
-      mutationSeq: idempotent.receipt.throughMutation,
-      receipt: idempotent.receipt,
-      replayed: true,
-    }
-  }
-  const { result: committedStage, receipt } = await host.applyOp(options.durable !== false, () => {
-    stages.markDirty()
-    return applyStageCommitMutations(stages, stage, parentIno, name, options)
-  })
-  // Only clear stage state AFTER mutation (and optional durable barrier) succeeds
-  stage.tailUsed = 0
-  stage.closed = true
-  stages.activeStages.delete(stage.stageId)
   return {
-    targetIno: committedStage.inode.ino,
-    inode: committedStage.inode,
-    entryVersion: committedStage.entryVersion,
-    mutationSeq: host.mutationSeq(),
-    receipt,
+    targetIno: record.ino,
+    inode: record,
+    entryVersion,
+    mutationSeq: mutSeq,
     replayed: false,
   }
 }

@@ -586,7 +586,7 @@ export class VfsKernelWorkerHost {
 
   private async retryCommits(): Promise<void> {
     const commits = this.unsavedDisks().map(async ({ driver }) =>
-      this.engine.notifyDurableCommit(driver.volumeId, await driver.sync(0n)),
+      this.engine.emitWatchDurable(driver, await driver.sync(0n)),
     )
     await Promise.allSettled(commits)
   }

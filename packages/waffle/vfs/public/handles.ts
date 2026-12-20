@@ -3,7 +3,7 @@ import { createPendingFile, pendingPath } from "./pending.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { encodeBytePath } from "../bytes.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
-import type { SealedExternalLinkRef } from "../diskfs/public-ops.js"
+import type { DiskfsPublicOpResult, SealedExternalLinkRef } from "../diskfs/public-ops.js"
 import type { FileStageHandle } from "../diskfs/stages.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { VfsEngine } from "../engine.js"
@@ -21,6 +21,8 @@ import {
   type FilesystemDriver,
   type InodeId,
   type MountId,
+  type NodeKind,
+  type WatchChange,
   type OpenOptions,
   type PathStat,
   type PendingIdentity,
@@ -84,19 +86,16 @@ async function fillFromStage(
   durable: boolean,
 ) {
   if (state.diskfsDriver && state.diskfsHandle) {
-    const result = await state.diskfsDriver.replaceContentFromStage(
+    return state.diskfsDriver.replaceContentFromStage(
       state.diskfsHandle,
       ctx.parent.ino,
       ctx.leaf,
-      { fill, durable },
+      { fill, durable, turn: ctx.turn },
     )
-    const commit = result.durableCommitted ? (result.durableWatermark ?? result.receipt) : undefined
-    return { mutationSeq: result.mutationSeq, commit }
   }
   if (!(ctx.driver instanceof TmpfsDriver)) throw new VfsErrnoError(Errno.ENOTSUP)
   const payload = concatChunks(state.chunks, state.totalBytes)
-  const result = ctx.driver.replaceFileContent(ctx.parent.ino, ctx.leaf, payload, { fill })
-  return { mutationSeq: result.mutationSeq, commit: undefined }
+  return ctx.driver.replaceFileContent(ctx.parent.ino, ctx.leaf, payload, { fill })
 }
 
 interface TreeStageLinkContext {
@@ -513,7 +512,7 @@ export class PublicRootedHandle implements RootedFilesystem {
     if (durability !== Durability.DURABLE && durability !== Durability.VISIBLE)
       throw new VfsErrnoError(Errno.EINVAL, "Unknown durability")
     const durable = durability === Durability.DURABLE
-    const commit = await root.engine.runRootedPublish(
+    await root.engine.runRootedPublish(
       root.inner,
       () => pendingPath(root, identity),
       { followFinalSymlink: false, requireParentWrite: false },
@@ -536,10 +535,8 @@ export class PublicRootedHandle implements RootedFilesystem {
           ctx.parent.ino,
           ctx.leaf,
         )
-        return updated.commit
       },
     )
-    if (commit) await root.engine.notifyDurableCommit(this.volume, commit)
   }
 
   async stageFile(options?: { readonly mode?: number }): Promise<FileStage> {
@@ -761,9 +758,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       )
     }
 
-    const sealedStage = stageState.state === StageState.SEALED
     const followFinal = options.followFinalSymlink ?? false
-    let durableCommit: CommitReceipt | undefined
 
     const result = await this.internals.engine.runRootedPublish(
       this.internals.inner,
@@ -780,6 +775,7 @@ export class PublicRootedHandle implements RootedFilesystem {
             `replaceFile requires a finished or sealed FileStage (current: ${stageState.state})`,
           )
         }
+        const sealedStage = stageState.state === StageState.SEALED
         const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
         if (stageState.diskfsDriver && stageState.diskfsHandle) {
           const committed = await stageState.diskfsDriver.commitFileStage(
@@ -794,30 +790,17 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(sealedStage ? { sealed: true } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
+              turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
             },
           )
           stageState.state = StageState.CONSUMED
-          const version = committed.entryVersion
-          if (!committed.replayed) {
-            await ctx.emitMutation(
-              WatchChangeKind.CREATE,
-              "file",
-              committed.targetIno,
-              version.file,
-              committed.mutationSeq,
-              ctx.parent.ino,
-              ctx.leaf,
-            )
-            if (options.durability === Durability.DURABLE) durableCommit = committed.receipt
-          }
-          return this.buildPublication(
-            options.operation,
-            options.durability,
-            version,
-            committed.mutationSeq,
-            options.durability === Durability.DURABLE ? committed.receipt : undefined,
-            committed.replayed,
+          return this.projectPublication(
+            ctx,
+            options,
+            committed,
+            WatchChangeKind.CREATE,
+            NodeKinds.FILE,
           )
         }
         if (!(ctx.driver instanceof TmpfsDriver)) {
@@ -854,10 +837,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       },
     )
 
-    if (durableCommit) {
-      await this.internals.engine.notifyDurableCommit(this.volume, durableCommit)
-    }
-    return result
+    return this.rememberPublication(result)
   }
 
   replaceContent<D extends Durability>(
@@ -890,7 +870,6 @@ export class PublicRootedHandle implements RootedFilesystem {
     }
 
     const followFinal = options.followFinalSymlink ?? true
-    let durableCommit: CommitReceipt | undefined
 
     const result = await this.internals.engine.runRootedPublish(
       this.internals.inner,
@@ -919,32 +898,17 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
+              turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
             },
           )
           stageState.state = StageState.CONSUMED
-          const version = updated.entryVersion
-          if (!updated.replayed) {
-            await ctx.emitMutation(
-              WatchChangeKind.MODIFY,
-              "file",
-              updated.targetIno,
-              version.file,
-              updated.mutationSeq,
-              ctx.parent.ino,
-              ctx.leaf,
-            )
-          }
-          if (options.durability === Durability.DURABLE && updated.durableCommitted) {
-            durableCommit = updated.durableWatermark ?? updated.receipt
-          }
-          return this.buildPublication(
-            options.operation,
-            options.durability,
-            version,
-            updated.mutationSeq,
-            options.durability === Durability.DURABLE ? updated.receipt : undefined,
-            updated.replayed,
+          return this.projectPublication(
+            ctx,
+            options,
+            updated,
+            WatchChangeKind.MODIFY,
+            NodeKinds.FILE,
           )
         }
         if (!(ctx.driver instanceof TmpfsDriver)) {
@@ -981,10 +945,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       },
     )
 
-    if (durableCommit) {
-      await this.internals.engine.notifyDurableCommit(this.volume, durableCommit)
-    }
-    return result
+    return this.rememberPublication(result)
   }
 
   replaceSymlink<D extends Durability>(
@@ -1005,7 +966,6 @@ export class PublicRootedHandle implements RootedFilesystem {
     assertDurabilitySupported(this.internals.driver, options.durability)
 
     const targetBytes = encodeBytePath(target)
-    let durableCommit: CommitReceipt | undefined
 
     const result = await this.internals.engine.runRootedPublish(
       this.internals.inner,
@@ -1026,31 +986,16 @@ export class PublicRootedHandle implements RootedFilesystem {
               ...(expectEntry !== undefined ? { expectEntry } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
+              turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
             },
           )
-          const version = updated.entryVersion
-          if (!updated.replayed) {
-            await ctx.emitMutation(
-              WatchChangeKind.CREATE,
-              "symlink",
-              updated.targetIno,
-              version.file,
-              updated.mutationSeq,
-              ctx.parent.ino,
-              ctx.leaf,
-            )
-          }
-          if (options.durability === Durability.DURABLE && updated.durableCommitted) {
-            durableCommit = updated.durableWatermark ?? updated.receipt
-          }
-          return this.buildPublication(
-            options.operation,
-            options.durability,
-            version,
-            updated.mutationSeq,
-            options.durability === Durability.DURABLE ? updated.receipt : undefined,
-            updated.replayed,
+          return this.projectPublication(
+            ctx,
+            options,
+            updated,
+            WatchChangeKind.CREATE,
+            NodeKinds.SYMLINK,
           )
         }
         const applied = await ctx.driver.apply(ROOT_CALLER, {
@@ -1092,10 +1037,7 @@ export class PublicRootedHandle implements RootedFilesystem {
       },
     )
 
-    if (durableCommit) {
-      await this.internals.engine.notifyDurableCommit(this.volume, durableCommit)
-    }
-    return result
+    return this.rememberPublication(result)
   }
 
   publishTree<D extends Durability>(
@@ -1131,33 +1073,25 @@ export class PublicRootedHandle implements RootedFilesystem {
     }
 
     sealed.inFlightPublishes++
-    let durableCommit: CommitReceipt | undefined
     let result: Publication<D>
     try {
       result = await this.internals.engine.runRootedPublish(
         this.internals.inner,
         path,
         { followFinalSymlink: false },
-        (ctx) =>
-          this.executeSealedTreePublish(ctx, sealed, options, (commit) => {
-            durableCommit = commit
-          }),
+        (ctx) => this.executeSealedTreePublish(ctx, sealed, options),
       )
     } finally {
       finishSealedTreePublish(sealed)
     }
 
-    if (durableCommit) {
-      await this.internals.engine.notifyDurableCommit(this.volume, durableCommit)
-    }
-    return result
+    return this.rememberPublication(result)
   }
 
   private async executeSealedTreePublish<D extends Durability>(
-    ctx: Parameters<Parameters<VfsEngine["runRootedPublish"]>[3]>[0],
+    ctx: RootedPublishContext,
     sealed: SealedTreeInternals,
     options: TreePublishOptions<D>,
-    onDurableCommit: (commit: CommitReceipt | undefined) => void,
   ): Promise<Publication<D>> {
     if (sealed.state !== StageState.SEALED) {
       throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
@@ -1167,28 +1101,12 @@ export class PublicRootedHandle implements RootedFilesystem {
         exclusive: true,
         ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
         opId: options.operation,
+        turn: ctx.turn,
         durable: options.durability === Durability.DURABLE,
         ...(sealed.externalLinks.size > 0 ? { externalLinks: sealed.externalLinks } : {}),
       })
       sealed.state = StageState.CONSUMED
-      await ctx.emitMutation(
-        WatchChangeKind.CREATE,
-        "directory",
-        pub.targetIno,
-        pub.entryVersion.file,
-        pub.mutationSeq,
-        ctx.parent.ino,
-        ctx.leaf,
-      )
-      const durableCommit = options.durability === Durability.DURABLE ? pub.receipt : undefined
-      onDurableCommit(durableCommit)
-      return this.buildPublication(
-        options.operation,
-        options.durability,
-        pub.entryVersion,
-        pub.mutationSeq,
-        durableCommit,
-      )
+      return this.projectPublication(ctx, options, pub, WatchChangeKind.CREATE, NodeKinds.DIRECTORY)
     }
     if (!(ctx.driver instanceof TmpfsDriver)) {
       throw new VfsErrnoError(Errno.ENOTSUP, `publishTree not supported on ${ctx.driver.kind}`)
@@ -1245,7 +1163,6 @@ export class PublicRootedHandle implements RootedFilesystem {
     }
     assertDurabilitySupported(this.internals.driver, Durability.DURABLE)
 
-    let durableCommit: CommitReceipt | undefined
     const receipt = await this.internals.engine.runRootedPublish(
       this.internals.inner,
       path,
@@ -1256,11 +1173,11 @@ export class PublicRootedHandle implements RootedFilesystem {
         }
         const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)!
         const retired = await ctx.driver.unpublishSealedTree(ctx.parent.ino, ctx.leaf, {
+          turn: ctx.turn,
           expectEntry,
           ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
           opId: options.operation,
         })
-        durableCommit = retired.receipt
         await ctx.emitMutation(
           WatchChangeKind.REMOVE,
           "directory",
@@ -1280,14 +1197,11 @@ export class PublicRootedHandle implements RootedFilesystem {
           removed: options.ifVersion,
           retirement: `retire-${retired.receipt.commit}-${options.operation}`,
         }
-        this.internals.receipts.set(options.operation, rec)
         return rec
       },
     )
 
-    if (durableCommit) {
-      await this.internals.engine.notifyDurableCommit(this.volume, durableCommit)
-    }
+    this.internals.receipts.set(options.operation, receipt)
     return receipt
   }
 
@@ -1367,6 +1281,43 @@ export class PublicRootedHandle implements RootedFilesystem {
     return state
   }
 
+  /** Emit the visible change while its name still belongs to this mutation. */
+  private async projectPublication<D extends Durability>(
+    ctx: RootedPublishContext,
+    options: { readonly operation: OperationId; readonly durability: D },
+    applied: DiskfsPublicOpResult & { readonly receipt: CommitReceipt },
+    kind: WatchChange["kind"],
+    entryKind: NodeKind,
+  ): Promise<Publication<D>> {
+    if (!applied.replayed) {
+      await ctx.emitMutation(
+        kind,
+        entryKind,
+        applied.targetIno,
+        applied.entryVersion.file,
+        applied.mutationSeq,
+        ctx.parent.ino,
+        ctx.leaf,
+      )
+    }
+    return this.buildPublication(
+      options.operation,
+      options.durability,
+      applied.entryVersion,
+      applied.mutationSeq,
+      applied.receipt,
+      applied.replayed,
+    )
+  }
+
+  /** Only the caller outside the namespace turn knows that the frozen epoch landed. */
+  private rememberPublication<D extends Durability>(result: Publication<D>): Publication<D> {
+    if (result.durability === Durability.DURABLE) {
+      this.internals.receipts.set(result.receipt.operation, result.receipt)
+    }
+    return result
+  }
+
   private buildPublication<D extends Durability>(
     operation: OperationId,
     durability: D,
@@ -1398,9 +1349,6 @@ export class PublicRootedHandle implements RootedFilesystem {
             operation,
             version,
           }
-    if (!existing) {
-      this.internals.receipts.set(operation, receipt)
-    }
     return {
       durability: "durable",
       version: receipt.version,

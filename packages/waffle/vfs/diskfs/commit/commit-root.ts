@@ -220,7 +220,7 @@ async function executeSyncStep(
   return { kind: SyncStepKind.JOIN, epoch: (await host.startCommit()).epoch }
 }
 
-async function awaitEpochOutcome(
+export async function awaitEpochOutcome(
   host: DiskfsSyncHost,
   outcome: Promise<CommitReceipt>,
 ): Promise<CommitReceipt> {
