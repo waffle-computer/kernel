@@ -121,3 +121,45 @@ test("failure rolls back all candidate memory and a stale decision cannot accept
   h.service.dispose()
   expect(h.account.used).toBe(0)
 })
+test("a duplicate selection and stale close cannot cancel the real ready frame", async () => {
+  const h = harness()
+  const replies = h.replies.length
+  h.select(3)
+  h.send(2, { op: OutputOp.close })
+  await h.finish()
+  expect(h.replies.slice(replies).map((r) => r.result.status)).toEqual([OutputResult.ready])
+  h.send(3, { op: OutputOp.decide, installed: true })
+  h.send(4, { op: OutputOp.attach })
+  await h.finish()
+  expect(h.replies.at(-1)?.result.status).toBe(OutputResult.ready)
+  h.send(4, { op: OutputOp.decide, installed: false })
+  h.service.dispose()
+  expect(h.account.used).toBe(0)
+})
+test("both damage encodings are bounded at the service even for overlapping spans", async () => {
+  const h = harness()
+  await h.finish()
+  h.send(3, { op: OutputOp.decide, installed: true })
+  let ticket = 4
+  for (const encoding of ["packedRects", "damage"] as const) {
+    for (const n of [16, 17]) {
+      const r = { x: 0, y: 0, width: 1, height: 1, stride: 4, byteOffset: 0 }
+      const frame = {
+        width: 1,
+        height: 1,
+        pixels: new ArrayBuffer(4),
+        format: DisplayPixelFormat.Xrgb8888,
+        [encoding]: Array.from({ length: n }, () => r),
+      }
+      h.send(ticket, { op: OutputOp.reserve, bytes: 4 })
+      h.send(ticket, { op: OutputOp.stage, updates: [{ id: 1, sequence: 3, frame }] })
+      expect(h.replies.at(-1)?.result.status).toBe(
+        n === 16 ? OutputResult.done : OutputResult.failed,
+      )
+      if (n === 16) h.send(ticket + 1, { op: OutputOp.discard, batch: ticket })
+      expect(h.account.used).toBe(12)
+      ticket += 2
+    }
+  }
+  h.service.dispose()
+})

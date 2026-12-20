@@ -173,6 +173,9 @@ export async function verifyOutputs(display: RuntimeDisplay, url: string) {
     await pressure(url, a)
     await admission(display, a)
     await overflow(display, a, b)
+    await sequences(display, a)
+    await unplaced(display, a)
+    await quotaAndSpans(display, a)
   } finally {
     frame.remove()
     a.remove()
@@ -247,4 +250,78 @@ async function admission(display: RuntimeDisplay, host: HTMLElement) {
     out.dispose()
     other.dispose()
   }
+}
+
+async function sequences(display: RuntimeDisplay, host: HTMLElement) {
+  const out = await display.createShmOutput(99, 8, 8)
+  try {
+    const root = out.root
+    const layers = [{ image: root, x: 0, y: 0 }]
+    const view = target(host)
+    await out.present(view, layers, await out.stage([change(root, 1, 8, 10)]))
+    const bad = await out.stage([patch(root, 2, 17)])
+    await rejected(out.present({ ...view, current: () => false }, layers, bad))
+    const ahead = patch(root, 3, 25)
+    ahead.frame.packedRects[0]!.x = 1
+    await rejected(out.stage([ahead]), DisplayShmErrorCode.fullRefreshRequired)
+    check(host, [10, 10, 10, 10, 10])
+    await out.present(view, layers, await out.stage([change(root, 3, 8, 90)]))
+    check(host, [90, 90, 90, 90, 90])
+  } finally {
+    await out.dispose()
+  }
+}
+
+async function unplaced(display: RuntimeDisplay, host: HTMLElement) {
+  const out = await display.createShmOutput(100, 8, 8)
+  try {
+    const child = await out.createImage()
+    for (const seq of [1, 2]) {
+      const batch = await out.stage([change(child, seq, 2, seq * 10)])
+      await out.retain(batch)
+      vacant(host)
+    }
+    const layout = [
+      { image: out.root, x: 0, y: 0 },
+      { image: child, x: 1, y: 0 },
+    ]
+    await out.present(target(host), layout, await out.stage([change(out.root, 1, 8, 90)]))
+    check(host, [90, 20, 90, 90, 90])
+  } finally {
+    await out.dispose()
+  }
+}
+
+async function quotaAndSpans(display: RuntimeDisplay, host: HTMLElement) {
+  const out = await display.createShmOutput(98, 8, 8)
+  const layers = [{ image: out.root, x: 0, y: 0 }]
+  await out.present(target(host), layers, await out.stage([change(out.root, 1, 8, 10)]))
+  for (const packed of [false, true]) {
+    const entry = patch(out.root, 2, 42)
+    const spans = Array.from({ length: 17 }, () => entry.frame.packedRects[0]!)
+    const base = { ...entry.frame, packedRects: undefined }
+    const invalid = packed ? { ...base, packedRects: spans } : { ...base, damage: spans }
+    await rejected(out.stage([{ ...entry, frame: invalid }]))
+    if (!entry.frame.pixels.byteLength) throw new Error("Rejected spans transferred")
+  }
+  await out.present(target(host), layers, await out.stage([patch(out.root, 2, 42)]))
+  check(host, [42, 10, 10, 10, 10])
+  for (let index = 1; index < 32; index++) await out.createImage()
+  const next = document.createElement("canvas")
+  host.append(next)
+  const selected = out.attach(target(host))
+  const drain = out.dispose()
+  let denied = false
+  try {
+    display.createSurface(next, { imageId: 98 })
+  } catch (error) {
+    denied = error instanceof RangeError
+  }
+  if (!denied) throw new Error("Quota reused during retirement")
+  await rejected(selected)
+  await drain
+  const direct = display.createSurface(next, { imageId: 98 })
+  await direct.presentShm(change(out.root, 1, 8, 77).frame)
+  direct.dispose()
+  next.remove()
 }

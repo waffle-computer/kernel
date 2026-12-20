@@ -1,6 +1,7 @@
 import { DisplayShmError, DISPLAY_PIXEL_MEMORY_LIMIT } from "./protocol.js"
 import {
   OutputResult,
+  checkSpans,
   OutputOp,
   type ShmOutput,
   type ShmImage,
@@ -81,6 +82,9 @@ class OutputOwner {
   #pending: Pending | undefined
   #ticket = 0
   #closed = false
+  #released = false
+  readonly #drain = Promise.withResolvers<void>()
+  #closingTicket?: number
   constructor(
     port: OutputPort,
     imageId: number,
@@ -101,6 +105,7 @@ class OutputOwner {
       root,
       createImage: () => this.#createImage(),
       retire: (image) => this.#retire(image),
+      retain: (batch) => this.#retain(batch),
       stage: (changes) => this.#stage(changes),
       present: (target, layers, batch) => this.#present(target, layers, batch),
       attach: (target) => this.request({ op: OutputOp.attach }, target),
@@ -118,14 +123,14 @@ class OutputOwner {
   async #createImage() {
     this.#available()
     const id = this.#port.claim(this.#imageId)
+    const image = Object.freeze({ id })
+    this.#images.add(image)
     try {
       await this.request({ op: OutputOp.add, id })
       if (this.#closed) throw new Error("Output retired")
-      const image = Object.freeze({ id })
-      this.#images.add(image)
       return image
     } catch (error) {
-      this.#port.release(this.#imageId)
+      if (!this.#closed && this.#images.delete(image)) this.#port.release(this.#imageId)
       throw error
     }
   }
@@ -135,6 +140,7 @@ class OutputOwner {
   }
   async #stage(changes: readonly ShmChange[]): Promise<ShmBatch> {
     this.#available()
+    for (const change of changes) checkSpans(change.frame)
     const updates = changes.map(({ image, frame, sequence }) => ({
       id: this.#id(image),
       sequence,
@@ -160,6 +166,13 @@ class OutputOwner {
     this.#batches.set(batch, ticket)
     return batch
   }
+  async #retain(batch: ShmBatch) {
+    this.#available()
+    const id = this.#batches.get(batch)
+    if (!id) throw new Error("Unknown batch")
+    this.#batches.delete(batch)
+    await this.request({ op: OutputOp.retain, batch: id })
+  }
   async #present(target: ShmTarget, placements: readonly ShmPlacement[], batch?: ShmBatch) {
     const layers = placements.map(({ image, x, y }) => ({ id: this.#id(image), x, y }))
     this.#available()
@@ -184,12 +197,21 @@ class OutputOwner {
       this.#port.post({ root: this.#root, ticket, command }, [])
     } catch (error) {
       reject(error)
-      this.dispose()
+      this.dispose(false)
     }
     return promise
   }
   receive(receipt: OutputReceipt) {
     const pending = this.#pending
+    if (receipt.ticket === this.#closingTicket) {
+      discard(receipt)
+      if (
+        receipt.result.status === OutputResult.done ||
+        receipt.result.status === OutputResult.failed
+      )
+        this.#release()
+      return
+    }
     if (!pending || pending.ticket !== receipt.ticket) return discard(receipt)
     const { result } = receipt
     if (result.status === OutputResult.reserved) {
@@ -205,6 +227,10 @@ class OutputOwner {
     if (result.status === OutputResult.ready) {
       if (!pending.target || pending.cancel || pending.decided !== undefined)
         return discard(receipt)
+      if (this.#closed) {
+        discard(receipt)
+        return this.#decide(pending, new Error("Retired destination"))
+      }
       try {
         this.#schedule(pending, pending.target, result.image)
       } catch (error) {
@@ -220,6 +246,7 @@ class OutputOwner {
       return
     this.#pending = undefined
     pending.cancel?.()
+    if (this.#closed) return this.#close()
     if (result.status === OutputResult.failed) {
       pending.reject(new DisplayShmError(result.code, result.message))
       if (pending.decided) this.dispose()
@@ -316,30 +343,45 @@ class OutputOwner {
         [],
       )
     } catch {
-      this.dispose()
+      this.dispose(false)
     }
   }
-  dispose(send = true) {
-    if (this.#closed) return
-    this.#closed = true
-    this.#forget()
-    const pending = this.#pending
+  dispose(send = true): Promise<void> {
+    if (!this.#closed) {
+      this.#closed = true
+      const pending = this.#pending
+      pending?.reject(new Error("Output retired"))
+      remove(this.#sink)
+      this.#sink = undefined
+      if (pending?.cancel) {
+        pending.cancel()
+        if (send) this.#decide(pending, new Error("Output retired"))
+      }
+      if (send && !pending?.target) this.#close()
+    }
+    if (!send) this.#release()
+    return this.#drain.promise
+  }
+  #close() {
     this.#pending = undefined
-    pending?.cancel?.()
-    pending?.reject(new Error("Output retired"))
-    this.#batches.clear()
-    for (let i = 0; i < this.#images.size; i++) this.#port.release(this.#imageId)
-    this.#images.clear()
-    remove(this.#sink)
-    this.#sink = undefined
-    if (!send) return
+    this.#closingTicket = ++this.#ticket
     try {
       this.#port.post(
-        { root: this.#root, ticket: ++this.#ticket, command: { op: OutputOp.close } },
+        { root: this.#root, ticket: this.#closingTicket, command: { op: OutputOp.close } },
         [],
       )
     } catch {
-      /* The failed service owns remaining cleanup. */
+      this.#release()
     }
+  }
+  #release() {
+    if (this.#released) return
+    this.#released = true
+    this.#pending = undefined
+    this.#forget()
+    this.#batches.clear()
+    for (let i = 0; i < this.#images.size; i++) this.#port.release(this.#imageId)
+    this.#images.clear()
+    this.#drain.resolve()
   }
 }

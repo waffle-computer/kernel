@@ -3,6 +3,7 @@ import {
   OutputOp,
   OutputResult,
   type OutputRequest,
+  type Patch,
   type OutputResponse,
   type OutputCommand,
   type OutputReceipt,
@@ -58,15 +59,13 @@ export class OutputService {
       send({ root, ticket, result }, transfer)
     const entry = this.#entries.get(root)
     try {
+      if (!Number.isSafeInteger(ticket) || ticket < 1) return
       if (command.op === OutputOp.open) {
+        if (entry) return
         this.#open(root, ticket, command)
         return respond(done)
       }
       if (!entry) throw new Error("Unknown output")
-      if (command.op === OutputOp.close) {
-        this.#close(entry)
-        return
-      }
       if (entry.closed) return
       if (command.op === OutputOp.decide) {
         if (entry.rendering || entry.selected !== ticket) return
@@ -76,23 +75,17 @@ export class OutputService {
       }
       if (command.op === OutputOp.stage) {
         if (ticket !== entry.latest || entry.credit === undefined) return
-        const credit = entry.credit
-        entry.credit = undefined
-        try {
-          entry.scene.content.stage(ticket, command.updates, credit)
-        } catch (error) {
-          this.resources.account.release(credit)
-          throw error
-        }
+        this.#upload(entry, ticket, command.updates)
         return respond(done)
       }
-      if (
-        entry.credit !== undefined ||
-        entry.selected !== undefined ||
-        !Number.isSafeInteger(ticket) ||
-        ticket <= entry.latest
-      )
-        throw new Error("Stale or pending publication")
+      if (ticket <= entry.latest) return
+      if (command.op === OutputOp.close) {
+        if (entry.selected !== undefined) return
+        this.#close(entry)
+        return respond(done)
+      }
+      if (entry.credit !== undefined || entry.selected !== undefined)
+        throw new Error("Pending publication")
       entry.latest = ticket
       if (command.op === OutputOp.reserve) {
         if (!Number.isSafeInteger(command.bytes) || command.bytes <= 0)
@@ -112,6 +105,16 @@ export class OutputService {
     }
   }
 
+  #upload(entry: Entry, ticket: number, updates: readonly Patch[]) {
+    const credit = entry.credit!
+    entry.credit = undefined
+    try {
+      entry.scene.content.stage(ticket, updates, credit)
+    } catch (error) {
+      this.resources.account.release(credit)
+      throw error
+    }
+  }
   #open(
     root: number,
     ticket: number,
@@ -141,7 +144,13 @@ export class OutputService {
     scene: ShmScene,
     command: Extract<
       OutputCommand,
-      { op: typeof OutputOp.add | typeof OutputOp.retire | typeof OutputOp.discard }
+      {
+        op:
+          | typeof OutputOp.add
+          | typeof OutputOp.retire
+          | typeof OutputOp.retain
+          | typeof OutputOp.discard
+      }
     >,
   ) {
     const { content } = scene
@@ -161,6 +170,8 @@ export class OutputService {
         content.retire(command.id)
         this.resources.remove(command.id)
         return
+      case OutputOp.retain:
+        return scene.retain(command.batch)
       case OutputOp.discard:
         return content.discard(command.batch)
       default:

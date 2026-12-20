@@ -13,7 +13,7 @@ import {
   isCompleteFrame,
   type PixelMemoryAccount,
 } from "./shm-presenter.js"
-import type { Patch, Layer } from "./shm-output.js"
+import { checkSpans, type Patch, type Layer } from "./shm-output.js"
 import type { ImageBox } from "./shm-damage.js"
 
 export function bytes(r: Pick<DisplayRect, "width" | "height">): number {
@@ -47,6 +47,7 @@ export type Batch = ReadonlyMap<number, Upload>
 function checkPatch(change: Patch, prior: Stored | undefined): Upload {
   const { frame, sequence } = change
   const { width, height, packedRects, format } = frame
+  checkSpans(frame)
   validateDimensions(width, height)
   if (format !== DisplayPixelFormat.Xrgb8888 || !(frame.pixels instanceof ArrayBuffer))
     throw new RangeError("Expected opaque software pixels")
@@ -56,7 +57,7 @@ function checkPatch(change: Patch, prior: Stored | undefined): Upload {
     throw new RangeError("Image extent changed")
   if (packedRects && frame.damage) throw new RangeError("Ambiguous patch list")
   validateFrameData(frame)
-  if (!prior && !isCompleteFrame(frame))
+  if ((!prior || sequence !== prior.sequence + 1) && !isCompleteFrame(frame))
     throw new DisplayShmError(DisplayShmErrorCode.fullRefreshRequired, "Missing initial pixels")
   const stride = frame.stride ?? width * BYTES_PER_PIXEL
   const ranges = frame.damage ?? [{ x: 0, y: 0, width, height }]

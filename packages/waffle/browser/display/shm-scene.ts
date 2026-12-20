@@ -73,6 +73,27 @@ export class ShmScene {
       throw error
     }
   }
+  retain(ticket: number) {
+    const batch = this.content.batches.get(ticket)
+    if (!batch) throw new Error("Unknown batch")
+    try {
+      if (this.layout.some((l) => batch.has(l.id))) throw new Error("Image has a live placement")
+      const { permanent, work } = cost(this.content, batch, [])
+      const undo: (() => void)[] = []
+      this.account.reserve(permanent + work)
+      try {
+        this.content.apply(batch, undo)
+      } catch (error) {
+        while (undo.length) undo.pop()!()
+        this.account.release(permanent)
+        throw error
+      } finally {
+        this.account.release(work)
+      }
+    } finally {
+      this.content.discard(ticket)
+    }
+  }
   prepare(layers?: readonly Layer[], batch?: number) {
     if (this.#decision) throw new Error("Publication pending")
     const updates: Batch | undefined =

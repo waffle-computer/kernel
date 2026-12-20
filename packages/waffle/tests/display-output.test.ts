@@ -101,7 +101,9 @@ test("only the selected ticket installs and holds admission through its final re
   await expect(o.createImage()).rejects.toThrow("awaiting settlement")
   e.done(2)
   await published
-  o.dispose()
+  const released = o.dispose()
+  e.done(3)
+  await released
   expect(e.used()).toBe(0)
   expect(e.ready(2)()).toBe(1)
 })
@@ -165,4 +167,51 @@ test("fragment overflow includes a late patch after subtraction splits", () => {
   expect(sceneDamage(root, [root], [root], new Map([[1, changes]]))).toEqual([
     { x: 0, y: 0, width: 100, height: 12 },
   ])
+})
+test("retirement holds quota until a queued frame is closed and the worker drains", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const waiting = o.attach(d.target)
+  const drained = o.dispose()
+  await expect(waiting).rejects.toThrow("retired")
+  expect(e.used()).toBe(1)
+  expect(e.ready(2)()).toBe(1)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(2)
+  expect(e.sent.at(-1)?.command.op).toBe(OutputOp.close)
+  expect(e.used()).toBe(1)
+  e.done(3)
+  await drained
+  expect(e.used()).toBe(0)
+  expect(d.result()).toEqual([0, 0])
+})
+test("a lost service after bitmap consumption revokes the installed claim before any receipt", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const work = o.attach(d.target)
+  const closed = e.ready(2)
+  d.frames.get(1)!()
+  expect(d.result()).toEqual([1, 1])
+  e.revisions.failAll("lost")
+  await expect(work).rejects.toThrow("retired")
+  e.done(2)
+  await expect(o.createImage()).rejects.toThrow("unavailable")
+  expect(closed()).toBe(0)
+  expect(e.used()).toBe(0)
+})
+test("a target moved to another document during preparation cannot consume the proposal", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const p = o.attach(d.target)
+  const replacement = destination()
+  Object.assign(d.target.host, { ownerDocument: replacement.target.host.ownerDocument })
+  expect(e.ready(2)()).toBe(1)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(2)
+  await expect(p).rejects.toThrow("destination")
+  expect(replacement.frames.size).toBe(0)
+  e.revisions.failAll("stop")
 })

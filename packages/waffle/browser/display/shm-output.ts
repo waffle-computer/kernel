@@ -37,11 +37,13 @@ export interface ShmOutput {
   retire(image: ShmImage): Promise<void>
   /** Keep input buffers exclusive until admission. Success transfers them to the service. */
   stage(changes: readonly ShmChange[]): Promise<ShmBatch>
+  /** Commit only images that have no placement in the current scene. */
+  retain(batch: ShmBatch): Promise<void>
   /** Positions are in output pixels, bottom to top. An omitted image retains its content. */
   present(target: ShmTarget, layers: readonly ShmPlacement[], batch?: ShmBatch): Promise<void>
   /** Reinstall the last committed scene without advancing it. */
   attach(target: ShmTarget): Promise<void>
-  dispose(): void
+  dispose(): Promise<void>
 }
 
 export const OutputOp = {
@@ -51,6 +53,7 @@ export const OutputOp = {
   reserve: "reserve",
   stage: "stage",
   discard: "discard",
+  retain: "retain",
   present: "present",
   attach: "attach",
   decide: "decide",
@@ -77,7 +80,7 @@ export type OutputCommand =
   | { readonly op: typeof OutputOp.add | typeof OutputOp.retire; readonly id: number }
   | { readonly op: typeof OutputOp.reserve; readonly bytes: number }
   | { readonly op: typeof OutputOp.stage; readonly updates: readonly Patch[] }
-  | { readonly op: typeof OutputOp.discard; readonly batch: number }
+  | { readonly op: typeof OutputOp.discard | typeof OutputOp.retain; readonly batch: number }
   | {
       readonly op: typeof OutputOp.present
       readonly layers: readonly Layer[]
@@ -111,4 +114,10 @@ export interface OutputReceipt {
   readonly root: number
   readonly ticket: number
   readonly result: OutputResponse
+}
+
+const MAX_SPANS = 16
+export function checkSpans(frame: DisplayShmFrame) {
+  if ((frame.damage?.length ?? 0) > MAX_SPANS || (frame.packedRects?.length ?? 0) > MAX_SPANS)
+    throw new RangeError("Too many damage rectangles")
 }
