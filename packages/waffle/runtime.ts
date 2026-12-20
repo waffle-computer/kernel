@@ -64,6 +64,12 @@ export type {
   DisplayShmFrame,
   DisplayRect,
   DisplayPackedRect,
+  ShmBatch,
+  ShmChange,
+  ShmImage,
+  ShmOutput,
+  ShmPlacement,
+  ShmTarget,
 } from "./browser/display/owner.js"
 type RuntimeDisplayOwner = ReturnType<
   (typeof import("./browser/display/owner.js"))["createDisplayOwner"]

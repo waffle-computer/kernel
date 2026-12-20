@@ -140,7 +140,7 @@ export class DisplayService {
   #rejectDispose: ((error: unknown) => void) | undefined
 
   constructor(
-    readonly send: (message: DisplayServiceReply) => void,
+    readonly send: (message: DisplayServiceReply, transfer?: Transferable[]) => void,
     private readonly options: DisplayServiceOptions,
   ) {
     this.#channelConstructor = MessageChannel
@@ -175,6 +175,12 @@ export class DisplayService {
   #receive(message: DisplayServiceRequest): void {
     if (!this.#live || this.#disposing) return
     switch (message.type) {
+      case ServiceMessageType.output:
+        if (this.#surfaceDisposals.size) this.#disposeQueuedSurfaces()
+        this.#surfaces.outputs.receive(message.request, (receipt, transfer) =>
+          this.send({ type: ServiceMessageType.output, receipt }, transfer),
+        )
+        return
       case ServiceMessageType.surfaceRegister:
         this.#registerSurface(message.id, message.imageId)
         return
@@ -704,7 +710,7 @@ export class DisplayService {
 
   #finishDispose(): void {
     if (!this.#live) return
-    if (this.#surfaces.active || !this.#gpuDisposalDone) return
+    if (this.#surfaces.outputs.active || this.#surfaces.active || !this.#gpuDisposalDone) return
     this.#surfaces.disposeAll()
     if (this.#surfaces.active) return
     this.#registerErrors.clear()
@@ -759,7 +765,7 @@ function errorMessage(error: unknown): string {
 }
 
 export interface DisplayServiceWorkerScope {
-  postMessage(message: unknown): void
+  postMessage(message: unknown, transfer?: Transferable[]): void
   onmessage: ((event: MessageEvent<DisplayServiceRequest | ServiceBootstrap>) => void) | null
 }
 
@@ -770,7 +776,9 @@ export function installDisplayServiceWorker(host: DisplayServiceWorkerScope): vo
     if (data.type === ServiceMessageType.bootstrap) {
       if (service) throw new Error("Duplicate display service bootstrap")
       const access = attachServiceAccess(data.readers)
-      service = new DisplayService((message) => host.postMessage(message), { access })
+      service = new DisplayService((message, transfer) => host.postMessage(message, transfer), {
+        access,
+      })
       return
     }
     if (!service) throw new Error("Display service request before bootstrap")

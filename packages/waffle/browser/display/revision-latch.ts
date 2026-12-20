@@ -1,3 +1,4 @@
+import { OutputRevisions } from "./output-owner.js"
 import { DisplayShmError, type DisplayShmErrorCode } from "./protocol.js"
 
 export interface DisplayRevisionCommit {
@@ -40,6 +41,7 @@ export interface LatchRequest {
  * the display worker acknowledges visible backing resize and bitmap installation.
  */
 export class RevisionLatchController {
+  readonly outputs = new OutputRevisions()
   readonly #groups = new Map<number, GroupRevisionState>()
 
   stage(
@@ -136,6 +138,7 @@ export class RevisionLatchController {
   }
 
   failAll(reason: string): void {
+    this.outputs.failAll()
     const error = new Error(reason)
     for (const state of this.#groups.values()) {
       state.latching = undefined
