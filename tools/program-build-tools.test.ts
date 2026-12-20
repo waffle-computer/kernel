@@ -15,6 +15,7 @@ import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
   rustProcessLink,
   stageProgram,
   verifyStandaloneWasiModule,
@@ -843,37 +844,46 @@ for (const target of WASI_TARGETS) {
   })
 }
 
-test("stageProgram exports a generous optimizer timeout default and rejects invalid overrides before invoking wasm-opt", () => {
+test("stageProgram exports bounded optimizer timeout constants and rejects invalid overrides before path or tool work", () => {
   assert.ok(Number.isSafeInteger(DEFAULT_OPTIMIZER_TIMEOUT_MS))
-  assert.ok(DEFAULT_OPTIMIZER_TIMEOUT_MS >= 1_800_000)
+  assert.equal(MAX_OPTIMIZER_TIMEOUT_MS, 2_147_483_647)
+  assert.ok(
+    DEFAULT_OPTIMIZER_TIMEOUT_MS >= 1_800_000 &&
+      DEFAULT_OPTIMIZER_TIMEOUT_MS <= MAX_OPTIMIZER_TIMEOUT_MS,
+  )
   fixture((root) => {
     const source = resolve(root, "input.wasm")
+    const missing = resolve(root, "does-not-exist.wasm")
     const destination = resolve(root, "staged.wasm")
     writeFileSync(source, importingModuleWithMemory("env", "noop"))
-    let called = 0
-    const optimizerExecute = () => {
-      called++
-      return ""
-    }
-    for (const optimizerTimeoutMs of [
+    const invalidTimeouts = [
       0,
       -1,
       Number.NaN,
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
       1.5,
-    ]) {
+      MAX_OPTIMIZER_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]
+    for (const optimizerTimeoutMs of invalidTimeouts) {
       assert.throws(
         () =>
           stageProgram(source, destination, {}, undefined, {
             optimizerExecutable: resolve(root, "missing-wasm-opt"),
-            optimizerExecute,
             optimizerTimeoutMs,
           }),
-        /Optimizer timeoutMs must be a positive integer/,
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
+      )
+      assert.throws(
+        () =>
+          stageProgram(missing, destination, {}, undefined, {
+            optimizerExecutable: resolve(root, "missing-wasm-opt"),
+            optimizerTimeoutMs,
+          }),
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
       )
     }
-    assert.equal(called, 0)
     assert.equal(existsSync(destination), false)
     assert.deepEqual(
       readdirSync(root).filter((name) => name.startsWith(".program-stage-")),

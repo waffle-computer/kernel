@@ -1,14 +1,13 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { brotliDecompressSync, gunzipSync } from "node:zlib"
 import {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
   stageProgram,
   stripWasmNames,
-  type StageProgramOptions,
 } from "./program-build-tools.ts"
 import {
   programBytesIdentity,
@@ -585,26 +584,18 @@ test("a stepped program's symbols name the stripped bytes", () => {
   })
 })
 
-test("stageProgram forwards default and explicit optimizerTimeoutMs and rejects invalid values", () => {
-  steppedFixture((_directory, source, output) => {
-    const timeouts: (number | undefined)[] = []
-    const optimizerExecute: NonNullable<StageProgramOptions["optimizerExecute"]> = (
-      command,
-      args,
-      options,
-    ) => {
-      if (args[0] !== "--version") timeouts.push(options.timeout)
-      return execFileSync(command, args, options)
-    }
-    stageProgram(source, output, {}, undefined, { optimizerExecute })
-    stageProgram(source, output, {}, undefined, { optimizerExecute, optimizerTimeoutMs: 90_000 })
-    assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 90_000])
-
-    let rejectedCalls = 0
-    const mustNotRun: NonNullable<StageProgramOptions["optimizerExecute"]> = () => {
-      rejectedCalls++
-      return ""
-    }
+test("stageProgram accepts bounded optimizerTimeoutMs overrides and rejects out-of-range values", () => {
+  steppedFixture((directory, source, output) => {
+    const baseline = stageProgram(source, resolve(directory, "default.wasm"))
+    const bounded = stageProgram(source, output, {}, undefined, {
+      optimizerTimeoutMs: MAX_OPTIMIZER_TIMEOUT_MS,
+    })
+    assert.deepEqual(bounded, baseline)
+    validateProgramDerivation(bounded, readFileSync(output))
+    const custom = stageProgram(source, resolve(directory, "custom.wasm"), {}, undefined, {
+      optimizerTimeoutMs: DEFAULT_OPTIMIZER_TIMEOUT_MS,
+    })
+    assert.deepEqual(custom, baseline)
     for (const optimizerTimeoutMs of [
       0,
       -1,
@@ -612,16 +603,13 @@ test("stageProgram forwards default and explicit optimizerTimeoutMs and rejects 
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
       1.5,
+      MAX_OPTIMIZER_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
     ]) {
       assert.throws(
-        () =>
-          stageProgram(source, output, {}, undefined, {
-            optimizerExecute: mustNotRun,
-            optimizerTimeoutMs,
-          }),
-        /Optimizer timeoutMs must be a positive integer/,
+        () => stageProgram(source, output, {}, undefined, { optimizerTimeoutMs }),
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
       )
     }
-    assert.equal(rejectedCalls, 0)
   })
 })

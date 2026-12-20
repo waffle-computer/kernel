@@ -19,8 +19,8 @@ import { basename, dirname, resolve } from "node:path"
 import {
   assertSeparateSource,
   optimizeProgram,
+  resolveOptimizerTimeout,
   verifyCommandTables,
-  type OptimizerOptions,
 } from "./program-optimize.ts"
 import {
   CWD_ROUTE_IMPORT,
@@ -83,6 +83,7 @@ export {
 }
 export {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
   programReleaseEnvironment,
   programCOptimizationFlags,
   programOptimizerPath,
@@ -855,7 +856,6 @@ export function validatePreparedProgram(
 export interface StageProgramOptions {
   readonly optimizerExecutable?: string
   readonly optimizerTimeoutMs?: number
-  readonly optimizerExecute?: OptimizerOptions["execute"]
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -909,6 +909,7 @@ export function stageProgram(
   producerReceipt?: string,
   options: StageProgramOptions = {},
 ) {
+  const optimizerTimeoutMs = resolveOptimizerTimeout(options.optimizerTimeoutMs)
   const continuation = verification.forkProfile === ForkProfileMode.Continuation
   if (continuation) assert.ok(options.prepare, "Continuation fork requires Wafflify preparation")
   const destinations = typeof destination === "string" ? [destination] : destination
@@ -931,8 +932,7 @@ export function stageProgram(
       },
       {
         executable: options.optimizerExecutable,
-        execute: options.optimizerExecute,
-        timeoutMs: options.optimizerTimeoutMs,
+        timeoutMs: optimizerTimeoutMs,
       },
     )
     const named = readFileSync(candidate)

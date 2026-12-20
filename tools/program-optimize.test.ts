@@ -18,6 +18,7 @@ import { verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
   optimizeProgram,
   programCOptimizationFlags,
   programOptimizationFlags,
@@ -218,7 +219,11 @@ test("invocation uses fixed features, single-thread environment and only private
     }
     optimizeProgram({ source, destination, verify }, { execute })
     optimizeProgram({ source, destination, verify }, { execute, timeoutMs: 45_000 })
-    assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 45_000])
+    optimizeProgram(
+      { source, destination, verify },
+      { execute, timeoutMs: MAX_OPTIMIZER_TIMEOUT_MS },
+    )
+    assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 45_000, MAX_OPTIMIZER_TIMEOUT_MS])
   })
 })
 
@@ -236,10 +241,12 @@ test("invalid optimizer timeoutMs values fail closed before invoking wasm-opt", 
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
       1.5,
+      MAX_OPTIMIZER_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
     ]) {
       assert.throws(
         () => optimizeProgram({ source, destination, verify }, { execute, timeoutMs }),
-        /Optimizer timeoutMs must be a positive integer/,
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
       )
     }
     assert.equal(called, 0)
