@@ -1,4 +1,5 @@
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
+import { ProcessExitKind, Signal } from "../../proc/types.js"
 import type { Runtime } from "../../runtime.js"
 
 // Runs the handler-error guests (handler-error-guests.ts) on a runtime, in Bun or a browser page.
@@ -43,14 +44,26 @@ const guestPath = ({ wait, ending }: HandlerErrorGuest) => `/bin/handler-${endin
 /** Hang cap for one guest; outcomes, never durations, decide the result. */
 const HANG_CAP_MS = 30_000
 
+const EXITS = {
+  [HandlerEnding.TRAP]: { kind: ProcessExitKind.EXITED, code: 1, diagnosed: true },
+  [HandlerEnding.OVERFLOW]: {
+    kind: ProcessExitKind.SIGNALED,
+    code: Signal.SIGSEGV,
+    diagnosed: false,
+  },
+  [HandlerEnding.EXIT]: {
+    kind: ProcessExitKind.EXITED,
+    code: HANDLER_EXIT_CODE,
+    diagnosed: false,
+  },
+} as const
+
 /** What a guest must give. A fault in the handler ends the program as one in `_start` does. */
 export function expectedOutcome({
   wait,
   ending,
 }: Pick<HandlerErrorGuest, "wait" | "ending">): HandlerErrorOutcome {
-  const faulted = ending === HandlerEnding.TRAP || ending === HandlerEnding.OVERFLOW
-  const codes = { trap: 1, overflow: 1, exit: HANDLER_EXIT_CODE } as const
-  return { wait, ending, kind: "exited", code: codes[ending], diagnosed: faulted }
+  return { wait, ending, ...EXITS[ending] }
 }
 
 async function runGuest(runtime: Runtime, guest: HandlerErrorGuest): Promise<HandlerErrorOutcome> {

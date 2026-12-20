@@ -23,6 +23,7 @@ import {
   mapHas,
   mapSet,
   objectHasOwn,
+  rethrowStackExhaustion,
   setAdd,
   setHas,
 } from "../intrinsics.ts"
@@ -391,6 +392,7 @@ function exportWhileHeld(
   try {
     return exportDescriptorRef(entry.descriptor, pid, references, resources, codec)
   } catch (error) {
+    rethrowStackExhaustion(error)
     if (!isClosedError(error) || descriptors.holds(entry.fd, entry.descriptor)) throw error
     return undefined
   }

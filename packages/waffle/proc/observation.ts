@@ -44,6 +44,7 @@ import {
   typedArraySet,
   atomicsStore,
   objectFreeze,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 
 /** @public The process observation exposed by the adapter contract. */
@@ -303,10 +304,12 @@ export function acquireObservedProcess<T>(observer: ProcessObserver, acquire: ()
   try {
     return acquire()
   } catch (error) {
+    rethrowStackExhaustion(error)
     let observed: ProcessObservation
     try {
       observed = observer.read()
-    } catch {
+    } catch (failure) {
+      rethrowStackExhaustion(failure)
       throw error
     }
     if (observed.kind === "terminated") throw new ProcessExecutionTerminated(observer)

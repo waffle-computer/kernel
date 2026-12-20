@@ -1122,7 +1122,8 @@ export class ProcessImages {
       if (replacedCleanupFailed(context, data)) return
       if (deferCompletion(child, data, this.host)) return
       child.failed = true
-      this.host.report(new Error(`${data.message}: ${data.cleanupErrors.join("; ")}`))
+      if (data.cleanupErrors.length)
+        this.host.report(new Error(`${data.message}: ${data.cleanupErrors.join("; ")}`))
       if (data.signal) context.defaultSignal(data.signal)
       else context.exit(data.code)
       this.stopSafely(child)

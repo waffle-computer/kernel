@@ -5,7 +5,7 @@ import {
   objectKeys,
   RangeErrorConstructor,
 } from "./intrinsics.ts"
-import { leftHandler } from "../core/control/handler-error.js"
+import { leavesImport } from "../core/control/handler-error.js"
 import { ExecutionUnwind } from "../core/unwind.js"
 import { FilesystemError } from "../core/filesystem.js"
 import { ProcessExitKind, ProcessError, type ProcessExit } from "./types.ts"
@@ -61,7 +61,7 @@ export function startFailure(
 
 /** Reservation failures remain spawn syscall errors, not collectable child outcomes. */
 export function spawnError(error: unknown): ProcessError {
-  if (leftHandler(error) || errorInstance(error, ExecutionUnwind)) throw error
+  if (leavesImport(error) || errorInstance(error, ExecutionUnwind)) throw error
   if (errorInstance(error, ProcessError) && error.errno !== ENFILE) return error
   const errno = spawnFailureErrno(error)
   return new ProcessError(errno, startErrorMessage(error), { cause: error })

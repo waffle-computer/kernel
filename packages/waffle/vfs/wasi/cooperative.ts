@@ -1,4 +1,5 @@
 import { descriptorPath, sameInode, VIRTUAL_DIRECTORIES } from "../../core/fd-reopen.js"
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import {
   FilesystemError,
   retainCooperativePath,
@@ -133,6 +134,7 @@ function openSearchDir(fs: FileSystem, rootHandle: FileHandle, relPath: string):
     fs.retain(dot.parent)
     return { ok: true, handle: dot.parent }
   } catch (error) {
+    rethrowStackExhaustion(error)
     fs.release(dot.parent)
     return { ok: false, errno: error instanceof FilesystemError ? error.errno : 29 }
   }
@@ -146,6 +148,7 @@ function retainInode(
   try {
     return retainCooperativePath(fs, { kind: "inode", ...resolved, trailingSlash })
   } catch (error) {
+    rethrowStackExhaustion(error)
     return error instanceof FilesystemError ? error.errno : 29
   }
 }

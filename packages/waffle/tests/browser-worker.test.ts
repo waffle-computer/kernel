@@ -36,6 +36,7 @@ import {
   SIGNAL_PENDING,
   takeSignal,
 } from "../proc/signals.js"
+import { Signal } from "../proc/types.js"
 import { preview1CommandModule as module } from "./fixtures/preview1-command.js"
 import type { ProcessOwnerChannel } from "../browser/process-broker/process-owner.js"
 import { createOwnerCommits, reserveOwnerChild, type OwnerHarness } from "./owner-harness.js"
@@ -1107,6 +1108,28 @@ test("legacy lifecycle failures still attempt diagnostics, release and completio
       ],
     },
   ])
+})
+
+test("a program that runs out of stack releases nothing itself, and its complete hook does not run", async () => {
+  const recurse = (): number => 1 + recurse()
+  const hooks: string[] = []
+  const result = await fixture({
+    complete() {
+      hooks.push("complete")
+      throw new Error("complete must not run")
+    },
+    run: recurse,
+  })
+  expect(hooks).toEqual([])
+  expect(result.order).toEqual([])
+  expect(result.messages).toContainEqual(
+    expect.objectContaining({
+      type: "cleanup-error",
+      faulted: true,
+      code: 128 + Signal.SIGSEGV,
+      signal: Signal.SIGSEGV,
+    }),
+  )
 })
 
 // Original wasm fixture exports its imported ABI functions so the test observes the real

@@ -19,6 +19,7 @@ import {
   setAdd,
   setDelete,
   setForEach,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.js"
 import { afterTask } from "../../proc/intrinsics/after-task.js"
 import type { WaitAsyncResult } from "../../proc/intrinsics/host.js"
@@ -134,7 +135,8 @@ const canParse = (url: string) => {
   try {
     new URL(url)
     return true
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return false
   }
 }
@@ -357,7 +359,8 @@ export class NetHost {
     }
     try {
       meta = JSON.parse(metaText)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return this.fail({ name: "TypeError", message: "fetch: malformed request metadata" })
     }
     const url = meta.url ?? ""
@@ -839,6 +842,7 @@ export class NetHost {
     try {
       this.close(handle)
     } catch (error) {
+      rethrowStackExhaustion(error)
       failures.push(error)
     }
   }

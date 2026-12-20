@@ -1,3 +1,4 @@
+import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { IpFamily, LookupFamily } from "./net-constants.js"
 import type { NetworkEgress } from "./outbound.js"
 import type { PeerAddr } from "./protocol.js"
@@ -97,7 +98,8 @@ function canonicalIpv6Host(host: string): string | undefined {
   if (!literal.includes(":") || !/^[\da-fx:.]+$/.test(literal)) return undefined
   try {
     return new URL(`http://[${literal}]/`).hostname
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return undefined
   }
 }
@@ -130,7 +132,8 @@ export function tcpAddress(host: string): TcpAddress | undefined {
     if (address === "[::]" || address === "[::1]")
       return { address: address.slice(1, -1), family: IpFamily.V6 }
     if (IPV4_MAPPED_LOOPBACK.test(address)) return { address: "127.0.0.1", family: IpFamily.V4 }
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return undefined
   }
   return undefined
