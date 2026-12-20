@@ -6,7 +6,14 @@ import { join, resolve } from "node:path"
 import { CommandCleanupError, startOwned } from "../scripts/owned-command.ts"
 import { forkVerification } from "../tooling/libc/continuation.ts"
 import { cachedFixtureFiles } from "../tooling/libc/fixtures.ts"
-import { runThreadFixtures, threadFixtures } from "../tooling/libc/threads.ts"
+import {
+  LIBC_HOST_TEST_GROUPS,
+  LibcTaskLane,
+  libcConcurrency,
+  runResourceBounded,
+  type ScheduledLibcTask,
+} from "../tooling/libc/schedule.ts"
+import { threadFixtures, threadFixtureTasks } from "../tooling/libc/threads.ts"
 import { publishFixtureCacheStaged, runBounded, runLibcPhases } from "../tooling/test-wasi-libc.ts"
 import { FORK_CONTROLS, forkArtifactBatches, forkVerifiedArtifacts } from "./fork-libc-tooling.ts"
 
@@ -258,7 +265,6 @@ test("Bun and all fork browser engines share fresh continuation fixtures", async
     [
       "bun",
       "test",
-      "--parallel=3",
       "./tests/continuation-fork.test.ts",
       "./tests/continuation-launch.test.ts",
       "./tests/continuation-release.test.ts",
@@ -267,44 +273,174 @@ test("Bun and all fork browser engines share fresh continuation fixtures", async
   ])
 })
 
-test("runThreadFixtures runs every guest in an isolated subprocess and prioritizes CommandCleanupError", async () => {
+test("libcConcurrency bounds 4-vCPU runners and scales cleanly on wider hosts", () => {
+  expect(libcConcurrency(1)).toEqual({ build: 1, total: 1, browsers: 1, heavyHost: 1 })
+  expect(libcConcurrency(2)).toEqual({ build: 2, total: 2, browsers: 1, heavyHost: 1 })
+  expect(libcConcurrency(4)).toEqual({ build: 4, total: 4, browsers: 2, heavyHost: 2 })
+  expect(libcConcurrency(8)).toEqual({ build: 6, total: 5, browsers: 2, heavyHost: 3 })
+  expect(libcConcurrency(16)).toEqual({ build: 6, total: 7, browsers: 3, heavyHost: 4 })
+})
+
+test("runResourceBounded caps browser and heavy-host lanes while letting cpu-host fill idle slots", async () => {
+  const active = { browser: 0, heavy: 0, cpu: 0, total: 0 }
+  const peak = { browser: 0, heavy: 0, cpu: 0, total: 0 }
+  const makeGate = (key: "browser" | "heavy" | "cpu") => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    return {
+      started: started.promise,
+      release: () => release.resolve(),
+      run: async () => {
+        active[key] += 1
+        active.total += 1
+        peak[key] = Math.max(peak[key], active[key])
+        peak.total = Math.max(peak.total, active.total)
+        started.resolve()
+        await release.promise
+        active[key] -= 1
+        active.total -= 1
+      },
+    }
+  }
+  const browsers = [makeGate("browser"), makeGate("browser"), makeGate("browser")] as const
+  const heavy = [makeGate("heavy"), makeGate("heavy")] as const
+  const cpu = [makeGate("cpu"), makeGate("cpu"), makeGate("cpu"), makeGate("cpu")] as const
+  const tasks: ScheduledLibcTask[] = browsers
+    .map((gate): ScheduledLibcTask => ({ lane: LibcTaskLane.Browser, run: gate.run }))
+    .concat(
+      heavy.map((gate): ScheduledLibcTask => ({ lane: LibcTaskLane.HeavyHost, run: gate.run })),
+      cpu.map((gate): ScheduledLibcTask => ({ lane: LibcTaskLane.CpuHost, run: gate.run })),
+    )
+  const controller = new AbortController()
+  const finished = runResourceBounded(
+    tasks,
+    { total: 4, browsers: 2, heavyHost: 2 },
+    controller.signal,
+    () => controller.abort(),
+  )
+  await Promise.all([browsers[0].started, browsers[1].started, heavy[0].started, heavy[1].started])
+  expect(active).toEqual({ browser: 2, heavy: 2, cpu: 0, total: 4 })
+
+  heavy[0].release()
+  heavy[1].release()
+  await Promise.all([cpu[0].started, cpu[1].started])
+  expect(active).toEqual({ browser: 2, heavy: 0, cpu: 2, total: 4 })
+
+  browsers[0].release()
+  browsers[1].release()
+  await Promise.all([browsers[2].started, cpu[2].started])
+  expect(active).toEqual({ browser: 1, heavy: 0, cpu: 3, total: 4 })
+
+  browsers[2].release()
+  await cpu[3].started
+  expect(active).toEqual({ browser: 0, heavy: 0, cpu: 4, total: 4 })
+
+  for (const gate of cpu) gate.release()
+  await finished
+  expect(peak).toEqual({ browser: 2, heavy: 2, cpu: 4, total: 4 })
+
+  const failController = new AbortController()
+  const cleanupError = new CommandCleanupError("unretired scheduled sibling")
+  const siblingStarted = Promise.withResolvers<void>()
+  const siblingRelease = Promise.withResolvers<void>()
+  let queuedRan = false
+  let drained = false
+  const failWork = runResourceBounded(
+    [
+      {
+        lane: LibcTaskLane.Browser,
+        run: async () => {
+          await siblingStarted.promise
+          throw new Error("ordinary browser failure")
+        },
+      },
+      {
+        lane: LibcTaskLane.HeavyHost,
+        run: async () => {
+          siblingStarted.resolve()
+          await siblingRelease.promise
+          drained = true
+          throw cleanupError
+        },
+      },
+      {
+        lane: LibcTaskLane.CpuHost,
+        run: async () => {
+          queuedRan = true
+        },
+      },
+    ],
+    { total: 2, browsers: 1, heavyHost: 1 },
+    failController.signal,
+    () => {
+      failController.abort()
+      siblingRelease.resolve()
+    },
+  )
+  expect(await captureRejection(failWork)).toBe(cleanupError)
+  expect(drained).toBe(true)
+  expect(queuedRan).toBe(false)
+
+  const abortController = new AbortController()
+  const abortReason = new Error("aborted scheduled pool")
+  let abortDrained = false
+  let abortQueuedRan = false
+  const abortCaught = await captureRejection(
+    runResourceBounded(
+      [
+        {
+          lane: LibcTaskLane.CpuHost,
+          run: async () => {
+            abortController.abort(abortReason)
+            await Promise.resolve()
+            abortDrained = true
+          },
+        },
+        {
+          lane: LibcTaskLane.CpuHost,
+          run: async () => {
+            abortQueuedRan = true
+          },
+        },
+      ],
+      { total: 1, browsers: 1, heavyHost: 1 },
+      abortController.signal,
+      () => {},
+    ),
+  )
+  expect(abortCaught).toBe(abortReason)
+  expect(abortDrained).toBe(true)
+  expect(abortQueuedRan).toBe(false)
+})
+
+test("LIBC_HOST_TEST_GROUPS partitions all 19 libc Bun suites without duplicates", () => {
+  const flat = LIBC_HOST_TEST_GROUPS.flat()
+  expect(flat).toHaveLength(19)
+  expect(new Set(flat).size).toBe(19)
+  expect(flat).toContain("./tests/signal-libc.test.ts")
+  expect(flat).toContain("./tests/wasi-libc.test.ts")
+  expect(flat).toContain("./tests/fork-libc.test.ts")
+})
+
+test("threadFixtureTasks builds one isolated subprocess command per threaded guest", async () => {
   const seen: string[] = []
-  let active = 0
-  let peak = 0
-  await runThreadFixtures({
+  const tasks = threadFixtureTasks({
     repo: "/repo",
     built: "/built",
-    concurrency: 3,
     async run(command) {
       expect(command[2]).toBe("--run-fixture")
       expect(command[3]).toBe("/repo")
       expect(command[4]).toBe("/built")
       seen.push(command[5]!)
-      active += 1
-      peak = Math.max(peak, active)
-      await Bun.sleep(5)
-      active -= 1
     },
   })
+  const controller = new AbortController()
+  await runResourceBounded(
+    tasks.map((run) => ({ lane: LibcTaskLane.CpuHost, run })),
+    { total: 3, browsers: 1, heavyHost: 1 },
+    controller.signal,
+    () => controller.abort(),
+  )
   const expectedGuests = threadFixtures.files.filter((file) => file.endsWith(".wasm"))
   expect(seen.toSorted()).toEqual(expectedGuests.toSorted())
-  expect(peak).toBeLessThanOrEqual(3)
-
-  const cleanupError = new CommandCleanupError("unretired thread fixture")
-  let started = 0
-  const caught = await captureRejection(
-    runThreadFixtures({
-      repo: "/repo",
-      built: "/built",
-      concurrency: 2,
-      async run() {
-        const index = started++
-        if (index === 0) throw new Error("ordinary thread fixture failure")
-        await Bun.sleep(10)
-        throw cleanupError
-      },
-    }),
-  )
-  expect(caught).toBe(cleanupError)
-  expect(started).toBe(2)
 })

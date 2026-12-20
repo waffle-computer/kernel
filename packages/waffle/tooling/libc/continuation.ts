@@ -46,7 +46,6 @@ export function forkVerification(
         [
           "bun",
           "test",
-          "--parallel=3",
           "./tests/continuation-fork.test.ts",
           "./tests/continuation-launch.test.ts",
           "./tests/continuation-release.test.ts",

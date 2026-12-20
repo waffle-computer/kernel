@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { availableParallelism } from "node:os"
 import { WASI_THREADS_TARGET } from "../../../../tools/program-build-tools.ts"
 import { runIsolatedPages } from "../isolated-page-runner.js"
 import { runtimeHostRoutes } from "../runtime-host-sources.js"
@@ -36,6 +37,8 @@ function report(engine: string, completed: number) {
   console.log(`${engine}: ${completed} C++20 and yaml-cpp cases passed`)
 }
 
+const PARALLEL_ENGINE_MIN_CPUS = 8
+
 export async function matrix(fixtures: Map<string, Uint8Array<ArrayBuffer>>, bunOnly: boolean) {
   assert.deepEqual(new Set(fixtures.keys()), new Set(cases.map((row) => row.file)))
   report("bun", await execute(cases, fixtures))
@@ -43,7 +46,7 @@ export async function matrix(fixtures: Map<string, Uint8Array<ArrayBuffer>>, bun
   await runIsolatedPages({
     label: "cpp-conformance",
     names: ["chromium", "firefox", "webkit"],
-    parallelEngines: true,
+    parallelEngines: availableParallelism() >= PARALLEL_ENGINE_MIN_CPUS,
     scratchRoot: process.env.WASI_LIBC_SCRATCH_ROOT,
     port: 0,
     sources: { ...runtimeHostRoutes, "/cpp.js": "cpp-conformance/page.ts" },

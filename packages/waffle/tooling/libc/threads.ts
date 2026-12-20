@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { ProcessExitKind } from "../../proc/types.ts"
-import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { runLibcGuestFixture } from "../../tests/libc-guest-runner.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 
@@ -173,44 +172,16 @@ async function runSingleThreadFixture(
   assert.equal(result.exit?.code, 0, entry.file)
 }
 
-/** Run each threaded guest in an owned Bun subprocess so every runtime owns its own page. */
-export async function runThreadFixtures(options: {
+/** Individual isolated Bun subprocess tasks for every threaded guest fixture. */
+export function threadFixtureTasks(options: {
   readonly repo: string
   readonly built: string
   readonly run: (command: string[]) => Promise<void>
-  readonly signal?: AbortSignal
-  readonly concurrency?: number
-}): Promise<void> {
-  const { repo, built, run, signal, concurrency = 4 } = options
-  let next = 0
-  let failed = false
-  let firstError: unknown
-  let cleanupError: CommandCleanupError | undefined
-  const limit = Math.max(1, Math.min(concurrency, guests.length))
-  const worker = async (): Promise<void> => {
-    while (!failed && !signal?.aborted && next < guests.length) {
-      const entry = guests[next++]
-      if (!entry) return
-      try {
-        await run([process.execPath, selfPath, RUN_FIXTURE_FLAG, repo, built, entry.file])
-      } catch (error) {
-        if (error instanceof CommandCleanupError) cleanupError ??= error
-        if (!failed) {
-          failed = true
-          firstError = error
-        }
-        throw error
-      }
-    }
-  }
-  const settled = await Promise.allSettled(Array.from({ length: limit }, () => worker()))
-  for (const outcome of settled) {
-    if (outcome.status === "rejected" && outcome.reason instanceof CommandCleanupError)
-      cleanupError ??= outcome.reason
-  }
-  if (cleanupError) throw cleanupError
-  if (failed) throw firstError
-  signal?.throwIfAborted()
+}): (() => Promise<void>)[] {
+  const { repo, built, run } = options
+  return guests.map(
+    (entry) => () => run([process.execPath, selfPath, RUN_FIXTURE_FLAG, repo, built, entry.file]),
+  )
 }
 
 async function runCli(): Promise<void> {

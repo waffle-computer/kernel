@@ -1,7 +1,14 @@
 import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
 import { buildContinuationFixtures } from "../tests/continuation-fork-tooling.ts"
 import { prepareContinuationGate } from "./libc/continuation.ts"
-import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
+import {
+  LIBC_HOST_TEST_GROUPS,
+  LibcTaskLane,
+  libcConcurrency,
+  runResourceBounded,
+  type ScheduledLibcTask,
+} from "./libc/schedule.ts"
+import { buildThreadFixtures, threadFixtureTasks } from "./libc/threads.ts"
 import type { CapturedResult } from "./libc/captured-command.ts"
 import {
   cachedFixtureFiles,
@@ -62,7 +69,7 @@ import {
   runOwned,
   startOwned,
 } from "../scripts/owned-command.ts"
-import { parallelChildEnv, testProcessEnv } from "../scripts/test-unit.ts"
+import { testProcessEnv } from "../scripts/test-unit.ts"
 import { buildSignalFixtures } from "../tests/signal-libc-tooling.ts"
 import { buildSocketFixtures } from "./libc/socket-fixtures.ts"
 import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts"
@@ -322,13 +329,11 @@ async function runOwnedToolOp(op: ToolOp): Promise<void> {
 
 /** Every `bun test` of this suite starts here, so each gets the environment of a unit test run. */
 async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const bunTestArgs = command[0] === "bun" && command[1] === "test" ? command.slice(1) : undefined
-  const childEnv = bunTestArgs ? parallelChildEnv(bunTestArgs, env) : env
   try {
     await runOwned(command, {
       cwd: repo,
       signal: controller.signal,
-      env: { ...testProcessEnv(childEnv), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+      env: { ...testProcessEnv(env), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
@@ -599,7 +604,7 @@ async function buildFixtures(): Promise<void> {
   ]
   // Synchronize any rustup toolchain auto-install once before parallel rustc tasks run.
   await run([process.env.RUSTC ?? "rustc", "--version"])
-  await runBounded(compileTasks, 6)
+  await runBounded(compileTasks, libcConcurrency().build)
   // Together the modes and process fixtures call every profile hook.
   await runOwnedToolOp({ kind: "verify-posix-modes", root, sdk })
 }
@@ -1351,180 +1356,132 @@ async function exerciseCommandLookups(path: string): Promise<void> {
   }
 }
 
-async function runHostVerification(continuations: () => Promise<void>): Promise<void> {
-  const tasks: (() => Promise<void>)[] = [
+function scheduledLane(
+  lane: LibcTaskLane,
+  tasks: readonly (() => Promise<void>)[],
+): ScheduledLibcTask[] {
+  return tasks.map((task) => ({ lane, run: task }))
+}
+
+function buildHostVerificationTasks(
+  continuations: () => Promise<void>,
+  libcEnv: NodeJS.ProcessEnv,
+): ScheduledLibcTask[] {
+  const heavyHost: (() => Promise<void>)[] = [continuations].concat(
+    LIBC_HOST_TEST_GROUPS.map((group) => () => run(["bun", "test"].concat(group), libcEnv)),
+  )
+  const cpuHost: (() => Promise<void>)[] = forkArtifactBatches()
+    .map(
+      (batch) => () => runOwnedToolOp({ kind: VERIFY_FORK_ARTIFACTS, root: fixtures, sdk, batch }),
+    )
+    .concat([() => runProcessFixtures()], threadFixtureTasks({ repo, built: fixtures, run }), [
+      verifyCommandHarnessGuests,
+      () => runNativeComparedOracles(),
+      () => runNativeSignalCases(),
+      () => runVfsStockRouteProof(join(root, "vfs-guest.wasm")),
+      () =>
+        run(
+          inPublicLoopback(["bun", "test", "./tests/udp-relay-libc.test.ts"]),
+          publicLoopbackEnv(libcEnv),
+        ),
+      () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
+      () => runAbortGuest(join(fixtures, "abort-guest.wasm")),
+      () => run([wasmtimeExecutable, "run", "--dir", `${root}::/`, join(fixtures, "patched.wasm")]),
+      () =>
+        // A second stock host proves that the patch adds no Waffle-only import requirement.
+        run([
+          "node",
+          "--disable-warning=ExperimentalWarning",
+          join(repo, "tests/fixtures/preopen-node-host.ts"),
+          join(fixtures, "patched.wasm"),
+          root,
+        ]),
+      () =>
+        run([
+          "node",
+          "--disable-warning=ExperimentalWarning",
+          join(repo, "tests/fixtures/wasi-command-host.ts"),
+          join(fixtures, "wasi-command-guest.wasm"),
+          root,
+        ]),
+      async () => {
+        for (const [file, expectedOut] of [
+          ["libc-sockets-stock.wasm", "libc-sockets-stock: ok\n"],
+          ["libc-sockets-gc-unused.wasm", "libc-sockets-gc: ok\n"],
+        ] as const) {
+          const res = await capture([wasmtimeExecutable, "run", join(fixtures, file)])
+          assertCompleted(res)
+          assert.equal(res.stdout, expectedOut, file)
+        }
+      },
+      () => verifySplitLtoSjljFixtures(),
+    ])
+  return scheduledLane(LibcTaskLane.HeavyHost, heavyHost).concat(
+    scheduledLane(LibcTaskLane.CpuHost, cpuHost),
+  )
+}
+
+async function runVerificationPhase(): Promise<void> {
+  const limits = libcConcurrency()
+  const fork = await prepareContinuationGate(forkToolRunner(), scratch, controller.signal)
+  const libcEnv = {
+    ...process.env,
+    WAFFLE_LIBC_FIXTURES: fixtures,
+    WASI_LIBC_SCRATCH_ROOT: scratch,
+  }
+  const browserTasks: (() => Promise<void>)[] = [
+    fork.browsers,
+    runLibcFixtureBrowserRunner,
+    () =>
+      run(
+        ["bun", join(repo, "tests/dns-browser-runner.ts"), "chromium", "firefox", "webkit"],
+        libcEnv,
+      ),
+    () =>
+      run(
+        ["bun", join(repo, "tests/posix-modes-browser-runner.ts"), "chromium", "firefox", "webkit"],
+        { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, STORAGE_SCRATCH_ROOT: scratch },
+      ),
+    () =>
+      run(
+        ["bun", join(repo, "tests/popen-libc-browser-runner.ts"), "chromium", "firefox", "webkit"],
+        libcEnv,
+      ),
+    () =>
+      run(["bun", "tests/signal-libc-browser-runner.ts", "chromium", "firefox", "webkit"], libcEnv),
     () =>
       run(
         [
           "bun",
-          "test",
-          "--parallel=4",
-          "./tests/wasi-libc.test.ts",
-          "./tests/libc-cwd-routing.test.ts",
-          "./tests/libc-root-paths.test.ts",
-          "./tests/preview1-socket-libc.test.ts",
-          "./tests/signal-libc.test.ts",
-          "./tests/sigqueue.test.ts",
-          "./tests/posix-modes-libc.test.ts",
-          "./tests/mmap-shared-libc.test.ts",
-          "./tests/process-groups-libc.test.ts",
-          "./tests/tty-libc.test.ts",
-          "./tests/fork-libc.test.ts",
-          "./tests/sockets-libc.test.ts",
-          "./tests/network-egress-libc.test.ts",
-          "./tests/network-egress-udp-libc.test.ts",
-          "./tests/dns-libc.test.ts",
-          "./tests/dns-relay-libc.test.ts",
-          "./tests/lookup-parity-libc.test.ts",
-          "./tests/linux-parity-libc.test.ts",
-          "./tests/popen-libc.test.ts",
+          join(repo, "tests/linux-parity-libc-browser-runner.ts"),
+          "--threaded-only",
+          "chromium",
+          "firefox",
+          "webkit",
         ],
-        { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
+        libcEnv,
       ),
-    continuations,
-    () => runThreadFixtures({ repo, built: fixtures, run, signal: controller.signal }),
-    () => runVfsStockRouteProof(join(root, "vfs-guest.wasm")),
     () =>
       run(
-        inPublicLoopback(["bun", "test", "./tests/udp-relay-libc.test.ts"]),
-        publicLoopbackEnv({
-          ...process.env,
-          WAFFLE_LIBC_FIXTURES: fixtures,
-          WASI_LIBC_SCRATCH_ROOT: scratch,
-        }),
+        ["bun", join(repo, "tests/udp-egress-browser-runner.ts"), "chromium", "firefox", "webkit"],
+        libcEnv,
       ),
-    ...forkArtifactBatches().map(
-      (batch) => () => runOwnedToolOp({ kind: VERIFY_FORK_ARTIFACTS, root: fixtures, sdk, batch }),
-    ),
-    () => runNativeSignalCases(),
-    () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
-    () => runAbortGuest(join(fixtures, "abort-guest.wasm")),
-    () => run([wasmtimeExecutable, "run", "--dir", `${root}::/`, join(fixtures, "patched.wasm")]),
     () =>
-      // A second stock host proves that the patch adds no Waffle-only import requirement.
-      run([
-        "node",
-        "--disable-warning=ExperimentalWarning",
-        join(repo, "tests/fixtures/preopen-node-host.ts"),
-        join(fixtures, "patched.wasm"),
-        root,
-      ]),
-    () =>
-      run([
-        "node",
-        "--disable-warning=ExperimentalWarning",
-        join(repo, "tests/fixtures/wasi-command-host.ts"),
-        join(fixtures, "wasi-command-guest.wasm"),
-        root,
-      ]),
-    () => runProcessFixtures(),
-    async () => {
-      for (const [file, expectedOut] of [
-        ["libc-sockets-stock.wasm", "libc-sockets-stock: ok\n"],
-        ["libc-sockets-gc-unused.wasm", "libc-sockets-gc: ok\n"],
-      ] as const) {
-        const res = await capture([wasmtimeExecutable, "run", join(fixtures, file)])
-        assertCompleted(res)
-        assert.equal(res.stdout, expectedOut, file)
-      }
-    },
-    () => verifySplitLtoSjljFixtures(),
-    () => runNativeComparedOracles(),
-    verifyCommandHarnessGuests,
+      run(
+        inPublicLoopback([
+          "bun",
+          join(repo, "tests/udp-relay-browser-runner.ts"),
+          "chromium",
+          "firefox",
+          "webkit",
+        ]),
+        publicLoopbackEnv(libcEnv),
+      ),
   ]
-  await runBounded(tasks, 4)
-}
-
-async function runVerificationPhase(): Promise<void> {
-  const fork = await prepareContinuationGate(forkToolRunner(), scratch, controller.signal)
-  await runBounded(
-    [
-      fork.browsers,
-      () => runHostVerification(fork.host),
-      runLibcFixtureBrowserRunner,
-      () =>
-        run(["bun", "tests/signal-libc-browser-runner.ts", "chromium", "firefox", "webkit"], {
-          ...process.env,
-          WAFFLE_LIBC_FIXTURES: fixtures,
-          WASI_LIBC_SCRATCH_ROOT: scratch,
-        }),
-      () =>
-        run(
-          [
-            "bun",
-            join(repo, "tests/posix-modes-browser-runner.ts"),
-            "chromium",
-            "firefox",
-            "webkit",
-          ],
-          { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, STORAGE_SCRATCH_ROOT: scratch },
-        ),
-      () =>
-        run(
-          [
-            "bun",
-            join(repo, "tests/udp-egress-browser-runner.ts"),
-            "chromium",
-            "firefox",
-            "webkit",
-          ],
-          { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
-        ),
-      () =>
-        run(
-          inPublicLoopback([
-            "bun",
-            join(repo, "tests/udp-relay-browser-runner.ts"),
-            "chromium",
-            "firefox",
-            "webkit",
-          ]),
-          publicLoopbackEnv({
-            ...process.env,
-            WAFFLE_LIBC_FIXTURES: fixtures,
-            WASI_LIBC_SCRATCH_ROOT: scratch,
-          }),
-        ),
-      () =>
-        run(["bun", join(repo, "tests/dns-browser-runner.ts"), "chromium", "firefox", "webkit"], {
-          ...process.env,
-          WAFFLE_LIBC_FIXTURES: fixtures,
-          WASI_LIBC_SCRATCH_ROOT: scratch,
-        }),
-      () =>
-        run(
-          [
-            "bun",
-            join(repo, "tests/linux-parity-libc-browser-runner.ts"),
-            "--threaded-only",
-            "chromium",
-            "firefox",
-            "webkit",
-          ],
-          {
-            ...process.env,
-            WAFFLE_LIBC_FIXTURES: fixtures,
-            WASI_LIBC_SCRATCH_ROOT: scratch,
-          },
-        ),
-      () =>
-        run(
-          [
-            "bun",
-            join(repo, "tests/popen-libc-browser-runner.ts"),
-            "chromium",
-            "firefox",
-            "webkit",
-          ],
-          {
-            ...process.env,
-            WAFFLE_LIBC_FIXTURES: fixtures,
-            WASI_LIBC_SCRATCH_ROOT: scratch,
-          },
-        ),
-    ],
-    4,
+  const scheduled = scheduledLane(LibcTaskLane.Browser, browserTasks).concat(
+    buildHostVerificationTasks(fork.host, libcEnv),
   )
+  await runResourceBounded(scheduled, limits, controller.signal, () => controller.abort())
   await runLibcFixtureNodeHost()
 }
 
