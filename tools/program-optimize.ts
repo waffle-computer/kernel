@@ -25,6 +25,10 @@ export const programOptimizer = {
 } as const
 
 export const programOptimizationPolicy = "waffle-program-size-v2"
+/** Default hang cap for single-threaded `wasm-opt -Oz` on large modules (30 minutes). */
+export const DEFAULT_OPTIMIZER_TIMEOUT_MS = 1_800_000
+/** Portable 32-bit signed integer timeout ceiling across Node and Bun subprocess runners. */
+export const MAX_OPTIMIZER_TIMEOUT_MS = 2_147_483_647
 export const programOptimizationEnvironment = {
   BINARYEN_CORES: "1",
   LC_ALL: "C",
@@ -75,6 +79,19 @@ export interface OptimizerOptions {
     args: readonly string[],
     options: ExecFileSyncOptions,
   ) => string | Buffer
+  readonly timeoutMs?: number
+}
+
+export function resolveOptimizerTimeout(timeoutMs?: number): number {
+  if (timeoutMs === undefined) return DEFAULT_OPTIMIZER_TIMEOUT_MS
+  assert.ok(
+    typeof timeoutMs === "number" &&
+      Number.isSafeInteger(timeoutMs) &&
+      timeoutMs > 0 &&
+      timeoutMs <= MAX_OPTIMIZER_TIMEOUT_MS,
+    `Optimizer timeoutMs must be an integer between 1 and ${MAX_OPTIMIZER_TIMEOUT_MS}, got ${String(timeoutMs)}`,
+  )
+  return timeoutMs
 }
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
@@ -332,6 +349,7 @@ export function assertSeparateSource(source: string, destination: string) {
 }
 
 export function optimizeProgram(program: ProgramOptimization, options: OptimizerOptions = {}) {
+  const timeout = resolveOptimizerTimeout(options.timeoutMs)
   const source = realpathSync(program.source)
   const destination = resolve(program.destination)
   assertSeparateSource(source, destination)
@@ -356,7 +374,7 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
     optimizer.execute(
       optimizer.executable,
       [stagedInput].concat(programOptimizationFlags, ["-o", optimized]),
-      { env: optimizer.env, stdio: "pipe", timeout: 120_000 },
+      { env: optimizer.env, stdio: "pipe", timeout },
     )
     const output = retainTargetFeatures(before, readFileSync(optimized))
     writeFileSync(optimized, output)

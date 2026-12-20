@@ -17,6 +17,8 @@ import { THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
 import { verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
+  DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
   optimizeProgram,
   programCOptimizationFlags,
   programOptimizationFlags,
@@ -203,6 +205,7 @@ test("optimized bytes are verified before replacing staged output and receipts a
 
 test("invocation uses fixed features, single-thread environment and only private compiler copies", () => {
   fixture((source, destination) => {
+    const timeouts: (number | undefined)[] = []
     const execute: NonNullable<OptimizerOptions["execute"]> = (command, args, options) => {
       const argv = Array.from(args ?? [], String)
       if (argv[0] === "--version") return execFileSync(command, args, options)
@@ -211,9 +214,43 @@ test("invocation uses fixed features, single-thread environment and only private
       assert.deepEqual(options?.env, { BINARYEN_CORES: "1", LC_ALL: "C", TZ: "UTC" })
       assert.equal(argv.at(-2), "-o")
       assert.notEqual(argv.at(-1), destination)
+      timeouts.push(options?.timeout)
       return execFileSync(command, args, options)
     }
     optimizeProgram({ source, destination, verify }, { execute })
+    optimizeProgram({ source, destination, verify }, { execute, timeoutMs: 45_000 })
+    optimizeProgram(
+      { source, destination, verify },
+      { execute, timeoutMs: MAX_OPTIMIZER_TIMEOUT_MS },
+    )
+    assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 45_000, MAX_OPTIMIZER_TIMEOUT_MS])
+  })
+})
+
+test("invalid optimizer timeoutMs values fail closed before invoking wasm-opt", () => {
+  fixture((source, destination) => {
+    let called = 0
+    const execute: NonNullable<OptimizerOptions["execute"]> = () => {
+      called++
+      return ""
+    }
+    for (const timeoutMs of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1.5,
+      MAX_OPTIMIZER_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
+      assert.throws(
+        () => optimizeProgram({ source, destination, verify }, { execute, timeoutMs }),
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
+      )
+    }
+    assert.equal(called, 0)
+    assert.equal(readFileSync(destination, "utf8"), "accepted destination")
   })
 })
 
