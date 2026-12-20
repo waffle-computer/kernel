@@ -2249,80 +2249,94 @@ impl Emitter<'_, '_> {
     fn emit_rewind_call(&mut self, site: u32) -> Result<(), RuntimeError> {
         let callee = self.ir.sites[site as usize].callee;
         match &self.env {
-            EmitEnv::Main {
-                remap,
-                copies,
-                func_types,
-            } => {
-                let table = copies.table;
-                match callee {
-                    Callee::Direct(function) => match copies.ordinal.get(&function) {
-                        Some(&ordinal) => {
-                            let type_index = func_types[function as usize];
-                            self.ins(Instruction::I32Const(ordinal as i32));
-                            self.ins(Instruction::CallIndirect {
-                                type_index,
-                                table_index: table,
-                            });
-                        }
-                        None => {
-                            let target = remap.function(function);
-                            self.ins(Instruction::Call(target));
-                        }
-                    },
-                    Callee::Indirect { type_index, .. } => {
-                        self.emit_top()?;
-                        self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
-                        self.ins(Instruction::I32Sub);
-                        self.ins(Instruction::I32Load(runtime::memarg(0)));
-                        self.ins(Instruction::CallIndirect {
-                            type_index,
-                            table_index: table,
-                        });
-                    }
-                }
+            EmitEnv::Main { .. } => {
+                self.emit_main_rewind_call(callee);
                 Ok(())
             }
-            EmitEnv::Companion(env) => match callee {
-                Callee::Direct(function) => {
-                    let Some(&ordinal) = env.closure_by_fidx.get(&function) else {
-                        return self.emit_companion_call_main(function, env, 0);
-                    };
-                    if let Some(&local_copy) = env.local_copies.get(&ordinal) {
-                        self.ins(Instruction::Call(local_copy));
-                        return Ok(());
-                    }
-                    let (params, results) = env
-                        .main_func_sigs
-                        .get(function as usize)
-                        .ok_or(RuntimeError::UnencodableOperator(0))?;
-                    let comp_ty = self.shared.types.index(params, results)?;
-                    let copies_table = env.copies_table;
+            EmitEnv::Companion(_) => self.emit_companion_rewind_call(callee),
+        }
+    }
+
+    fn emit_main_rewind_call(&mut self, callee: Callee) {
+        let EmitEnv::Main {
+            remap,
+            copies,
+            func_types,
+        } = &self.env
+        else {
+            unreachable!();
+        };
+        let table = copies.table;
+        match callee {
+            Callee::Direct(function) => {
+                if let Some(&ordinal) = copies.ordinal.get(&function) {
+                    let type_index = func_types[function as usize];
                     self.ins(Instruction::I32Const(ordinal as i32));
                     self.ins(Instruction::CallIndirect {
-                        type_index: comp_ty,
-                        table_index: copies_table,
+                        type_index,
+                        table_index: table,
                     });
-                    Ok(())
+                    return;
                 }
-                Callee::Indirect { type_index, .. } => {
-                    let (params, results) = env
-                        .main_type_sigs
-                        .get(type_index as usize)
-                        .ok_or(RuntimeError::UnencodableOperator(0))?;
-                    let comp_ty = self.shared.types.index(params, results)?;
-                    let copies_table = env.copies_table;
-                    self.emit_top()?;
-                    self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
-                    self.ins(Instruction::I32Sub);
-                    self.ins(Instruction::I32Load(runtime::memarg(0)));
-                    self.ins(Instruction::CallIndirect {
-                        type_index: comp_ty,
-                        table_index: copies_table,
-                    });
-                    Ok(())
+                let target = remap.function(function);
+                self.ins(Instruction::Call(target));
+            }
+            Callee::Indirect { type_index, .. } => {
+                self.emit_top().expect("main top global is direct");
+                self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
+                self.ins(Instruction::I32Sub);
+                self.ins(Instruction::I32Load(runtime::memarg(0)));
+                self.ins(Instruction::CallIndirect {
+                    type_index,
+                    table_index: table,
+                });
+            }
+        }
+    }
+
+    fn emit_companion_rewind_call(&mut self, callee: Callee) -> Result<(), RuntimeError> {
+        let EmitEnv::Companion(env) = &self.env else {
+            unreachable!();
+        };
+        match callee {
+            Callee::Direct(function) => {
+                let Some(&ordinal) = env.closure_by_fidx.get(&function) else {
+                    return self.emit_companion_call_main(function, env, 0);
+                };
+                if let Some(&local_copy) = env.local_copies.get(&ordinal) {
+                    self.ins(Instruction::Call(local_copy));
+                    return Ok(());
                 }
-            },
+                let (params, results) = env
+                    .main_func_sigs
+                    .get(function as usize)
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let comp_ty = self.shared.types.index(params, results)?;
+                let copies_table = env.copies_table;
+                self.ins(Instruction::I32Const(ordinal as i32));
+                self.ins(Instruction::CallIndirect {
+                    type_index: comp_ty,
+                    table_index: copies_table,
+                });
+                Ok(())
+            }
+            Callee::Indirect { type_index, .. } => {
+                let (params, results) = env
+                    .main_type_sigs
+                    .get(type_index as usize)
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let comp_ty = self.shared.types.index(params, results)?;
+                let copies_table = env.copies_table;
+                self.emit_top()?;
+                self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
+                self.ins(Instruction::I32Sub);
+                self.ins(Instruction::I32Load(runtime::memarg(0)));
+                self.ins(Instruction::CallIndirect {
+                    type_index: comp_ty,
+                    table_index: copies_table,
+                });
+                Ok(())
+            }
         }
     }
 

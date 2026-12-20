@@ -553,3 +553,133 @@ fn memory_init_and_data_drop_trigger_eager_escape() {
     .expect("companion");
     assert_eq!(companion.ordinals.len(), lazy);
 }
+
+fn replace_rewind_map(wasm: &[u8], map: &RewindMap) -> Vec<u8> {
+    use wasm_encoder::{CustomSection, Section};
+    use wasmparser::{Parser, Payload};
+    let mut out = wasm[..8].to_vec();
+    for payload in Parser::new(0).parse_all(wasm) {
+        let payload = payload.expect("valid wasm");
+        match payload {
+            Payload::Version { .. } | Payload::End(_) => {}
+            Payload::CustomSection(reader) if reader.name() == abi::REWIND_MAP_SECTION => {}
+            Payload::CustomSection(reader) => {
+                CustomSection {
+                    name: reader.name().into(),
+                    data: reader.data().into(),
+                }
+                .append_to(&mut out);
+            }
+            _ => {
+                if let Some((id, range)) = payload.as_section() {
+                    let slice = &wasm[range.start as usize..range.end as usize];
+                    out.push(id);
+                    wasm_encoder::Encode::encode(&(slice.len() as u32), &mut out);
+                    out.extend_from_slice(slice);
+                }
+            }
+        }
+    }
+    CustomSection {
+        name: abi::REWIND_MAP_SECTION.into(),
+        data: map.encode().into(),
+    }
+    .append_to(&mut out);
+    out
+}
+
+#[test]
+fn rejects_mismatched_rewind_map_module_bindings() {
+    let input = program(
+        r#"(global $const_i32 i32 (i32.const 7))
+          (global $mut_i32 (mut i32) (i32.const 1))
+          (global $mut_i64 (mut i64) (i64.const 2))
+          (func $f (result i32)
+            (global.set $mut_i32 (i32.add (global.get $mut_i32) (global.get $const_i32)))
+            (global.set $mut_i64 (i64.add (global.get $mut_i64) (i64.const 1)))
+            (i32.add (call $fork) (global.get $mut_i32)))
+          (func (export "_start") (call $log (call $f)))"#,
+    );
+    let processed = wafflify::process(&input, &ProcessOptions::default()).expect("process");
+    let base_map = RewindMap::extract(&processed.bytes).expect("rewind map");
+    let assert_rejected = |label: &str, mutate: &dyn Fn(&mut RewindMap)| {
+        let mut tampered = base_map.clone();
+        mutate(&mut tampered);
+        let bytes = replace_rewind_map(&processed.bytes, &tampered);
+        let err = synthesize_companion(&bytes, TargetOrdinals::All, &SynthesisOptions::default())
+            .err()
+            .unwrap_or_else(|| panic!("expected error for {label}"));
+        assert!(!err.message.is_empty(), "{label}");
+    };
+
+    // 1. Mismatched rootWrapperFidx and rewindFidx.
+    assert_rejected("wrong root_wrapper_fidx", &|m| {
+        m.root_wrapper_fidx = m.rewind_fidx;
+    });
+    assert_rejected("wrong rewind_fidx", &|m| {
+        m.rewind_fidx = m.root_wrapper_fidx;
+    });
+
+    // 2. Out-of-bounds pass global, wrong pass global mutability, duplicate pass global.
+    assert_rejected("oob mode_global", &|m| {
+        m.mode_global = 999;
+    });
+    assert_rejected("const mode_global", &|m| {
+        m.mode_global = 0; // $const_i32 is immutable i32
+    });
+    assert_rejected("mut abi_global", &|m| {
+        m.abi_global = m.mode_global;
+    });
+    assert_rejected("wrong type top_global", &|m| {
+        m.top_global = 2; // $mut_i64
+    });
+    assert_rejected("duplicate pass global", &|m| {
+        m.top_global = m.mode_global;
+    });
+
+    // 3. Saved global wrong type / immutable / out of range.
+    assert_rejected("immutable saved global", &|m| {
+        m.saved_globals[0].0 = 0; // $const_i32
+    });
+    assert_rejected("wrong type saved global", &|m| {
+        m.saved_globals[0].0 = 2; // $mut_i64 declared as i32
+        m.saved_globals[0].1 = wasmparser::ValType::I32;
+    });
+
+    // 4. Accessor slot global type mismatch and immutable setter target.
+    assert_rejected("wrong-type accessor getter global", &|m| {
+        m.accessors[0].get_globals = vec![2]; // $mut_i64 in i32 getter slot
+    });
+    assert_rejected("immutable accessor setter global", &|m| {
+        m.accessors[0].set_globals = vec![0]; // $const_i32 in i32 setter slot
+    });
+    assert_rejected("mismatched accessor export fidx", &|m| {
+        m.accessors[0].get_fidx = Some(m.rewind_fidx);
+    });
+
+    // 5. Threaded module with mismatched thread_roots.
+    let threaded = wafflify::process(
+        &module(include_str!("fixtures/threaded.wat")),
+        &ProcessOptions {
+            interrupt: InterruptOptions {
+                profile: Profile::Supervised,
+                ..InterruptOptions::default()
+            },
+            ..ProcessOptions::default()
+        },
+    )
+    .expect("process threaded");
+    let mut threaded_map = RewindMap::extract(&threaded.bytes).expect("threaded map");
+    let [start_root, rewind_root] = threaded_map.thread_roots.expect("thread roots");
+    threaded_map.thread_roots = Some([rewind_root, start_root]);
+    let bad_threaded = replace_rewind_map(&threaded.bytes, &threaded_map);
+    assert!(
+        synthesize_companion(
+            &bad_threaded,
+            TargetOrdinals::All,
+            &SynthesisOptions::default(),
+        )
+        .is_err(),
+        "swapped thread_roots must fail binding validation"
+    );
+}

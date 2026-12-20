@@ -1,7 +1,13 @@
+import { COMPANION_PREPARE_DEADLINE_MS } from "../core/control/companion-transfer.js"
 import type { InterruptRewriteProfile } from "../core/interrupt-profile.js"
 import type { WafflifyReservations } from "../memory/wafflify.js"
+import { BoundedPendingSlot, type PendingWaitOptions } from "./pending-work.js"
 import { lazyOrdinalsOf, type RewindMap } from "./rewind-map.js"
-import { pageCompanionSynthesizer } from "./wafflify.js"
+import {
+  pageCompanionSynthesizer,
+  type CompanionDriverLoader,
+  type PageCompanionSynthesizer,
+} from "./wafflify.js"
 
 /** Validated continuation metadata retained with an admitted `WebAssembly.Module`. */
 export interface ContinuationImageRecord {
@@ -96,11 +102,17 @@ export interface CompanionCacheOptions {
   readonly reservations: WafflifyReservations
   readonly maxEntries?: number
   readonly maxBytes?: number
+  readonly pendingLifetimeMs?: number
   readonly driverUrl?: URL
+  readonly loadCompanion?: CompanionDriverLoader
   readonly synthesizeHook?: (
     record: ContinuationImageRecord,
     run: () => Promise<PreparedCompanion>,
   ) => Promise<PreparedCompanion>
+}
+
+export interface PrepareCompanionOptions extends PendingWaitOptions {
+  readonly hook?: CompanionCacheOptions["synthesizeHook"]
 }
 
 const DEFAULT_MAX_ENTRIES = 32
@@ -108,15 +120,17 @@ const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 
 /**
  * Per-broker bounded LRU cache of compiled whole-closure companion `WebAssembly.Module`s keyed
- * by `(outputSha256, profile)`. Deduplicates concurrent synthesis and disposes cleanly with the
- * owning runtime.
+ * by `(outputSha256, profile)`. Deduplicates concurrent synthesis under a bounded lifetime,
+ * detaches cancelled/timed-out waiters, allows a fresh producer after expiry, and guards late
+ * completion against overwriting newer work.
  */
 export class CompanionModuleCache {
   private readonly compiled = new Map<string, CachedCompanion>()
-  private readonly pending = new Map<string, Promise<PreparedCompanion>>()
-  private readonly synthesize: ReturnType<typeof pageCompanionSynthesizer>
+  private readonly pending = new Map<string, BoundedPendingSlot<PreparedCompanion>>()
+  private readonly synthesizer: PageCompanionSynthesizer
   private readonly maxEntries: number
   private readonly maxBytes: number
+  private readonly pendingLifetimeMs: number
   private readonly synthesizeHook: CompanionCacheOptions["synthesizeHook"]
   private retainedBytes = 0
   private disposed = false
@@ -124,10 +138,13 @@ export class CompanionModuleCache {
   constructor(options: CompanionCacheOptions) {
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
+    this.pendingLifetimeMs = options.pendingLifetimeMs ?? COMPANION_PREPARE_DEADLINE_MS
     this.synthesizeHook = options.synthesizeHook
-    this.synthesize = pageCompanionSynthesizer({
+    this.synthesizer = pageCompanionSynthesizer({
       reservations: options.reservations,
       url: options.driverUrl,
+      driverTimeoutMs: this.pendingLifetimeMs,
+      loadCompanion: options.loadCompanion,
     })
   }
 
@@ -148,44 +165,68 @@ export class CompanionModuleCache {
   }
 
   /**
-   * Synthesize companion Wasm bytes (deduplicated per key), compile and cache the whole-closure
-   * `WebAssembly.Module`, and return both bytes (for cold `companionTransfer`) and module.
+   * Synthesize companion Wasm bytes (deduplicated per key under a bounded lifetime), compile and
+   * cache the whole-closure `WebAssembly.Module`, and return both bytes and module.
    */
   prepareWhole(
     module: WebAssembly.Module,
-    overrideHook?: CompanionCacheOptions["synthesizeHook"],
+    options?: PrepareCompanionOptions,
   ): Promise<PreparedCompanion> {
     if (this.disposed) return Promise.reject(new Error("companion cache is disposed"))
     const record = imageRecords.get(module)
     if (!record) return Promise.reject(new Error("module has no retained continuation metadata"))
-    const inFlight = this.pending.get(record.key)
-    if (inFlight) return inFlight
-    const run = async (): Promise<PreparedCompanion> => {
-      const { bytes } = await this.synthesize(record.admittedBytes)
-      if (this.disposed) throw new Error("companion cache disposed during synthesis")
-      const compiledModule = await WebAssembly.compile(bytes)
-      if (this.disposed) throw new Error("companion cache disposed during compilation")
-      this.retain(record.key, compiledModule, bytes.byteLength)
-      return { module: compiledModule, bytes }
+    const key = record.key
+    let slot = this.pending.get(key)
+    if (!slot) {
+      slot = new BoundedPendingSlot<PreparedCompanion>()
+      this.pending.set(key, slot)
     }
-    const hook = overrideHook ?? this.synthesizeHook
-    const work = Promise.resolve()
-      .then(() => (hook ? hook(record, run) : run()))
-      .finally(() => {
-        if (this.pending.get(record.key) === work) this.pending.delete(record.key)
-      })
-    this.pending.set(record.key, work)
-    return work
+    const hook = options?.hook ?? this.synthesizeHook
+    const lifetimeMs = options?.deadlineMs ?? this.pendingLifetimeMs
+    const currentSlot = slot
+    return currentSlot.run(
+      (producerSignal, isCurrent) => {
+        const run = async (): Promise<PreparedCompanion> => {
+          const { bytes } = await this.synthesizer.synthesize(record.admittedBytes, {
+            signal: producerSignal,
+            deadlineMs: lifetimeMs,
+          })
+          if (this.disposed || !isCurrent()) {
+            throw new Error("companion synthesis superseded before compilation")
+          }
+          const compiledModule = await WebAssembly.compile(bytes)
+          if (this.disposed || !isCurrent()) {
+            throw new Error("companion synthesis superseded during compilation")
+          }
+          return { module: compiledModule, bytes }
+        }
+        return hook ? hook(record, run) : run()
+      },
+      {
+        signal: options?.signal,
+        deadlineMs: options?.deadlineMs,
+        defaultLifetimeMs: this.pendingLifetimeMs,
+        label: "companion preparation",
+        onIdle: () => {
+          if (this.pending.get(key) === currentSlot && !currentSlot.hasActive) {
+            this.pending.delete(key)
+          }
+        },
+      },
+      (prepared) => {
+        this.retain(key, prepared.module, prepared.bytes.byteLength)
+      },
+    )
   }
 
   /** Return a cached whole-closure companion module or synthesize and cache one on demand. */
   async ensureWholeModule(
     module: WebAssembly.Module,
-    overrideHook?: CompanionCacheOptions["synthesizeHook"],
+    options?: PrepareCompanionOptions,
   ): Promise<WebAssembly.Module> {
     const cached = this.getCached(module)
     if (cached) return cached
-    const prepared = await this.prepareWhole(module, overrideHook)
+    const prepared = await this.prepareWhole(module, options)
     return prepared.module
   }
 
@@ -205,7 +246,9 @@ export class CompanionModuleCache {
   dispose(): void {
     this.disposed = true
     this.compiled.clear()
+    for (const slot of this.pending.values()) slot.dispose("companion preparation")
     this.pending.clear()
+    this.synthesizer.dispose()
     this.retainedBytes = 0
   }
 

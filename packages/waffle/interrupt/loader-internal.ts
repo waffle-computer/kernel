@@ -118,6 +118,11 @@ interface ActiveCompilation {
   readonly sourceBytes: number
 }
 
+interface LoadedModule {
+  readonly module: WebAssembly.Module
+  readonly retainedBytes: number
+}
+
 interface RetainedModule {
   readonly module: WebAssembly.Module
   readonly sourceBytes: number
@@ -471,12 +476,12 @@ export class InterruptModuleCache {
     prepared: PreparedReceipt | undefined,
   ): Promise<WebAssembly.Module> {
     try {
-      const module = prepared
+      const loaded = prepared
         ? await loadPrepared(bytes, diagnostics, prepared, CompileSource.Prepared)
         : await this.load(hash, bytes, profile, diagnostics)
-      checkForkImports(module, prepared?.fork === ContinuationAbi.fork_profile)
-      this.retain(key, module, bytes.byteLength)
-      return module
+      checkForkImports(loaded.module, prepared?.fork === ContinuationAbi.fork_profile)
+      this.retain(key, loaded.module, Math.max(bytes.byteLength, loaded.retainedBytes))
+      return loaded.module
     } finally {
       // Only this producer owns settlement. Joined callers never clean up a later retry.
       this.active.delete(key)
@@ -524,7 +529,7 @@ export class InterruptModuleCache {
     bytes: Uint8Array<ArrayBuffer>,
     profile: InterruptRewriteProfile,
     diagnostics: boolean,
-  ): Promise<WebAssembly.Module> {
+  ): Promise<LoadedModule> {
     try {
       const source = { hash, profile, wafflify: Boolean(this.wafflify) }
       const reused = await this.reuse(source, bytes.length, diagnostics)
@@ -543,14 +548,14 @@ export class InterruptModuleCache {
         checkSource(receipt, source, bytes.length)
         const digest = await sha256Hex(result.bytes)
         checkPrepared(receipt, digest, result.bytes, profile)
-        const module = await loadPrepared(
+        const loaded = await loadPrepared(
           result.bytes,
           diagnostics,
           receipt,
           CompileSource.Wafflify,
         )
         void this.persist(source, result.bytes, receipt)
-        return module
+        return loaded
       }
       const admitted = rewriteInterruptsOwned(bytes, {
         profile,
@@ -570,7 +575,7 @@ export class InterruptModuleCache {
         recordRewriteDiagnostics(module, hash, admittedSha256, admitted, profile, nonce)
       }
       void this.persist(source, admitted)
-      return module
+      return { module, retainedBytes: bytes.byteLength }
     } catch (error) {
       if (error instanceof WebAssembly.CompileError)
         throw new ExecutableFormatError(error.message, { cause: error })
@@ -605,16 +610,16 @@ export class InterruptModuleCache {
     source: AdmittedSource,
     length: number,
     diagnostics: boolean,
-  ): Promise<WebAssembly.Module | undefined> {
+  ): Promise<LoadedModule | undefined> {
     if (!this.store) return undefined
     const start = programTime()
     try {
       const entry = await this.store.open(source)
       programStage("store-open", start, { bytes: 0, result: entry ? "hit" : "miss" })
       if (!entry) return undefined
-      const module = await reuseEntry(entry, source, length, diagnostics)
-      if (!module) void this.evict(source)
-      return module
+      const loaded = await reuseEntry(entry, source, length, diagnostics)
+      if (!loaded) void this.evict(source)
+      return loaded
     } catch (error) {
       storeError("reuse", start, error)
       return undefined
@@ -786,7 +791,7 @@ async function loadPrepared(
   diagnostics: boolean,
   receipt: PreparedReceipt,
   source: typeof CompileSource.Prepared | typeof CompileSource.Wafflify,
-): Promise<WebAssembly.Module> {
+): Promise<LoadedModule> {
   const nonce = diagnostics ? randomModuleNonce() : undefined
   const compileInput = nonce ? appendModuleNameSection(bytes, nonce) : bytes
   const compileStart = programTime()
@@ -808,7 +813,7 @@ async function finishPrepared(
   receipt: PreparedReceipt,
   source: (typeof CompileSource)[keyof typeof CompileSource],
   nonce?: string,
-): Promise<WebAssembly.Module> {
+): Promise<LoadedModule> {
   const { profile } = receipt
   if (!hasRequiredImports(module, profile))
     throw new ExecutableFormatError(
@@ -850,7 +855,7 @@ async function finishPrepared(
       functions: receipt.functions,
       nonce,
     })
-  return module
+  return { module, retainedBytes: forked ? bytes.byteLength : 0 }
 }
 
 /** Validate the unnamed bytes on the clone while the engine streams the original. */
@@ -892,9 +897,9 @@ async function reuseEntry(
   source: AdmittedSource,
   length: number,
   diagnostics: boolean,
-): Promise<WebAssembly.Module | undefined> {
+): Promise<LoadedModule | undefined> {
   const start = programTime()
-  let accepted: WebAssembly.Module | undefined
+  let accepted: LoadedModule | undefined
   let size = 0
   try {
     const nonce = diagnostics ? randomModuleNonce() : undefined
@@ -902,9 +907,12 @@ async function reuseEntry(
     if (!compiled) return undefined
     const { module, bytes, receipt } = compiled
     size = bytes.length
-    accepted = receipt
-      ? await finishPrepared(module, bytes, receipt, CompileSource.Store, nonce)
-      : finishRewritten(module, bytes, source, entry.admittedSha256, nonce)
+    if (receipt) {
+      accepted = await finishPrepared(module, bytes, receipt, CompileSource.Store, nonce)
+    } else {
+      const verified = finishRewritten(module, bytes, source, entry.admittedSha256, nonce)
+      accepted = verified ? { module: verified, retainedBytes: length } : undefined
+    }
     return accepted
   } catch (error) {
     storeError("verify", start, error)

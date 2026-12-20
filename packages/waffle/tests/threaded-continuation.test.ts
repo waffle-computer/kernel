@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   buildCompanionImports,
   copiesTableOf,
+  emptyInstalledLazySlots,
   installLazySlots,
   instantiateBoundCompanion,
 } from "../browser/worker/companion.js"
@@ -103,7 +104,7 @@ function instantiate(
       wait64,
     })
     const bound = instantiateBoundCompanion(companion.module, imports, companion.ordinals)
-    installLazySlots(copiesTableOf(instance)!, bound, [])
+    installLazySlots(copiesTableOf(instance)!, bound, emptyInstalledLazySlots())
   }
   return { bytes, words, exits, image: instance.exports as Image, waits: () => waits }
 }

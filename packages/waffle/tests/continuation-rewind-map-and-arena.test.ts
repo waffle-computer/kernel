@@ -19,10 +19,11 @@ import {
   type RewindMap,
 } from "../interrupt/rewind-map.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
-import { WasmImportKind, WasmSection } from "../memory/wasm-format.js"
+import { WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { uleb } from "./fixtures/n1-wasm-programs.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
+import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
 
 const prepare = await loadWafflify()
 const encoder = new TextEncoder()
@@ -261,6 +262,261 @@ test("admission rejects fabricated maximum on an unbounded guest table", async (
   await expect(
     compileInterruptibleOwned(patched, InterruptProfile.Ordinary, {
       prepared: await rebindReceipt(prepared, patched),
+    }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
+})
+
+function pushU32(out: number[], value: number): void {
+  out.push(...uleb(value))
+}
+
+function pushOptU32(out: number[], value: number | undefined): void {
+  if (value === undefined) {
+    out.push(0)
+    return
+  }
+  out.push(1)
+  pushU32(out, value)
+}
+
+function pushOptPair(out: number[], pair: readonly [number, number] | undefined): void {
+  if (!pair) return
+  pushU32(out, pair[0])
+  pushU32(out, pair[1])
+}
+
+function encodeMapHeader(out: number[], map: RewindMap): void {
+  pushU32(out, map.abiRevision)
+  out.push(map.profile, map.policy)
+  pushU32(out, map.interval)
+  pushU32(out, map.totalFunctions)
+  pushU32(out, map.importedFunctions)
+  const holeFlags =
+    (map.fatalFidx !== undefined ? 1 : 0) |
+    (map.rawWaitFidxs !== undefined ? 2 : 0) |
+    (map.startFidx !== undefined ? 4 : 0) |
+    (map.startWrapperFidx !== undefined ? 8 : 0)
+  out.push(holeFlags)
+  if (map.fatalFidx !== undefined) pushU32(out, map.fatalFidx)
+  pushOptPair(out, map.rawWaitFidxs)
+  if (map.startFidx !== undefined) pushU32(out, map.startFidx)
+  if (map.startWrapperFidx !== undefined) pushU32(out, map.startWrapperFidx)
+}
+
+function encodeMapGlobalsAndFunctions(out: number[], map: RewindMap): void {
+  for (const g of [
+    map.modeGlobal,
+    map.topGlobal,
+    map.chunkGlobal,
+    map.limitGlobal,
+    map.startedGlobal,
+    map.arenaGlobal,
+    map.abiGlobal,
+  ])
+    pushU32(out, g)
+  pushOptU32(out, map.countdownGlobal)
+  pushU32(out, map.globalsPayloadBytes)
+  pushU32(out, map.savedGlobals.length)
+  for (const saved of map.savedGlobals) {
+    pushU32(out, saved.index)
+    out.push(saved.valType)
+  }
+  for (let slot = 0; slot < map.accessors.length; slot++) {
+    const group = map.accessors[slot]!
+    pushU32(out, group.getGlobals.length)
+    if (group.getGlobals.length > 0) {
+      pushU32(out, group.getFidx!)
+      if (slot === 4) pushU32(out, group.getHiFidx!)
+      for (const g of group.getGlobals) pushU32(out, g)
+    }
+    pushU32(out, group.setGlobals.length)
+    if (group.setGlobals.length > 0) {
+      pushU32(out, group.setFidx!)
+      for (const g of group.setGlobals) pushU32(out, g)
+    }
+  }
+  for (const f of [
+    map.leafFidx,
+    map.rootWrapperFidx,
+    map.rewindFidx,
+    map.growFidx,
+    map.popChunkFidx,
+  ])
+    pushU32(out, f)
+  const optFlags =
+    (map.recordHelpers !== undefined ? 1 : 0) |
+    (map.threadRoots !== undefined ? 2 : 0) |
+    (map.waitWrappers !== undefined ? 4 : 0)
+  out.push(optFlags)
+  pushOptPair(out, map.recordHelpers)
+  pushOptPair(out, map.threadRoots)
+  pushOptPair(out, map.waitWrappers)
+}
+
+function encodeMapTablesAndClosures(out: number[], map: RewindMap): void {
+  pushU32(out, map.copiesTableIdx)
+  pushU32(out, map.funcsTableIdx)
+  pushU32(out, map.guestTables.length)
+  for (const guest of map.guestTables) {
+    pushU32(out, guest.tableIdx)
+    pushU32(out, guest.minimum)
+    pushOptU32(out, guest.maximum)
+  }
+  pushU32(out, map.tagCount)
+  pushU32(out, map.layouts.length)
+  for (const layout of map.layouts) {
+    pushU32(out, layout.saveFidx)
+    pushU32(out, layout.restoreFidx)
+    pushU32(out, layout.recordBytes)
+    pushU32(out, layout.types.length)
+    for (const ty of layout.types) out.push(ty)
+  }
+  pushU32(out, map.closures.length)
+  for (const entry of map.closures) {
+    pushU32(out, entry.finalFuncIdx)
+    const flags =
+      (entry.kind.kind === ClosureKind.Lazy ? 1 : 0) |
+      (entry.kind.kind === ClosureKind.Eager ? 2 : 0) |
+      (entry.compact ? 4 : 0) |
+      (entry.allLive ? 8 : 0)
+    out.push(flags)
+    pushU32(out, entry.origLocalCount)
+    pushU32(out, entry.siteCount)
+    if (entry.kind.kind === ClosureKind.Eager) pushU32(out, entry.kind.copyFidx)
+    for (const layoutId of entry.siteLayouts) pushU32(out, layoutId)
+  }
+}
+
+function encodeRewindMap(map: RewindMap): number[] {
+  const out: number[] = []
+  encodeMapHeader(out, map)
+  encodeMapGlobalsAndFunctions(out, map)
+  encodeMapTablesAndClosures(out, map)
+  return out
+}
+
+function replaceRewindMap(wasm: Uint8Array, map: RewindMap): Uint8Array<ArrayBuffer> {
+  const withoutMap = stripCustomSection(wasm, abi.companion.rewind_map_section)
+  return appendSection(
+    withoutMap,
+    buildCustomSection(abi.companion.rewind_map_section, encodeRewindMap(map)),
+  )
+}
+
+test("admission rejects mismatched root, rewind, thread-root, and global rewind_map bindings", async () => {
+  const wat = `(module
+    (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+    (import "runtime_proc" "fork_reserve" (func $reserve (result i32)))
+    (import "runtime_proc" "fork_resume" (func $resume (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+    (memory (export "memory") 2)
+    (global $const_i32 i32 (i32.const 7))
+    (global $mut_i32 (mut i32) (i32.const 1))
+    (global $mut_i64 (mut i64) (i64.const 2))
+    (func $callee (result i32)
+      (global.set $mut_i32 (i32.add (global.get $mut_i32) (global.get $const_i32)))
+      (global.set $mut_i64 (i64.add (global.get $mut_i64) (i64.const 1)))
+      (if (i32.eqz (call $reserve))
+        (then
+          (drop (call $suspend (i32.const 1024) (i32.const 65536)))
+          (return (call $resume))))
+      (global.get $mut_i32))
+    (func (export "_start")
+      (drop (call $callee))
+      (call $exit (i32.const 0))))`
+  const prepared = prepare(await compileWat("binding-checks.wat", wat), InterruptProfile.Ordinary)
+  const baseMap = extractRewindMap(prepared.bytes)
+  // Sanity: round-tripped map admits cleanly.
+  const roundTripped = replaceRewindMap(prepared.bytes, baseMap)
+  expect(
+    await compileInterruptibleOwned(roundTripped, InterruptProfile.Ordinary, {
+      prepared: await rebindReceipt(prepared, roundTripped),
+    }),
+  ).toBeInstanceOf(WebAssembly.Module)
+
+  const mutations: Array<readonly [string, RewindMap]> = [
+    ["mismatched rootWrapperFidx", { ...baseMap, rootWrapperFidx: baseMap.rewindFidx }],
+    ["mismatched rewindFidx", { ...baseMap, rewindFidx: baseMap.rootWrapperFidx }],
+    ["out-of-bounds modeGlobal", { ...baseMap, modeGlobal: 999 }],
+    ["immutable modeGlobal", { ...baseMap, modeGlobal: 0 }],
+    ["wrong-type topGlobal", { ...baseMap, topGlobal: 2 }],
+    ["duplicate pass global", { ...baseMap, topGlobal: baseMap.modeGlobal }],
+    [
+      "immutable savedGlobal",
+      {
+        ...baseMap,
+        savedGlobals: [{ index: 0, valType: WasmValType.I32 }, ...baseMap.savedGlobals.slice(1)],
+      },
+    ],
+    [
+      "wrong-type savedGlobal",
+      {
+        ...baseMap,
+        savedGlobals: [{ index: 2, valType: WasmValType.I32 }, ...baseMap.savedGlobals.slice(1)],
+      },
+    ],
+    [
+      "wrong-type accessor getter global",
+      {
+        ...baseMap,
+        accessors: [
+          { ...baseMap.accessors[0], getGlobals: [2] },
+          baseMap.accessors[1],
+          baseMap.accessors[2],
+          baseMap.accessors[3],
+          baseMap.accessors[4],
+        ],
+      },
+    ],
+    [
+      "immutable accessor setter global",
+      {
+        ...baseMap,
+        accessors: [
+          { ...baseMap.accessors[0], setGlobals: [0] },
+          baseMap.accessors[1],
+          baseMap.accessors[2],
+          baseMap.accessors[3],
+          baseMap.accessors[4],
+        ],
+      },
+    ],
+    [
+      "wrong-type accessor setter global",
+      {
+        ...baseMap,
+        accessors: [
+          { ...baseMap.accessors[0], setGlobals: [2] },
+          baseMap.accessors[1],
+          baseMap.accessors[2],
+          baseMap.accessors[3],
+          baseMap.accessors[4],
+        ],
+      },
+    ],
+  ]
+
+  for (const [label, mutated] of mutations) {
+    const bytes = replaceRewindMap(prepared.bytes, mutated)
+    await expect(
+      compileInterruptibleOwned(bytes, InterruptProfile.Ordinary, {
+        prepared: await rebindReceipt(prepared, bytes),
+      }),
+      label,
+    ).rejects.toBeInstanceOf(ExecutableFormatError)
+  }
+
+  // Threaded module with swapped threadRoots must be rejected.
+  const threaded = prepare(await threadedForkSource(), InterruptProfile.Supervised)
+  const threadedMap = extractRewindMap(threaded.bytes)
+  const [startRoot, rewindRoot] = threadedMap.threadRoots!
+  const swappedBytes = replaceRewindMap(threaded.bytes, {
+    ...threadedMap,
+    threadRoots: [rewindRoot, startRoot],
+  })
+  await expect(
+    compileInterruptibleOwned(swappedBytes, InterruptProfile.Supervised, {
+      prepared: await rebindReceipt(threaded, swappedBytes),
     }),
   ).rejects.toBeInstanceOf(ExecutableFormatError)
 })

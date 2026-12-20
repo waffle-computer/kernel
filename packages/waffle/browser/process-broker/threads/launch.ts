@@ -571,8 +571,17 @@ function buildThreadContinuation(
   if (warm) {
     return { executable, lazyOrdinals: image.lazyOrdinals, wholeCompanionModule: warm }
   }
-  const responder = new CompanionTransferResponder(host.reservations, record.threadPark, () =>
-    host.companions.prepareWhole(module, host.images.continuationHooks?.()?.companionSynthesize),
+  const responder = new CompanionTransferResponder(
+    host.reservations,
+    record.threadPark,
+    (signal) => {
+      const hooks = host.images.continuationHooks?.()
+      return host.companions.prepareWhole(module, {
+        hook: hooks?.companionSynthesize,
+        signal,
+        deadlineMs: hooks?.companionDeadlineMs,
+      })
+    },
   )
   record.companionResponder = responder
   return {

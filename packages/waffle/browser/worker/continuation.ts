@@ -33,11 +33,13 @@ import {
   buildCompanionImports,
   clearLazySlots,
   copiesTableOf,
+  emptyInstalledLazySlots,
   installLazySlots,
   instantiateBoundCompanion,
   prepareParentCompanion,
   type BoundCompanion,
   type CompanionHostCallbacks,
+  type InstalledLazySlots,
 } from "./companion.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
@@ -82,7 +84,7 @@ export class CommandContinuation {
   private wait32Boundary?: Imported
   private wait64Boundary?: Imported
   private companion?: BoundCompanion
-  private readonly installedLazy: number[] = []
+  private readonly installedLazy: InstalledLazySlots = emptyInstalledLazySlots()
   private companionRequestSeq = 0
   private image!: Runner
   private live?: LiveBindings

@@ -612,11 +612,17 @@ export class MainImageLauncher {
         wholeCompanionModule: warm,
       }
     }
-    const responder = new CompanionTransferResponder(this.options.reservations, threadPark, () =>
-      this.owners.companions.prepareWhole(
-        module,
-        this.host.continuationHooks?.()?.companionSynthesize,
-      ),
+    const responder = new CompanionTransferResponder(
+      this.options.reservations,
+      threadPark,
+      (signal) => {
+        const hooks = this.host.continuationHooks?.()
+        return this.owners.companions.prepareWhole(module, {
+          hook: hooks?.companionSynthesize,
+          signal,
+          deadlineMs: hooks?.companionDeadlineMs,
+        })
+      },
     )
     child.companionResponder = responder
     return {

@@ -127,6 +127,7 @@ class PendingRestore {
   private snapshot?: CapturedImage
   private authorized = false
   private closed = false
+  private readonly cancelPrepare = new AbortController()
   private releasing?: Promise<void>
   private readonly held: RuntimeWorkerMessage[] = []
   private events?: Events
@@ -348,10 +349,11 @@ class PendingRestore {
       ? this.backing.inspectCopied((bytes) => walkArena(bytes, snapshot.arena, record.rewindMap))
       : walkOrdinarySnapshot(snapshot, record.rewindMap)
     if (walk.lazyOrdinals.length === 0) return undefined
-    const companionModule = await this.host.companions.ensureWholeModule(
-      module,
-      this.probe?.hooks.companionSynthesize,
-    )
+    const companionModule = await this.host.companions.ensureWholeModule(module, {
+      hook: this.probe?.hooks.companionSynthesize,
+      signal: this.cancelPrepare.signal,
+      deadlineMs: this.probe?.hooks.companionDeadlineMs,
+    })
     return { companionModule, lazyOrdinals: walk.lazyOrdinals }
   }
 
@@ -440,6 +442,7 @@ class PendingRestore {
   private async release(reason: Error) {
     if (this.closed) return
     this.closed = true
+    this.cancelPrepare.abort()
     this.probe?.abort.abort()
     if (this.control) Atomics.compareExchange(this.control, 0, NO_FAILURE, ProcessErrno.AGAIN)
     this.worker?.main.threadPark?.wake()

@@ -33,6 +33,7 @@ import {
   atomicsWait,
   isFailedAllocation,
   objectCreate,
+  objectFreeze,
   objectKeys,
   performanceNow,
   rethrowStackExhaustion,
@@ -119,26 +120,46 @@ export function copiesTableOf(mainInstance: WebAssembly.Instance): WebAssembly.T
   return candidate as WebAssembly.Table
 }
 
+const EMPTY_ORDINALS: readonly number[] = objectFreeze([])
+
+/** Tracks the installed prefix of a validated lazy ordinal list without array growth. */
+export interface InstalledLazySlots {
+  ordinals: readonly number[]
+  count: number
+}
+
+export function emptyInstalledLazySlots(): InstalledLazySlots {
+  return { ordinals: EMPTY_ORDINALS, count: 0 }
+}
+
 /**
  * Install every lazy slot in `bound` into `table` via captured `WebAssembly.Table.prototype.set`.
- * On any failure, clears every slot written so far before rethrowing.
+ * Tracks the installed prefix by count before each write so rollback clears every written slot
+ * without allocating or growing an array across repeated forks.
  */
 export function installLazySlots(
   table: WebAssembly.Table,
   bound: BoundCompanion,
-  installed: number[],
+  installed: InstalledLazySlots,
 ): void {
   const length = wasmTableLength(table)
   const ordinals = bound.ordinals
+  for (let i = 0; i < ordinals.length; i++) {
+    const ordinal = ordinals[i]!
+    if (ordinal < 0 || ordinal >= length) {
+      throw new RangeError(`lazy ordinal ${ordinal} outside copies table`)
+    }
+  }
+  if (installed.count > 0) clearLazySlots(table, installed)
   const exports = bound.exports
+  installed.ordinals = ordinals
+  installed.count = 0
   try {
     for (let i = 0; i < ordinals.length; i++) {
       const ordinal = ordinals[i]!
-      if (ordinal < 0 || ordinal >= length) {
-        throw new RangeError(`lazy ordinal ${ordinal} outside copies table`)
-      }
-      wasmTableSet(table, ordinal, exports[`${COPY_EXPORT_PREFIX}${ordinal}`]!)
-      installed[installed.length] = ordinal
+      const fn = exports[`${COPY_EXPORT_PREFIX}${ordinal}`]!
+      installed.count = i + 1
+      wasmTableSet(table, ordinal, fn)
     }
   } catch (error) {
     clearLazySlots(table, installed)
@@ -147,23 +168,41 @@ export function installLazySlots(
 }
 
 /** Clear every currently installed lazy slot back to `null` (never touching eager slots). */
-export function clearLazySlots(table: WebAssembly.Table | undefined, installed: number[]): void {
-  if (!table || installed.length === 0) {
-    installed.length = 0
+export function clearLazySlots(
+  table: WebAssembly.Table | undefined,
+  installed: InstalledLazySlots,
+): void {
+  const count = installed.count
+  const ordinals = installed.ordinals
+  if (!table || count === 0) {
+    installed.count = 0
     return
   }
   const length = wasmTableLength(table)
-  for (let i = installed.length - 1; i >= 0; i--) {
-    const ordinal = installed[i]!
+  for (let i = count - 1; i >= 0; i--) {
+    const ordinal = ordinals[i]!
     if (ordinal >= 0 && ordinal < length) wasmTableSet(table, ordinal, null)
   }
-  installed.length = 0
+  installed.count = 0
 }
 
+const ReceiveKind = objectFreeze({
+  BYTES: "bytes",
+  ERRNO: "errno",
+  INTERRUPTED: "interrupted",
+  WAIT: "wait",
+  CONTINUE: "continue",
+} as const)
+
+const ChunkStepKind = objectFreeze({
+  ERRNO: "errno",
+  OK: "ok",
+} as const)
+
 type ReceiveResult =
-  | { readonly kind: "bytes"; readonly bytes: Uint8Array<ArrayBuffer> }
-  | { readonly kind: "errno"; readonly errno: number }
-  | { readonly kind: "interrupted" }
+  | { readonly kind: typeof ReceiveKind.BYTES; readonly bytes: Uint8Array<ArrayBuffer> }
+  | { readonly kind: typeof ReceiveKind.ERRNO; readonly errno: number }
+  | { readonly kind: typeof ReceiveKind.INTERRUPTED }
 
 interface ReceiveParams {
   readonly sab: SharedArrayBuffer
@@ -184,7 +223,10 @@ interface ReceiveProgress {
   output: Uint8Array<ArrayBuffer> | undefined
 }
 
-type PollOutcome = { readonly kind: "wait" } | { readonly kind: "continue" } | ReceiveResult
+type PollOutcome =
+  | { readonly kind: typeof ReceiveKind.WAIT }
+  | { readonly kind: typeof ReceiveKind.CONTINUE }
+  | ReceiveResult
 
 function cancelTransfer(
   header: Int32Array,
@@ -204,23 +246,24 @@ function pollTransferHeader(
   progress: ReceiveProgress,
   post: RuntimeWorkerHost["postMessage"],
 ): PollOutcome {
-  if (atomicsLoad(header, CompanionTransferWord.REQUEST_ID) !== requestId) return { kind: "wait" }
+  if (atomicsLoad(header, CompanionTransferWord.REQUEST_ID) !== requestId)
+    return { kind: ReceiveKind.WAIT }
   const state = atomicsLoad(header, CompanionTransferWord.STATE)
   if (state === CompanionTransferState.FAILED) {
     const errno = atomicsLoad(header, CompanionTransferWord.ERRNO)
-    return { kind: "errno", errno: errno > 0 ? errno : EAGAIN }
+    return { kind: ReceiveKind.ERRNO, errno: errno > 0 ? errno : EAGAIN }
   }
-  if (state === CompanionTransferState.CANCELLED) return { kind: "errno", errno: EAGAIN }
-  if (state !== CompanionTransferState.CHUNK_READY) return { kind: "wait" }
+  if (state === CompanionTransferState.CANCELLED) return { kind: ReceiveKind.ERRNO, errno: EAGAIN }
+  if (state !== CompanionTransferState.CHUNK_READY) return { kind: ReceiveKind.WAIT }
   const step = consumeChunk(header, payload, requestId, progress)
-  if (step.kind === "errno") return step
+  if (step.kind === ChunkStepKind.ERRNO) return { kind: ReceiveKind.ERRNO, errno: step.errno }
   post({
     type: WorkerMessageType.COMPANION_ACK,
     requestId,
     chunkSeq: progress.expectedSeq - 1,
   })
-  if (step.done) return { kind: "bytes", bytes: progress.output! }
-  return { kind: "continue" }
+  if (step.done) return { kind: ReceiveKind.BYTES, bytes: progress.output! }
+  return { kind: ReceiveKind.CONTINUE }
 }
 
 function receiveCompanionOnce(params: ReceiveParams): ReceiveResult {
@@ -242,17 +285,19 @@ function receiveCompanionOnce(params: ReceiveParams): ReceiveResult {
       const parkSeq = atomicsLoad(park, 0)
       params.checkActive()
       if (params.ownerFault && isOwnerFaulted(params.ownerFault))
-        return { kind: "errno", errno: EAGAIN }
-      if (!params.threaded && params.shouldInterruptWait(park)) return { kind: "interrupted" }
+        return { kind: ReceiveKind.ERRNO, errno: EAGAIN }
+      if (!params.threaded && params.shouldInterruptWait(park))
+        return { kind: ReceiveKind.INTERRUPTED }
       const polled = pollTransferHeader(header, payload, requestId, progress, params.post)
-      if (polled.kind === "bytes") {
+      if (polled.kind === ReceiveKind.BYTES) {
         transferDone = true
         return polled
       }
-      if (polled.kind === "errno" || polled.kind === "interrupted") return polled
-      if (polled.kind === "continue") continue
+      if (polled.kind === ReceiveKind.ERRNO || polled.kind === ReceiveKind.INTERRUPTED)
+        return polled
+      if (polled.kind === ReceiveKind.CONTINUE) continue
       const remaining = deadline - performanceNow()
-      if (remaining <= 0) return { kind: "errno", errno: EAGAIN }
+      if (remaining <= 0) return { kind: ReceiveKind.ERRNO, errno: EAGAIN }
       atomicsWait(park, 0, parkSeq, remaining)
     }
   } finally {
@@ -261,8 +306,8 @@ function receiveCompanionOnce(params: ReceiveParams): ReceiveResult {
 }
 
 type ChunkStep =
-  | { readonly kind: "errno"; readonly errno: number }
-  | { readonly kind: "ok"; readonly done: boolean }
+  | { readonly kind: typeof ChunkStepKind.ERRNO; readonly errno: number }
+  | { readonly kind: typeof ChunkStepKind.OK; readonly done: boolean }
 
 function consumeChunk(
   header: Int32Array,
@@ -280,19 +325,20 @@ function consumeChunk(
     chunkLen <= 0 ||
     chunkLen > COMPANION_TRANSFER_PAYLOAD_BYTES
   )
-    return { kind: "errno", errno: EAGAIN }
+    return { kind: ChunkStepKind.ERRNO, errno: EAGAIN }
   if (progress.expectedSeq === 0) {
     progress.totalLen = declaredTotal
     try {
       progress.output = new Uint8ArrayConstructor(declaredTotal)
     } catch (error) {
       rethrowStackExhaustion(error)
-      return { kind: "errno", errno: isFailedAllocation(error) ? ENOMEM : EAGAIN }
+      return { kind: ChunkStepKind.ERRNO, errno: isFailedAllocation(error) ? ENOMEM : EAGAIN }
     }
   } else if (declaredTotal !== progress.totalLen || !progress.output) {
-    return { kind: "errno", errno: EAGAIN }
+    return { kind: ChunkStepKind.ERRNO, errno: EAGAIN }
   }
-  if (progress.received + chunkLen > progress.totalLen) return { kind: "errno", errno: EAGAIN }
+  if (progress.received + chunkLen > progress.totalLen)
+    return { kind: ChunkStepKind.ERRNO, errno: EAGAIN }
   typedArrayCopy(progress.output, progress.received, payload, 0, chunkLen)
   const nextReceived = progress.received + chunkLen
   const done = nextReceived === progress.totalLen
@@ -306,10 +352,10 @@ function consumeChunk(
       nextState,
     ) !== CompanionTransferState.CHUNK_READY
   )
-    return { kind: "errno", errno: EAGAIN }
+    return { kind: ChunkStepKind.ERRNO, errno: EAGAIN }
   progress.received = nextReceived
   progress.expectedSeq += 1
-  return { kind: "ok", done }
+  return { kind: ChunkStepKind.OK, done }
 }
 
 export interface PrepareCompanionParams {
@@ -317,7 +363,7 @@ export interface PrepareCompanionParams {
   readonly table: WebAssembly.Table
   readonly host: CompanionHostCallbacks
   readonly ordinals: readonly number[]
-  readonly installed: number[]
+  readonly installed: InstalledLazySlots
   readonly warmModule?: WebAssembly.Module
   readonly transferSab?: SharedArrayBuffer
   readonly parkLane: SharedArrayBuffer
@@ -367,8 +413,8 @@ export function prepareParentCompanion(params: PrepareCompanionParams): PrepareC
       threaded: params.threaded,
       shouldInterruptWait: (park) => params.dispatcher.shouldInterruptWait(park),
     })
-    if (result.kind === "interrupted") throw new RestartError(RestartClass.NOINTR)
-    if (result.kind === "errno") return -result.errno
+    if (result.kind === ReceiveKind.INTERRUPTED) throw new RestartError(RestartClass.NOINTR)
+    if (result.kind === ReceiveKind.ERRNO) return -result.errno
     receivedBytes = result.bytes
     return 0
   }
@@ -405,7 +451,7 @@ function bindAndInstallModule(
   table: WebAssembly.Table,
   host: CompanionHostCallbacks,
   ordinals: readonly number[],
-  installed: number[],
+  installed: InstalledLazySlots,
 ): PrepareCompanionOutcome {
   try {
     const imports = buildCompanionImports(mainInstance, host)

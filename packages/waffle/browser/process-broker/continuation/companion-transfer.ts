@@ -53,6 +53,7 @@ export class CompanionTransferResponder {
   private readonly payload: Uint8Array<SharedArrayBuffer>
   private activeRequestId = 0
   private cancelledUpTo = 0
+  private activeAbort?: AbortController
   private activeBytes?: Uint8Array<ArrayBuffer>
   private totalChunks = 0
   private nextChunkSeq = 0
@@ -61,7 +62,7 @@ export class CompanionTransferResponder {
   constructor(
     reservations: RuntimeReservations,
     private readonly park: ThreadParkHold,
-    private readonly prepareCompanion: () => Promise<PreparedCompanion>,
+    private readonly prepareCompanion: (signal: AbortSignal) => Promise<PreparedCompanion>,
   ) {
     const sab = reservations.buffer("control", {
       kind: "fixed-buffer",
@@ -94,6 +95,8 @@ export class CompanionTransferResponder {
 
   close(): void {
     this.closed = true
+    this.activeAbort?.abort()
+    this.activeAbort = undefined
     this.activeBytes = undefined
   }
 
@@ -104,16 +107,20 @@ export class CompanionTransferResponder {
   private handlePrepare(requestId: number): void {
     if (!Number.isSafeInteger(requestId) || requestId <= 0) return
     if (requestId <= this.activeRequestId || requestId <= this.cancelledUpTo) return
+    this.activeAbort?.abort()
+    const controller = new AbortController()
+    this.activeAbort = controller
     this.activeRequestId = requestId
     this.activeBytes = undefined
     this.totalChunks = 0
     this.nextChunkSeq = 0
-    void this.runPrepare(requestId)
+    void this.runPrepare(requestId, controller)
   }
 
-  private async runPrepare(requestId: number): Promise<void> {
+  private async runPrepare(requestId: number, controller: AbortController): Promise<void> {
     try {
-      const prepared = await this.prepareCompanion()
+      const prepared = await this.prepareCompanion(controller.signal)
+      if (this.activeAbort === controller) this.activeAbort = undefined
       if (!this.isActive(requestId)) return
       const { bytes: companionBytes } = prepared
       if (companionBytes.byteLength === 0 || companionBytes.byteLength > MAX_COMPANION_BYTES) {
@@ -125,6 +132,7 @@ export class CompanionTransferResponder {
       this.nextChunkSeq = FIRST_CHUNK_SEQ
       this.publishFirstChunk(requestId)
     } catch (error) {
+      if (this.activeAbort === controller) this.activeAbort = undefined
       if (!this.isActive(requestId)) return
       const errno =
         error instanceof WafflifyMemoryError ||
@@ -226,6 +234,8 @@ export class CompanionTransferResponder {
     if (!Number.isSafeInteger(requestId) || requestId <= 0) return
     if (requestId > this.cancelledUpTo) this.cancelledUpTo = requestId
     if (requestId < this.activeRequestId) return
+    this.activeAbort?.abort()
+    this.activeAbort = undefined
     this.activeBytes = undefined
     if (Atomics.load(this.header, CompanionTransferWord.REQUEST_ID) === requestId) {
       Atomics.store(this.header, CompanionTransferWord.STATE, CompanionTransferState.CANCELLED)

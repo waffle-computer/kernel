@@ -147,6 +147,153 @@ function countDefinedTags(command: StaticCommand): number {
   return new Cursor(bytes, fail).leb()
 }
 
+interface ParsedGlobal {
+  readonly valType: number
+  readonly mutable: boolean
+}
+
+function readGlobalValType(cursor: Cursor): number {
+  const type = cursor.byte()
+  if (type === WasmValType.Ref || type === WasmValType.RefNull) cursor.leb()
+  return type
+}
+
+function skipImportLimits(cursor: Cursor): void {
+  const flags = cursor.leb()
+  cursor.leb()
+  if (flags & TABLE_HAS_MAXIMUM) cursor.leb()
+}
+
+function parseImportedGlobals(command: StaticCommand, out: ParsedGlobal[]): void {
+  const bytes = command.sections.get(WasmSection.Import)
+  if (!bytes) return
+  const cursor = new Cursor(bytes, fail)
+  const count = cursor.leb()
+  for (let i = 0; i < count; i++) {
+    cursor.skip(cursor.leb())
+    cursor.skip(cursor.leb())
+    const kind = cursor.byte()
+    if (kind === WasmImportKind.Function) {
+      cursor.leb()
+      continue
+    }
+    if (kind === WasmImportKind.Memory) {
+      skipImportLimits(cursor)
+      continue
+    }
+    if (kind === WasmImportKind.Tag) {
+      cursor.byte()
+      cursor.leb()
+      continue
+    }
+    if (kind === WasmImportKind.Table) {
+      readGlobalValType(cursor)
+      skipImportLimits(cursor)
+      continue
+    }
+    if (kind === WasmImportKind.Global) {
+      const valType = readGlobalValType(cursor)
+      const mut = cursor.byte()
+      if (mut !== WasmMutability.Const && mut !== WasmMutability.Var)
+        fail("invalid imported global mutability")
+      out.push({ valType, mutable: mut === WasmMutability.Var })
+      continue
+    }
+    fail("unsupported continuation import kind")
+  }
+  if (cursor.at !== cursor.bytes.length) fail("trailing import section bytes")
+}
+
+function parseDefinedGlobals(command: StaticCommand, out: ParsedGlobal[]): void {
+  const bytes = command.sections.get(WasmSection.Global)
+  if (!bytes) return
+  const cursor = new Cursor(bytes, fail)
+  const count = cursor.leb()
+  for (let i = 0; i < count; i++) {
+    const valType = readGlobalValType(cursor)
+    const mut = cursor.byte()
+    if (mut !== WasmMutability.Const && mut !== WasmMutability.Var)
+      fail("invalid defined global mutability")
+    while (cursor.bytes[cursor.at] !== WasmOp.End) instruction(cursor)
+    cursor.skip(1)
+    out.push({ valType, mutable: mut === WasmMutability.Var })
+  }
+  if (cursor.at !== cursor.bytes.length) fail("trailing global section bytes")
+}
+
+function parseGlobals(command: StaticCommand): readonly ParsedGlobal[] {
+  const out: ParsedGlobal[] = []
+  parseImportedGlobals(command, out)
+  parseDefinedGlobals(command, out)
+  return out
+}
+
+const SLOT_VAL_TYPES = Object.freeze([
+  WasmValType.I32,
+  WasmValType.I64,
+  WasmValType.F32,
+  WasmValType.F64,
+  WasmValType.V128,
+] as const)
+
+function requireGlobal(
+  globals: readonly ParsedGlobal[],
+  index: number,
+  expectedType: number,
+  expectedMutable: boolean | undefined,
+  label: string,
+): void {
+  const entry = globals[index]
+  if (!entry) fail(`continuation ${label} global ${index} out of bounds`)
+  if (entry.valType !== expectedType) fail(`continuation ${label} global ${index} type mismatch`)
+  if (expectedMutable !== undefined && entry.mutable !== expectedMutable)
+    fail(`continuation ${label} global ${index} mutability mismatch`)
+}
+
+function validateGlobals(globals: readonly ParsedGlobal[], map: RewindMap): void {
+  const passGlobals: Array<readonly [number, boolean, string]> = [
+    [map.modeGlobal, true, "mode"],
+    [map.topGlobal, true, "top"],
+    [map.chunkGlobal, true, "chunk"],
+    [map.limitGlobal, true, "limit"],
+    [map.startedGlobal, true, "started"],
+    [map.arenaGlobal, true, "arena"],
+    [map.abiGlobal, false, "abi"],
+  ]
+  if (map.countdownGlobal !== undefined) {
+    passGlobals.push([map.countdownGlobal, true, "countdown"])
+  }
+  const seenPass = new Set<number>()
+  for (const [index, mutable, label] of passGlobals) {
+    requireGlobal(globals, index, WasmValType.I32, mutable, label)
+    if (seenPass.has(index)) fail(`duplicate continuation pass global ${index}`)
+    seenPass.add(index)
+  }
+  for (const saved of map.savedGlobals) {
+    requireGlobal(globals, saved.index, saved.valType, true, "saved")
+  }
+  for (const slot of NUMERIC_TYPE_SLOTS) {
+    const expectedType = SLOT_VAL_TYPES[slot]!
+    const group = map.accessors[slot]
+    for (const index of group.getGlobals) {
+      requireGlobal(globals, index, expectedType, undefined, "accessor getter")
+    }
+    for (const index of group.setGlobals) {
+      requireGlobal(globals, index, expectedType, true, "accessor setter")
+    }
+  }
+}
+
+function requireExportedIndex(
+  exports: ReadonlyMap<string, ParsedExport>,
+  name: string,
+  expectedIndex: number,
+): void {
+  const entry = exports.get(name)
+  if (!entry || entry.kind !== WasmImportKind.Function || entry.index !== expectedIndex)
+    fail(`continuation export ${name} index disagrees with rewind_map`)
+}
+
 function validateTables(
   exports: ReadonlyMap<string, ParsedExport>,
   tables: readonly WasmLimits[],
@@ -385,8 +532,12 @@ export async function validateContinuation(
 
   const exports = parseExports(command)
   const tables = parseTables(command)
+  const globals = parseGlobals(command)
   const allowedReserved = new Set<string>([state, arena, rewind, abi_global])
   if (threaded) allowedReserved.add(rewind_thread)
+  requireExportedIndex(exports, root, map.rootWrapperFidx)
+  requireExportedIndex(exports, rewind, map.rewindFidx)
+  validateGlobals(globals, map)
   validateTables(exports, tables, map, allowedReserved)
   validateTags(command, exports, map, allowedReserved)
   validateAccessors(command, exports, map, allowedReserved)
@@ -411,6 +562,8 @@ export async function validateContinuation(
     !command.matches(rewind_thread, [WasmValType.I32, WasmValType.I32, WasmValType.I32], [])
   )
     fail("invalid threaded continuation command")
+  requireExportedIndex(exports, WasiThreads.Start, map.threadRoots[0])
+  requireExportedIndex(exports, rewind_thread, map.threadRoots[1])
   const { inspectInitializer } = await import("./threaded-initializer.js")
   const initializerGuard = inspectInitializer(command, declaration.initialPages)
   declareThreadModule(module, Object.freeze({ ...declaration, initializerGuard }))

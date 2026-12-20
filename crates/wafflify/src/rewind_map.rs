@@ -5,11 +5,12 @@
 use crate::abi;
 use crate::interrupt::{MAX_INTERVAL, Policy, Profile};
 use crate::runtime;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use wasm_encoder::Encode;
-use wasmparser::{BinaryReader, Parser, Payload, ValType};
+use wasmparser::{BinaryReader, ExternalKind, GlobalType, Parser, Payload, TableType, ValType};
 
 /// Numeric value type byte encodings (standard WebAssembly value type bytes).
 const VAL_I32: u8 = 0x7f;
@@ -755,6 +756,324 @@ impl RewindMap {
             closures,
         })
     }
+
+    /// Validates this map's global indices, export bindings, tables, and tags against the actual
+    /// scanned `main` module declarations.
+    pub fn validate_bindings(&self, bindings: &ModuleBindings<'_>) -> Result<(), RewindMapError> {
+        self.validate_global_bindings(bindings.globals)?;
+        self.validate_export_bindings(bindings)?;
+        self.validate_table_and_tag_bindings(bindings)?;
+        Ok(())
+    }
+
+    fn validate_global_bindings(&self, globals: &[GlobalType]) -> Result<(), RewindMapError> {
+        let mut pass_globals = [
+            (self.mode_global, true, "mode_global"),
+            (self.top_global, true, "top_global"),
+            (self.chunk_global, true, "chunk_global"),
+            (self.limit_global, true, "limit_global"),
+            (self.started_global, true, "started_global"),
+            (self.arena_global, true, "arena_global"),
+            (self.abi_global, false, "abi_global"),
+        ]
+        .to_vec();
+        if let Some(countdown) = self.countdown_global {
+            pass_globals.push((countdown, true, "countdown_global"));
+        }
+        for (i, &(idx, mutable, label)) in pass_globals.iter().enumerate() {
+            require_global(globals, idx, ValType::I32, Some(mutable), label)?;
+            if pass_globals[..i].iter().any(|&(prev, _, _)| prev == idx) {
+                return Err(RewindMapError::new(format!(
+                    "duplicate {label} index {idx}"
+                )));
+            }
+        }
+        for &(idx, ty) in &self.saved_globals {
+            require_global(globals, idx, ty, Some(true), "saved_global")?;
+        }
+        for kind in NumericType::ALL {
+            let group = &self.accessors[kind as usize];
+            let expected = kind.val_type();
+            for &idx in &group.get_globals {
+                require_global(globals, idx, expected, None, "accessor get_global")?;
+            }
+            for &idx in &group.set_globals {
+                require_global(globals, idx, expected, Some(true), "accessor set_global")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_export_bindings(
+        &self,
+        bindings: &ModuleBindings<'_>,
+    ) -> Result<(), RewindMapError> {
+        require_export(
+            bindings.exports,
+            abi::ROOT_EXPORT,
+            ExternalKind::Func,
+            self.root_wrapper_fidx,
+        )?;
+        require_export(
+            bindings.exports,
+            abi::REWIND_EXPORT,
+            ExternalKind::Func,
+            self.rewind_fidx,
+        )?;
+        if let Some([thread_start, thread_rewind]) = self.thread_roots {
+            require_export(
+                bindings.exports,
+                abi::THREAD_ROOT_EXPORT,
+                ExternalKind::Func,
+                thread_start,
+            )?;
+            require_export(
+                bindings.exports,
+                abi::THREAD_REWIND_EXPORT,
+                ExternalKind::Func,
+                thread_rewind,
+            )?;
+        } else if bindings.exports.contains_key(abi::THREAD_REWIND_EXPORT) {
+            return Err(RewindMapError::new(
+                "unexpected thread rewind export without thread_roots",
+            ));
+        }
+        self.validate_accessor_exports(bindings)?;
+        Ok(())
+    }
+
+    fn validate_accessor_exports(
+        &self,
+        bindings: &ModuleBindings<'_>,
+    ) -> Result<(), RewindMapError> {
+        for kind in NumericType::ALL {
+            let group = &self.accessors[kind as usize];
+            if !group.get_globals.is_empty() {
+                validate_getter_export(bindings, kind, group)?;
+            }
+            if !group.set_globals.is_empty() {
+                validate_setter_export(bindings, kind, group)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_table_and_tag_bindings(
+        &self,
+        bindings: &ModuleBindings<'_>,
+    ) -> Result<(), RewindMapError> {
+        require_table(
+            bindings,
+            abi::COPIES_TABLE_EXPORT,
+            self.copies_table_idx,
+            self.closures.len() as u32,
+            Some(self.closures.len() as u32),
+        )?;
+        require_table(
+            bindings,
+            abi::FUNCS_TABLE_EXPORT,
+            self.funcs_table_idx,
+            self.total_functions,
+            Some(self.total_functions),
+        )?;
+        for guest in &self.guest_tables {
+            let name = format!("{}{}", abi::GUEST_TABLE_EXPORT_PREFIX, guest.table_idx);
+            require_table(
+                bindings,
+                &name,
+                guest.table_idx,
+                guest.minimum,
+                guest.maximum,
+            )?;
+        }
+        for index in 0..self.tag_count {
+            let name = format!("{}{index}", abi::TAG_EXPORT_PREFIX);
+            require_export(bindings.exports, &name, ExternalKind::Tag, index)?;
+        }
+        Ok(())
+    }
+}
+
+/// Scanned declarations from `main.wasm` verified against a decoded [`RewindMap`].
+pub struct ModuleBindings<'a> {
+    pub globals: &'a [GlobalType],
+    pub tables: &'a [TableType],
+    pub func_sigs: &'a [(Vec<ValType>, Vec<ValType>)],
+    pub exports: &'a BTreeMap<&'a str, (ExternalKind, u32)>,
+}
+
+fn require_global(
+    globals: &[GlobalType],
+    index: u32,
+    expected_ty: ValType,
+    expected_mut: Option<bool>,
+    label: &str,
+) -> Result<(), RewindMapError> {
+    let Some(global) = globals.get(index as usize) else {
+        return Err(RewindMapError::new(format!(
+            "{label} index {index} out of range (total globals: {})",
+            globals.len()
+        )));
+    };
+    if global.content_type != expected_ty {
+        return Err(RewindMapError::new(format!(
+            "{label} {index} type {:?} disagrees with expected {:?}",
+            global.content_type, expected_ty
+        )));
+    }
+    if let Some(mutable) = expected_mut
+        && global.mutable != mutable
+    {
+        return Err(RewindMapError::new(format!(
+            "{label} {index} mutability {} disagrees with expected {mutable}",
+            global.mutable
+        )));
+    }
+    Ok(())
+}
+
+fn require_export(
+    exports: &BTreeMap<&str, (ExternalKind, u32)>,
+    name: &str,
+    expected_kind: ExternalKind,
+    expected_index: u32,
+) -> Result<(), RewindMapError> {
+    let Some(&(kind, index)) = exports.get(name) else {
+        return Err(RewindMapError::new(format!("missing export `{name}`")));
+    };
+    if kind != expected_kind || index != expected_index {
+        return Err(RewindMapError::new(format!(
+            "export `{name}` binding ({kind:?}, {index}) disagrees with ({expected_kind:?}, {expected_index})"
+        )));
+    }
+    Ok(())
+}
+
+fn require_func_sig(
+    func_sigs: &[(Vec<ValType>, Vec<ValType>)],
+    fidx: u32,
+    params: &[ValType],
+    results: &[ValType],
+    name: &str,
+) -> Result<(), RewindMapError> {
+    let Some((got_params, got_results)) = func_sigs.get(fidx as usize) else {
+        return Err(RewindMapError::new(format!(
+            "export `{name}` function {fidx} out of range"
+        )));
+    };
+    if got_params.as_slice() != params || got_results.as_slice() != results {
+        return Err(RewindMapError::new(format!(
+            "export `{name}` signature disagrees with rewind_map"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_getter_export(
+    bindings: &ModuleBindings<'_>,
+    kind: NumericType,
+    group: &TypeAccessors,
+) -> Result<(), RewindMapError> {
+    let fidx = group
+        .get_fidx
+        .ok_or_else(|| RewindMapError::new("missing accessor getter index"))?;
+    if kind == NumericType::V128 {
+        let hi_fidx = group
+            .get_hi_fidx
+            .ok_or_else(|| RewindMapError::new("missing v128 hi getter index"))?;
+        require_export(
+            bindings.exports,
+            abi::GET_V128_LO_EXPORT,
+            ExternalKind::Func,
+            fidx,
+        )?;
+        require_func_sig(
+            bindings.func_sigs,
+            fidx,
+            &[ValType::I32],
+            &[ValType::I64],
+            abi::GET_V128_LO_EXPORT,
+        )?;
+        require_export(
+            bindings.exports,
+            abi::GET_V128_HI_EXPORT,
+            ExternalKind::Func,
+            hi_fidx,
+        )?;
+        require_func_sig(
+            bindings.func_sigs,
+            hi_fidx,
+            &[ValType::I32],
+            &[ValType::I64],
+            abi::GET_V128_HI_EXPORT,
+        )?;
+        return Ok(());
+    }
+    let name = kind.get_export_name();
+    require_export(bindings.exports, name, ExternalKind::Func, fidx)?;
+    require_func_sig(
+        bindings.func_sigs,
+        fidx,
+        &[ValType::I32],
+        &[kind.val_type()],
+        name,
+    )
+}
+
+fn validate_setter_export(
+    bindings: &ModuleBindings<'_>,
+    kind: NumericType,
+    group: &TypeAccessors,
+) -> Result<(), RewindMapError> {
+    let fidx = group
+        .set_fidx
+        .ok_or_else(|| RewindMapError::new("missing accessor setter index"))?;
+    if kind == NumericType::V128 {
+        require_export(
+            bindings.exports,
+            abi::SET_V128_EXPORT,
+            ExternalKind::Func,
+            fidx,
+        )?;
+        return require_func_sig(
+            bindings.func_sigs,
+            fidx,
+            &[ValType::I32, ValType::I64, ValType::I64],
+            &[],
+            abi::SET_V128_EXPORT,
+        );
+    }
+    let name = kind.set_export_name();
+    require_export(bindings.exports, name, ExternalKind::Func, fidx)?;
+    require_func_sig(
+        bindings.func_sigs,
+        fidx,
+        &[kind.val_type(), ValType::I32],
+        &[],
+        name,
+    )
+}
+
+fn require_table(
+    bindings: &ModuleBindings<'_>,
+    name: &str,
+    table_idx: u32,
+    minimum: u32,
+    maximum: Option<u32>,
+) -> Result<(), RewindMapError> {
+    require_export(bindings.exports, name, ExternalKind::Table, table_idx)?;
+    let Some(table) = bindings.tables.get(table_idx as usize) else {
+        return Err(RewindMapError::new(format!(
+            "table `{name}` index {table_idx} out of range"
+        )));
+    };
+    if table.initial != u64::from(minimum) || table.maximum != maximum.map(u64::from) {
+        return Err(RewindMapError::new(format!(
+            "table `{name}` limits ({}, {:?}) disagree with rewind_map ({minimum}, {maximum:?})",
+            table.initial, table.maximum
+        )));
+    }
+    Ok(())
 }
 
 fn encode_opt_u32(out: &mut Vec<u8>, value: Option<u32>) {

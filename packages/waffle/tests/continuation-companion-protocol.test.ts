@@ -1,4 +1,8 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { cpSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   evictContinuationCompanions,
   installContinuationHooks,
@@ -9,8 +13,12 @@ import {
 } from "../browser/process-broker/continuation/companion-transfer.js"
 import { ThreadParkHold } from "../browser/process-broker/threads/park.js"
 import {
+  buildCompanionImports,
   clearLazySlots,
   copiesTableOf,
+  emptyInstalledLazySlots,
+  installLazySlots,
+  instantiateBoundCompanion,
   prepareParentCompanion,
 } from "../browser/worker/companion.js"
 import type { RuntimeWorkerHost, RuntimeWorkerMessage } from "../browser/worker/contracts.js"
@@ -25,9 +33,15 @@ import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { SignalDispatchKind, type SignalDispatcherHandle } from "../core/control/signal-restart.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { createRuntime, type Runtime } from "../index.js"
-import { continuationPinCount } from "../interrupt/companion-store.js"
+import { walkArena } from "../interrupt/arena-walk.js"
+import {
+  CompanionModuleCache,
+  continuationImageOf,
+  continuationPinCount,
+  pinContinuationImage,
+} from "../interrupt/companion-store.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
-import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"
+import { compileInterruptibleOwned, InterruptModuleCache } from "../interrupt/loader-internal.js"
 import { extractRewindMap, lazyOrdinalsOf } from "../interrupt/rewind-map.js"
 import { loadWafflify, loadWafflifyCompanion, WafflifyMemoryError } from "../interrupt/wafflify.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
@@ -35,7 +49,9 @@ import { SharedMemoryLedger } from "../memory/reservations.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
+import { MemoryAdmittedStore } from "./interrupt-admitted-fixture.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { WafflifyCacheFixture } from "./wafflify-cache-fixture.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
@@ -56,11 +72,18 @@ async function buildForkGuestWat(options: { eagerInitial?: boolean } = {}) {
   const { host_module: proc, intrinsic_module: intrinsic, ...forkImport } = abi.imports
   const eagerGlobal = options.eagerInitial ? `(global $ref funcref (ref.null func))` : ""
   const eagerOp = options.eagerInitial ? "(drop (global.get $ref))" : ""
-  // Command-line mode passed via single-byte file `/mode`:
+  const doForkInstrs = `(local.set $rc (call $reserve))
+      (if (local.get $rc) (then (return (local.get $rc))))
+      (drop (call $signal (i32.const 0) (i32.const 6)))
+      (drop (call $suspend (i32.const 65536) (i32.const ${abi.static_arena.bytes})))
+      (local.set $rc (call $resume))
+      (drop (call $signal (i32.const 0) (i32.const 7)))
+      (local.get $rc)`
+  // Command-line mode passed via stdin byte:
   // '0': fork-free exit 0
-  // '1': single fork (child exits 7, parent waits and writes "P:7\n")
-  // '2': nested fork (parent -> child -> grandchild exits 11, child waits & exits 12, parent prints "P:12\n")
-  // '3': retry fork after first fork returns negative errno (writes "E:<errno>,OK:<code >\n")
+  // '1': single fork (child exits 7, parent waits and writes 'G')
+  // '2': nested fork (parent -> child -> grandchild exits 11, child waits & exits 12, parent writes 'L')
+  // '3': retry fork after first fork returns negative errno (writes 'R' + (-errno) + 'E')
   const wat = `(module
     (import "${intrinsic}" "${forkImport.suspend}" (func $suspend (param i32 i32) (result i32)))
     (import "${proc}" "${forkImport.fork_reserve}" (func $reserve (result i32)))
@@ -72,19 +95,13 @@ async function buildForkGuestWat(options: { eagerInitial?: boolean } = {}) {
     (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
     (memory (export "memory") 4 16)
     ${eagerGlobal}
-    (func $do_fork (result i32) (local $rc i32)
-      (local.set $rc (call $reserve))
-      (if (local.get $rc) (then (return (local.get $rc))))
-      (drop (call $signal (i32.const 0) (i32.const 6)))
-      (drop (call $suspend (i32.const 65536) (i32.const ${abi.static_arena.bytes})))
-      (local.set $rc (call $resume))
-      (drop (call $signal (i32.const 0) (i32.const 7)))
-      (local.get $rc))
+    (func $do_lazy_fork (result i32) (local $rc i32) ${doForkInstrs})
+    (func $do_first_fork (result i32) (local $rc i32) ${eagerOp} ${doForkInstrs})
     (func $lazy_fork (result i32)
-      (call $do_fork))
+      (call $do_lazy_fork))
     (func $first_fork (result i32)
       ${eagerOp}
-      (call $do_fork))
+      (call $do_first_fork))
     (func $wait_pid (param $pid i32) (result i32)
       ;; waitid(P_PID=1, pid, WEXITED=4, info=4096) -> status at 4096 + 8
       (if (call $waitid (i32.const 1) (local.get $pid) (i32.const 4) (i32.const 4096))
@@ -103,6 +120,7 @@ async function buildForkGuestWat(options: { eagerInitial?: boolean } = {}) {
       (if (i32.eqz (i32.load (i32.const 144))) (then (return (i32.const 48))))
       (i32.load8_u (i32.const 128)))
     (func (export "_start") (local $mode i32) (local $pid i32) (local $child_pid i32) (local $st i32)
+      ${eagerOp}
       (local.set $mode (call $read_mode))
       ;; '0' (48): fork-free
       (if (i32.eq (local.get $mode) (i32.const 48))
@@ -260,7 +278,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
     // ACK-driven chunks 1..2 by publishing chunk 0 before wait and chunks 1..2 on COMPANION_ACK!
     // First test the real async CompanionTransferResponder directly with a real Worker thread!
     const workerCode = `
-      import { prepareParentCompanion, copiesTableOf } from ${JSON.stringify(new URL("../browser/worker/companion.ts", import.meta.url).href)};
+      import { prepareParentCompanion, copiesTableOf, emptyInstalledLazySlots } from ${JSON.stringify(new URL("../browser/worker/companion.ts", import.meta.url).href)};
       import { SignalDispatchKind } from ${JSON.stringify(new URL("../core/control/signal-restart.ts", import.meta.url).href)};
       self.onmessage = (event) => {
         const { mainBytes, ordinals, transferSab, parkLane, deadlineMs, threaded, interruptCount, scenario } = event.data;
@@ -270,7 +288,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
           wasi_snapshot_preview1: { proc_exit: noop, fd_read: noop, fd_write: noop },
         });
         const table = copiesTableOf(mainInst);
-        const installed = [];
+        const installed = emptyInstalledLazySlots();
         let reqSeq = 0;
         let remainingInterrupts = interruptCount ?? 0;
         let handlersRun = 0;
@@ -333,7 +351,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
           }
           const outcome = summarize(runOnce());
           const populated = outcome.ok && ordinals.every((o) => table.get(o) !== null);
-          self.postMessage({ type: "TEST_RESULT", outcome, populated, handlersRun, installedCount: installed.length });
+          self.postMessage({ type: "TEST_RESULT", outcome, populated, handlersRun, installedCount: installed.count });
         } catch (err) {
           self.postMessage({ type: "TEST_ERROR", message: err instanceof Error ? err.message : String(err) });
         }
@@ -514,8 +532,9 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
       URL.revokeObjectURL(workerUrl)
     }
 
-    // Direct slot clearing check: installing and clearing leaves every lazy slot null.
-    const directInstalled: number[] = []
+    // Direct slot clearing and rollback checks:
+    // 1. Installing and clearing repeatedly leaves every lazy slot null with zero array growth.
+    const directInstalled = emptyInstalledLazySlots()
     const warmOutcome = prepareParentCompanion({
       mainInstance: mainInst,
       table,
@@ -531,10 +550,33 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
       dispatcher: makeFakeDispatcher({ remaining: 0, handlersRun: 0, afterEffects: 0 }),
     })
     expect(warmOutcome.ok).toBe(true)
+    expect(directInstalled.count).toBe(ordinals.length)
     expect(ordinals.every((o) => table.get(o) !== null)).toBe(true)
     clearLazySlots(table, directInstalled)
+    expect(directInstalled.count).toBe(0)
     expect(ordinals.every((o) => table.get(o) === null)).toBe(true)
     expect(warmPosts).toBe(0)
+
+    // 2. Partial write failure rolls back every written slot (including prefix) and resets count.
+    expect(ordinals.length).toBeGreaterThanOrEqual(2)
+    const bound = instantiateBoundCompanion(
+      compiledMulti,
+      buildCompanionImports(mainInst, { memory, fatal }),
+      ordinals,
+    )
+    const badExports: Record<string, WebAssembly.ExportValue> = { ...bound.exports }
+    const lastOrdinal = ordinals[ordinals.length - 1]!
+    badExports[`${abi.companion.copy_export_prefix}${lastOrdinal}`] =
+      "not-a-wasm-func" as unknown as WebAssembly.ExportValue
+    expect(() =>
+      installLazySlots(
+        table,
+        { instance: bound.instance, exports: badExports, ordinals },
+        directInstalled,
+      ),
+    ).toThrow(TypeError)
+    expect(directInstalled.count).toBe(0)
+    expect(ordinals.every((o) => table.get(o) === null)).toBe(true)
     park.settleGuest(true)
   } finally {
     reservations.dispose()
@@ -692,24 +734,395 @@ test("pre-unwind companion OOM returns -ENOMEM without unwinding parent, and pos
   }
 })
 
-test("all-eager initial fork stack restores even when cache is evicted, and can refork lazily", async () => {
+test("all-eager initial fork stack restores with empty lazy set even when cache is evicted, and can refork lazily", async () => {
   const prepared = await buildForkGuestWat({ eagerInitial: true })
   const map = extractRewindMap(prepared.bytes)
-  // `$first_fork` uses `memory.init` so it is Eager, while `$lazy_fork` is Lazy!
+  // `_start`, `$first_fork`, and `$do_first_fork` are Eager; `$lazy_fork` and `$do_lazy_fork` are Lazy.
   expect(lazyOrdinalsOf(map).length).toBeGreaterThan(0)
   runtime = createRuntime()
   await installForkProgram(runtime, "/bin/eagerfork", prepared)
+  const walkedLazySets: Array<readonly number[]> = []
+  let synthCalls = 0
+  let synthBeforeNested = -1
   const uninstall = await installContinuationHooks(runtime, {
-    post: async () => {
-      await evictContinuationCompanions(runtime!)
+    companionSynthesize: async (_record, run) => {
+      synthCalls++
+      return run()
+    },
+    snapshot: async (_attempt, snapshot) => {
+      const walk = walkArena(snapshot.memory, snapshot.arena, map)
+      walkedLazySets.push(walk.lazyOrdinals)
+      if (walkedLazySets.length === 1) {
+        // Evict companion cache BEFORE child #1 runs prepareRestoreCompanion so any lazy frame
+        // on the initial stack would force a second synthesis!
+        await evictContinuationCompanions(runtime!)
+        synthBeforeNested = synthCalls
+      }
     },
   })
   try {
     const res = await runtime.run("/bin/eagerfork", [], { stdin: encoder.encode("2") })
     expect(res.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
     expect(decoder.decode(res.stdout.bytes)).toBe("L")
+    expect(walkedLazySets.length).toBe(2)
+    // Entire initial fork stack is eager -> empty lazy ordinal set!
+    expect(walkedLazySets[0]).toEqual([])
+    // Nested fork stack enters `$lazy_fork` / `$do_lazy_fork` -> non-empty lazy ordinal set!
+    expect(walkedLazySets[1]!.length).toBeGreaterThan(0)
+    // Only 1 synthesis for parent's initial reserve + 1 for restored child's nested cold fork
+    // (0 synthesis for child #1's all-eager restore despite cache eviction!).
+    expect(synthBeforeNested).toBe(1)
+    expect(synthCalls).toBe(2)
   } finally {
     uninstall()
+  }
+})
+
+test("split-build denies further Worker chunk loads after reserve, fails snapshot allocation with ENOMEM, and continues parent cleanly", async () => {
+  const prepared = await buildForkGuestWat()
+  const packageRoot = resolve(import.meta.dir, "..")
+  const tempRoot = mkdtempSync(join(tmpdir(), "waffle-split-fork-"))
+  const splitDir = join(tempRoot, "split")
+  const parentDir = join(tempRoot, "parent")
+  try {
+    const built = await Bun.build({
+      entrypoints: [resolve(packageRoot, "browser/preview1-worker.ts")],
+      target: "browser",
+      format: "esm",
+      splitting: true,
+      outdir: splitDir,
+    })
+    if (!built.success) throw new Error(built.logs.map(String).join("\n"))
+    const splitJsFiles = readdirSync(splitDir).filter((file) => file.endsWith(".js"))
+    expect(splitJsFiles.length).toBeGreaterThan(1)
+
+    cpSync(splitDir, parentDir, { recursive: true })
+    // arm-oom.js evaluates BEFORE preview1-worker.js in ES module evaluation order, so
+    // `ArrayBufferConstructor` captured by `proc/intrinsics.ts` wraps our one-shot snapshot OOM.
+    const guestMemoryBytes = 4 * 65536
+    writeFileSync(
+      join(parentDir, "arm-oom.js"),
+      `
+      let armView = null;
+      const OrigArrayBuffer = globalThis.ArrayBuffer;
+      globalThis.ArrayBuffer = new Proxy(OrigArrayBuffer, {
+        construct(target, args) {
+          if (armView && args[0] === ${guestMemoryBytes} && Atomics.compareExchange(armView, 0, 1, 0) === 1) {
+            throw new RangeError("injected snapshot allocation failure");
+          }
+          return Reflect.construct(target, args, target);
+        },
+      });
+      self.addEventListener("message", (event) => {
+        if (event.data && event.data.__waffleTestArmSab) {
+          armView = new Int32Array(event.data.__waffleTestArmSab);
+          event.stopImmediatePropagation();
+        }
+      });
+      `,
+    )
+    writeFileSync(
+      join(parentDir, "parent-entry.js"),
+      `import "./arm-oom.js";\nimport "./preview1-worker.js";\n`,
+    )
+
+    const armSab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+    const armView = new Int32Array(armSab)
+    const parentEntryUrl = pathToFileURL(join(parentDir, "parent-entry.js")).href
+    const childEntryUrl = pathToFileURL(join(splitDir, "preview1-worker.js")).href
+    let workerIndex = 0
+    runtime = createRuntime({
+      workers: {
+        preview1: () => {
+          workerIndex++
+          if (workerIndex === 1) {
+            const worker = new Worker(parentEntryUrl, { type: "module" })
+            worker.postMessage({ __waffleTestArmSab: armSab })
+            return worker
+          }
+          return new Worker(childEntryUrl, { type: "module" })
+        },
+      },
+    })
+    await installForkProgram(runtime, "/bin/splitfork", prepared)
+
+    let snapshotCalls = 0
+    let armedFirstReserve = false
+    const uninstall = await installContinuationHooks(runtime, {
+      begin: () => {
+        if (armedFirstReserve) return
+        armedFirstReserve = true
+        // Deny every subsequent Worker chunk load in parentDir immediately after reserve.
+        for (const file of readdirSync(parentDir)) {
+          if (file.endsWith(".js")) unlinkSync(join(parentDir, file))
+        }
+        // Fail the first capture's snapshot ArrayBuffer allocation before posting CAPTURE.
+        Atomics.store(armView, 0, 1)
+      },
+      snapshot: () => {
+        snapshotCalls++
+      },
+    })
+    try {
+      const res = await runtime.run("/bin/splitfork", [], { stdin: encoder.encode("3") })
+      expect(res.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
+      // First fork failed snapshot allocation BEFORE posting CAPTURE -> -ENOMEM, then retry succeeded ('E').
+      expect(res.stdout.bytes[0]).toBe("R".charCodeAt(0))
+      expect(res.stdout.bytes[1]).toBe(ENOMEM)
+      expect(res.stdout.bytes[2]).toBe("E".charCodeAt(0))
+      expect(snapshotCalls).toBe(1)
+      expect(readdirSync(parentDir).filter((file) => file.endsWith(".js"))).toEqual([])
+    } finally {
+      uninstall()
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test("timed-out cold preparation detaches stalled per-image compile and stalled driver load across waiters and retries", async () => {
+  const prepared = await buildForkGuestWat()
+  const prepared2 = await buildForkGuestWat({ eagerInitial: true })
+  const admitted = await compileInterruptibleOwned(prepared.bytes, InterruptProfile.Ordinary, {
+    prepared: prepared.receipt,
+  })
+  const admitted2 = await compileInterruptibleOwned(prepared2.bytes, InterruptProfile.Ordinary, {
+    prepared: prepared2.receipt,
+  })
+  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+  const reservations = ledger.openRuntime(defaultSharedMemoryPlatform)
+  let cache: CompanionModuleCache | undefined
+  let driverCache: CompanionModuleCache | undefined
+  try {
+    // 1. Stalled per-image synthesis through real CompanionModuleCache:
+    //    (a) Waiter 1 cancels while Waiter 2 stays live -> Waiter 2 completes and caches.
+    cache = new CompanionModuleCache({ reservations, pendingLifetimeMs: 15_000 })
+    const holdStarted = Promise.withResolvers<void>()
+    const holdFirst = Promise.withResolvers<void>()
+    let synthCalls = 0
+    const hookWithHold = async (
+      _record: unknown,
+      run: () => Promise<{ module: WebAssembly.Module; bytes: Uint8Array<ArrayBuffer> }>,
+    ) => {
+      synthCalls++
+      if (synthCalls === 1) {
+        holdStarted.resolve()
+        await holdFirst.promise
+      }
+      return run()
+    }
+    const cancel1 = new AbortController()
+    const w1 = cache.prepareWhole(admitted, { hook: hookWithHold, signal: cancel1.signal })
+    const w2 = cache.prepareWhole(admitted, { hook: hookWithHold })
+    await holdStarted.promise
+    expect(synthCalls).toBe(1)
+    cancel1.abort()
+    await expect(w1).rejects.toThrow(/cancelled/)
+    holdFirst.resolve()
+    const w2Res = await w2
+    expect(w2Res.module).toBeInstanceOf(WebAssembly.Module)
+    expect(cache.getCached(admitted)).toBe(w2Res.module)
+
+    //    (b) Stalled compile expires with 2 live waiters -> retry starts a fresh producer ->
+    //        late resolution of the stale producer cannot overwrite the newer cached module.
+    cache.evict()
+    const staleDeferred = Promise.withResolvers<{
+      module: WebAssembly.Module
+      bytes: Uint8Array<ArrayBuffer>
+    }>()
+    let stalledCalls = 0
+    const stalledHook = async (
+      _record: unknown,
+      run: () => Promise<{ module: WebAssembly.Module; bytes: Uint8Array<ArrayBuffer> }>,
+    ) => {
+      stalledCalls++
+      if (stalledCalls === 1) return staleDeferred.promise
+      return run()
+    }
+    const s1 = cache.prepareWhole(admitted, { hook: stalledHook, deadlineMs: 50 })
+    const s2 = cache.prepareWhole(admitted, { hook: stalledHook })
+    const [r1, r2] = await Promise.allSettled([s1, s2])
+    expect(r1.status).toBe("rejected")
+    expect(r2.status).toBe("rejected")
+    expect(stalledCalls).toBe(1)
+
+    const fresh = await cache.prepareWhole(admitted, { hook: stalledHook })
+    expect(stalledCalls).toBe(2)
+    expect(cache.getCached(admitted)).toBe(fresh.module)
+
+    // Late completion of the expired producer must NOT replace `fresh.module`.
+    const bogusModule = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
+    staleDeferred.resolve({
+      module: bogusModule,
+      bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(cache.getCached(admitted)).toBe(fresh.module)
+
+    // 2. Stalled driver load in `interrupt/wafflify.ts` through real CompanionModuleCache:
+    //    2 live waiters on distinct images both join the same pending driver load, reject on
+    //    expiry, retry loads a fresh driver and succeeds, and late stale driver resolution
+    //    never overrides the healthy driver.
+    const stalledDriver = Promise.withResolvers<Awaited<ReturnType<typeof loadWafflifyCompanion>>>()
+    let driverLoads = 0
+    let staleDriverInvoked = 0
+    driverCache = new CompanionModuleCache({
+      reservations,
+      pendingLifetimeMs: 15_000,
+      loadCompanion: (url, signal) => {
+        driverLoads++
+        if (driverLoads === 1) return stalledDriver.promise
+        return loadWafflifyCompanion(url, signal)
+      },
+    })
+    const d1 = driverCache.prepareWhole(admitted, { deadlineMs: 50 })
+    const d2 = driverCache.prepareWhole(admitted2)
+    const [dr1, dr2] = await Promise.allSettled([d1, d2])
+    expect(dr1.status).toBe("rejected")
+    expect(dr2.status).toBe("rejected")
+    expect(driverLoads).toBe(1)
+
+    const driverRetry = await driverCache.prepareWhole(admitted)
+    expect(driverLoads).toBe(2)
+    expect(driverRetry.module).toBeInstanceOf(WebAssembly.Module)
+
+    // Resolving the stale driver late must not clobber the healthy cached driver.
+    stalledDriver.resolve(() => {
+      staleDriverInvoked++
+      throw new Error("stale driver must never run")
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    driverCache.evict()
+    const afterLateDriver = await driverCache.prepareWhole(admitted)
+    expect(afterLateDriver.module).toBeInstanceOf(WebAssembly.Module)
+    expect(staleDriverInvoked).toBe(0)
+    expect(driverLoads).toBe(2)
+  } finally {
+    cache?.dispose()
+    driverCache?.dispose()
+    reservations.dispose()
+  }
+
+  // 3. End-to-end runtime check (mode '3' with short preparation deadline): holding ONLY the
+  //    first synthesis causes fork #1 to time out with -EAGAIN, detaches the stalled pending
+  //    entry, and fork #2 runs a fresh producer and succeeds cleanly!
+  runtime = createRuntime()
+  await installForkProgram(runtime, "/bin/retryfork", prepared)
+  const stalledRun = Promise.withResolvers<{
+    module: WebAssembly.Module
+    bytes: Uint8Array<ArrayBuffer>
+  }>()
+  let runtimeSynthCalls = 0
+  const uninstall = await installContinuationHooks(runtime, {
+    companionDeadlineMs: 600,
+    companionSynthesize: async (_record, run) => {
+      runtimeSynthCalls++
+      if (runtimeSynthCalls === 1) return stalledRun.promise
+      return run()
+    },
+  })
+  try {
+    const res = await runtime.run("/bin/retryfork", [], { stdin: encoder.encode("3") })
+    expect(res.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
+    expect(res.stdout.bytes[0]).toBe("R".charCodeAt(0))
+    expect(res.stdout.bytes[1]).toBe(EAGAIN)
+    expect(res.stdout.bytes[2]).toBe("E".charCodeAt(0))
+    expect(runtimeSynthCalls).toBe(2)
+    stalledRun.resolve({
+      module: await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])),
+      bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]),
+    })
+  } finally {
+    uninstall()
+  }
+})
+
+test("InterruptModuleCache accounts for retained continuation output bytes on raw and persisted loads while preserving live pins", async () => {
+  const { host_module: proc, intrinsic_module: intrinsic, ...forkImport } = abi.imports
+  const makeRawFork = async (tag: number) =>
+    compileWat(
+      `retain-fork-${tag}.wat`,
+      `(module
+        (import "${intrinsic}" "${forkImport.suspend}" (func $suspend (param i32 i32) (result i32)))
+        (import "${proc}" "${forkImport.fork_reserve}" (func $reserve (result i32)))
+        (import "${proc}" "${forkImport.fork_resume}" (func $resume (result i32)))
+        (memory (export "memory") 2)
+        (func (export "_start")
+          (if (i32.eqz (call $reserve))
+            (then
+              (drop (call $suspend (i32.const 1024) (i32.const ${abi.static_arena.bytes})))
+              (drop (call $resume))))
+          (drop (i32.const ${tag}))))`,
+    )
+  const raw1 = await makeRawFork(1)
+  const raw2 = await makeRawFork(2)
+  const prepared1 = prepare(raw1, InterruptProfile.Ordinary)
+  expect(prepared1.bytes.byteLength).toBeGreaterThan(raw1.byteLength)
+
+  const store = new MemoryAdmittedStore()
+  const driver = new WafflifyCacheFixture(store)
+  const limitBetween =
+    raw1.byteLength + Math.floor((prepared1.bytes.byteLength - raw1.byteLength) / 2)
+  expect(limitBetween).toBeGreaterThan(raw1.byteLength)
+  expect(limitBetween).toBeLessThan(prepared1.bytes.byteLength)
+
+  try {
+    // 1. Limit strictly between raw input and transformed output: neither raw nor persisted loads
+    //    retain the oversized transformed buffer in memory, while a live pin keeps metadata intact.
+    const tightCache = new InterruptModuleCache(
+      8,
+      store,
+      { maxRetainedBytes: limitBetween },
+      { wafflify: { reservations: driver.reservations } },
+    )
+    const mod1 = await tightCache.compile(raw1, InterruptProfile.Ordinary)
+    await store.stored
+    const pin1 = pinContinuationImage(mod1)
+    expect(pin1).toBeDefined()
+    expect(continuationPinCount(mod1)).toBe(1)
+    expect(continuationImageOf(mod1)?.admittedBytes.byteLength).toBe(prepared1.bytes.byteLength)
+
+    // Raw load did not retain mod1 -> next compile hits persisted store and creates a fresh Module.
+    const mod2 = await tightCache.compile(raw1, InterruptProfile.Ordinary)
+    expect(mod2).not.toBe(mod1)
+    expect(store.hits).toBe(1)
+    // Persisted load also charged transformed output bytes -> third compile misses cache too!
+    const mod3 = await tightCache.compile(raw1, InterruptProfile.Ordinary)
+    expect(mod3).not.toBe(mod2)
+    expect(store.hits).toBe(2)
+    // Pinned mod1 still synthesizes cleanly after non-retention / eviction.
+    const companions = new CompanionModuleCache({ reservations: driver.reservations })
+    try {
+      const synth = await companions.prepareWhole(mod1)
+      expect(synth.module).toBeInstanceOf(WebAssembly.Module)
+    } finally {
+      companions.dispose()
+      pin1!.release()
+    }
+    expect(continuationPinCount(mod1)).toBe(0)
+
+    // 2. Limit fits one transformed module but not two: second module evicts first while live pin holds.
+    const oneModuleLimit = prepared1.bytes.byteLength + 128
+    const evictCache = new InterruptModuleCache(
+      8,
+      store,
+      { maxRetainedBytes: oneModuleLimit },
+      { wafflify: { reservations: driver.reservations } },
+    )
+    const kept1 = await evictCache.compile(raw1, InterruptProfile.Ordinary)
+    expect(await evictCache.compile(raw1, InterruptProfile.Ordinary)).toBe(kept1)
+    const livePin = pinContinuationImage(kept1)!
+    await evictCache.compile(raw2, InterruptProfile.Ordinary)
+    await store.stored
+    // kept1 was evicted by raw2's transformed bytes, yet livePin still keeps kept1 pinned!
+    expect(await evictCache.compile(raw1, InterruptProfile.Ordinary)).not.toBe(kept1)
+    expect(continuationPinCount(kept1)).toBe(1)
+    expect(continuationImageOf(kept1)?.admittedBytes.byteLength).toBe(prepared1.bytes.byteLength)
+    livePin.release()
+    expect(continuationPinCount(kept1)).toBe(0)
+  } finally {
+    await store.stored
+    driver.reservations.dispose()
   }
 })
 

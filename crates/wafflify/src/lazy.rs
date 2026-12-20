@@ -13,7 +13,9 @@ use crate::emit::{
 };
 use crate::interrupt::{self, Growth, InterruptOptions};
 use crate::ir;
-use crate::rewind_map::{ClosureEntry, ClosureKind, MapPolicy, MapProfile, NumericType, RewindMap};
+use crate::rewind_map::{
+    ClosureEntry, ClosureKind, MapPolicy, MapProfile, ModuleBindings, NumericType, RewindMap,
+};
 use crate::runtime::{self, Levers, PassFunctions, PassGlobals, Shared, TypeTable};
 use crate::transform::{OUTLINE_ABOVE, SPLIT_COPIES_ABOVE, over_cutoff};
 use alloc::borrow::Cow;
@@ -31,9 +33,10 @@ use wasm_encoder::{
 };
 use wasmparser::types::Types;
 use wasmparser::{
-    BinaryReader, BlockType, Catch, CompositeInnerType, FuncToValidate, FuncValidatorAllocations,
-    FunctionBody, KnownCustom, MemoryType, Name, Operator, Parser, Payload, TypeRef, ValType,
-    ValidPayload, Validator, ValidatorResources, WasmFeatures,
+    BinaryReader, BlockType, Catch, CompositeInnerType, ExternalKind, FuncToValidate,
+    FuncValidatorAllocations, FunctionBody, GlobalType, KnownCustom, MemoryType, Name, Operator,
+    Parser, Payload, TableType, TypeRef, ValType, ValidPayload, Validator, ValidatorResources,
+    WasmFeatures,
 };
 
 /// Which lazy closure ordinals to synthesize into a companion module.
@@ -741,6 +744,9 @@ struct MainScanAcc<'a> {
     type_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
     func_type_indices: Vec<u32>,
     tag_type_indices: Vec<u32>,
+    globals: Vec<GlobalType>,
+    tables: Vec<TableType>,
+    exports: BTreeMap<&'a str, (ExternalKind, u32)>,
     func_names: BTreeMap<u32, &'a str>,
     memory: Option<MemoryType>,
     imported_funcs: u32,
@@ -757,12 +763,32 @@ impl<'a> MainScanAcc<'a> {
                 }
                 Ok(())
             }
+            Payload::TableSection(reader) => {
+                for table in reader {
+                    self.tables.push(table?.ty);
+                }
+                Ok(())
+            }
             Payload::MemorySection(reader) => {
                 for mem in reader {
                     if self.memory.is_some() {
                         return Err(LazyError::new("multi-memory module unsupported"));
                     }
                     self.memory = Some(mem?);
+                }
+                Ok(())
+            }
+            Payload::GlobalSection(reader) => {
+                for global in reader {
+                    self.globals.push(global?.ty);
+                }
+                Ok(())
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export?;
+                    self.exports
+                        .insert(export.name, (export.kind, export.index));
                 }
                 Ok(())
             }
@@ -803,14 +829,15 @@ impl<'a> MainScanAcc<'a> {
                     self.func_type_indices.push(ty);
                     self.imported_funcs += 1;
                 }
+                TypeRef::Table(table) => self.tables.push(table),
                 TypeRef::Memory(mem) => {
                     if self.memory.is_some() {
                         return Err(LazyError::new("multi-memory module unsupported"));
                     }
                     self.memory = Some(mem);
                 }
+                TypeRef::Global(global) => self.globals.push(global),
                 TypeRef::Tag(tag) => self.tag_type_indices.push(tag.func_type_idx),
-                _ => {}
             }
         }
         Ok(())
@@ -903,6 +930,12 @@ fn scan_main<'a>(
     }
     let func_sigs = resolve_sig_list(acc.func_type_indices, &acc.type_sigs, "function")?;
     let tag_sigs = resolve_sig_list(acc.tag_type_indices, &acc.type_sigs, "tag")?;
+    map.validate_bindings(&ModuleBindings {
+        globals: &acc.globals,
+        tables: &acc.tables,
+        func_sigs: &func_sigs,
+        exports: &acc.exports,
+    })?;
     let type_sigs = acc.type_sigs;
     let func_names = acc.func_names;
 

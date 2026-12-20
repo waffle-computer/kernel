@@ -893,13 +893,7 @@ impl<'a> CleanBuilder<'_, 'a> {
                 self.open(Kind::If, index, *blockty, 1, offset, dead, cut, validator);
             }
             Operator::TryTable { try_table } => {
-                for catch in &try_table.catches {
-                    let label = catch_label(*catch);
-                    if let Some(pos) = self.frames.len().checked_sub(1 + label as usize) {
-                        let target = self.frames[pos];
-                        self.nodes[target as usize].catch_target = true;
-                    }
-                }
+                self.mark_catch_targets(&try_table.catches);
                 let blockty = try_table.ty;
                 self.open(
                     Kind::TryTable,
@@ -927,6 +921,17 @@ impl<'a> CleanBuilder<'_, 'a> {
         }
         self.ops.push(op);
         Ok(())
+    }
+
+    fn mark_catch_targets(&mut self, catches: &[Catch]) {
+        for catch in catches {
+            let label = catch_label(*catch);
+            let Some(pos) = self.frames.len().checked_sub(1 + label as usize) else {
+                continue;
+            };
+            let target = self.frames[pos];
+            self.nodes[target as usize].catch_target = true;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
