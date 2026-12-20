@@ -18,7 +18,7 @@ function transparent(
 
 function cleared(ctx: CanvasRenderingContext2D, element: HTMLCanvasElement, deadline: number) {
   for (let y = 0; y < element.height; y += TILE) {
-    if (performance.timeOrigin + performance.now() >= deadline) return false
+    if (expired(deadline)) return false
     for (let x = 0; x < element.width; x += TILE) if (!transparent(ctx, element, x, y)) return false
   }
   return true
@@ -36,46 +36,58 @@ function scratch() {
   }
 }
 
+function ready(ctx: CanvasRenderingContext2D, element: HTMLCanvasElement, deadline: number) {
+  try {
+    return cleared(ctx, element, deadline)
+  } catch {
+    // Reset a tainted backing so a failed read cannot suppress the other placeholders.
+    ctx.canvas.width = TILE
+    ctx.globalCompositeOperation = "copy"
+    return true
+  }
+}
+
 /** A worker rendering callback can precede the page's placeholder update.
  * Only wait while the page is visible, within the original clear deadline. */
-export function observeClear(elements: HTMLCanvasElement[], deadline: number, finish: () => void) {
-  const remaining = deadline - performance.timeOrigin - performance.now()
-  if (remaining <= 0 || globalThis.document?.visibilityState !== "visible" || !elements.length) {
-    finish()
-    return
-  }
+export function observeClear(
+  elements: HTMLCanvasElement[],
+  deadline: number,
+  signal: AbortSignal,
+  finish: () => void,
+) {
+  if (!elements.length || globalThis.document?.visibilityState !== "visible" || expired(deadline))
+    return finish()
   const ctx = scratch()
-  if (!ctx) {
-    finish()
-    return
-  }
+  if (!ctx || signal.aborted || document.visibilityState !== "visible") return finish()
   let frame: number | undefined
+  let stopped = false
   const stop = () => {
+    if (stopped) return
+    stopped = true
     clearTimeout(timer)
     if (frame !== undefined) cancelAnimationFrame(frame)
+    signal.removeEventListener("abort", stop)
     document.removeEventListener("visibilitychange", stop)
     ctx.canvas.width = 0
     finish()
   }
   const check = () => {
-    while (elements.length) {
-      const el = elements.at(-1)!
-      try {
-        if (!cleared(ctx, el, deadline)) {
-          frame = requestAnimationFrame(check)
-          return
-        }
-      } catch {
-        // Unreadable content cannot supply a receipt. Reset any tainted backing.
-        ctx.canvas.width = TILE
-        ctx.globalCompositeOperation = "copy"
+    while (!stopped && elements.length) {
+      const clear = ready(ctx, elements.at(-1)!, deadline)
+      if (stopped || expired(deadline)) return stop()
+      if (!clear) {
+        frame = requestAnimationFrame(check)
+        return
       }
       elements.pop()
     }
     stop()
   }
-  const timer = setTimeout(stop, remaining)
+  const timer = setTimeout(stop, deadline - performance.timeOrigin - performance.now())
   document.addEventListener("visibilitychange", stop)
+  signal.addEventListener("abort", stop, { once: true })
   check()
-  return stop
+}
+function expired(deadline: number) {
+  return performance.timeOrigin + performance.now() >= deadline
 }

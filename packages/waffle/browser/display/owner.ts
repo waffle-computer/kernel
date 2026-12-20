@@ -165,6 +165,28 @@ interface ServiceCleanup {
   readonly reject: (error: Error) => void
 }
 
+function finishCleanup(
+  owner: ServiceOwner,
+  data: Extract<DisplayServiceReply, { type: typeof ServiceMessageType.disposed }>,
+  surfaces: Iterable<SurfaceOwner>,
+) {
+  const cleanup = owner.cleanup
+  if (!cleanup || cleanup.cancel) return
+  const finish = () => {
+    owner.cleanup = undefined
+    if (data.failed) cleanup.reject(new Error("Display service cleanup retained"))
+    else cleanup.resolve()
+  }
+  if (data.failed || !data.clearDeadline) return finish()
+  const placeholders: HTMLCanvasElement[] = []
+  for (const surface of surfaces) {
+    if (surface.state === SurfaceState.transferred) placeholders.push(surface.element)
+  }
+  const lifetime = new AbortController()
+  cleanup.cancel = () => lifetime.abort()
+  observeClear(placeholders, data.clearDeadline, lifetime.signal, finish)
+}
+
 interface PendingPresent {
   readonly surfaceId: number
   readonly resolve: () => void
@@ -416,21 +438,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           )
         }
         return
-      case ServiceMessageType.disposed: {
-        const cleanup = owner.cleanup
-        if (!cleanup || cleanup.cancel) return
-        const finish = () => {
-          owner.cleanup = undefined
-          if (data.failed) cleanup.reject(new Error("Display service cleanup retained"))
-          else cleanup.resolve()
-        }
-        if (data.failed || !data.clearDeadline) return finish()
-        const placeholders: HTMLCanvasElement[] = []
-        for (const s of surfaces.values())
-          if (s.state === SurfaceState.transferred) placeholders.push(s.element)
-        cleanup.cancel = observeClear(placeholders, data.clearDeadline, finish)
+      case ServiceMessageType.disposed:
+        finishCleanup(owner, data, surfaces.values())
         return
-      }
       case ServiceMessageType.retirementFailed:
       case ServiceMessageType.retired:
       case ServiceMessageType.closed: {
