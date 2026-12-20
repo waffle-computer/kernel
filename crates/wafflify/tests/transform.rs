@@ -1043,50 +1043,123 @@ fn rewind_with_saved_site(wasm: &[u8], replacement_site: u32) -> Result<(), wasm
         })
 }
 
-/// Chunked restore tables in `wide_restore(330)` keep trap defaults and sparse trap holes for
-/// out-of-chunk sites, and corrupting a saved site to an out-of-range index traps in both whole
-/// and split copies.
+fn function_operators(wasm: &[u8], index: u32) -> Vec<wasmparser::Operator<'_>> {
+    use wasmparser::{Payload, TypeRef};
+    let mut imported = 0u32;
+    let mut defined = 0u32;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let payload = payload.expect("parse");
+        if let Payload::ImportSection(reader) = payload {
+            imported += reader
+                .into_imports()
+                .filter(|i| matches!(i.as_ref().expect("import").ty, TypeRef::Func(_)))
+                .count() as u32;
+            continue;
+        }
+        let Payload::CodeSectionEntry(body) = payload else {
+            continue;
+        };
+        if imported + defined == index {
+            return body
+                .get_operators_reader()
+                .expect("operators")
+                .into_iter()
+                .map(|op| op.expect("operator"))
+                .collect();
+        }
+        defined += 1;
+    }
+    panic!("no function {index}");
+}
+
+/// Maps each site in a chunked restore prologue to the owning outlined restore function it calls,
+/// and returns `(chunk_restore_functions, site_owner_functions)`.
+fn prologue_restore_owners(wasm: &[u8], prologue: u32) -> (Vec<u32>, Vec<u32>) {
+    use wasmparser::Operator;
+    let ops = function_operators(wasm, prologue);
+    let table_pos = ops
+        .iter()
+        .position(|op| matches!(op, Operator::BrTable { .. }))
+        .expect("prologue restore br_table");
+    let Operator::BrTable { targets } = &ops[table_pos] else {
+        unreachable!();
+    };
+    let depths: Vec<u32> = targets.targets().map(|t| t.expect("target")).collect();
+    let chunk_funcs: Vec<u32> = ops[table_pos + 1..]
+        .iter()
+        .filter_map(|op| match *op {
+            Operator::Call { function_index } => Some(function_index),
+            _ => None,
+        })
+        .collect();
+    // Each chunk arm closes after the br_table in order `0..chunk_count`, matching depth 0..k;
+    // the trailing call after `done` is the resume body itself.
+    let chunk_count = depths.iter().copied().max().expect("nonempty depths") as usize + 1;
+    let restore_funcs = chunk_funcs[..chunk_count].to_vec();
+    let site_owners = depths
+        .into_iter()
+        .map(|depth| restore_funcs[depth as usize])
+        .collect();
+    (restore_funcs, site_owners)
+}
+
+fn assert_chunk_restore_holes(wasm: &[u8], restore_funcs: &[u32], site_owners: &[u32]) {
+    for &func in restore_funcs {
+        let (has_trap, tables) = function_br_tables(wasm, func);
+        assert!(
+            has_trap,
+            "restore function {func} must have outer trap block"
+        );
+        assert_eq!(tables.len(), 1, "restore function {func} has one br_table");
+        let (entries, default, trap_depth) = &tables[0];
+        assert_eq!(
+            default, trap_depth,
+            "restore function {func} default must trap"
+        );
+        assert_eq!(entries.len(), site_owners.len());
+        for (site, (&target, &owner)) in entries.iter().zip(site_owners).enumerate() {
+            let is_live = target != *trap_depth;
+            assert_eq!(
+                is_live,
+                owner == func,
+                "restore {func} site {site} live={is_live} owner={owner}"
+            );
+        }
+    }
+}
+
+/// Chunked restore tables in `wide_restore(330)` keep trap defaults and exact per-site sparse
+/// trap holes for every out-of-chunk slot, and corrupting a saved site to an out-of-range index
+/// traps in both whole and split copies.
 #[test]
 fn restore_tables_keep_trap_defaults_sparse_holes_and_trap_on_invalid_saved_sites() {
     let wide = transform(&wide_restore(330), &TransformOptions::default()).expect("transform");
     assert!(
-        wide.stats.outlined_functions > 0,
-        "expected chunked restore functions"
+        wide.stats.outlined_functions > 1,
+        "expected multiple chunked restore functions"
     );
-    let mut checked_tables = 0usize;
-    let mut saw_sparse_hole_table = false;
-    let rewind_end =
-        wide.stats.resume_base + wide.stats.split_copies + wide.stats.outlined_functions;
-    for func in wide.stats.copy_base..rewind_end {
-        if !wide.stats.is_rewind_function(func) {
-            continue;
-        }
-        let (has_trap, tables) = function_br_tables(&wide.bytes, func);
-        if tables.is_empty() {
-            continue;
-        }
-        assert!(
-            has_trap,
-            "rewind function {func} must wrap restore in outer trap block"
-        );
-        for (entries, default, trap_depth) in tables {
-            assert_eq!(
-                default, trap_depth,
-                "rewind function {func} br_table default must trap"
-            );
-            let has_valid = entries.iter().any(|target| *target != trap_depth);
-            let has_hole = entries.contains(&trap_depth);
-            if has_valid && has_hole {
-                saw_sparse_hole_table = true;
-            }
-            checked_tables += 1;
-        }
-    }
-    assert!(checked_tables > 0);
+    // Input functions: 4 imports, $fork (4), $fork_small (5), $maybe_fork (6), _start (7).
+    // All 4 defined functions enter the closure; _start's split prologue sits at copy_base + 3.
+    let start_prologue = wide.stats.copy_base + 3;
+    let (prologue_trap, prologue_tables) = function_br_tables(&wide.bytes, start_prologue);
+    assert!(prologue_trap, "split prologue must have outer trap block");
+    assert_eq!(
+        prologue_tables.len(),
+        1,
+        "split prologue has one chunk dispatch table"
+    );
+    assert_eq!(
+        prologue_tables[0].1, prologue_tables[0].2,
+        "split prologue br_table default must trap"
+    );
+    let (restore_funcs, site_owners) = prologue_restore_owners(&wide.bytes, start_prologue);
     assert!(
-        saw_sparse_hole_table,
-        "expected sparse out-of-chunk trap holes in wide_restore(330)"
+        restore_funcs.len() >= 2,
+        "expected multiple chunked restore functions, got {}",
+        restore_funcs.len()
     );
+    assert_eq!(site_owners.len(), 330);
+    assert_chunk_restore_holes(&wide.bytes, &restore_funcs, &site_owners);
 
     let one_site = program(
         r#"(func (export "_start")

@@ -180,30 +180,36 @@ fn first_global_get(body: FunctionBody<'_>) -> Result<Option<u32>> {
     Ok(None)
 }
 
-fn mode_global_index(bytes: &[u8], imports: u32) -> Result<u32> {
-    let mut state_func = None;
-    let mut next = imports;
+fn find_state_func(bytes: &[u8]) -> Result<u32> {
     for payload in Parser::new(0).parse_all(bytes) {
-        match payload? {
-            Payload::ExportSection(exports) => {
-                if let Some(index) = exported_func_index(exports, wafflify::abi::STATE_EXPORT)? {
-                    state_func = Some(index);
-                }
-            }
-            Payload::CodeSectionEntry(body) => {
-                let index = next;
-                next += 1;
-                if Some(index) != state_func {
-                    continue;
-                }
-                if let Some(global_index) = first_global_get(body)? {
-                    return Ok(global_index);
-                }
-            }
-            _ => {}
+        let Payload::ExportSection(exports) = payload? else {
+            continue;
+        };
+        if let Some(index) = exported_func_index(exports, wafflify::abi::STATE_EXPORT)? {
+            return Ok(index);
         }
     }
-    Err("missing __wafflify_state global.get".into())
+    Err("missing __wafflify_state export".into())
+}
+
+fn find_state_body<'a>(bytes: &'a [u8], imports: u32, state_func: u32) -> Result<FunctionBody<'a>> {
+    let mut next = imports;
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Payload::CodeSectionEntry(body) = payload? else {
+            continue;
+        };
+        if next == state_func {
+            return Ok(body);
+        }
+        next += 1;
+    }
+    Err("missing __wafflify_state body".into())
+}
+
+fn mode_global_index(bytes: &[u8], imports: u32) -> Result<u32> {
+    let state_func = find_state_func(bytes)?;
+    let body = find_state_body(bytes, imports, state_func)?;
+    first_global_get(body)?.ok_or_else(|| "missing __wafflify_state global.get".into())
 }
 
 fn names(bytes: &[u8]) -> Result<BTreeMap<u32, &str>> {

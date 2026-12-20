@@ -1069,9 +1069,12 @@ fn outlined_work() -> Vec<u8> {
 }
 
 fn collect_branch_hints(
-    section: wasmparser::BranchHintSectionReader<'_>,
+    reader: wasmparser::CustomSectionReader<'_>,
     out: &mut Vec<(u32, u32, bool)>,
 ) {
+    let KnownCustom::BranchHints(section) = reader.as_known() else {
+        return;
+    };
     for function in section {
         let function = function.unwrap();
         let before = out.len();
@@ -1113,11 +1116,7 @@ fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
     for payload in Parser::new(0).parse_all(module) {
         match payload.unwrap() {
             Payload::CodeSectionEntry(body) => bodies.push(body),
-            Payload::CustomSection(reader) => {
-                if let KnownCustom::BranchHints(section) = reader.as_known() {
-                    collect_branch_hints(section, &mut raw);
-                }
-            }
+            Payload::CustomSection(reader) => collect_branch_hints(reader, &mut raw),
             _ => {}
         }
     }
