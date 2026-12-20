@@ -567,6 +567,8 @@ export class VfsKernelWorkerHost {
       {
         canSync: () => !this.disposed && this.initialized && this.ownedDisks().length > 0,
         isParked: () => this.storagePark?.parked === true,
+        hasPendingDiskWrites: () =>
+          this.ownedDisks().some(({ driver }) => driver.hasPendingWrites && !driver.awaitsRetry),
         hasUnsavedDisks: () => this.unsavedDisks().length > 0,
         syncAll: () => this.engine.syncAll(SyncCaller.KERNEL),
         retryCommits: () => this.retryCommits(),

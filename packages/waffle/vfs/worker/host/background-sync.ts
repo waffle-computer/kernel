@@ -38,6 +38,7 @@ const HOST_BACKGROUND_SYNC_CLOCK: BackgroundSyncClock = {
 interface BackgroundSyncHost {
   canSync(): boolean
   isParked(): boolean
+  hasPendingDiskWrites(): boolean
   hasUnsavedDisks(): boolean
   syncAll(): Promise<unknown>
   retryCommits(): Promise<void>
@@ -64,7 +65,7 @@ export class BackgroundSyncScheduler {
   private cancelTimer: (() => void) | undefined
   private armedWakeAt: number | undefined
   private timerGen = 0
-  private dirtyWhileParked = false
+  private attemptGen = 0
 
   constructor(
     private readonly host: BackgroundSyncHost,
@@ -77,7 +78,6 @@ export class BackgroundSyncScheduler {
   noteChange(): void {
     if (this.disposed || !this.host.canSync()) return
     if (this.host.isParked()) {
-      this.dirtyWhileParked = true
       this.cancelArmedTimer()
       this.clearWindow()
       return
@@ -95,27 +95,27 @@ export class BackgroundSyncScheduler {
     this.armNormal(now, target)
   }
 
-  /** Storage parked: drop pre-park timer and window while preserving changes noted after park. */
+  /** Storage parked: drop pre-park timer, window, and any superseded in-flight retry follow-up. */
   onParked(): void {
+    this.attemptGen++
     this.cancelArmedTimer()
     this.clearWindow()
   }
 
-  /** Storage reattached: schedule writes applied in memory while parked, or any pending retries. */
+  /** Storage reattached: schedule uncommitted disk writes from memory, or any pending retries. */
   onReattached(): void {
     if (this.disposed || !this.host.canSync() || this.host.isParked()) return
-    if (this.dirtyWhileParked) {
-      this.dirtyWhileParked = false
+    if (this.host.hasPendingDiskWrites()) {
       this.noteChange()
       return
     }
     this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
   }
 
-  /** Disposal: cancel any armed timer and discard pending window state. */
+  /** Disposal: cancel any armed timer and discard pending window and attempt state. */
   dispose(): void {
     this.disposed = true
-    this.dirtyWhileParked = false
+    this.attemptGen++
     this.cancelArmedTimer()
     this.clearWindow()
   }
@@ -149,7 +149,11 @@ export class BackgroundSyncScheduler {
     }
     // Consume the window before `syncAll` so changes arriving during the call start a fresh one.
     this.clearWindow()
-    const afterSync = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
+    const attempt = ++this.attemptGen
+    const afterSync = () => {
+      if (attempt !== this.attemptGen) return
+      this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
+    }
     void this.host.syncAll().then(afterSync, afterSync)
   }
 
@@ -173,8 +177,12 @@ export class BackgroundSyncScheduler {
     if (gen !== this.timerGen) return
     this.clearArmedTimerFields()
     if (this.disposed || this.host.isParked() || !this.host.hasUnsavedDisks()) return
+    const attempt = ++this.attemptGen
     const next = Math.min(COMMIT_RETRY_BACKOFF_FACTOR * delayMs, MAX_COMMIT_RETRY_MS)
-    const afterRetry = () => this.scheduleCommitRetry(next)
+    const afterRetry = () => {
+      if (attempt !== this.attemptGen) return
+      this.scheduleCommitRetry(next)
+    }
     void this.host.retryCommits().then(afterRetry, afterRetry)
   }
 

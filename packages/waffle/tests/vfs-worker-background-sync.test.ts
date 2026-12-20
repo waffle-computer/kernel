@@ -3,6 +3,8 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
+import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { SyncCaller } from "../vfs/engine-helpers.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
@@ -17,7 +19,8 @@ import {
 } from "../vfs/worker/host/background-sync.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
-import { catalogMountHarness } from "./fixtures/catalog-mount-harness.js"
+import { createBrowserWorkspacesApi } from "../workspaces.js"
+import { catalogMountHarness, diskMount } from "./fixtures/catalog-mount-harness.js"
 import { DrivenPage } from "./fixtures/driven-page.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -174,10 +177,16 @@ class ControllableDisk extends FaultingMemoryDisk {
   full = false
   refusals = 0
   publishes = 0
+  beforeFullRefusal: (() => Promise<void>) | undefined
   beforePublish: (() => Promise<void>) | undefined
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
     if (!this.full) return super.writeBatch(items)
+    const hook = this.beforeFullRefusal
+    if (hook) {
+      this.beforeFullRefusal = undefined
+      await hook()
+    }
     this.refusals++
     await super.writeBatch(items.slice(0, items.length >> 1))
     throw noRoom()
@@ -924,4 +933,202 @@ test("park clears pending timer and window cleanly and reattach resumes writes m
   const firedAtDispose = clock.firedCount
   await clock.advanceBy(IDLE_SETTLE_MS)
   expect(clock.firedCount).toBe(firedAtDispose)
+})
+
+test("buffered write on an already-gated volume during closeGates is scheduled after reattach", async () => {
+  withBrowserStorage()
+  const clock = new ControlledSyncClock()
+  let engine!: ObservingEngine
+  const engines: OpfsIoWorkerEngine[] = []
+  const releases: Array<() => void> = []
+  class GatedOpfsWorker extends TestOpfsWorker {
+    override postMessage(message: Parameters<TestOpfsWorker["postMessage"]>[0]): void {
+      super.postMessage(message)
+      if (this.engine && !engines.includes(this.engine)) engines.push(this.engine)
+    }
+  }
+  const Kernel = kernelWorkerClass({
+    host: {
+      backgroundSyncClock: clock,
+      createEngine: (tmpfsBudget) => {
+        engine = new ObservingEngine(clock, { tmpfsBudget })
+        return engine
+      },
+    },
+  })
+  const page = new DrivenPage()
+  const fs = new SharedFilesystem(
+    {
+      worker: () => new Kernel() as unknown as Worker,
+      opfsIo: () => new GatedOpfsWorker().asWorker(),
+      storage: "opfs",
+      name: "park-close-gates-a",
+      workspaceOwnership: { onBusy: "error", park: "hidden" },
+    },
+    undefined,
+    undefined,
+    false,
+    new PageLifecycle(page),
+  )
+  parkCleanup.push(async () => {
+    for (const release of releases) release()
+    await fs.dispose()
+  })
+  await fs.ready()
+  const enginesBeforeMount = engines.length
+  const secondWorkspace = await createBrowserWorkspacesApi().create({ name: "park-close-gates-b" })
+  await fs.mounts.mount(diskMount(secondWorkspace.id))
+  expect(engines.length).toBeGreaterThan(enginesBeforeMount)
+
+  await fs.writeFile("/a.txt", "before-park")
+  await fs.writeFile("/mnt/b.txt", "before-park-b")
+
+  // Pause volume B's park root publication so volume A is already gated while park.parked is false.
+  const entered = Promise.withResolvers<void>()
+  const releaseB = Promise.withResolvers<void>()
+  releases.push(releaseB.resolve)
+  const engineB = engines.at(-1)!
+  const originalHandle = engineB.handle.bind(engineB)
+  let holdNextPublish = true
+  engineB.handle = async (request) => {
+    if (holdNextPublish && request.kind === OpfsIoKind.PUBLISH_ROOT) {
+      holdNextPublish = false
+      entered.resolve()
+      await releaseB.promise
+    }
+    return originalHandle(request)
+  }
+
+  const root = await fs.root("/")
+  const fileA = await root.open("a.txt", { access: "readwrite" })
+  page.emit(PageSignal.Hidden)
+  await entered.promise
+  expect(fs.state.parked).not.toBe(true)
+
+  // Land a buffered write on already-gated volume A before closeGates finishes.
+  await fileA.write(enc.encode("during-close-gates"), { offset: 0n })
+  releaseB.resolve()
+  await waitForFsState(fs, (state) => state.parked === true)
+  expect(clock.pendingCount).toBe(0)
+
+  // Reattaching must schedule a normal background sync for volume A's uncommitted write.
+  page.emit(PageSignal.Visible)
+  await waitForFsState(fs, (state) => state.parked === false)
+  expect(clock.pendingCount).toBe(1)
+  expect(clock.scheduledDelays.at(-1)).toBe(BG_SYNC_DEBOUNCE_MS)
+
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  expect(engine.kernelSyncTimes.length).toBe(1)
+  expect(clock.pendingCount).toBe(0)
+
+  await fileA.close()
+  await root.close()
+})
+
+test("superseded in-flight retryCommits cannot arm a stale retry timer over a newer syncAll", async () => {
+  const diskA = new ControllableDisk()
+  const diskB = new ControllableDisk()
+  const { clock, engine, request } = await createWorkerHarness({
+    disks: new Map([
+      ["b", diskB],
+      ["a", diskA],
+    ]),
+    mounts: [
+      { at: "/", workspace: "b" },
+      { at: "/second", workspace: "a" },
+    ],
+  })
+
+  diskA.full = true
+  await request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/second/unsaved-a.txt",
+    bytes: enc.encode("disk-a"),
+  })
+
+  // Advance disk A backoff through 1s, 2s, 4s, 8s so the 16s retry is next (whose next is 30s).
+  await clock.advanceTo(BG_SYNC_DEBOUNCE_MS)
+  for (const step of [FIRST_COMMIT_RETRY_MS, 2_000, 4_000, 8_000]) {
+    await clock.advanceBy(step)
+  }
+  expect(clock.scheduledDelays.at(-1)).toBe(16_000)
+
+  const retryEntered = Promise.withResolvers<void>()
+  const releaseRetry = Promise.withResolvers<void>()
+  const syncEntered = Promise.withResolvers<void>()
+  const releaseSync = Promise.withResolvers<void>()
+  const retry2Entered = Promise.withResolvers<void>()
+  const releaseRetry2 = Promise.withResolvers<void>()
+  const sync2Entered = Promise.withResolvers<void>()
+  const releaseSync2 = Promise.withResolvers<void>()
+  try {
+    // Hold the 16s retryCommits() in flight on disk A.
+    diskA.beforeFullRefusal = async () => {
+      retryEntered.resolve()
+      await releaseRetry.promise
+    }
+    await clock.advanceBy(16_000)
+    await retryEntered.promise
+
+    // While retryCommits() is in flight, write to disk B and start a newer syncAll() held on disk B.
+    diskB.beforePublish = async () => {
+      syncEntered.resolve()
+      await releaseSync.promise
+    }
+    await request({
+      type: KernelRequestType.WRITE_FILE,
+      path: "/b.txt",
+      bytes: enc.encode("disk-b"),
+    })
+    await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+    await syncEntered.promise
+    expect(engine.kernelSyncTimes.length).toBe(2)
+
+    // Settling the superseded retryCommits() must NOT arm a stale 30s timer while syncAll() runs.
+    releaseRetry.resolve()
+    await settleAsyncWork()
+    expect(clock.pendingCount).toBe(0)
+
+    // Case 1: disk A is still full when syncAll() finishes -> arms a clean 1,000 ms retry (not 30s).
+    releaseSync.resolve()
+    await settleAsyncWork()
+    expect(clock.pendingCount).toBe(1)
+    expect(clock.scheduledDelays.at(-1)).toBe(FIRST_COMMIT_RETRY_MS)
+
+    // Case 2: repeat with disk A recovering during syncAll() -> zero dangling retry timer.
+    diskA.beforeFullRefusal = async () => {
+      retry2Entered.resolve()
+      await releaseRetry2.promise
+    }
+    await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
+    await retry2Entered.promise
+
+    diskB.beforePublish = async () => {
+      sync2Entered.resolve()
+      await releaseSync2.promise
+    }
+    await request({
+      type: KernelRequestType.WRITE_FILE,
+      path: "/b2.txt",
+      bytes: enc.encode("disk-b2"),
+    })
+    await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+    await sync2Entered.promise
+
+    // Superseded retry fails while newer syncAll is in flight; disk A recovers before syncAll finishes.
+    releaseRetry2.resolve()
+    await settleAsyncWork()
+    expect(clock.pendingCount).toBe(0)
+
+    diskA.full = false
+    releaseSync2.resolve()
+    await settleAsyncWork()
+    expect(clock.pendingCount).toBe(0)
+    expect(dec.decode(await readRecovered(diskA.cloneAfterCrash(), "unsaved-a.txt"))).toBe("disk-a")
+  } finally {
+    releaseRetry.resolve()
+    releaseSync.resolve()
+    releaseRetry2.resolve()
+    releaseSync2.resolve()
+  }
 })
