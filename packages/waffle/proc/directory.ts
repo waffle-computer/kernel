@@ -65,6 +65,10 @@ import {
   waitedCpuTime,
 } from "./directory/cpu-time.js"
 import {
+  reclaimSettledPendingDiagnostic,
+  settlePendingDiagnostic,
+} from "./directory/diagnostic-pool.js"
+import {
   checkDirectoryJobAdmission,
   refuseClosingDirectoryJob,
   settleDirectoryJobLifetimes,
@@ -205,6 +209,7 @@ import {
   atomicsLoad,
   atomicsStore,
   BigIntConstructor,
+  NumberConstructor,
   typedArraySubarray,
   MapConstructor,
   mapGet,
@@ -217,8 +222,15 @@ import { ArbiterState, readArbiter } from "./directory/arbiter.js"
 import { NodeKinds } from "../core/node-kinds.js"
 
 function helpProcessCollection(directory: SharedArrayBuffer, slot: number, token: bigint): void {
-  if ((token & 0xffffffffn) === RowPhase.RETIRING)
-    finishCollection(directory, slot, Number(token >> 32n))
+  const phase = token & 0xffffffffn
+  const pid = NumberConstructor(token >> 32n)
+  if (phase === RowPhase.RETIRING) {
+    finishCollection(directory, slot, pid)
+    return
+  }
+  if (phase === RowPhase.COLLECTED) {
+    freeReturnedProcess(directory, row(directory, slot), pid)
+  }
 }
 function allocate(
   directory: SharedArrayBuffer,
@@ -940,6 +952,9 @@ export function confirmDirectoryProcessWithPolicy(
   if (state.pid === state.jobLeaderPid) claimOutcome(state.jobOutcome, outcome)
   const raw = row(handle.directory, handle.slot)
   sealDirectorySignals(raw, handle.pid)
+  if (outcome.kind === ProcessExitKind.START_FAILED) {
+    settlePendingDiagnostic(handle.directory, raw, handle.pid, true)
+  }
   const autoReap =
     options?.autoReap &&
     outcome.kind !== ProcessExitKind.START_FAILED &&
@@ -968,6 +983,18 @@ export function confirmDirectoryProcessWithPolicy(
 }
 export function confirmDirectoryProcess(handle: DirectoryHandle): void {
   confirmDirectoryProcessWithPolicy(handle)
+}
+/** Settle a failed-start producer's still-pending startup diagnostic to completed-empty. */
+export function settlePendingDirectoryDiagnostic(handle: DirectoryHandle): boolean {
+  return settlePendingDiagnostic(handle.directory, row(handle.directory, handle.slot), handle.pid)
+}
+/** Reclaim settled/pending diagnostic pool slots once a producer's physical exit is proven. */
+export function reclaimSettledDirectoryDiagnostic(handle: DirectoryHandle): boolean {
+  return reclaimSettledPendingDiagnostic(
+    handle.directory,
+    row(handle.directory, handle.slot),
+    handle.pid,
+  )
 }
 /**
  * Releasing the last pending job unit can let `collectDirectoryJob` retire this row before
@@ -1047,7 +1074,7 @@ function finishCollectionStep(
     ) {
       atomicsAdd(directoryLiveTypedThreads(directory), 0, -1)
     }
-    freeReturnedProcess(raw, pid)
+    freeReturnedProcess(directory, raw, pid)
     if (!deferWake) wakeDirectory(directory)
     return
   }
@@ -1318,7 +1345,7 @@ function finishDirectoryJob(directory: SharedArrayBuffer, slot: number, job: num
     ) {
       atomicsAdd(directoryLiveTypedThreads(directory), 0, -1)
     }
-    freeReturnedProcess(raw, pid)
+    freeReturnedProcess(directory, raw, pid)
   })
   atomicsCompareExchange(group, 0, retiring, ROW_FREE)
   wakeDirectory(directory)

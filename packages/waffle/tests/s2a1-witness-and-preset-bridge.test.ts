@@ -33,7 +33,6 @@ import {
 import { PipeController, type PipeReservation } from "../proc/pipes.js"
 import { PipePublicationRegistry } from "../proc/pipe/registry.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.js"
 import type { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import { TtyController } from "../proc/tty/controller.js"
@@ -47,9 +46,7 @@ import {
   workerProcessState,
 } from "../proc/worker-client.js"
 import { guestRequest } from "./owner-page-helpers.js"
-import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
-
-const STAMP_WITNESS = 86 + START_DIAGNOSTIC_WORDS
+import { HEADER_BYTES, PROCESS_WORDS, STAMP_WITNESS } from "../proc/directory/admission.js"
 
 const minimalWasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
 

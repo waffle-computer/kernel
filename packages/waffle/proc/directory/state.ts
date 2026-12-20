@@ -28,6 +28,8 @@ import {
   JOB_WORDS,
   ProcessRow,
   JobRow,
+  OUTCOME_TAG_MASK,
+  OutcomeTag,
   RowPhase,
   ROW_FREE,
   JobLifetimeWord,
@@ -36,6 +38,7 @@ import {
   SIGNAL_STATE_WORDS,
   phaseToken,
   directoryCapacity,
+  directoryDiagnosticPoolOffsets,
   directoryRow as row,
   wakeDirectory,
   directoryBytes,
@@ -47,8 +50,8 @@ import {
   type DirectoryStampUnit,
   ProcessKindWord,
 } from "./admission.js"
+import { reclaimDiagnosticPoolSlots } from "./diagnostic-pool.js"
 import { OutcomeCell, readOutcome } from "../outcome.js"
-import { START_DIAGNOSTIC_WORDS } from "../start-diagnostic.ts"
 import {
   JobLifetime,
   ProcessExitKind,
@@ -400,8 +403,9 @@ export function directoryState(handle: DirectoryHandle, slot = handle.slot) {
         typedArraySubarray(raw, ProcessRow.OUTCOME, ProcessRow.OUTCOME + 1),
         pid,
         validity(raw, pid),
-        liveCells(raw, pid, ProcessRow.DIAGNOSTIC, START_DIAGNOSTIC_WORDS),
+        liveCells(raw, pid, ProcessRow.DIAGNOSTIC_SLOT),
         arbiter,
+        directoryDiagnosticPoolOffsets(handle.directory),
       ),
       arbiter,
       signalState: liveCells(raw, pid, ProcessRow.SIGNAL_STATE, SIGNAL_STATE_WORDS),
@@ -783,9 +787,21 @@ export function directoryObservationLocation(handle: DirectoryHandle): {
   }
 }
 
-export function freeReturnedProcess(raw: BigInt64Array, pid: number): void {
+export function freeReturnedProcess(
+  directory: SharedArrayBuffer,
+  raw: BigInt64Array,
+  pid: number,
+): void {
+  const collected = phaseToken(pid, RowPhase.COLLECTED)
   if (atomicsLoad(raw, ProcessRow.NATIVE_RETURN) !== packedControl(pid, 1)) return
-  atomicsCompareExchange(raw, 0, phaseToken(pid, RowPhase.COLLECTED), ROW_FREE)
+  if (atomicsLoad(raw, 0) !== collected) return
+  if (
+    (atomicsLoad(raw, ProcessRow.OUTCOME) & OUTCOME_TAG_MASK) === OutcomeTag.START_FAILED &&
+    atomicsLoad(raw, 0) === collected
+  ) {
+    reclaimDiagnosticPoolSlots(directory, pid)
+  }
+  atomicsCompareExchange(raw, 0, collected, ROW_FREE)
 }
 
 /** Called only after the stable observation token has expired. */
@@ -798,7 +814,7 @@ export function returnDirectoryProcess(handle: DirectoryHandle): void {
     packedControl(handle.pid, 0),
     packedControl(handle.pid, 1),
   )
-  freeReturnedProcess(raw, handle.pid)
+  freeReturnedProcess(handle.directory, raw, handle.pid)
   wakeDirectory(handle.directory)
 }
 

@@ -75,6 +75,8 @@ import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
   directoryReaperPid,
+  reclaimSettledDirectoryDiagnostic,
+  settlePendingDirectoryDiagnostic,
   commitDirectoryAdmission,
   isCollectedProcess,
 } from "../../proc/directory.js"
@@ -1141,6 +1143,8 @@ export class ProcessImages {
     child.acknowledged = alone
     // The terminal claim comes first; resources retire after it.
     reportImageExit(context, data, entered)
+    if (!entered && data.type === WorkerMessageType.ERROR)
+      settlePendingDirectoryDiagnostic(child.transport)
     this.disposeNotifications(child)
     this.disposeNetwork(child)
     if (alone) child.reaped = this.options.filesystem.reap(filesystem)
@@ -1184,8 +1188,10 @@ export class ProcessImages {
       throw error
     }
     // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
-    if (status !== 0) context.startFailed(event.error ?? new Error(event.message))
-    else
+    if (status !== 0) {
+      context.startFailed(event.error ?? new Error(event.message))
+      settlePendingDirectoryDiagnostic(child.transport)
+    } else
       context.fail(
         new Error(event.message),
         child.threadPark?.permitted ? MAIN_THREAD_ID : undefined,
@@ -1453,6 +1459,7 @@ export class ProcessImages {
       const errors: unknown[] = []
       if (child.replacing) await settleStop(() => this.stopAcceptedAdapter(child), errors)
       await settleStop(() => this.stopNativeResources(child), errors)
+      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
       if (errors.length) {
         // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
         child.group?.failed()
@@ -1469,6 +1476,7 @@ export class ProcessImages {
       if (exit) child.execExit = exit.promise
       const proof = (proven: boolean) => {
         if (proven && ownerImage !== undefined) this.host.notifyExecutionStopped(ownerImage)
+        if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
         exit?.resolve(proven)
       }
       // An unproven group stop leaves an exec to the Worker's own exit proof.
@@ -1478,7 +1486,7 @@ export class ProcessImages {
       if (child.group) child.group.stopped(() => proof(true), proveByExit)
       else if (exit) void child.workerImage!.exitProof().then(exit.resolve)
       if (ownerImage !== undefined) this.host.processOwnerImageStopSettled(ownerImage)
-      const unmapped = this.settleUnmapping(child)
+      const unmapped = this.settleUnmapping(child, replacing)
       if (unmapped) this.unproven.retain(child, unmapped)
       if (this.children.get(child.context.pid) === child) this.children.delete(child.context.pid)
       // Its accepted bytes stay with the root; its unused credit returns to other writers.
@@ -1493,6 +1501,7 @@ export class ProcessImages {
     if (!replacing && !child.replacing) this.host.signalStop(child.context.pid)
     const fence = replacing ? this.imageFence(child) : this.host.quiesceProcess(child.context.pid)
     child.stopping = (fence ? fence.then(stop) : stop()).catch((error) => {
+      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
       this.host.failObservation(child.context.pid, error)
       child.group?.failed()
       child.workerImage?.stopFailed([error])
@@ -1502,7 +1511,7 @@ export class ProcessImages {
     this.#imageStops.set(child.context.pid, child.stopping)
     return child.stopping
   }
-  private settleUnmapping(child: MainImage): Promise<void> | undefined {
+  private settleUnmapping(child: MainImage, replacing = false): Promise<void> | undefined {
     const directory = child.identity.directory
     const token = child.directoryToken
     const ownerImage = child.ownerImage
@@ -1521,15 +1530,18 @@ export class ProcessImages {
       settleTicket?.(proven)
       this.#directories.stopped(directory, token, proven)
       this.#lifetimes.workerStopped(child.transport.lifetime, proven)
+      if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
       this.detachAttachments(child, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
     }
     if (child.group || !detached) {
       // A group member's stop is no exit proof for SAB unmapping: its Worker may still map lanes.
       // When the platform still provides a trusted Worker close observer (e.g. Bun without WebLocks),
-      // forward positive execution stop to the process owner once the observer confirms exit.
-      if (child.group && detached && ownerImage !== undefined) {
+      // forward positive execution stop and reclaim settled diagnostics once exit is confirmed.
+      if (child.group && detached) {
         detached.observer.whenExited((proven) => {
-          if (proven) this.host.notifyExecutionStopped(ownerImage)
+          if (!proven) return
+          if (ownerImage !== undefined) this.host.notifyExecutionStopped(ownerImage)
+          if (!replacing) reclaimSettledDirectoryDiagnostic(child.transport)
         })
       }
       settle(!child.group)

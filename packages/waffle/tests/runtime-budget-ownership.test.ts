@@ -1752,8 +1752,9 @@ test("a command root whose admission fails returns its private lane", () => {
   runScript(`
     import assert from "node:assert/strict";
     const {SharedMemoryLedger,declareSharedMemoryPlatform,bytes}=await import(${url("../memory/reservations.ts")});
+    const {directoryBytes}=await import(${url("../proc/directory/admission.ts")});
     // Room for a lane, not for the root's process directory.
-    const platform=declareSharedMemoryPlatform({kind:"bounded",budgetBytes:bytes(9_800_000),counts:{fixedBuffer:true,sharedMemory:true,privateMemory:true}});
+    const platform=declareSharedMemoryPlatform({kind:"bounded",budgetBytes:bytes(directoryBytes(1024)),counts:{fixedBuffer:true,sharedMemory:true,privateMemory:true}});
     globalThis[Symbol.for("waffle.shared-memory.ledger")]=new SharedMemoryLedger(platform,undefined,()=>({register(){}}));
     const {createRuntime}=await import(${url("../runtime.ts")});
     const runtime=createRuntime({sharedMemory:platform});
