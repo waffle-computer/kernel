@@ -79,49 +79,61 @@ function installMockGpu(options: GpuMockOptions = {}): GpuMockState {
 
 type FakeWorkerMode = "increment" | "skip-write" | "error" | "throw-on-construct"
 
-function installFakeWorker(mode: FakeWorkerMode): ProbeWorkerRecord[] {
-  const records: ProbeWorkerRecord[] = []
+class FakeProbeWorker {
+  onmessage: ((event: MessageEvent<unknown>) => void) | null = null
+  onerror: ((event: Event) => void) | null = null
+  onmessageerror: ((event: MessageEvent<unknown>) => void) | null = null
+  private readonly mode: FakeWorkerMode
+  private readonly record: ProbeWorkerRecord
 
-  class FakeProbeWorker {
-    onmessage: ((event: MessageEvent<unknown>) => void) | null = null
-    onerror: ((event: Event) => void) | null = null
-    onmessageerror: ((event: MessageEvent<unknown>) => void) | null = null
-    private readonly record: ProbeWorkerRecord
-
-    constructor(scriptUrl: string | URL, workerOptions?: WorkerOptions) {
-      if (mode === "throw-on-construct") {
-        throw new Error("workers disabled")
-      }
-      this.record = {
-        url: String(scriptUrl),
-        options: workerOptions,
-        posted: [],
-        terminated: 0,
-      }
-      records.push(this.record)
+  constructor(
+    mode: FakeWorkerMode,
+    records: ProbeWorkerRecord[],
+    scriptUrl: string | URL,
+    workerOptions?: WorkerOptions,
+  ) {
+    if (mode === "throw-on-construct") {
+      throw new Error("workers disabled")
     }
-
-    postMessage(data: unknown): void {
-      this.record.posted.push(data)
-      queueMicrotask(() => {
-        if (mode === "error") {
-          const event = new Event("error", { cancelable: true })
-          this.onerror?.(event)
-          return
-        }
-        if (mode === "increment" && data instanceof Int32Array) {
-          Atomics.add(data, 0, 1)
-        }
-        this.onmessage?.(new MessageEvent("message", { data: true }))
-      })
+    this.mode = mode
+    this.record = {
+      url: String(scriptUrl),
+      options: workerOptions,
+      posted: [],
+      terminated: 0,
     }
-
-    terminate(): void {
-      this.record.terminated += 1
-    }
+    records.push(this.record)
   }
 
-  swapGlobalWorker(FakeProbeWorker)
+  postMessage(data: unknown): void {
+    this.record.posted.push(data)
+    queueMicrotask(() => this.deliver(data))
+  }
+
+  private deliver(data: unknown): void {
+    if (this.mode === "error") {
+      this.onerror?.(new Event("error", { cancelable: true }))
+      return
+    }
+    if (this.mode === "increment" && data instanceof Int32Array) {
+      Atomics.add(data, 0, 1)
+    }
+    this.onmessage?.(new MessageEvent("message", { data: true }))
+  }
+
+  terminate(): void {
+    this.record.terminated += 1
+  }
+}
+
+function installFakeWorker(mode: FakeWorkerMode): ProbeWorkerRecord[] {
+  const records: ProbeWorkerRecord[] = []
+  class BoundProbeWorker extends FakeProbeWorker {
+    constructor(scriptUrl: string | URL, workerOptions?: WorkerOptions) {
+      super(mode, records, scriptUrl, workerOptions)
+    }
+  }
+  swapGlobalWorker(BoundProbeWorker)
   return records
 }
 
