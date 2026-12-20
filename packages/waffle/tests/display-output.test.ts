@@ -330,3 +330,254 @@ test("service loss revokes the idle and decided outputs once before their servic
   expect(drained).toBe(2)
   expect(claims).toBe(0)
 })
+
+function connectedDestination() {
+  const lifetime = new AbortController()
+  const frames = new Map<number, () => void>()
+  let frame = 0
+  let consumed = 0
+  let installed = 0
+  const canvases: {
+    width: number
+    height: number
+    ownerDocument: unknown
+    parentElement: unknown
+    removed: boolean
+    remove(): void
+    getContext(): { transferFromImageBitmap(): void }
+  }[] = []
+  const view = {
+    requestAnimationFrame(run: () => void) {
+      frames.set(++frame, run)
+      return frame
+    },
+    cancelAnimationFrame(id: number) {
+      frames.delete(id)
+    },
+  }
+  const doc = {
+    defaultView: view,
+    createElement: () => {
+      const canvas = {
+        width: 0,
+        height: 0,
+        ownerDocument: doc,
+        parentElement: null as unknown,
+        removed: false,
+        remove() {
+          canvas.parentElement = null
+          canvas.removed = true
+        },
+        getContext: () => ({
+          transferFromImageBitmap: () => {
+            consumed++
+          },
+        }),
+      }
+      canvases.push(canvas)
+      return canvas
+    },
+  }
+  Object.assign(view, { document: doc })
+  const makeHost = () => {
+    const host = {
+      isConnected: true,
+      ownerDocument: doc,
+      append(child: { parentElement: unknown; removed: boolean }) {
+        child.parentElement = host
+        child.removed = false
+      },
+    }
+    return host
+  }
+  const host = makeHost()
+  const targetFor = (targetHost = host): ShmTarget => ({
+    host: targetHost as unknown as HTMLElement,
+    signal: lifetime.signal,
+    current: () => true,
+    installed: () => {
+      installed++
+    },
+  })
+  return {
+    doc,
+    host,
+    makeHost,
+    target: targetFor(host),
+    targetFor,
+    lifetime,
+    frames,
+    canvases,
+    result: () => [consumed, installed],
+  }
+}
+
+test("stationary same-sink present installs immediately while cold, attach, and host moves wait for rAF", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const a = connectedDestination()
+  const layers = [{ image: o.root, x: 0, y: 0 }]
+
+  // Cold present waits for rAF.
+  const cold = o.present(a.target, layers)
+  const coldClose = e.ready(2)
+  expect(a.frames.size).toBe(1)
+  expect(a.result()).toEqual([0, 0])
+  a.frames.get(1)!()
+  expect(a.result()).toEqual([1, 1])
+  expect(coldClose()).toBe(0)
+  expect(a.canvases).toHaveLength(1)
+  expect(a.canvases[0]!.parentElement).toBe(a.host)
+  e.done(2)
+  await cold
+
+  // Stationary repaint onto the already-connected same-document sink installs immediately without rAF.
+  const repaint = o.present(a.target, layers)
+  const repaintClose = e.ready(3)
+  expect(a.frames.size).toBe(1)
+  expect(a.result()).toEqual([2, 2])
+  expect(repaintClose()).toBe(0)
+  expect(a.canvases).toHaveLength(1)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: true })
+  await expect(o.createImage()).rejects.toThrow("awaiting settlement")
+  e.done(3)
+  await repaint
+
+  // Explicit attach onto the same connected host still waits for rAF.
+  const reattach = o.attach(a.target)
+  e.ready(4)
+  expect(a.frames.size).toBe(2)
+  expect(a.result()).toEqual([2, 2])
+  a.frames.get(2)!()
+  expect(a.result()).toEqual([3, 3])
+  e.done(4)
+  await reattach
+
+  // Present onto a different host in the same document waits for rAF.
+  const secondHost = a.makeHost()
+  const moveHost = o.present(a.targetFor(secondHost), layers)
+  e.ready(5)
+  expect(a.frames.size).toBe(3)
+  expect(a.result()).toEqual([3, 3])
+  a.frames.get(3)!()
+  expect(a.result()).toEqual([4, 4])
+  expect(a.canvases).toHaveLength(2)
+  expect(a.canvases[0]!.removed).toBe(true)
+  expect(a.canvases[1]!.parentElement).toBe(secondHost)
+  e.done(5)
+  await moveHost
+
+  // Present onto another document waits for destination rAF.
+  const b = connectedDestination()
+  const moveDoc = o.present(b.target, layers)
+  e.ready(6)
+  expect(b.frames.size).toBe(1)
+  expect(b.result()).toEqual([0, 0])
+  b.frames.get(1)!()
+  expect(b.result()).toEqual([1, 1])
+  expect(a.canvases[1]!.removed).toBe(true)
+  e.done(6)
+  await moveDoc
+
+  const drain = o.dispose()
+  e.done(7)
+  await drain
+  expect(e.used()).toBe(0)
+})
+
+test("stationary present handles abort, refusal, validation-time retirement, and throwing installed", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = connectedDestination()
+  const layers = [{ image: o.root, x: 0, y: 0 }]
+
+  const cold = o.present(d.target, layers)
+  e.ready(2)
+  d.frames.get(1)!()
+  e.done(2)
+  await cold
+  const sink = d.canvases[0]!
+
+  // Abort before ready arrives closes the image and leaves the existing sink intact.
+  const aborted = new AbortController()
+  const cancelled = o.present({ ...d.target, signal: aborted.signal }, layers)
+  aborted.abort()
+  const abortClose = e.ready(3)
+  expect(abortClose()).toBe(1)
+  expect(d.result()).toEqual([1, 1])
+  expect(sink.parentElement).toBe(d.host)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(3)
+  await expect(cancelled).rejects.toThrow("destination")
+
+  // Refused current() rolls back without touching the existing sink and keeps the output usable.
+  const refused = o.present({ ...d.target, current: () => false }, layers)
+  const refuseClose = e.ready(4)
+  expect(refuseClose()).toBe(1)
+  expect(d.result()).toEqual([1, 1])
+  expect(sink.parentElement).toBe(d.host)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(4)
+  await expect(refused).rejects.toThrow("Stale")
+  expect(o.retired.aborted).toBe(false)
+
+  // Valid stationary present succeeds immediately right after the refusal.
+  const recovered = o.present(d.target, layers)
+  const recoverClose = e.ready(5)
+  expect(recoverClose()).toBe(0)
+  expect(d.result()).toEqual([2, 2])
+  e.done(5)
+  await recovered
+
+  // Disposal triggered inside current() rejects the proposal, closes the image, and drains quota.
+  const retiring = o.present(
+    {
+      ...d.target,
+      current() {
+        void o.dispose()
+        return true
+      },
+    },
+    layers,
+  )
+  const retireClose = e.ready(6)
+  expect(retireClose()).toBe(1)
+  expect(d.result()).toEqual([2, 2])
+  expect(sink.removed).toBe(true)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(6)
+  await expect(retiring).rejects.toThrow("retired")
+  expect(e.sent.at(-1)?.command.op).toBe(OutputOp.close)
+  e.done(7)
+  await o.dispose()
+  expect(e.used()).toBe(0)
+
+  // Throwing installed() on a stationary repaint retires the output cleanly.
+  const e2 = endpoint()
+  const o2 = await e2.opening
+  const d2 = connectedDestination()
+  const l2 = [{ image: o2.root, x: 0, y: 0 }]
+  const c2 = o2.present(d2.target, l2)
+  e2.ready(2)
+  d2.frames.get(1)!()
+  e2.done(2)
+  await c2
+  const broken = o2.present(
+    {
+      ...d2.target,
+      installed() {
+        throw new Error("install failure")
+      },
+    },
+    l2,
+  )
+  e2.ready(3)
+  expect(o2.retired.aborted).toBe(true)
+  expect(d2.canvases[0]!.removed).toBe(true)
+  e2.done(3)
+  await expect(broken).rejects.toThrow("retired")
+  expect(e2.sent.at(-1)?.command.op).toBe(OutputOp.close)
+  e2.done(4)
+  await o2.dispose()
+  expect(e2.used()).toBe(0)
+})

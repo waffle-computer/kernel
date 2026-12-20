@@ -22,6 +22,7 @@ interface OutputPort {
 }
 interface Pending {
   readonly ticket: number
+  readonly op: OutputCommand["op"]
   readonly resolve: () => void
   readonly reject: (error: Error) => void
   readonly target?: ShmTarget
@@ -192,6 +193,7 @@ class OutputOwner {
     const ticket = ++this.#ticket
     this.#pending = {
       ticket,
+      op: command.op,
       target,
       resolve,
       reject,
@@ -260,6 +262,14 @@ class OutputOwner {
     if (pending.error) pending.reject(pending.error)
     else pending.resolve()
   }
+  #isStationaryRepaint(pending: Pending, host: HTMLElement, doc: Document): boolean {
+    return (
+      pending.op === OutputOp.present &&
+      this.#sink !== undefined &&
+      this.#sink.parentElement === host &&
+      this.#sink.ownerDocument === doc
+    )
+  }
   #schedule(pending: Pending, target: ShmTarget, image: ImageBitmap) {
     const { host, signal } = target
     const doc = host.ownerDocument
@@ -274,6 +284,10 @@ class OutputOwner {
     ) {
       image.close()
       this.#decide(pending, new Error("Invalid output destination"))
+      return
+    }
+    if (this.#isStationaryRepaint(pending, host, doc)) {
+      this.#install(pending, target, image, doc)
       return
     }
     const abort = () => {
