@@ -1,6 +1,6 @@
 import { PRESSURE_SAVE_BLOCKS } from "../../diskfs/commit/write-pressure.js"
 import type { AcceptedWritePressure } from "../../shared/engine-sync.js"
-import type { CommitReceipt } from "../../types.js"
+import type { CommitReceipt, SyncResult } from "../../types.js"
 
 /** Idle quiet window before an automatic background sync runs. */
 export const BG_SYNC_DEBOUNCE_MS = 40
@@ -52,7 +52,7 @@ interface BackgroundSyncHost<D extends BackgroundSyncDriver> {
   isParked(): boolean
   isOwnedDriver(driver: D): boolean
   ownedDrivers(): readonly D[]
-  syncDriver(driver: D): Promise<unknown>
+  syncDriver(driver: D): Promise<SyncResult | undefined>
   syncPressureEpoch(
     driver: D,
     targetEpoch: Promise<CommitReceipt>,
@@ -350,7 +350,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     state.inFlightAuto = true
     const attempt = ++state.attemptGen
     void this.host.syncDriver(driver).then(
-      () => this.onAutoSyncFinished(driver, state, attempt, true, kind, false),
+      (result) => this.onAutoSyncFinished(driver, state, attempt, true, kind, result === undefined),
       () => this.onAutoSyncFinished(driver, state, attempt, false, kind, false),
     )
   }
@@ -398,23 +398,33 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
       return
     }
     if (!succeeded || driver.awaitsRetry) {
-      this.handleFailedAutoSync(driver, state, kind)
+      this.handleFailedAutoSync(driver, state, kind, skipped)
       return
     }
     this.handleSucceededAutoSync(driver, state, skipped)
   }
 
-  private handleFailedAutoSync(driver: D, state: DriverSyncState, kind: AutoSyncKind): void {
+  private handleFailedAutoSync(
+    driver: D,
+    state: DriverSyncState,
+    kind: AutoSyncKind,
+    skipped: boolean,
+  ): void {
     state.pendingPressureEpoch = undefined
     if (driver.awaitsRetry) {
-      const nextDelay =
-        kind === AutoSyncKind.RETRY
-          ? Math.min(COMMIT_RETRY_BACKOFF_FACTOR * state.retryDelayMs, MAX_COMMIT_RETRY_MS)
-          : FIRST_COMMIT_RETRY_MS
+      const nextDelay = this.nextRetryDelayMs(state, kind, skipped)
       state.retryDelayMs = nextDelay
       if (state.firstDirtyAt === undefined) state.retryAt = this.clock.now() + nextDelay
     }
     this.dispatchDueOrReconcile(driver, state)
+  }
+
+  private nextRetryDelayMs(state: DriverSyncState, kind: AutoSyncKind, skipped: boolean): number {
+    if (skipped) return state.retryDelayMs
+    if (kind === AutoSyncKind.RETRY) {
+      return Math.min(COMMIT_RETRY_BACKOFF_FACTOR * state.retryDelayMs, MAX_COMMIT_RETRY_MS)
+    }
+    return FIRST_COMMIT_RETRY_MS
   }
 
   private handleSucceededAutoSync(driver: D, state: DriverSyncState, skipped: boolean): void {

@@ -205,6 +205,7 @@ const SyncStepKind = {
   DONE: "done",
   JOIN: "join",
   WAIT: "wait",
+  SKIP: "skip",
 } as const
 
 type SyncStep =
@@ -215,12 +216,14 @@ type SyncStep =
       readonly barrier: CommitBarrier
       readonly target: Epoch
     }
+  | { readonly kind: typeof SyncStepKind.SKIP }
 
 export interface DiskfsSyncHost {
   readonly readOnlyDriver: boolean
   readonly working: () => Epoch
   readonly barrier: () => CommitBarrier | undefined
   readonly dirty: () => boolean
+  readonly isHolding: () => boolean
   readonly faultRollbackPending: () => boolean
   assertSyncable(): void
   durableReceipt(): CommitReceipt
@@ -245,11 +248,39 @@ export async function runDiskfsSync(
   }
   if (!writeWatermark) host.assertSyncable()
   if (host.readOnlyDriver) return host.durableReceipt()
-  let target: Epoch | undefined = writeWatermark && host.working()
+  const receipt = await runSyncLoop(host, writeWatermark && host.working(), false)
+  return receipt ?? host.durableReceipt()
+}
+
+/**
+ * Best-effort whole-volume sync for background kernel callers. Skips starting a commit while the
+ * disk gate is holding (e.g. during or after storage park) so queued wakes never wedge the commit
+ * chain at a closed gate; leaves dirty state intact for reattach.
+ */
+export async function runDiskfsBackgroundSync(
+  host: DiskfsSyncHost,
+): Promise<CommitReceipt | undefined> {
+  host.assertSyncable()
+  if (host.isHolding()) return undefined
+  if (host.readOnlyDriver) return host.durableReceipt()
+  return runSyncLoop(host, undefined, true)
+}
+
+async function runSyncLoop(
+  host: DiskfsSyncHost,
+  initialTarget: Epoch | undefined,
+  skipIfHolding: boolean,
+): Promise<CommitReceipt | undefined> {
+  let target = initialTarget
   for (;;) {
+    if (skipIfHolding) {
+      host.assertSyncable()
+      if (host.isHolding()) return undefined
+    }
     const pending = target
-    const turn = host.runSerializedCommit(() => executeSyncStep(host, pending))
+    const turn = host.runSerializedCommit(() => executeSyncStep(host, pending, skipIfHolding))
     const step = await unlessEpochRetired(turn, pending)
+    if (step.kind === SyncStepKind.SKIP) return undefined
     if (step.kind === SyncStepKind.DONE) return step.receipt
     if (step.kind === SyncStepKind.JOIN) return awaitEpochOutcome(host, step.epoch.outcome)
     target = step.target
@@ -267,11 +298,13 @@ function unlessEpochRetired(turn: Promise<SyncStep>, target: Epoch | undefined):
 async function executeSyncStep(
   host: DiskfsSyncHost,
   pending: Epoch | undefined,
+  skipIfHolding: boolean,
 ): Promise<SyncStep> {
   const working = host.working()
   if (pending && pending !== working) return { kind: SyncStepKind.JOIN, epoch: pending }
   // A fault, such as lost storage, answers before the rollback it caused.
   host.assertSyncable()
+  if (skipIfHolding && host.isHolding()) return { kind: SyncStepKind.SKIP }
   const barrier = host.barrier()
   const target = pending ?? (host.dirty() ? working : barrier?.epoch)
   if (!target) return { kind: SyncStepKind.DONE, receipt: host.durableReceipt() }
