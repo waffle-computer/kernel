@@ -302,8 +302,17 @@ function parentWat(call: SweepCall, offsets: SweepOffsets): string {
         (br_if $next (i32.lt_u (local.get $offset) (i32.const ${offsets.first + offsets.step * offsets.count}))))))`
 }
 
-/** Together they move the end of the stack through one large frame. */
+/** Together they move the end of the stack through one large frame in browsers (`FrameLocals.BROWSER`). */
 export const SWEEP_OFFSETS = { first: 0, step: 23, count: 6 } as const
+/**
+ * With `FrameLocals.BUN` (4x larger frames to keep write counts low), one large frame spans ~31
+ * BBQ `$offset` frames while `futex wait` and `spawn and wait` consume only ~4-5 `$offset` frames
+ * of host stack. `SWEEP_OFFSETS` leaves 7-8 frame blind spots modulo ~31, so steady-state BBQ can
+ * miss the window entirely. Starting at `first: 20` warms `$offset` into BBQ on the first child,
+ * and `step: 3` across 12 children covers a full steady-state frame below the window width without
+ * triggering OMG tier-up of `$down`.
+ */
+export const BUN_SWEEP_OFFSETS = { first: 20, step: 3, count: 12 } as const
 
 export interface SweepOffsets {
   readonly first: number
