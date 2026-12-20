@@ -294,7 +294,7 @@ export class VfsKernelWorkerHost {
   private readonly spawns: SpawnHost
   private config: KernelWorkerInitConfig = { mounts: [] }
   private nextViewId = 1
-  private readonly bgSync: BackgroundSyncScheduler
+  private readonly bgSync: BackgroundSyncScheduler<DiskfsDriver>
   private initialized = false
   private initPromise: Promise<void> | undefined
   /** Where the diskfs root at `/` is stored, once it mounted. */
@@ -563,32 +563,21 @@ export class VfsKernelWorkerHost {
       this.engine,
     )
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
-    this.bgSync = new BackgroundSyncScheduler(
+    this.bgSync = new BackgroundSyncScheduler<DiskfsDriver>(
       {
         canSync: () => !this.disposed && this.initialized && this.ownedDisks().length > 0,
         isParked: () => this.storagePark?.parked === true,
-        hasPendingDiskWrites: () =>
-          this.ownedDisks().some(({ driver }) => driver.hasPendingWrites && !driver.awaitsRetry),
-        hasUnsavedDisks: () => this.unsavedDisks().length > 0,
-        syncAll: () => this.engine.syncAll(SyncCaller.KERNEL),
-        retryCommits: () => this.retryCommits(),
+        isOwnedDriver: (driver) => this.ownedDisks().some((disk) => disk.driver === driver),
+        ownedDrivers: () => this.ownedDisks().map((disk) => disk.driver),
+        syncDriver: (driver) => this.engine.syncDriver(driver, SyncCaller.KERNEL),
+        syncPressureEpoch: (driver, targetEpoch) =>
+          this.engine.syncDriverEpoch(driver, targetEpoch),
       },
       options.backgroundSyncClock,
     )
-    this.unsubAutoSync = this.engine.onNamespaceChange(() => {
-      this.bgSync.noteChange()
+    this.unsubAutoSync = this.engine.onDriverChange((driver, mayFreeRoom, writePressure) => {
+      if (driver instanceof DiskfsDriver) this.bgSync.noteChange(driver, mayFreeRoom, writePressure)
     })
-  }
-
-  private unsavedDisks(): MountedDiskHandle[] {
-    return this.ownedDisks().filter((disk) => disk.driver.awaitsRetry)
-  }
-
-  private async retryCommits(): Promise<void> {
-    const commits = this.unsavedDisks().map(async ({ driver }) =>
-      this.engine.notifyDurableCommit(driver.volumeId, await driver.sync(0n)),
-    )
-    await Promise.allSettled(commits)
   }
 
   async handleRequest(

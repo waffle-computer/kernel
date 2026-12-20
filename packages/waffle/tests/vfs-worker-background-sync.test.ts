@@ -157,6 +157,7 @@ async function settleAsyncWork(): Promise<void> {
 class ObservingEngine extends VfsEngine {
   readonly kernelSyncTimes: number[] = []
   readonly pageSyncTimes: number[] = []
+  readonly driverSyncTimes = new Map<string, number[]>()
 
   constructor(
     private readonly clock: ControlledSyncClock,
@@ -169,6 +170,24 @@ class ObservingEngine extends VfsEngine {
     if (caller === SyncCaller.KERNEL) this.kernelSyncTimes.push(this.clock.now())
     if (caller === SyncCaller.PAGE) this.pageSyncTimes.push(this.clock.now())
     return super.syncAll(caller)
+  }
+
+  override syncDriver(driver: Parameters<VfsEngine["syncDriver"]>[0], caller: SyncCaller) {
+    if (caller === SyncCaller.KERNEL) {
+      const now = this.clock.now()
+      this.kernelSyncTimes.push(now)
+      const list = this.driverSyncTimes.get(driver.volumeId) ?? []
+      list.push(now)
+      this.driverSyncTimes.set(driver.volumeId, list)
+    }
+    return super.syncDriver(driver, caller)
+  }
+
+  override syncDriverEpoch(
+    driver: Parameters<VfsEngine["syncDriverEpoch"]>[0],
+    targetEpoch: Parameters<VfsEngine["syncDriverEpoch"]>[1],
+  ) {
+    return super.syncDriverEpoch(driver, targetEpoch)
   }
 }
 
@@ -223,11 +242,18 @@ afterEach(async () => {
 
 async function createWorkerHarness(options: {
   readonly minDelayMs?: number
-  readonly disks: ReadonlyMap<string, ExtentDisk>
-  readonly mounts: readonly { readonly at: string; readonly workspace: string }[]
+  readonly disks: ReadonlyMap<string, ExtentDisk> | ((workspace: string) => ExtentDisk | undefined)
+  readonly mounts: readonly {
+    readonly at: string
+    readonly workspace?: string
+    readonly type?: typeof DriverKind.DISKFS | typeof DriverKind.TMPFS
+  }[]
 }): Promise<MountedHarness> {
   const clock = new ControlledSyncClock(options.minDelayMs ?? 0)
   let engine!: ObservingEngine
+  const { disks } = options
+  const resolveDisk =
+    typeof disks === "function" ? disks : (workspace: string) => disks.get(workspace)
   const host = new VfsKernelWorkerHost(undefined, {
     backgroundSyncClock: clock,
     createEngine: (tmpfsBudget) => {
@@ -239,7 +265,7 @@ async function createWorkerHarness(options: {
       unlockDisk: undefined,
     }),
     openDisk: async (workspace) => {
-      const disk = options.disks.get(workspace)
+      const disk = resolveDisk(workspace)
       if (!disk) throw new Error(`Missing disk for workspace ${workspace}`)
       return {
         disk,
@@ -262,12 +288,16 @@ async function createWorkerHarness(options: {
   await request({
     type: KernelRequestType.INIT,
     config: {
-      mounts: options.mounts.map((entry) => ({
-        at: entry.at,
-        type: DriverKind.DISKFS,
-        workspace: entry.workspace,
-        createMountPoint: entry.at !== "/",
-      })),
+      mounts: options.mounts.map((entry) =>
+        entry.type === DriverKind.TMPFS
+          ? { at: entry.at, type: DriverKind.TMPFS, createMountPoint: entry.at !== "/" }
+          : {
+              at: entry.at,
+              type: DriverKind.DISKFS,
+              workspace: entry.workspace!,
+              createMountPoint: entry.at !== "/",
+            },
+      ),
     },
   })
 
@@ -293,16 +323,6 @@ function makePattern(step: number): Uint8Array {
   return new Uint8Array(CHUNK_BYTES).fill((step % 251) + 1)
 }
 
-function expectChunkRange(bytes: Uint8Array, chunkCount: number): void {
-  expect(bytes.byteLength).toBe(chunkCount * CHUNK_BYTES)
-  for (let step = 0; step < chunkCount; step++) {
-    const offset = step * CHUNK_BYTES
-    const expectedFill = (step % 251) + 1
-    expect(bytes[offset]).toBe(expectedFill)
-    expect(bytes[offset + CHUNK_BYTES - 1]).toBe(expectedFill)
-  }
-}
-
 function waitForFsState(
   fs: SharedFilesystem,
   predicate: (state: SharedFilesystemState) => boolean,
@@ -326,6 +346,8 @@ test("writes every 2 ms under a 4 ms timer floor complete two consecutive 5 s wi
   })
 
   const root = await engine.openRoot("/")
+  // Keep writes inline (<= 256 B) so resident unfrozen blocks stay well below the 1,024-block
+  // pressure trigger and this test isolates the 5 s bounded debounce window under a 4 ms floor.
   const file = await root.open("stream.bin", { access: "readwrite", create: true })
   const stepsPerWindow = BG_SYNC_MAX_WAIT_MS / WRITE_INTERVAL_MS
   const totalSteps = 2 * stepsPerWindow + 10
@@ -339,7 +361,7 @@ test("writes every 2 ms under a 4 ms timer floor complete two consecutive 5 s wi
       window1SyncTime = engine.kernelSyncTimes[0]
       window1Bytes = await readRecovered(disk.cloneAfterCrash(), "stream.bin")
     }
-    await file.write(makePattern(step), { offset: BigInt(step * CHUNK_BYTES) })
+    await file.write(enc.encode(`step:${step}`), { offset: 0n })
   }
 
   await clock.advanceTo(totalSteps * WRITE_INTERVAL_MS + TIMER_FLOOR_MS)
@@ -356,13 +378,11 @@ test("writes every 2 ms under a 4 ms timer floor complete two consecutive 5 s wi
     2 * BG_SYNC_MAX_WAIT_MS + 2 * TIMER_FLOOR_MS,
   )
 
-  const window1Chunks = Math.floor(window1SyncTime! / WRITE_INTERVAL_MS)
-  expect(window1Bytes).toBeDefined()
-  expectChunkRange(window1Bytes!, window1Chunks)
+  const window1LastStep = Math.floor(window1SyncTime! / WRITE_INTERVAL_MS) - 1
+  expect(dec.decode(window1Bytes)).toBe(`step:${window1LastStep}`)
 
-  const window2Chunks = Math.floor(engine.kernelSyncTimes[1]! / WRITE_INTERVAL_MS)
-  expect(window2Bytes).toBeDefined()
-  expectChunkRange(window2Bytes!, window2Chunks)
+  const window2LastStep = Math.floor(engine.kernelSyncTimes[1]! / WRITE_INTERVAL_MS) - 1
+  expect(dec.decode(window2Bytes)).toBe(`step:${window2LastStep}`)
 })
 
 test("exact deadline boundary and late writes at or after due time do not cancel the wake", async () => {
@@ -637,7 +657,7 @@ test("failed-commit quick retry fires 40 ms after a deletion that frees room", a
   }
 })
 
-test("normal work supersedes a retry timer with its own window and reschedules remaining retries", async () => {
+test("activity and saves on disk B do not shorten or disturb retry backoff on disk A", async () => {
   const diskA = new ControllableDisk()
   const diskB = new ControllableDisk()
   const { clock, engine, request } = await createWorkerHarness({
@@ -658,40 +678,45 @@ test("normal work supersedes a retry timer with its own window and reschedules r
     bytes: enc.encode("disk-a"),
   })
 
-  // Initial save fails on disk A -> 1,000 ms retry fails -> 2,000 ms retry armed.
+  // Initial save fails on disk A at t = 40 -> 1,000 ms retry fails at t = 1,040 -> 2,000 ms retry
+  // armed for t = 3,040.
   await clock.advanceTo(BG_SYNC_DEBOUNCE_MS)
   await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
   expect(diskA.refusals).toBe(2)
   expect(clock.scheduledDelays).toEqual([BG_SYNC_DEBOUNCE_MS, FIRST_COMMIT_RETRY_MS, 2_000])
+  const diskARetryTarget = BG_SYNC_DEBOUNCE_MS + FIRST_COMMIT_RETRY_MS + 2_000
 
-  // Continuous writes on disk B start at t = 1,240 ms, superseding the 2,000 ms retry timer and
-  // owning a fresh 5 s window [1240, 6240].
+  // Continuous writes on disk B start at t = 1,240 ms. Disk B runs its own window while disk A's
+  // 2,000 ms retry still fires on schedule at t = 3,040 and doubles to 4,000 ms (t = 7,040).
   const windowStart = clock.now() + 200
   await clock.advanceTo(windowStart)
   const rootB = await engine.openRoot("/second")
   const fileB = await rootB.open("stream-b.bin", { access: "readwrite", create: true })
   const stepCount = BG_SYNC_MAX_WAIT_MS / (BG_SYNC_DEBOUNCE_MS - 10) + 1
+  const diskBVolume = engine.listMounts().find((m) => dec.decode(m.at) === "/second")!.volume!
   for (let step = 0; step <= stepCount; step++) {
     const now = windowStart + step * (BG_SYNC_DEBOUNCE_MS - 10)
     await clock.advanceTo(now)
-    if (engine.kernelSyncTimes.length === 2) break
+    if ((engine.driverSyncTimes.get(diskBVolume)?.length ?? 0) === 1) break
     await fileB.write(makePattern(step), { offset: BigInt(step * CHUNK_BYTES) })
   }
   await fileB.close()
   await rootB.close()
 
-  expect(engine.kernelSyncTimes).toEqual([BG_SYNC_DEBOUNCE_MS, windowStart + BG_SYNC_MAX_WAIT_MS])
+  expect(engine.driverSyncTimes.get(diskBVolume)).toEqual([windowStart + BG_SYNC_MAX_WAIT_MS])
   expect(await readRecovered(diskB.cloneAfterCrash(), "stream-b.bin")).toBeDefined()
 
-  // Disk A still awaits retry, so the resulting attempt schedules a clean 1 s -> 2 s backoff.
-  expect(clock.scheduledDelays.at(-1)).toBe(FIRST_COMMIT_RETRY_MS)
-  const refusalsAfterNormal = diskA.refusals
-  await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
-  expect(diskA.refusals).toBe(refusalsAfterNormal + 1)
-  expect(clock.scheduledDelays.at(-1)).toBe(2_000)
+  // Disk A's 2,000 ms retry fired at t = 3,040 (not shortened by disk B!) and its 4,000 ms retry is
+  // next at t = 7,040.
+  expect(diskA.refusals).toBe(3)
+  await clock.advanceTo(diskARetryTarget + 4_000 - 1)
+  expect(diskA.refusals).toBe(3)
+  await clock.advanceTo(diskARetryTarget + 4_000)
+  expect(diskA.refusals).toBe(4)
 
+  // Space returns on disk A -> next 8,000 ms retry lands it cleanly.
   diskA.full = false
-  await clock.advanceBy(2_000)
+  await clock.advanceBy(8_000)
   expect(dec.decode(await readRecovered(diskA.cloneAfterCrash(), "unsaved-a.txt"))).toBe("disk-a")
   expect(clock.pendingCount).toBe(0)
 })
@@ -1025,10 +1050,10 @@ test("buffered write on an already-gated volume during closeGates is scheduled a
   await root.close()
 })
 
-test("superseded in-flight retryCommits cannot arm a stale retry timer over a newer syncAll", async () => {
+test("in-flight retry on disk A is independent of disk B and superseded cleanly by a delete on disk A", async () => {
   const diskA = new ControllableDisk()
   const diskB = new ControllableDisk()
-  const { clock, engine, request } = await createWorkerHarness({
+  const { clock, request } = await createWorkerHarness({
     disks: new Map([
       ["b", diskB],
       ["a", diskA],
@@ -1038,6 +1063,13 @@ test("superseded in-flight retryCommits cannot arm a stale retry timer over a ne
       { at: "/second", workspace: "a" },
     ],
   })
+
+  await request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/second/removable.txt",
+    bytes: enc.encode("drop-me"),
+  })
+  await request({ type: KernelRequestType.SYNC })
 
   diskA.full = true
   await request({
@@ -1057,12 +1089,8 @@ test("superseded in-flight retryCommits cannot arm a stale retry timer over a ne
   const releaseRetry = Promise.withResolvers<void>()
   const syncEntered = Promise.withResolvers<void>()
   const releaseSync = Promise.withResolvers<void>()
-  const retry2Entered = Promise.withResolvers<void>()
-  const releaseRetry2 = Promise.withResolvers<void>()
-  const sync2Entered = Promise.withResolvers<void>()
-  const releaseSync2 = Promise.withResolvers<void>()
   try {
-    // Hold the 16s retryCommits() in flight on disk A.
+    // Hold the 16s retry in flight on disk A.
     diskA.beforeFullRefusal = async () => {
       retryEntered.resolve()
       await releaseRetry.promise
@@ -1070,7 +1098,7 @@ test("superseded in-flight retryCommits cannot arm a stale retry timer over a ne
     await clock.advanceBy(16_000)
     await retryEntered.promise
 
-    // While retryCommits() is in flight, write to disk B and start a newer syncAll() held on disk B.
+    // While disk A's retry is in flight, disk B writes and syncs independently without disturbing A.
     diskB.beforePublish = async () => {
       syncEntered.resolve()
       await releaseSync.promise
@@ -1082,53 +1110,116 @@ test("superseded in-flight retryCommits cannot arm a stale retry timer over a ne
     })
     await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
     await syncEntered.promise
-    expect(engine.kernelSyncTimes.length).toBe(2)
-
-    // Settling the superseded retryCommits() must NOT arm a stale 30s timer while syncAll() runs.
-    releaseRetry.resolve()
-    await settleAsyncWork()
-    expect(clock.pendingCount).toBe(0)
-
-    // Case 1: disk A is still full when syncAll() finishes -> arms a clean 1,000 ms retry (not 30s).
     releaseSync.resolve()
     await settleAsyncWork()
+    expect(dec.decode(await readRecovered(diskB.cloneAfterCrash(), "b.txt"))).toBe("disk-b")
+
+    // Settling disk A's failed 16s retry still backs off cleanly to 30s (unaffected by disk B).
+    releaseRetry.resolve()
+    await settleAsyncWork()
     expect(clock.pendingCount).toBe(1)
-    expect(clock.scheduledDelays.at(-1)).toBe(FIRST_COMMIT_RETRY_MS)
+    expect(clock.scheduledDelays.at(-1)).toBe(MAX_COMMIT_RETRY_MS)
 
-    // Case 2: repeat with disk A recovering during syncAll() -> zero dangling retry timer.
-    diskA.beforeFullRefusal = async () => {
-      retry2Entered.resolve()
-      await releaseRetry2.promise
-    }
-    await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
-    await retry2Entered.promise
+    // Now a real freeing delete on disk A supersedes disk A's armed 30s retry with a 40 ms wake,
+    // and while a metadata-only chmod on a full disk must not shorten an armed retry timer.
+    await request({ type: KernelRequestType.CHMOD, path: "/second/removable.txt", mode: 0o600 })
+    expect(clock.scheduledDelays.at(-1)).toBe(MAX_COMMIT_RETRY_MS)
 
-    diskB.beforePublish = async () => {
-      sync2Entered.resolve()
-      await releaseSync2.promise
-    }
-    await request({
-      type: KernelRequestType.WRITE_FILE,
-      path: "/b2.txt",
-      bytes: enc.encode("disk-b2"),
-    })
-    await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
-    await sync2Entered.promise
+    await request({ type: KernelRequestType.UNLINK, path: "/second/removable.txt" })
+    expect(clock.pendingCount).toBe(1)
+    expect(clock.scheduledDelays.at(-1)).toBe(BG_SYNC_DEBOUNCE_MS)
 
-    // Superseded retry fails while newer syncAll is in flight; disk A recovers before syncAll finishes.
-    releaseRetry2.resolve()
-    await settleAsyncWork()
-    expect(clock.pendingCount).toBe(0)
-
+    // 40 ms after the delete, disk A runs its quick recovery attempt and saves once space returns.
     diskA.full = false
-    releaseSync2.resolve()
-    await settleAsyncWork()
+    await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
     expect(clock.pendingCount).toBe(0)
     expect(dec.decode(await readRecovered(diskA.cloneAfterCrash(), "unsaved-a.txt"))).toBe("disk-a")
+    expect(await readRecovered(diskA.cloneAfterCrash(), "removable.txt")).toBeUndefined()
   } finally {
     releaseRetry.resolve()
     releaseSync.resolve()
-    releaseRetry2.resolve()
-    releaseSync2.resolve()
   }
+})
+
+test("metadata changes schedule background saves, cache invalidations alone do not, and replaced drivers stay isolated", async () => {
+  const diskA = new ControllableDisk()
+  const diskB1 = new ControllableDisk()
+  const diskB2 = new ControllableDisk()
+  let activeDiskB = diskB1
+  const { clock, engine, request } = await createWorkerHarness({
+    disks: (workspace) => (workspace === "a" ? diskA : activeDiskB),
+    mounts: [
+      { at: "/", workspace: "a" },
+      { at: "/tmp", type: DriverKind.TMPFS },
+    ],
+  })
+  await request({
+    type: KernelRequestType.MKDIR,
+    path: "/b",
+    recursive: false,
+    mode: 0o755,
+  })
+  await request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/meta.txt",
+    bytes: enc.encode("hello"),
+  })
+  await request({ type: KernelRequestType.SYNC })
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  const syncsBefore = engine.kernelSyncTimes.length
+  const publishesBefore = diskA.publishes
+
+  // Writes to tmpfs and mounting onto an existing mount point (pure cache invalidation, no disk
+  // mutation) start no disk save.
+  await request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/tmp/scratch.txt",
+    bytes: enc.encode("tmpfs-only"),
+  })
+  expect(clock.pendingCount).toBe(0)
+  await request({
+    type: KernelRequestType.MOUNT_ADD,
+    spec: { at: "/b", type: DriverKind.DISKFS, workspace: "b", createMountPoint: false },
+  })
+  expect(clock.pendingCount).toBe(0)
+  expect(engine.kernelSyncTimes.length).toBe(syncsBefore)
+
+  // Metadata change (chmod) on disk A schedules a normal 40 ms background save and persists mode.
+  await request({ type: KernelRequestType.CHMOD, path: "/meta.txt", mode: 0o600 })
+  expect(clock.pendingCount).toBe(1)
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  expect(engine.kernelSyncTimes.length).toBe(syncsBefore + 1)
+  expect(diskA.publishes).toBe(publishesBefore + 1)
+  const reopened = await DiskfsDriver.open(diskA.cloneAfterCrash(), { formatIfEmpty: false })
+  try {
+    const rootEngine = new VfsEngine()
+    await rootEngine.mount({ at: "/", driver: reopened })
+    const st = await rootEngine.statPath("/meta.txt")
+    expect(st.mode & 0o777).toBe(0o600)
+  } finally {
+    await reopened.release()
+  }
+
+  // Dirty disk B1, unmount it (releasing B1), then mount replacement B2 under the SAME volumeId.
+  await request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/b/one.txt",
+    bytes: enc.encode("from-b1"),
+  })
+  expect(clock.pendingCount).toBe(1)
+  const mountB1 = engine.listMounts().find((m) => dec.decode(m.at) === "/b")!
+  await request({ type: KernelRequestType.MOUNT_REMOVE, mountId: mountB1.id })
+
+  activeDiskB = diskB2
+  await request({
+    type: KernelRequestType.MOUNT_ADD,
+    spec: { at: "/b", type: DriverKind.DISKFS, workspace: "b", createMountPoint: false },
+  })
+  const b2PublishesBefore = diskB2.publishes
+  const syncsBeforeWake = engine.kernelSyncTimes.length
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  // Stale timer from retired B1 must never dispatch or publish on replacement B2!
+  expect(engine.kernelSyncTimes.length).toBe(syncsBeforeWake)
+  expect(diskB2.publishes).toBe(b2PublishesBefore)
+  expect(clock.pendingCount).toBe(0)
 })
