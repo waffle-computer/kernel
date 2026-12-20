@@ -45,6 +45,7 @@ const core = record(jobs.core)
 const programSmokeJob = record(jobs["program-smoke"])
 const browserParallelJob = record(jobs["browser-parallel"])
 const browserWebkitJob = record(jobs["browser-webkit"])
+const rustSdkJob = record(jobs["rust-sdk"])
 const gate = record(jobs.gate)
 const publishReport = record(jobs["publish-report"])
 const relayServer = record(jobs["relay-server"])
@@ -56,6 +57,7 @@ if (!Array.isArray(core.steps)) throw new Error("expected core steps")
 if (!Array.isArray(programSmokeJob.steps)) throw new Error("expected program-smoke steps")
 if (!Array.isArray(browserParallelJob.steps)) throw new Error("expected browser-parallel steps")
 if (!Array.isArray(browserWebkitJob.steps)) throw new Error("expected browser-webkit steps")
+if (!Array.isArray(rustSdkJob.steps)) throw new Error("expected rust-sdk steps")
 if (!Array.isArray(relayServer.steps)) throw new Error("expected relay-server steps")
 if (!Array.isArray(wafflifyJob.steps)) throw new Error("expected wafflify steps")
 if (!Array.isArray(gate.steps)) throw new Error("expected gate steps")
@@ -65,6 +67,7 @@ const coreSteps = core.steps.map(record)
 const programSmokeSteps = programSmokeJob.steps.map(record)
 const browserParallelSteps = browserParallelJob.steps.map(record)
 const browserWebkitSteps = browserWebkitJob.steps.map(record)
+const rustSdkSteps = rustSdkJob.steps.map(record)
 const serverSteps = relayServer.steps.map(record)
 const wafflifySteps = wafflifyJob.steps.map(record)
 const gateSteps = gate.steps.map(record)
@@ -100,7 +103,7 @@ function artifactStep(steps: readonly Record<string, unknown>[], path: string) {
   return step
 }
 
-test("CI runs core, program-smoke, browser shards, relay-server and wafflify in parallel after shared artifacts, behind one Complete CI gate", () => {
+test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wafflify in parallel after shared artifacts, behind one Complete CI gate", () => {
   expect(Object.keys(jobs)).toEqual([
     "classify",
     "release-smoke",
@@ -109,6 +112,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     "program-smoke",
     "browser-parallel",
     "browser-webkit",
+    "rust-sdk",
     "relay-server",
     "wafflify",
     "gate",
@@ -122,6 +126,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     programSmokeJob,
     browserParallelJob,
     browserWebkitJob,
+    rustSdkJob,
     relayServer,
     wafflifyJob,
     gate,
@@ -136,6 +141,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(programSmokeJob.needs).toBe("artifacts")
   expect(browserParallelJob.needs).toBe("artifacts")
   expect(browserWebkitJob.needs).toBe("artifacts")
+  expect(rustSdkJob.needs).toBe("artifacts")
   expect(relayServer.needs).toBe("artifacts")
   expect(wafflifyJob.needs).toBe("artifacts")
   expect(gate.name).toBe("Complete CI gate")
@@ -147,6 +153,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     "program-smoke",
     "browser-parallel",
     "browser-webkit",
+    "rust-sdk",
     "relay-server",
     "wafflify",
   ])
@@ -162,6 +169,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(browserWebkitJob.if).toBe(
     `(${readyGuard}) && needs.artifacts.outputs.libc_or_browser == 'true'`,
   )
+  expect(rustSdkJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.libc == 'true'`)
   expect(relayServer.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.relay_server == 'true'`)
   expect(wafflifyJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.wafflify == 'true'`)
   expect(gateSteps[0]?.name).toBe("Require a ready PR")
@@ -218,6 +226,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
         PROGRAM_SMOKE: "success",
         BROWSER_PARALLEL: "success",
         BROWSER_WEBKIT: "success",
+        RUST_SDK: "success",
         RELAY_SERVER: "success",
         WAFFLIFY: "success",
         ...baseFlags,
@@ -228,6 +237,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     PROGRAM_SMOKE: "skipped",
     BROWSER_PARALLEL: "skipped",
     BROWSER_WEBKIT: "skipped",
+    RUST_SDK: "skipped",
     RELAY_SERVER: "skipped",
     WAFFLIFY: "skipped",
   }
@@ -242,6 +252,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
       {
         ...allSkippedJobs,
         BROWSER_WEBKIT: "success",
+        RUST_SDK: "success",
         LIBC: "true",
         LIBC_OR_BROWSER: "true",
         NEED_BROWSER_WASI_SDK: "true",
@@ -300,6 +311,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     ["PROGRAM_SMOKE", "PROGRAM_SDK"],
     ["BROWSER_PARALLEL", "BROWSER_SELECTED"],
     ["BROWSER_WEBKIT", "LIBC_OR_BROWSER"],
+    ["RUST_SDK", "LIBC"],
     ["RELAY_SERVER", "RELAY_SERVER_SELECTED"],
     ["WAFFLIFY", "WAFFLIFY_SELECTED"],
   ] as const) {
@@ -320,6 +332,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     ["program-smoke", programSmokeSteps],
     ["browser-parallel", browserParallelSteps],
     ["browser-webkit", browserWebkitSteps],
+    ["rust-sdk", rustSdkSteps],
     ["relay-server", serverSteps],
     ["wafflify", wafflifySteps],
     ["gate", gateSteps],
@@ -334,6 +347,7 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(programSmokeSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(browserParallelSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(browserWebkitSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
+  expect(rustSdkSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(serverSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(wafflifySteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(gateSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(0)
@@ -1522,7 +1536,9 @@ test("Bun cache, network verification, workspace install and package checks run 
   expect(tests).toBeGreaterThan(allocRef)
   expect(record(smoke?.env).TMPDIR).toBe("${{ runner.temp }}")
   expect(coreSteps.filter((step) => step.name === packageTestsStepName)).toHaveLength(1)
-  expect(String(coreSteps[tests]?.run)).toContain("args=(./tests --parallel=4)")
+  expect(String(coreSteps[tests]?.run)).toContain(
+    "args=(./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings)",
+  )
   expect(String(coreSteps[tests]?.run)).toContain(
     "bun packages/waffle/tooling/test-stall/reporter.ts",
   )
@@ -1637,6 +1653,7 @@ test("network producer publishes one exact-key artifact that every parallel cons
     ["core", coreSteps],
     ["browser-parallel", browserParallelSteps],
     ["browser-webkit", browserWebkitSteps],
+    ["rust-sdk", rustSdkSteps],
     ["relay-server", serverSteps],
   ] as const) {
     const installed = steps.find((step) => step.id === "network-artifact")
@@ -1794,9 +1811,11 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const wafflifyTests = extractStepTestFiles(wafflifySteps)
   expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
 
-  const webkitRuns = browserWebkitSteps.map((step) => stringField(step.run)).join("\n")
-  expect(webkitRuns).toContain("bun run test:rust-sdk")
+  const rustSdkRuns = rustSdkSteps.map((step) => stringField(step.run)).join("\n")
+  expect(rustSdkRuns).toContain("bun run test:rust-sdk")
   expect(rootScripts["test:rust-sdk"]).toBe("bun tools/rust-sdk/install.ts")
+  const webkitRuns = browserWebkitSteps.map((step) => stringField(step.run)).join("\n")
+  expect(webkitRuns).not.toContain("bun run test:rust-sdk")
   expect(webkitRuns).toContain("bun run test:wayland-sdk")
   const waylandSdkTests = extractTestFiles(String(rootScripts["test:wayland-sdk"]))
 
@@ -1805,7 +1824,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     ["core:test:tools", coreToolTests],
     ["program-smoke", programSdkTests],
     ["wafflify", wafflifyTests],
-    ["browser-webkit:test:rust-sdk", RUST_SDK_SUITES],
+    ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
     ["browser-webkit:test:wayland-sdk", waylandSdkTests],
   ]
   const owners = new Map<string, string>()
@@ -1919,6 +1938,7 @@ test("wafflify checks both targets and compares the shared module with the nativ
     ["program-smoke", programSmokeSteps],
     ["browser-parallel", browserParallelSteps],
     ["browser-webkit", browserWebkitSteps],
+    ["rust-sdk", rustSdkSteps],
     ["relay-server", serverSteps],
   ] as const)
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
@@ -2090,24 +2110,53 @@ test("the pthread matrix selects the browser job for the native and Wasm fixture
   for (const path of sources.concat(imports)) expect(selected("browser", path), path).toBe(true)
 })
 
-test("the pthread matrix runs once in browser-webkit with its installed SDK and engines", () => {
+test("the pthread matrix splits engines across browser shards with one shared fixture cache", () => {
   const runs = workflowSteps().filter((step) =>
     bunLaunches(step).some(({ cwd, file }) => file && join(cwd, file) === pthreadRunner),
   )
-  expect(runs).toHaveLength(1)
-  const step = runs[0]!
-  expect(step.run).toBe(`bun ${pthreadRunner}`)
-  expect(step.if).toBe("needs.artifacts.outputs.browser == 'true'")
-  expect(scratchVariables(step)).toEqual(["PROCESS_SCRATCH_ROOT"])
-  const index = browserWebkitSteps.indexOf(step)
-  expect(index).toBeGreaterThan(0)
-  const before = browserWebkitSteps.slice(0, index)
-  const sdk = before.find((item) => item.id === "sdk")
-  expect(record(sdk?.with).path).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
-  expect(record(step.env).WASI_SDK_PATH).toBe(record(sdk?.with).path)
-  expect(before.some((item) => item.name === "Install pinned wasi-sdk 35")).toBe(true)
-  const install = before.find((item) => item.uses === "./.github/actions/playwright-browsers")
-  expect(record(install?.with).browsers).toBe("chromium firefox webkit")
+  expect(runs).toHaveLength(2)
+  const [parallelStep, webkitStep] = runs
+  expect(browserParallelSteps).toContain(parallelStep!)
+  expect(browserWebkitSteps).toContain(webkitStep!)
+  expect(parallelStep?.run).toBe(`bun ${pthreadRunner} --no-bun --engines chromium,firefox`)
+  expect(webkitStep?.run).toBe(`bun ${pthreadRunner} --engines webkit`)
+  const producerCache = record(browserWebkitSteps.find((item) => item.id === "pthread-fixtures"))
+  const consumerCache = record(browserParallelSteps.find((item) => item.id === "pthread-fixtures"))
+  expect(producerCache.uses).toBe("actions/cache@v4")
+  expect(consumerCache.uses).toBe("actions/cache/restore@v4")
+  expect(record(consumerCache.with).key).toBe(record(producerCache.with).key)
+  expect(record(consumerCache.with).path).toBe(record(producerCache.with).path)
+  const key = String(record(producerCache.with).key)
+  for (const input of [
+    "steps.pthread-cc.outputs.version",
+    "env.WASI_SDK_SHA256",
+    "packages/waffle/tests/pthread-conformance/**",
+    "packages/waffle/core/control/thread-limits.ts",
+    "packages/waffle/scripts/wasi-libc.json",
+    "packages/waffle/scripts/fixture-sysroot.ts",
+    "packages/waffle/tests/fixtures/libc-fixture.h",
+  ])
+    expect(key, input).toContain(input)
+  for (const [label, steps, step, expectedBrowsers] of [
+    ["browser-parallel", browserParallelSteps, parallelStep!, "chromium firefox"],
+    ["browser-webkit", browserWebkitSteps, webkitStep!, "chromium firefox webkit"],
+  ] as const) {
+    expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
+    expect(scratchVariables(step), label).toEqual(["PROCESS_SCRATCH_ROOT"])
+    const index = steps.indexOf(step)
+    expect(index, label).toBeGreaterThan(0)
+    const before = steps.slice(0, index)
+    const sdk = before.find((item) => item.id === "sdk")
+    expect(record(sdk?.with).path, label).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
+    expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk?.with).path)
+    expect(record(step.env).PTHREAD_FIXTURE_CACHE, label).toBe(record(producerCache.with).path)
+    expect(
+      before.some((item) => item.name === "Install pinned wasi-sdk 35"),
+      label,
+    ).toBe(true)
+    const install = before.find((item) => item.uses === "./.github/actions/playwright-browsers")
+    expect(record(install?.with).browsers, label).toBe(expectedBrowsers)
+  }
 })
 
 test("browser suite steps keep their scratch under the runner's temp directory", () => {
@@ -2555,6 +2604,7 @@ test("CI keeps reporting advisory, scopes report artifacts per attempt, and keep
     "program-smoke",
     "browser-parallel",
     "browser-webkit",
+    "rust-sdk",
     "relay-server",
     "wafflify",
     "gate",
@@ -2642,6 +2692,7 @@ test("publish-report pins publisher integrity and wires standalone CLI steps", (
     "program-smoke",
     "browser-parallel",
     "browser-webkit",
+    "rust-sdk",
     "relay-server",
     "wafflify",
   ]) {
@@ -2773,6 +2824,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         PROGRAM_SMOKE_RESULT: "skipped",
         BROWSER_PARALLEL_RESULT: "skipped",
         BROWSER_WEBKIT_RESULT: "skipped",
+        RUST_SDK_RESULT: "skipped",
         RELAY_SERVER_RESULT: "skipped",
         WAFFLIFY_RESULT: "skipped",
       },
@@ -2807,6 +2859,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         PROGRAM_SMOKE_RESULT: "skipped",
         BROWSER_PARALLEL_RESULT: "skipped",
         BROWSER_WEBKIT_RESULT: "skipped",
+        RUST_SDK_RESULT: "skipped",
         RELAY_SERVER_RESULT: "skipped",
         WAFFLIFY_RESULT: "skipped",
         PR_DRAFT: "true",
@@ -2848,6 +2901,7 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
           PROGRAM_SMOKE_RESULT: "success",
           BROWSER_PARALLEL_RESULT: "success",
           BROWSER_WEBKIT_RESULT: "success",
+          RUST_SDK_RESULT: "success",
           RELAY_SERVER_RESULT: "success",
           WAFFLIFY_RESULT: "success",
           PR_DRAFT: "false",

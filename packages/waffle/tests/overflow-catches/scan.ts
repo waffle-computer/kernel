@@ -43,6 +43,15 @@ type Path = (typeof Path)[keyof typeof Path]
 const statementsOf = (body: ast.ConciseBody): readonly ast.Statement[] =>
   ast.isBlock(body) ? body.statements : [ast.factory.createReturnStatement(body)]
 
+const textOf = (node: ast.Node): string => (ast.isIdentifier(node) ? node.text : node.getText())
+
+interface StudyCandidate {
+  readonly at: string
+  readonly declared: readonly DeclaredFunction[]
+  readonly index: number
+  readonly canAnswer: boolean
+}
+
 /** What the guest Worker's functions do with an argument that is a stack overflow. */
 class Functions {
   /** `name` and parameter number of every function that always throws such an argument again. */
@@ -50,11 +59,13 @@ class Functions {
   /** What a function that only returns a condition answers for such an argument. */
   readonly answers = new Map<string, boolean>()
   readonly #classes = new Set<string>()
-  readonly #declared = new Map<string, ast.FunctionLikeDeclaration[]>()
+  readonly #declared = new Map<string, DeclaredFunction[]>()
   readonly #renamed = new Map<string, string>()
+  readonly #candidates: StudyCandidate[] = []
 
   constructor(sources: readonly ast.SourceFile[]) {
     for (const source of sources) this.#collect(source)
+    this.#prepareCandidates()
     while (this.#learn());
   }
 
@@ -62,8 +73,27 @@ class Functions {
     const { classes, declared, renamedExports } = factsOf(source)
     for (const name of classes) this.#classes.add(name)
     for (const [name, original] of renamedExports) this.#renamed.set(name, original)
-    for (const { name, run } of declared)
-      this.#declared.set(name, (this.#declared.get(name) ?? []).concat(run))
+    for (const entry of declared) {
+      const list = this.#declared.get(entry.name)
+      if (list) list.push(entry)
+      else this.#declared.set(entry.name, [entry])
+    }
+  }
+
+  #prepareCandidates(): void {
+    for (const [name, declared] of this.#declared) {
+      if (!declared.every((entry) => entry.hasRelevantOp)) continue
+      const most = Math.min(...declared.map((entry) => entry.paramNames.length))
+      for (let index = 0; index < most; index++) {
+        if (!declared.every((entry) => entry.identifiers.has(entry.paramNames[index]!))) continue
+        this.#candidates.push({
+          at: key(name, index),
+          declared,
+          index,
+          canAnswer: declared.every((entry) => entry.singleReturn !== undefined),
+        })
+      }
+    }
   }
 
   declaredName(name: string): string {
@@ -78,30 +108,37 @@ class Functions {
   /** One round over every function. A function can call another one that an earlier round learned. */
   #learn(): boolean {
     const before = this.throwing.size + this.answers.size
-    for (const [name, declared] of this.#declared) {
-      const most = Math.min(...declared.map((node) => node.parameters.length))
-      for (let index = 0; index < most; index++) this.#study(key(name, index), declared, index)
-    }
+    for (const candidate of this.#candidates) this.#study(candidate)
     return this.throwing.size + this.answers.size > before
   }
 
   /** Functions that share a name count only when they all do the same. */
-  #study(at: string, declared: readonly ast.FunctionLikeDeclaration[], index: number): void {
-    const bodies = declared.map((node) => ({
-      reader: new ErrorReader(node.parameters[index]!.name.getText(), this),
-      statements: statementsOf(node.body!),
-    }))
-    if (bodies.every(({ reader, statements }) => reader.read(statements) === Path.LEAVES))
-      this.throwing.add(at)
-    const answers = new Set(
-      bodies.map(({ reader, statements }) => {
-        const only = statements.length === 1 ? statements[0]! : undefined
-        if (!only || !ast.isReturnStatement(only) || !only.expression) return undefined
-        return reader.condition(only.expression)
-      }),
+  #study({ at, declared, index, canAnswer }: StudyCandidate): void {
+    const needThrow = !this.throwing.has(at)
+    const needAnswer = canAnswer && !this.answers.has(at)
+    if (!needThrow && !needAnswer) return
+    if (needThrow && this.#allLeave(declared, index)) this.throwing.add(at)
+    if (!needAnswer) return
+    const answer = this.#commonAnswer(declared, index)
+    if (answer !== undefined) this.answers.set(at, answer)
+  }
+
+  #allLeave(declared: readonly DeclaredFunction[], index: number): boolean {
+    return declared.every(
+      (entry) =>
+        new ErrorReader(entry.paramNames[index], this).read(entry.statements) === Path.LEAVES,
     )
-    const [answer] = answers
-    if (answers.size === 1 && answer !== undefined) this.answers.set(at, answer)
+  }
+
+  #commonAnswer(declared: readonly DeclaredFunction[], index: number): boolean | undefined {
+    let common: boolean | undefined
+    for (const entry of declared) {
+      const value = new ErrorReader(entry.paramNames[index], this).condition(entry.singleReturn!)
+      if (value === undefined) return undefined
+      if (common === undefined) common = value
+      else if (common !== value) return undefined
+    }
+    return common
   }
 }
 
@@ -110,17 +147,58 @@ function namedFunction(
   node: ast.Node,
 ): { readonly name: string; readonly run: ast.FunctionLikeDeclaration } | undefined {
   if (ast.isFunctionDeclaration(node) || ast.isMethodDeclaration(node))
-    return node.name && { name: node.name.getText(), run: node }
+    return node.name && { name: textOf(node.name), run: node }
   if (!ast.isVariableDeclaration(node) || !node.initializer) return undefined
   return ast.isArrowFunction(node.initializer)
-    ? { name: node.name.getText(), run: node.initializer }
+    ? { name: textOf(node.name), run: node.initializer }
     : undefined
+}
+
+interface DeclaredFunction {
+  readonly name: string
+  readonly paramNames: readonly string[]
+  readonly statements: readonly ast.Statement[]
+  readonly singleReturn: ast.Expression | undefined
+  readonly identifiers: ReadonlySet<string>
+  readonly hasRelevantOp: boolean
+}
+
+function collectBodyHints(
+  node: ast.Node,
+  identifiers: Set<string>,
+  state: { hasRelevantOp: boolean },
+): void {
+  if (ast.isIdentifier(node)) identifiers.add(node.text)
+  if (
+    ast.isThrowStatement(node) ||
+    ast.isCallExpression(node) ||
+    (ast.isBinaryExpression(node) && node.operatorToken.kind === ast.SyntaxKind.InstanceOfKeyword)
+  )
+    state.hasRelevantOp = true
+  ast.forEachChild(node, (child) => collectBodyHints(child, identifiers, state))
+}
+
+function describeDeclared(name: string, run: ast.FunctionLikeDeclaration): DeclaredFunction {
+  const statements = statementsOf(run.body!)
+  const only = statements.length === 1 ? statements[0] : undefined
+  const singleReturn = only && ast.isReturnStatement(only) ? only.expression : undefined
+  const identifiers = new Set<string>()
+  const state = { hasRelevantOp: false }
+  collectBodyHints(run.body!, identifiers, state)
+  return {
+    name,
+    paramNames: run.parameters.map((param) => textOf(param.name)),
+    statements,
+    singleReturn,
+    identifiers,
+    hasRelevantOp: state.hasRelevantOp,
+  }
 }
 
 /** What the scan needs to know of one file. */
 interface FileFacts {
   readonly classes: string[]
-  readonly declared: { readonly name: string; readonly run: ast.FunctionLikeDeclaration }[]
+  readonly declared: DeclaredFunction[]
   /** The declared name behind each `export { name as other } from "…"`. */
   readonly renamedExports: Map<string, string>
   readonly renamedImports: Map<string, string>
@@ -151,7 +229,7 @@ function collectFacts(node: ast.Node, facts: FileFacts): void {
   if (ast.isImportSpecifier(node) && node.propertyName)
     facts.renamedImports.set(node.name.text, node.propertyName.text)
   const declared = namedFunction(node)
-  if (declared?.run.body) facts.declared.push(declared)
+  if (declared?.run.body) facts.declared.push(describeDeclared(declared.name, declared.run))
   ast.forEachChild(node, (child) => collectFacts(child, facts))
 }
 
@@ -197,7 +275,7 @@ function assignmentTarget(node: ast.Node): ast.Node | undefined {
 
 /** Whether giving a value to `node` gives one to `name`, which can be part of a pattern. */
 function assigns(node: ast.Node, name: string): boolean {
-  if (node.getText() === name) return true
+  if (textOf(node) === name) return true
   if (!ast.isArrayLiteralExpression(node) && !ast.isObjectLiteralExpression(node)) return false
   return mentions(node, name)
 }
@@ -262,9 +340,10 @@ class ErrorReader {
     if (!(list.flags & ast.NodeFlags.Const)) return
     for (const { name, initializer } of list.declarations) {
       if (!initializer) continue
-      if (this.#isSame(initializer)) this.#errors.add(name.getText())
+      const binding = textOf(name)
+      if (this.#isSame(initializer)) this.#errors.add(binding)
       const value = this.condition(initializer)
-      if (value !== undefined) this.#known.set(name.getText(), value)
+      if (value !== undefined) this.#known.set(binding, value)
     }
   }
 
@@ -359,7 +438,7 @@ class ErrorReader {
 
   /** Whether `value` is an instance of `type`: never when it holds the error and `type` cannot. */
   #instance(value: ast.Expression, type: ast.Expression): boolean | undefined {
-    return this.functions.isOtherClass(type.getText()) && this.#isSame(value) ? false : undefined
+    return this.functions.isOtherClass(textOf(type)) && this.#isSame(value) ? false : undefined
   }
 
   #binary(node: ast.BinaryExpression): boolean | undefined {
@@ -375,7 +454,8 @@ class ErrorReader {
 }
 
 function catchPath(node: ast.CatchClause, functions: Functions): Path {
-  const reader = new ErrorReader(node.variableDeclaration?.name.getText(), functions)
+  const name = node.variableDeclaration ? textOf(node.variableDeclaration.name) : undefined
+  const reader = new ErrorReader(name, functions)
   return reader.read(node.block.statements)
 }
 
@@ -386,7 +466,7 @@ function scopeName(node: ast.Node): string | undefined {
     ast.isClassLike(node) ||
     ast.isVariableDeclaration(node) ||
     ast.isPropertyAssignment(node)
-  return named && node.name ? node.name.getText() : undefined
+  return named && node.name ? textOf(node.name) : undefined
 }
 
 function scopeOf(node: ast.Node): string {

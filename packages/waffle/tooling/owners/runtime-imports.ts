@@ -64,18 +64,25 @@ const emptyWasm = new WebAssembly.Module(
   new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
 )
 
+const probeModuleCache = new Map<string, WebAssembly.Module>()
+
 /** Minimal valid Wasm module declaring zero-arg function imports `(moduleName, name)`. */
 function importProbeModule(moduleName: string, names: readonly string[]): WebAssembly.Module {
+  const cacheKey = names.length === 1 ? `${moduleName}\0${names[0]}` : undefined
+  const cached = cacheKey ? probeModuleCache.get(cacheKey) : undefined
+  if (cached) return cached
   const typeSection = section(1, [1, 0x60, 0, 0])
   const entries = names.flatMap((name) =>
     utf8Bytes(moduleName).concat(utf8Bytes(name), [0x00, 0x00]),
   )
   const importSection = section(2, uleb(names.length).concat(entries))
-  return new WebAssembly.Module(
+  const module = new WebAssembly.Module(
     new Uint8Array(
       [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00].concat(typeSection, importSection),
     ),
   )
+  if (cacheKey) probeModuleCache.set(cacheKey, module)
+  return module
 }
 
 export function linkedNames(

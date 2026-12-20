@@ -103,10 +103,13 @@ async function testRustSdk(signal: AbortSignal) {
     )
     const executable = await install(directory, signal)
     // One Bun process runs every suite; each test's own cap names a hung test before this one.
-    await runReported([process.execPath, "test"].concat(RUST_SDK_SUITES), {
+    const suiteEnv: NodeJS.ProcessEnv = { ...process.env, WAFFLE_TEST_HOST: executable }
+    if (suiteEnv.NO_COLOR === undefined && suiteEnv.FORCE_COLOR === undefined)
+      suiteEnv.NO_COLOR = "1"
+    await runReported([process.execPath, "test", "--parallel=2"].concat(RUST_SDK_SUITES), {
       cwd: root,
       signal,
-      env: { ...process.env, WAFFLE_TEST_HOST: executable },
+      env: suiteEnv,
       capMs: SUITES_CAP_MS,
     })
   } finally {

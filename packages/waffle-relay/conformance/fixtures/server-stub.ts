@@ -15,7 +15,7 @@ import { createInterface } from "node:readline"
 
 const CODES: Record<string, number> = { exit: 0, exit1: 1, exit42: 42 }
 const HOLD = `const s = require("node:net").createServer();
-s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+s.listen(0, "127.0.0.1", () => process.stdout.write(s.address().port + "\\n"));
 setTimeout(() => process.exit(0), 60000);`
 
 const bind = (server: Server) =>
@@ -33,8 +33,13 @@ async function heldPort(pidFile: string): Promise<number> {
   const lines = createInterface({ input: helper.stdout! })
   const [line] = (await once(lines, "line")) as [string]
   lines.close()
+  const port = Number(line)
+  if (!Number.isInteger(port) || port <= 0) {
+    helper.kill("SIGKILL")
+    throw new Error(`heldPort helper reported invalid port: ${JSON.stringify(line)}`)
+  }
   helper.unref()
-  return Number(line)
+  return port
 }
 
 /** A detached helper that inherits this process's output pipes and keeps them open. */

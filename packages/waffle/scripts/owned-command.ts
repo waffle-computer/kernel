@@ -245,6 +245,14 @@ export interface OwnedOptions {
    * so callers that must retire all descendants portably must keep the default.
    */
   marker?: string
+  /**
+   * Place this command in its own process group even when running under an inherited owner.
+   * The inherited owner token stays chained so an outer owner can still retire inherited-env
+   * descendants on Linux, while this caller also retires scrubbed-env descendants in the group.
+   */
+  isolatedGroup?: boolean
+  /** Override the SIGTERM grace window before SIGKILL (defaults to 2000 ms). */
+  termGraceMs?: number
 }
 
 export interface OwnedResult {
@@ -273,8 +281,8 @@ export function startOwned(command: readonly string[], options: OwnedOptions): O
   options.signal?.throwIfAborted()
   const token = `${process.pid}.${++owned}.${randomUUID().slice(0, 8)}`
   const inherited = process.env[OWNER_VARIABLE]
-  // Only the outermost owner leaves its parent's group; see the ownership boundary above.
-  const group = !inherited
+  // Only the outermost owner leaves its parent's group unless the caller isolates its group.
+  const group = !inherited || Boolean(options.isolatedGroup)
   const variable = options.marker ?? OWNER_VARIABLE
   const carried = !options.marker && inherited ? `${inherited}:${token}` : token
   const pipe = options.output === "pipe"
@@ -312,6 +320,7 @@ async function settle(
   let killedAt: number | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   let escalation: ReturnType<typeof setTimeout> | undefined
+  const termGraceMs = options.termGraceMs ?? TERM_GRACE_MS
   const lost = Promise.withResolvers<undefined>()
   const stop = () => {
     if (stopped || finished) return
@@ -323,7 +332,7 @@ async function settle(
       signalCommand(owned, "SIGKILL")
       // The leader's exit and the group's retirement share one window after SIGKILL.
       escalation = setTimeout(lost.resolve, RETIRE_MS, undefined)
-    }, TERM_GRACE_MS)
+    }, termGraceMs)
   }
   const stdout = read(
     pipe ? (child.stdout as ReadableStream<Uint8Array>) : undefined,

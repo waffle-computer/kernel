@@ -38,11 +38,18 @@ export function bunResults(fixtures: Fixture[]) {
   return compare(fixtures, "bun", (inputs) => execute(inputs, sources))
 }
 
-export async function browsers(fixtures: Fixture[]) {
+export const DEFAULT_PTHREAD_ENGINES = ["chromium", "firefox", "webkit"] as const
+
+export async function browsers(
+  fixtures: Fixture[],
+  names: readonly string[] = DEFAULT_PTHREAD_ENGINES,
+) {
+  if (names.length === 0) return []
   const failures: string[] = []
   await runIsolatedPages({
     label: "pthread-conformance",
-    names: ["chromium", "firefox", "webkit"],
+    names,
+    parallelEngines: true,
     scratchRoot: process.env.PROCESS_SCRATCH_ROOT,
     port: 0,
     // Three engines in turn took up to 437 s in CI, and each case may hang for 120 s of its own.

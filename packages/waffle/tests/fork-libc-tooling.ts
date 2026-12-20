@@ -72,7 +72,7 @@ export function optimizeForkArtifact(
   )
 }
 
-const FORK_BATCH_SIZE = 5
+const FORK_BATCH_SIZE = 2
 export const FORK_CONTROLS = "controls"
 export type ForkArtifactBatch = readonly string[] | typeof FORK_CONTROLS
 
