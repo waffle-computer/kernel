@@ -10,6 +10,7 @@ import {
   type BrowserResourceOwner,
 } from "../testing/process-recycling-browser-runner-control.js"
 import { GpuQualificationLifecycle, swiftShaderArgs } from "./gpu-browser-qualification.js"
+import { SurfaceFlag } from "../browser/display/protocol.js"
 
 type Engine = "chromium" | "firefox" | "webkit"
 type Rgba = readonly [number, number, number, number]
@@ -279,6 +280,11 @@ async function runShmVerification(context: BrowserContext, page: Page, workerEnt
     page,
     "shmRecoverAfterAbruptPopupClose",
   )
+  if ((recovery.infoAfterClose.flags & (SurfaceFlag.visible | SurfaceFlag.focused)) !== 0) {
+    throw new Error(
+      `shm-after-B-close: expected visible|focused flags cleared on foreign pagehide, got ${recovery.infoAfterClose.flags}`,
+    )
+  }
   const aAfterClose = await waitForScreenshotPixels(
     page,
     [[32, 32]],
@@ -299,7 +305,6 @@ async function runShmVerification(context: BrowserContext, page: Page, workerEnt
   const shutdown = await invokeSuite<{
     clearedPixel: number[]
     detachedClearMs: number
-    infoFlagsClearedOnPagehide: boolean
   }>(page, "shmVerifyShutdownClearAndCleanup", [workerEntry])
   assertExactRgba(shutdown.clearedPixel, [0, 0, 0, 0], "shm-shutdown-cleared-pixel")
   const aShutdownBg = await waitForScreenshotPixels(page, [[32, 32]], [BG_RGB], "shm-shutdown-bg")

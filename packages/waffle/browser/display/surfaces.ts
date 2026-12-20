@@ -343,6 +343,9 @@ export class DisplaySurfaces {
       return rebindFailure("Surface unavailable")
     }
     const visible = entry.attachment.visible
+    if (visible.canvas === newCanvas) {
+      return rebindFailure("Surface already bound to canvas")
+    }
     let newContext: ImageBitmapRenderingContext | null
     try {
       newContext = newCanvas.getContext("bitmaprenderer")

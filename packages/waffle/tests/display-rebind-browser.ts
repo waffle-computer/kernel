@@ -9,7 +9,6 @@ import {
   GraphicsMessage,
   OpenControl,
   OpenStatus,
-  SurfaceFlag,
   type GraphicsOpen,
 } from "../browser/display/protocol.js"
 import { readSurfaceInfo } from "../browser/display/surface-info.js"
@@ -285,6 +284,22 @@ export async function shmCommitCyanAndMoveToPopup(): Promise<DisplaySinkRebindRe
   return result
 }
 
+function waitForPopupPageHide(popup: Window): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for popup pagehide"))
+    }, WAIT_DEADLINE_MS)
+    popup.addEventListener(
+      "pagehide",
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
+}
+
 /** @browserEntry */
 export async function shmRecoverAfterAbruptPopupClose(): Promise<{
   readonly result: DisplaySinkRebindResult
@@ -292,9 +307,9 @@ export async function shmRecoverAfterAbruptPopupClose(): Promise<{
 }> {
   if (!shmState || !shmState.popup) throw new Error("SHM popup session missing")
   const popup = shmState.popup
+  const pageHidden = waitForPopupPageHide(popup)
   popup.close()
-  await waitForPopupClosed(popup)
-  await nextFrame()
+  await Promise.all([waitForPopupClosed(popup), pageHidden])
   const infoAfterClose = readInfoCells(shmState.info)
   const freshA = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const result = await shmState.surface.rebindSink(freshA)
@@ -321,7 +336,6 @@ export async function shmCommitMagentaAfterClose(): Promise<void> {
 export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promise<{
   readonly clearedPixel: number[]
   readonly detachedClearMs: number
-  readonly infoFlagsClearedOnPagehide: boolean
 }> {
   if (!shmState) throw new Error("SHM session not started")
   const mountedCanvas = shmState.canvas
@@ -338,7 +352,6 @@ export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promi
   const cA = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const s2 = owner2.display.createSurface(cA)
   const g2 = owner2.display.grant({ surfaces: [s2], gpu: false })
-  const info2 = g2.connection.surfaces[0]!.info
   await s2.presentShm({
     width: CANVAS_SIZE,
     height: CANVAS_SIZE,
@@ -356,9 +369,8 @@ export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promi
   await waitForPopupClosed(popup)
   await disposePromise
   const detachedClearMs = Math.round(performance.now() - start)
-  const infoFlagsClearedOnPagehide = (readInfoCells(info2).flags & SurfaceFlag.visible) === 0
   g2.dispose()
-  return { clearedPixel, detachedClearMs, infoFlagsClearedOnPagehide }
+  return { clearedPixel, detachedClearMs }
 }
 
 interface GpuWireClient {
@@ -382,7 +394,6 @@ interface GpuSessionState {
   surfaceHandle: { readonly id: number; readonly generation: number }
   canvas: HTMLCanvasElement
   popup: Window | null
-  pendingTicket: number
 }
 
 let gpuState: GpuSessionState | undefined
@@ -419,11 +430,14 @@ function drainCompletions(client: GpuWireClient): void {
 async function waitForCompletion(
   client: GpuWireClient,
   name: string,
+  match?: (fields: Record<string, unknown>) => boolean,
 ): Promise<Record<string, unknown>> {
   const deadline = performance.now() + WAIT_DEADLINE_MS
   while (performance.now() < deadline) {
     drainCompletions(client)
-    const index = client.completions.findIndex((item) => item.name === name)
+    const index = client.completions.findIndex(
+      (item) => item.name === name && (!match || match(item.fields)),
+    )
     if (index !== -1) return client.completions.splice(index, 1)[0]!.fields
     const err = client.completions.find((item) => item.name === "call-exception")
     if (err) throw new Error(`GPU call-exception: ${JSON.stringify(err.fields)}`)
@@ -723,7 +737,6 @@ export async function gpuStart(workerUrl: string): Promise<{
     surfaceHandle,
     canvas,
     popup: null,
-    pendingTicket: 0,
   }
   return { hasAdapter: true, adapterInfo }
 }
@@ -897,8 +910,14 @@ export async function gpuVerifyDeviceDestroyAndShutdownClear(): Promise<{
   readonly clearedPixel: number[]
 }> {
   if (!gpuState) throw new Error("GPU session not started")
+  const targetSurface = gpuState.surfaceHandle
   sendRecord(gpuState.client, gpuState.client.encode("device.destroy", { receiver: DEVICE_HANDLE }))
-  await waitForCompletion(gpuState.client, "surface-lost")
+  await waitForCompletion(gpuState.client, "surface-lost", (fields) => {
+    const surface = fields.surface as
+      | { readonly id?: number; readonly generation?: number }
+      | undefined
+    return surface?.id === targetSurface.id && surface?.generation === targetSurface.generation
+  })
   const surfaceLostReceived = true
 
   const probeTexture = allocHandle(gpuState.client)

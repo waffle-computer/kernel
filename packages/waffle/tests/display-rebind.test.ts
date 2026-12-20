@@ -263,7 +263,6 @@ test("transferred rebind on blank or unmapped surface skips republish and does n
   const { owner, bridge } = setupRebindRig()
   const v1 = createVisibleOffscreen(1)
   const v2 = createVisibleOffscreen(2)
-  const v3 = createVisibleOffscreen(3)
   const surface = owner.display.createSurface(mockHtmlCanvas(v1.canvas))
 
   // Transfer surface via presentShm, then unmap so surface is transferred but has no retained image.
@@ -290,7 +289,6 @@ test("transferred rebind on blank or unmapped surface skips republish and does n
   })
   expect(b1.transfers).toHaveLength(0)
   expect(direct.consumeVisibleClear()).toBe(false)
-  expect(v3.transfers).toHaveLength(0)
   direct.disposeAll()
 })
 
@@ -1320,4 +1318,83 @@ test("unmap() FIFO ordering with rebindSink, software 2D reexport, 0x0 reexport 
     retainedLost: false,
   })
   expect(v3.transfers).toHaveLength(0)
+})
+
+test("DisplaySurfaces.rebindSink rejects self-rebind without clearing installed bitmap", () => {
+  const direct = new DisplaySurfaces()
+  const v1 = createVisibleOffscreen(1)
+  const v2 = createVisibleOffscreen(2)
+  direct.register(1)
+  direct.attach([{ id: 1, canvas: v1.canvas }])
+  direct.presentBitmap(1, createBitmapStub(16, 12), 16, 12)
+  expect(v1.transfers).toHaveLength(1)
+
+  expect(direct.rebindSink(1, v1.canvas)).toEqual({
+    ok: false,
+    republished: false,
+    retainedLost: false,
+    message: "Surface already bound to canvas",
+  })
+  expect(v1.transferToImageBitmapCalls()).toBe(0)
+  expect(v1.transfers).toHaveLength(1)
+  expect(v1.transfers[0]).not.toBeNull()
+  expect(direct.consumeVisibleClear()).toBe(false)
+
+  // Subsequent rebind to a distinct sink still succeeds and republishes the retained frame.
+  expect(direct.rebindSink(1, v2.canvas)).toEqual({
+    ok: true,
+    republished: true,
+    retainedLost: false,
+  })
+  expect(v1.transfers.at(-1)).toBeNull()
+  expect(v2.transfers).toHaveLength(1)
+  direct.disposeAll()
+})
+
+test("owner.dispose() tears down foreign observers even when service retirement fails, and doc teardown survives view throw", async () => {
+  const hostRealm = createMockDocumentRealm({ dpr: 1, withResizeObserver: true })
+  const foreignRealm = createMockDocumentRealm({ dpr: 2, withResizeObserver: true })
+  replaceGlobal(cleanups, "document", hostRealm.doc)
+  replaceGlobal(cleanups, "requestAnimationFrame", () => 1)
+  replaceGlobal(cleanups, "cancelAnimationFrame", () => {})
+
+  // 1. Even if view.removeEventListener throws on a closing foreign window, doc visibilitychange listener is removed.
+  const throwingRealm = createMockDocumentRealm({ dpr: 2, withResizeObserver: true })
+  throwingRealm.view.removeEventListener = () => {
+    throw new Error("closing foreign view")
+  }
+  const isolatedObservers = new SurfaceObservers({ onChange: () => {} })
+  const throwingCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(1).canvas), {
+    ownerDocument: throwingRealm.doc,
+  })
+  isolatedObservers.observe(throwingCanvas)
+  expect(throwingRealm.docListeners.get("visibilitychange")).toBe(1)
+  isolatedObservers.unobserve(throwingCanvas)
+  expect(throwingRealm.docListeners.get("visibilitychange")).toBe(0)
+  isolatedObservers.dispose()
+
+  // 2. When worker.terminate() fails during owner.dispose(), foreign observers and listeners are still torn down.
+  const glMock = createMockWebGl2Factory()
+  const base = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas })
+  const origTerminate = base.worker.terminate.bind(base.worker)
+  base.worker.terminate = () => {
+    origTerminate()
+    throw new Error("worker terminate failed")
+  }
+  const owner = createDisplayOwner(() => {}, { worker: () => base.worker })
+  const foreignCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
+    ownerDocument: foreignRealm.doc,
+  })
+  const surface = owner.display.createSurface(foreignCanvas)
+  await surface.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888))
+
+  const foreignObserver = foreignRealm.observerInstances.at(-1)!
+  expect(foreignObserver.disconnected).toBe(false)
+  expect(foreignRealm.windowListeners.get("pagehide")).toBe(1)
+  expect(foreignRealm.docListeners.get("visibilitychange")).toBe(1)
+
+  await expect(owner.dispose()).rejects.toThrow("worker terminate failed")
+  expect(foreignObserver.disconnected).toBe(true)
+  expect(foreignRealm.windowListeners.get("pagehide")).toBe(0)
+  expect(foreignRealm.docListeners.get("visibilitychange")).toBe(0)
 })

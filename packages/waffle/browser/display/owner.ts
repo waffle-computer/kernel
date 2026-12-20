@@ -1123,6 +1123,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     lifetime.abort()
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
+    observers.dispose()
     revisions.failAll("Display disposed")
     rejectAllPresents("Display disposed")
     rejectAllRebinds("Display disposed")
@@ -1144,7 +1145,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
             : retiring)
           const cleanupError = await runHealthyCleanup(owner)
           await (owner ? retireService(owner).settled : undefined)
-          observers.dispose()
           surfaces.clear()
           imageSurfaceCounts.clear()
           retainedImageSurfaceCounts.clear()

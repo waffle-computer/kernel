@@ -143,17 +143,19 @@ export class SurfaceObservers {
 
 function resolveLiveWindow(doc: Document | undefined): LiveWindow | undefined {
   try {
-    if (doc !== undefined && doc !== globalThis.document) {
-      const view = doc.defaultView
-      if (!view || view.closed) return undefined
-      return view
-    }
-    const view = doc?.defaultView
-    if (view === null || view?.closed) return undefined
-    return view ?? globalThis
+    return readLiveWindow(doc)
   } catch {
     return undefined
   }
+}
+
+function readLiveWindow(doc: Document | undefined): LiveWindow | undefined {
+  const view = doc?.defaultView
+  if (doc !== undefined && doc !== globalThis.document) {
+    return !view || view.closed ? undefined : view
+  }
+  if (view === null || view?.closed) return undefined
+  return view ?? globalThis
 }
 
 function safeHasFocus(doc: Document | undefined): boolean {
@@ -199,12 +201,28 @@ function removeListenersQuietly(
   notify: () => void,
   onPageHide: (() => void) | undefined,
 ): void {
+  removeWindowListenersQuietly(view, notify, onPageHide)
+  removeDocumentListenersQuietly(doc, notify)
+}
+
+function removeWindowListenersQuietly(
+  view: LiveWindow,
+  notify: () => void,
+  onPageHide: (() => void) | undefined,
+): void {
   try {
     for (const event of WINDOW_EVENTS) view.removeEventListener?.(event, notify)
-    doc.removeEventListener?.(VISIBILITY_EVENT, notify)
     if (onPageHide) view.removeEventListener?.(PAGEHIDE_EVENT, onPageHide)
   } catch {
-    // Ignore listener teardown errors on closing foreign documents.
+    // Ignore window listener teardown errors on closing foreign documents.
+  }
+}
+
+function removeDocumentListenersQuietly(doc: Document, notify: () => void): void {
+  try {
+    doc.removeEventListener?.(VISIBILITY_EVENT, notify)
+  } catch {
+    // Ignore document listener teardown errors on closing foreign documents.
   }
 }
 

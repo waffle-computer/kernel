@@ -322,8 +322,13 @@ export class ShmPresenter {
   }
 
   #resizeScratch(state: Scratch, width: number, height: number, surfaceId: number): void {
-    if (state.canvas.width === width && state.canvas.height === height) return
     const nextBytes = width * height * BYTES_PER_PIXEL
+    if (
+      state.canvas.width === width &&
+      state.canvas.height === height &&
+      state.scratchBytes === nextBytes
+    )
+      return
     const growth = nextBytes - state.scratchBytes
     if (growth > 0) this.#memory.reserve(growth, surfaceId)
     try {
