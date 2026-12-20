@@ -120,9 +120,17 @@ export class SpareWorkerSlot {
     return false
   }
 
-  /** True when a standing spare or an actively stopping spare may still occupy a native slot. */
+  /** True while a failed stop has not yet terminated and can be retried to release its slot. */
+  get hasRetryableStop(): boolean {
+    for (const entry of this.#stopping) {
+      if (entry.failed && !entry.terminated && !entry.inFlight) return true
+    }
+    return false
+  }
+
+  /** True when a standing spare, active stop, or retryable failed stop may still hold a slot. */
   get hasReclaimable(): boolean {
-    return this.#spare !== undefined || this.hasPendingStop
+    return this.#spare !== undefined || this.hasPendingStop || this.hasRetryableStop
   }
 
   isSpare(worker: object): boolean {
@@ -188,26 +196,12 @@ export class SpareWorkerSlot {
 
   /** Stops the standing spare if present; returns whether a standing spare was discarded. */
   discard(): boolean {
-    this.#clearTimer()
-    const spare = this.#spare
-    if (!spare) return false
-    this.#spare = undefined
-    this.stopUnassigned(spare)
-    return true
+    return this.#discardEntry() !== undefined
   }
 
   /** Takes ownership of stopping an abandoned unassigned Worker and joins it at disposal. */
   stopUnassigned(prepared: PreparedWorker): void {
-    const entry: StoppingSpare = {
-      worker: prepared.worker,
-      exit: prepared.exit,
-      stop: Promise.resolve(),
-      terminated: false,
-      inFlight: false,
-      failed: false,
-    }
-    this.#stopping.add(entry)
-    this.#beginStop(entry)
+    this.#startUnassignedStop(prepared)
   }
 
   /** Permanently disables future fills for this slot and discards any standing spare. */
@@ -222,29 +216,63 @@ export class SpareWorkerSlot {
   }
 
   /**
-   * Discards any standing spare and returns a promise settling once active stops finish,
-   * or `undefined` when no standing or in-flight stop exists.
+   * Discards any standing spare and returns a promise settling once active or retryable stops
+   * finish (propagating any remaining stop failure), or `undefined` when nothing is reclaimable.
    */
   evictAndSettle(): Promise<void> | undefined {
-    const discarded = this.discard()
-    if (!discarded && !this.hasPendingStop) return undefined
-    return this.settleStopping()
+    const discarded = this.#discardEntry()
+    if (!discarded && !this.hasPendingStop && !this.hasRetryableStop) return undefined
+    return this.settleStopping(discarded ? [discarded] : undefined)
   }
 
-  /** Retries failed un-terminated stops once and awaits every stop currently in flight. */
-  async settleStopping(): Promise<void> {
-    this.retryFailed()
-    await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
-  }
-
-  /** Disposal settlement: retries failed stops and throws any remaining stop failures. */
-  async settled(): Promise<void> {
-    const retried = new Set<StoppingSpare>()
+  /**
+   * Retries failed un-terminated stops once, awaits every stop currently in flight, and
+   * propagates any remaining stop failure before callers proceed with demand or hand-out.
+   */
+  async settleStopping(alreadyAttempted?: Iterable<StoppingSpare>): Promise<void> {
+    const retried = new Set(alreadyAttempted)
     this.retryFailed(retried)
     await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
     if (this.retryFailed(retried)) {
       await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
     }
+    this.#throwFailed()
+  }
+
+  /** Retries failed un-terminated stops once and awaits in-flight stops without rejecting. */
+  async settleQuietly(): Promise<void> {
+    this.retryFailed()
+    await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
+  }
+
+  /** Disposal settlement: retries failed stops and throws any remaining stop failures. */
+  settled(): Promise<void> {
+    return this.settleStopping()
+  }
+
+  #discardEntry(): StoppingSpare | undefined {
+    this.#clearTimer()
+    const spare = this.#spare
+    if (!spare) return undefined
+    this.#spare = undefined
+    return this.#startUnassignedStop(spare)
+  }
+
+  #startUnassignedStop(prepared: PreparedWorker): StoppingSpare {
+    const entry: StoppingSpare = {
+      worker: prepared.worker,
+      exit: prepared.exit,
+      stop: Promise.resolve(),
+      terminated: false,
+      inFlight: false,
+      failed: false,
+    }
+    this.#stopping.add(entry)
+    this.#beginStop(entry)
+    return entry
+  }
+
+  #throwFailed(): void {
     const errors = Array.from(this.#stopping)
       .filter((entry) => entry.failed)
       .map((entry) => entry.error)

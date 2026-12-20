@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { IDLE_THREAD_WORKER_MS } from "../core/control/thread-limits.js"
+import { declareThreadModule } from "../memory/declarations.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { pages, SharedMemoryLedger } from "../memory/reservations.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
@@ -106,6 +107,37 @@ const PRIVATE_MODULE_BYTES = await compileWat("main-spare-exit0.wat", EXIT_ZERO_
 const EXEC_CALLER_BYTES = await compileWat("main-spare-exec.wat", EXEC_SELF_WAT)
 const SHARED_MODULE_BYTES = guestModule({ imports: [spawnImport], initial: [] })
 const NOTIFICATION_URL = new URL("../browser/notification-worker.ts", import.meta.url)
+
+function createQuotaRuntime() {
+  const harness = new RuntimeQuotaHarness()
+  const { clock, advance } = manualClock()
+  const restore = harness.install()
+  const runtime = createRuntimeWith(
+    { filesystem: { storage: "memory" } },
+    {
+      mainSpareClock: clock,
+      mainSpareLocks: () => harness.locks as unknown as LockManager,
+    },
+  )
+  return { harness, clock, advance, restore, runtime }
+}
+
+function createRevocableTestFs(ports: MessagePort[]) {
+  const holds = new Map<number, { release(): void }>()
+  const base = portedFilesystem(ports)
+  return {
+    ...base,
+    connect(identity: Parameters<typeof base.connect>[0], parkHold?: { release(): void }) {
+      if (parkHold) holds.set(identity.contextKey, parkHold)
+      return base.connect(identity)
+    },
+    revoke(identity: Parameters<typeof base.revoke>[0]) {
+      base.revoke(identity)
+      holds.get(identity.contextKey)?.release()
+      holds.delete(identity.contextKey)
+    },
+  }
+}
 
 function createRestoredTransport(identities: ProcessIdentityAllocator, job: number) {
   const transport = createWorkerProcessTransport({
@@ -292,6 +324,7 @@ test(
       },
     )
     const prepareSpy = spyOn(MainImageLauncher.prototype, "prepare")
+    const evictSpy = spyOn(ReadyWorkerPool.prototype, "evictAndSettleMainSpareRoom")
     try {
       await installBasicPrograms(runtime)
 
@@ -312,10 +345,12 @@ test(
       expect(harness.liveCountedSlots).toBe(1)
       harness.slotCap = 2
       const preparesBeforeExpiryLaunch = prepareSpy.mock.calls.length
+      const evictsBeforeExpiryLaunch = evictSpy.mock.calls.length
       const privateDuringExpiry = runtime.run("/bin/noop")
 
-      // Give launchOwnedWorker time to hit pre-clear; prepare()/installImage() must NOT have run yet!
-      await Bun.sleep(20)
+      // Wait deterministically until launchOwnedWorker enters pre-clear room wait.
+      await until(() => evictSpy.mock.calls.length > evictsBeforeExpiryLaunch)
+      await flushMicrotasks()
       expect(prepareSpy.mock.calls.length).toBe(preparesBeforeExpiryLaunch)
       expect(harness.quotaErrors).toEqual([])
 
@@ -341,11 +376,12 @@ test(
       expect(harness.liveCountedSlots).toBe(1)
       harness.slotCap = 2
       const preparesBeforeShared = prepareSpy.mock.calls.length
+      const evictsBeforeShared = evictSpy.mock.calls.length
       const sharedLaunch = runtime.run("/bin/shared")
 
-      // Standing spare is evicted before prepare()/installImage().
-      await until(() => standingSpare.terminated)
-      await Bun.sleep(20)
+      // Standing spare is evicted and enters pre-clear before prepare()/installImage().
+      await until(() => standingSpare.terminated && evictSpy.mock.calls.length > evictsBeforeShared)
+      await flushMicrotasks()
       expect(prepareSpy.mock.calls.length).toBe(preparesBeforeShared)
       expect(harness.quotaErrors).toEqual([])
 
@@ -358,6 +394,7 @@ test(
       // Shared-memory launch did NOT refill a clean spare.
       expect(harness.spares()).toHaveLength(2)
     } finally {
+      evictSpy.mockRestore()
       prepareSpy.mockRestore()
       harness.releaseAllHeldExits()
       await runtime.dispose().catch(() => {})
@@ -420,7 +457,7 @@ test(
     const table = new ProcessTable(identities)
     const registry = new ExecutableRegistry()
     const ports: MessagePort[] = []
-    const baseFs = portedFilesystem(ports)
+    const filesystem = createRevocableTestFs(ports)
     const ownerWorker = new InProcessOwnerWorker()
     const ownerHost = new ProcessOwnerHost({
       bootEpochNs: bootEpochNs(),
@@ -457,13 +494,15 @@ test(
       processOwnerImage: (t, fs, extra) =>
         ownerHost.registerImage(rootKey, t, fs, undefined, undefined, extra),
       retireProcessOwnerImage: (key) => ownerHost.retireImage(key),
+      processOwnerImageStopSettled: (key) => ownerHost.imageStopSettled(key),
       processOwnerImageStopped: (key, proven) => ownerHost.imageStopped(key, proven),
+      processOwnerImageDrain: (key, fenced, runs) => ownerHost.imageDrain(key, fenced, runs),
       report() {},
     }
     const images = new ProcessImages(
       {
         table,
-        filesystem: baseFs,
+        filesystem,
         registry,
         reservations,
         notificationWorker: notificationFactory,
@@ -498,6 +537,12 @@ test(
     )
 
     const threadedModule = new WebAssembly.Module(SHARED_MODULE_BYTES)
+    declareThreadModule(threadedModule, {
+      initialPages: pages(1),
+      actualMaximumPages: pages(2),
+      sourceMaximumPages: pages(2),
+      initializerGuard: { address: 0, complete: 1 },
+    })
     preparedContinuations.add(threadedModule)
 
     try {
@@ -525,6 +570,8 @@ test(
         sourceMaximumPages: pages(2),
         threaded: true,
       })
+      const aliasTransferSpy = spyOn(childShared.alias, "transfer")
+      const aliasStopSpy = spyOn(childShared.alias, "stop")
       const parentChild = {
         context: { request: { executable: "/bin/shared" }, job },
         continuation: {
@@ -604,14 +651,50 @@ test(
       expect(copies).toBe(1)
       expect(prepares).toBe(1)
       expect(abandons).toBe(0)
+      expect(aliasTransferSpy).toHaveBeenCalledTimes(0)
       expect(sent.some((event) => event.kind === RestoreStep.FAILED)).toBe(false)
 
-      // Final rollback settles cleanly once.
-      const released = Promise.withResolvers<void>()
-      const origDispose = launcher.dispose()
-      await origDispose
-      released.resolve()
+      // Drive full restore publication with exact demand capacity (1 relay + 1 restored Worker).
+      slotCap = 2
+      void launcher.receive({ kind: RestoreStep.RESTORE, attempt })
+      launcher.captured(attempt.sourceImage, {
+        id: attempt.id,
+        arena: 0,
+        top: 0,
+        topChunk: 0,
+        generation: childTransport.generation,
+        rooted: false,
+      })
+      await until(
+        () => createdSpares.length === 2 && createdSpares[1]!.posted.length > 0,
+        "restore publication",
+      )
+      const restoredWorker = createdSpares[1]!
+      const bootstrap = restoredWorker.posted.find(
+        (
+          message,
+        ): message is {
+          readonly sharedMemory?: WebAssembly.Memory
+          readonly threaded?: boolean
+        } => typeof message === "object" && message !== null && "sharedMemory" in message,
+      )
+      expect(copies).toBe(1)
+      expect(aliasTransferSpy).toHaveBeenCalledTimes(1)
+      expect(bootstrap?.sharedMemory).toBeInstanceOf(WebAssembly.Memory)
+      expect(bootstrap?.sharedMemory).toBe(childShared.memory)
+      expect(bootstrap?.threaded).toBe(true)
+      expect(abandons).toBe(0)
+      expect(sent.some((event) => event.kind === RestoreStep.FAILED)).toBe(false)
+
+      // Final rollback settles the restored alias and releases the attempt cleanly once.
+      const disposing = launcher.dispose()
+      await until(() => restoredWorker.terminated, "restored worker terminate")
+      onLaterMacrotask(() => restoredWorker.completePhysicalExit())
+      await disposing
+      await childShared.retiring
       expect(prepareSpy).toHaveBeenCalledTimes(1)
+      expect(aliasTransferSpy).toHaveBeenCalledTimes(1)
+      expect(aliasStopSpy).toHaveBeenCalledTimes(1)
       expect(sent.filter((event) => event.kind === RestoreStep.RELEASED)).toHaveLength(1)
       expect(sent.find((event) => event.kind === RestoreStep.RELEASED)).toMatchObject({ ok: true })
     } finally {
@@ -1415,6 +1498,211 @@ test(
       workers.dispose()
       reservations.dispose()
       restoreUnit()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "late external adapter waits for spare stop settlement before receiving service without calling runtime.processes()",
+  async () => {
+    const { harness, restore, runtime } = createQuotaRuntime()
+    try {
+      await installBasicPrograms(runtime)
+
+      // Warm up standing clean built-in main spare via a private command.
+      expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
+      await until(() => harness.spares().length === 1)
+      const spare = harness.spares()[0]!
+      await flushMicrotasks()
+
+      // Register a late external adapter WITHOUT calling runtime.processes(), while exit is withheld.
+      harness.holdTerminatedSpares = true
+      let adapterCalls = 0
+      runtime.registerAdapter("late-launch", (context, service) => {
+        adapterCalls++
+        return service.launchWorker(context, {
+          worker: builtinPreview1(),
+          request: {
+            module: context.module,
+            args: context.request.argv,
+            env: context.request.env,
+            interruptible: context.interruptible,
+          },
+        })
+      })
+      await runtime.filesystem.writeFile("/bin/late", PRIVATE_MODULE_BYTES, { mode: 0o755 })
+      runtime.registerProgram("/bin/late", {
+        adapter: "late-launch",
+        source: () => PRIVATE_MODULE_BYTES,
+      })
+      expect(spare.terminated).toBe(true)
+      expect(spare.exited).toBe(false)
+      expect(harness.liveCountedSlots).toBe(1)
+
+      // Exact demand ceiling (1 notification relay + 1 preview1 Worker): skipping the wait would fail
+      // synchronously with QuotaExceededError -> start-failed/EIO because spare holds 1 slot.
+      harness.slotCap = 2
+      const settleSpy = spyOn(ReadyWorkerPool.prototype, "settleMainSpare")
+      try {
+        const running = runtime.run("/bin/late")
+        await until(() => settleSpy.mock.calls.length === 1)
+        await flushMicrotasks()
+        expect(adapterCalls).toBe(0)
+        expect(harness.quotaErrors).toEqual([])
+
+        harness.holdTerminatedSpares = false
+        onLaterMacrotask(() => spare.completePhysicalExit())
+        const result = await running
+        expect(result.exit?.code).toBe(0)
+        expect(adapterCalls).toBe(1)
+        expect(harness.quotaErrors).toEqual([])
+      } finally {
+        settleSpy.mockRestore()
+      }
+    } finally {
+      harness.releaseAllHeldExits()
+      await runtime.dispose()
+      restore()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "late external adapter rechecks liveness and never receives service if runtime disposes while waiting",
+  async () => {
+    const { harness, restore, runtime } = createQuotaRuntime()
+    const settleSpy = spyOn(ReadyWorkerPool.prototype, "settleMainSpare")
+    try {
+      await installBasicPrograms(runtime)
+      expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
+      await until(() => harness.spares().length === 1)
+      const spare = harness.spares()[0]!
+      await flushMicrotasks()
+
+      harness.holdTerminatedSpares = true
+      let adapterCalls = 0
+      runtime.registerAdapter("late-disposed", () => {
+        adapterCalls++
+        return { terminate() {} }
+      })
+      await runtime.filesystem.writeFile("/bin/late-disposed", PRIVATE_MODULE_BYTES, {
+        mode: 0o755,
+      })
+      runtime.registerProgram("/bin/late-disposed", {
+        adapter: "late-disposed",
+        source: () => PRIVATE_MODULE_BYTES,
+      })
+      expect(spare.terminated).toBe(true)
+
+      const pendingRun = runtime.run("/bin/late-disposed")
+      await until(() => settleSpy.mock.calls.length === 1)
+      expect(adapterCalls).toBe(0)
+
+      const disposing = runtime.dispose()
+      harness.holdTerminatedSpares = false
+      onLaterMacrotask(() => spare.completePhysicalExit())
+      await disposing
+      await expect(pendingRun).rejects.toThrow()
+      expect(adapterCalls).toBe(0)
+    } finally {
+      settleSpy.mockRestore()
+      harness.releaseAllHeldExits()
+      await runtime.dispose()
+      restore()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "failed expiry terminate() stays reclaimable: one-shot refusal recovers before installImage and persistent refusal propagates",
+  async () => {
+    const { harness, advance, restore, runtime } = createQuotaRuntime()
+    const prepareSpy = spyOn(MainImageLauncher.prototype, "prepare")
+    try {
+      await installBasicPrograms(runtime)
+
+      // Part 1: One-shot expiry terminate() refusal while runtime is live.
+      expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
+      await until(() => harness.spares().length === 1)
+      const spare1 = harness.spares()[0]!
+      await flushMicrotasks()
+
+      let terminateFailures = 0
+      harness.terminateFailure = (entry) => {
+        if (entry.isMainSpare() && terminateFailures === 0) {
+          terminateFailures++
+          return new Error("transient expiry terminate refusal")
+        }
+        return undefined
+      }
+      harness.holdTerminatedSpares = true
+      advance(IDLE_THREAD_WORKER_MS)
+      await flushMicrotasks()
+      expect(terminateFailures).toBe(1)
+      expect(spare1.terminated).toBe(false)
+      expect(harness.liveCountedSlots).toBe(1)
+
+      // Exact demand ceiling (1 relay + 1 preview1 Worker); failed spare still occupies 1 slot.
+      harness.slotCap = 2
+      const preparesBeforeRecovery = prepareSpy.mock.calls.length
+      const recoveredRun = runtime.run("/bin/noop")
+      await until(() => spare1.terminated)
+      await flushMicrotasks()
+      // Retried stop must wait for physical exit proof BEFORE prepare()/installImage().
+      expect(prepareSpy.mock.calls.length).toBe(preparesBeforeRecovery)
+      expect(harness.quotaErrors).toEqual([])
+
+      harness.holdTerminatedSpares = false
+      onLaterMacrotask(() => spare1.completePhysicalExit())
+      expect((await recoveredRun).exit?.code).toBe(0)
+      expect(prepareSpy.mock.calls.length).toBe(preparesBeforeRecovery + 1)
+      harness.quotaErrors.length = 0
+
+      // Part 2: Persistent expiry terminate() refusal propagates before installImage and processes().
+      harness.slotCap = Number.POSITIVE_INFINITY
+      expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
+      await until(() => harness.spares().length === 2)
+      const spare2 = harness.spares()[1]!
+      await flushMicrotasks()
+
+      let persistentCalls = 0
+      harness.terminateFailure = (entry) => {
+        if (!entry.isMainSpare()) return undefined
+        persistentCalls++
+        return new Error("persistent expiry terminate refusal")
+      }
+      advance(IDLE_THREAD_WORKER_MS)
+      await flushMicrotasks()
+      expect(persistentCalls).toBe(1)
+      expect(spare2.terminated).toBe(false)
+
+      harness.slotCap = 2
+      const preparesBeforeRefusal = prepareSpy.mock.calls.length
+      const refusedResult = await runtime.run("/bin/noop")
+      // Failed pre-clear propagates before MainImageLauncher.prepare()/installImage() runs,
+      // and leaves the runtime live without faulting the process observation.
+      expect(prepareSpy.mock.calls.length).toBe(preparesBeforeRefusal)
+      expect(refusedResult.exit?.code).not.toBe(0)
+      expect(harness.quotaErrors).toEqual([])
+      expect(persistentCalls).toBeGreaterThanOrEqual(2)
+
+      // runtime.processes() also propagates the remaining failure before handing out service.
+      await expect(runtime.processes()).rejects.toThrow("persistent expiry terminate refusal")
+
+      // Once the refusal clears, a subsequent runtime.processes() retries and succeeds.
+      harness.terminateFailure = undefined
+      const service = await runtime.processes()
+      expect(spare2.exited).toBe(true)
+      expect(service).toBeDefined()
+    } finally {
+      prepareSpy.mockRestore()
+      harness.terminateFailure = undefined
+      harness.releaseAllHeldExits()
+      await runtime.dispose()
+      restore()
     }
   },
   SUBPROCESS_TEST_MS,

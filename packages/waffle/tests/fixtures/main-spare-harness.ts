@@ -41,7 +41,7 @@ export class RuntimeQuotaHarness {
   slotCap = Number.POSITIVE_INFINITY
   holdTerminatedSpares = false
   holdAllTerminated = false
-  terminateFailure: (() => Error | undefined) | undefined
+  terminateFailure: ((entry: TrackedRealWorker) => Error | undefined) | undefined
   private nextClient = 1
 
   countedWorkers(name?: string): TrackedRealWorker[] {
@@ -167,7 +167,7 @@ function installQuotaWorker(harness: RuntimeQuotaHarness): () => void {
           super.terminate()
           return
         }
-        const refusal = harness.terminateFailure?.()
+        const refusal = harness.terminateFailure?.(entry)
         if (refusal) throw refusal
         entry.terminated = true
         const shouldHold =

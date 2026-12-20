@@ -606,13 +606,29 @@ function constructRuntime(
     if (!name || typeof launch !== "function")
       throw new TypeError("Adapter name and launcher are required")
     if (adapters.has(name)) throw new Error(`Adapter already registered: ${name}`)
+    const trusted = trustedLaunchers.has(launch)
+    const invoke = (context: ProcessContext) =>
+      launch({ ...context, identity: createProcessIdentity(context, hostIdentity) }, service!)
     const execution: AdapterExecution = Object.freeze({
       kind,
-      ...(trustedLaunchers.has(launch) ? { preview1: true as const } : {}),
-      launch: (context: ProcessContext) =>
-        ownLaunch(() =>
-          launch({ ...context, identity: createProcessIdentity(context, hostIdentity) }, service!),
-        ),
+      ...(trusted ? { preview1: true as const } : {}),
+      launch: trusted
+        ? (context: ProcessContext) => ownLaunch(() => invoke(context))
+        : (context: ProcessContext) =>
+            ownLaunch(() => {
+              host?.disableMainSpare?.()
+              if (!host?.hasUnstoppedMainSpare?.()) return invoke(context)
+              return host
+                .settleMainSpare()
+                .then(() => {
+                  assertLive()
+                })
+                .catch((error: unknown) => {
+                  host?.markNeverConstructed?.(error, context.pid)
+                  throw error
+                })
+                .then(() => invoke(context))
+            }),
     })
     adapters.set(name, execution)
     let registered = true
@@ -956,17 +972,24 @@ function constructRuntime(
         return displayOwner
       })
       owner.display = ownedDisplay
-      displayActivation ??= Promise.all([
-        ownedDisplay,
-        Promise.resolve().then(async () => {
-          host?.disableMainSpare?.()
-          await host?.settleMainSpare?.()
-        }),
-      ]).then(([createdDisplay]) => {
-        assertLive()
-        if (!createdDisplay) throw new Error("Runtime is disposed")
-        return createdDisplay.display
-      })
+      if (!displayActivation) {
+        const pending = Promise.all([
+          ownedDisplay,
+          Promise.resolve().then(async () => {
+            host?.disableMainSpare?.()
+            await host?.settleMainSpare?.()
+          }),
+        ]).then(([createdDisplay]) => {
+          assertLive()
+          if (!createdDisplay) throw new Error("Runtime is disposed")
+          return createdDisplay.display
+        })
+        const guarded = pending.catch((error: unknown) => {
+          if (!disposed && displayActivation === guarded) displayActivation = undefined
+          throw error
+        })
+        displayActivation = guarded
+      }
       return displayActivation
     },
     network() {
@@ -984,7 +1007,7 @@ function constructRuntime(
         return activated
       })
       const guarded = pending.catch((error: unknown) => {
-        if (!host && !disposed && publicProcessesActivation === guarded) {
+        if (!disposed && publicProcessesActivation === guarded) {
           publicProcessesActivation = undefined
         }
         throw error

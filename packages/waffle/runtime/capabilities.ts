@@ -121,6 +121,8 @@ export type ProcessService = Omit<
   | "commandRootFailed"
   | "exposeCommandRoots"
   | "disableMainSpare"
+  | "hasUnstoppedMainSpare"
+  | "markNeverConstructed"
   | "settleMainSpare"
   | "reclaimMainSpare"
   | "commandPipeHost"

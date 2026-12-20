@@ -76,6 +76,10 @@ export class ReadyWorkerPool {
     return this.mainSpare.hasPendingStop
   }
 
+  hasUnstoppedMainSpare(): boolean {
+    return this.mainSpare.hasUnstopped
+  }
+
   hasReclaimableMainSpare(): boolean {
     return this.mainSpare.hasReclaimable
   }
@@ -144,7 +148,7 @@ export class ReadyWorkerPool {
       return createModuleWorker(source)
     } catch (error) {
       if (!isWorkerQuotaError(error)) throw error
-      if (this.mainSpare.hasPendingStop) throw error
+      if (this.mainSpare.hasPendingStop || this.mainSpare.hasRetryableStop) throw error
       if (this.mainSpare.discard()) return createModuleWorker(source)
       if (this.threads?.hasStoppingSpare()) throw error
       if (!this.threads?.discard() && !this.threads?.evict()) throw error

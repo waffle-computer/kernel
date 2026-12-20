@@ -955,6 +955,16 @@ export class BrowserProcessBroker {
   disableMainSpare(): void {
     this.workers.disableMainSpare()
   }
+  /** True while any clean main-spare stop has not yet reached physical exit proof. */
+  hasUnstoppedMainSpare(): boolean {
+    return this.workers.hasUnstoppedMainSpare()
+  }
+  /** Records a pre-construction launch failure so retirement does not fault the observation. */
+  markNeverConstructed(error: unknown, pid: number): void {
+    if (typeof error === "object" && error !== null) {
+      this.launches.markNeverConstructed(error, pid)
+    }
+  }
   /** Joins any in-flight or retryable clean main-spare stop until physical exit proof settles. */
   settleMainSpare(): Promise<void> {
     return this.workers.settleMainSpare()

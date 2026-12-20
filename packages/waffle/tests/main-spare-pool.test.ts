@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test"
 import { IDLE_THREAD_WORKER_MS } from "../core/control/thread-limits.js"
 import { initializeBootstrapClaim } from "../core/control/bootstrap-claim.ts"
+import { WorkerLifetimeType, type WorkerLifetimeReply } from "../core/worker-exit-lock.js"
 import { GroupPlan, pages } from "../memory/reservations.js"
 import { AliasAdmission } from "../memory/shared-guest-phases.js"
 import { outcomeWord } from "../proc/outcome.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
 import {
   isBuiltinPreview1Source,
   RuntimeService,
@@ -96,31 +98,82 @@ test("isBuiltinPreview1Source requires strict identity against the built-in Prev
   )
 })
 
-test("preloadMain arms lifetime only without selecting process modules, and preloadImage preserves it", () => {
+test("preloadMain arms lifetime only without selecting process modules, and preloadImage preserves it", async () => {
   const locks = new FakeLocks()
   const exit = new WorkerExitObserver()
+  const secondExit = new WorkerExitObserver()
   const firstArm = exit.armLifetime(locks as unknown as LockManager)
-  const secondArm = new WorkerExitObserver().armLifetime(locks as unknown as LockManager)
-  const posted: unknown[] = []
-  const previousPost = globalThis.postMessage
+  const secondArm = secondExit.armLifetime(locks as unknown as LockManager)
+  const reports: WorkerLifetimeReply[] = []
+  const imageMessages: unknown[] = []
+  const secondImageMessages: unknown[] = []
+  const loadedModes: boolean[] = []
+  let fallbackCalls = 0
+  const fallbackSentinel = { client: Promise.resolve(), host: Promise.resolve() } as never
+  const preloadedSentinel = { client: Promise.resolve(), host: Promise.resolve() } as never
+  const runtimeReq = {
+    module: MINIMAL_MODULE,
+    runtimeProcess: {},
+  } as unknown as RuntimeWorkerRequest
   try {
-    // Capture runs at module load, so verify via takeLifetimeReady and requestedProcessModules.
-    preloadMain(firstArm)
-    // preloadMain must NEVER populate preloadedModules ahead of mode selection.
-    const fakeReq = {
-      module: MINIMAL_MODULE,
-      runtimeProcess: undefined,
-    } as unknown as RuntimeWorkerRequest
-    expect(requestedProcessModules(fakeReq)).toBeNull()
-    // preloadImage omitting lifetime preserves preloadedLifetime and never arms a second time.
-    preloadImage({ type: IMAGE_PRELOAD, module: MINIMAL_MODULE })
-    const inherited = takeLifetimeReady(secondArm, (reply) => posted.push(reply))
+    preloadMain(firstArm, (reply) => reports.push(reply))
+    // preloadMain must NEVER populate preloadedModules ahead of mode selection:
+    // requesting modules for a runtime process must invoke the fallback loader directly.
+    const afterMain = requestedProcessModules(runtimeReq, undefined, () => {
+      fallbackCalls++
+      return fallbackSentinel
+    })
+    expect(fallbackCalls).toBe(1)
+    expect(afterMain).toBe(fallbackSentinel)
+
+    // preloadImage omitting lifetime selects shared=false modules and keeps the armed lifetime.
+    preloadImage(
+      { type: IMAGE_PRELOAD, module: MINIMAL_MODULE },
+      {
+        send: (message) => imageMessages.push(message),
+        loadModules: (shared) => {
+          loadedModes.push(shared)
+          return preloadedSentinel
+        },
+      },
+    )
+    expect(loadedModes).toEqual([false])
+    expect(imageMessages).toEqual([{ type: WorkerMessageType.IMAGE_PRELOADED, errno: 0 }])
+    const afterImage = requestedProcessModules(runtimeReq, undefined, () => {
+      fallbackCalls++
+      return fallbackSentinel
+    })
+    expect(fallbackCalls).toBe(1)
+    expect(afterImage).toBe(preloadedSentinel)
+
+    // Even a subsequent preloadImage supplying a second arm cannot overwrite preloadedLifetime.
+    preloadImage(
+      { type: IMAGE_PRELOAD, lifetime: secondArm, module: MINIMAL_MODULE },
+      {
+        send: (message) => secondImageMessages.push(message),
+        loadModules: () => preloadedSentinel,
+      },
+    )
+    expect(secondImageMessages).toEqual([{ type: WorkerMessageType.IMAGE_PRELOADED, errno: 0 }])
+    // Drain preloadedModules so module state stays clean for subsequent tests.
+    expect(requestedProcessModules(runtimeReq, undefined, () => fallbackSentinel)).toBe(
+      preloadedSentinel,
+    )
+
+    // takeLifetimeReady inherits firstArm's original handshake without arming secondArm.
+    const inherited = takeLifetimeReady(secondArm, (reply) => reports.push(reply))
     expect(inherited).toBeDefined()
+    await inherited
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({
+      type: WorkerLifetimeType.REPORT,
+      name: firstArm.exit,
+    })
     // Calling takeLifetimeReady again sees nothing left to inherit.
-    expect(takeLifetimeReady(undefined, (reply) => posted.push(reply))).toBeUndefined()
+    expect(takeLifetimeReady(undefined, (reply) => reports.push(reply))).toBeUndefined()
   } finally {
     exit.cancel()
-    globalThis.postMessage = previousPost
+    secondExit.cancel()
   }
 })
 

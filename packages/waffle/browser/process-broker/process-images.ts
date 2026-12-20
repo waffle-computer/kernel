@@ -748,7 +748,17 @@ export class ProcessImages {
         const room =
           launchRoom.get(error) ??
           (options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers))
-        if (room) launchRoom.set(error, room)
+        if (room) {
+          launchRoom.set(
+            error,
+            room.catch((stopError: unknown) => {
+              if (typeof stopError === "object" && stopError !== null) {
+                this.host.neverConstructed(stopError, context.pid)
+              }
+              throw stopError
+            }),
+          )
+        }
         this.host.neverConstructed(error, context.pid)
       }
       try {
@@ -794,7 +804,7 @@ export class ProcessImages {
     const takesStandingSpare =
       eligibleForMainSpare &&
       this.owners.workers.hasMainSpare() &&
-      !this.owners.workers.hasPendingMainSpareStop()
+      !this.owners.workers.hasUnstoppedMainSpare()
     if (
       options[preview1Launch] === true &&
       !options.graphics &&

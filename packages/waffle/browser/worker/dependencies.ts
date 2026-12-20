@@ -56,9 +56,12 @@ function startPreload(
  * Clean built-in main Worker spare: starts only the private lifetime handshake without selecting
  * process modules or committing to a guest mode ahead of assignment.
  */
-export function preloadMain(lifetime: RuntimeWorkerRequest["lifetime"]): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  armPreloadedLifetime(lifetime, postToHost)
+export function preloadMain(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  send?: (reply: WorkerLifetimeReply) => void,
+): void {
+  const post = send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
+  armPreloadedLifetime(lifetime, post)
 }
 
 /** The entry has no process or allocation grant until its bootstrap arrives. */
@@ -76,10 +79,17 @@ export function preloadThread(
  * Give the program of an `exec` its memory while the old one can still carry on. The bootstrap that
  * follows enters this instance.
  */
-export function preloadImage({ lifetime, module }: ImagePreload): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreload(lifetime, postToHost, false)
-  postToHost({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
+export function preloadImage(
+  { lifetime, module }: ImagePreload,
+  options?: {
+    readonly send?: (message: unknown) => void
+    readonly loadModules?: (shared: boolean) => ReturnType<typeof loadProcessModulesFor>
+  },
+): void {
+  const post =
+    options?.send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
+  startPreload(lifetime, post, false, options?.loadModules)
+  post({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
 }
 
 export function takeLifetimeReady(
@@ -95,13 +105,14 @@ export function takeLifetimeReady(
 export function requestedProcessModules(
   req: RuntimeWorkerRequest,
   loadClient?: () => Promise<typeof import("../../proc/worker-client.js")>,
+  loadFallback: typeof loadProcessModules = loadProcessModules,
 ) {
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
   if (preloaded && preloaded.shared === isThreadedWorkerRequest(req) && !loadClient)
     return preloaded.loading
-  return loadProcessModules(req, loadClient)
+  return loadFallback(req, loadClient)
 }
 /**
  * The modules a runtime process needs, all requested at once: awaiting them one by one costs a

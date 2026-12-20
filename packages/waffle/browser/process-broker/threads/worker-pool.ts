@@ -167,7 +167,7 @@ export class ThreadWorkerPool {
     this.#users.delete(release)
     if (this.#users.size) return
     this.#spare.discard()
-    await this.#spare.settleStopping()
+    await this.#spare.settleQuietly()
   }
 
   take(source: WorkerSource): PreparedWorker | undefined {
@@ -202,7 +202,7 @@ export class ThreadWorkerPool {
   }
 
   hasStoppingSpare(): boolean {
-    return this.#spare.hasPendingStop
+    return this.#spare.hasPendingStop || this.#spare.hasRetryableStop
   }
 
   evictAndSettleSpare(): Promise<void> | undefined {
