@@ -1,13 +1,17 @@
 import { GuestReplyWait } from "./guest-async-wait.js"
 import { terminalReply, ackReadFrame, assertFrameMatch } from "./guest-reply.js"
 import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
-import { waitDiagnosticReply } from "./diagnostic-wait.js"
-import { EAGAIN } from "../../core/control/errno.js"
+import {
+  decodeDiagnosticWriteReply,
+  prepareDiagnosticWriteFrame,
+  recordDiagnosticSubmit,
+  runDiagnosticLaneSync,
+  waitDiagnosticAttach,
+  waitDiagnosticReply,
+} from "./diagnostic-wait.js"
 import { writeRequestHeader, ringGuestDoorbell } from "./guest-request.js"
 import {
   BigIntConstructor,
-  NumberConstructor,
-  atomicsWait,
   atomicsCompareExchange,
   atomicsLoad,
   atomicsStore,
@@ -70,6 +74,7 @@ import {
   decodePollResults,
   encodePollFds,
   encodeTwoPaths,
+  gatherDiagnosticBytes,
   gatherFromIovecs,
   scatterIntoIovecs,
   totalIovecBytes,
@@ -83,7 +88,6 @@ import {
   ReplyFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneState,
-  EndpointIoOp,
   WriteFlag,
   MAX_FUSED_READ_BYTES,
   OpenFlagBit,
@@ -346,7 +350,7 @@ export class VfsGuestClient {
   notifyOwnerLost(): void {
     this.ownerLost = true
     this.statCache.clear()
-    this.replies.wake?.()
+    this.replies.markLost()
   }
 
   /**
@@ -362,7 +366,7 @@ export class VfsGuestClient {
     this.unpinSlot()
     this.statCache.clear()
     this.ownerLost = true
-    this.replies.wake?.()
+    this.replies.markLost()
     this.clearPipeMaps?.()
     this.clearPipeMaps = undefined
     this.onPipeMap = undefined
@@ -778,7 +782,8 @@ export class VfsGuestClient {
       0n,
       encodeBytePath(path),
     )
-    return this.unwrapSimple(res).payload
+    const { payload } = this.unwrapSimple(res)
+    return payload.byteLength === 0 ? new Uint8Array(0) : payload
   }
 
   async chmod(path: BytePath, mode: number): Promise<void> {
@@ -1087,22 +1092,26 @@ export class VfsGuestClient {
   }
 
   private withLaneSync<T>(fn: (inc: number) => T, control?: SyncWaitControl): T {
-    let acquired = false
+    if (this.finishing) {
+      return runDiagnosticLaneSync(
+        this.finishing,
+        () => this.acquireLane(),
+        () => this.waitForAttachSync(control),
+        fn,
+        () => {
+          this.inFlight = false
+          workerWrites?.resume()
+        },
+      )
+    }
+    const inc = this.acquireLane()
     try {
-      const inc = this.acquireLane()
-      acquired = true
       this.waitForAttachSync(control)
       return fn(inc)
-    } catch (error) {
-      if (this.finishing && error instanceof VfsOwnerLostError)
-        this.finishing.quarantine("diagnostic attachment lost")
-      throw error
     } finally {
-      if (acquired) {
-        this.inFlight = false
-        // Framed transfers can drain their lane while a copy is in progress.
-        workerWrites?.resume()
-      }
+      this.inFlight = false
+      // Framed transfers can drain their lane while a copy is in progress.
+      workerWrites?.resume()
     }
   }
 
@@ -1127,14 +1136,8 @@ export class VfsGuestClient {
   ): void {
     if (this.attachReady) return
     if (this.finishing) {
-      const word = this.park ?? this.view.ctrl
-      const index = this.park ? 0 : WORD_WAIT_SEQ
-      for (;;) {
-        const sequence = atomicsLoad(word, index)
-        if (this.checkAttachReady()) return
-        this.finishing.check()
-        atomicsWait(word, index, sequence, this.finishing.remaining())
-      }
+      waitDiagnosticAttach(this.view.ctrl, this.park, this.finishing, () => this.checkAttachReady())
+      return
     }
     waitUntilSync(this.view.ctrl, this.park, () => this.checkAttachReady(), control, ends)
   }
@@ -1334,9 +1337,10 @@ export class VfsGuestClient {
     frameLen: number,
     auxLen: number,
   ): void {
-    if (this.finishing) {
-      this.finishing.check()
-      if (!this.diagnosticAdmitted()) this.finishing.quarantine("diagnostic attachment lost")
+    const finishing = this.finishing
+    if (finishing) {
+      finishing.check()
+      if (!this.diagnosticAdmitted()) finishing.quarantine("diagnostic attachment lost")
     }
     writeRequestHeader(
       this.view.ctrl,
@@ -1350,12 +1354,7 @@ export class VfsGuestClient {
       auxLen,
       this.calls.requirementsFor(opcode),
     )
-    if (this.finishing) {
-      if (opcode === VfsOpcode.WRITE && flags === WriteFlag.DIAGNOSTIC)
-        this.finishing.submitting(NumberConstructor(arg2))
-      if (opcode === VfsOpcode.ENDPOINT_IO && flags === EndpointIoOp.WRITE)
-        this.finishing.submitting(frameLen)
-    }
+    if (finishing) recordDiagnosticSubmit(finishing, opcode, flags, arg2, frameLen)
     this.ringDoorbell()
     this.onRequest(opcode)
   }
@@ -1398,7 +1397,7 @@ export class VfsGuestClient {
 
   private waitForSeqChangeAsync(seq: number) {
     this.ensurePortListener()
-    return this.replies.wait(this.view.ctrl, seq, () => this.ownerLost)
+    return this.replies.wait(this.view.ctrl, seq)
   }
 
   private waitReply(inc: number): number {
@@ -1517,18 +1516,25 @@ export class VfsGuestClient {
     cursor: IovecCursor,
   ): boolean {
     this.beforeWriteFrame(expectedSeq)
-    if (this.finishing && (!this.diagnosticAdmitted() || !this.finishing.remaining())) {
-      this.waitReply(inc)
-      return false
-    }
-    try {
+    if (this.finishing) {
+      const ready = prepareDiagnosticWriteFrame(
+        this.view.ctrl,
+        this.finishing,
+        inc,
+        expectedSeq,
+        () => this.diagnosticAdmitted(),
+        () => this.assertOwnerLive(),
+        () => this.waitReply(inc),
+        () => this.calls.abandon(),
+      )
+      if (!ready) return false
+    } else {
       this.assertOwnerLive()
-      assertFrameMatch(this.view.ctrl, this.finishing, inc, expectedSeq)
-    } catch (error) {
-      if (this.finishing) this.calls.abandon()
-      throw error
+      assertFrameMatch(this.view.ctrl, undefined, inc, expectedSeq)
     }
-    const nextLen = gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
+    const nextLen = this.finishing
+      ? gatherDiagnosticBytes(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
+      : gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
     atomicsStore(this.view.ctrl, WORD_FRAME_LEN, nextLen)
     atomicsStore(this.view.ctrl, WORD_GUEST_FRAME_SEQ, expectedSeq)
     // Mutually exclusive CAS so guest input frame can never overwrite concurrent terminal DONE!
@@ -1553,7 +1559,9 @@ export class VfsGuestClient {
     flags = 0,
   ): IovecCursor {
     const cursor: IovecCursor = { index: 0, offset: 0 }
-    const firstLen = gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
+    const firstLen = this.finishing
+      ? gatherDiagnosticBytes(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
+      : gatherFromIovecs(iovecs, cursor, this.view.payload, LANE_PAYLOAD_BYTES)
     this.publishHeader(
       inc,
       opcode,
@@ -1580,7 +1588,7 @@ export class VfsGuestClient {
     let seq = 2
     workerWrites?.park()
     while (true) {
-      const st = this.waitReply(inc)
+      const st = this.finishing ? this.waitReply(inc) : waitForNonActiveSync(this, this.park)
       if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
       if (st !== LaneState.FRAME_TO_GUEST) break
       if (!this.sendNextWriteFrame(inc, seq++, iovecs, cursor)) continue
@@ -1592,27 +1600,14 @@ export class VfsGuestClient {
 
   writeDiagnostic(fd: number, bytes: Uint8Array): number {
     const total = typedArrayByteLength(bytes)
-    return this.withLaneSync((inc) => {
-      const reply = this.streamWriteSync(
-        inc,
-        VfsOpcode.WRITE,
-        fd,
-        0n,
-        [bytes],
+    return this.withLaneSync((inc) =>
+      decodeDiagnosticWriteReply(
+        this.streamWriteSync(inc, VfsOpcode.WRITE, fd, 0n, [bytes], total, WriteFlag.DIAGNOSTIC),
         total,
-        WriteFlag.DIAGNOSTIC,
-      )
-      if (typedArrayByteLength(reply.payload))
-        this.finishing!.quarantine("invalid diagnostic file payload")
-      if (reply.errno === Errno.EAGAIN && reply.replyFlags === ReplyFlagBit.WRITE_REFUSED) {
-        this.finishing!.refused()
-        return -EAGAIN
-      }
-      const count = NumberConstructor(this.unwrapSimple(reply).res)
-      if (count <= 0 || count > total || reply.replyFlags)
-        this.finishing!.quarantine("invalid diagnostic file count")
-      return count
-    })
+        this.finishing!,
+        (reply) => this.unwrapSimple(reply),
+      ),
+    )
   }
 
   private async streamWriteAsync(

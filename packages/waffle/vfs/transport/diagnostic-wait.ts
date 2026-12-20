@@ -1,6 +1,120 @@
+import { EAGAIN } from "../../core/control/errno.js"
 import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
-import { atomicsCompareExchange, atomicsLoad, atomicsWait } from "../../proc/intrinsics/core.js"
-import { LaneState, WORD_REQUEST_INCARNATION, WORD_STATE, WORD_WAIT_SEQ } from "./lane-layout.js"
+import {
+  NumberConstructor,
+  atomicsCompareExchange,
+  atomicsLoad,
+  atomicsWait,
+} from "../../proc/intrinsics/core.js"
+import { typedArrayByteLength } from "../../proc/intrinsics/host.js"
+import { Errno } from "../errno.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
+import type { TerminalReply } from "./guest-client-encoding.js"
+import { assertFrameMatch } from "./guest-reply.js"
+import {
+  EndpointIoOp,
+  LaneState,
+  ReplyFlagBit,
+  VfsOpcode,
+  WORD_REQUEST_INCARNATION,
+  WORD_STATE,
+  WORD_WAIT_SEQ,
+  WriteFlag,
+} from "./lane-layout.js"
+
+export function decodeDiagnosticWriteReply(
+  reply: TerminalReply,
+  total: number,
+  budget: DiagnosticDeadline,
+  unwrap: (reply: TerminalReply) => { readonly res: bigint },
+): number {
+  if (typedArrayByteLength(reply.payload)) budget.quarantine("invalid diagnostic file payload")
+  if (reply.errno === Errno.EAGAIN && reply.replyFlags === ReplyFlagBit.WRITE_REFUSED) {
+    budget.refused()
+    return -EAGAIN
+  }
+  const count = NumberConstructor(unwrap(reply).res)
+  if (count <= 0 || count > total || reply.replyFlags)
+    budget.quarantine("invalid diagnostic file count")
+  return count
+}
+
+export function runDiagnosticLaneSync<T>(
+  budget: DiagnosticDeadline,
+  acquire: () => number,
+  waitAttach: () => void,
+  run: (inc: number) => T,
+  release: () => void,
+): T {
+  let acquired = false
+  try {
+    const inc = acquire()
+    acquired = true
+    waitAttach()
+    return run(inc)
+  } catch (error) {
+    if (error instanceof VfsOwnerLostError) budget.quarantine("diagnostic attachment lost")
+    throw error
+  } finally {
+    if (acquired) release()
+  }
+}
+
+export function prepareDiagnosticWriteFrame(
+  ctrl: Int32Array,
+  budget: DiagnosticDeadline,
+  inc: number,
+  expectedSeq: number,
+  admitted: () => boolean,
+  assertLive: () => void,
+  waitReply: () => void,
+  abandon: () => void,
+): boolean {
+  if (!admitted() || !budget.remaining()) {
+    waitReply()
+    return false
+  }
+  try {
+    assertLive()
+    assertFrameMatch(ctrl, budget, inc, expectedSeq)
+    return true
+  } catch (error) {
+    abandon()
+    throw error
+  }
+}
+
+export function waitDiagnosticAttach(
+  ctrl: Int32Array,
+  park: Int32Array | undefined,
+  budget: DiagnosticDeadline,
+  checkAttachReady: () => boolean,
+): void {
+  const word = park ?? ctrl
+  const index = park ? 0 : WORD_WAIT_SEQ
+  for (;;) {
+    const sequence = atomicsLoad(word, index)
+    if (checkAttachReady()) return
+    budget.check()
+    atomicsWait(word, index, sequence, budget.remaining())
+  }
+}
+
+export function recordDiagnosticSubmit(
+  budget: DiagnosticDeadline,
+  opcode: number,
+  flags: number,
+  arg2: bigint,
+  frameLen: number,
+): void {
+  if (opcode === VfsOpcode.WRITE && flags === WriteFlag.DIAGNOSTIC) {
+    budget.submitting(NumberConstructor(arg2))
+    return
+  }
+  if (opcode === VfsOpcode.ENDPOINT_IO && flags === EndpointIoOp.WRITE) {
+    budget.submitting(frameLen)
+  }
+}
 
 /** Only the publishing attachment can withdraw a still-pending request. Once claimed, the
  * kernel owns settlement, even if the reporting Worker can no longer wait for its reply. */

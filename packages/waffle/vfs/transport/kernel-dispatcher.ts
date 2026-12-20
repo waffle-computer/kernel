@@ -1,4 +1,4 @@
-import { createWriteFramePuller, requireDiagnosticWrite } from "./write-frame-puller.js"
+import { requireDiagnosticWrite } from "./write-frame-puller.js"
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { StageCompletions } from "../kernel/stage-completions.js"
@@ -6,7 +6,7 @@ import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.j
 import { KickFlag, atomicsWaitAsync } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
-import { openFusedFirstChunk, readFusedChunk, type FusedOpening } from "./fused-read-file.js"
+import { openFusedFirstChunk, streamFusedReplyFrames } from "./fused-read-file.js"
 import type { VfsEngine } from "../engine.js"
 
 import {
@@ -1262,6 +1262,44 @@ export class VfsKernelDispatcher {
    *   preserves accepted prefixes even if another lane closes the FD mid-write, while PTY/device
    *   writes stay on their direct streaming paths.
    */
+  private createWriteFramePuller(
+    state: AttachedLaneState,
+    firstSlice: Uint8Array,
+    fallbackScratch: Uint8Array,
+    totalExpected: number,
+    signal: AbortSignal,
+  ): {
+    readonly pull: (dst?: Uint8Array) => Promise<Uint8Array | undefined>
+    readonly acceptedCount: () => number
+  } {
+    let remaining = totalExpected
+    let firstChunk: Uint8Array | undefined = firstSlice
+    let frameSeq = 2
+    let acceptedFrames = 0
+
+    const pull = async (dst?: Uint8Array): Promise<Uint8Array | undefined> => {
+      if (firstChunk !== undefined) {
+        const chunk = firstChunk
+        firstChunk = undefined
+        // Only a declared empty write can deliver an empty first frame.
+        if (signal.aborted || (remaining > 0 && chunk.byteLength === 0)) return undefined
+        remaining -= chunk.byteLength
+        acceptedFrames++
+        return chunk
+      }
+      if (remaining <= 0 || signal.aborted) return undefined
+      const target = dst && dst.byteLength > 0 ? dst : fallbackScratch
+      const next = await this.requestNextFrameFromGuest(state, frameSeq++, signal, target)
+      if (!next || next.byteLength === 0) return undefined
+      const take = Math.min(next.byteLength, remaining)
+      remaining -= take
+      acceptedFrames++
+      return take === next.byteLength ? next : next.subarray(0, take)
+    }
+
+    return { pull, acceptedCount: () => acceptedFrames }
+  }
+
   private async handleWrite(
     state: AttachedLaneState,
     req: RequestSnapshot,
@@ -1269,8 +1307,8 @@ export class VfsKernelDispatcher {
     entry: ProcessFdEntry,
   ): Promise<void> {
     const ofd = entry.ofd
-    if (req.opcode === VfsOpcode.WRITE && req.flags === WriteFlag.DIAGNOSTIC)
-      requireDiagnosticWrite(req, ofd.resource.kind === OfdResourceKind.VFS)
+    const diagnostic = req.opcode === VfsOpcode.WRITE && req.flags === WriteFlag.DIAGNOSTIC
+    if (diagnostic) requireDiagnosticWrite(req, ofd.resource.kind === OfdResourceKind.VFS)
     const totalExpected = decodeWriteCount(req, ofd.resource)
     if (totalExpected === undefined) {
       this.finishOk(state, 0n, 0)
@@ -1288,7 +1326,15 @@ export class VfsKernelDispatcher {
 
     ofd.pinIo()
     try {
-      await this.writeVfsOfd(state, req, ofd.resource.file, ofd.nonBlock, totalExpected, signal)
+      await this.writeVfsOfd(
+        state,
+        req,
+        ofd.resource.file,
+        ofd.nonBlock,
+        totalExpected,
+        signal,
+        diagnostic,
+      )
     } finally {
       await ofd.unpinIo()
     }
@@ -1301,6 +1347,7 @@ export class VfsKernelDispatcher {
     nonBlock: boolean,
     totalExpected: number,
     signal: AbortSignal,
+    diagnostic: boolean,
   ): Promise<void> {
     const isPwrite = req.opcode === VfsOpcode.PWRITE
     const append = req.opcode === VfsOpcode.APPEND_FD
@@ -1309,7 +1356,6 @@ export class VfsKernelDispatcher {
       return
     }
     const canStage = totalExpected <= this.scratchBudget.available()
-    const diagnostic = req.opcode === VfsOpcode.WRITE && req.flags === WriteFlag.DIAGNOSTIC
     if (diagnostic && !canStage) throw new DiagnosticBusy()
     const scratchCharge = canStage ? totalExpected : Math.min(totalExpected, LANE_PAYLOAD_BYTES)
 
@@ -1318,8 +1364,8 @@ export class VfsKernelDispatcher {
       const buf = new Uint8Array(scratchCharge)
       const firstLen = Math.min(totalExpected, req.frameLen, buf.byteLength)
       if (firstLen > 0) buf.set(state.view.payload.subarray(0, firstLen), 0)
-      const puller = createWriteFramePuller(
-        (seq, target) => this.requestNextFrameFromGuest(state, seq, signal, target),
+      const puller = this.createWriteFramePuller(
+        state,
         buf.subarray(0, firstLen),
         buf,
         totalExpected,
@@ -1330,7 +1376,7 @@ export class VfsKernelDispatcher {
         writer: file.control ? { ...req.caller, signal } : req.caller,
         ...(isPwrite ? { offset: req.arg1 } : {}),
         ...(canStage ? { stageBuffer: buf } : {}),
-        diagnostic,
+        ...(diagnostic ? { diagnostic: true } : {}),
         // O_APPEND-style append: EOF placement and the resulting offset chosen under one lock.
         ...(append ? { append, placed: (offset: bigint) => (end = offset) } : {}),
         nonBlock,
@@ -1392,61 +1438,22 @@ export class VfsKernelDispatcher {
         )
       const opening = await openFusedFirstChunk(open)
       try {
-        await this.streamFusedReply(state, opening, signal)
+        await streamFusedReplyFrames(
+          {
+            canAdmit: (s) => this.canAdmit(s),
+            finishOk: (s, res, len) => this.finishOk(s, res, len),
+            sendFrame: (s, seq, len, sig) => this.sendFrameToGuest(s, seq, len, false, sig),
+          },
+          state,
+          opening,
+          signal,
+        )
       } finally {
         await opening.stream.close()
       }
     } finally {
       this.scratchBudget.release(scratchCharge)
     }
-  }
-
-  private async streamFusedReply(
-    state: AttachedLaneState,
-    { stream, header, first }: FusedOpening,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const headerLen = header.byteLength
-    const fileTotal = Number(stream.size)
-    if (!this.canAdmit(state)) return
-    state.view.payload.set(header, 0)
-    state.view.payload.set(first, headerLen)
-    let fileOff = first.byteLength
-    if (fileOff >= fileTotal) {
-      this.finishOk(state, BigInt(fileOff), headerLen + fileOff)
-      return
-    }
-    let frameSeq = 1
-    const firstOutcome = await this.sendFrameToGuest(
-      state,
-      frameSeq++,
-      headerLen + fileOff,
-      false,
-      signal,
-    )
-    if (firstOutcome !== FrameDelivery.ACCEPTED) {
-      if (signal.aborted) throw new VfsErrnoError(Errno.EINTR, "readFile interrupted")
-      return
-    }
-    const scratch = new Uint8Array(Math.min(LANE_PAYLOAD_BYTES, fileTotal - fileOff))
-    while (fileOff < fileTotal) {
-      if (signal.aborted) throw new VfsErrnoError(Errno.EINTR, "readFile interrupted")
-      const want = Math.min(scratch.byteLength, fileTotal - fileOff)
-      const n = await readFusedChunk(stream, scratch.subarray(0, want), fileOff)
-      if (n === 0 || !this.canAdmit(state)) break
-      state.view.payload.set(scratch.subarray(0, n), 0)
-      fileOff += n
-      if (fileOff >= fileTotal) {
-        this.finishOk(state, BigInt(fileOff), n)
-        return
-      }
-      const outcome = await this.sendFrameToGuest(state, frameSeq++, n, false, signal)
-      if (outcome !== FrameDelivery.ACCEPTED) {
-        if (signal.aborted) throw new VfsErrnoError(Errno.EINTR, "readFile interrupted")
-        return
-      }
-    }
-    this.finishOk(state, BigInt(fileOff), 0)
   }
 
   private async sendFrameToGuest(

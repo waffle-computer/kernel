@@ -202,11 +202,9 @@ interface DiagnosticMutation {
 export class InodeWriteSerializer {
   private readonly chains = new Map<string, Promise<void>>()
 
-  run<T>(fsId: string, inode: InodeId, fn: () => Promise<T>, immediate = false): Promise<T> {
+  run<T>(fsId: string, inode: InodeId, fn: () => Promise<T>): Promise<T> {
     const key = `${fsId}:${inode.toString(16)}`
-    const tailBefore = this.chains.get(key)
-    if (immediate && tailBefore) throw new DiagnosticBusy()
-    const prev = tailBefore ?? Promise.resolve()
+    const prev = this.chains.get(key) ?? Promise.resolve()
     const next = prev.then(fn, fn)
     const tail = next.then(
       () => undefined,
@@ -218,6 +216,32 @@ export class InodeWriteSerializer {
     })
     return next
   }
+
+  runImmediate<T>(fsId: string, inode: InodeId, fn: () => Promise<T>): Promise<T> {
+    const key = `${fsId}:${inode.toString(16)}`
+    if (this.chains.has(key)) throw new DiagnosticBusy()
+    return this.run(fsId, inode, fn)
+  }
+}
+
+function prepareDiagnosticWrite(
+  shared: SharedOfdState,
+  caller: CallerContext,
+  opts: NonNullable<Parameters<VfsOpenFile["writeFramed"]>[1]>,
+): DiagnosticMutation {
+  if (
+    !opts.stageBuffer ||
+    !opts.signal ||
+    opts.offset !== undefined ||
+    opts.append ||
+    shared.device ||
+    shared.mount.driver.writeControl ||
+    shared.fifo ||
+    shared.directory
+  )
+    throw new VfsErrnoError(Errno.EINVAL, "diagnostic requires a staged regular file")
+  if (shared.inFlightOps) throw new DiagnosticBusy()
+  return { signal: opts.signal, authority: opts.writer ?? caller }
 }
 
 export interface OfdHost {
@@ -441,21 +465,26 @@ export function createOpenFileHandle(
       }
       const writer = shared.mount.driver.writeControl ? (opts?.writer ?? caller) : caller
       const stageBuf = opts?.stageBuffer
-      let diagnostic: DiagnosticMutation | undefined
       if (opts?.diagnostic) {
-        if (
-          !stageBuf ||
-          !opts.signal ||
-          opts.offset !== undefined ||
-          opts.append ||
-          shared.device ||
-          shared.mount.driver.writeControl ||
-          shared.fifo ||
-          shared.directory
+        const diagnostic = prepareDiagnosticWrite(shared, caller, opts)
+        return withInFlight(() =>
+          runOnCursorQueue(shared, () =>
+            host.inodeWrites.runImmediate(shared.mount.fsId, shared.inode, async () => {
+              const written = await streamWriteToOfd(
+                host,
+                shared,
+                writer,
+                pullFrame,
+                undefined,
+                stageBuf,
+                false,
+                diagnostic,
+              )
+              opts.placed?.(shared.offset)
+              return written
+            }),
+          ),
         )
-          throw new VfsErrnoError(Errno.EINVAL, "diagnostic requires a staged regular file")
-        if (shared.inFlightOps) throw new DiagnosticBusy()
-        diagnostic = { signal: opts.signal, authority: opts.writer ?? caller }
       }
       if (opts?.offset !== undefined) {
         return withInFlight(() =>
@@ -467,25 +496,19 @@ export function createOpenFileHandle(
       const append = opts?.append === true
       return withInFlight(() =>
         runOnCursorQueue(shared, () =>
-          host.inodeWrites.run(
-            shared.mount.fsId,
-            shared.inode,
-            async () => {
-              const written = await streamWriteToOfd(
-                host,
-                shared,
-                writer,
-                pullFrame,
-                undefined,
-                stageBuf,
-                append,
-                diagnostic,
-              )
-              opts?.placed?.(shared.offset)
-              return written
-            },
-            opts?.diagnostic,
-          ),
+          host.inodeWrites.run(shared.mount.fsId, shared.inode, async () => {
+            const written = await streamWriteToOfd(
+              host,
+              shared,
+              writer,
+              pullFrame,
+              undefined,
+              stageBuf,
+              append,
+            )
+            opts?.placed?.(shared.offset)
+            return written
+          }),
         ),
       )
     },

@@ -4,7 +4,7 @@ import {
   atomicsCompareExchange,
   Uint8ArrayConstructor,
 } from "../../proc/intrinsics/core.js"
-import { typedArrayByteLength, typedArrayCopy } from "../../proc/intrinsics/host.js"
+import { typedArrayCopy } from "../../proc/intrinsics/host.js"
 import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
@@ -28,6 +28,21 @@ import {
   LaneState,
   WORD_GUEST_FRAME_SEQ,
 } from "./lane-layout.js"
+
+const EMPTY_PAYLOAD = new Uint8ArrayConstructor(0)
+
+function clampFrameLength(raw: number): number {
+  if (raw <= 0) return 0
+  return raw > LANE_PAYLOAD_BYTES ? LANE_PAYLOAD_BYTES : raw
+}
+
+function copyFramePayload(view: LaneView, len: number): Uint8Array {
+  if (len === 0) return EMPTY_PAYLOAD
+  const copy = new Uint8ArrayConstructor(len)
+  typedArrayCopy(copy, 0, view.payload, 0, len)
+  return copy
+}
+
 export function assertFrameMatch(
   ctrl: Int32Array,
   budget: DiagnosticDeadline | undefined,
@@ -59,9 +74,7 @@ export function terminalReply(
   const length = atomicsLoad(ctrl, WORD_FRAME_LEN)
   if (budget && (length < 0 || length > LANE_PAYLOAD_BYTES || errno < 0))
     budget.quarantine("invalid diagnostic filesystem reply")
-  const len = length < 0 ? 0 : length
-  const payload = new Uint8ArrayConstructor(len > LANE_PAYLOAD_BYTES ? LANE_PAYLOAD_BYTES : len)
-  typedArrayCopy(payload, 0, view.payload, 0, typedArrayByteLength(payload))
+  const payload = copyFramePayload(view, clampFrameLength(length))
   const replyFlags = releases.claim(ctrl, atomicsLoad(ctrl, WORD_REPLY_FLAGS))
   const replyEpoch = atomicsLoad(ctrl, WORD_REPLY_EPOCH)
   atomicsStore(ctrl, WORD_STATE, LaneState.IDLE)
@@ -76,9 +89,7 @@ export function ackReadFrame(
   onChunk: (chunk: Uint8Array) => void,
 ): boolean {
   assertFrameMatch(view.ctrl, undefined, inc, expectedSeq)
-  const len = Math.max(0, Math.min(LANE_PAYLOAD_BYTES, atomicsLoad(view.ctrl, WORD_FRAME_LEN)))
-  const copy = new Uint8ArrayConstructor(len)
-  typedArrayCopy(copy, 0, view.payload, 0, len)
+  const copy = copyFramePayload(view, clampFrameLength(atomicsLoad(view.ctrl, WORD_FRAME_LEN)))
   atomicsStore(view.ctrl, WORD_GUEST_FRAME_SEQ, expectedSeq)
   // Mutually exclusive CAS so guest ACK can never overwrite a concurrent terminal DONE/OWNER_LOST!
   const prev = atomicsCompareExchange(

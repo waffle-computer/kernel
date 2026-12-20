@@ -854,23 +854,32 @@ export function laneWatchCells(sab: SharedArrayBuffer): Int32Array {
   return new Int32Array(sab, offset, WATCH_CELL_WORDS)
 }
 
+const I64_ZERO_WORD = 0
+
 export function storeI64(ctrl: Int32Array, loWord: number, hiWord: number, value: bigint): void {
-  const lo = NumberConstructor(bigIntAsIntN(32, value & 0xffff_ffffn))
-  const hi = NumberConstructor(bigIntAsIntN(32, (value >> 32n) & 0xffff_ffffn))
+  if (value === 0n) {
+    atomicsStore(ctrl, loWord, I64_ZERO_WORD)
+    atomicsStore(ctrl, hiWord, I64_ZERO_WORD)
+    return
+  }
+  const lo = NumberConstructor(bigIntAsIntN(32, value))
+  const hi = NumberConstructor(bigIntAsIntN(32, value >> 32n))
   atomicsStore(ctrl, loWord, lo)
   atomicsStore(ctrl, hiWord, hi)
 }
 
 export function loadI64(ctrl: Int32Array, loWord: number, hiWord: number): bigint {
-  const lo = BigIntConstructor(atomicsLoad(ctrl, loWord) >>> 0)
-  const hi = BigIntConstructor(atomicsLoad(ctrl, hiWord))
-  return (hi << 32n) | lo
+  const lo = atomicsLoad(ctrl, loWord)
+  const hi = atomicsLoad(ctrl, hiWord)
+  if (hi === 0 && lo >= 0) return lo === 0 ? 0n : BigIntConstructor(lo)
+  return (BigIntConstructor(hi) << 32n) | BigIntConstructor(lo >>> 0)
 }
 
 export function loadU64(ctrl: Int32Array, loWord: number, hiWord: number): bigint {
-  const lo = BigIntConstructor(atomicsLoad(ctrl, loWord) >>> 0)
-  const hi = BigIntConstructor(atomicsLoad(ctrl, hiWord) >>> 0)
-  return (hi << 32n) | lo
+  const lo = atomicsLoad(ctrl, loWord)
+  const hi = atomicsLoad(ctrl, hiWord)
+  if (hi === 0) return lo === 0 ? 0n : BigIntConstructor(lo >>> 0)
+  return (BigIntConstructor(hi >>> 0) << 32n) | BigIntConstructor(lo >>> 0)
 }
 
 /** Notify waiters on a lane after publishing all reply words and payload bytes. */
