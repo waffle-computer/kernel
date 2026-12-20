@@ -1432,4 +1432,97 @@ describe("nested-savepoint allocator rollback", () => {
       await driver.release().catch(() => undefined)
     }
   })
+
+  test("visible publication rejects EIO without starting op when predecessor fault latches between admission and savepoint entry", async () => {
+    const events: string[] = []
+    let faulted = false
+    let faultSettled = false
+    let opStarted = false
+    let savepointEntered = false
+    let admissionChecks = 0
+
+    const fakeCommitHost: DiskfsPublicCommitHost = {
+      volumeId: "diskfs:handoff-fault",
+      activeStages: new Map(),
+      barrier: () => undefined,
+      working: () => ({
+        outcome: Promise.resolve({
+          kind: "durable",
+          volume: "diskfs:handoff-fault",
+          commit: 2n,
+          throughMutation: 2n,
+        }),
+        resolve: () => {},
+        reject: () => {},
+        retired: Promise.resolve(),
+        retire: () => {},
+      }),
+      dirty: () => false,
+      unfrozenBlocks: () => 0,
+      commitFailure: () => undefined,
+      commitSequence: () => 1n,
+      diskFaulted: () => faulted,
+      faultRollbackPending: () => faulted && !faultSettled,
+      roomOwed: () => false,
+      assertAdmissible: () => {},
+      assertWritable: () => {
+        admissionChecks++
+        if (admissionChecks === 1) {
+          // Admit cleanly, then latch predecessor fault in the microtask between
+          // `await admitPublication(...)` returning and `applyPublicOp` entering `withOpRollback`.
+          events.push("admit-writable-ok")
+          queueMicrotask(() => {
+            faulted = true
+            events.push("fault-latched-at-handoff")
+          })
+          return
+        }
+        if (faulted) {
+          events.push("pre-savepoint-writable-threw")
+          throw new VfsErrnoError(Errno.EIO, "predecessor barrier faulted")
+        }
+      },
+      syncDiskFault: () => {},
+      runOperation: (fn) => fn(),
+      syncHost: () => {
+        throw new Error("unexpected syncHost")
+      },
+      settleBarrier: async () => {},
+      hasPendingReceipt: async () => false,
+      admitGrowth: async () => {},
+      dropUnreachableBlocks: async () => 0,
+      noteDiscardedStage: async () => {},
+      withOpRollback: async (fn) => {
+        savepointEntered = true
+        return fn()
+      },
+      freezeWithRoom: async () => {
+        throw new Error("unexpected freeze")
+      },
+      settleRoom: async () => {},
+      settleFault: async () => {
+        if (faulted && !faultSettled) {
+          faultSettled = true
+          events.push("settle-fault")
+        }
+      },
+    }
+
+    await expect(
+      runDiskfsPublicOp(fakeCommitHost, { durable: false }, async () => {
+        opStarted = true
+        throw new VfsErrnoError(Errno.EEXIST, "stale unrolled-back entry")
+      }),
+    ).rejects.toMatchObject({ errno: Errno.EIO })
+
+    expect(opStarted).toBe(false)
+    expect(savepointEntered).toBe(false)
+    expect(faultSettled).toBe(true)
+    expect(events).toEqual([
+      "admit-writable-ok",
+      "fault-latched-at-handoff",
+      "settle-fault",
+      "pre-savepoint-writable-threw",
+    ])
+  })
 })

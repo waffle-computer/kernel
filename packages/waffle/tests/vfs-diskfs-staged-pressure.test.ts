@@ -1,4 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { encodeBytePath } from "../vfs/bytes.js"
 import type { CowBTree } from "../vfs/diskfs/btree.js"
 import {
   PRESSURE_SAVE_BLOCKS,
@@ -16,12 +17,26 @@ import { VfsEngine } from "../vfs/engine.js"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../vfs/errno.js"
 import { PublicRootedHandle } from "../vfs/public/handles.js"
 import type { AcceptedWritePressure } from "../vfs/shared/engine-sync.js"
-import { BLOCK_SIZE, DriverKind, StorageBackend, type WatchBatch } from "../vfs/types.js"
+import {
+  BLOCK_SIZE,
+  DriverKind,
+  MutationKind,
+  ROOT_CALLER,
+  StorageBackend,
+  type WatchBatch,
+} from "../vfs/types.js"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 import { writeWholeFile } from "../vfs/worker/host-file-io.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
-import { drain, enc, Gate, observe, PublicationDisk } from "./fixtures/diskfs-publication.js"
+import {
+  drain,
+  enc,
+  Gate,
+  mounted,
+  observe,
+  PublicationDisk,
+} from "./fixtures/diskfs-publication.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { noRoom } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
@@ -445,10 +460,38 @@ test("two competing freezes settle in turn on re-entry without throwing a second
   // Part B: Pressure wait yields on B1 (mayYield: true), then settles B2 in turn (mayYield: false).
   {
     const disk = new ControlledStageDisk()
-    const { engine, driver, root } = await openMountedDisk(disk)
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    let walkAttempts = 0
+    const secondWalk = new Gate()
+    class GatedReentryEngine extends VfsEngine {
+      override runRootedPublish<T>(
+        rooted: Parameters<VfsEngine["runRootedPublish"]>[0],
+        path: Parameters<VfsEngine["runRootedPublish"]>[1],
+        options: Parameters<VfsEngine["runRootedPublish"]>[2],
+        fn: Parameters<VfsEngine["runRootedPublish"]>[3],
+      ): Promise<T> {
+        const gatedPath = async () => {
+          walkAttempts++
+          if (walkAttempts === 2) await secondWalk.wait()
+          return typeof path === "function" ? path() : encodeBytePath(path)
+        }
+        return super.runRootedPublish(rooted, gatedPath, options, fn) as Promise<T>
+      }
+    }
+    const engine = new GatedReentryEngine()
+    const base = await engine.mount({ at: "/", driver })
+    const inner = await engine.openRoot("/")
+    const root = new PublicRootedHandle(Symbol(), engine, inner, driver, new Map())
+    openCleanup.push(async () => {
+      await root.close()
+      await engine.unmount(base.id)
+    })
     const stopPressure = engine.onDriverChange(() => {})
     try {
       await root.mkdir("p")
+      const fill2 = await engine.openPath("/fill2", { access: "write", create: true })
+      const fill2Ino = (await fill2.stat()).ino
+      await fill2.close()
       const b1 = disk.holdRoot()
       const b2 = disk.holdRoot()
       const sync1 = driver.sync(0n)
@@ -468,26 +511,81 @@ test("two competing freezes settle in turn on re-entry without throwing a second
       await drain()
       expect(pub.done()).toBe(false)
 
-      // Competing sync freezes B2 as B1 finishes, then fill E3 past PRESSURE_WAIT_BLOCKS so
-      // re-entry hits B2 at pressure limit too and must settle in turn!
-      const sync2 = driver.sync(0n)
+      // Release B1 so re-entry starts and pauses at secondWalk before entering admitPublication.
       b1.release.resolve()
-      await b2.entered.promise
       await sync1
-      const fill2 = await engine.openPath("/fill2", { access: "write", create: true })
-      await fill2.write(new Uint8Array(PRESSURE_WAIT_BLOCKS * BLOCK_SIZE).fill(0x22))
-      await fill2.close()
+      await secondWalk.entered.promise
+
+      // Write directly on `driver` (off `mutationChain`) so sync2 freezes B2, then fill E3 past
+      // PRESSURE_WAIT_BLOCKS BEFORE releasing the second path walk.
+      await driver.apply(ROOT_CALLER, {
+        kind: MutationKind.WRITE,
+        inode: fill2Ino,
+        offset: 0n,
+        bytes: enc.encode("b2"),
+        append: false,
+      })
+      const sync2 = driver.sync(0n)
+      await b2.entered.promise
+      await driver.apply(ROOT_CALLER, {
+        kind: MutationKind.WRITE,
+        inode: fill2Ino,
+        offset: 0n,
+        bytes: new Uint8Array(PRESSURE_WAIT_BLOCKS * BLOCK_SIZE).fill(0x22),
+        append: false,
+      })
+      expect(internals(driver).pendingBlocks.unfrozenCount).toBeGreaterThanOrEqual(
+        PRESSURE_WAIT_BLOCKS,
+      )
+
+      // Re-entry now enters admitPublication with mayYield === false and >= PRESSURE_WAIT_BLOCKS,
+      // so it must settle B2 in turn (staying pending until B2 lands) rather than throwing BusyPublication.
+      secondWalk.release.resolve()
+      await drain()
+      expect(pub.done()).toBe(false)
 
       b2.release.resolve()
       await sync2
       const result = await pub.work
+      expect(walkAttempts).toBe(2)
       expect(result.durability).toBe("visible")
       expect(dec.decode((await root.readFile("p/out.txt")).bytes)).toBe("pressure-reentry")
     } finally {
+      secondWalk.release.resolve()
       disk.resume()
       stopPressure()
     }
   }
+})
+
+test("predecessor barrier fault at admission handoff returns EIO instead of stale EEXIST on exclusive replaceFile", async () => {
+  await using env = await mounted()
+  const { disk, driver, root } = env
+  await stageAndReplace(root, "dup.txt", enc.encode("uncommitted"), "op-seed", "visible")
+
+  const barrier = disk.holdRoot()
+  const syncing = observe(driver.sync(0n))
+  await barrier.entered.promise
+
+  const stage = await root.stageFile()
+  await stage.write(enc.encode("second"))
+  await stage.finish()
+
+  const pub = observe(
+    root.replaceFile("dup.txt", stage, {
+      operation: "op-fresh-exclusive",
+      exclusive: true,
+      durability: "visible",
+    }),
+  )
+  // Reject the held root barrier at the admission-to-savepoint handoff.
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  barrier.release.reject(new VfsErrnoError(Errno.EIO, "root barrier failed"))
+
+  await expect(pub.work).rejects.toMatchObject({ errno: Errno.EIO })
+  await expect(syncing.work).rejects.toMatchObject({ errno: Errno.EIO })
+  await expect(root.stat("dup.txt")).rejects.toMatchObject({ errno: Errno.ENOENT })
+  await stage.abort().catch(() => {})
 })
 
 test("reopened volume verifies successor receipt commitSequence across overlapping visible publications", async () => {
@@ -625,12 +723,19 @@ test("consecutive held barriers at fixed 8-file concurrency plateau near two epo
 })
 
 test.each([
-  { label: "0 B empty", byteLength: 0, iterations: RECLAIM_TINY_ITERS, concurrency: 1 },
+  { label: "0 B empty (1-file)", byteLength: 0, iterations: RECLAIM_TINY_ITERS, concurrency: 1 },
+  { label: "0 B empty (8-file)", byteLength: 0, iterations: RECLAIM_TINY_ITERS, concurrency: 8 },
   {
-    label: "100 B sub-page",
+    label: "100 B sub-page (1-file)",
     byteLength: SMALL_BYTES,
     iterations: RECLAIM_TINY_ITERS,
     concurrency: 1,
+  },
+  {
+    label: "100 B sub-page (8-file)",
+    byteLength: SMALL_BYTES,
+    iterations: RECLAIM_TINY_ITERS,
+    concurrency: 8,
   },
   {
     label: "200 KiB multi-block (1-file)",
@@ -677,34 +782,40 @@ test.each([
       const allocStart = driver.currentAllocatedBlocks
       expect(driver.awaitsRetry).toBe(false)
 
-      // 1. EEXIST + abortFileStage loop.
-      let abortIdx = 0
-      const runAbortWorker = async () => {
-        while (true) {
-          const i = abortIdx++
-          if (i >= iterations) return
-          const stage = await root.stageFile()
-          if (byteLength > 0) await stage.write(replayPayload)
-          await stage.finish()
-          await expect(
-            root.replaceFile("existing.bin", stage, {
-              operation: `op-eexist-${i}`,
-              exclusive: true,
-              durability: "visible",
-            }),
-          ).rejects.toMatchObject({ errno: Errno.EEXIST })
-          await stage.abort()
+      const runConcurrent = async (total: number, step: (index: number) => Promise<void>) => {
+        let next = 0
+        const worker = async () => {
+          while (true) {
+            const index = next++
+            if (index >= total) return
+            await step(index)
+          }
         }
+        await Promise.all(Array.from({ length: concurrency }, () => worker()))
       }
-      await Promise.all(Array.from({ length: concurrency }, () => runAbortWorker()))
+
+      // 1. EEXIST + abortFileStage loop.
+      await runConcurrent(iterations, async (i) => {
+        const stage = await root.stageFile()
+        if (byteLength > 0) await stage.write(replayPayload)
+        await stage.finish()
+        await expect(
+          root.replaceFile("existing.bin", stage, {
+            operation: `op-eexist-${i}`,
+            exclusive: true,
+            durability: "visible",
+          }),
+        ).rejects.toMatchObject({ errno: Errno.EEXIST })
+        await stage.abort()
+      })
       const allocAfterAborts = driver.currentAllocatedBlocks
 
       // 2. Idempotent replay loops (both replaceFile and replaceContent against committed opIds).
       const replayHalf = Math.ceil(iterations / 2)
-      for (let i = 0; i < replayHalf; i++) {
+      await runConcurrent(replayHalf, async () => {
         await stageAndReplace(root, "existing.bin", replayPayload, "op-replay-target", "visible")
-      }
-      for (let i = 0; i < replayHalf; i++) {
+      })
+      await runConcurrent(replayHalf, async () => {
         const rcStage = await root.stageFile()
         if (byteLength > 0) await rcStage.write(replayPayload)
         await rcStage.finish()
@@ -712,7 +823,7 @@ test.each([
           operation: "op-rc-replay-target",
           durability: "visible",
         })
-      }
+      })
 
       const state = internals(driver)
       expect(disk.publishCount).toBe(pubsBefore)

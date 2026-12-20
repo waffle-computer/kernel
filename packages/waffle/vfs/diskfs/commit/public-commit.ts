@@ -1,4 +1,4 @@
-import { Errno, VfsErrnoError } from "../../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../../errno.js"
 import { BusyPublication, runPublication, type PublicationTurn } from "../../shared/publication.js"
 import type { CommitReceipt, VolumeId } from "../../types.js"
 import type { DiskfsPublicOpResult } from "../public-ops.js"
@@ -122,7 +122,16 @@ export function runDiskfsPublicOp<T extends DiskfsPublishMutation>(
         await admitPublication(host, turn, durable, options, stage)
         return await applyPublicOp(host, turn, durable, op, stage)
       } catch (error) {
-        if (!(error instanceof BusyPublication)) await host.settleFault()
+        if (!(error instanceof BusyPublication)) {
+          await host.settleFault()
+          if (
+            !durable &&
+            host.diskFaulted() &&
+            !(isVfsErrnoError(error) && error.errno === Errno.EIO)
+          ) {
+            host.assertWritable()
+          }
+        }
         throw error
       }
     })
@@ -195,6 +204,8 @@ async function applyPublicOp<T extends DiskfsPublishMutation>(
   let barrier: CommitBarrier | undefined
   const failure = host.commitFailure()
   if (failure) await host.dropUnreachableBlocks(failure)
+  const wait = checkAdmittedWritable(host)
+  if (wait) await wait
   const beforeCommit = durable ? undefined : () => host.assertWritable()
   const result = await host.withOpRollback(async () => {
     const applied = await op()
