@@ -73,6 +73,18 @@ static void report_current(const char *label) {
       policy, thread.sched_priority);
 }
 
+#ifdef __wasi__
+// Linux lets an unprivileged caller increase its nice value. Waffle keeps it fixed.
+static void check_nice(void) {
+  check(getpriority(PRIO_PROCESS, 0) == 0, "initial nice");
+  check(setpriority(PRIO_PROCESS, getpid(), 0) == 0, "keep nice");
+  check(setpriority(PRIO_PROCESS, 0, -1) == -1 && errno == EACCES, "raise priority");
+  check(setpriority(PRIO_PROCESS, 0, 1) == -1 && errno == EPERM, "lower priority");
+  check(getpriority(PRIO_PROCESS, gettid()) == 0, "unchanged nice");
+  check(getpriority(PRIO_PROCESS, INT_MAX) == -1 && errno == ESRCH, "missing process");
+}
+#endif
+
 static void report_bounds(void) {
   for (size_t i = 0; i < sizeof policies / sizeof *policies; i++) {
     int low = sched_get_priority_min(policies[i].value);
@@ -141,6 +153,9 @@ static void check_attributes(void) {
 
 int main(void) {
   drop_limits();
+#ifdef __wasi__
+  check_nice();
+#endif
   report_current("initial");
   report_bounds();
   report_changes();
