@@ -10,14 +10,12 @@ const overflow = engineOverflow()
 /** The native call that is given this value runs out of stack. */
 const victim = {}
 
-const overflowingApply: typeof Reflect.apply = (
-  target: Function,
-  receiver: unknown,
-  args: ArrayLike<unknown>,
-) => {
-  if (receiver === victim) throw overflow
-  return reflectApply(target, receiver, args)
-}
+const overflowingApply: typeof Reflect.apply = new Proxy(reflectApply, {
+  apply(target, receiver, args) {
+    if (args[1] === victim) throw overflow
+    return reflectApply(target, receiver, args)
+  },
+})
 await mock.module(fileURLToPath(new URL("../../proc/intrinsics/core.ts", import.meta.url)), () => ({
   ...core,
   reflectApply: overflowingApply,

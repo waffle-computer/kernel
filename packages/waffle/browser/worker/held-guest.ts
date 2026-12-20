@@ -1,6 +1,6 @@
 import { ENOMEM } from "../../core/control/errno.js"
 import { WasmJsKind } from "../../memory/wasm-format.js"
-import { isFailedAllocation, wasmModuleImports } from "../../proc/intrinsics.js"
+import { isFailedAllocation, isStackExhaustion, wasmModuleImports } from "../../proc/intrinsics.js"
 
 type Import = (...args: unknown[]) => unknown
 
@@ -54,6 +54,7 @@ export function holdGuest(module: WebAssembly.Module): number {
     if (!calledEarly) held = { instance, imports: late }
     return 0
   } catch (error) {
+    if (isStackExhaustion(error)) return 0
     return isFailedAllocation(error) ? ENOMEM : 0
   }
 }

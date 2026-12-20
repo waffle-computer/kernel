@@ -26,6 +26,11 @@ const rethrows = sources.flatMap((source) =>
 /** Lines whose `catch` lets an overflow out without them, and what else they are for. */
 const ALSO_LEAVES: readonly (readonly [string, string, string])[] = [
   ["browser/worker.ts", "rethrowStackExhaustion(error)", "keeps the error out of the report"],
+  [
+    "browser/worker/held-guest.ts",
+    "if (isStackExhaustion(error)) return 0",
+    "not ENOMEM: left to the start itself",
+  ],
   ["core/descriptors.ts", "rethrowStackExhaustion(cause)", "skips the rollback"],
   [
     "proc/abi.ts",

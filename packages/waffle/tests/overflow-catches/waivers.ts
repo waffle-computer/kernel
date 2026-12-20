@@ -37,6 +37,7 @@ export const waivedCatches: readonly WaivedCatch[] = [
   waived("browser/worker/stdio.ts", "closeDiscardedStdio", Reason.AFTER_GUEST),
   waived("browser/worker/stdio.ts", "disposeProcessDescriptors", Reason.AFTER_GUEST, 3),
   waived("browser/preview1-worker.ts", "", Reason.AFTER_GUEST),
+  waived("browser/worker/held-guest.ts", "holdGuest", Reason.BEFORE_GUEST),
   waived("browser/worker/preview1.ts", "preview1BootstrapExecutor", Reason.BEFORE_GUEST),
   waived("browser/worker/process-bindings.ts", "captureOperations", Reason.BEFORE_GUEST),
   waived("proc/filesystem-codec.ts", "installWorkerBindings.cleanup", Reason.BEFORE_GUEST),

@@ -1239,6 +1239,7 @@ export class PipeEndpoint implements Stream {
         this.descriptionId,
       )
     } catch (error) {
+      rethrowStackExhaustion(error)
       throw this.live ? error : closedEnd()
     }
   }
