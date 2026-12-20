@@ -1030,7 +1030,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Writes or stage appends acknowledged in memory without a commit holding them yet. */
   get hasPendingWrites(): boolean {
-    if (this.released || this.relinquished || this.isFaulted) return false
+    if (this.closing || this.released || this.relinquished || this.isFaulted) return false
     return this.hasUncommittedWork()
   }
 

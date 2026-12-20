@@ -260,8 +260,8 @@ export async function runDiskfsSync(
 export async function runDiskfsBackgroundSync(
   host: DiskfsSyncHost,
 ): Promise<CommitReceipt | undefined> {
-  if (host.isHolding()) return undefined
   host.assertSyncable()
+  if (host.isHolding()) return undefined
   if (host.readOnlyDriver) return host.durableReceipt()
   return runSyncLoop(host, undefined, true)
 }
@@ -273,7 +273,10 @@ async function runSyncLoop(
 ): Promise<CommitReceipt | undefined> {
   let target = initialTarget
   for (;;) {
-    if (skipIfHolding && host.isHolding()) return undefined
+    if (skipIfHolding) {
+      host.assertSyncable()
+      if (host.isHolding()) return undefined
+    }
     const pending = target
     const turn = host.runSerializedCommit(() => executeSyncStep(host, pending, skipIfHolding))
     const step = await unlessEpochRetired(turn, pending)
@@ -299,9 +302,9 @@ async function executeSyncStep(
 ): Promise<SyncStep> {
   const working = host.working()
   if (pending && pending !== working) return { kind: SyncStepKind.JOIN, epoch: pending }
-  if (skipIfHolding && host.isHolding()) return { kind: SyncStepKind.SKIP }
   // A fault, such as lost storage, answers before the rollback it caused.
   host.assertSyncable()
+  if (skipIfHolding && host.isHolding()) return { kind: SyncStepKind.SKIP }
   const barrier = host.barrier()
   const target = pending ?? (host.dirty() ? working : barrier?.epoch)
   if (!target) return { kind: SyncStepKind.DONE, receipt: host.durableReceipt() }

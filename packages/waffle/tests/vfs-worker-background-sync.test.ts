@@ -193,9 +193,12 @@ class ObservingEngine extends VfsEngine {
   }
 }
 
-/** Memory disk that can refuse batches (`ENOSPC`) or hold root publication on demand. */
+/** Memory disk that can refuse batches (`ENOSPC`), hold publication, or simulate park/fault state. */
 class ControllableDisk extends FaultingMemoryDisk {
   full = false
+  holding = false
+  faulted = false
+  loss: Error | undefined
   refusals = 0
   publishes = 0
   beforeFullRefusal: (() => Promise<void>) | undefined
@@ -1397,6 +1400,15 @@ const KernelParkRaceMode = Object.freeze({
 } as const)
 type KernelParkRaceMode = (typeof KernelParkRaceMode)[keyof typeof KernelParkRaceMode]
 
+function installExtentQuotaFailureHook(storage: {
+  hooks: { write?: (fileName: string) => void }
+}): void {
+  storage.hooks.write = (fileName) => {
+    if (!isDiskfsOpfsExtentName(fileName)) return
+    throw new DOMException("Quota exceeded", "QuotaExceededError")
+  }
+}
+
 test.each([{ mode: KernelParkRaceMode.NORMAL }, { mode: KernelParkRaceMode.RETRY }])(
   "queued $mode kernel background sync behind park() does not wedge commitChain or mutationChain",
   async ({ mode }) => {
@@ -1414,15 +1426,8 @@ test.each([{ mode: KernelParkRaceMode.NORMAL }, { mode: KernelParkRaceMode.RETRY
 
     const root = await engine.openRoot("/")
     const fileA = await root.open("a.txt", { access: "readwrite" })
+    if (mode === KernelParkRaceMode.RETRY) installExtentQuotaFailureHook(storage)
     try {
-      if (mode === KernelParkRaceMode.RETRY) {
-        storage.hooks.write = (fileName) => {
-          if (isDiskfsOpfsExtentName(fileName)) {
-            throw new DOMException("Quota exceeded", "QuotaExceededError")
-          }
-        }
-      }
-
       await fileA.write(enc.encode("before-park"), { offset: 0n })
       if (mode === KernelParkRaceMode.RETRY) {
         await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
@@ -1545,5 +1550,85 @@ test("syncAll(KERNEL) skips holding volumes without wedging while explicit page 
   } finally {
     await fileA.close()
     await root.close()
+  }
+})
+
+async function writeRootFile(
+  root: Awaited<ReturnType<VfsEngine["openRoot"]>>,
+  name: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const handle = await root.open(name, { create: true, truncate: true, access: "readwrite" })
+  try {
+    await handle.write(bytes, { offset: 0n })
+  } finally {
+    await handle.close()
+  }
+}
+
+test("syncBackground rejects with fault and rolls back when volume is both holding and faulted", async () => {
+  // Pre-chain fault precedence: a volume whose gate is closed AND faulted must reject with its fault.
+  const diskA = new ControllableDisk()
+  const driverA = await DiskfsDriver.open(diskA, { formatIfEmpty: true })
+  const engineA = new VfsEngine()
+  await engineA.mount({ at: "/", driver: driverA })
+  const rootA = await engineA.openRoot("/")
+  try {
+    await writeRootFile(rootA, "f.txt", enc.encode("committed"))
+    await driverA.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    await writeRootFile(rootA, "f.txt", enc.encode("uncommitted"))
+    expect(driverA.hasPendingWrites).toBe(true)
+
+    diskA.holding = true
+    diskA.faulted = true
+    await expect(engineA.syncDriver(driverA, SyncCaller.KERNEL)).rejects.toThrow(
+      "Publication faulted",
+    )
+    expect(driverA.isFaulted).toBe(true)
+    // Wait for queued fault settlement rollback on commitChain and confirm uncommitted write dropped.
+    await settleAsyncWork()
+    expect(driverA.hasPendingWrites).toBe(false)
+  } finally {
+    await rootA.close()
+    await driverA.release().catch(() => undefined)
+    await diskA.close()
+  }
+
+  // On-chain / post-barrier fault precedence: a background sync waiting behind a barrier must
+  // reject if the volume becomes both holding and faulted before the next sync step.
+  const diskB = new ControllableDisk()
+  const driverB = await DiskfsDriver.open(diskB, { formatIfEmpty: true })
+  const engineB = new VfsEngine()
+  await engineB.mount({ at: "/", driver: driverB })
+  const rootB = await engineB.openRoot("/")
+  const barrierEntered = Promise.withResolvers<void>()
+  const releaseBarrier = Promise.withResolvers<void>()
+  try {
+    await writeRootFile(rootB, "b.txt", enc.encode("v1"))
+    diskB.beforePublish = async () => {
+      diskB.beforePublish = undefined
+      barrierEntered.resolve()
+      await releaseBarrier.promise
+    }
+    const firstSync = driverB.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    await barrierEntered.promise
+
+    await writeRootFile(rootB, "b.txt", enc.encode("v2"))
+    const bgSync = engineB.syncDriver(driverB, SyncCaller.KERNEL)
+    await settleAsyncWork()
+
+    diskB.holding = true
+    diskB.loss = new Error("detached storage lost")
+    diskB.faulted = true
+    releaseBarrier.resolve()
+    await firstSync
+
+    await expect(bgSync).rejects.toThrow("detached storage lost")
+    expect(driverB.isFaulted).toBe(true)
+  } finally {
+    releaseBarrier.resolve()
+    await rootB.close()
+    await driverB.release().catch(() => undefined)
+    await diskB.close()
   }
 })
