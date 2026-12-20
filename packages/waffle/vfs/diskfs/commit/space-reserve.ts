@@ -1,3 +1,4 @@
+import { ReserveGrowthError } from "../reserve-file.js"
 import { BLOCK_SIZE } from "../../types.js"
 import type { ExtentDisk } from "../disk.js"
 import { isNoSpace } from "./failed-commit.js"
@@ -49,10 +50,34 @@ export class SpaceReserve {
 
   /** Hold as much as there is room for, up to the whole reserve. Answers whether that is more. */
   async take(): Promise<boolean> {
-    if (this.held === undefined) await this.request()
-    if (this.held === undefined || !this.short) return false
-    let held = this.held + SMALLEST_STEP_BYTES
-    if (await this.hold(RESERVE_BYTES)) return true
+    if (this.held !== undefined) return this.topUp(this.held)
+    // The first measurement and any growth to the target share one acquisition.
+    try {
+      const before = await this.disk.holdReserve!({ atLeast: RESERVE_BYTES })
+      this.held = Math.max(before, RESERVE_BYTES)
+      this.failed = false
+      return before < RESERVE_BYTES
+    } catch (error) {
+      if (!(error instanceof ReserveGrowthError)) {
+        this.refused(error)
+        return this.held === undefined ? false : this.topUp(this.held)
+      }
+      // A successful measurement clears an earlier failure, even if growth hit quota.
+      this.held = error.before
+      this.failed = false
+      this.refused(error.cause)
+      if (this.failed) await this.request()
+      return this.takePart(error.before)
+    }
+  }
+
+  private async topUp(before: number): Promise<boolean> {
+    if (before >= RESERVE_BYTES) return false
+    return (await this.hold(RESERVE_BYTES)) || this.takePart(before)
+  }
+
+  private async takePart(before: number): Promise<boolean> {
+    let held = before + SMALLEST_STEP_BYTES
     // A site that stays full hears no more than these two requests.
     if (held > RESERVE_BYTES || !(await this.hold(held))) return false
     for (let step = RESERVE_BYTES / 2; step >= SMALLEST_STEP_BYTES; step /= 2) {
@@ -97,14 +122,18 @@ export class SpaceReserve {
       this.failed = false
       return true
     } catch (error) {
-      if (!this.disk.faulted && isNoSpace(error)) {
-        this.held ??= 0
-        return false
-      }
-      this.held = undefined
-      this.failed = true
-      if (this.disk.faulted) throw error
+      this.refused(error)
       return false
     }
+  }
+
+  private refused(error: unknown): void {
+    if (!this.disk.faulted && isNoSpace(error)) {
+      this.held ??= 0
+      return
+    }
+    this.held = undefined
+    this.failed = true
+    if (this.disk.faulted) throw error
   }
 }

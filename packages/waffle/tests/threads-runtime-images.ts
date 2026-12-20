@@ -60,6 +60,8 @@ export class ThreadImageWorkers {
   /** Image Workers whose guest reported its end instead of being stopped mid-run. */
   readonly finished = new Set<Worker>()
   readonly tids = new Map<Worker, number>()
+  /** The process memory each image Worker received. Processes that run one after another can reuse one. */
+  readonly memoryOf = new Map<Worker, WebAssembly.Memory>()
   /** Bootstrap post to lifetime reply on the page clock. Only browsers arm these locks. */
   readonly lifetimeReportMs: number[] = []
   readonly #postedAt = new Map<Worker, number>()
@@ -101,7 +103,7 @@ export class ThreadImageWorkers {
   intercept?: (message: unknown, send: () => void) => void
 
   /** Keep a Worker's message from the page until the returned promise settles. */
-  hold?: (data: unknown) => Promise<void> | undefined
+  hold?: (data: unknown, worker: Worker) => Promise<void> | undefined
 
   /** Let an image run on after the page stopped it, until the returned promise settles. */
   holdStop?: (image: Worker) => Promise<void>
@@ -127,7 +129,7 @@ export class ThreadImageWorkers {
     // This listener is the first one, so a held message reaches no handler of the page.
     const received = (worker: Worker, event: MessageEvent) => {
       this.#received(worker, event.data)
-      const held = this.hold?.(event.data)
+      const held = this.hold?.(event.data, worker)
       if (!held) return
       event.stopImmediatePropagation()
       void held.finally(() => worker.onmessage!(event))
@@ -249,6 +251,7 @@ export class ThreadImageWorkers {
     if (!this.memories.has(request.sharedMemory)) this.onMemory?.(request.sharedMemory)
     this.memories.add(request.sharedMemory)
     this.images.add(worker)
+    this.memoryOf.set(worker, request.sharedMemory)
     if (request.parkLane) this.parkLanes.set(worker, request.parkLane)
     const entry = request.threadEntry
     if (entry === undefined) return

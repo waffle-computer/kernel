@@ -28,6 +28,7 @@ import { CommandContinuation, ForkError } from "../browser/worker/continuation.j
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand } from "../browser/worker/restore.js"
 import { EAGAIN } from "../core/control/errno.js"
+import { GuestFault, guestOutcome } from "../core/control/guest-exit.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { resumeCommand } from "../core/wasi.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
@@ -44,7 +45,7 @@ import type { RestoreControlMessage, RestorePayload } from "../proc/owner/servic
 import { PipePublicationRegistry } from "../proc/pipes.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessTable } from "../proc/table.js"
-import { ProcessErrno } from "../proc/types.js"
+import { ProcessErrno, Signal } from "../proc/types.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
@@ -637,7 +638,11 @@ async function compileResumeProbeModule(): Promise<WebAssembly.Module> {
   return new WebAssembly.Module(bytes)
 }
 
-async function verifyPostGrantControlFailure(checkInsideActivate: boolean) {
+/** A restored fork child up to its grant. `activating` runs before the bind, `resumed` is the guest. */
+async function restoreProbe(
+  activating: (checkControl: () => void, control: SharedArrayBuffer) => void,
+  resumed: () => void,
+) {
   const module = await compileResumeProbeModule()
   const control = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
@@ -652,44 +657,61 @@ async function verifyPostGrantControlFailure(checkInsideActivate: boolean) {
     } as unknown as RuntimeWorkerRequest,
     (message) => posted.push(message),
   )
-  const arena = buildRestoreArenaMemory(1)
-  let resumedGuest = false
-  let continuedAfterCheck = false
   const stubWasi = {
     [resumeCommand]: () => {},
     descriptors: { superviseKernelWaits: () => {} },
+    state: { opts: { fs: {} } },
   } as never
   const activate = (instance: WebAssembly.Instance, checkControl: () => void) => {
-    Atomics.store(new Int32Array(control), 0, EAGAIN)
-    if (checkInsideActivate) {
-      checkControl()
-      continuedAfterCheck = true
-    }
+    activating(checkControl, control)
     command.bind(instance, {
       wasi: stubWasi,
       client: {} as never,
       dispatcher: {} as never,
-      imports: {
-        probe: {
-          after_resume: () => {
-            resumedGuest = true
-          },
-        },
-      },
+      imports: { probe: { after_resume: resumed } },
       checkActive: () => {},
     })
   }
   const source = {
     control,
-    snapshot: { id: 9, ...arena, generation: 1, rooted: false },
+    snapshot: { id: 9, ...buildRestoreArenaMemory(1), generation: 1, rooted: false },
   }
-  await expect(restoreCommand(command, source, activate)).rejects.toThrow(
-    new ContinuationFailure(ForkError.Activation),
+  return { restoring: restoreCommand(command, source, activate), posted }
+}
+
+async function verifyPostGrantControlFailure(checkInsideActivate: boolean) {
+  let resumedGuest = false
+  let continuedAfterCheck = false
+  const { restoring, posted } = await restoreProbe(
+    (checkControl, control) => {
+      Atomics.store(new Int32Array(control), 0, EAGAIN)
+      if (!checkInsideActivate) return
+      checkControl()
+      continuedAfterCheck = true
+    },
+    () => {
+      resumedGuest = true
+    },
   )
+  await expect(restoring).rejects.toThrow(new ContinuationFailure(ForkError.Activation))
   expect(continuedAfterCheck).toBe(false)
   expect(resumedGuest).toBe(false)
   expect(posted).toEqual([{ type: WorkerMessageType.RESTORE_READY, id: 9 }])
 }
+
+for (const place of ["activates", "runs on"] as const)
+  test(`a fork child whose stack ends while it ${place} ends by SIGSEGV`, async () => {
+    const overflow = () => {
+      throw new RangeError("Maximum call stack size exceeded.")
+    }
+    const ignore = () => {}
+    const { restoring } = await restoreProbe(
+      place === "activates" ? overflow : ignore,
+      place === "activates" ? ignore : overflow,
+    )
+    const error = await restoring.catch((thrown: unknown) => thrown)
+    expect(guestOutcome(error)).toEqual(new GuestFault(Signal.SIGSEGV))
+  })
 
 for (const checkInsideActivate of [true, false]) {
   test(`post-grant restore control failure aborts activation before resuming guest code (checkInsideActivate=${checkInsideActivate})`, () =>

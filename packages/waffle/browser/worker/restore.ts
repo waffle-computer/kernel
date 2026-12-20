@@ -1,5 +1,6 @@
 import { describeFailures } from "../../core/control/error-causes.js"
 import { EAGAIN, ENOMEM, SUCCESS } from "../../core/control/errno.js"
+import { GuestFault, guestOutcome } from "../../core/control/guest-exit.js"
 import { awaitStartPermit, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import {
@@ -9,6 +10,8 @@ import {
   atomicsLoad,
   atomicsCompareExchange,
   isFailedAllocation,
+  isInstance,
+  rethrowStackExhaustion,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
@@ -105,7 +108,8 @@ export async function restoreCommand(
     granted = true
     try {
       activate(instance, checkControl)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return command.activationFailed()
     }
     checkControl()
@@ -138,6 +142,8 @@ export async function restoreCommand(
     if (!activated) command.fail(ForkError.Lost)
     return await command.complete(null)
   } catch (error) {
+    // Guest code that ran out of stack has left by a trap, which stands for its fault.
+    if (granted && isInstance(guestOutcome(error), GuestFault)) throw error
     if (activated) throw command.failure(error)
     if (granted) throw new ContinuationFailure(ForkError.Activation, { cause: error })
     poison(command.failure(error))

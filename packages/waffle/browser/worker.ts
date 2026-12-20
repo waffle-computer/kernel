@@ -2,7 +2,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import { canResumeCommand, preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -89,6 +89,7 @@ import {
   processOutcome,
   readOutcome,
   markStarted,
+  SIGNAL_STATUS_BASE,
   settledCheck,
   waitStatus,
 } from "../proc/outcome.js"
@@ -103,13 +104,11 @@ import {
 import { defaultSignalTerminates, SignalClaim, stopsByDefault } from "../proc/signals.js"
 import {
   VfsRuntimeClient as FilesystemClient,
-  type RelayedEndpointsLoader,
-  type RelayedSyntheticFilesLoader,
   isVfsIdentityRevoked as isRevoked,
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { type Wasi, WasiExit, type Stream } from "../core/index.js"
-import { exitReason } from "../core/control/guest-exit.js"
+import { exitReason, GuestFault, guestOutcome } from "../core/control/guest-exit.js"
 import type { TerminalOutputWriter } from "./terminal-output.js"
 import {
   closeDiscardedStdio,
@@ -144,6 +143,7 @@ import {
   isInstance,
   reflectApply,
   SetConstructor,
+  rethrowStackExhaustion,
 } from "../proc/intrinsics.ts"
 import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operations/protocol.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
@@ -160,6 +160,8 @@ import {
   writeRuntimeDiagnostic,
 } from "./worker/completion.js"
 import {
+  faultedResult,
+  type FaultedResult,
   ForkPausePoint,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
@@ -168,6 +170,7 @@ import {
   type RuntimeWorkerState,
   type SleepMode,
   type WorkerBindingsContext,
+  type WorkerBootstrapLoads,
   type WorkerExecutionContext,
   type WorkerExecutor,
   type WorkerResult,
@@ -183,6 +186,7 @@ export {
   type RuntimeWorkerRequest,
   type RuntimeWorkerState,
   type WorkerBindingsContext,
+  type WorkerBootstrapLoads,
   type WorkerExecutionContext,
   type WorkerExecutor,
   type WorkerResult,
@@ -200,15 +204,6 @@ function closeOptionalPort(port: MessagePort | undefined): void {
 }
 
 export { preloadImage, preloadThread } from "./worker/dependencies.js"
-
-/** What a bootstrap loads, replaceable where it runs in-process. */
-export interface WorkerBootstrapLoads {
-  readonly loadProcessClient?: () => Promise<typeof import("../proc/worker-client.js")>
-  /** The pipe-end relay's chunk; the production import by default. */
-  readonly loadRelay?: RelayedEndpointsLoader
-  /** The synthetic-file relay's chunk, which a process Worker never loads by default. */
-  readonly loadSyntheticRelay?: RelayedSyntheticFilesLoader
-}
 
 /** Instantiate one process using explicit capabilities; never creates a page runtime. */
 export function bootstrap<R extends RuntimeWorkerRequest>(
@@ -261,16 +256,6 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
   }
   if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
 }
-function canResumeCommand(req: RuntimeWorkerRequest, executor: unknown): boolean {
-  return Boolean(
-    req.continuation &&
-    executor === preview1Executor &&
-    req.runtimeProcess &&
-    req.processOwner &&
-    req.parkLane,
-  )
-}
-
 async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   req: R,
   executor: WorkerExecutor<R> | HostProgramExecutor<R>,
@@ -393,6 +378,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       if (selected) localOutcome = selected
       return selected
     } catch (error) {
+      // An overflow says nothing about the process: its outcome can still be read and claimed.
+      rethrowStackExhaustion(error)
       lastObservationFailure = error
       throw error
     }
@@ -540,8 +527,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       workerFinishResult(result, started, req.runtimeProcess?.generation)
     // Claim the runtime outcome before draining so a signal delivered during backpressure
     // cannot replace the original execution failure.
-    // A parent may act on this exit at once: deliver every byte the guest wrote first.
-    if (!terminated && !settled) hostOutput?.flush(() => revoked() || outcomeSettled())
+    // A parent may act on this exit at once: deliver every byte the guest wrote first. A stack that
+    // ran out may have kept the page from hearing of them, so the page delivers those after its stop.
+    if (!terminated && !settled && !faultedResult(result))
+      hostOutput?.flush(() => revoked() || outcomeSettled())
     const runtimeDiagnostic =
       !replacementFailure &&
       !observationFailure &&
@@ -643,6 +632,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       postToHost({
         type: WorkerMessageType.CLEANUP_ERROR,
         ...(threaded ? { claimed } : {}),
+        ...(faultedResult(result) ? { faulted: true } : {}),
         code: winner ? waitStatus(winner) : 126,
         signal: winner?.kind === ProcessExitKind.SIGNALED ? winner.code : undefined,
         message: cleanupErrors.join("\n"),
@@ -701,9 +691,30 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
   }
+  /**
+   * The stack may have run out halfway through a change to shared state. Cleanup here would build on
+   * that, so this image only reports its end, and the page stops it as it stops a killed Worker.
+   */
+  const finishFaulted = (result: FaultedResult): void => {
+    try {
+      const decision = selectCompletion(result)
+      publishCompletion(result, decision, false, [], (cleanup) => {
+        cleanup()
+        return true
+      })
+    } catch (error) {
+      // The page learns of the end from this Worker's error event, and how it ended from the claim.
+      claim({ kind: ProcessExitKind.SIGNALED, code: result.signal })
+      throw error
+    }
+  }
   const finishOwned = async (result: WorkerResult): Promise<void> => {
     if (req.threadEntry && ("threadReturned" in result || !started)) {
       finishThreadImage(result)
+      return
+    }
+    if (faultedResult(result)) {
+      finishFaulted(result)
       return
     }
     const decision = selectCompletion(result)
@@ -761,17 +772,25 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       attempt,
     )
   }
-  const terminalResult = (error: unknown): { code: number; signal?: number } | null => {
+  /**
+   * What `error` stands for. Before entry nothing the guest did can have ended it. A fork child
+   * resumes deep in its parent's calls, so there its stack can run out from the grant on.
+   */
+  const endedBy = (error: unknown): unknown =>
+    started || (granted && req.continuation?.restore) ? guestOutcome(error) : exitReason(error)
+  const terminalResult = (error: unknown): Extract<WorkerResult, { code: number }> | null => {
     if (isInstance(error, WasiExit)) return { code: error.code }
+    if (isInstance(error, GuestFault))
+      return { code: SIGNAL_STATUS_BASE + error.signal, signal: error.signal, faulted: true }
     const signal =
       isInstance(error, RuntimeWorkerSignal) ||
       (processSignalExit && isInstance(error, processSignalExit))
         ? error.signal
         : executor.terminalSignal?.(error)
-    return signal === undefined ? null : { code: 128 + signal, signal }
+    return signal === undefined ? null : { code: SIGNAL_STATUS_BASE + signal, signal }
   }
   const finishError = (thrown: unknown): void => {
-    const error = exitReason(thrown)
+    const error = endedBy(thrown)
     if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       finish({ code: 0 })
@@ -785,7 +804,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     } else finish(terminalResult(error) ?? { error })
   }
   const onError = (event: WorkerTerminalEvent) => {
-    const error = exitReason(event.error)
+    const error = endedBy(event.error)
     if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       event.preventDefault()
@@ -799,7 +818,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   }
   const onRejection = (event: WorkerTerminalEvent) => {
-    const error = exitReason(event.reason)
+    const error = endedBy(event.reason)
     if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       event.preventDefault()
@@ -890,6 +909,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   ): WebAssembly.Imports | undefined => {
     // A group member's PIE image imports the shared memory, its own table, bases and stack.
     const imports = wasi!.imports(req.module, groupMember.bindings(req.module))
+    const leave = (error: unknown) => wasi!.leave(error)
     // Linking binds WASI views for a real Wasm start section, which runs inside instantiation.
     // Snapshot before a hook can mutate in place; memory replacement cannot preserve those views.
     const memories = executor.imports
@@ -900,7 +920,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     // A custom executor may add imports for modules other than req.module. Observe the
     // bootstrap-owned functions before policy hooks, then preserve their complete result.
     const prepared = executor.instantiate
-      ? (memorySampler?.imports(req.module, imports) ?? imports)
+      ? (memorySampler?.imports(req.module, imports, leave) ?? imports)
       : imports
     const linked = executor.imports?.(prepared, bindingsContext) ?? prepared
     if (done) return undefined
@@ -910,7 +930,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     bindImportedMemory(req.module, linked, bindMemory)
     const instanceImports = executor.instantiate
       ? linked
-      : (memorySampler?.imports(req.module, linked) ?? linked)
+      : (memorySampler?.imports(req.module, linked, leave) ?? linked)
     startStep(memorySampler, "instantiating")
     return instanceImports
   }

@@ -18,6 +18,7 @@ import {
   sharedArrayBufferMaxByteLength,
   typedArrayBuffer,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { ProcessError } from "../types.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
@@ -250,6 +251,7 @@ export class PipePublicationRegistry {
     try {
       sharedArrayBufferGrow(buffer, target)
     } catch (error) {
+      rethrowStackExhaustion(error)
       // Another allocator can grow beyond our target between reading length and grow().
       // That operation cannot shrink the buffer, but its RangeError is not an allocation
       // failure if the cell we actually need is already available.
@@ -366,6 +368,7 @@ export class PipePublicationRegistry {
       try {
         this.freezeCell(index, pid)
       } catch (error) {
+        rethrowStackExhaustion(error)
         failure ??= error
       }
     }

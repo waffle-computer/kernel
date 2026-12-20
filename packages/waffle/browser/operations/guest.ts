@@ -10,6 +10,7 @@ import {
   dataViewGetUint32,
   isInstance,
   wasmMemoryBuffer,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.js"
 import { Result, type ResultCode } from "./cells.js"
 import type { OperationWriter } from "./writer.js"
@@ -40,7 +41,8 @@ function qualifyingPipe(
       isInstance(descriptor.resource, PipeEndpoint) &&
       descriptor.resource.mode === PipeDirection.READ
     )
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     // The actual import owns validation and its error result.
     return false
   }

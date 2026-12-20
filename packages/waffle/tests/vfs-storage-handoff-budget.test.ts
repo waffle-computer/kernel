@@ -343,6 +343,8 @@ test("where contention is InvalidStateError, an unreadable file's InvalidStateEr
     name: INVALID_STATE,
   })
   storage.hooks.onReadFile = (path) => {
+    // The file vanishes after the open fails, when the contention check reads it.
+    if (!stale.attempts()) return
     if (path === "waffle-disks/unreadable-ws/meta") throw new DOMException("gone", "NotFoundError")
   }
   const io = new OpfsIoWorkerEngine()

@@ -1,3 +1,4 @@
+import { ReserveGrowthError, sizeReserve, type ReserveSize } from "./reserve-file.js"
 import {
   reportWorkerLifetime,
   WorkerLifetimeType,
@@ -45,7 +46,9 @@ import { retryHandoff, type HandoffAttempt } from "./opfs-handoff.js"
 import {
   classifySyncAccessHandleError,
   domErrorName,
+  isCurrentOpfsRoot,
   isStorageUnavailableError,
+  OpfsRootCheckError,
   requireSyncAccessHandleCapable,
   resolveForOpen,
   storageErrorDetail,
@@ -147,7 +150,7 @@ export type OpfsIoRequest =
       readonly incarnation: number
       readonly kind: typeof OpfsIoKind.HOLD_RESERVE
       /** Left out, the reserve stays as it is. */
-      readonly bytes: number | undefined
+      readonly bytes: ReserveSize | undefined
     }
   | {
       readonly id: number
@@ -186,7 +189,7 @@ export type OpfsIoResponse =
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
       /** `OPEN` and `DETACH`: the open-intent token `meta` holds, absent when it ends before one. */
       readonly openToken?: ArrayBuffer
-      /** `HOLD_RESERVE`: the length of the reserve. */
+      /** `HOLD_RESERVE`: the prior length for a minimum request, the resulting length otherwise. */
       readonly reserved?: number
       readonly lengths?: readonly number[]
     }
@@ -195,6 +198,7 @@ export type OpfsIoResponse =
       readonly ok: false
       readonly fatalFault?: boolean
       readonly uncertainClose?: true
+      readonly reserveBefore?: number
     })
 
 interface OpfsSyncAccessHandle {
@@ -263,13 +267,14 @@ async function storageRoot(create: boolean, context: string): Promise<StorageRoo
   return root
 }
 
-/**
- * Before a retry of a wait for `path`: fail storage-lost once the file is gone, as Clear site data
- * leaves it, rather than open a handle into storage that was cleared. Reading takes no lock.
- */
-async function requireFilePresent(file: OpfsSyncFileHandle, path: string): Promise<void> {
-  if (!(await fileGone(file, path))) return
-  throw new OpfsStorageLostError(path, "the file vanished while the open waited for it")
+/** Meta and catalog opens have no volume lease to check. Reading the file takes no lock. */
+async function requireFilePresent(
+  root: StorageRoot,
+  file: OpfsSyncFileHandle,
+  path: string,
+): Promise<void> {
+  if ((await isCurrentOpfsRoot(root.opfs)) && !(await fileGone(file, path))) return
+  throw new OpfsStorageLostError(path, "the file vanished before it could be opened")
 }
 
 /** One `createSyncAccessHandle()` attempt: the handle, or the browser's error. */
@@ -328,6 +333,12 @@ function workerFailure(
   return { code: OpfsIoErrorCode.EIO }
 }
 
+function resizeReserve(handle: OpfsSyncAccessHandle, bytes: number): void {
+  handle.truncate(bytes)
+  const held = handle.getSize()
+  if (held !== bytes) throw shortWrite(held, bytes)
+}
+
 /** Firefox writes less than asked, often nothing, where others throw `QuotaExceededError`. */
 function shortWrite(written: number, asked: number): VfsErrnoError {
   return new VfsErrnoError(
@@ -377,6 +388,7 @@ interface ExtentHandleSlot {
  *   once. Firefox spends a durable storage round trip on each sync handle `close()`.
  */
 export class OpfsIoWorkerEngine {
+  private volumeRoot: FileSystemDirectoryHandle | null = null
   private dirHandle: FileSystemDirectoryHandle | null = null
   /** The open volume's OPFS path, for error reports. */
   private volumePath = ""
@@ -460,13 +472,15 @@ export class OpfsIoWorkerEngine {
     try {
       return await this.dispatch(req)
     } catch (failure) {
-      const error = await this.storageLostInstead(req.kind, failure)
+      const growth = failure instanceof ReserveGrowthError ? failure : undefined
+      const error = await this.storageLostInstead(req.kind, growth ? growth.cause : failure)
       const err = error as { message?: string }
       return {
         response: {
           id: req.id,
           ok: false,
           ...workerFailure(req.kind, error),
+          ...(growth && { reserveBefore: growth.before }),
           message: String(err?.message ?? error),
           ...(this.uncertainClose ? { uncertainClose: true as const } : {}),
           ...(this.faulted ? { fatalFault: true } : {}),
@@ -485,6 +499,8 @@ export class OpfsIoWorkerEngine {
   private async storageLostInstead(kind: OpfsIoRequest["kind"], error: unknown): Promise<unknown> {
     if (this.storageLost || ANSWERED_AFTER_LOSS.has(kind)) return error
     if (!this.metaImage) return error
+    // A failed comparison forbids a path read, but the browser can close the lease as we wait.
+    if (error instanceof OpfsRootCheckError) return this.leaseClosed ? this.loseStorage() : error
     const moved = await this.storageMoved().catch(() => false)
     return moved ? this.loseStorage() : error
   }
@@ -515,6 +531,12 @@ export class OpfsIoWorkerEngine {
    */
   private async verifyStorage(): Promise<void> {
     if (await this.storageMoved()) throw this.loseStorage()
+  }
+
+  /** Even reading meta through a stale bucket can delete a new bucket's files in Chromium. */
+  private async verifyVolumeOpen(): Promise<void> {
+    if (this.leaseClosed || !(await isCurrentOpfsRoot(this.volumeRoot!))) throw this.loseStorage()
+    await this.verifyStorage()
   }
 
   /** Latch the loss: from now on the volume answers every request with it. */
@@ -644,7 +666,7 @@ export class OpfsIoWorkerEngine {
       `${volumePath}/${DISKFS_OPFS_META}`,
       handoffMs,
       OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
-      () => requireFilePresent(metaFile, `${volumePath}/${DISKFS_OPFS_META}`),
+      () => requireFilePresent(root, metaFile, `${volumePath}/${DISKFS_OPFS_META}`),
     ).catch((error: unknown) => {
       throw (
         classifySyncAccessHandleError(error, "OPFS FileSystemSyncAccessHandle is unavailable") ??
@@ -653,6 +675,7 @@ export class OpfsIoWorkerEngine {
     })
     this.handoffMs = handoffMs
     this.volumePath = volumePath
+    this.volumeRoot = root.opfs
     this.dirHandle = dir
     this.metaFile = metaFile
     this.metaHandle = meta
@@ -675,18 +698,18 @@ export class OpfsIoWorkerEngine {
    * announce the first contention as `HANDOFF_WAIT`. A failure that is not the open's own is
    * rethrown as is. Every other failure carries the browser's last error and `path`: `EIO` when
    * the file cannot be opened, `ECANCELED` once the wait is aborted, and, when the budget runs out,
-   * `onContention` if every attempt met contention or `EIO` otherwise. `beforeRetry` runs before
-   * each attempt after the first, and a throw from it ends the wait: in Chromium, an open through
-   * a handle from before Clear site data breaks the site's OPFS, so every caller checks that the
-   * storage it waits for is still there.
+   * `onContention` if every attempt met contention or `EIO` otherwise. A successful file lookup
+   * can arrive after a clear. Check before the first attempt as well as every retry, since a
+   * stale sync open can break the site's OPFS in Chromium. The check and open are not atomic.
    */
   private async openSyncHandle(
     file: OpfsSyncFileHandle,
     path: string,
     budgetMs: number,
     onContention: HandleOpenCode,
-    beforeRetry: () => Promise<void>,
+    beforeAttempt: () => Promise<void>,
   ): Promise<OpfsSyncAccessHandle> {
+    await beforeAttempt()
     let contendedOnly = true
     let announced = false
     return retryHandoff(() => attemptSyncHandle(file), {
@@ -710,7 +733,7 @@ export class OpfsIoWorkerEngine {
           this.handoffEnd(contendedOnly, onContention),
           storageErrorDetail(error, path),
         ),
-      beforeRetry,
+      beforeRetry: beforeAttempt,
     })
   }
 
@@ -755,7 +778,12 @@ export class OpfsIoWorkerEngine {
     if (this.cap <= META_ONLY_OPFS_HANDLES) {
       throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
     }
-    await this.verifyStorage()
+    if (this.leaseClosed) throw this.loseStorage()
+    // Creating a file or evicting a handle must not run against cleared or replaced storage.
+    // Existing-file lookups without eviction mutate nothing before `verifyVolumeOpen()`.
+    if (create || this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
+      await this.verifyStorage()
+    }
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
       this.evictOldest()
@@ -765,14 +793,12 @@ export class OpfsIoWorkerEngine {
       const fh = await this.dirHandle.getFileHandle(fileName, { create })
       requireSyncAccessHandleCapable(fh)
       const path = `${this.volumePath}/${fileName}`
-      // In Chromium, opening a sync handle into cleared storage breaks the origin's OPFS as a
-      // create does, and a handoff wait can outlast the storage, so each retry checks it again.
       const handle = await this.openSyncHandle(
         fh,
         path,
         this.handoffMs,
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
-        () => this.verifyStorage(),
+        () => this.verifyVolumeOpen(),
       )
       return use(handle)
     } finally {
@@ -781,19 +807,15 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Make the reserve file `bytes` long, and answer its length. Every engine counts the length against the quota, whether
-   * or not it was written. Chromium gives the room back only once the handle is closed too.
+   * Every engine counts the reserve length against quota, even without writes. Chromium gives
+   * the room back only once the handle is closed too.
    */
-  private async holdReserve(bytes: number | undefined): Promise<number> {
+  private async holdReserve(bytes: ReserveSize | undefined): Promise<number> {
     this.assertWritableVolume()
     if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
     const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
       try {
-        const before = handle.getSize()
-        if (bytes === undefined || before === bytes) return before
-        handle.truncate(bytes)
-        if (handle.getSize() !== bytes) throw shortWrite(handle.getSize(), bytes)
-        return bytes
+        return sizeReserve(handle.getSize(), bytes, (size) => resizeReserve(handle, size))
       } finally {
         this.tryClose(handle)
       }
@@ -1065,7 +1087,7 @@ export class OpfsIoWorkerEngine {
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>
-      requireFilePresent(file, path),
+      requireFilePresent(root, file, path),
     ).catch((error: unknown) => {
       throw (
         classifySyncAccessHandleError(
@@ -1203,6 +1225,7 @@ export class OpfsIoWorkerEngine {
     this.metaHandle = null
     this.metaFile = null
     this.metaImage = null
+    this.volumeRoot = null
     this.dirHandle = null
     this.lastPublishedSequence = 0n
     if (this.uncertainClose) throw new Error("OPFS handle close failed")

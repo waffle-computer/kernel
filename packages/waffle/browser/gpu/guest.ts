@@ -38,6 +38,7 @@ import {
   Uint8ArrayConstructor,
   Uint32ArrayConstructor,
   objectCreate,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.js"
 import {
   gpuPayloadLayout,
@@ -193,6 +194,7 @@ function createGpuImports(context: GpuImportContext): WebAssembly.ModuleImports 
     try {
       return operation()
     } catch (error) {
+      rethrowStackExhaustion(error)
       live()
       if (error instanceof GpuResourceError) return GPU_ERRNO.resource
       return error instanceof ProcessError ? -error.errno : -EINVAL
@@ -341,7 +343,8 @@ function createSharedRegistry(
     }
     try {
       send(message)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       terminateEntry(entry, GPU_TERMINAL.service)
       atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.failed)
       return atomicsLoad(entry.control, OpenControl.status)
@@ -450,7 +453,8 @@ function createLocalRegistry(context: TransportContext): GpuConnectionRegistry {
     }
     try {
       send(message)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       entry.closed = true
       terminateEntry(entry, GPU_TERMINAL.service)
       mapDelete(connections, id)
