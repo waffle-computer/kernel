@@ -52,6 +52,14 @@ import {
   type WasiEngineHost,
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
+import {
+  inspectPathPublishOp,
+  runPathPublishOp,
+  runRootedPublishOp,
+  type EnginePublishHost,
+  type PathPublishInspectOptions,
+  type PathPublishOptions,
+} from "./shared/engine-publish.js"
 import { fenceUnmount, type UnmountOptions } from "./engine-unmount.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { VfsLockManager } from "./locks.js"
@@ -87,7 +95,6 @@ export type {
 import {
   compactLinkChainTag,
   createRootedHandle,
-  followPublishFinalSymlinks,
   openFusedRevisionStream,
   rootSymlinkPolicy,
   type FusedReadStream,
@@ -96,7 +103,6 @@ import {
   type RootedRegistration,
   type VfsRootedFilesystem,
 } from "./rooted.js"
-import { BusyPublication, runPublication, type PublicationTurn } from "./shared/publication.js"
 import { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 import {
   WatchChangeKind,
@@ -908,82 +914,56 @@ export class VfsEngine {
   }
 
   /** Execute an atomic rooted publish/retire operation inside the serialized mutation queue. */
-  async runRootedPublish<T>(
+  runRootedPublish<T>(
     rooted: VfsRootedFilesystem,
     path: BytePath | (() => Promise<Uint8Array>),
     options: { readonly followFinalSymlink: boolean; readonly requireParentWrite?: boolean },
     fn: (ctx: RootedPublishContext) => Promise<T>,
   ): Promise<T> {
-    const reg = this.resolveRegisteredRoot(rooted)
-    const apply = async (turn: PublicationTurn) => {
-      await reg.assertLive()
-      const mount = this.requireActiveMount(reg.mountId)
-      if (mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-      const policy = this.confinedPolicy(
-        mount,
-        reg.rootInode,
-        reg.caller,
-        true,
-        reg.absoluteSymlinks,
-      )
-      const raw = typeof path === "function" ? await path() : encodeBytePath(path)
-      const initial = await this.resolveParentAndLeaf(raw, policy)
-      const target = options.followFinalSymlink
-        ? await followPublishFinalSymlinks(
-            { ...initial, driver: initial.mount.driver },
-            reg.caller,
-            reg.absoluteSymlinks,
-            async (cur, nextPath) => {
-              const res = await this.resolveParentAndLeaf(nextPath, {
-                ...policy,
-                startMount: cur.mount,
-                startDir: cur.parent.ino,
-              })
-              return { ...res, driver: res.mount.driver }
-            },
-          )
-        : initial
-      if (options.requireParentWrite !== false) {
-        checkInodeAccess(reg.caller, target.parent, ACCESS_WRITE | ACCESS_EXEC, target.mount.flags)
-      }
-      const result = await fn({
-        turn,
-        mountId: target.mount.id,
-        driver: target.mount.driver,
-        parent: target.parent,
-        leaf: target.leaf,
-        trailingSlash: target.trailingSlash,
-        linkChainTag: compactLinkChainTag(target.linkChainTag),
-        emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name) =>
-          this.emitMutationAndInvalidate({
-            mountId: target.mount.id,
-            driver: target.mount.driver,
-            mutation,
-            kind,
-            entryKind,
-            file,
-            inode,
-            parentInode,
-            name,
-          }),
-      }).catch((error: unknown) => {
-        if (error instanceof BusyPublication) throw error
-        // It may have changed its target before it failed, without reporting that. A volume that
-        // took more than this back says so through `onRollback`.
-        this.entryBoundRoots.noteChange({
-          driver: target.mount.driver,
-          parentInode: target.parent.ino,
-          name: target.leaf,
-        })
-        throw error
-      })
-      await this.entryBoundRoots.check(mount.driver)
-      return result
-    }
-    return runPublication(
-      (turn) => this.runSerializedMutation(() => apply(turn)),
-      (receipt) => this.emitWatchDurable(reg.driver, receipt),
+    return runRootedPublishOp(
+      this.publishHost(),
+      this.resolveRegisteredRoot(rooted),
+      path,
+      options,
+      fn,
     )
+  }
+
+  /**
+   * Read-only namespace walk matching `runPathPublish` so host whole-file callers can choose a
+   * staging driver before entering the serialized mutation queue.
+   */
+  inspectPathPublish(path: BytePath, options: PathPublishInspectOptions) {
+    return inspectPathPublishOp(this.publishHost(), path, options)
+  }
+
+  /**
+   * Execute an atomic host-namespace publish inside the serialized mutation queue. Every turn
+   * rewalks `path` from `/` across active mounts so re-entry after a yield sees the live path.
+   */
+  runPathPublish<T>(
+    path: BytePath,
+    options: PathPublishOptions,
+    fn: (ctx: RootedPublishContext) => Promise<T>,
+  ): Promise<T> {
+    return runPathPublishOp(this.publishHost(), path, options, fn)
+  }
+
+  private publishHost(): EnginePublishHost {
+    return {
+      entryBoundRoots: this.entryBoundRoots,
+      requireRootMount: () => this.requireRootMount(),
+      requireActiveMount: (id) => this.requireActiveMount(id),
+      confinedPolicy: (mount, rootInode, caller, followFinal, absoluteSymlinks) =>
+        this.confinedPolicy(mount, rootInode, caller, followFinal, absoluteSymlinks),
+      unconfinedPolicy: (root, caller, followFinal) =>
+        this.unconfinedPolicy(root, caller, followFinal),
+      resolveExisting: (rawPath, policy, parsed) => this.resolveExisting(rawPath, policy, parsed),
+      resolveParentAndLeaf: (rawPath, policy) => this.resolveParentAndLeaf(rawPath, policy),
+      runSerializedMutation: (fn) => this.runSerializedMutation(fn),
+      emitMutationAndInvalidate: (event) => this.emitMutationAndInvalidate(event),
+      emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
+    }
   }
 
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void> {

@@ -7,7 +7,7 @@ import { refuseSlashedNewName, validateRenameTrailingSlash } from "../engine-hel
 import { assertProgramMount } from "../engine-host-ops.js"
 import type { VfsEngine } from "../engine.js"
 import type { VfsOpenFile } from "../ofd.js"
-import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError, isVfsErrnoError, type ErrnoCode } from "../errno.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   DEFAULT_GUEST_GID,
@@ -19,19 +19,13 @@ import {
 } from "../types.js"
 import {
   emitHostPublish,
-  HOST_PUBLISH,
-  isDirectoryLeaf,
-  lastComponent,
   newFile,
   removeWholeFileIfContentMatches,
   replacesExisting,
   runDiskfsStagedPublish,
-  symlinkReferent,
   type HostPublish,
 } from "./conditional-write.js"
 import type { KernelRequestType, KernelWorkerRequest } from "./protocol.js"
-
-const MAX_WRITE_SYMLINK_HOPS = 40
 
 /** The caller a page host request creates files as. */
 export const HOST_CREATE_CALLER: CallerContext = {
@@ -40,10 +34,6 @@ export const HOST_CREATE_CALLER: CallerContext = {
   groups: [],
   contextKey: 1,
   umask: 0,
-}
-
-function hasErrno(err: unknown, errno: number): boolean {
-  return isVfsErrnoError(err) && err.errno === errno
 }
 
 /** Read a whole file for a page host request, refusing directories and files over `maxBytes`. */
@@ -128,51 +118,60 @@ export async function writeWholeFile(
   readonly contentVersion?: ContentVersion
 }> {
   const { path, bytes, durable = false, mode = 0o644, exclusive = false } = request
-  const target = await writeTarget(engine, path, exclusive)
-  if (isDirectoryLeaf(lastComponent(target))) {
-    await engine.statPath(target)
-    throw new VfsErrnoError(exclusive ? Errno.EEXIST : Errno.EISDIR, `Directory: ${path}`)
+  const target = encodeBytePath(path)
+  const directoryErrno = exclusive ? Errno.EEXIST : Errno.EISDIR
+  const inspected = await engine.inspectPathPublish(target, {
+    caller: HOST_CREATE_CALLER,
+    followFinalSymlink: !exclusive,
+    directoryErrno,
+  })
+  if (inspected.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, `Not a file path: ${path}`)
+  const { driver } = inspected
+  if (request.programMarker) assertProgramMount(driver)
+  if (durable && !(driver instanceof DiskfsDriver)) {
+    throw new VfsErrnoError(Errno.ENOTSUP, `A ${driver.kind} mount cannot commit durably`)
   }
-  const parent = await engine.openParentRootForPath(target, HOST_CREATE_CALLER)
-  try {
-    if (parent.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, `Not a file path: ${path}`)
-    const driver = engine.getDriverForMount(parent.mountId)
-    if (request.programMarker) assertProgramMount(driver)
-    if (durable && !(driver instanceof DiskfsDriver)) {
-      throw new VfsErrnoError(Errno.ENOTSUP, `A ${driver?.kind} mount cannot commit durably`)
-    }
-    if (!(driver instanceof DiskfsDriver) && !(driver instanceof TmpfsDriver)) {
-      await writeInPlace(engine, target, bytes, mode, exclusive)
-      return { durable: false }
-    }
-    const publish = { root: parent.parentRoot, leaf: parent.leaf, bytes, mode, exclusive }
-    if (driver instanceof TmpfsDriver) {
-      const rev = await publishTmpfs(engine, driver, publish)
-      return { durable: false, file: rev.file, contentVersion: rev.contentVersion }
-    }
-    return await publishDiskfs(engine, driver, publish, durable)
-  } finally {
-    await parent.parentRoot.close()
+  if (!(driver instanceof DiskfsDriver) && !(driver instanceof TmpfsDriver)) {
+    await writeInPlace(engine, target, bytes, mode, exclusive)
+    return { durable: false }
   }
+  const publish: HostPublish = { path: target, bytes, mode, exclusive }
+  if (driver instanceof TmpfsDriver) {
+    const rev = await publishTmpfs(engine, driver, publish, directoryErrno)
+    return { durable: false, file: rev.file, contentVersion: rev.contentVersion }
+  }
+  if (inspected.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
+  return publishDiskfs(engine, driver, publish, durable, directoryErrno)
 }
 
 async function publishTmpfs(
   engine: VfsEngine,
   driver: TmpfsDriver,
   publish: HostPublish,
+  directoryErrno: ErrnoCode,
 ): Promise<{ readonly file: FileIdentity; readonly contentVersion: ContentVersion }> {
   let file!: FileIdentity
   let contentVersion!: ContentVersion
-  await engine.runRootedPublish(publish.root, publish.leaf, HOST_PUBLISH, async (ctx) => {
-    if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-    const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
-    const published = replace
-      ? driver.replaceFileContent(ctx.parent.ino, ctx.leaf, publish.bytes, {})
-      : driver.publishStagedFile(ctx.parent.ino, ctx.leaf, publish.bytes, newFile(publish))
-    file = published.entryVersion.file
-    contentVersion = published.entryVersion.content
-    await emitHostPublish(ctx, replace, published.inode.ino, published)
-  })
+  await engine.runPathPublish(
+    publish.path,
+    {
+      caller: HOST_CREATE_CALLER,
+      followFinalSymlink: !publish.exclusive,
+      requireParentWrite: false,
+      directoryErrno,
+    },
+    async (ctx) => {
+      if (ctx.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, "Not a file path")
+      if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
+      const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
+      const published = replace
+        ? driver.replaceFileContent(ctx.parent.ino, ctx.leaf, publish.bytes, {})
+        : driver.publishStagedFile(ctx.parent.ino, ctx.leaf, publish.bytes, newFile(publish))
+      file = published.entryVersion.file
+      contentVersion = published.entryVersion.content
+      await emitHostPublish(ctx, replace, published.inode.ino, published)
+    },
+  )
   return { file, contentVersion }
 }
 
@@ -181,6 +180,7 @@ async function publishDiskfs(
   driver: DiskfsDriver,
   publish: HostPublish,
   durable: boolean,
+  directoryErrno: ErrnoCode,
 ): Promise<{
   readonly durable: boolean
   readonly file: FileIdentity
@@ -189,12 +189,17 @@ async function publishDiskfs(
   const { durable: committedDurable, value } = await runDiskfsStagedPublish(
     engine,
     driver,
-    publish.root,
-    publish.leaf,
+    publish.path,
+    {
+      caller: HOST_CREATE_CALLER,
+      followFinalSymlink: !publish.exclusive,
+      directoryErrno,
+    },
     publish.bytes,
     newFile(publish),
     durable,
     async (ctx, stage) => {
+      if (ctx.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, "Not a file path")
       const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
       const committed = replace
         ? await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
@@ -239,33 +244,6 @@ async function writeInPlace(
     }
   } finally {
     await file.close()
-  }
-}
-
-/**
- * The entry a write replaces. Final symlinks are followed and a dangling one names the file to
- * create, as `open(O_CREAT)` does; an exclusive create never follows one.
- */
-async function writeTarget(
-  engine: VfsEngine,
-  path: string,
-  exclusive: boolean,
-): Promise<Uint8Array> {
-  let target = encodeBytePath(path)
-  if (exclusive) return target
-  for (let hops = 0; hops < MAX_WRITE_SYMLINK_HOPS; hops++) {
-    if ((await entryKind(engine, target)) !== NodeKinds.SYMLINK) return target
-    target = symlinkReferent(target, await engine.readlinkPath(target))
-  }
-  throw new VfsErrnoError(Errno.ELOOP, `Too many symlinks writing ${path}`)
-}
-
-async function entryKind(engine: VfsEngine, path: Uint8Array): Promise<string | undefined> {
-  try {
-    return (await engine.statPath(path, { follow: false })).kind
-  } catch (err) {
-    if (hasErrno(err, Errno.ENOENT)) return undefined
-    throw err
   }
 }
 
