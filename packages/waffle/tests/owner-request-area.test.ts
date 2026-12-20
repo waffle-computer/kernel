@@ -318,6 +318,7 @@ describe("owner request codec", () => {
       "CLAIM_SIGNALFD",
       "SIGQUEUE",
       "TTY_SET_MODE",
+      "TTY_DIAGNOSTIC",
       "THREAD_KILL",
       "THREAD_SIGNAL_PENDING",
       "THREAD_EXIT",

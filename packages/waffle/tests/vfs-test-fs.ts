@@ -324,6 +324,7 @@ export function connectTestVfsIdentity(
   backend: "tmpfs" | "diskfs" = "tmpfs",
   cwd?: string,
   park?: SharedArrayBuffer,
+  shortThenLate?: Int32Array,
 ): { readonly client: VfsConnection; dispose(): void } {
   const rootRev = identity.revocations[0]!
   let instanceId = rootRev.byteLength >= 8 ? Atomics.load(new Int32Array(rootRev), 1) : 0
@@ -340,6 +341,7 @@ export function connectTestVfsIdentity(
         type: "create-instance",
         instanceId,
         backend,
+        shortThenLate,
         laneId: identity.laneId,
         contextKey: identity.contextKey,
         sab: identity.sab,
@@ -527,4 +529,16 @@ export async function reserveTestVfsSuccessor(
     },
   }
   return { staged, connection: { client: { ...identity, port: channel.port2 }, dispose } }
+}
+
+/** Stop dispatch between requests until the calling test releases the barrier. */
+export function holdTestVfsWorker() {
+  const gate = new Int32Array(new SharedArrayBuffer(4))
+  getSharedWorker().postMessage({ type: "hold", gate })
+  if (Atomics.wait(gate, 0, 0, 10000) === "timed-out") throw new Error("no kernel barrier")
+  return () => {
+    if (Atomics.compareExchange(gate, 0, 1, 2) !== 1) throw new Error("kernel barrier lost")
+    Atomics.notify(gate, 0)
+    if (Atomics.wait(gate, 0, 2, 10000) === "timed-out") throw new Error("no kernel resume")
+  }
 }

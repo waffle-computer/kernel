@@ -1,5 +1,15 @@
+import type { Descriptor, DescriptorTable } from "../../core/descriptors.js"
+import { OutputStream } from "./message-types.js"
+import type { RuntimeWorkerMessage } from "./contracts.js"
 import type { Stream, Wasi } from "../../core/index.js"
-import { SetConstructor, arrayAppend, objectFreeze, setAdd, setHas } from "../../proc/intrinsics.ts"
+import {
+  typedArrayLength,
+  SetConstructor,
+  arrayAppend,
+  objectFreeze,
+  setAdd,
+  setHas,
+} from "../../proc/intrinsics.ts"
 import { isSyntheticRootRow } from "../../proc/directory.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { guardedStream } from "../guarded-stream.js"
@@ -25,14 +35,15 @@ export function ownedStreams(stdio: WorkerExecutor["stdio"]): Stream[] {
 export function hostOutputWriter(
   connection: TerminalOutputConnection | undefined,
   options: TerminalOutputWriterOptions,
+  bindDiagnostic?: (offer: TerminalOutputWriter["tryWrite"]) => void,
 ): TerminalOutputWriter | undefined {
-  return connection ? attachTerminalOutput(connection, options) : undefined
+  return connection ? attachTerminalOutput(connection, options, bindDiagnostic) : undefined
 }
 
 export function initialStdio(
   runtimeState: RuntimeWorkerState | null,
   ownedStdio: Partial<Record<0 | 1 | 2, Stream>> | undefined,
-  checkIoActive: () => void,
+  checkActive: () => void,
   hostOutput: TerminalOutputWriter | undefined,
   transport?: WorkerProcessTransport,
   /** A secondary thread image: its process's descriptors are already in the kernel table. */
@@ -58,18 +69,18 @@ export function initialStdio(
   if (!ownedStdio && hostOutput)
     return {
       stdio: {
-        0: hostTerminalStream(0, hostOutput, checkIoActive),
-        1: hostTerminalStream(1, hostOutput, checkIoActive),
-        2: hostTerminalStream(2, hostOutput, checkIoActive),
+        0: hostTerminalStream(0, hostOutput, checkActive),
+        1: hostTerminalStream(1, hostOutput, checkActive),
+        2: hostTerminalStream(2, hostOutput, checkActive),
       },
       discarded: [],
     }
   if (!ownedStdio) return { stdio: undefined, discarded: [] }
   return {
     stdio: {
-      ...(ownedStdio[0] ? { 0: guardedStream(ownedStdio[0], checkIoActive) } : {}),
-      ...(ownedStdio[1] ? { 1: guardedStream(ownedStdio[1], checkIoActive) } : {}),
-      ...(ownedStdio[2] ? { 2: guardedStream(ownedStdio[2], checkIoActive) } : {}),
+      ...(ownedStdio[0] ? { 0: guardedStream(ownedStdio[0], checkActive) } : {}),
+      ...(ownedStdio[1] ? { 1: guardedStream(ownedStdio[1], checkActive) } : {}),
+      ...(ownedStdio[2] ? { 2: guardedStream(ownedStdio[2], checkActive) } : {}),
     },
     discarded: [],
   }
@@ -161,4 +172,34 @@ export function disposeProcessDescriptors(
     errors.push(error)
   }
   if (errors.length) throw new AggregateError(errors, "descriptor release failed")
+}
+
+/** Host callbacks and named terminals share the image's one immediate transport. */
+export type DiagnosticOutput = (target: 1 | 2, data: Uint8Array) => number
+
+export function diagnosticOutput(
+  offer: TerminalOutputWriter["tryWrite"] | undefined,
+  post: (message: RuntimeWorkerMessage) => void,
+): DiagnosticOutput {
+  if (offer) return (target, data) => offer(target, [data])
+  return (target, data) => {
+    const count = typedArrayLength(data)
+    post({ type: target === 2 ? OutputStream.STDERR : OutputStream.STDOUT, data })
+    return count
+  }
+}
+
+/** Only the default callback resources created by this Wasi can identify a target this way. */
+export function defaultDiagnosticTarget(
+  table: DescriptorTable,
+  stdio: ReturnType<typeof initialStdio>["stdio"],
+) {
+  const out = stdio?.[1] === undefined ? table.peek(1)?.resource : undefined
+  const err = stdio?.[2] === undefined ? table.peek(2)?.resource : undefined
+  if (!out && !err) return undefined
+  return (entry: Descriptor): 1 | 2 | undefined => {
+    if (entry.resource === err) return 2
+    if (entry.resource === out) return 1
+    return undefined
+  }
 }

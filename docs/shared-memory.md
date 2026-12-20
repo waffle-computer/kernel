@@ -138,6 +138,20 @@ The filesystem kernel maps a pipe's existing buffers, and allocates none, only w
 
 Each threaded image also has a separate 12-byte control for copying its address space. It records the copy request and whether the Worker can write. The main image also uses it to exclude a filesystem producer mapping. The charge follows the park lane through Worker and process owner retirement. The main image retains it through the filesystem producer detach receipt.
 
+### Process owner views of stderr
+
+Each guest epoch registers its existing slot table, revocation cells, owner fault word
+and, for threaded execution, exit claimant with the process owner. Secondary images
+share that registration and supply their own bootstrap claim. A lane-only stop closes
+admission on that claim before revoking the lane. An open release section can finish.
+
+The page retains the backing for each registration, including a secondary whose main
+image has retired. Clearing, reusing or refunding the table requires the kernel and
+guest drop proofs and either settlement of every registration or proven owner exit.
+An unsent registration can roll back immediately. An ambiguous send retains the hold.
+A retirement acknowledgement alone cannot release it. Exposure still follows the
+backing, and unproven stops retain their debt. Unrelated lane refunds remain independent.
+
 ## External roots
 
 Root adoption constructs the charged pipe registry and publishes it into `transport.data`. Await `adoptRuntimeRoot(transport, { memory })` before reading `workerProcessPipeRegistry(transport)` or posting a bootstrap request; `memory` lists the root's declared memories, or `[]`. Include `service.rootControlGrant(pid)` as `controlGrant` in the bootstrap request and forward `shared-control-allocation` messages to `service.rootControlAllocated(pid, buffer)`. If the embedder terminates a non-group root itself, call `service.rootStopped(pid)` after successful physical termination.

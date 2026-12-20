@@ -206,6 +206,7 @@ export class OwnerThreadSpawns {
     )
     const image: OwnerImage = {
       ...threadImageBase(main),
+      claim: message.claim,
       key: message.key,
       lane,
       park,

@@ -186,8 +186,18 @@ export const ContinuationKind = {
   PRE_EXEC: "pre-exec",
 } as const
 
+export interface DiagnosticEpoch {
+  readonly slots: Int32Array
+  readonly revocations: readonly SharedArrayBuffer[]
+  readonly fault: SharedArrayBuffer
+  readonly claimant: Int32Array | null | undefined
+}
+
 /** One registered process image: a guest Worker image, or a page-hosted command root. */
 export interface OwnerImage {
+  readonly diagnostic?: DiagnosticEpoch
+  readonly claim?: Int32Array
+  deniedSlave?: number
   readonly continuation?: (typeof ContinuationKind)[keyof typeof ContinuationKind]
   readonly startArg?: number
   readonly key: number
@@ -238,6 +248,7 @@ export function threadImageBase(
     generation: main.generation,
     contextKey: main.contextKey,
     holder: main.holder,
+    diagnostic: main.diagnostic,
     ...(main.continuation === ContinuationKind.THREADED ? { continuation: main.continuation } : {}),
     caller: main.caller,
     ...(main.cgroup === undefined ? {} : { cgroup: main.cgroup }),

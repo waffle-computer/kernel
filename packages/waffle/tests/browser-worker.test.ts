@@ -2704,3 +2704,109 @@ test("guest constructor calls the real ProcessABI with bound memory before insta
     connection.server.port.close()
   }
 })
+
+test("a selected proc_exit and an equal-code competitor cannot donate a diagnostic", async () => {
+  for (const source of ["selected", "published"]) {
+    const runtimeProcess = createWorkerProcessTransport()
+    let writes = 0
+    const { messages } = await fixture(
+      {
+        stdio: {
+          2: {
+            kind: "terminal",
+            read: () => 0,
+            write: () => 0,
+            tryWrite() {
+              writes++
+              return 1
+            },
+            readiness: () => ({ readable: false, writable: true, hangup: false }),
+          },
+        },
+        run({ outcome }) {
+          if (source === "selected") selectOutcome(outcome!, { kind: "exited", code: 1 })
+          else claimOutcome(outcome!, { kind: "exited", code: 1 })
+          throw new Error("late failure")
+        },
+      },
+      { runtimeProcess },
+    )
+    expect(writes).toBe(0)
+    expect(messages.at(-1)).toMatchObject({ type: "exit", code: 1 })
+  }
+})
+
+test("started continuation failures can report 126 without opening ordinary writes to reentry", async () => {
+  const { ContinuationFailure } = await import("../browser/worker/completion.js")
+  let output = "",
+    blocked = false
+  let check!: () => void
+  const { messages } = await fixture({
+    stdio: {
+      2: {
+        kind: "terminal",
+        read: () => 0,
+        write: () => 0,
+        readiness: () => ({ readable: false, writable: true, hangup: false }),
+        tryWrite(chunks) {
+          try {
+            check()
+          } catch {
+            blocked = true
+          }
+          output += new TextDecoder().decode(chunks[0])
+          return chunks[0]!.length
+        },
+      },
+    },
+    run({ checkActive }) {
+      check = checkActive
+      throw new ContinuationFailure("failed continuation")
+    },
+  })
+  expect(blocked).toBe(true)
+  expect(output).toContain("failed continuation")
+  expect(messages.at(-1)).toMatchObject({ code: 126 })
+})
+
+test("catching the actual proc_exit unwind cannot donate its winning callback", async () => {
+  const guest = await compileWat(
+    "exit.wat",
+    `(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (func (export "_start"))
+  (func (export "done") (call $exit (i32.const 1))))`,
+  )
+  const runtimeProcess = createWorkerProcessTransport()
+  let caught = false
+  let writes = 0
+  const { messages } = await fixture(
+    {
+      stdio: {
+        2: {
+          kind: "terminal",
+          read: () => 0,
+          write: () => 0,
+          tryWrite() {
+            writes++
+            return 1
+          },
+          readiness: () => ({ readable: false, writable: true, hangup: false }),
+        },
+      },
+      run({ instance }) {
+        try {
+          ;(instance.exports.done as () => void)()
+        } catch (error) {
+          caught = error instanceof WebAssembly.RuntimeError
+        }
+        throw new Error("late error after exit")
+      },
+    },
+    { runtimeProcess, module: new WebAssembly.Module(guest) },
+  )
+  expect(caught).toBe(true)
+  expect(writes).toBe(0)
+  expect(messages.at(-1)).toMatchObject({ type: "exit", code: 1 })
+})

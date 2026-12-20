@@ -1,9 +1,10 @@
+import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { OWNER_BODY_MAX_BYTES, OWNER_LANE_BYTES, OwnerRequestLane } from "../proc/owner/lane.js"
 import { expect, spyOn, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import type { OwnerRoots } from "../browser/process-broker/owner-roots.js"
+import { registerGuestImage, type OwnerRoots } from "../browser/process-broker/owner-roots.js"
 import { ProcessOwnerHost } from "../browser/process-broker/process-owner.js"
 import type { ProcessFilesystem, SpawnedFilesystem } from "../browser/process-broker/contracts.js"
 import { DescriptorTable } from "../core/descriptors.js"
@@ -1904,3 +1905,46 @@ test("a lifetime reply the page fails to receive faults the owner instead of rej
     process.off("unhandledRejection", onUnhandled)
   }
 })
+
+async function failedMapping(ambiguous: boolean) {
+  const { host, worker, nativeStop, stop, root, key, reservations } = ownerWithFailedStop()
+  const fs = new SharedFilesystem({ storage: "memory" }, undefined, reservations)
+  try {
+    await fs.ready()
+    const identity = fs.createPrivateIdentity()
+    const slots = reservations.charge("filesystem-slot-table", identity.slotTable)!
+    const send = worker.postMessage.bind(worker)
+    if (ambiguous)
+      worker.postMessage = (message: OwnerControlMessage, ...args: unknown[]) => {
+        Reflect.apply(send, undefined, Array.of<unknown>(message).concat(args))
+        if (message.type === "image") throw new Error("uncertain registration")
+      }
+    const invalid = { ...identity, caller: { ...identity.caller, rejectClone() {} } }
+    const target = ambiguous ? identity : invalid
+    expect(() =>
+      registerGuestImage(host, fs, key, root, target, {
+        parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+        exitClaimant: null,
+      }),
+    ).toThrow()
+    fs.releaseLanes(identity, true)
+    await fs.dispose()
+    expect(slots.charged).toBe(ambiguous)
+    stop.mockImplementation(nativeStop)
+    host.dispose()
+    await until(() => !slots.charged, "the proven drop of the original slot table")
+  } finally {
+    stop.mockRestore()
+    host.dispose()
+    nativeStop()
+    await fs.dispose()
+    reservations.dispose()
+  }
+}
+for (const ambiguous of [true, false]) {
+  test(
+    "a failed owner registration holds real slots only on an ambiguous send=" + ambiguous,
+    () => failedMapping(ambiguous),
+    30000,
+  )
+}

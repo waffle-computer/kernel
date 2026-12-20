@@ -1,3 +1,4 @@
+import { typedArrayByteLength, typedArrayCopy, typedArraySet } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { DirectoryEntry, EntryVersion, NodeKind, PathStat } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -254,40 +255,8 @@ export interface IovecCursor {
 
 export function totalIovecBytes(iovecs: readonly Uint8Array[]): number {
   let total = 0
-  for (const buf of iovecs) total += buf.byteLength
+  for (let i = 0; i < iovecs.length; i++) total += iovecs[i]!.byteLength
   return total
-}
-
-function transferIovecs(
-  iovecs: readonly Uint8Array[],
-  cursor: IovecCursor,
-  buf: Uint8Array,
-  limit: number,
-  direction: "gather" | "scatter",
-): number {
-  let moved = 0
-  while (moved < limit && cursor.index < iovecs.length) {
-    const vec = iovecs[cursor.index]!
-    const avail = vec.byteLength - cursor.offset
-    if (avail <= 0) {
-      cursor.index++
-      cursor.offset = 0
-      continue
-    }
-    const take = Math.min(avail, limit - moved)
-    if (direction === "gather") {
-      buf.set(vec.subarray(cursor.offset, cursor.offset + take), moved)
-    } else {
-      vec.set(buf.subarray(moved, moved + take), cursor.offset)
-    }
-    moved += take
-    cursor.offset += take
-    if (cursor.offset >= vec.byteLength) {
-      cursor.index++
-      cursor.offset = 0
-    }
-  }
-  return moved
 }
 
 /** Gather up to `maxBytes` from `iovecs` starting at `cursor` directly into `dst`. */
@@ -297,7 +266,57 @@ export function gatherFromIovecs(
   dst: Uint8Array,
   maxBytes: number,
 ): number {
-  return transferIovecs(iovecs, cursor, dst, maxBytes, "gather")
+  let moved = 0
+  while (moved < maxBytes && cursor.index < iovecs.length) {
+    const vec = iovecs[cursor.index]!
+    const size = vec.byteLength
+    const avail = size - cursor.offset
+    if (avail <= 0) {
+      cursor.index++
+      cursor.offset = 0
+      continue
+    }
+    const take = avail < maxBytes - moved ? avail : maxBytes - moved
+    const slice =
+      cursor.offset === 0 && take === size ? vec : vec.subarray(cursor.offset, cursor.offset + take)
+    typedArraySet(dst, slice, moved)
+    moved += take
+    cursor.offset += take
+    if (cursor.offset >= size) {
+      cursor.index++
+      cursor.offset = 0
+    }
+  }
+  return moved
+}
+
+/** Hardened gather for diagnostic bytes when guest prototypes may be poisoned. */
+export function gatherDiagnosticBytes(
+  iovecs: readonly Uint8Array[],
+  cursor: IovecCursor,
+  dst: Uint8Array,
+  maxBytes: number,
+): number {
+  let moved = 0
+  while (moved < maxBytes && cursor.index < iovecs.length) {
+    const vec = iovecs[cursor.index]!
+    const size = typedArrayByteLength(vec)
+    const avail = size - cursor.offset
+    if (avail <= 0) {
+      cursor.index++
+      cursor.offset = 0
+      continue
+    }
+    const take = avail < maxBytes - moved ? avail : maxBytes - moved
+    typedArrayCopy(dst, moved, vec, cursor.offset, cursor.offset + take)
+    moved += take
+    cursor.offset += take
+    if (cursor.offset >= size) {
+      cursor.index++
+      cursor.offset = 0
+    }
+  }
+  return moved
 }
 
 /** Scatter `byteLength` bytes from `src` directly into `iovecs` starting at `cursor`. */
@@ -307,7 +326,26 @@ export function scatterIntoIovecs(
   iovecs: readonly Uint8Array[],
   cursor: IovecCursor,
 ): number {
-  return transferIovecs(iovecs, cursor, src, byteLength, "scatter")
+  let moved = 0
+  while (moved < byteLength && cursor.index < iovecs.length) {
+    const vec = iovecs[cursor.index]!
+    const size = vec.byteLength
+    const avail = size - cursor.offset
+    if (avail <= 0) {
+      cursor.index++
+      cursor.offset = 0
+      continue
+    }
+    const take = avail < byteLength - moved ? avail : byteLength - moved
+    vec.set(src.subarray(moved, moved + take), cursor.offset)
+    moved += take
+    cursor.offset += take
+    if (cursor.offset >= size) {
+      cursor.index++
+      cursor.offset = 0
+    }
+  }
+  return moved
 }
 
 /** Encode two length-prefixed paths into a single self-describing payload buffer. */

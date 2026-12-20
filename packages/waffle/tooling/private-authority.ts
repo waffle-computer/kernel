@@ -67,6 +67,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/owner/kernel-lane.ts": "Process-owner Worker only: its authority lane on the VFS kernel.",
   "proc/owner/backing.ts":
     "Page and dedicated process-owner Worker only; guests import only its types.",
+  "proc/owner/continuation/main-image.ts":
+    "Owner-side image registration, never loaded by the guest.",
   "proc/owner/service.ts": "Process-owner Worker only: its turns never run guest code.",
   "proc/owner/exec.ts": "Exec control turns run only on the process owner Worker.",
   "proc/owner/queued-messages.ts":
@@ -222,6 +224,13 @@ export const enforcedModules = [
   "proc/tty/endpoint.ts",
   "proc/tty/relayed.ts",
   "proc/tty/client.ts",
+  "proc/owner/tty/codec.ts",
+  "core/control/diagnostic.ts",
+  "browser/worker/stderr.ts",
+  "browser/diagnostic.ts",
+  "vfs/transport/guest-reply.ts",
+  "vfs/transport/grant-requirements.ts",
+  "vfs/transport/call-scope.ts",
   "browser/worker.ts",
   "browser/worker/contracts.ts",
   "browser/worker/completion.ts",

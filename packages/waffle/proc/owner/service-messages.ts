@@ -160,6 +160,7 @@ export type ServiceControlMessage =
     }
   | {
       readonly type: typeof OwnerControlType.IMAGE
+      readonly diagnostic?: import("./spawn.js").DiagnosticEpoch
       readonly continuation?: true
       readonly restore?: RestoreRegistration
       readonly key: number
@@ -188,6 +189,7 @@ export type ServiceControlMessage =
        * and park lane. It reaches the process's TTY holds through the main image's holder.
        */
       readonly type: typeof OwnerControlType.ADMIT_THREAD
+      readonly claim?: Int32Array
       readonly key: number
       readonly mainImage: number
       /** The `thread-spawn` whose reservation the image binds (`ThreadLaunchPayload.ticket`). */

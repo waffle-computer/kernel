@@ -7,6 +7,7 @@ import {
   type directoryState,
 } from "../directory.js"
 import {
+  PromiseConstructor,
   atomicsLoad,
   atomicsWait,
   WeakMapConstructor,
@@ -36,7 +37,7 @@ export function ownerLaneTurns(owner: WorkerProcessOwner): OwnerLaneTurns {
   const area = { lane: owner.lane, body: owner.body }
   const created = {
     lane: new OwnerRequestLane(area, owner.doorbell, owner.kick),
-    tail: Promise.resolve(),
+    tail: new PromiseConstructor<void>((resolve) => resolve()),
   }
   weakMapSet(ownerLanes, owner.lane, created)
   return created
@@ -149,7 +150,8 @@ function awaitOwnerReplyLoop(
       return lane.reply(id)
     }
     checkOwnerImageReady(owner, admission, generation, checkAlive)
-    atomicsWait(wake, 0, sequence)
+    lane.finishing?.check()
+    atomicsWait(wake, 0, sequence, lane.finishing?.remaining())
   }
 }
 

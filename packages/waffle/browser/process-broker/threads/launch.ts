@@ -1,3 +1,4 @@
+import { closeStopAdmission } from "../../../core/control/bootstrap-claim.ts"
 import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
@@ -594,6 +595,7 @@ function siblingLane(host: ThreadLaunchHost, main: RuntimeChild, record: ThreadI
     },
     revoke: () => {
       if (!record.posted || !record.sibling) return
+      closeStopAdmission(record.claim)
       const revoked = filesystem.revokeLane?.(record.sibling)
       return main.replacing && revoked ? settleExecLane(main, revoked) : revoked
     },
@@ -616,6 +618,7 @@ function registerThreadOwner(
   const owner = registerOwnerWithThreadPark(record.threadPark, (extra) =>
     host.images.processOwnerImage(main.transport, record.sibling ?? main.filesystem, {
       ...extra,
+      claim: record.claim,
       thread: { mainImage, ticket: record.spawnTicket, parkLane: record.threadPark.sab },
     }),
   )

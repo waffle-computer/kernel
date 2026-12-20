@@ -84,6 +84,8 @@ export interface ChargedLanes {
   readonly lanes: Map<number, ChargedLane>
   /** The context's slot table, charged with the section and revocation cells minted with it. */
   slotTable?: ChargedLane
+  ownerMappings?: number
+  afterOwnerDrop?: () => void
   /** Those cells' own charges: no kernel receives them, so exposure to one never holds them. */
   cells?: readonly BufferCharge[]
   kernel?: Promise<void>
@@ -325,6 +327,24 @@ export class ContextLaneCharges {
     )
   }
 
+  /** Main and secondary registrations can outlive each other and the guest's own stop. */
+  retainSlots(context: ContextKey): (proven: boolean) => void {
+    const charged = this.byContext.get(context)
+    if (!charged?.slotTable) return () => {}
+    deferLane(charged.slotTable)
+    charged.ownerMappings = (charged.ownerMappings ?? 0) + 1
+    return (proven) => {
+      if (!proven) {
+        charged.slotTable?.charge.unproven()
+        return
+      }
+      if (--charged.ownerMappings! !== 0) return
+      const finish = charged.afterOwnerDrop
+      charged.afterOwnerDrop = undefined
+      finish?.()
+    }
+  }
+
   /** A guest Worker maps `identity`'s lane and slot table now: hold them until it is detached. */
   deferGuest(identity: VfsIdentity): void {
     const charged = this.byContext.get(identity.contextKey)
@@ -447,15 +467,22 @@ export class ContextLaneCharges {
     if (!charged) return
     if (leftRuntime || charged.exposed) {
       for (const lane of charged.lanes.values()) lane.charge.undefer()
-      charged.slotTable?.charge.undefer()
-      for (const cell of charged.cells ?? []) cell.release()
+      afterSlotDrop(charged, () => {
+        charged.slotTable?.charge.undefer()
+        for (const cell of charged.cells ?? []) cell.release()
+      })
       return
     }
     releaseOnKernel(charged, () => {
       for (const lane of charged.lanes.values()) lane.charge.release()
-      charged.slotTable?.charge.release()
+      afterSlotDrop(charged, () => charged.slotTable?.charge.release())
     })
   }
+}
+
+function afterSlotDrop(charged: ChargedLanes, finish: () => void): void {
+  if (charged.ownerMappings) charged.afterOwnerDrop = finish
+  else finish()
 }
 
 function pruneDetachedLanes(charged: ChargedLanes): void {
@@ -846,7 +873,10 @@ export class SharedFsSuccessorLanes {
 
   private spareLane(identity: VfsIdentity): void {
     if (!this.fs.hasLaneAllocator || this.fs.isDisposed()) return
-    if (!this.fs.charges.canRefund(identity.contextKey)) {
+    if (
+      this.fs.charges.get(identity.contextKey)?.ownerMappings ||
+      !this.fs.charges.canRefund(identity.contextKey)
+    ) {
       this.fs.releaseLanes(identity)
       return
     }

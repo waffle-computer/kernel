@@ -481,6 +481,7 @@ function oldestHead(heads: readonly Head[]): number {
 export function attachTerminalOutput(
   connection: TerminalOutputConnection,
   options: TerminalOutputWriterOptions,
+  bindDiagnostic?: (offer: TerminalOutputWriter["tryWrite"]) => void,
 ): TerminalOutputWriter {
   const { buffer } = connection
   const state = words(buffer),
@@ -513,8 +514,7 @@ export function attachTerminalOutput(
       if (atomicsCompareExchange(state, H.credit, credit, next) === credit) return count
     }
   }
-  const tryWrite = (target: 1 | 2, chunks: readonly Uint8Array[]): number => {
-    options.checkActive()
+  const offer = (target: 1 | 2, chunks: readonly Uint8Array[]): number => {
     if (closed()) return -BADF
     const total = totalLength(chunks)
     if (!total) return 0
@@ -535,6 +535,11 @@ export function attachTerminalOutput(
     atomicsStore(state, H.write, (start + RECORD_BYTES + count) | 0)
     if (atomicsExchange(state, H.armed, Flag.Clear) === Flag.Set) options.doorbell()
     return count
+  }
+  bindDiagnostic?.(offer)
+  const tryWrite = (target: 1 | 2, chunks: readonly Uint8Array[]) => {
+    options.checkActive()
+    return offer(target, chunks)
   }
   const write = (target: 1 | 2, chunks: readonly Uint8Array[]): number => {
     const total = totalLength(chunks)

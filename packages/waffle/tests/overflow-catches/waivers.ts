@@ -27,8 +27,8 @@ export const waivedCatches: readonly WaivedCatch[] = [
   waived("browser/worker.ts", "bootstrapAllocated.outcomeSettled", Reason.AFTER_GUEST),
   waived("browser/worker.ts", "bootstrapAllocated.selectCompletion", Reason.AFTER_GUEST),
   waived("browser/worker.ts", "bootstrapAllocated.finishThreadImage.attempt", Reason.AFTER_GUEST),
-  waived("browser/worker.ts", "bootstrapAllocated.finishOwned.attempt", Reason.AFTER_GUEST),
-  waived("browser/worker.ts", "bootstrapAllocated.finishOwned", Reason.AFTER_GUEST),
+  waived("browser/worker/stderr.ts", "deliverWorkerFailure", Reason.AFTER_GUEST),
+  waived("browser/worker/completion.ts", "cleanupReport.attempt", Reason.AFTER_GUEST),
   waived(
     "browser/worker.ts",
     "bootstrapAllocated",

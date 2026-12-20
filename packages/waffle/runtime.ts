@@ -1,3 +1,4 @@
+import { retainOwnerSlots } from "./core/control/owner-slots.js"
 import {
   commandDisposals,
   commandDisposalSignal,
@@ -655,6 +656,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           revoke: (identity) => filesystem.revoke(identity),
           reap: (identity) => filesystem.reapProcess(identity),
           quiesce: (identity) => filesystem.quiesce(identity),
+          [retainOwnerSlots]: (context) => filesystem[retainOwnerSlots](context),
           releaseLanes: (identity, unmapped) => filesystem.releaseLanes(identity, unmapped),
           reserveSuccessor: (...args) => filesystem.reserveSuccessor(...args),
           publishImage: (identity, argv, exePath) =>

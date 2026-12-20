@@ -1,3 +1,4 @@
+import { decodeTtyRequest } from "./tty/codec.js"
 import type { WorkerDescriptorBinding } from "./worker-transport.js"
 import {
   arrayAppend,
@@ -32,12 +33,7 @@ import {
   type WirePipe,
   type WireResource,
 } from "./attachment.ts"
-import {
-  decodeTtyIoFlags,
-  TtyOwnerRequestKind,
-  TtyRoleWord,
-  type TtyWait,
-} from "../tty/endpoint.ts"
+import { TtyOwnerRequestKind, TtyRoleWord, type TtyWait } from "../tty/endpoint.ts"
 import { TtyRole } from "../tty/table.ts"
 import {
   decodeTimerOwnerRequestFrame,
@@ -159,6 +155,7 @@ export const OwnerRequestKind = objectFreeze({
   CLAIM_SIGNALFD: 38,
   SIGQUEUE: 39,
   TTY_SET_MODE: TtyOwnerRequestKind.TTY_SET_MODE,
+  TTY_DIAGNOSTIC: TtyOwnerRequestKind.TTY_DIAGNOSTIC,
   THREAD_KILL: ThreadOwnerRequestKind.THREAD_KILL,
   THREAD_SIGNAL_PENDING: ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING,
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
@@ -223,6 +220,14 @@ export type DecodedOwnerRequest =
       readonly wait: TtyWait
       readonly sigttinSuppressed: boolean
       readonly sigttinHandled: boolean
+    }
+  | {
+      readonly kind: typeof OwnerRequestKind.TTY_DIAGNOSTIC
+      readonly endpointId: number
+      readonly slotIncarnation: number
+      readonly descId: number
+      readonly generation: number
+      readonly bytes: Uint8Array
     }
   | {
       readonly kind: typeof OwnerRequestKind.TTY_WRITE
@@ -1279,6 +1284,8 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
   const reader = new Reader(bytes, frameLength)
   if (reader.u8() !== REQUEST_VERSION) throw malformed()
   const kind = reader.u8()
+  const tty = decodeTtyRequest(kind, reader)
+  if (tty) return tty
   switch (kind) {
     case OwnerRequestKind.SPAWN:
     case OwnerRequestKind.CONTINUATION_RESERVE:
@@ -1325,88 +1332,6 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const signal = reader.i32()
       reader.end()
       return { kind: OwnerRequestKind.KILL_GROUP, pgid, signal }
-    }
-    case OwnerRequestKind.TTY_OPENPT: {
-      const flags = reader.u32()
-      reader.end()
-      return { kind: OwnerRequestKind.TTY_OPENPT, flags }
-    }
-    case OwnerRequestKind.TTY_OPEN_PEER: {
-      const masterEndpointId = reader.u32()
-      const flags = reader.u32()
-      reader.end()
-      return { kind: OwnerRequestKind.TTY_OPEN_PEER, masterEndpointId, flags }
-    }
-    case OwnerRequestKind.TTY_READ: {
-      const endpointId = reader.u32()
-      const maxBytes = reader.u32()
-      const { wait, suppressed, handled } = decodeTtyIoFlags(reader.u8())
-      reader.end()
-      return {
-        kind: OwnerRequestKind.TTY_READ,
-        endpointId,
-        maxBytes,
-        wait,
-        sigttinSuppressed: suppressed,
-        sigttinHandled: handled,
-      }
-    }
-    case OwnerRequestKind.TTY_WRITE: {
-      const endpointId = reader.u32()
-      const { wait, suppressed, handled } = decodeTtyIoFlags(reader.u8())
-      const data = reader.rawBytes()
-      reader.end()
-      return {
-        kind: OwnerRequestKind.TTY_WRITE,
-        endpointId,
-        wait,
-        sigttouSuppressed: suppressed,
-        sigttouHandled: handled,
-        bytes: data,
-      }
-    }
-    case OwnerRequestKind.TTY_IOCTL: {
-      const endpointId = reader.u32()
-      const request = reader.u32()
-      const argInt = reader.i32()
-      const flagsByte = reader.u8()
-      if ((flagsByte & ~3) !== 0) throw malformed()
-      const payload = reader.rawBytes()
-      reader.end()
-      return {
-        kind: OwnerRequestKind.TTY_IOCTL,
-        endpointId,
-        request,
-        argInt,
-        sigttouSuppressed: (flagsByte & 1) !== 0,
-        sigttouHandled: (flagsByte & 2) !== 0,
-        payload,
-      }
-    }
-    case OwnerRequestKind.TTY_CLOSE:
-    case OwnerRequestKind.TTY_DESCRIBE: {
-      const endpointId = reader.u32()
-      reader.end()
-      return { kind, endpointId }
-    }
-    case OwnerRequestKind.TTY_OPEN_SLAVE: {
-      const slot = reader.u32()
-      const generation = reader.u32()
-      const flags = reader.u32()
-      reader.end()
-      return { kind: OwnerRequestKind.TTY_OPEN_SLAVE, slot, generation, flags }
-    }
-    case OwnerRequestKind.TTY_OPEN_CTTY: {
-      const flags = reader.u32()
-      reader.end()
-      return { kind: OwnerRequestKind.TTY_OPEN_CTTY, flags }
-    }
-    case OwnerRequestKind.TTY_SET_MODE: {
-      const slot = reader.u32()
-      const generation = reader.u32()
-      const mode = reader.u32()
-      reader.end()
-      return { kind: OwnerRequestKind.TTY_SET_MODE, slot, generation, mode }
     }
     case OwnerRequestKind.FORK_RESERVE:
       reader.end()

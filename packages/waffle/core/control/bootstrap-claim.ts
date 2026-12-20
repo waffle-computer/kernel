@@ -101,6 +101,10 @@ export function closeStopAdmission(claim: Int32Array<SharedArrayBuffer>): number
   if (state & IN_SECTION) return state | RETIRED
 }
 
+export function stopAdmissionClosed(claim: Int32Array): boolean {
+  return (atomicsLoad(claim, 0) & RETIRED) !== 0
+}
+
 /** Page side: whether `state`, read after `closeStopAdmission`, is outside both sections. */
 export function stopSectionsLeft(state: number): boolean {
   return (state & IN_SECTION) === 0

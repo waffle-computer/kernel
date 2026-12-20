@@ -104,6 +104,10 @@ export function stringIncludes(value: string, search: string): boolean {
   return apply(stringIncludesMethod, value, [search])
 }
 const utf8Encoder = new TextEncoder()
+const utf8Encode = TextEncoder.prototype.encode
+export function encodeUtf8Text(value: string): Uint8Array {
+  return apply(utf8Encode, utf8Encoder, [value])
+}
 const utf8EncodeInto = TextEncoder.prototype.encodeInto
 const utf8Decoder = new TextDecoder()
 const utf8DecodeMethod = TextDecoder.prototype.decode
@@ -155,6 +159,9 @@ export function typedArraySet(
 const trunc = Math.trunc,
   min = Math.min,
   max = Math.max
+function clampSubarrayIndex(index: number, length: number): number {
+  return index < 0 ? max(length + trunc(index), 0) : min(trunc(index) || 0, length)
+}
 /** Native subarray still consults the mutable .constructor/@@species chain.
  * These private views instead use their captured intrinsic constructor directly.
  * All callers supply integer bounds on one of these three internal view types. */
@@ -164,10 +171,8 @@ export function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64A
   end = typedArrayLength(view),
 ): T {
   const length = typedArrayLength(view)
-  const clamp = (index: number) =>
-    index < 0 ? max(length + trunc(index), 0) : min(trunc(index) || 0, length)
-  const start = clamp(begin),
-    count = max(clamp(end) - start, 0)
+  const start = clampSubarrayIndex(begin, length),
+    count = max(clampSubarrayIndex(end, length) - start, 0)
   const buffer = typedArrayBuffer(view),
     offset = typedArrayByteOffset(view)
   switch (apply(tagGetter, view, noArguments)) {
@@ -202,12 +207,25 @@ export function typedArrayCopy(
   end: number,
 ): void {
   const count = end - begin
+  if (count <= 0) return
   if (count <= 64) {
     for (let index = 0; index < count; index++) target[offset + index] = source[begin + index]!
     return
   }
-  if (begin === 0 && end === typedArrayLength(source)) apply(setMethod, target, [source, offset])
-  else apply(setMethod, target, [typedArraySubarray(source, begin, end), offset])
+  const length = typedArrayLength(source)
+  if (begin === 0 && end === length) {
+    apply(setMethod, target, [source, offset])
+    return
+  }
+  const slice =
+    begin >= 0 && end <= length
+      ? new Uint8ArrayConstructor(
+          typedArrayBuffer(source),
+          typedArrayByteOffset(source) + begin,
+          count,
+        )
+      : typedArraySubarray(source, begin, end)
+  apply(setMethod, target, [slice, offset])
 }
 
 const mapClearMethod = Map.prototype.clear

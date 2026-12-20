@@ -206,6 +206,10 @@ export class DescriptorTable {
   superviseKernelWaits(wait: LockWaitControl | undefined): void {
     this.#wait = wait
   }
+  get kernelAttached(): boolean {
+    return this.#control !== undefined
+  }
+
   /** True while executing inside a Phase 1 fork child descriptor layer. */
   get inForkChild(): boolean {
     return this.#forkStack.length > 0
