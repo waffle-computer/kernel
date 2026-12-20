@@ -175,9 +175,11 @@ import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
   createProgramDefinitions,
+  releaseCompilerBinding,
   snapshotPreparedReceipts,
   type PreparedReceipt,
   type ProgramDefinition,
+  type WafflifyBinding,
 } from "./runtime/program-definition.js"
 export type {
   PreparedReceipt,
@@ -341,6 +343,13 @@ export function createWafflifyTestRuntime(options: RuntimeOptions = {}): Runtime
   return constructRuntime(options, true)
 }
 
+const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
+
+/** Internal seam for testing runtime-owned compiler cache lifecycle without public surface. */
+export function runtimeCompilerBinding(runtime: Runtime): WafflifyBinding | undefined {
+  return compilerBindings.get(runtime)
+}
+
 function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
@@ -416,12 +425,21 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     }
     void filesystem.retire().then(settled, settled)
   }
+  const compiler: WafflifyBinding | undefined =
+    useWafflify || bounded
+      ? {
+          ...(useWafflify ? { reservations: { admit: reservations.admit } } : {}),
+          bounded,
+        }
+      : undefined
+  const releaseCompiler = () => releaseCompilerBinding(compiler)
   /**
    * A construction failed after the filesystem started: stop its Workers and free this page, as a
    * failed startup does. Workers that cannot be stopped keep the charges and the page guard until
    * the filesystem's own disposal proves them stopped, whatever else that disposal reports.
    */
   const abandonConstruction = (failure: unknown): never => {
+    releaseCompiler()
     try {
       filesystem.abandon(failure)
     } catch (kept) {
@@ -441,13 +459,6 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       return abandonConstruction(error)
     }
   }
-  const compiler =
-    useWafflify || bounded
-      ? {
-          ...(useWafflify ? { reservations: { admit: reservations.admit } } : {}),
-          bounded,
-        }
-      : undefined
   const adapters = new Map<string, AdapterExecution>()
   const bindings = new ExecutableBindingStore<RegisteredExecutable | ScriptExecutable>({
     statFileIdentity: (path) => filesystem.statFileIdentity(path),
@@ -958,6 +969,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       if (disposalPreparation)
         return filesystem.boundedByKernelExit(finishDisposal(disposalPreparation, true))
       disposed = true
+      releaseCompiler()
       filesystem.cancelUnsentStartup()
       // Every wait on the kernel from here on, requests already in flight included, is timed.
       filesystem.beginShutdown()
@@ -1169,6 +1181,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     await activateProcesses()
     return commandOwner!
   })
+  if (compiler) compilerBindings.set(runtime, compiler)
   return Object.freeze(runtime)
 }
 

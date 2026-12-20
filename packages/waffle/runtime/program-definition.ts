@@ -4,7 +4,16 @@ import {
   type PreparedReceipt,
   type PreparedReceipts,
 } from "../core/wasi/prepared-receipt.js"
-import type { WafflifyBinding } from "../interrupt/loader-internal.js"
+import { type WafflifyBinding } from "../interrupt/loader-internal.js"
+
+export type { WafflifyBinding }
+
+/** Detach any runtime-owned compile cache and block later reattachment after disposal. */
+export function releaseCompilerBinding(binding: WafflifyBinding | undefined): void {
+  if (!binding) return
+  binding.disposed = true
+  binding.cache = undefined
+}
 
 export type { PreparedReceipt }
 import type { HostCommand } from "../proc/command.js"
@@ -70,32 +79,28 @@ export type ProgramDefinition = {
 )
 
 /**
- * Memoize a dynamic import promise once resolved, clearing the in-flight entry on rejection so a
+ * Share a single dynamic import promise across calls, clearing the pending entry on rejection so a
  * transient load failure can recover on the next call.
  */
-export function memoizeLoad<T>(load: () => Promise<T>): () => T | Promise<T> {
-  let loaded: T | undefined
+export function memoizeLoad<T>(load: () => Promise<T>): () => Promise<T> {
   let pending: Promise<T> | undefined
   return () => {
-    if (loaded !== undefined) return loaded
     if (pending) return pending
-    const attempt = load().then(
-      (value) => {
-        loaded = value
-        pending = undefined
-        return value
-      },
-      (error: unknown) => {
-        if (pending === attempt) pending = undefined
-        throw error
-      },
-    )
+    const attempt = load().catch((error: unknown) => {
+      if (pending === attempt) pending = undefined
+      throw error
+    })
     pending = attempt
     return attempt
   }
 }
 
-const loadWasmCompileHelpers = memoizeLoad(() =>
+type WasmCompileHelpers = readonly [
+  typeof import("../interrupt/loader-internal.js"),
+  typeof import("../memory/declarations.js"),
+]
+
+const loadWasmCompileHelpers = memoizeLoad<WasmCompileHelpers>(() =>
   Promise.all([import("../interrupt/loader-internal.js"), import("../memory/declarations.js")]),
 )
 
@@ -149,15 +154,15 @@ export function createProgramDefinitions({
         assertLive()
         // Load compiler helpers before invoking the source loader so function-loader output
         // reserves active budget and takes its private snapshot with no intervening await.
-        const helpers = loadWasmCompileHelpers()
         const [
           { compileInterruptibleOwned, programStage },
           { inspectSharedMemorySource, declareSharedMemoryModule },
-        ] = Array.isArray(helpers) ? helpers : await helpers
+        ] = await loadWasmCompileHelpers()
         assertLive()
         const sourceStart = sourceTime()
         const bytes = typeof ownedSource === "function" ? await ownedSource() : ownedSource
         const sourceEnd = sourceTime()
+        assertLive()
         if (!(bytes instanceof Uint8Array))
           throw new TypeError("Program source loader must return Wasm bytes")
         if (sourceStart !== undefined && sourceEnd !== undefined)
@@ -310,6 +315,7 @@ export async function compileLeasedWasm(
   assertLive: () => void,
   compiler?: WafflifyBinding,
   receipts?: PreparedReceipts,
+  loadHelpers: () => Promise<WasmCompileHelpers> = loadWasmCompileHelpers,
 ): Promise<WebAssembly.Module> {
   assertLive()
   lease.retain()
@@ -321,11 +327,11 @@ export async function compileLeasedWasm(
     lease.release()
   }
   try {
-    const helpers = loadWasmCompileHelpers()
     const [
       { compileInterruptibleRevision, MAX_ACTIVE_REWRITE_BYTES },
       { inspectSharedMemorySource, declareSharedMemoryModule },
-    ] = Array.isArray(helpers) ? helpers : await helpers
+    ] = await loadHelpers()
+    assertLive()
     const compiled = await compileInterruptibleRevision(
       `${lease.fileIdentity}\0${lease.contentVersion}`,
       lease.size,

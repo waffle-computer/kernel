@@ -6,12 +6,26 @@ import { loadWorkerLibcProfile } from "../browser/worker/dependencies.js"
 import { installWorkerLibcProfile } from "../browser/worker/process-bindings.js"
 import { moduleNeedsFilesystemExtension } from "../core/wasi.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
-import { InterruptModuleCache, type WafflifyBinding } from "../interrupt/loader-internal.js"
+import { ADMITTED_STORE_LIMITS } from "../interrupt/admitted-store.js"
+import {
+  BOUNDED_MAX_RETAINED_BYTES,
+  compileInterruptibleOwned,
+  compileInterruptibleRevision,
+  InterruptModuleCache,
+  type WafflifyBinding,
+} from "../interrupt/loader-internal.js"
+import * as declarationsModule from "../memory/declarations.js"
+import * as loaderInternalModule from "../interrupt/loader-internal.js"
+import { declareSharedMemoryPlatform } from "../memory/platform.js"
+import { bytes } from "../memory/reservations.js"
 import type { ExecutableLeaseHandle } from "../proc/registry.js"
+import { createRuntime, runtimeCompilerBinding } from "../runtime.js"
 import { compileLeasedWasm, memoizeLoad } from "../runtime/program-definition.js"
 import { splitGraph } from "../tooling/runtime-size.js"
 import { guestModule } from "./fixtures/publication-wasm.js"
+import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { createPathOpenHost } from "./fixtures/wasi-path-open-host.js"
+import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const PACKAGE_ROOT = resolve(import.meta.dir, "..")
@@ -19,6 +33,7 @@ const OLD_CAPACITY = 16
 const DISTINCT_BINARIES = 32
 const UNIQUE_KEY_PREFIX = `slice1-round-robin-${Date.now()}`
 
+useGlobalWorkerRestore(afterEach)
 afterEach(() => mock.restore())
 
 /** Minimal valid Wasm module with a distinct custom section byte per `id`. */
@@ -106,6 +121,9 @@ test("32 distinct reusable VFS binaries hit 100% on second round-robin pass (wou
     for (const lease of leases) {
       firstPass.push(await compileLeasedWasm(lease, assertLive, binding))
     }
+    expect(binding.cache?.retainedByteLimit).toBe(
+      bounded ? BOUNDED_MAX_RETAINED_BYTES : ADMITTED_STORE_LIMITS.maxTotalBytes,
+    )
     const boundDigest = spyOn(crypto.subtle, "digest")
     const boundCompile = spyOn(WebAssembly, "compile")
     for (let id = 0; id < DISTINCT_BINARIES; id++) {
@@ -223,7 +241,7 @@ test("loadWorkerLibcProfile matches Wasi.needsFilesystemExtension and respects p
   }
 })
 
-test("memoizeLoad recovers after a transient rejection, joins concurrent callers, and returns synchronously when warm", async () => {
+test("memoizeLoad recovers after a transient rejection and shares one settled promise across calls", async () => {
   let calls = 0
   let releaseRetry: (() => void) | undefined
   const expected = { ready: true }
@@ -235,7 +253,7 @@ test("memoizeLoad recovers after a transient rejection, joins concurrent callers
     })
   })
 
-  await expect(Promise.resolve(load())).rejects.toThrow("transient import failure")
+  await expect(load()).rejects.toThrow("transient import failure")
   expect(calls).toBe(1)
 
   const second = load()
@@ -245,9 +263,80 @@ test("memoizeLoad recovers after a transient rejection, joins concurrent callers
   releaseRetry!()
   expect(await second).toBe(expected)
 
-  // Warm hit returns the value directly without calling load again or wrapping in a Promise.
-  const warm = load()
-  expect(warm).toBe(expected)
-  expect(warm instanceof Promise).toBe(false)
+  // Subsequent warm calls reuse the exact settled promise without invoking load again.
+  expect(load()).toBe(second)
+  expect(await load()).toBe(expected)
   expect(calls).toBe(2)
+})
+
+test("disposing a bounded runtime releases its compiler cache even with a retained closed terminal handle and blocks late reattachment", async () => {
+  const KernelWorker = kernelWorkerClass({ seed: ["/app"] })
+  swapGlobalWorker(class extends KernelWorker {})
+  const boundedPlatform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(512 * 1024 * 1024),
+    counts: { sharedMemory: true, fixedBuffer: true, privateMemory: false },
+  })
+  const runtime = createRuntime({
+    workers: { fs: "https://example.test/filesystem.js" },
+    filesystem: { storage: "memory" },
+    sharedMemory: boundedPlatform,
+  })
+  const binding = runtimeCompilerBinding(runtime)
+  expect(binding).toBeDefined()
+  expect(binding?.bounded).toBe(true)
+
+  // Retain a closed terminal handle (which holds a closure over the runtime) across disposal.
+  const closedTerminal = runtime.openTerminal()
+  closedTerminal.close()
+
+  let live = true
+  const assertLive = () => {
+    if (!live) throw new Error("Waffle runtime has been disposed")
+  }
+  const initialLease = createCountingLease(`${UNIQUE_KEY_PREFIX}-dispose-initial`, 1, true)
+  await compileLeasedWasm(initialLease, assertLive, binding)
+  expect(binding?.cache).toBeDefined()
+  expect(binding?.cache?.retainedByteLimit).toBe(BOUNDED_MAX_RETAINED_BYTES)
+
+  // Start a load that is suspended awaiting compiler helper imports when disposal runs.
+  const deferredHelpers =
+    Promise.withResolvers<readonly [typeof loaderInternalModule, typeof declarationsModule]>()
+  const delayedLease = createCountingLease(`${UNIQUE_KEY_PREFIX}-dispose-delayed`, 2, true)
+  const delayedCompile = compileLeasedWasm(
+    delayedLease,
+    assertLive,
+    binding,
+    undefined,
+    () => deferredHelpers.promise,
+  )
+
+  live = false
+  await runtime.dispose()
+
+  // Closed terminal handle remains alive, yet the runtime's compiler cache is detached immediately.
+  expect(closedTerminal).toBeDefined()
+  expect(binding?.disposed).toBe(true)
+  expect(binding?.cache).toBeUndefined()
+
+  // Resolving the delayed helper import after disposal must fail and must not reattach a cache.
+  deferredHelpers.resolve([loaderInternalModule, declarationsModule])
+  await expect(delayedCompile).rejects.toThrow("disposed")
+  expect(binding?.cache).toBeUndefined()
+
+  // Direct compiler calls against the disposed binding also refuse to reattach a cache.
+  await expect(
+    compileInterruptibleOwned(distinctWasm(3), InterruptProfile.Ordinary, undefined, binding),
+  ).rejects.toThrow("disposed")
+  await expect(
+    compileInterruptibleRevision(
+      `${UNIQUE_KEY_PREFIX}-after-dispose:4`,
+      distinctWasm(4).byteLength,
+      async () => distinctWasm(4),
+      () => InterruptProfile.Ordinary,
+      undefined,
+      binding,
+    ),
+  ).rejects.toThrow("disposed")
+  expect(binding?.cache).toBeUndefined()
 })

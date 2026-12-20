@@ -94,7 +94,7 @@ interface CacheLimits {
 }
 
 const DEFAULT_MODULE_CACHE_CAPACITY = 64
-const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
+export const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
 
 export const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
 
@@ -167,6 +167,10 @@ export class InterruptModuleCache {
 
   get revisionIndexSize(): number {
     return this.revisionIndex.size
+  }
+
+  get retainedByteLimit(): number {
+    return this.limits.maxRetainedBytes
   }
 
   async compile(
@@ -964,6 +968,7 @@ export function realmAdmittedStore(create = cacheStorageAdmittedStore): Admitted
 export interface WafflifyBinding {
   readonly reservations?: WafflifyPage["reservations"]
   readonly bounded?: boolean
+  disposed?: boolean
   cache?: InterruptModuleCache
 }
 
@@ -973,6 +978,7 @@ function compiler(binding?: WafflifyBinding): InterruptModuleCache {
       DEFAULT_MODULE_CACHE_CAPACITY,
       realmAdmittedStore(),
     ))
+  if (binding.disposed) throw new Error("Waffle runtime has been disposed")
   return (binding.cache ??= new InterruptModuleCache(
     DEFAULT_MODULE_CACHE_CAPACITY,
     realmAdmittedStore(),
@@ -991,7 +997,7 @@ export function compileInterruptible(
 }
 
 /** Internal runtime path that reserves active budget before taking a private snapshot. */
-export function compileInterruptibleOwned(
+export async function compileInterruptibleOwned(
   bytes: Uint8Array,
   profileOrResolver:
     | InterruptRewriteProfile
@@ -1003,7 +1009,7 @@ export function compileInterruptibleOwned(
 }
 
 /** Internal runtime path for a VFS executable revision with O(1) warm lookup and pre-read budget. */
-export function compileInterruptibleRevision(
+export async function compileInterruptibleRevision(
   revisionKey: string,
   sourceBytes: number,
   readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
