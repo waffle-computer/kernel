@@ -12,11 +12,13 @@ import type {
   ServiceShmUpdate,
   ServiceSurface,
 } from "./service-protocol.js"
+import { OutputService } from "./output-service.js"
 import { ShmPresenter, type PixelMemoryAccount } from "./shm-presenter.js"
 
 const BYTES_PER_PIXEL = 4
 
 const SurfaceAttachmentKind = objectFreeze({
+  CONTENT: "content",
   PENDING: "pending",
   ATTACHING: "attaching",
   UNAVAILABLE: "unavailable",
@@ -36,6 +38,7 @@ export interface VisibleSurface {
 }
 
 type Attachment =
+  | { readonly kind: typeof SurfaceAttachmentKind.CONTENT }
   | { readonly kind: typeof SurfaceAttachmentKind.PENDING }
   | { readonly kind: typeof SurfaceAttachmentKind.ATTACHING; readonly canvas: OffscreenCanvas }
   | { readonly kind: typeof SurfaceAttachmentKind.UNAVAILABLE; readonly canvas: OffscreenCanvas }
@@ -81,6 +84,7 @@ export interface DisplaySurfacesOptions {
  * SHM presentation, frame clock ticks, and rAF revision staging/latching.
  */
 export class DisplaySurfaces {
+  readonly outputs: OutputService
   readonly #entries = new Map<number, SurfaceEntry>()
   readonly #imageCounts = new Map<number, number>()
   readonly #staged = new Map<number, Map<number, StagedSurfaceFrame[]>>()
@@ -111,6 +115,15 @@ export class DisplaySurfaces {
       release: (bytes) => this.#releaseMemory(bytes),
     }
     const memoryUsed = () => this.#memoryUsed
+    this.outputs = new OutputService({
+      account,
+      register: (id, imageId) => {
+        this.register(id, imageId)
+        this.#entries.get(id)!.attachment = { kind: SurfaceAttachmentKind.CONTENT }
+      },
+      remove: (id) => this.dispose(id),
+      wake: this.#wake,
+    })
     this.#presenter = new ShmPresenter({
       memory: account,
       createCanvas: options.createScratchCanvas,
@@ -487,6 +500,7 @@ export class DisplaySurfaces {
   }
 
   invalidateAll(): void {
+    this.outputs.dispose()
     for (const id of Array.from(this.#entries.keys())) this.invalidate(id)
   }
 

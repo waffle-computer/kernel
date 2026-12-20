@@ -1,0 +1,168 @@
+import { expect, test } from "bun:test"
+import { RevisionLatchController } from "../browser/display/revision-latch.js"
+import {
+  OutputOp,
+  OutputResult,
+  type OutputRequest,
+  type ShmTarget,
+} from "../browser/display/shm-output.js"
+import { sceneDamage } from "../browser/display/shm-damage.js"
+import { DisplayPixelFormat } from "../browser/display/protocol.js"
+
+function endpoint() {
+  const revisions = new RevisionLatchController()
+  const sent: OutputRequest[] = []
+  let used = 0
+  const opening = revisions.outputs.open(
+    {
+      claim: () => ++used,
+      release: () => {
+        used--
+      },
+      post: (r) => {
+        sent.push(r)
+      },
+    },
+    1,
+    1,
+    1,
+  )
+  const done = (ticket: number) =>
+    revisions.outputs.receive({ root: 1, ticket, result: { status: OutputResult.done } })
+  const ready = (ticket: number, root = 1) => {
+    let closes = 0
+    const image = {
+      width: 1,
+      height: 1,
+      close() {
+        closes++
+      },
+    } as ImageBitmap
+    revisions.outputs.receive({ root, ticket, result: { status: OutputResult.ready, image } })
+    return () => closes
+  }
+  done(1)
+  return { opening, sent, done, ready, revisions, used: () => used }
+}
+function destination() {
+  const lifetime = new AbortController()
+  const frames = new Map<number, () => void>()
+  let frame = 0
+  let consumed = 0
+  let installed = 0
+  const view = {
+    requestAnimationFrame(run: () => void) {
+      frames.set(++frame, run)
+      return frame
+    },
+    cancelAnimationFrame(id: number) {
+      frames.delete(id)
+    },
+  }
+  const doc = {
+    defaultView: view,
+    createElement: () => ({
+      remove() {},
+      getContext: () => ({
+        transferFromImageBitmap: () => {
+          consumed++
+        },
+      }),
+    }),
+  }
+  Object.assign(view, { document: doc })
+  const host = { isConnected: true, ownerDocument: doc, append() {} }
+  const target: ShmTarget = {
+    host: host as unknown as HTMLElement,
+    signal: lifetime.signal,
+    current: () => true,
+    installed: () => {
+      installed++
+    },
+  }
+  return { target, lifetime, frames, result: () => [consumed, installed] }
+}
+test("only the selected ticket installs and holds admission through its final receipt", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const published = o.attach(d.target)
+  expect(e.ready(1)()).toBe(1)
+  expect(e.ready(2, 99)()).toBe(1)
+  e.done(2)
+  const original = e.ready(2)
+  expect(e.ready(2)()).toBe(1)
+  expect(d.frames.size).toBe(1)
+  d.frames.get(1)!()
+  expect(d.result()).toEqual([1, 1])
+  expect(original()).toBe(0)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: true })
+  e.done(1)
+  await expect(o.createImage()).rejects.toThrow("awaiting settlement")
+  e.done(2)
+  await published
+  o.dispose()
+  expect(e.used()).toBe(0)
+  expect(e.ready(2)()).toBe(1)
+})
+test("abort closes an unconsumed output once and suppresses the old callback", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const p = o.attach(d.target)
+  const count = e.ready(2)
+  d.lifetime.abort()
+  expect(count()).toBe(1)
+  expect(d.frames.size).toBe(0)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(2)
+  await expect(p).rejects.toThrow("cancelled")
+  expect(d.result()).toEqual([0, 0])
+  o.dispose()
+})
+test("retirement rejects an outstanding proposal and late bitmaps cannot revive its owner", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const p = o.attach(d.target)
+  const count = e.ready(2)
+  e.revisions.failAll("lost worker")
+  await expect(p).rejects.toThrow("retired")
+  expect(count()).toBe(1)
+  expect(e.ready(2)()).toBe(1)
+  expect(d.frames.size).toBe(0)
+  expect(e.used()).toBe(0)
+})
+test("a stale reservation cannot transfer bytes or complete another upload", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const frame = {
+    format: DisplayPixelFormat.Xrgb8888,
+    width: 1,
+    height: 1,
+    pixels: new ArrayBuffer(4),
+  }
+  const p = o.stage([{ image: o.root, sequence: 1, frame }])
+  const reserve = (ticket: number) =>
+    e.revisions.outputs.receive({ root: 1, ticket, result: { status: OutputResult.reserved } })
+  reserve(1)
+  e.done(2)
+  expect(e.sent.at(-1)?.command.op).toBe(OutputOp.reserve)
+  reserve(2)
+  reserve(2)
+  expect(e.sent.map((s) => s.command.op)).toEqual([OutputOp.open, OutputOp.reserve, OutputOp.stage])
+  e.done(2)
+  await p
+  o.dispose()
+})
+test("fragment overflow includes a late patch after subtraction splits", () => {
+  const root = { id: 1, x: 0, y: 0, width: 100, height: 12 }
+  const positions = Array.from({ length: 20 }, (_, i) => ({ x: i * 3, y: 0, width: 1, height: 6 }))
+  const changes = positions.concat([
+    { x: 0, y: 2, width: 65, height: 1 },
+    { x: 99, y: 10, width: 1, height: 2 },
+  ])
+  expect(sceneDamage(root, [root], [root], new Map([[1, changes]]))).toEqual([
+    { x: 0, y: 0, width: 100, height: 12 },
+  ])
+})
