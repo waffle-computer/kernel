@@ -1,10 +1,7 @@
 import { expect, test } from "bun:test"
 import { capture } from "../browser/worker/capture.js"
-import {
-  CommandContinuation,
-  type LiveBindings,
-  type Runner,
-} from "../browser/worker/continuation.js"
+import { CommandContinuation } from "../browser/worker/continuation.js"
+import type { LiveBindings, Runner } from "../browser/worker/continuation-types.js"
 import { ContinuationFailure } from "../browser/worker/completion.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { EAGAIN, EIO, ENOMEM, EPERM, EPIPE } from "../core/control/errno.js"

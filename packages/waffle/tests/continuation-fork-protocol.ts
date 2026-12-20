@@ -1,4 +1,4 @@
-import { ForkError } from "../browser/worker/continuation.js"
+import { ForkError } from "../browser/worker/continuation-types.js"
 import { ProcessExitKind, ProgramLoadKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import type { CommandResult, ProgramLoadState, Runtime } from "../runtime.js"

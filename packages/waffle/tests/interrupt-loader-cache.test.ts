@@ -95,7 +95,7 @@ async function heldJoin(
 }
 
 test("held loads beyond completed capacity rejoin the oldest producer", async () => {
-  const cache = new InterruptModuleCache()
+  const cache = new InterruptModuleCache(16)
   const compiler = heldCompiler()
   const observer = observeCache()
   const validate = spyOn(WebAssembly, "validate")

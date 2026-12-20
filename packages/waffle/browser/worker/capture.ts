@@ -18,7 +18,7 @@ import {
   wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
-import { ForkError, type LiveBindings, type Runner } from "./continuation.js"
+import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
 import {
   CapturedMemoryKind,
   SPARSE_SNAPSHOT_PAGE_BYTES,

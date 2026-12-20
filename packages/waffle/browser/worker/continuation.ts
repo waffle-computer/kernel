@@ -3,7 +3,7 @@ import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { GuestExit, GuestFault, guestOutcome } from "../../core/control/guest-exit.js"
-import { resumeCommand, type Wasi } from "../../core/wasi.js"
+import { resumeCommand } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   CWD_ROUTE_IMPORT,
@@ -13,7 +13,6 @@ import {
   WasmForkImport,
   WasmImportModule,
 } from "../../memory/wasm-format.js"
-import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import { WorkerMessageType } from "./message-types.js"
 import {
   atomicsLoad,
@@ -26,27 +25,10 @@ import {
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
 import { encodeThreadedReserve } from "../../proc/client/threaded-reserve.js"
-import type { WorkerProcessClient } from "../../proc/worker-client.js"
+import { capture } from "./capture.js"
 import { ContinuationFailure } from "./completion.js"
+import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
 import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
-
-export const ForkError = {
-  Protocol: "fork: invalid parent protocol",
-  Capture: "fork: capture failed",
-  Exhausted: "fork: continuation arena exhausted",
-  Lost: "fork: rewind lost",
-  Closed: "fork: closed import",
-  Activation: "fork: child activation failed",
-} as const
-
-export interface Runner {
-  readonly memory: WebAssembly.Memory
-  state(): number
-  arena(): number
-  rewindThread(address: number, tid: number, startArg: number): void
-  rewind(address: number): void
-  start(): void
-}
 
 function runner(instance: WebAssembly.Instance, shared?: WebAssembly.Memory): Runner {
   const exports = instance.exports
@@ -58,14 +40,6 @@ function runner(instance: WebAssembly.Instance, shared?: WebAssembly.Memory): Ru
     rewind: exports[abi.exports.rewind] as (address: number) => void,
     start: exports[abi.exports.root] as () => void,
   }
-}
-
-export interface LiveBindings {
-  readonly wasi: Wasi
-  readonly client: WorkerProcessClient
-  readonly dispatcher: SignalDispatcher
-  readonly imports: WebAssembly.Imports
-  checkActive(): void
 }
 
 const WAITING_FOR_RELEASE = 0
@@ -400,7 +374,7 @@ export class CommandContinuation {
     }
   }
 
-  async complete(exit: number | null): Promise<number | null> {
+  complete(exit: number | null): number | null {
     for (;;) {
       if (this.fatal) throw this.fatal
       if (this.result !== undefined) this.fail(ForkError.Lost)
@@ -410,7 +384,6 @@ export class CommandContinuation {
       if (this.id === undefined || !this.deferred) this.fail(ForkError.Protocol)
       if (mode === abi.modes.FAILED) this.fail(ForkError.Exhausted)
       if (mode !== abi.modes.CAPTURED) this.fail(ForkError.Protocol)
-      const { capture } = await import("./capture.js")
       const id = this.id
       const live = this.live!
       const probe = this.request.continuation?.probe

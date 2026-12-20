@@ -1,5 +1,5 @@
 import { Wasi, type Stream } from "../../core/index.js"
-import { isThreadedWorkerRequest } from "./dependencies.js"
+import { isThreadedWorkerRequest, type LibcProfileModule } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
 import type { CpuClock } from "../../core/control/cpu-clock.js"
 import { SUCCESS } from "../../core/control/errno.ts"
@@ -484,9 +484,10 @@ export async function installWorkerLibcProfile(
   module: WebAssembly.Module,
   checkActive: () => void,
   inherited?: boolean,
+  preloaded?: Promise<LibcProfileModule>,
 ): Promise<void> {
   if (!wasi.needsFilesystemExtension(module)) return
-  const { installLibcProfile } = await import("../../core/wasi/libc-profile.js")
+  const { installLibcProfile } = await (preloaded ?? import("../../core/wasi/libc-profile.js"))
   checkActive()
   installLibcProfile(wasi, inherited)
 }

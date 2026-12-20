@@ -198,6 +198,32 @@ export class WasiExit extends ExecutionUnwind {
 /** `runtime_fs` functions by import name. */
 export type FilesystemImports = Record<string, (...args: never[]) => number>
 
+const CORE_RUNTIME_FS_NAMES = [
+  "path_open_cooperative",
+  "fd_reopen_alias",
+  "path_permissions_get",
+  "path_filestat_set_mode",
+  "fd_filestat_set_mode",
+  "path_realpath",
+  "path_probe",
+  "watch_open",
+  "watch_ready",
+  "watch_read",
+  "watch_next",
+  "watch_close",
+  "fd_flock",
+  "fd_lock",
+] as const
+type CoreRuntimeFsName = (typeof CORE_RUNTIME_FS_NAMES)[number]
+const CORE_RUNTIME_FS_SET: ReadonlySet<string> = new Set(CORE_RUNTIME_FS_NAMES)
+
+/** Whether `module` imports a `runtime_fs` name beyond core WASI's built-in set. */
+export function moduleNeedsFilesystemExtension(module: WebAssembly.Module): boolean {
+  return WebAssembly.Module.imports(module).some(
+    (imp) => imp.module === WasmImportModule.RuntimeFs && !CORE_RUNTIME_FS_SET.has(imp.name),
+  )
+}
+
 export const resumeCommand = Symbol("resume a suspended command")
 
 export class Wasi {
@@ -376,7 +402,7 @@ export class Wasi {
         state.descriptors.inForkChild ? ENOSYS : (state.watches?.close(id >>> 0) ?? EBADF),
       fd_flock: fdFlock.bind(null, state),
       fd_lock: fdLock.bind(null, state),
-    })
+    } satisfies Record<CoreRuntimeFsName, (...args: never[]) => number>)
   }
 
   private openFileAt(

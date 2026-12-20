@@ -5,7 +5,7 @@ import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
-import { canResumeCommand, preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -130,9 +130,8 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
   isThreadedWorkerRequest,
-  loadSupervisedWaits,
+  loadBootstrapModules,
   installSupervisedWaits,
-  requestedProcessModules,
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
@@ -975,10 +974,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   try {
     if (!restore) initializeObservation()
     graphics = await prepareGraphics(req, () => boundMemory, checkActive)
-    const processModules = requestedProcessModules(req, loads.loadProcessClient)
-    const supervisedWaits = loadSupervisedWaits(req)
-    background.push(processModules?.client, processModules?.host, supervisedWaits)
-    const runtime = processModules ? await processModules.client : null
+    const modules = loadBootstrapModules(req, executor, loads, background)
+    const runtime = modules.processModules ? await modules.processModules.client : null
     const setup = () => {
       startStep(memorySampler, "runtime-loaded")
       const { runtimeState, interrupt } = adoptRuntimeState(runtime)
@@ -1092,7 +1089,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       cancellation.signal,
       runtime,
     )
-    const waits = await supervisedWaits
+    const waits = await modules.supervisedWaits
     const installRelays = await relays.catch((error: unknown) => {
       // A hidden restore must fail before READY. Ordinary startup reports failure at
       // installation, after WASI has taken ownership of the launch descriptors.
@@ -1102,7 +1099,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       }
     })
     const socketModule = req.socketLane ? await import("./worker/socket-abi.js") : undefined
-    const hostModules = await processModules?.host
+    const hostModules = await modules.processModules?.host
     const bind = ({
       context,
       runtimeState,
@@ -1426,15 +1423,15 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         },
       }
     }
-    if (canResumeCommand(req, executor)) {
-      const { CommandContinuation } = await import("./worker/continuation.js")
+    if (modules.continuation) {
+      const { CommandContinuation } = await modules.continuation
       continuation = new CommandContinuation(req, postToHost)
     }
     if (restore) {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")
-      const [{ restoreCommand }, { installLibcProfile }] = await Promise.all([
-        import("./worker/restore.js"),
-        import("../core/wasi/libc-profile.js"),
+      const [{ restoreCommand }, libcProfile] = await Promise.all([
+        modules.restore!,
+        modules.libcProfile,
       ])
       const command = continuation
       const code = await restoreCommand(command, restore, (instance, checkControl) => {
@@ -1453,7 +1450,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         const binding = bind(state)
         if (!binding) return command.activationFailed()
         if (wasi!.needsFilesystemExtension(req.module))
-          installLibcProfile(wasi!, restore.snapshot.rooted)
+          libcProfile?.installLibcProfile(wasi!, restore.snapshot.rooted)
         binding.snapshotInherited()
         const imports = prepareGuestImports(
           preview1Executor,
@@ -1484,7 +1481,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const activeWasi = bindingsContext.wasi
       socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive)
       if (executor.kind !== "host") {
-        await installWorkerLibcProfile(activeWasi, req.module, checkActive, req.threadEntry?.rooted)
+        await installWorkerLibcProfile(
+          activeWasi,
+          req.module,
+          checkActive,
+          req.threadEntry?.rooted,
+          modules.libcProfile,
+        )
         snapshotInherited()
       }
       // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
@@ -1506,7 +1509,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       ): Promise<void> => {
         if (req.threadEntry) {
           finish(
-            await runThreadEntry({
+            runThreadEntry({
               continuation,
               wasi: guestWasi,
               instance,
@@ -1524,7 +1527,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           return
         }
         if (continuation) {
-          const code = await continuation.complete(guestWasi.launch(instance, enter))
+          const code = continuation.complete(guestWasi.launch(instance, enter))
           finish({ code: code ?? 0 })
           return
         }

@@ -44,6 +44,7 @@ import {
 import {
   openEpoch,
   publishDiskfsCommitRootBarrier,
+  runDiskfsBackgroundSync,
   runDiskfsSync,
   writeDiskfsCommitEpoch,
   type CommitBarrier,
@@ -632,6 +633,11 @@ export class DiskfsDriver implements FilesystemDriver {
     return runDiskfsSync(this.syncHost(), writeWatermark)
   }
 
+  /** Best-effort background sync: skips starting a commit while the disk gate is holding. */
+  syncBackground(): Promise<CommitReceipt | undefined> {
+    return runDiskfsBackgroundSync(this.syncHost())
+  }
+
   /** Save `targetEpoch` only while it remains the current uncommitted working epoch on the chain. */
   syncAcceptedEpoch(targetEpoch: Promise<CommitReceipt>): Promise<CommitReceipt | undefined> {
     return runAcceptedEpochSync(
@@ -665,6 +671,7 @@ export class DiskfsDriver implements FilesystemDriver {
       working: () => this.working,
       barrier: () => this.barrier,
       dirty: () => this.dirty,
+      isHolding: () => this.isHolding,
       faultRollbackPending: () => this.faultRollbackPending,
       assertSyncable: () => this.assertSyncable(),
       durableReceipt: () => this.durableReceipt(),
@@ -1023,7 +1030,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Writes or stage appends acknowledged in memory without a commit holding them yet. */
   get hasPendingWrites(): boolean {
-    if (this.released || this.relinquished || this.isFaulted) return false
+    if (this.closing || this.released || this.relinquished || this.isFaulted) return false
     return this.hasUncommittedWork()
   }
 
