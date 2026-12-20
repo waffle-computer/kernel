@@ -40,6 +40,11 @@ export interface ExtentDisk {
   ): Promise<readonly { readonly block: number; readonly bytes: Uint8Array }[]>
   write(address: BlockAddress, bytes: Uint8Array): Promise<void>
   writeBatch?(items: readonly ExtentWriteBatchItem[]): Promise<void>
+  /** Write a batch while creating the listed new extent files on demand, skipping dummy zero-block flushes. */
+  writeBatchCreatingExtents?(
+    items: readonly ExtentWriteBatchItem[],
+    createExtents: readonly number[],
+  ): Promise<void>
   /** Zeros only for a slot never written; a damaged slot reads as invalid non-zero bytes. */
   readMeta(slot: 0 | 1, into: Uint8Array): Promise<void>
   publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void>

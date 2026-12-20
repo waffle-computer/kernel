@@ -117,6 +117,8 @@ export type OpfsIoRequest =
         readonly startBlock: number
         readonly bytes: ArrayBuffer
       }[]
+      /** New extents to create on first write instead of a separate zero-block provision flush. */
+      readonly createExtents?: readonly number[]
     }
   | {
       readonly id: number
@@ -577,7 +579,7 @@ export class OpfsIoWorkerEngine {
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
       case OpfsIoKind.WRITE_RUNS:
-        await this.writeRuns(req.runs)
+        await this.writeRuns(req.runs, req.createExtents)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.READ_META: {
         const buf = this.readMeta(req.slot)
@@ -942,15 +944,33 @@ export class OpfsIoWorkerEngine {
       readonly startBlock: number
       readonly bytes: ArrayBuffer
     }[],
+    createExtents?: readonly number[],
   ): Promise<void> {
     this.assertWritableVolume()
+    const toCreate = createExtents?.length ? new Set(createExtents) : undefined
+    const verifiedCreated = toCreate ? new Set<number>() : undefined
     for (const run of runs) {
-      const slot = await this.reserveAndAcquireExtent(run.extent, false)
+      const creating = toCreate?.has(run.extent) ?? false
+      const slot = await this.reserveAndAcquireExtent(run.extent, creating)
       const view = new Uint8Array(run.bytes)
       const n = slot.handle.write(view, { at: run.startBlock * BLOCK_SIZE })
       if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
+      if (creating && !verifiedCreated!.has(run.extent)) {
+        await this.verifyCreatedExtent(slot)
+        verifiedCreated!.add(run.extent)
+      }
+    }
+  }
+
+  private async verifyCreatedExtent(slot: ExtentHandleSlot): Promise<void> {
+    try {
+      // Verify directory name resolves to the newly created extent file (§6.2).
+      await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
+    } catch (err) {
+      this.closeExtent(slot)
+      throw err
     }
   }
 
@@ -1294,6 +1314,20 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
   return engine
 }
 
+/**
+ * Fire-and-forget read-only OPFS root hint issued after ports are attached. Discards the returned
+ * handle immediately so no directory reference is ever cached or reused across a clear.
+ */
+function warmOpfsStorageRoot(): void {
+  try {
+    const storage = typeof navigator === "undefined" ? undefined : navigator.storage
+    if (typeof storage?.getDirectory !== "function") return
+    void Promise.resolve(storage.getDirectory()).catch(() => {})
+  } catch {
+    // Contained hint: real OPEN requests remain the single owner of storage error reporting.
+  }
+}
+
 /** Install the OPFS I/O Worker bootstrap listener on a DedicatedWorkerGlobalScope. */
 export function installOpfsIoWorker(scope: {
   onmessage: ((event: MessageEvent) => void) | null
@@ -1311,6 +1345,7 @@ export function installOpfsIoWorker(scope: {
     }
     if (msg?.type === OpfsMessage.ATTACH && "port" in msg && msg.port) {
       attachOpfsIoWorkerPort(msg.port, msg.trims)
+      warmOpfsStorageRoot()
     }
   }
 }
