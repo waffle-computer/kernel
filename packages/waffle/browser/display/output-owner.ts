@@ -43,6 +43,10 @@ function discard(receipt: OutputReceipt) {
   if (receipt.result.status === OutputResult.ready) receipt.result.image.close()
 }
 
+function isDataCloneError(error: unknown): error is DOMException {
+  return error instanceof DOMException && error.name === "DataCloneError"
+}
+
 /** Part of the page's revision owner. A root has at most one selected transaction. */
 export class OutputRevisions {
   readonly #outputs = new Map<number, OutputOwner>()
@@ -146,7 +150,12 @@ class OutputOwner {
   }
   async #stage(changes: readonly ShmChange[]): Promise<ShmBatch> {
     this.#available()
-    for (const change of changes) checkSpans(change.frame)
+    for (const change of changes) {
+      checkSpans(change.frame)
+      const { pixels } = change.frame
+      if (!(pixels instanceof ArrayBuffer) || pixels.byteLength === 0)
+        throw new RangeError("Expected non-empty ArrayBuffer pixels")
+    }
     const updates = changes.map(({ image, frame, sequence }) => ({
       id: this.#id(image),
       sequence,
@@ -203,10 +212,21 @@ class OutputOwner {
     try {
       this.#port.post({ root: this.#root, ticket, command }, [])
     } catch (error) {
-      reject(error)
-      void this.dispose(false)
+      this.#pending = undefined
+      reject(error instanceof Error ? error : new Error(String(error)))
+      if (!isDataCloneError(error)) void this.dispose(false)
     }
     return promise
+  }
+  #upload(pending: Pending) {
+    const send = pending.upload
+    pending.upload = undefined
+    try {
+      send?.()
+    } catch (error) {
+      if (isDataCloneError(error)) pending.reject(error)
+      void this.dispose()
+    }
   }
   receive(receipt: OutputReceipt) {
     const pending = this.#pending
@@ -221,16 +241,7 @@ class OutputOwner {
     }
     if (!pending || pending.ticket !== receipt.ticket) return discard(receipt)
     const { result } = receipt
-    if (result.status === OutputResult.reserved) {
-      const send = pending.upload
-      pending.upload = undefined
-      try {
-        send?.()
-      } catch {
-        void this.dispose()
-      }
-      return
-    }
+    if (result.status === OutputResult.reserved) return this.#upload(pending)
     if (result.status === OutputResult.ready) {
       if (!pending.target || pending.cancel || pending.decided !== undefined)
         return discard(receipt)
@@ -333,6 +344,7 @@ class OutputOwner {
       if (!ctx) throw new Error("Bitmap renderer unavailable")
       ctx.transferFromImageBitmap(image)
       if (sink !== old) host.append(sink)
+      if (this.#closed) throw new Error("Output retired")
     } catch (error) {
       image.close()
       if (sink !== old) remove(sink)
@@ -342,16 +354,15 @@ class OutputOwner {
     this.#sink = sink
     if (old !== sink) remove(old)
     this.#decide(pending)
-    if (!this.#closed) {
-      try {
-        target.installed(sink)
-      } catch {
-        void this.dispose()
-      }
+    if (this.#closed) return
+    try {
+      target.installed(sink)
+    } catch {
+      void this.dispose()
     }
   }
   #decide(pending: Pending, error?: Error) {
-    if (this.#pending !== pending || pending.decided !== undefined) return
+    if (this.#pending !== pending || pending.decided !== undefined || this.#released) return
     pending.error = error
     pending.decided = !error
     try {
@@ -367,24 +378,26 @@ class OutputOwner {
       void this.dispose(false)
     }
   }
+  #teardown(send: boolean) {
+    this.#closed = true
+    const pending = this.#pending
+    const hadCancel = pending?.cancel !== undefined
+    remove(this.#sink)
+    this.#sink = undefined
+    pending?.cancel?.()
+    pending?.reject(new Error("Output retired"))
+    this.#retirement.abort()
+    if (!send || this.#released) return
+    if (hadCancel && pending) this.#decide(pending, new Error("Output retired"))
+    if (!pending?.target) this.#close()
+  }
   dispose(send = true): Promise<void> {
-    if (!this.#closed) {
-      this.#closed = true
-      const pending = this.#pending
-      pending?.reject(new Error("Output retired"))
-      this.#retirement.abort()
-      remove(this.#sink)
-      this.#sink = undefined
-      if (pending?.cancel) {
-        pending.cancel()
-        if (send) this.#decide(pending, new Error("Output retired"))
-      }
-      if (send && !pending?.target) this.#close()
-    }
+    if (!this.#closed) this.#teardown(send)
     if (!send) this.#release(true)
     return this.#drain.promise
   }
   #close() {
+    if (this.#released) return
     this.#pending = undefined
     this.#closingTicket = ++this.#ticket
     try {

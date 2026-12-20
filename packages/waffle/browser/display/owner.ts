@@ -1,5 +1,13 @@
 import { observeClear } from "./visible-clear.js"
 import { OutputResult, type ShmOutput } from "./shm-output.js"
+export type {
+  ShmBatch,
+  ShmChange,
+  ShmImage,
+  ShmOutput,
+  ShmPlacement,
+  ShmTarget,
+} from "./shm-output.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   createGraphicsSession,
@@ -755,6 +763,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     async createShmOutput(imageId: number, width: number, height: number) {
       assertLive()
       if (!Number.isSafeInteger(imageId) || imageId < 1) throw new RangeError("Invalid image owner")
+      checkQuota(imageId)
       const owner = activate()
       return revisions.outputs.open(
         {
@@ -776,7 +785,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
             try {
               post({ type: ServiceMessageType.output, request }, transfer)
             } catch (error) {
-              failService(owner)
+              if (!isDataCloneError(error)) failService(owner)
               throw error
             }
           },
@@ -814,7 +823,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           } catch (error) {
             pendingPresents.delete(requestId)
             reject(error instanceof Error ? error : new Error(String(error)))
-            if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+            if (service && !isDataCloneError(error)) {
               failService(service)
             }
           }
@@ -899,7 +908,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           revision,
           error instanceof Error ? error.message : String(error),
         )
-        if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+        if (service && !isDataCloneError(error)) {
           failService(service)
         }
       }
@@ -1159,6 +1168,10 @@ function serviceIncarnation(value: number): ServiceIncarnation {
   if (!Number.isSafeInteger(value) || value < 1)
     throw new RangeError("Service identities exhausted")
   return value as ServiceIncarnation
+}
+
+function isDataCloneError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "DataCloneError"
 }
 
 function createDisplayWorker(options: DisplayOwnerOptions): Worker {

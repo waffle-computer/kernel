@@ -29,20 +29,34 @@ function draw(
   }
 }
 
+function patchCost(spans: readonly DisplayRect[], live: boolean) {
+  let scratch = 0
+  let transient = 0
+  for (const rect of spans) {
+    const size = bytes(rect)
+    scratch = Math.max(scratch, size)
+    if (live) transient += size
+  }
+  return { scratch, transient }
+}
+
 function cost(content: ShmContent, updates: Batch, dirty: readonly DisplayRect[]) {
   let permanent = 0
   let scratch = 0
   let transient = 0
   for (const rect of dirty) transient += bytes(rect)
   for (const [id, patch] of updates) {
-    const live = content.images.get(id)
+    const live = content.images.get(id) !== undefined
     if (!live) permanent += bytes(patch.frame)
-    for (const rect of patch.spans) {
-      scratch = Math.max(scratch, bytes(rect))
-      if (live) transient += bytes(rect)
-    }
+    const span = patchCost(patch.spans, live)
+    scratch = Math.max(scratch, span.scratch)
+    transient += span.transient
   }
   return { permanent, work: transient + scratch }
+}
+
+function rollback(undo: (() => void)[]) {
+  while (undo.length) undo.pop()!()
 }
 
 /** One root. Input storage stays independent of membership in the visible layer list. */
@@ -77,24 +91,51 @@ export class ShmScene {
     const batch = this.content.batches.get(ticket)
     if (!batch) throw new Error("Unknown batch")
     try {
-      const root = batch.get(this.root)?.frame
-      if (root && (root.width !== this.bounds.width || root.height !== this.bounds.height))
-        throw new RangeError("Invalid retained root extent")
-      if (this.layout.some((l) => batch.has(l.id))) throw new Error("Image has a live placement")
-      const { permanent, work } = cost(this.content, batch, [])
-      const undo: (() => void)[] = []
-      this.account.reserve(permanent + work)
-      try {
-        this.content.apply(batch, undo)
-      } catch (error) {
-        while (undo.length) undo.pop()!()
-        this.account.release(permanent)
-        throw error
-      } finally {
-        this.account.release(work)
-      }
+      this.#applyRetained(batch)
     } finally {
       this.content.discard(ticket)
+    }
+  }
+  #applyRetained(batch: Batch) {
+    const root = batch.get(this.root)?.frame
+    if (root && (root.width !== this.bounds.width || root.height !== this.bounds.height))
+      throw new RangeError("Invalid retained root extent")
+    if (this.layout.some((l) => batch.has(l.id))) throw new Error("Image has a live placement")
+    const { permanent, work } = cost(this.content, batch, [])
+    const undo: (() => void)[] = []
+    this.account.reserve(permanent + work)
+    try {
+      this.content.apply(batch, undo)
+    } catch (error) {
+      this.#rollback(undo, permanent)
+      throw error
+    } finally {
+      this.account.release(work)
+    }
+  }
+  #rollback(undo: (() => void)[], releaseBytes: number) {
+    try {
+      rollback(undo)
+    } finally {
+      this.account.release(releaseBytes)
+    }
+  }
+  #makeDecision(
+    batch: number | undefined,
+    undo: (() => void)[],
+    reserve: number,
+    work: number,
+    next: readonly ImageBox[],
+  ) {
+    return (installed: boolean) => {
+      if (batch !== undefined) this.content.discard(batch)
+      if (!installed) {
+        this.#rollback(undo, reserve)
+        return
+      }
+      this.account.release(work + this.size + this.visible)
+      this.visible = this.size
+      this.layout = next
     }
   }
   prepare(layers?: readonly Layer[], batch?: number) {
@@ -120,20 +161,7 @@ export class ShmScene {
     const reserve = work + permanent + this.size * 2
     this.account.reserve(reserve)
     const undo: (() => void)[] = []
-    this.#decision = (installed) => {
-      if (batch !== undefined) this.content.discard(batch)
-      if (!installed) {
-        try {
-          while (undo.length) undo.pop()!()
-        } finally {
-          this.account.release(reserve)
-        }
-        return
-      }
-      this.account.release(work + this.size + this.visible)
-      this.visible = this.size
-      this.layout = next
-    }
+    this.#decision = this.#makeDecision(batch, undo, reserve, work, next)
     this.content.apply(updates, undo)
     for (const r of dirty) {
       undo.push(save(this.ctx, r))

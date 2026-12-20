@@ -54,55 +54,62 @@ export class OutputService {
   }
 
   receive(request: OutputRequest, send: Send) {
-    const { root, ticket, command } = request
     const respond = (result: OutputResponse, transfer?: Transferable[]) =>
-      send({ root, ticket, result }, transfer)
-    const entry = this.#entries.get(root)
+      send({ root: request.root, ticket: request.ticket, result }, transfer)
     try {
-      if (!Number.isSafeInteger(ticket) || ticket < 1) return
-      if (command.op === OutputOp.open) {
-        if (entry) return
-        this.#open(root, ticket, command)
-        return respond(done)
-      }
-      if (!entry) throw new Error("Unknown output")
-      if (entry.closed) return
-      if (command.op === OutputOp.decide) {
-        if (entry.rendering || entry.selected !== ticket) return
-        entry.selected = undefined
-        entry.scene.settle(command.installed)
-        return respond(done)
-      }
-      if (command.op === OutputOp.stage) {
-        if (ticket !== entry.latest || entry.credit === undefined) return
-        this.#upload(entry, ticket, command.updates)
-        return respond(done)
-      }
-      if (ticket <= entry.latest) return
-      if (command.op === OutputOp.close) {
-        if (entry.selected !== undefined) return
-        this.#close(entry)
-        return respond(done)
-      }
-      if (entry.credit !== undefined || entry.selected !== undefined)
-        throw new Error("Pending publication")
-      entry.latest = ticket
-      if (command.op === OutputOp.reserve) {
-        if (!Number.isSafeInteger(command.bytes) || command.bytes <= 0)
-          throw new RangeError("Invalid allocation")
-        this.resources.account.reserve(command.bytes)
-        entry.credit = command.bytes
-        return respond({ status: OutputResult.reserved })
-      }
-      if (command.op === OutputOp.present || command.op === OutputOp.attach) {
-        void this.#render(entry, request, respond)
-        return
-      }
-      this.#edit(entry.scene, command)
-      respond(done)
+      this.#dispatch(request, respond)
     } catch (error) {
       respond(failure(error))
     }
+  }
+
+  #dispatch(
+    request: OutputRequest,
+    respond: (result: OutputResponse, transfer?: Transferable[]) => void,
+  ) {
+    const { root, ticket, command } = request
+    if (!Number.isSafeInteger(ticket) || ticket < 1) return
+    const entry = this.#entries.get(root)
+    if (command.op === OutputOp.open) {
+      if (entry) return
+      this.#open(root, ticket, command)
+      return respond(done)
+    }
+    if (!entry) throw new Error("Unknown output")
+    if (entry.closed) return
+    if (command.op === OutputOp.decide) {
+      if (entry.rendering || entry.selected !== ticket) return
+      entry.selected = undefined
+      entry.scene.settle(command.installed)
+      return respond(done)
+    }
+    if (command.op === OutputOp.stage) {
+      if (ticket !== entry.latest || entry.credit === undefined) return
+      this.#upload(entry, ticket, command.updates)
+      return respond(done)
+    }
+    if (ticket <= entry.latest) return
+    if (command.op === OutputOp.close) {
+      if (entry.selected !== undefined) return
+      this.#close(entry)
+      return respond(done)
+    }
+    if (entry.credit !== undefined || entry.selected !== undefined)
+      throw new Error("Pending publication")
+    entry.latest = ticket
+    if (command.op === OutputOp.reserve) {
+      if (!Number.isSafeInteger(command.bytes) || command.bytes <= 0)
+        throw new RangeError("Invalid allocation")
+      this.resources.account.reserve(command.bytes)
+      entry.credit = command.bytes
+      return respond({ status: OutputResult.reserved })
+    }
+    if (command.op === OutputOp.present || command.op === OutputOp.attach) {
+      void this.#render(entry, request, respond)
+      return
+    }
+    this.#edit(entry.scene, command)
+    respond(done)
   }
 
   #upload(entry: Entry, ticket: number, updates: readonly Patch[]) {

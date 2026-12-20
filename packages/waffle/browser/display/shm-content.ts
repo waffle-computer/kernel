@@ -158,21 +158,22 @@ export class ShmContent {
     })
   }
   apply(batch: Batch, undo: (() => void)[]) {
-    for (const [id, { frame, sequence, spans }] of batch) {
-      const old = this.images.get(id)
-      const image = old ?? { ctx: this.raster.canvas(frame.width, frame.height), sequence }
-      const before = image.sequence
-      undo.push(() => {
-        image.sequence = before
-        if (!old) image.ctx.canvas.width = 0
-        this.images.set(id, old)
-      })
-      this.images.set(id, image)
-      image.sequence = sequence
-      for (const r of spans) {
-        if (old) undo.push(save(image.ctx, r))
-        applySpan(image.ctx, frame, r)
-      }
+    for (const [id, upload] of batch) this.#applyImage(id, upload, undo)
+  }
+  #applyImage(id: number, { frame, sequence, spans }: Upload, undo: (() => void)[]) {
+    const old = this.images.get(id)
+    const image = old ?? { ctx: this.raster.canvas(frame.width, frame.height), sequence }
+    const before = image.sequence
+    undo.push(() => {
+      image.sequence = before
+      if (!old) image.ctx.canvas.width = 0
+      this.images.set(id, old)
+    })
+    this.images.set(id, image)
+    image.sequence = sequence
+    for (const r of spans) {
+      if (old) undo.push(save(image.ctx, r))
+      applySpan(image.ctx, frame, r)
     }
   }
 }

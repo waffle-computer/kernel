@@ -288,6 +288,28 @@ export function mockDomEnvironment(cleanups: (() => unknown)[]) {
   return { rafCallbacks, flushRaf }
 }
 
+export function installMockOffscreenCanvas(cleanups: (() => unknown)[]): void {
+  class MockOffscreenCanvas {
+    width: number
+    height: number
+    constructor(width: number, height: number) {
+      this.width = width
+      this.height = height
+    }
+    getContext() {
+      return {
+        canvas: this,
+        clearRect() {},
+        drawImage() {},
+        putImageData() {},
+        getImageData: () => ({}),
+        createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      }
+    }
+  }
+  replaceGlobal(cleanups, "OffscreenCanvas", MockOffscreenCanvas)
+}
+
 export function mockHtmlCanvas(offscreen: OffscreenCanvas): HTMLCanvasElement {
   return {
     width: 1,

@@ -1,12 +1,32 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { OutputService } from "../browser/display/output-service.js"
+import {
+  DisplayService,
+  type DisplayGpuBackend,
+  type DisplayGpuModule,
+} from "../browser/display/service.js"
+import {
+  ServiceMessageType,
+  type DisplayServiceReply,
+} from "../browser/display/service-protocol.js"
 import {
   OutputOp,
   OutputResult,
   type OutputCommand,
   type OutputReceipt,
 } from "../browser/display/shm-output.js"
-import { DisplayPixelFormat } from "../browser/display/protocol.js"
+import { DISPLAY_IMAGE_SURFACE_LIMIT, DisplayPixelFormat } from "../browser/display/protocol.js"
+import { graphicsOpen } from "./fixtures/gpu/core-fixture.js"
+import { serviceAccess } from "./fixtures/gpu/service-access.js"
+import {
+  createVisibleOffscreen,
+  installMockOffscreenCanvas,
+} from "./fixtures/display/mock-display.js"
+
+const cleanups: (() => unknown)[] = []
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!()
+})
 
 function harness() {
   const account = {
@@ -163,4 +183,100 @@ test("both damage encodings are bounded at the service even for overlapping span
     }
   }
   h.service.dispose()
+})
+
+test("DisplayService flushes queued surface disposals before output registration at quota", async () => {
+  installMockOffscreenCanvas(cleanups)
+
+  let grantActive = true
+  const gpuBackend: DisplayGpuBackend = {
+    admitOpen: () => true,
+    closeConnection() {},
+    revokeGrant() {},
+    binding(_req, reply) {
+      reply(false)
+    },
+    invalidateSurface: () => [1],
+    isGrantActive: () => grantActive,
+    markGrantRetained() {},
+    snapshot: () => ({
+      connections: 0,
+      devicesLive: 0,
+      slices: 0,
+      cleanupFailures: 0,
+      heapBytes: 0,
+      frameTexturesCreated: 0,
+      presents: 0,
+      gpuBindings: 0,
+      presentCanvasesLive: 0,
+      frameTexturesLive: 0,
+    }),
+    dispose: () => Promise.resolve(),
+  }
+  const gpu: DisplayGpuModule = { createGpuService: () => gpuBackend }
+  const replies: DisplayServiceReply[] = []
+  const service = new DisplayService((reply) => replies.push(reply), {
+    access: serviceAccess(),
+    gpu,
+  })
+  cleanups.push(() => service.dispose())
+
+  // Initialize GPU backend so surfaceDispose consults invalidateSurface and queues disposal.
+  service.receive({
+    type: ServiceMessageType.open,
+    grant: 1,
+    open: graphicsOpen(1),
+    surfaces: [],
+  })
+
+  for (let id = 1; id <= DISPLAY_IMAGE_SURFACE_LIMIT; id++) {
+    service.receive({ type: ServiceMessageType.surfaceRegister, id, imageId: 5 })
+  }
+  service.receive({
+    type: ServiceMessageType.surfaceAttach,
+    surfaces: [
+      { id: DISPLAY_IMAGE_SURFACE_LIMIT - 1, canvas: createVisibleOffscreen(31).canvas },
+      { id: DISPLAY_IMAGE_SURFACE_LIMIT, canvas: createVisibleOffscreen(32).canvas },
+    ],
+  })
+  expect(service.snapshot().registeredSurfaces).toBe(DISPLAY_IMAGE_SURFACE_LIMIT)
+
+  // Queue disposal while GPU grant is still busy so the slot remains queued in #surfaceDisposals.
+  service.receive({ type: ServiceMessageType.surfaceDispose, id: DISPLAY_IMAGE_SURFACE_LIMIT })
+  expect(service.snapshot().registeredSurfaces).toBe(DISPLAY_IMAGE_SURFACE_LIMIT)
+
+  // Grant finishes before the scheduled turn; immediate OutputOp.open must flush and succeed.
+  grantActive = false
+  service.receive({
+    type: ServiceMessageType.output,
+    request: {
+      root: 100,
+      ticket: 1,
+      command: { op: OutputOp.open, imageId: 5, width: 2, height: 2 },
+    },
+  })
+  expect(replies.at(-1)).toEqual({
+    type: ServiceMessageType.output,
+    receipt: { root: 100, ticket: 1, result: { status: OutputResult.done } },
+  })
+  expect(service.snapshot().registeredSurfaces).toBe(DISPLAY_IMAGE_SURFACE_LIMIT)
+
+  // Queue another disposal and verify OutputOp.add also flushes before registering at quota.
+  grantActive = true
+  service.receive({ type: ServiceMessageType.surfaceDispose, id: DISPLAY_IMAGE_SURFACE_LIMIT - 1 })
+  expect(service.snapshot().registeredSurfaces).toBe(DISPLAY_IMAGE_SURFACE_LIMIT)
+  grantActive = false
+  service.receive({
+    type: ServiceMessageType.output,
+    request: {
+      root: 100,
+      ticket: 2,
+      command: { op: OutputOp.add, id: 101 },
+    },
+  })
+  expect(replies.at(-1)).toEqual({
+    type: ServiceMessageType.output,
+    receipt: { root: 100, ticket: 2, result: { status: OutputResult.done } },
+  })
+  expect(service.snapshot().registeredSurfaces).toBe(DISPLAY_IMAGE_SURFACE_LIMIT)
 })

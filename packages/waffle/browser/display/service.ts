@@ -176,6 +176,7 @@ export class DisplayService {
     if (!this.#live || this.#disposing) return
     switch (message.type) {
       case ServiceMessageType.output:
+        if (this.#surfaceDisposals.size) this.#disposeQueuedSurfaces()
         this.#surfaces.outputs.receive(message.request, (receipt, transfer) =>
           this.send({ type: ServiceMessageType.output, receipt }, transfer),
         )

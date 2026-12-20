@@ -44,15 +44,20 @@ function bounds(all: readonly DisplayRect[]): DisplayRect {
   return { x, y, width: right - x, height: bottom - y }
 }
 
+function subtractExisting(rect: DisplayRect, existing: readonly DisplayRect[]): DisplayRect[] {
+  let pieces = [rect]
+  for (const used of existing) {
+    pieces = pieces.flatMap((piece) => subtract(piece, used))
+    if (!pieces.length) return pieces
+  }
+  return pieces
+}
+
 /** Bound fragmentation over the complete clipped input, including the unprocessed suffix. */
 function damageUnion(all: readonly DisplayRect[]): DisplayRect[] {
   const result: DisplayRect[] = []
   for (const r of all) {
-    let pieces = [r]
-    for (const used of result) {
-      pieces = pieces.flatMap((piece) => subtract(piece, used))
-      if (!pieces.length) break
-    }
+    const pieces = subtractExisting(r, result)
     if (result.length + pieces.length > MAX_PIECES) return [bounds(all)]
     for (const piece of pieces) result.push(piece)
   }
@@ -83,7 +88,8 @@ export function sceneDamage(
   const order = new Map(prior.map((layer, i) => [layer.id, i]))
   const keep = new Set(next.map((l) => l.id))
   for (const layer of prior) if (!keep.has(layer.id)) add(layer)
-  for (const [i, layer] of next.entries()) {
+  for (let i = 0; i < next.length; i++) {
+    const layer = next[i]!
     const index = order.get(layer.id)
     const old = index === undefined ? undefined : prior[index]
     if (!old || old.x !== layer.x || old.y !== layer.y) {
@@ -92,7 +98,7 @@ export function sceneDamage(
     }
     for (const r of patches.get(layer.id) ?? [])
       add({ x: layer.x + r.x, y: layer.y + r.y, width: r.width, height: r.height })
-    for (const below of next.slice(0, i)) add(restacked(below, layer, order))
+    for (let j = 0; j < i; j++) add(restacked(next[j]!, layer, order))
   }
   return damageUnion(dirty)
 }

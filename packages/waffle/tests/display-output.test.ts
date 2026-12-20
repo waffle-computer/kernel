@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
+import { createDisplayOwner } from "../browser/display/owner.js"
 import { RevisionLatchController } from "../browser/display/revision-latch.js"
+import { ServiceMessageType } from "../browser/display/service-protocol.js"
 import {
   OutputOp,
   OutputResult,
@@ -7,7 +9,21 @@ import {
   type ShmTarget,
 } from "../browser/display/shm-output.js"
 import { sceneDamage } from "../browser/display/shm-damage.js"
-import { DisplayPixelFormat } from "../browser/display/protocol.js"
+import { DISPLAY_IMAGE_SURFACE_LIMIT, DisplayPixelFormat } from "../browser/display/protocol.js"
+import {
+  createInProcessDisplayWorker,
+  createMockWebGl2Factory,
+  createVisibleOffscreen,
+  installMockOffscreenCanvas,
+  makeShmFrame,
+  mockDomEnvironment,
+  mockHtmlCanvas,
+} from "./fixtures/display/mock-display.js"
+
+const cleanups: (() => unknown)[] = []
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!()
+})
 
 function endpoint() {
   const revisions = new RevisionLatchController()
@@ -629,5 +645,296 @@ test("stationary present rejects synchronous signal abort inside current without
   const drain = o.dispose()
   e.done(5)
   await drain
+  expect(e.used()).toBe(0)
+})
+
+test("stage rejects non-ArrayBuffer, zero-length, and detached buffers before reserving credit", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const other = await (async () => {
+    const create = o.createImage()
+    e.done(2)
+    return create
+  })()
+  const before = e.sent.length
+
+  const shared = {
+    format: DisplayPixelFormat.Xrgb8888,
+    width: 1,
+    height: 1,
+    pixels: new SharedArrayBuffer(4) as unknown as ArrayBuffer,
+  }
+  await expect(o.stage([{ image: o.root, sequence: 1, frame: shared }])).rejects.toThrow(RangeError)
+
+  const empty = {
+    format: DisplayPixelFormat.Xrgb8888,
+    width: 1,
+    height: 1,
+    pixels: new ArrayBuffer(0),
+  }
+  await expect(o.stage([{ image: o.root, sequence: 1, frame: empty }])).rejects.toThrow(RangeError)
+
+  const live = new ArrayBuffer(4)
+  const detached = new ArrayBuffer(4)
+  structuredClone(detached, { transfer: [detached] })
+  await expect(
+    o.stage([
+      {
+        image: o.root,
+        sequence: 1,
+        frame: { format: DisplayPixelFormat.Xrgb8888, width: 1, height: 1, pixels: live },
+      },
+      {
+        image: other,
+        sequence: 1,
+        frame: { format: DisplayPixelFormat.Xrgb8888, width: 1, height: 1, pixels: detached },
+      },
+    ]),
+  ).rejects.toThrow(RangeError)
+
+  expect(e.sent.length).toBe(before)
+  expect(live.byteLength).toBe(4)
+  expect(o.retired.aborted).toBe(false)
+
+  const drain = o.dispose()
+  e.done(3)
+  await drain
+  expect(e.used()).toBe(0)
+})
+
+test("DataCloneError in request clears pending state without disposing the output", async () => {
+  const revisions = new RevisionLatchController()
+  let used = 0
+  let throwClone = false
+  const sent: OutputRequest[] = []
+  const opening = revisions.outputs.open(
+    {
+      serviceDrained: () => Promise.resolve(),
+      claim: () => ++used,
+      release: () => {
+        used--
+      },
+      post: (request) => {
+        if (throwClone) {
+          throwClone = false
+          throw new DOMException("Uncloneable payload", "DataCloneError")
+        }
+        sent.push(request)
+      },
+    },
+    1,
+    1,
+    1,
+  )
+  revisions.outputs.receive({ root: 1, ticket: 1, result: { status: OutputResult.done } })
+  const o = await opening
+
+  throwClone = true
+  await expect(o.createImage()).rejects.toMatchObject({ name: "DataCloneError" })
+  expect(o.retired.aborted).toBe(false)
+  expect(used).toBe(1)
+
+  const second = o.createImage()
+  const ticket = sent.at(-1)!.ticket
+  revisions.outputs.receive({ root: 1, ticket, result: { status: OutputResult.done } })
+  await second
+  expect(used).toBe(2)
+
+  const drain = o.dispose()
+  const closeTicket = sent.at(-1)!.ticket
+  revisions.outputs.receive({ root: 1, ticket: closeTicket, result: { status: OutputResult.done } })
+  await drain
+  expect(used).toBe(0)
+})
+
+test("mid-reserve DataCloneError keeps shared display worker and sibling surfaces alive and releases credit", async () => {
+  mockDomEnvironment(cleanups)
+  installMockOffscreenCanvas(cleanups)
+  const glMock = createMockWebGl2Factory()
+  const bridge = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas })
+  let onReserve: (() => void) | undefined
+  const rawPost = bridge.worker.postMessage.bind(bridge.worker)
+  bridge.worker.postMessage = ((message: unknown, transfer?: Transferable[]) => {
+    for (const item of transfer ?? []) {
+      if (
+        item instanceof SharedArrayBuffer ||
+        (item instanceof ArrayBuffer && item.byteLength === 0)
+      ) {
+        throw new DOMException("Cannot transfer detached or shared buffer", "DataCloneError")
+      }
+    }
+    const req = message as { type?: string; request?: OutputRequest }
+    if (req.type === ServiceMessageType.output && req.request?.command.op === OutputOp.reserve) {
+      const hook = onReserve
+      onReserve = undefined
+      hook?.()
+    }
+    rawPost(message as Parameters<typeof rawPost>[0])
+  }) as Worker["postMessage"]
+
+  const owner = createDisplayOwner(() => {}, { worker: () => bridge.worker })
+  cleanups.push(() => owner.dispose())
+
+  const sibling = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(1).canvas))
+  const out = await owner.display.createShmOutput(1, 2, 2)
+  const pixels = new ArrayBuffer(16)
+  onReserve = () => {
+    structuredClone(pixels, { transfer: [pixels] })
+  }
+  await expect(
+    out.stage([
+      {
+        image: out.root,
+        sequence: 1,
+        frame: { format: DisplayPixelFormat.Xrgb8888, width: 2, height: 2, pixels },
+      },
+    ]),
+  ).rejects.toMatchObject({ name: "DataCloneError" })
+
+  expect(out.retired.aborted).toBe(true)
+  await out.dispose()
+  expect(bridge.terminates()).toBe(0)
+  expect(bridge.service()!.snapshot().pixelMemoryBytes).toBe(0)
+
+  // Sibling surface and a fresh SHM output keep working on the same live display worker.
+  await sibling.presentShm(makeShmFrame(2, 2, DisplayPixelFormat.Xrgb8888))
+  const next = await owner.display.createShmOutput(1, 2, 2)
+  const batch = await next.stage([
+    {
+      image: next.root,
+      sequence: 1,
+      frame: makeShmFrame(2, 2, DisplayPixelFormat.Xrgb8888),
+    },
+  ])
+  await batch.discard()
+  await next.dispose()
+  expect(bridge.terminates()).toBe(0)
+})
+
+test("createShmOutput checks quota before spawning the display worker", async () => {
+  mockDomEnvironment(cleanups)
+  let workerStarts = 0
+  const owner = createDisplayOwner(() => {}, {
+    worker: () => {
+      workerStarts++
+      throw new Error("Worker should not spawn")
+    },
+  })
+  cleanups.push(() => owner.dispose())
+
+  for (let i = 0; i < DISPLAY_IMAGE_SURFACE_LIMIT; i++) {
+    owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(i + 1).canvas), {
+      imageId: 42,
+    })
+  }
+  await expect(owner.display.createShmOutput(42, 4, 4)).rejects.toThrow(
+    "Image display surface limit",
+  )
+  expect(workerStarts).toBe(0)
+})
+
+test("dispose removes sink and cancels pending work before aborting retired and guards reentrant loss", async () => {
+  // 1. Teardown ordering: canvas removed, rAF cancelled, bitmap closed before retired abort fires.
+  const e1 = endpoint()
+  const o1 = await e1.opening
+  const d1 = connectedDestination()
+  const cold = o1.present(d1.target, [{ image: o1.root, x: 0, y: 0 }])
+  e1.ready(2)
+  d1.frames.get(1)!()
+  e1.done(2)
+  await cold
+  const sink = d1.canvases[0]!
+
+  const pendingAttach = o1.attach(d1.target)
+  const closeCount = e1.ready(3)
+  expect(d1.frames.size).toBe(2)
+
+  let observed:
+    | { removed: boolean; parent: unknown; queuedFrames: number; closedBitmaps: number }
+    | undefined
+  o1.retired.addEventListener("abort", () => {
+    observed = {
+      removed: sink.removed,
+      parent: sink.parentElement,
+      queuedFrames: d1.frames.size,
+      closedBitmaps: closeCount(),
+    }
+  })
+
+  const drain1 = o1.dispose()
+  expect(observed).toEqual({
+    removed: true,
+    parent: null,
+    queuedFrames: 1,
+    closedBitmaps: 1,
+  })
+  expect(e1.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e1.done(3)
+  expect(e1.sent.at(-1)?.command.op).toBe(OutputOp.close)
+  e1.done(4)
+  await expect(pendingAttach).rejects.toThrow("retired")
+  await drain1
+  expect(e1.used()).toBe(0)
+
+  // 2. Reentrant service loss during retired abort does not post decide or close after release.
+  const revisions = new RevisionLatchController()
+  const service = Promise.withResolvers<void>()
+  const sent: OutputRequest[] = []
+  let claims = 0
+  const port = {
+    claim: () => ++claims,
+    release: () => {
+      claims--
+    },
+    post: (r: OutputRequest) => {
+      sent.push(r)
+    },
+    serviceDrained: () => service.promise,
+  }
+  const open2 = revisions.outputs.open(port, 1, 1, 1)
+  revisions.outputs.receive({ root: 1, ticket: 1, result: { status: OutputResult.done } })
+  const o2 = await open2
+  const d2 = connectedDestination()
+  const attach2 = o2.attach(d2.target)
+  const image = { width: 1, height: 1, close() {} } as ImageBitmap
+  revisions.outputs.receive({ root: 1, ticket: 2, result: { status: OutputResult.ready, image } })
+  const sentBeforeDispose = sent.length
+  o2.retired.addEventListener("abort", () => {
+    revisions.failAll("lost during retired abort")
+  })
+  const drain2 = o2.dispose()
+  expect(sent.length).toBe(sentBeforeDispose)
+  expect(claims).toBe(0)
+  await expect(attach2).rejects.toThrow("retired")
+  service.resolve()
+  await drain2
+})
+
+test("reentrant disposal during host.append removes the canvas and refuses installation", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = connectedDestination()
+  const host = d.makeHost()
+  const originalAppend = host.append
+  host.append = (child) => {
+    originalAppend(child)
+    void o.dispose()
+  }
+
+  const presented = o.present(d.targetFor(host), [{ image: o.root, x: 0, y: 0 }])
+  e.ready(2)
+  d.frames.get(1)!()
+
+  expect(d.canvases).toHaveLength(1)
+  expect(d.canvases[0]!.removed).toBe(true)
+  expect(d.canvases[0]!.parentElement).toBe(null)
+  expect(d.canvases[0]!.width).toBe(0)
+  expect(d.result()[1]).toBe(0)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(2)
+  await expect(presented).rejects.toThrow("retired")
+  expect(e.sent.at(-1)?.command.op).toBe(OutputOp.close)
+  e.done(3)
+  await o.dispose()
   expect(e.used()).toBe(0)
 })
