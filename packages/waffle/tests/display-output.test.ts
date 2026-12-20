@@ -309,12 +309,13 @@ test("service loss revokes the idle and decided outputs once before their servic
   expect(d.result()).toEqual([1, 1])
   const retired: number[] = []
   let drained = 0
+  const onDrained = () => {
+    drained++
+  }
   for (const output of [idle, active]) {
     output.retired.addEventListener("abort", () => {
       retired.push(output.root.id)
-      void output.dispose().then(() => {
-        drained++
-      })
+      void output.dispose().then(onDrained)
     })
   }
   revisions.failAll("service lost")
