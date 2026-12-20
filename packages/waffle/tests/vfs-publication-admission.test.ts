@@ -1,9 +1,28 @@
 import { expect, test } from "bun:test"
+import { PRESSURE_WAIT_BLOCKS } from "../vfs/diskfs/commit/write-pressure.js"
 import { Errno } from "../vfs/errno.js"
+import { BLOCK_SIZE, MutationKind, ROOT_CALLER } from "../vfs/types.js"
 import { writeWholeFile } from "../vfs/worker/host-file-io.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"
 import { drain, enc, mounted, observe, publish, record } from "./fixtures/diskfs-publication.js"
+
+const PRESSURE_FILL_BYTES = new Uint8Array(PRESSURE_WAIT_BLOCKS * BLOCK_SIZE).fill(0x55)
+
+async function fillUnfrozenToPressure(volume: Awaited<ReturnType<typeof mounted>>) {
+  const stopPressure = volume.engine.onDriverChange(() => {})
+  const filler = await volume.engine.openPath("/pressure-filler", {
+    access: "write",
+    create: true,
+    truncate: true,
+  })
+  try {
+    await filler.write(PRESSURE_FILL_BYTES, { offset: 0n })
+  } finally {
+    await filler.close()
+  }
+  return stopPressure
+}
 
 test("a publisher yields once, then freezes ahead of the next three competing syncs", async () => {
   await using volume = await mounted()
@@ -102,7 +121,7 @@ test("a closed root cannot publish on re-entry", async () => {
   expect(await volume.lookup()).toBeUndefined()
 })
 
-test("conditional host writes recheck the bytes after yielding, including visible writes", async () => {
+test("visible conditional host writes proceed alongside a held sync below pressure", async () => {
   await using volume = await mounted()
   const { engine, driver, disk, root, append } = volume
   await append()
@@ -113,7 +132,7 @@ test("conditional host writes recheck the bytes after yielding, including visibl
     replaceWholeFileIfMatches(
       engine,
       "/history",
-      new Uint8Array(),
+      enc.encode("replaced"),
       false,
       record,
       undefined,
@@ -121,17 +140,60 @@ test("conditional host writes recheck the bytes after yielding, including visibl
     ),
   )
   await drain()
-  const changed = observe(append())
-  await drain()
-  expect(changed.done()).toBe(true)
-  expect(replace.done()).toBe(false)
+  expect(replace.done()).toBe(true)
+  expect((await replace.work).durable).toBe(false)
+  expect((await root.readFile("history")).bytes).toEqual(enc.encode("replaced"))
   held.release.resolve()
   await save
-  await expect(replace.work).rejects.toMatchObject({ errno: Errno.EAGAIN })
-  expect((await root.readFile("history")).bytes).toEqual(enc.encode("line\nline\n"))
 })
 
-test("a staged host create rechecks parent permissions on re-entry", async () => {
+test.each([
+  { label: "durable", durable: true },
+  { label: "visible at pressure limit", durable: false },
+])("conditional host writes recheck the bytes after yielding ($label)", async ({ durable }) => {
+  await using volume = await mounted()
+  const { engine, driver, disk, root, append } = volume
+  await append()
+  const held = disk.holdRoot()
+  const save = driver.sync(0n)
+  await held.entered.promise
+  const stopPressure = durable ? undefined : await fillUnfrozenToPressure(volume)
+  try {
+    const replace = observe(
+      replaceWholeFileIfMatches(
+        engine,
+        "/history",
+        new Uint8Array(),
+        durable,
+        record,
+        undefined,
+        undefined,
+      ),
+    )
+    await drain()
+    const historyIno = (await root.stat("history")).ino
+    const changed = observe(
+      driver.apply(ROOT_CALLER, {
+        kind: MutationKind.WRITE,
+        inode: historyIno,
+        offset: 0n,
+        bytes: record,
+        append: true,
+      }),
+    )
+    await drain()
+    expect(changed.done()).toBe(true)
+    expect(replace.done()).toBe(false)
+    held.release.resolve()
+    await save
+    await expect(replace.work).rejects.toMatchObject({ errno: Errno.EAGAIN })
+    expect((await root.readFile("history")).bytes).toEqual(enc.encode("line\nline\n"))
+  } finally {
+    stopPressure?.()
+  }
+})
+
+test("visible staged host creates proceed alongside a held sync below pressure", async () => {
   await using volume = await mounted()
   const { root, driver, engine, disk } = volume
   await root.mkdir("out")
@@ -145,13 +207,47 @@ test("a staged host create rechecks parent permissions on re-entry", async () =>
       type: KernelRequestType.WRITE_FILE,
       path: "/out/new",
       bytes: record,
+      durable: false,
     }),
   )
   await drain()
-  expect(write.done()).toBe(false)
-  await root.chmod("out", 0o755)
+  expect(write.done()).toBe(true)
+  expect((await write.work).durable).toBe(false)
+  expect((await root.readFile("out/new")).bytes).toEqual(record)
   held.release.resolve()
   await save
-  await expect(write.work).rejects.toMatchObject({ errno: Errno.EACCES })
-  await expect(root.stat("out/new")).rejects.toMatchObject({ errno: Errno.ENOENT })
+})
+
+test.each([
+  { label: "durable", durable: true },
+  { label: "visible at pressure limit", durable: false },
+])("a staged host create rechecks parent permissions on re-entry ($label)", async ({ durable }) => {
+  await using volume = await mounted()
+  const { root, driver, engine, disk } = volume
+  await root.mkdir("out")
+  await root.chmod("out", 0o777)
+  const held = disk.holdRoot()
+  const save = driver.sync(0n)
+  await held.entered.promise
+  const stopPressure = durable ? undefined : await fillUnfrozenToPressure(volume)
+  try {
+    const write = observe(
+      writeWholeFile(engine, {
+        id: 1,
+        type: KernelRequestType.WRITE_FILE,
+        path: "/out/new",
+        bytes: record,
+        durable,
+      }),
+    )
+    await drain()
+    expect(write.done()).toBe(false)
+    await root.chmod("out", 0o755)
+    held.release.resolve()
+    await save
+    await expect(write.work).rejects.toMatchObject({ errno: Errno.EACCES })
+    await expect(root.stat("out/new")).rejects.toMatchObject({ errno: Errno.ENOENT })
+  } finally {
+    stopPressure?.()
+  }
 })

@@ -19,6 +19,14 @@ import { crc32 } from "../vfs/diskfs/crc32.js"
 import { FaultingMemoryDisk, type ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import {
+  runDiskfsPublicOp,
+  type DiskfsPublicCommitHost,
+} from "../vfs/diskfs/commit/public-commit.js"
+import { runWithOpRollback } from "../vfs/diskfs/op-undo.js"
+import { VfsEngine } from "../vfs/engine.js"
+import { PublicRootedHandle } from "../vfs/public/handles.js"
+import type { WatchBatch } from "../vfs/types.js"
+import {
   BLOCKS_PER_EXTENT,
   CorruptDiskError,
   NULL_PHYSICAL_REF,
@@ -66,6 +74,18 @@ interface DriverInternals {
 
 function internals(driver: DiskfsDriver): DriverInternals {
   return driver as unknown as DriverInternals
+}
+
+/** One-hop async barrier wait matching `disk.publishRoot` -> `landBarrier` catch timing. */
+async function awaitBarrierOneHop(gate: Promise<void>, onFault: () => void): Promise<void> {
+  const forward = async () => {
+    await gate
+  }
+  try {
+    await forward()
+  } catch {
+    onFault()
+  }
 }
 
 function filledPage(seed: number): Uint8Array {
@@ -1073,5 +1093,438 @@ describe("nested-savepoint allocator rollback", () => {
       failRead(new VfsErrnoError(Errno.EIO, "cleanup"))
       await driver.release().catch(() => undefined)
     }
+  })
+
+  test("visible publication whose held read succeeds after predecessor barrier fault rejects without exposing overlay or emitting signals", async () => {
+    const rawDisk = new FaultingMemoryDisk()
+    let holdNextPublish = false
+    const publishEntered = Promise.withResolvers<void>()
+    const barrierGate = Promise.withResolvers<void>()
+    barrierGate.promise.catch(() => undefined)
+
+    let stagesRootPbn: bigint | undefined
+    const readHeld = Promise.withResolvers<void>()
+    const readGate = Promise.withResolvers<void>()
+
+    const disk = wrapDiskWithHooks(rawDisk, {
+      onPublishRoot: async (seq, slot, bytes) => {
+        if (!holdNextPublish) return rawDisk.publishRoot(seq, slot, bytes)
+        holdNextPublish = false
+        publishEntered.resolve()
+        await barrierGate.promise
+      },
+      onRead: async (addr) => {
+        if (stagesRootPbn === undefined || packPbn(addr) !== stagesRootPbn) return
+        stagesRootPbn = undefined
+        readHeld.resolve()
+        await readGate.promise
+      },
+    })
+
+    const driver = await DiskfsDriver.open(disk, {
+      formatIfEmpty: true,
+      autoGc: false,
+      nodeCacheLimit: 1,
+      dataCacheLimit: 1,
+    })
+    const engine = new VfsEngine()
+    await engine.mount({ at: "/", driver })
+    const inner = await engine.openRoot("/")
+    const root = new PublicRootedHandle(Symbol(), engine, inner, driver, new Map())
+    const watchAbort = new AbortController()
+    const watchBatches: WatchBatch[] = []
+    const watchDone = (async () => {
+      for await (const batch of root.watch({ signal: watchAbort.signal })) {
+        watchBatches.push(batch)
+      }
+    })()
+
+    const driverSignals: number[] = []
+    const stopDriverChange = engine.onDriverChange((_drv, _mayFree, pressure) => {
+      driverSignals.push(pressure ? pressure.unfrozenBlocks : -1)
+    })
+    const rollbackOrder: string[] = []
+    const stopRollback = driver.onRollback(() => {
+      rollbackOrder.push("volume-rollback")
+    })
+
+    try {
+      // Commit a seed file and a finished FileStage so `roots.stages` is persisted on disk.
+      const seedStage = await root.stageFile()
+      await seedStage.write(encoder.encode("committed-seed"))
+      await seedStage.finish()
+      await root.replaceFile("seed.txt", seedStage, {
+        operation: "seed-op",
+        durability: "durable",
+      })
+      const stage = await root.stageFile()
+      await stage.write(encoder.encode("doomed-visible"))
+      await stage.finish()
+      await driver.sync(0n)
+
+      // Dirty a change and hold its barrier B1 off-chain.
+      await root.symlink("seed.txt", "before-barrier")
+      holdNextPublish = true
+      const syncPromise = driver.sync(0n)
+      const syncErr = syncPromise.then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      await publishEntered.promise
+
+      const watchesBefore = watchBatches.length
+      const signalsBefore = driverSignals.length
+
+      // Evict caches so `applyStageCommitMutations` reads `roots.stages` from disk inside
+      // `withOpRollback` (neither `resolveParentAndLeaf` nor `admitPublication` touches stages).
+      stagesRootPbn = internals(driver).roots.stages.pbn
+      internals(driver).btree.clearCache()
+      internals(driver).dataCache.clear()
+
+      const pubPromise = root.replaceFile("doomed.txt", stage, {
+        operation: "doomed-visible-op",
+        durability: "visible",
+      })
+      const pubErr = pubPromise.then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      await readHeld.promise
+
+      // Fail predecessor barrier B1 while P2's read inside `withOpRollback` is suspended.
+      barrierGate.reject(new VfsErrnoError(Errno.EIO, "predecessor barrier failed"))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Let the held read SUCCEED (do not fail the read!). `beforeCommit` must reject synchronously
+      // before `commitSavepoint()` / `view.endOp(true)`, unwinding the savepoint before fault settlement.
+      readGate.resolve()
+
+      expect(await pubErr).toMatchObject({ errno: Errno.EIO })
+      expect(await syncErr).toMatchObject({ errno: Errno.EIO })
+      expect(driver.isFaulted).toBe(true)
+      // Stage stayed unconsumed: retrying replaceFile hits the faulted driver (EIO), not EINVAL.
+      await expect(
+        root.replaceFile("after-fault.txt", stage, {
+          operation: "after-fault-op",
+          durability: "visible",
+        }),
+      ).rejects.toMatchObject({ errno: Errno.EIO })
+      expect(rollbackOrder).toEqual(["volume-rollback"])
+      // Zero successor watch notification or pressure signal emitted for P2!
+      expect(watchBatches.length).toBe(watchesBefore)
+      expect(driverSignals.length).toBe(signalsBefore)
+      // Live and reopened volumes retain committed state with neither B1 nor P2 exposed.
+      expect(decoder.decode((await root.readFile("seed.txt")).bytes)).toBe("committed-seed")
+      await expect(root.stat("doomed.txt")).rejects.toMatchObject({ errno: Errno.ENOENT })
+      await expect(root.stat("before-barrier")).rejects.toMatchObject({ errno: Errno.ENOENT })
+
+      const reopened = await DiskfsDriver.open(rawDisk.cloneAfterCrash(), { autoGc: false })
+      try {
+        expect(
+          await reopened.lookup(ROOT_CALLER, reopened.rootInode, encoder.encode("seed.txt")),
+        ).toBeDefined()
+        expect(
+          await reopened.lookup(ROOT_CALLER, reopened.rootInode, encoder.encode("doomed.txt")),
+        ).toBeUndefined()
+        expect(
+          await reopened.lookup(ROOT_CALLER, reopened.rootInode, encoder.encode("before-barrier")),
+        ).toBeUndefined()
+      } finally {
+        await reopened.release()
+      }
+    } finally {
+      readGate.resolve()
+      barrierGate.resolve()
+      watchAbort.abort()
+      await watchDone
+      stopDriverChange()
+      stopRollback()
+      await root.close()
+      await driver.release().catch(() => undefined)
+    }
+  })
+
+  test("visible publication rejects when predecessor fault latches between op() returning and runWithOpRollback resuming", async () => {
+    // Regression for microtask ordering: op() returns while the volume is still unfaulted
+    // (an async check inside fn() would have passed), then an already-queued barrier rejection
+    // continuation latches the fault BEFORE runWithOpRollback resumes to call commitSavepoint() /
+    // view.endOp(true). `beforeCommit` inside runWithOpRollback must throw synchronously, unwind
+    // the savepoint first, then settle the fault without emitting watch or pressure signals.
+    const rawDisk = new FaultingMemoryDisk()
+    const driver = await DiskfsDriver.open(rawDisk, { formatIfEmpty: true, autoGc: false })
+    const engine = new VfsEngine()
+    await engine.mount({ at: "/", driver })
+    const inner = await engine.openRoot("/")
+    const root = new PublicRootedHandle(Symbol(), engine, inner, driver, new Map())
+
+    try {
+      const seedStage = await root.stageFile()
+      await seedStage.write(encoder.encode("committed-only"))
+      await seedStage.finish()
+      await root.replaceFile("seed.txt", seedStage, {
+        operation: "seed-microtask",
+        durability: "durable",
+      })
+
+      const events: string[] = []
+      let faulted = false
+      let commitSavepointCalled = false
+      let endOpPublished: boolean | undefined
+      let faultSettled = false
+      const barrierReject = Promise.withResolvers<void>()
+
+      // One-hop async barrier rejection (mirrors `disk.publishRoot` -> `landBarrier` catch).
+      const landBarrierTask = awaitBarrierOneHop(barrierReject.promise, () => {
+        faulted = true
+        events.push("barrier-fault-latched")
+      })
+
+      const rollbackHost = {
+        allocator: {
+          beginSavepoint: () => {
+            events.push("begin-savepoint")
+          },
+          commitSavepoint: () => {
+            commitSavepointCalled = true
+            events.push("commit-savepoint")
+          },
+          rollbackSavepoint: () => {
+            events.push("rollback-savepoint")
+          },
+        } as unknown as DiskfsAllocator,
+        blocks: {
+          undo: undefined,
+          forget: () => {
+            events.push("forget-blocks")
+          },
+        } as unknown as Parameters<typeof runWithOpRollback>[0]["blocks"],
+        pendingBlocks: {
+          mutable: () => new Map<bigint, Uint8Array>(),
+        } as unknown as Parameters<typeof runWithOpRollback>[0]["pendingBlocks"],
+        btree: internals(driver).btree,
+        view: {
+          beginOp: () => {
+            events.push("view-beginOp")
+          },
+          endOp: (published: boolean) => {
+            endOpPublished = published
+            events.push(`view-endOp:${published}`)
+          },
+        } as unknown as Parameters<typeof runWithOpRollback>[0]["view"],
+        inodeCache: {
+          forgetOpWrites: () => {},
+        } as unknown as Parameters<typeof runWithOpRollback>[0]["inodeCache"],
+        captureState: () => ({ seq: 1 }),
+        restoreState: () => {
+          events.push("restore-state")
+        },
+        syncDiskFault: () => {},
+        noteMayFreeChange: () => {},
+      }
+
+      const stage = await driver.openFileStage()
+      const watchSignals: string[] = []
+      const pressureSignals: unknown[] = []
+
+      const fakeCommitHost: DiskfsPublicCommitHost = {
+        volumeId: driver.volumeId,
+        activeStages: new Map([[stage.stageId, stage]]),
+        barrier: () => undefined,
+        working: () => ({
+          outcome: Promise.resolve({
+            kind: "durable",
+            volume: driver.volumeId,
+            commit: 2n,
+            throughMutation: 2n,
+          }),
+          resolve: () => {},
+          reject: () => {},
+          retired: Promise.resolve(),
+          retire: () => {},
+        }),
+        dirty: () => true,
+        unfrozenBlocks: () => 1,
+        commitFailure: () => undefined,
+        commitSequence: () => 1n,
+        diskFaulted: () => faulted,
+        volumeFaulted: () => faulted,
+        faultRollbackPending: () => faulted && !faultSettled,
+        roomOwed: () => false,
+        assertAdmissible: () => {
+          if (faulted) throw new VfsErrnoError(Errno.EIO, "faulted")
+        },
+        assertWritable: () => {
+          if (faulted) {
+            events.push("beforeCommit-threw")
+            throw new VfsErrnoError(Errno.EIO, "predecessor fault latched")
+          }
+        },
+        syncDiskFault: () => {},
+        runOperation: (fn) => fn(),
+        syncHost: () => {
+          throw new Error("unexpected syncHost")
+        },
+        settleBarrier: async () => {},
+        hasPendingReceipt: async () => false,
+        admitGrowth: async () => {},
+        dropUnreachableBlocks: async () => 0,
+        noteDiscardedStage: async () => {},
+        withOpRollback: (fn, beforeCommit) =>
+          runWithOpRollback(rollbackHost, fn, true, beforeCommit),
+        freezeWithRoom: async () => {
+          throw new Error("unexpected freeze")
+        },
+        settleRoom: async () => {},
+        settleFault: async () => {
+          if (faulted && !faultSettled) {
+            faultSettled = true
+            events.push("settle-fault")
+          }
+        },
+      }
+
+      const resultPromise = runDiskfsPublicOp(
+        fakeCommitHost,
+        { durable: false },
+        async () => {
+          // Queue the 1-hop barrier rejection right before op() returns while still unfaulted:
+          // Microtask 1: inner async wrapper rejects; Microtask 2: applyPublicOp's fn() resumes
+          // while `faulted` is STILL false and returns; Microtask 3: landBarrierTask latches
+          // `faulted = true`; Microtask 4: runWithOpRollback resumes and calls beforeCommit()!
+          barrierReject.reject(new VfsErrnoError(Errno.EIO, "late barrier fault"))
+          expect(faulted).toBe(false)
+          events.push("op-returned-unfaulted")
+          return { mutationSeq: 2n }
+        },
+        stage,
+      ).then((published) => {
+        watchSignals.push("emitted")
+        if (published.writeWatermark) pressureSignals.push(published.writeWatermark)
+        return published
+      })
+
+      await expect(resultPromise).rejects.toMatchObject({ errno: Errno.EIO })
+      await landBarrierTask
+
+      expect(commitSavepointCalled).toBe(false)
+      expect(endOpPublished).toBe(false)
+      expect(stage.closed).toBe(false)
+      expect(watchSignals).toEqual([])
+      expect(pressureSignals).toEqual([])
+      // Strict ordering proof: op returned unfaulted -> barrier fault latched -> beforeCommit threw
+      // -> savepoint rolled back + view.endOp(false) -> volume fault settled!
+      expect(events).toEqual([
+        "begin-savepoint",
+        "view-beginOp",
+        "op-returned-unfaulted",
+        "barrier-fault-latched",
+        "beforeCommit-threw",
+        "restore-state",
+        "forget-blocks",
+        "rollback-savepoint",
+        "view-endOp:false",
+        "settle-fault",
+      ])
+      expect(decoder.decode((await root.readFile("seed.txt")).bytes)).toBe("committed-only")
+      await driver.abortFileStage(stage)
+    } finally {
+      await root.close()
+      await driver.release().catch(() => undefined)
+    }
+  })
+
+  test("visible publication rejects EIO without starting op when predecessor fault latches between admission and savepoint entry", async () => {
+    const events: string[] = []
+    let faulted = false
+    let faultSettled = false
+    let opStarted = false
+    let savepointEntered = false
+    let admissionChecks = 0
+
+    const fakeCommitHost: DiskfsPublicCommitHost = {
+      volumeId: "diskfs:handoff-fault",
+      activeStages: new Map(),
+      barrier: () => undefined,
+      working: () => ({
+        outcome: Promise.resolve({
+          kind: "durable",
+          volume: "diskfs:handoff-fault",
+          commit: 2n,
+          throughMutation: 2n,
+        }),
+        resolve: () => {},
+        reject: () => {},
+        retired: Promise.resolve(),
+        retire: () => {},
+      }),
+      dirty: () => false,
+      unfrozenBlocks: () => 0,
+      commitFailure: () => undefined,
+      commitSequence: () => 1n,
+      diskFaulted: () => faulted,
+      volumeFaulted: () => faulted,
+      faultRollbackPending: () => faulted && !faultSettled,
+      roomOwed: () => false,
+      assertAdmissible: () => {},
+      assertWritable: () => {
+        admissionChecks++
+        if (admissionChecks === 1) {
+          // Admit cleanly, then latch predecessor fault in the microtask between
+          // `await admitPublication(...)` returning and `applyPublicOp` entering `withOpRollback`.
+          events.push("admit-writable-ok")
+          queueMicrotask(() => {
+            faulted = true
+            events.push("fault-latched-at-handoff")
+          })
+          return
+        }
+        if (faulted) {
+          events.push("pre-savepoint-writable-threw")
+          throw new VfsErrnoError(Errno.EIO, "predecessor barrier faulted")
+        }
+      },
+      syncDiskFault: () => {},
+      runOperation: (fn) => fn(),
+      syncHost: () => {
+        throw new Error("unexpected syncHost")
+      },
+      settleBarrier: async () => {},
+      hasPendingReceipt: async () => false,
+      admitGrowth: async () => {},
+      dropUnreachableBlocks: async () => 0,
+      noteDiscardedStage: async () => {},
+      withOpRollback: async (fn) => {
+        savepointEntered = true
+        return fn()
+      },
+      freezeWithRoom: async () => {
+        throw new Error("unexpected freeze")
+      },
+      settleRoom: async () => {},
+      settleFault: async () => {
+        if (faulted && !faultSettled) {
+          faultSettled = true
+          events.push("settle-fault")
+        }
+      },
+    }
+
+    await expect(
+      runDiskfsPublicOp(fakeCommitHost, { durable: false }, async () => {
+        opStarted = true
+        throw new VfsErrnoError(Errno.EEXIST, "stale unrolled-back entry")
+      }),
+    ).rejects.toMatchObject({ errno: Errno.EIO })
+
+    expect(opStarted).toBe(false)
+    expect(savepointEntered).toBe(false)
+    expect(faultSettled).toBe(true)
+    expect(events).toEqual([
+      "admit-writable-ok",
+      "fault-latched-at-handoff",
+      "settle-fault",
+      "pre-savepoint-writable-threw",
+    ])
   })
 })

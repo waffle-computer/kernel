@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
+import { PRESSURE_WAIT_BLOCKS } from "../vfs/diskfs/commit/write-pressure.js"
 import { Errno } from "../vfs/errno.js"
 import type { PublicRootedHandle } from "../vfs/public/handles.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import type { WatchBatch } from "../vfs/types.js"
+import { BLOCK_SIZE, type WatchBatch } from "../vfs/types.js"
 import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"
 import { writeWholeFile } from "../vfs/worker/host-file-io.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { drain, enc, mounted, observe } from "./fixtures/diskfs-publication.js"
+
+const PRESSURE_FILL = new Uint8Array(PRESSURE_WAIT_BLOCKS * BLOCK_SIZE).fill(0x33)
 
 const dec = new TextDecoder()
 
@@ -174,46 +177,101 @@ test("host write follows a final symlink retargeted during yield", async () => {
   }
 })
 
-test("host write fails EXDEV and writes nothing when tmpfs is mounted at /out during yield", async () => {
+test("visible host write and conditional replace proceed alongside a held sync below pressure", async () => {
   await using volume = await mounted()
-  const { engine, driver } = volume
+  const { engine } = volume
   await seedDir(volume, "out")
   await seedFile(volume, "/out/file", "before")
-  const tmpfs = new TmpfsDriver({ rootMode: 0o777 })
-  let stageAborts = 0
-  const origAbort = driver.abortFileStage.bind(driver)
-  driver.abortFileStage = (stage) => {
-    stageAborts++
-    return origAbort(stage)
-  }
 
   const held = await holdSync(volume)
-  let mountId: string | undefined
   try {
-    const write = observe(hostWrite(volume, "/out/file", "after", { durable: false }))
+    const overwrite = observe(hostWrite(volume, "/out/file", "middle", { durable: false }))
     await drain()
-    expect(write.done()).toBe(false)
+    expect(overwrite.done()).toBe(true)
+    expect((await overwrite.work).durable).toBe(false)
+    expect(await readText(volume, "out/file")).toBe("middle")
 
-    mountId = (await engine.mount({ at: "/out", driver: tmpfs })).id
-
-    await held.release()
-    await expect(write.work).rejects.toMatchObject({ errno: Errno.EXDEV })
-    expect(stageAborts).toBe(1)
-    expect(
-      await tmpfs.lookup(
-        { uid: 0, gid: 0, groups: [], contextKey: 0, umask: 0 },
-        tmpfs.rootInode,
-        enc.encode("file"),
+    const conditional = observe(
+      replaceWholeFileIfMatches(
+        engine,
+        "/out/file",
+        enc.encode("final"),
+        false,
+        enc.encode("middle"),
+        undefined,
+        undefined,
       ),
-    ).toBeUndefined()
-    await engine.unmount(mountId)
-    mountId = undefined
-    expect(await readText(volume, "out/file")).toBe("before")
+    )
+    await drain()
+    expect(conditional.done()).toBe(true)
+    expect((await conditional.work).durable).toBe(false)
+    expect(await readText(volume, "out/file")).toBe("final")
+    await held.release()
   } finally {
-    if (mountId) await engine.unmount(mountId).catch(() => {})
     volume.disk.resume()
   }
 })
+
+test.each([
+  { label: "durable", durable: true },
+  { label: "visible at pressure limit", durable: false },
+])(
+  "host write fails EXDEV and writes nothing when tmpfs is mounted at /out during yield ($label)",
+  async ({ durable }) => {
+    await using volume = await mounted()
+    const { engine, driver } = volume
+    await seedDir(volume, "out")
+    await seedFile(volume, "/out/file", "before")
+    const tmpfs = new TmpfsDriver({ rootMode: 0o777 })
+    let stageAborts = 0
+    const origAbort = driver.abortFileStage.bind(driver)
+    driver.abortFileStage = (stage) => {
+      stageAborts++
+      return origAbort(stage)
+    }
+
+    const held = await holdSync(volume)
+    const stopPressure = durable ? undefined : engine.onDriverChange(() => {})
+    if (!durable) {
+      const filler = await engine.openPath("/pressure-fill", {
+        access: "write",
+        create: true,
+        truncate: true,
+      })
+      try {
+        await filler.write(PRESSURE_FILL, { offset: 0n })
+      } finally {
+        await filler.close()
+      }
+    }
+    let mountId: string | undefined
+    try {
+      const write = observe(hostWrite(volume, "/out/file", "after", { durable }))
+      await drain()
+      expect(write.done()).toBe(false)
+
+      mountId = (await engine.mount({ at: "/out", driver: tmpfs })).id
+
+      await held.release()
+      await expect(write.work).rejects.toMatchObject({ errno: Errno.EXDEV })
+      expect(stageAborts).toBe(1)
+      expect(
+        await tmpfs.lookup(
+          { uid: 0, gid: 0, groups: [], contextKey: 0, umask: 0 },
+          tmpfs.rootInode,
+          enc.encode("file"),
+        ),
+      ).toBeUndefined()
+      await engine.unmount(mountId)
+      mountId = undefined
+      expect(await readText(volume, "out/file")).toBe("before")
+    } finally {
+      stopPressure?.()
+      if (mountId) await engine.unmount(mountId).catch(() => {})
+      volume.disk.resume()
+    }
+  },
+)
 
 test("host write fails EROFS and aborts stage when a read-only mount covers /out during yield", async () => {
   await using volume = await mounted()

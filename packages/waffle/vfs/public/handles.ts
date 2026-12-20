@@ -2,6 +2,8 @@ import { openExternalRevisionReader, readExternalLinkedFile } from "./external-l
 import { createPendingFile, pendingPath } from "./pending.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { encodeBytePath } from "../bytes.js"
+import type { PublishedDiskfsOp } from "../diskfs/commit/public-commit.js"
+import { publishedWritePressure } from "../diskfs/commit/write-pressure.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import type { DiskfsPublicOpResult, SealedExternalLinkRef } from "../diskfs/public-ops.js"
 import type { FileStageHandle } from "../diskfs/stages.js"
@@ -90,7 +92,7 @@ async function fillFromStage(
       state.diskfsHandle,
       ctx.parent.ino,
       ctx.leaf,
-      { fill, durable, turn: ctx.turn },
+      { fill, durable, turn: ctx.turn, waitAtPressure: !durable && ctx.hasWritePressure() },
     )
   }
   if (!(ctx.driver instanceof TmpfsDriver)) throw new VfsErrnoError(Errno.ENOTSUP)
@@ -534,6 +536,7 @@ export class PublicRootedHandle implements RootedFilesystem {
           updated.mutationSeq,
           ctx.parent.ino,
           ctx.leaf,
+          "writeWatermark" in updated ? publishedWritePressure(updated) : undefined,
         )
       },
     )
@@ -792,6 +795,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               opId: options.operation,
               turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
+              waitAtPressure: ctx.hasWritePressure(),
             },
           )
           stageState.state = StageState.CONSUMED
@@ -900,6 +904,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               opId: options.operation,
               turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
+              waitAtPressure: ctx.hasWritePressure(),
             },
           )
           stageState.state = StageState.CONSUMED
@@ -988,6 +993,7 @@ export class PublicRootedHandle implements RootedFilesystem {
               opId: options.operation,
               turn: ctx.turn,
               durable: options.durability === Durability.DURABLE,
+              waitAtPressure: ctx.hasWritePressure(),
             },
           )
           return this.projectPublication(
@@ -1103,6 +1109,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         opId: options.operation,
         turn: ctx.turn,
         durable: options.durability === Durability.DURABLE,
+        waitAtPressure: ctx.hasWritePressure(),
         ...(sealed.externalLinks.size > 0 ? { externalLinks: sealed.externalLinks } : {}),
       })
       sealed.state = StageState.CONSUMED
@@ -1285,7 +1292,7 @@ export class PublicRootedHandle implements RootedFilesystem {
   private async projectPublication<D extends Durability>(
     ctx: RootedPublishContext,
     options: { readonly operation: OperationId; readonly durability: D },
-    applied: DiskfsPublicOpResult & { readonly receipt: CommitReceipt },
+    applied: PublishedDiskfsOp<DiskfsPublicOpResult>,
     kind: WatchChange["kind"],
     entryKind: NodeKind,
   ): Promise<Publication<D>> {
@@ -1298,6 +1305,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         applied.mutationSeq,
         ctx.parent.ino,
         ctx.leaf,
+        publishedWritePressure(applied),
       )
     }
     return this.buildPublication(

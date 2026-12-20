@@ -962,7 +962,9 @@ export class VfsEngine {
       resolveExisting: (rawPath, policy, parsed) => this.resolveExisting(rawPath, policy, parsed),
       resolveParentAndLeaf: (rawPath, policy) => this.resolveParentAndLeaf(rawPath, policy),
       runSerializedMutation: (fn) => this.runSerializedMutation(fn),
-      emitMutationAndInvalidate: (event) => this.emitMutationAndInvalidate(event),
+      hasWritePressure: () => this.changes.hasDriverChangeListeners,
+      emitMutationAndInvalidate: (event, writePressure) =>
+        this.emitMutationAndInvalidate(event, writePressure),
       emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
     }
   }

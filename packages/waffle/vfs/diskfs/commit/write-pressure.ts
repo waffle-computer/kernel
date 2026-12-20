@@ -1,3 +1,4 @@
+import type { AcceptedWritePressure } from "../../shared/engine-sync.js"
 import {
   MutationKind,
   type AppliedMutation,
@@ -16,6 +17,9 @@ export const PRESSURE_SAVE_BLOCKS = 1_024
 
 /** Resident unfrozen blocks (8 MiB) at which the next ordinary write joins a running barrier. */
 export const PRESSURE_WAIT_BLOCKS = 2_048
+
+/** Discarded stage pages (1 MiB) that trigger pin-aware in-memory unreachable-block reclamation. */
+export const STAGE_RECLAIM_THRESHOLD_BLOCKS = 256
 
 const AcceptedStepKind = {
   SKIP: "skip",
@@ -49,6 +53,55 @@ export function shouldWaitForPressureBarrier(
   if (tx.kind !== MutationKind.WRITE || !tx.waitAtPressure) return false
   if (barrier === undefined) return false
   return unfrozenBlocks >= PRESSURE_WAIT_BLOCKS
+}
+
+/**
+ * Whether an incoming visible DiskFS publication should settle a running barrier before applying,
+ * sharing the 8 MiB threshold with ordinary buffered writes.
+ */
+export function shouldWaitForPublicPressure(
+  waitAtPressure: boolean,
+  unfrozenBlocks: number,
+): boolean {
+  return waitAtPressure && unfrozenBlocks >= PRESSURE_WAIT_BLOCKS
+}
+
+function shouldReclaimDiscardedStages(
+  discardedStageBlocks: number,
+  unfrozenBlocks: number,
+): boolean {
+  if (discardedStageBlocks <= 0) return false
+  return (
+    discardedStageBlocks >= STAGE_RECLAIM_THRESHOLD_BLOCKS || unfrozenBlocks >= PRESSURE_SAVE_BLOCKS
+  )
+}
+
+/** Tracks discarded stage pages since the last reclamation, freeze, or rollback. */
+export class DiscardedStageTracker {
+  private blocks = 0
+
+  reset(): void {
+    this.blocks = 0
+  }
+
+  async noteDiscarded(
+    discardedBlocks: number,
+    unfrozenBlocks: number,
+    reclaim: () => Promise<number>,
+  ): Promise<void> {
+    this.blocks += discardedBlocks
+    if (!shouldReclaimDiscardedStages(this.blocks, unfrozenBlocks)) return
+    await reclaim()
+  }
+}
+
+/** Extract an accepted write-pressure sample from a visible DiskFS publication result. */
+export function publishedWritePressure(published: {
+  readonly writeWatermark?: Promise<CommitReceipt>
+  readonly unfrozenBlocks?: number
+}): AcceptedWritePressure | undefined {
+  if (!published.writeWatermark || published.unfrozenBlocks === undefined) return undefined
+  return { epoch: published.writeWatermark, unfrozenBlocks: published.unfrozenBlocks }
 }
 
 /**

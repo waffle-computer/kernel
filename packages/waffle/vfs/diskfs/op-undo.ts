@@ -93,6 +93,7 @@ export async function runWithOpRollback<S, T>(
   host: DiskfsOpRollbackHost<S>,
   fn: () => Promise<T>,
   mayFree = true,
+  beforeCommit?: () => void,
 ): Promise<T> {
   const saved = host.captureState()
   host.allocator.beginSavepoint()
@@ -104,6 +105,7 @@ export async function runWithOpRollback<S, T>(
   let published = false
   try {
     const result = await fn()
+    beforeCommit?.()
     host.allocator.commitSavepoint()
     mergeNestedUndo(prevUndo, undo)
     published = outermost
