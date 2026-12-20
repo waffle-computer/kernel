@@ -329,18 +329,21 @@ interface BoundedPool {
   cleanupError?: CommandCleanupError
 }
 
+function recordPoolFailure(pool: BoundedPool, error: unknown): void {
+  if (error instanceof CommandCleanupError) pool.cleanupError ??= error
+  if (pool.failed) return
+  pool.failed = true
+  pool.firstError = error
+  pool.abortSiblings(error)
+}
+
 async function runPoolWorker(pool: BoundedPool): Promise<void> {
   while (!pool.failed && !pool.signal.aborted && pool.next < pool.tasks.length) {
     const task = pool.tasks[pool.next++]!
     try {
       await task(pool.signal)
     } catch (error) {
-      if (error instanceof CommandCleanupError) pool.cleanupError ??= error
-      if (!pool.failed) {
-        pool.failed = true
-        pool.firstError = error
-        pool.abortSiblings(error)
-      }
+      recordPoolFailure(pool, error)
       throw error
     }
   }

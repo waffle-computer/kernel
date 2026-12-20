@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { OWNED_CLEANUP_MS, startOwned } from "../scripts/owned-command.ts"
+import { CommandCleanupError, OWNED_CLEANUP_MS, startOwned } from "../scripts/owned-command.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 const harnessPath = resolve(import.meta.dir, "../tooling/quality-probes/harness.ts")
@@ -39,10 +39,17 @@ const inlinePidAlive = [
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "waffle-probe-parallel-"))
+  let retain = false
   try {
     await run(dir)
+  } catch (error) {
+    if (error instanceof CommandCleanupError) {
+      retain = true
+      console.error(`Cleanup did not finish; retained temp dir: ${dir}`)
+    }
+    throw error
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    if (!retain) rmSync(dir, { recursive: true, force: true })
   }
 }
 
@@ -50,10 +57,41 @@ const GrandchildMode = {
   inherit: "inherit",
   ignoreTerm: "ignore-term",
   scrubbedEnv: "scrubbed-env",
+  detachedInherit: "detached-inherit",
 } as const
 type GrandchildMode = (typeof GrandchildMode)[keyof typeof GrandchildMode]
 
 const sleepBin = Bun.which("sleep") ?? "/usr/bin/sleep"
+
+function grandchildSpawnSource(mode: GrandchildMode, termHandler: string): string {
+  if (mode === GrandchildMode.scrubbedEnv) {
+    return [
+      `const child = Bun.spawn([${JSON.stringify(sleepBin)}, "60"], {`,
+      '  env: { LANG: "C" },',
+      '  stdin: "ignore",',
+      '  stdout: "ignore",',
+      '  stderr: "ignore",',
+      "});",
+    ].join("\n")
+  }
+  if (mode === GrandchildMode.detachedInherit) {
+    return [
+      `const child = Bun.spawn([${JSON.stringify(sleepBin)}, "30"], {`,
+      "  detached: true,",
+      '  stdin: "ignore",',
+      '  stdout: "ignore",',
+      '  stderr: "ignore",',
+      "});",
+    ].join("\n")
+  }
+  return [
+    `const child = Bun.spawn([process.execPath, "-e", ${JSON.stringify(`${termHandler} setInterval(() => {}, 1000);`)}], {`,
+    '  stdin: "ignore",',
+    '  stdout: "ignore",',
+    '  stderr: "ignore",',
+    "});",
+  ].join("\n")
+}
 
 function writeSlowSibling(
   scriptPath: string,
@@ -63,23 +101,7 @@ function writeSlowSibling(
 ): void {
   const ignoreTerm = mode === GrandchildMode.ignoreTerm
   const termHandler = ignoreTerm ? 'process.on("SIGTERM", () => {});' : ""
-  const spawnChild =
-    mode === GrandchildMode.scrubbedEnv
-      ? [
-          `const child = Bun.spawn([${JSON.stringify(sleepBin)}, "60"], {`,
-          '  env: { LANG: "C" },',
-          '  stdin: "ignore",',
-          '  stdout: "ignore",',
-          '  stderr: "ignore",',
-          "});",
-        ].join("\n")
-      : [
-          `const child = Bun.spawn([process.execPath, "-e", ${JSON.stringify(`${termHandler} setInterval(() => {}, 1000);`)}], {`,
-          '  stdin: "ignore",',
-          '  stdout: "ignore",',
-          '  stderr: "ignore",',
-          "});",
-        ].join("\n")
+  const spawnChild = grandchildSpawnSource(mode, termHandler)
   writeFileSync(
     scriptPath,
     [
@@ -174,6 +196,18 @@ linuxTest(
 linuxTest(
   "a fast diagnostic mismatch under an outer owner drains and retires a scrubbed-env grandchild before cleanup",
   () => runMismatchCase(true, GrandchildMode.scrubbedEnv),
+  testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
+)
+
+linuxTest(
+  "a fast diagnostic mismatch drains and retires a detached inherited-env grandchild before cleanup",
+  () => runMismatchCase(false, GrandchildMode.detachedInherit),
+  testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
+)
+
+linuxTest(
+  "a fast diagnostic mismatch under an outer owner drains and retires a detached inherited-env grandchild before cleanup",
+  () => runMismatchCase(true, GrandchildMode.detachedInherit),
   testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
 )
 

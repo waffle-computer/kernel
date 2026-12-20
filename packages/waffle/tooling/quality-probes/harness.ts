@@ -1,7 +1,7 @@
 // The probe runner: interrupt handling, gate subprocesses and outcome assertions shared by every
 // probe family.
 import { join } from "node:path"
-import { CommandCleanupError, retireCommandGroup, within } from "../../scripts/owned-command.ts"
+import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 import { checkOwners, createOwnersSession, type CheckOwnersOptions } from "../owners/check.ts"
 
 /** The `packages/waffle` directory every gate runs in. */
@@ -14,8 +14,6 @@ const GATE_TIMEOUT_MS = 120_000
 // Shorter than `owned-command.ts`'s 2s TERM grace so a nested probe escalates to SIGKILL and
 // retires its detached child group before an outer owner's SIGKILL can terminate the probe runner.
 const GATE_TERM_GRACE_MS = 1_000
-const GATE_RETIRE_MS = 5_000
-const GATE_DRAIN_MS = 1_000
 const stopped = new AbortController()
 
 /** Aborts the running gate and fails the next probe step. */
@@ -24,70 +22,6 @@ export const stopProbes = () => stopped.abort()
 export function checkStopped(signal?: AbortSignal): void {
   if (stopped.signal.aborted) throw new Error("Quality probes interrupted")
   signal?.throwIfAborted()
-}
-
-type PipeRead = { readonly text: string } | { readonly error: unknown }
-
-function readPipeStream(stream: ReadableStream<Uint8Array>): Promise<PipeRead> {
-  return new Response(stream).text().then(
-    (text) => ({ text }),
-    (error: unknown) => ({ error }),
-  )
-}
-
-function unwrapPipeRead(result: PipeRead): string {
-  if ("error" in result) throw result.error
-  return result.text
-}
-
-function signalGateGroup(pid: number, sig: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, sig)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ESRCH") return
-    if (process.platform === "darwin" && code === "EPERM") return
-    throw error
-  }
-}
-
-async function awaitDetachedGate(
-  child: Bun.Subprocess,
-  combinedSignal: AbortSignal,
-): Promise<{ readonly exitCode: number; readonly timedOut: boolean }> {
-  const lost = Promise.withResolvers<undefined>()
-  let stoppedGate = false
-  let timedOut = false
-  let finished = false
-  let escalation: ReturnType<typeof setTimeout> | undefined
-  const stop = () => {
-    if (stoppedGate || finished) return
-    stoppedGate = true
-    signalGateGroup(child.pid, "SIGTERM")
-    escalation = setTimeout(() => {
-      signalGateGroup(child.pid, "SIGKILL")
-      escalation = setTimeout(lost.resolve, GATE_RETIRE_MS, undefined)
-    }, GATE_TERM_GRACE_MS)
-  }
-  const timeout = setTimeout(() => {
-    if (stoppedGate || finished) return
-    timedOut = true
-    stop()
-  }, GATE_TIMEOUT_MS)
-  combinedSignal.addEventListener("abort", stop, { once: true })
-  if (combinedSignal.aborted) stop()
-  const exitCode = await Promise.race([child.exited, lost.promise])
-  finished = true
-  clearTimeout(timeout)
-  clearTimeout(escalation)
-  combinedSignal.removeEventListener("abort", stop)
-  if (exitCode === undefined) {
-    signalGateGroup(child.pid, "SIGKILL")
-    throw new CommandCleanupError(
-      `quality probe gate ${child.pid} outlived SIGKILL; retain probe workspace`,
-    )
-  }
-  return { exitCode, timedOut }
 }
 
 export async function runGate(
@@ -99,29 +33,21 @@ export async function runGate(
   const childEnv: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1", ...env }
   delete childEnv.STANDARDS_REPORT_DIR
   const combinedSignal = signal ? AbortSignal.any([stopped.signal, signal]) : stopped.signal
-  // Spawn each gate in its own detached process group so retirement reaches every descendant in
-  // the group (including scrubbed-env children) even when this probe runs under an outer owner.
-  const child = Bun.spawn([process.execPath, "run"].concat(args), {
+  // Spawn each gate in its own process group while chaining the per-gate WAFFLE_OWNED_COMMAND
+  // token so both scrubbed-env same-group grandchildren and detached inherited-env grandchildren
+  // are retired before probe cleanup runs.
+  const ran = await startOwned([process.execPath, "run"].concat(args), {
     cwd: root,
-    detached: true,
     env: childEnv,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const stdout = readPipeStream(child.stdout)
-  const stderr = readPipeStream(child.stderr)
-  const { exitCode, timedOut } = await awaitDetachedGate(child, combinedSignal)
-  await retireCommandGroup(child.pid)
-  const output = await within(Promise.all([stdout, stderr]), GATE_DRAIN_MS)
-  if (!output) {
-    throw new CommandCleanupError(
-      `quality probe gate ${child.pid} retired, but a process outside it still holds its output`,
-    )
-  }
+    output: "pipe",
+    signal: combinedSignal,
+    timeoutMs: GATE_TIMEOUT_MS,
+    isolatedGroup: true,
+    termGraceMs: GATE_TERM_GRACE_MS,
+  }).result
   checkStopped(signal)
-  if (timedOut) throw new Error(`${args.join(" ")} timed out after ${GATE_TIMEOUT_MS} ms`)
-  return { exit: exitCode, output: unwrapPipeRead(output[0]) + unwrapPipeRead(output[1]) }
+  if (ran.timedOut) throw new Error(`${args.join(" ")} timed out after ${GATE_TIMEOUT_MS} ms`)
+  return { exit: ran.exitCode, output: ran.stdout + ran.stderr }
 }
 
 type ProbeTask<T> = (signal: AbortSignal) => Promise<T>

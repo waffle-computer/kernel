@@ -45,10 +45,17 @@ function sampleRecipe(extraPrograms: readonly string[] = programs): PthreadCache
 
 async function withTempDir(run: (dir: string) => Promise<void> | void): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "waffle-pthread-cache-"))
+  let retain = false
   try {
     await run(dir)
+  } catch (error) {
+    if (error instanceof CommandCleanupError) {
+      retain = true
+      console.error(`Cleanup did not finish; retained temp dir: ${dir}`)
+    }
+    throw error
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    if (!retain) rmSync(dir, { recursive: true, force: true })
   }
 }
 
@@ -363,6 +370,66 @@ test(
   testCap(2, CHILD_LIMIT_MS),
 )
 
+test("withTempDir preserves scratch on CommandCleanupError and removes it on ordinary failures", async () => {
+  let retainedDir = ""
+  const cleanupError = new CommandCleanupError("unretired cache test process")
+  await expect(
+    withTempDir((dir) => {
+      retainedDir = dir
+      writeFileSync(join(dir, "marker.txt"), "keep")
+      throw cleanupError
+    }),
+  ).rejects.toBe(cleanupError)
+  expect(existsSync(retainedDir)).toBe(true)
+  expect(readFileSync(join(retainedDir, "marker.txt"), "utf8")).toBe("keep")
+  rmSync(retainedDir, { recursive: true, force: true })
+
+  let removedDir = ""
+  await expect(
+    withTempDir((dir) => {
+      removedDir = dir
+      writeFileSync(join(dir, "marker.txt"), "delete")
+      throw new Error("ordinary early failure")
+    }),
+  ).rejects.toThrow("ordinary early failure")
+  expect(existsSync(removedDir)).toBe(false)
+})
+
+interface SamePathBuildState {
+  readonly rootDir: string
+  readonly cacheRoot: string
+  readonly fixtureDir: string
+  compiles: number
+  verifications: number
+}
+
+async function runSamePathBuild(
+  state: SamePathBuildState,
+  tag: string,
+  overrides: Record<string, unknown> = {},
+) {
+  const scratchDir = mkdtempSync(join(state.rootDir, "scratch-"))
+  const key = computePthreadCacheKey(sampleKeyOptions(state.fixtureDir, overrides))
+  let observedWasm = ""
+  const result = await prepareCachedArtifacts({
+    scratchDir,
+    cacheRoot: state.cacheRoot,
+    cacheKey: key,
+    programs,
+    signal: new AbortController().signal,
+    compile: async (outputDir) => {
+      state.compiles += 1
+      writeSampleBinaries(outputDir, tag)
+    },
+    verify: async (binaryDir) => {
+      state.verifications += 1
+      observedWasm = readFileSync(join(binaryDir, "alpha.wasm"), "utf8")
+    },
+  })
+  rmSync(scratchDir, { recursive: true, force: true })
+  return { ...result, key, observedWasm }
+}
+
 test("same-path cache reuse hits on identical inputs and rebuilds when any input changes", async () => {
   await withTempDir(async (dir) => {
     const cacheRoot = join(dir, "shared-cache")
@@ -373,54 +440,37 @@ test("same-path cache reuse hits on identical inputs and rebuilds when any input
     writeFileSync(cSource, "int main(void) { return 0; }\n")
     writeFileSync(vendorHeader, "#define PASS 0\n")
 
-    let compiles = 0
-    let verifications = 0
-    const runBuild = async (tag: string, overrides: Record<string, unknown> = {}) => {
-      const scratchDir = mkdtempSync(join(dir, "scratch-"))
-      const key = computePthreadCacheKey(sampleKeyOptions(fixtureDir, overrides))
-      let observedWasm = ""
-      const result = await prepareCachedArtifacts({
-        scratchDir,
-        cacheRoot,
-        cacheKey: key,
-        programs,
-        signal: new AbortController().signal,
-        compile: async (outputDir) => {
-          compiles += 1
-          writeSampleBinaries(outputDir, tag)
-        },
-        verify: async (binaryDir) => {
-          verifications += 1
-          observedWasm = readFileSync(join(binaryDir, "alpha.wasm"), "utf8")
-        },
-      })
-      rmSync(scratchDir, { recursive: true, force: true })
-      return { ...result, key, observedWasm }
+    const state: SamePathBuildState = {
+      rootDir: dir,
+      cacheRoot,
+      fixtureDir,
+      compiles: 0,
+      verifications: 0,
     }
 
     // 1. Cold build populates cache entry for key1.
-    const first = await runBuild("rev1")
+    const first = await runSamePathBuild(state, "rev1")
     expect(first.hit).toBe(false)
     expect(first.observedWasm).toBe("wasm-alpha-rev1")
-    expect(compiles).toBe(1)
-    expect(verifications).toBe(1)
+    expect(state.compiles).toBe(1)
+    expect(state.verifications).toBe(1)
 
     // 2. Identical inputs at the same cache path hit without recompiling, while still verifying.
-    const second = await runBuild("should-not-compile")
+    const second = await runSamePathBuild(state, "should-not-compile")
     expect(second.hit).toBe(true)
     expect(second.key).toBe(first.key)
     expect(second.observedWasm).toBe("wasm-alpha-rev1")
-    expect(compiles).toBe(1)
-    expect(verifications).toBe(2)
+    expect(state.compiles).toBe(1)
+    expect(state.verifications).toBe(2)
 
     // 3. Editing a C fixture at the same cache path invalidates the key and forces a rebuild.
     writeFileSync(cSource, "int main(void) { return 1; }\n")
-    const afterEdit = await runBuild("rev2")
+    const afterEdit = await runSamePathBuild(state, "rev2")
     expect(afterEdit.hit).toBe(false)
     expect(afterEdit.key).not.toBe(first.key)
     expect(afterEdit.observedWasm).toBe("wasm-alpha-rev2")
-    expect(compiles).toBe(2)
-    expect(verifications).toBe(3)
+    expect(state.compiles).toBe(2)
+    expect(state.verifications).toBe(3)
     // Prior immutable entry stays intact for any concurrent reader on the old key.
     expect(existsSync(cacheEntryDir(cacheRoot, first.key))).toBe(true)
 
@@ -449,12 +499,12 @@ test("same-path cache reuse hits on identical inputs and rebuilds when any input
     expect(cacheEntryReady(latestEntry, afterEdit.key, programs)).toBe(false)
     // Restore header so the build targets the tampered key and must rebuild instead of reusing it.
     writeFileSync(vendorHeader, "#define PASS 0\n")
-    const afterTamper = await runBuild("rev3")
+    const afterTamper = await runSamePathBuild(state, "rev3")
     expect(afterTamper.hit).toBe(false)
     expect(afterTamper.key).toBe(afterEdit.key)
     expect(afterTamper.observedWasm).toBe("wasm-alpha-rev3")
-    expect(compiles).toBe(3)
-    expect(verifications).toBe(4)
+    expect(state.compiles).toBe(3)
+    expect(state.verifications).toBe(4)
     expect(readFileSync(join(latestEntry, "alpha.wasm"), "utf8")).toBe("tampered")
     expect(readdirSync(cacheRoot).filter((entry) => entry.startsWith(".staging-"))).toEqual([])
   })

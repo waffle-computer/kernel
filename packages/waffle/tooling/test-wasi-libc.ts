@@ -116,17 +116,21 @@ interface BoundedState {
   triggerError?: unknown
 }
 
+function recordBoundedFailure(state: BoundedState, error: unknown): void {
+  if (!state.failed) {
+    state.failed = true
+    state.triggerError = error
+  }
+  state.onFailure?.(error)
+}
+
 async function runBoundedWorker(state: BoundedState): Promise<void> {
   while (!state.failed && !state.signal.aborted && state.next < state.tasks.length) {
     const task = state.tasks[state.next++]!
     try {
       await task()
     } catch (error) {
-      if (!state.failed) {
-        state.failed = true
-        state.triggerError = error
-      }
-      state.onFailure?.(error)
+      recordBoundedFailure(state, error)
       throw error
     }
   }
