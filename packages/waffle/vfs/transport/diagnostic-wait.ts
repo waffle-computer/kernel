@@ -5,6 +5,7 @@ import {
   atomicsCompareExchange,
   atomicsLoad,
   atomicsWait,
+  isInstance,
 } from "../../proc/intrinsics/core.js"
 import { typedArrayByteLength } from "../../proc/intrinsics/host.js"
 import { Errno } from "../errno.js"
@@ -53,7 +54,7 @@ export function runDiagnosticLaneSync<T>(
     waitAttach()
     return run(inc)
   } catch (error) {
-    if (error instanceof VfsOwnerLostError) budget.quarantine("diagnostic attachment lost")
+    if (isInstance(error, VfsOwnerLostError)) budget.quarantine("diagnostic attachment lost")
     throw error
   } finally {
     if (acquired) release()

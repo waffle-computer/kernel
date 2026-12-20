@@ -66,8 +66,8 @@ export { wasiErrnoFromError as mapErrno }
  */
 export function isLaneCloseError(error: unknown): boolean {
   return (
-    (error instanceof VfsErrnoError && error.errno === Errno.EBADF) ||
-    error instanceof VfsOwnerLostError
+    (isInstance(error, VfsErrnoError) && error.errno === Errno.EBADF) ||
+    isInstance(error, VfsOwnerLostError)
   )
 }
 

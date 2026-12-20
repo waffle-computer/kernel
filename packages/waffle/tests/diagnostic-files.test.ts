@@ -8,6 +8,10 @@ import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { LANE_PAYLOAD_BYTES } from "../vfs/transport/lane-layout.js"
 import { drainWithin } from "../browser/diagnostic.js"
 import { DiagnosticDeadline } from "../core/control/diagnostic.js"
+import { ProcessErrno, ProcessError } from "../proc/types.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
+import { runDiagnosticLaneSync } from "../vfs/transport/diagnostic-wait.js"
+import { isLaneCloseError } from "../vfs/wasi/adapter-helpers.js"
 
 class Writes extends TmpfsDriver {
   attempts = 0
@@ -149,4 +153,102 @@ test("only the proven suffix is retried, even on a late EAGAIN", () => {
     ),
   ).toThrow("3 confirmed, 5 unconfirmed, 5 never submitted")
   expect(offered).toEqual([13, 10])
+})
+
+test("poisoned Error[Symbol.hasInstance] and String cannot bypass diagnostic quarantine or classification", () => {
+  const originalString = globalThis.String
+  const restore = () => {
+    Reflect.deleteProperty(Error, Symbol.hasInstance)
+    globalThis.String = originalString
+  }
+  const capture = (fn: () => unknown): unknown => {
+    try {
+      fn()
+      return undefined
+    } catch (error) {
+      return error
+    }
+  }
+  let lostThrown: unknown
+  let processThrown: unknown
+  let valueThrown: unknown
+  let errnoThrown: unknown
+  let closeLost = false
+  let closeEbadf = false
+  let closeEio = true
+  const lostBudget = new DiagnosticDeadline(() => true)
+  const errnoBudget = new DiagnosticDeadline(() => true)
+  try {
+    Object.defineProperty(Error, Symbol.hasInstance, {
+      configurable: true,
+      value: () => false,
+    })
+    globalThis.String = (() => {
+      throw new Error("global String should not be called")
+    }) as unknown as StringConstructor
+
+    lostThrown = capture(() =>
+      runDiagnosticLaneSync(
+        lostBudget,
+        () => 1,
+        () => {},
+        () => {
+          throw new VfsOwnerLostError("lost")
+        },
+        () => {},
+      ),
+    )
+    processThrown = capture(() =>
+      drainWithin(
+        new Uint8Array(4),
+        () => {
+          throw new ProcessError(ProcessErrno.BADF, "bad descriptor")
+        },
+        new DiagnosticDeadline(() => true),
+      ),
+    )
+    valueThrown = capture(() =>
+      drainWithin(
+        new Uint8Array(4),
+        () => {
+          throw 42
+        },
+        new DiagnosticDeadline(() => true),
+      ),
+    )
+    closeLost = isLaneCloseError(new VfsOwnerLostError("lost"))
+    closeEbadf = isLaneCloseError(new VfsErrnoError(Errno.EBADF, "closed"))
+
+    Object.defineProperty(Error, Symbol.hasInstance, {
+      configurable: true,
+      value: () => true,
+    })
+    errnoThrown = capture(() =>
+      runDiagnosticLaneSync(
+        errnoBudget,
+        () => 1,
+        () => {},
+        () => {
+          throw new VfsErrnoError(Errno.EBADF, "closed")
+        },
+        () => {},
+      ),
+    )
+    closeEio = isLaneCloseError(new VfsErrnoError(Errno.EIO, "io"))
+  } finally {
+    restore()
+  }
+  expect(lostThrown).toBeInstanceOf(ProcessError)
+  expect((lostThrown as ProcessError).message).toBe("diagnostic attachment lost")
+  expect(lostBudget.unresolved).toBe(lostThrown as ProcessError)
+  expect(processThrown).toBeInstanceOf(ProcessError)
+  expect((processThrown as ProcessError).errno).toBe(ProcessErrno.BADF)
+  expect((processThrown as ProcessError).message).toContain("bad descriptor")
+  expect(valueThrown).toBeInstanceOf(ProcessError)
+  expect((valueThrown as ProcessError).message).toContain("diagnostic write threw (42)")
+  expect(closeLost).toBe(true)
+  expect(closeEbadf).toBe(true)
+  expect(errnoThrown).toBeInstanceOf(VfsErrnoError)
+  expect(errnoBudget.unresolved).toBeUndefined()
+  expect(closeEio).toBe(false)
 })

@@ -1,8 +1,11 @@
 import { DiagnosticDeadline } from "../core/control/diagnostic.js"
 import {
+  ErrorConstructor,
+  isInstance,
   numberIsInteger,
   PromiseConstructor,
   scheduleTimeout,
+  StringConstructor,
   typedArrayLength,
   typedArraySubarray,
 } from "../proc/intrinsics.ts"
@@ -40,10 +43,10 @@ export function drainWithin(
       deadline.checkProgress()
       return write(typedArraySubarray(bytes, offset))
     } catch (error) {
-      if (error instanceof ProcessError) return fail(error.errno, error.message)
+      if (isInstance(error, ProcessError)) return fail(error.errno, error.message)
       return fail(
         ProcessErrno.IO,
-        `diagnostic write threw (${error instanceof Error ? error.message : String(error)})`,
+        `diagnostic write threw (${isInstance(error, ErrorConstructor) ? error.message : StringConstructor(error)})`,
       )
     }
   }

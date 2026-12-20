@@ -15,6 +15,7 @@ import {
   atomicsCompareExchange,
   atomicsLoad,
   atomicsStore,
+  isInstance,
   workerWrites,
 } from "../../proc/intrinsics/core.js"
 import {
@@ -233,7 +234,7 @@ export class VfsGuestClient {
     try {
       this.waitForAttachSync()
     } catch (error) {
-      if (error instanceof VfsOwnerLostError)
+      if (isInstance(error, VfsOwnerLostError))
         this.finishing!.quarantine("diagnostic attachment lost")
       throw error
     }
