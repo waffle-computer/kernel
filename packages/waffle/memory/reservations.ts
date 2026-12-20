@@ -1071,12 +1071,7 @@ export class SharedMemoryLedger {
         closed = true
         holder.unproven = true
         holder.state = ChargeState.Debt
-        if (stateHolder) {
-          stateHolder.unproven = true
-          stateHolder.exposed = true
-          stateHolder.deferred = false
-          stateHolder.state = ChargeState.Debt
-        }
+        if (stateHolder) stateHolder.deferred = false
       },
     }
   }

@@ -81,15 +81,14 @@ export class TerminalOutputs {
 
   /** Open a reader and track its Worker as a deferred mapper of the budget's 4-byte order word. */
   openTracked(rootPid: number): TrackedTerminalOutput {
-    const budget = this.#ensureBudget(rootPid)
     let reader: TerminalOutputReader
     try {
-      reader = budget.open()
+      reader = this.open(rootPid)
     } catch (error) {
       this.#pruneIfEmpty(rootPid)
       throw error
     }
-    const order = budget.orderBuffer
+    const order = reader.connection.order
     const track = this.#trackOrder(order)
     if (track) track.mappers++
     let settled = false
