@@ -18,6 +18,8 @@ export const ServiceMessageType = {
   surfaceRegister: "surface-register",
   surfaceAttach: "surface-attach",
   surfaceUnmap: "surface-unmap",
+  surfaceRebind: "surface-rebind",
+  surfaceRebound: "surface-rebound",
   surfaceDispose: "surface-dispose",
   surfaceRetained: "surface-retained",
   shmPresent: "shm-present",
@@ -103,6 +105,12 @@ export type DisplayServiceRequest =
       readonly surfaces: readonly ServiceSurface[]
     }
   | { readonly type: MessageType["surfaceUnmap"]; readonly id: number }
+  | {
+      readonly type: MessageType["surfaceRebind"]
+      readonly id: number
+      readonly requestId: number
+      readonly canvas: OffscreenCanvas
+    }
   | { readonly type: MessageType["surfaceDispose"]; readonly id: number }
   | {
       readonly type: MessageType["shmPresent"]
@@ -133,6 +141,15 @@ export type DisplayServiceReply =
       readonly type: MessageType["surfaceRetained"]
       readonly id: number
       readonly imageId?: number
+    }
+  | {
+      readonly type: MessageType["surfaceRebound"]
+      readonly id: number
+      readonly requestId: number
+      readonly ok: boolean
+      readonly republished: boolean
+      readonly retainedLost: boolean
+      readonly message?: string
     }
   | {
       readonly type: MessageType["shmPresented"]

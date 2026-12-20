@@ -25,14 +25,30 @@ const SurfaceAttachmentKind = objectFreeze({
   RETAINED: "retained",
 })
 
+const SurfacePhase = objectFreeze({
+  LIVE: "live",
+  DISPOSING: "disposing",
+})
+type SurfacePhase = (typeof SurfacePhase)[keyof typeof SurfacePhase]
+
 export interface VisibleSurface {
   readonly id: number
-  readonly canvas: OffscreenCanvas
-  readonly context: ImageBitmapRenderingContext
+  canvas: OffscreenCanvas
+  context: ImageBitmapRenderingContext
   readonly frameListeners: Set<DisplayFrameListener>
   readonly cleanupHooks: Set<() => void>
   retained: boolean
   visibleBytes: number
+  width: number
+  height: number
+  shmTextureVersion: number
+}
+
+export interface SurfaceRebindResult {
+  readonly ok: boolean
+  readonly republished: boolean
+  readonly retainedLost: boolean
+  readonly message?: string
 }
 
 type Attachment =
@@ -49,7 +65,7 @@ type Attachment =
 
 interface SurfaceEntry {
   readonly imageId: number | undefined
-  phase: "live" | "disposing"
+  phase: SurfacePhase
   attachment: Attachment
 }
 
@@ -131,14 +147,17 @@ export class DisplaySurfaces {
     }
     this.#entries.set(id, {
       imageId,
-      phase: "live",
+      phase: SurfacePhase.LIVE,
       attachment: { kind: SurfaceAttachmentKind.PENDING },
     })
   }
 
   get(id: number): VisibleSurface | undefined {
     const entry = this.#entries.get(id)
-    if (entry?.phase !== "live" || entry.attachment.kind !== SurfaceAttachmentKind.ATTACHED)
+    if (
+      entry?.phase !== SurfacePhase.LIVE ||
+      entry.attachment.kind !== SurfaceAttachmentKind.ATTACHED
+    )
       return undefined
     return entry.attachment.visible
   }
@@ -172,7 +191,7 @@ export class DisplaySurfaces {
       return
     }
     const entry = this.#entries.get(surface.id)
-    if (!entry || entry.phase !== "live" || !this.#accepting())
+    if (!entry || entry.phase !== SurfacePhase.LIVE || !this.#accepting())
       throw new Error("Unknown transferred surface")
     if (entry.attachment.kind !== SurfaceAttachmentKind.PENDING)
       throw new Error("Duplicate surface")
@@ -187,7 +206,8 @@ export class DisplaySurfaces {
   }
 
   #finishAttachment(id: number, entry: SurfaceEntry): void {
-    if (entry.phase === "disposing" && this.#entries.get(id) === entry) this.invalidate(id)
+    if (entry.phase === SurfacePhase.DISPOSING && this.#entries.get(id) === entry)
+      this.invalidate(id)
     this.#wake()
   }
 
@@ -210,10 +230,13 @@ export class DisplaySurfaces {
         cleanupHooks: new Set(),
         retained: false,
         visibleBytes: 0,
+        width: 0,
+        height: 0,
+        shmTextureVersion: 0,
       },
     }
-    if (entry.phase === "live" && this.#accepting()) return
-    entry.phase = "disposing"
+    if (entry.phase === SurfacePhase.LIVE && this.#accepting()) return
+    entry.phase = SurfacePhase.DISPOSING
     this.#cleanup(id, entry)
   }
 
@@ -285,6 +308,8 @@ export class DisplaySurfaces {
       return
     }
     this.#installBitmap(visible, bitmap, width, height)
+    visible.shmTextureVersion = 0
+    this.#presenter.releaseSurface(id)
   }
 
   presentShm(id: number, frame: DisplayShmFrame): void {
@@ -303,6 +328,211 @@ export class DisplaySurfaces {
       this.#presenter.invalidateSurface(id)
       throw error
     }
+    visible.shmTextureVersion = this.#presenter.textureVersion(id)
+  }
+
+  /** Synchronously swap a live surface's visible OffscreenCanvas sink and republish retained pixels. */
+  rebindSink(id: number, newCanvas: OffscreenCanvas): SurfaceRebindResult {
+    const entry = this.#entries.get(id)
+    if (
+      !entry ||
+      entry.phase !== SurfacePhase.LIVE ||
+      entry.attachment.kind !== SurfaceAttachmentKind.ATTACHED ||
+      !this.#accepting()
+    ) {
+      return rebindFailure("Surface unavailable")
+    }
+    const visible = entry.attachment.visible
+    let newContext: ImageBitmapRenderingContext | null
+    try {
+      newContext = newCanvas.getContext("bitmaprenderer")
+      if (!newContext) return rebindFailure("Bitmap renderer unavailable")
+    } catch (error) {
+      return rebindFailure(errorMessage(error))
+    }
+    if (!this.#isLiveEntry(id, entry)) {
+      clearContextQuietly(newContext)
+      return rebindFailure("Surface unavailable")
+    }
+    const hasRetained = visible.retained && visible.width > 0 && visible.height > 0
+    if (hasRetained) {
+      const resizeError = resizeCanvas(newCanvas, visible.width, visible.height)
+      if (resizeError !== undefined) return rebindFailure(resizeError)
+    }
+    if (!this.#isLiveEntry(id, entry)) {
+      clearContextQuietly(newContext)
+      return rebindFailure("Surface unavailable")
+    }
+    return this.#completeRebind(id, entry, visible, newCanvas, newContext, hasRetained)
+  }
+
+  #completeRebind(
+    id: number,
+    entry: SurfaceEntry,
+    visible: VisibleSurface,
+    newCanvas: OffscreenCanvas,
+    newContext: ImageBitmapRenderingContext,
+    hasRetained: boolean,
+  ): SurfaceRebindResult {
+    if (hasRetained && !visible.retained) {
+      return this.#swapAfterReentrantUnmap(visible, newCanvas, newContext, false)
+    }
+    const carry =
+      hasRetained && !this.#suppressTransfer
+        ? this.#carryRetained(id, entry, visible, newCanvas, newContext)
+        : { ok: true, republished: false, retainedLost: false, swapped: false }
+    if (!carry.ok || carry.swapped) {
+      return {
+        ok: carry.ok,
+        republished: carry.republished,
+        retainedLost: carry.retainedLost,
+        ...(carry.message !== undefined ? { message: carry.message } : {}),
+      }
+    }
+    if (!this.#isLiveEntry(id, entry)) {
+      clearContextQuietly(newContext)
+      if (carry.republished) this.#clearedVisible = true
+      return rebindFailure("Surface unavailable")
+    }
+    if (hasRetained && !visible.retained) {
+      return this.#swapAfterReentrantUnmap(visible, newCanvas, newContext, carry.republished)
+    }
+    const oldContext = visible.context
+    visible.canvas = newCanvas
+    visible.context = newContext
+    if (carry.retainedLost) this.#zeroRetained(visible)
+    if (hasRetained) {
+      clearContextQuietly(oldContext)
+      this.#clearedVisible = true
+    }
+    return { ok: true, republished: carry.republished, retainedLost: carry.retainedLost }
+  }
+
+  #carryRetained(
+    id: number,
+    entry: SurfaceEntry,
+    visible: VisibleSurface,
+    newCanvas: OffscreenCanvas,
+    newContext: ImageBitmapRenderingContext,
+  ): SurfaceRebindResult & { readonly swapped: boolean } {
+    const { bitmap, oldContextEmptied } = this.#extractRetained(id, visible)
+    if (!this.#isLiveEntry(id, entry)) {
+      if (bitmap) closeBitmapQuietly(bitmap)
+      clearContextQuietly(newContext)
+      return { ...rebindFailure("Surface unavailable"), swapped: false }
+    }
+    if (!visible.retained) {
+      if (bitmap) closeBitmapQuietly(bitmap)
+      return {
+        ...this.#swapAfterReentrantUnmap(visible, newCanvas, newContext, false),
+        swapped: true,
+      }
+    }
+    return {
+      ...this.#installRebindBitmap(id, entry, visible, newContext, bitmap, oldContextEmptied),
+      swapped: false,
+    }
+  }
+
+  #swapAfterReentrantUnmap(
+    visible: VisibleSurface,
+    newCanvas: OffscreenCanvas,
+    newContext: ImageBitmapRenderingContext,
+    republished: boolean,
+  ): SurfaceRebindResult {
+    clearContextQuietly(newContext)
+    if (republished) this.#clearedVisible = true
+    visible.canvas = newCanvas
+    visible.context = newContext
+    this.#zeroRetained(visible)
+    return { ok: true, republished: false, retainedLost: false }
+  }
+
+  #extractRetained(
+    id: number,
+    visible: VisibleSurface,
+  ): { bitmap: ImageBitmap | undefined; oldContextEmptied: boolean } {
+    const extracted = extractVisibleBitmap(visible.canvas)
+    let bitmap = extracted.bitmap
+    if (!bitmap && this.#canReexportShm(id, visible)) {
+      bitmap = this.#presenter.reexport(id, visible.width, visible.height) ?? undefined
+    }
+    return { bitmap, oldContextEmptied: extracted.emptied }
+  }
+
+  #installRebindBitmap(
+    id: number,
+    entry: SurfaceEntry,
+    visible: VisibleSurface,
+    newContext: ImageBitmapRenderingContext,
+    bitmap: ImageBitmap | undefined,
+    oldContextEmptied: boolean,
+  ): SurfaceRebindResult {
+    if (!bitmap) return { ok: true, republished: false, retainedLost: true }
+    try {
+      newContext.transferFromImageBitmap(bitmap)
+      return { ok: true, republished: true, retainedLost: false }
+    } catch (error) {
+      this.#rollbackFailedInstall(id, entry, visible, bitmap, oldContextEmptied)
+      return rebindFailure(errorMessage(error))
+    }
+  }
+
+  #rollbackFailedInstall(
+    id: number,
+    entry: SurfaceEntry,
+    visible: VisibleSurface,
+    bitmap: ImageBitmap,
+    oldContextEmptied: boolean,
+  ): void {
+    if (!oldContextEmptied || !this.#isLiveEntry(id, entry) || !visible.retained) {
+      closeBitmapQuietly(bitmap)
+      return
+    }
+    if (bitmap.width > 0 && bitmap.height > 0 && transferBitmapQuietly(visible.context, bitmap)) {
+      return
+    }
+    closeBitmapQuietly(bitmap)
+    if (!this.#isLiveEntry(id, entry) || !visible.retained) return
+    if (this.#restoreFromShm(id, visible)) return
+    if (!this.#isLiveEntry(id, entry) || !visible.retained) return
+    clearContextQuietly(visible.context)
+    this.#clearedVisible = true
+    this.#zeroRetained(visible)
+  }
+
+  #restoreFromShm(id: number, visible: VisibleSurface): boolean {
+    if (!this.#canReexportShm(id, visible)) return false
+    const reexported = this.#presenter.reexport(id, visible.width, visible.height)
+    if (!reexported) return false
+    if (transferBitmapQuietly(visible.context, reexported)) return true
+    closeBitmapQuietly(reexported)
+    return false
+  }
+
+  #isLiveEntry(id: number, entry: SurfaceEntry): boolean {
+    return (
+      this.#entries.get(id) === entry &&
+      entry.phase === SurfacePhase.LIVE &&
+      entry.attachment.kind === SurfaceAttachmentKind.ATTACHED &&
+      this.#accepting()
+    )
+  }
+
+  #canReexportShm(id: number, visible: VisibleSurface): boolean {
+    return (
+      visible.shmTextureVersion !== 0 &&
+      this.#presenter.textureVersion(id) === visible.shmTextureVersion &&
+      !this.#hasUnlatchedSurface(id)
+    )
+  }
+
+  #zeroRetained(visible: VisibleSurface): void {
+    visible.retained = false
+    visible.width = 0
+    visible.height = 0
+    visible.shmTextureVersion = 0
+    this.#releaseVisibleBytes(visible)
   }
 
   stageShmRevision(group: number, revision: number, updates: readonly ServiceShmUpdate[]): void {
@@ -422,7 +652,10 @@ export class DisplaySurfaces {
         throw error
       }
       if (this.#presenter.textureVersion(item.id) !== item.textureVersion) {
+        visible.shmTextureVersion = 0
         this.#presenter.invalidateSurface(item.id)
+      } else {
+        visible.shmTextureVersion = item.textureVersion
       }
     }
   }
@@ -443,8 +676,7 @@ export class DisplaySurfaces {
     this.#presenter.releaseSurface(id)
     visible.context.transferFromImageBitmap(null)
     this.#clearedVisible = true
-    visible.retained = false
-    this.#releaseVisibleBytes(visible)
+    this.#zeroRetained(visible)
     return canceled
   }
 
@@ -474,7 +706,7 @@ export class DisplaySurfaces {
   invalidate(id: number): boolean {
     const entry = this.#entries.get(id)
     if (!entry) return false
-    entry.phase = "disposing"
+    entry.phase = SurfacePhase.DISPOSING
     this.cancelStagedForSurface(id)
     if (
       entry.attachment.kind === SurfaceAttachmentKind.PENDING ||
@@ -493,7 +725,7 @@ export class DisplaySurfaces {
   dispose(id: number): boolean {
     const entry = this.#entries.get(id)
     if (!entry) return true
-    entry.phase = "disposing"
+    entry.phase = SurfacePhase.DISPOSING
     this.cancelStagedForSurface(id)
     if (!this.#cleanup(id, entry)) return false
     this.#deleteEntry(id, entry)
@@ -517,8 +749,7 @@ export class DisplaySurfaces {
       this.#presenter.releaseSurface(id)
       visible.context.transferFromImageBitmap(null)
       this.#clearedVisible = true
-      visible.retained = false
-      this.#releaseVisibleBytes(visible)
+      this.#zeroRetained(visible)
       entry.attachment = { kind: SurfaceAttachmentKind.PENDING }
       return true
     } catch (error) {
@@ -607,6 +838,8 @@ export class DisplaySurfaces {
     if (delta < 0) this.#releaseMemory(-delta)
     this.#visibleBytes += delta
     visible.visibleBytes = nextBytes
+    visible.width = width
+    visible.height = height
     visible.retained = true
   }
 
@@ -680,4 +913,66 @@ export class DisplaySurfaces {
 function validateGroupRevision(group: number, revision: number): void {
   if (!Number.isSafeInteger(group) || group < 1) throw new RangeError("Invalid revision group")
   if (!Number.isSafeInteger(revision) || revision < 1) throw new RangeError("Invalid revision")
+}
+
+function rebindFailure(message: string): SurfaceRebindResult {
+  return { ok: false, republished: false, retainedLost: false, message }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function resizeCanvas(canvas: OffscreenCanvas, width: number, height: number): string | undefined {
+  try {
+    canvas.width = width
+    canvas.height = height
+    return undefined
+  } catch (error) {
+    return errorMessage(error)
+  }
+}
+
+function clearContextQuietly(context: ImageBitmapRenderingContext): void {
+  try {
+    context.transferFromImageBitmap(null)
+  } catch {
+    // Closing foreign windows may already have detached their placeholder.
+  }
+}
+
+function transferBitmapQuietly(context: ImageBitmapRenderingContext, bitmap: ImageBitmap): boolean {
+  try {
+    context.transferFromImageBitmap(bitmap)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function closeBitmapQuietly(bitmap: ImageBitmap): void {
+  try {
+    bitmap.close()
+  } catch {
+    // Ignore close errors on already-detached bitmaps.
+  }
+}
+
+function extractVisibleBitmap(canvas: OffscreenCanvas): {
+  readonly bitmap: ImageBitmap | undefined
+  readonly emptied: boolean
+} {
+  if (typeof canvas.transferToImageBitmap !== "function") {
+    return { bitmap: undefined, emptied: false }
+  }
+  try {
+    const extracted = canvas.transferToImageBitmap()
+    if (extracted && extracted.width > 0 && extracted.height > 0) {
+      return { bitmap: extracted, emptied: true }
+    }
+    if (extracted) closeBitmapQuietly(extracted)
+    return { bitmap: undefined, emptied: true }
+  } catch {
+    return { bitmap: undefined, emptied: false }
+  }
 }

@@ -190,25 +190,42 @@ export function createMockWebGl2Factory() {
   }
 }
 
+export interface ExtractedMockBitmap {
+  readonly sourceId: number
+  readonly sourceBitmap: ImageBitmap | null
+  width: number
+  height: number
+  closed: boolean
+  close(): void
+}
+
 export function createVisibleOffscreen(
   id: number,
   options: {
     readonly events?: string[]
     readonly onTransfer?: (bitmap: ImageBitmap | null) => void
+    readonly onTransferToImageBitmap?: (current: ImageBitmap | null) => ImageBitmap
+    readonly onGetContext?: (kind: string) => ImageBitmapRenderingContext | null | undefined
+    readonly onResize?: (axis: "w" | "h", value: number) => void
   } = {},
 ): {
   readonly canvas: OffscreenCanvas
   readonly transfers: (ImageBitmap | null)[]
   readonly dimensions: () => { width: number; height: number }
+  readonly transferToImageBitmapCalls: () => number
+  readonly currentBitmap: () => ImageBitmap | null
 } {
   let width = 1
   let height = 1
+  let current: ImageBitmap | null = null
+  let extractCalls = 0
   const transfers: (ImageBitmap | null)[] = []
   const canvas = {
     get width() {
       return width
     },
     set width(value: number) {
+      options.onResize?.("w", value)
       width = value
       options.events?.push(`resize-w:${id}:${value}`)
     },
@@ -216,21 +233,55 @@ export function createVisibleOffscreen(
       return height
     },
     set height(value: number) {
+      options.onResize?.("h", value)
       height = value
       options.events?.push(`resize-h:${id}:${value}`)
     },
     getContext(kind: string) {
+      if (options.onGetContext) {
+        const overridden = options.onGetContext(kind)
+        if (overridden !== undefined) return overridden
+      }
       if (kind !== "bitmaprenderer") return null
       return {
         transferFromImageBitmap(bitmap: ImageBitmap | null) {
           options.onTransfer?.(bitmap)
           transfers.push(bitmap)
+          current = bitmap
           options.events?.push(bitmap === null ? `clear:${id}` : `install:${id}`)
         },
       }
     },
+    transferToImageBitmap() {
+      extractCalls++
+      options.events?.push(`extract:${id}`)
+      const prev = current
+      if (options.onTransferToImageBitmap) {
+        const extracted = options.onTransferToImageBitmap(prev)
+        current = null
+        return extracted
+      }
+      current = null
+      const extracted: ExtractedMockBitmap = {
+        sourceId: id,
+        sourceBitmap: prev,
+        width: prev ? prev.width || width : 0,
+        height: prev ? prev.height || height : 0,
+        closed: false,
+        close() {
+          extracted.closed = true
+        },
+      }
+      return extracted as unknown as ImageBitmap
+    },
   } as unknown as OffscreenCanvas
-  return { canvas, transfers, dimensions: () => ({ width, height }) }
+  return {
+    canvas,
+    transfers,
+    dimensions: () => ({ width, height }),
+    transferToImageBitmapCalls: () => extractCalls,
+    currentBitmap: () => current,
+  }
 }
 
 export function makeShmFrame(
@@ -289,9 +340,19 @@ export function mockDomEnvironment(cleanups: (() => unknown)[]) {
 }
 
 export function mockHtmlCanvas(offscreen: OffscreenCanvas): HTMLCanvasElement {
+  let overrideDocument: Document | null | undefined
+  let hasOverrideDocument = false
   return {
+    tagName: "CANVAS",
     width: 1,
     height: 1,
+    get ownerDocument() {
+      return hasOverrideDocument ? overrideDocument : globalThis.document
+    },
+    set ownerDocument(value: Document | null | undefined) {
+      hasOverrideDocument = true
+      overrideDocument = value
+    },
     transferControlToOffscreen: () => offscreen,
   } as unknown as HTMLCanvasElement
 }

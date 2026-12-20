@@ -1,4 +1,5 @@
-import { observeClear } from "./visible-clear.js"
+import { isObservablePlaceholder, observeClear } from "./visible-clear.js"
+import { readElementMetrics, SurfaceObservers } from "./surface-observers.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   createGraphicsSession,
@@ -40,7 +41,6 @@ import {
   OpenStatus,
   GraphicsMessage,
   SURFACE_INFO_VERSION_STEP,
-  SurfaceFlag,
   SurfaceInfoCell,
   type DisplayShmFrame,
   type GraphicsGrant,
@@ -73,10 +73,19 @@ export interface DisplayGroupSurfaceUpdate {
   readonly frame: DisplayShmFrame
 }
 
+export interface DisplaySinkRebindResult {
+  /** True when an existing retained image was republished onto the new sink. */
+  readonly republished: boolean
+  /** True when a retained image existed before the rebind but could not be carried over. */
+  readonly retainedLost: boolean
+}
+
 export interface DisplaySurface {
   readonly id: number
   /** Present a software SHM frame directly onto this surface (transfers `frame.pixels`). */
   presentShm(frame: DisplayShmFrame): Promise<void>
+  /** Replace this surface's visible `<canvas>` sink and republish any retained image. */
+  rebindSink(canvas: HTMLCanvasElement): Promise<DisplaySinkRebindResult>
   /** Clear retained visible pixels and reclaim retained software texture backing. */
   unmap(): void
   dispose(): void
@@ -127,7 +136,8 @@ type SurfaceState = (typeof SurfaceState)[keyof typeof SurfaceState]
 
 interface SurfaceOwner {
   readonly surface: DisplaySurface
-  readonly element: HTMLCanvasElement
+  element: HTMLCanvasElement
+  pendingSinks: HTMLCanvasElement[] | undefined
   readonly info: SharedArrayBuffer
   readonly imageId: number | undefined
   holder: GrantId | undefined
@@ -165,19 +175,97 @@ interface ServiceCleanup {
   readonly reject: (error: Error) => void
 }
 
+function collectSurfacePlaceholders(
+  placeholders: Set<HTMLCanvasElement>,
+  surface: SurfaceOwner,
+): void {
+  if (surface.state !== SurfaceState.transferred) return
+  if (isObservablePlaceholder(surface.element)) placeholders.add(surface.element)
+  if (!surface.pendingSinks) return
+  for (const pending of surface.pendingSinks) {
+    if (isObservablePlaceholder(pending)) placeholders.add(pending)
+  }
+}
+
 function collectPlaceholders(
   owner: ServiceOwner,
   surfaces: Iterable<SurfaceOwner>,
 ): HTMLCanvasElement[] {
   const placeholders = new Set<HTMLCanvasElement>()
-  for (const surface of surfaces) {
-    if (surface.state === SurfaceState.transferred) placeholders.add(surface.element)
-  }
+  for (const surface of surfaces) collectSurfacePlaceholders(placeholders, surface)
   for (const ref of owner.disposedCanvases) {
     const element = ref.deref()
-    if (element) placeholders.add(element)
+    if (element && isObservablePlaceholder(element)) placeholders.add(element)
   }
   return Array.from(placeholders)
+}
+
+function compactDisposedCanvases(owner: ServiceOwner): void {
+  let write = 0
+  for (const ref of owner.disposedCanvases) {
+    const element = ref.deref()
+    if (!element || !isObservablePlaceholder(element)) continue
+    owner.disposedCanvases[write++] = ref
+  }
+  owner.disposedCanvases.length = write
+}
+
+function trackDisposedCanvas(owner: ServiceOwner, element: HTMLCanvasElement): void {
+  compactDisposedCanvases(owner)
+  owner.disposedCanvases.push(new WeakRef(element))
+}
+
+function trackSurfaceDisposedCanvases(
+  owner: ServiceOwner,
+  element: HTMLCanvasElement,
+  pendingSinks: readonly HTMLCanvasElement[] | undefined,
+): void {
+  trackDisposedCanvas(owner, element)
+  if (!pendingSinks) return
+  for (const pending of pendingSinks) owner.disposedCanvases.push(new WeakRef(pending))
+}
+
+function isCanvasOwned(surfaces: Iterable<SurfaceOwner>, element: HTMLCanvasElement): boolean {
+  for (const owned of surfaces) {
+    if (owned.element === element || owned.pendingSinks?.includes(element)) return true
+  }
+  return false
+}
+
+function removePendingSink(surface: SurfaceOwner, canvas: HTMLCanvasElement): void {
+  const sinks = surface.pendingSinks
+  if (!sinks) return
+  const index = sinks.indexOf(canvas)
+  if (index !== -1) sinks.splice(index, 1)
+  if (sinks.length === 0) surface.pendingSinks = undefined
+}
+
+function assertCanvasElement(canvas: unknown): asserts canvas is HTMLCanvasElement {
+  if (canvas === null || typeof canvas !== "object") {
+    throw new TypeError("Display sink must be a canvas element")
+  }
+  const candidate = canvas as Partial<HTMLCanvasElement>
+  if (
+    typeof candidate.tagName !== "string" ||
+    candidate.tagName.toUpperCase() !== "CANVAS" ||
+    typeof candidate.transferControlToOffscreen !== "function"
+  ) {
+    throw new TypeError("Display sink must be a canvas element")
+  }
+}
+
+function assertLiveCanvasWindow(canvas: HTMLCanvasElement): void {
+  const doc: Document | null | undefined = canvas.ownerDocument
+  if (doc === null || (doc === undefined && typeof globalThis.document !== "undefined")) {
+    throw new Error("Canvas document is detached")
+  }
+  if (!doc) return
+  const view = doc.defaultView
+  if (doc !== globalThis.document) {
+    if (!view || view.closed) throw new Error("Canvas window is closed")
+    return
+  }
+  if (view === null || view?.closed) throw new Error("Canvas window is closed")
 }
 
 function finishCleanup(
@@ -201,6 +289,13 @@ function finishCleanup(
 interface PendingPresent {
   readonly surfaceId: number
   readonly resolve: () => void
+  readonly reject: (error: Error) => void
+}
+
+interface PendingRebind {
+  readonly surface: SurfaceOwner
+  readonly canvas: HTMLCanvasElement
+  readonly resolve: (result: DisplaySinkRebindResult) => void
   readonly reject: (error: Error) => void
 }
 
@@ -238,11 +333,13 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   const retainedImageSurfaceCounts = new Map<number, number>()
   const grants = new Map<number, GrantOwner>()
   const pendingPresents = new Map<number, PendingPresent>()
+  const pendingRebinds = new Map<number, PendingRebind>()
   const revisions = new RevisionLatchController()
   const lifetime = new AbortController()
   let nextSurface = 1,
     nextGrant = 1,
     nextPresent = 1,
+    nextRebind = 1,
     incarnation = 0,
     retainedSurfaceCount = 0
   let service: ServiceOwner | undefined
@@ -263,6 +360,19 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     const error = new Error(reason)
     for (const entry of pendingPresents.values()) entry.reject(error)
     pendingPresents.clear()
+  }
+  const rejectRebindsForSurface = (surfaceId: number, reason: string) => {
+    const error = new Error(reason)
+    for (const [requestId, entry] of Array.from(pendingRebinds)) {
+      if (entry.surface.surface.id !== surfaceId) continue
+      pendingRebinds.delete(requestId)
+      entry.reject(error)
+    }
+  }
+  const rejectAllRebinds = (reason: string) => {
+    const error = new Error(reason)
+    for (const entry of pendingRebinds.values()) entry.reject(error)
+    pendingRebinds.clear()
   }
 
   const assertLive = () => {
@@ -347,7 +457,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       owner.disposedCanvases.length = 0
       revisions.failAll("Display service retired")
       rejectAllPresents("Display service retired")
+      rejectAllRebinds("Display service retired")
       for (const surface of surfaces.values()) {
+        surface.pendingSinks = undefined
         if (
           surface.state === SurfaceState.transferred ||
           surface.state === SurfaceState.transferring
@@ -450,6 +562,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
             (retainedImageSurfaceCounts.get(data.imageId) ?? 0) + 1,
           )
         }
+        return
+      case ServiceMessageType.surfaceRebound:
+        handleSurfaceRebound(owner, data)
         return
       case ServiceMessageType.disposed:
         finishCleanup(owner, data, surfaces.values())
@@ -636,23 +751,15 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       failService(grant.binding)
     }
   }
-  const refresh = (surface: SurfaceOwner) => {
+  const refresh = (surface: SurfaceOwner, forceClosed = false) => {
     if (surface.state === SurfaceState.disposed) return
+    const metrics = readElementMetrics(surface.element, forceClosed)
     const cells = new Int32Array(surface.info)
     Atomics.add(cells, SurfaceInfoCell.version, SURFACE_INFO_VERSION_STEP)
-    Atomics.store(cells, SurfaceInfoCell.width, surface.element.width)
-    Atomics.store(cells, SurfaceInfoCell.height, surface.element.height)
-    Atomics.store(
-      cells,
-      SurfaceInfoCell.scale,
-      Math.round(globalThis.devicePixelRatio * 1000) || 1000,
-    )
-    Atomics.store(
-      cells,
-      SurfaceInfoCell.flags,
-      (document.visibilityState === "visible" ? SurfaceFlag.visible : 0) |
-        (document.hasFocus() ? SurfaceFlag.focused : 0),
-    )
+    Atomics.store(cells, SurfaceInfoCell.width, metrics.width)
+    Atomics.store(cells, SurfaceInfoCell.height, metrics.height)
+    Atomics.store(cells, SurfaceInfoCell.scale, metrics.scale)
+    Atomics.store(cells, SurfaceInfoCell.flags, metrics.flags)
     Atomics.add(cells, SurfaceInfoCell.version, SURFACE_INFO_VERSION_STEP)
   }
   const releaseImageSurface = (imageId: number | undefined) => {
@@ -661,19 +768,82 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     if (remaining <= 0) imageSurfaceCounts.delete(imageId)
     else imageSurfaceCounts.set(imageId, remaining)
   }
-  const observer =
-    typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => {
-          for (const surface of surfaces.values()) refresh(surface)
-        })
-      : undefined
-  const visibility = () => {
-    for (const surface of surfaces.values()) refresh(surface)
+  const observers = new SurfaceObservers({
+    onChange: (elements, forceClosed) => {
+      for (const surface of surfaces.values()) {
+        if (!elements.has(surface.element)) continue
+        refresh(surface, forceClosed)
+      }
+    },
+  })
+  const handleSurfaceRebound = (
+    owner: ServiceOwner,
+    data: Extract<DisplayServiceReply, { type: typeof ServiceMessageType.surfaceRebound }>,
+  ) => {
+    const pending = pendingRebinds.get(data.requestId)
+    if (!pending) return
+    pendingRebinds.delete(data.requestId)
+    const { surface: owned, canvas } = pending
+    removePendingSink(owned, canvas)
+    if (!data.ok) {
+      pending.reject(new Error(data.message ?? "Surface rebind failed"))
+      return
+    }
+    if (owned.state !== SurfaceState.transferred) {
+      pending.reject(new Error("Surface unavailable"))
+      return
+    }
+    const previousElement = owned.element
+    owned.element = canvas
+    observers.observe(canvas)
+    observers.unobserve(previousElement)
+    refresh(owned)
+    trackDisposedCanvas(owner, previousElement)
+    pending.resolve({ republished: data.republished, retainedLost: data.retainedLost })
   }
-  globalThis.addEventListener?.("resize", visibility)
-  globalThis.addEventListener?.("focus", visibility)
-  globalThis.addEventListener?.("blur", visibility)
-  globalThis.document?.addEventListener("visibilitychange", visibility)
+  const rebindTransferredSurface = (
+    owned: SurfaceOwner,
+    canvas: HTMLCanvasElement,
+  ): Promise<DisplaySinkRebindResult> => {
+    const targetService = liveService()
+    const offscreen = canvas.transferControlToOffscreen()
+    if (
+      disposed ||
+      owned.state !== SurfaceState.transferred ||
+      service !== targetService ||
+      targetService.phase !== "live"
+    ) {
+      throw new Error("Surface unavailable")
+    }
+    if (isCanvasOwned(surfaces.values(), canvas)) throw new Error("Canvas already owned")
+    const requestId = nextRebind++
+    const { promise, resolve, reject } = Promise.withResolvers<DisplaySinkRebindResult>()
+    const pendingSinks = owned.pendingSinks ?? (owned.pendingSinks = [])
+    pendingSinks.push(canvas)
+    pendingRebinds.set(requestId, { surface: owned, canvas, resolve, reject })
+    try {
+      post(
+        {
+          type: ServiceMessageType.surfaceRebind,
+          id: owned.surface.id,
+          requestId,
+          canvas: offscreen,
+        },
+        [offscreen],
+      )
+    } catch (error) {
+      pendingRebinds.delete(requestId)
+      removePendingSink(owned, canvas)
+      reject(error instanceof Error ? error : new Error(String(error)))
+      if (
+        service === targetService &&
+        !(error instanceof DOMException && error.name === "DataCloneError")
+      ) {
+        failService(targetService)
+      }
+    }
+    return promise
+  }
 
   const mint = (
     { port, connection }: LaunchPorts,
@@ -749,9 +919,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           (imageSurfaceCounts.get(imageId) ?? 0) + (retainedImageSurfaceCounts.get(imageId) ?? 0)
         if (used >= DISPLAY_IMAGE_SURFACE_LIMIT) throw new RangeError("Image display surface limit")
       }
-      for (const owned of surfaces.values()) {
-        if (owned.element === element) throw new Error("Canvas already owned")
-      }
+      if (isCanvasOwned(surfaces.values(), element)) throw new Error("Canvas already owned")
       if (nextSurface > 0xffffffff) throw new RangeError("Surface identities exhausted")
       const id = nextSurface++
       const surface: DisplaySurface = Object.freeze({
@@ -774,6 +942,28 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           }
           return promise
         },
+        async rebindSink(canvas: HTMLCanvasElement): Promise<DisplaySinkRebindResult> {
+          assertLive()
+          if (
+            owned.state === SurfaceState.disposed ||
+            owned.state === SurfaceState.lost ||
+            owned.state === SurfaceState.transferring
+          ) {
+            throw new Error("Surface unavailable")
+          }
+          assertCanvasElement(canvas)
+          if (isCanvasOwned(surfaces.values(), canvas)) throw new Error("Canvas already owned")
+          assertLiveCanvasWindow(canvas)
+          if (owned.state === SurfaceState.local) {
+            const previousElement = owned.element
+            owned.element = canvas
+            observers.observe(canvas)
+            observers.unobserve(previousElement)
+            refresh(owned)
+            return { republished: false, retainedLost: false }
+          }
+          return rebindTransferredSurface(owned, canvas)
+        },
         unmap() {
           if (owned.state === SurfaceState.disposed) return
           revisions.cancelSurface(id, "Surface unmapped")
@@ -790,17 +980,20 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           const wasTransferred = owned.state === SurfaceState.transferred
           revisions.cancelSurface(id, "Surface disposed")
           rejectPresentsForSurface(id, "Surface disposed")
+          rejectRebindsForSurface(id, "Surface disposed")
           if (owned.holder !== undefined) {
             const grant = grants.get(owned.holder)
             if (grant) grant.surfaces.splice(grant.surfaces.indexOf(owned), 1)
           }
           bindings.disposeSurface(id)
           owned.state = SurfaceState.disposed
-          observer?.unobserve(element)
+          observers.unobserve(owned.element)
           surfaces.delete(id)
           releaseImageSurface(imageId)
+          const pendingSinks = owned.pendingSinks
+          owned.pendingSinks = undefined
           if (!service) return
-          if (wasTransferred) service.disposedCanvases.push(new WeakRef(element))
+          if (wasTransferred) trackSurfaceDisposedCanvases(service, owned.element, pendingSinks)
           try {
             post({ type: ServiceMessageType.surfaceDispose, id })
           } catch {
@@ -811,6 +1004,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const owned: SurfaceOwner = {
         surface,
         element,
+        pendingSinks: undefined,
         info: allocateSharedControl(64),
         imageId,
         holder: undefined,
@@ -820,7 +1014,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       if (imageId !== undefined)
         imageSurfaceCounts.set(imageId, (imageSurfaceCounts.get(imageId) ?? 0) + 1)
       refresh(owned)
-      observer?.observe(element)
+      observers.observe(element)
       return surface
     },
     stageRevision(
@@ -931,6 +1125,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     frame = undefined
     revisions.failAll("Display disposed")
     rejectAllPresents("Display disposed")
+    rejectAllRebinds("Display disposed")
     for (const grant of Array.from(grants.values())) revoke(grant)
   }
   return {
@@ -949,11 +1144,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
             : retiring)
           const cleanupError = await runHealthyCleanup(owner)
           await (owner ? retireService(owner).settled : undefined)
-          observer?.disconnect()
-          globalThis.removeEventListener?.("resize", visibility)
-          globalThis.removeEventListener?.("focus", visibility)
-          globalThis.removeEventListener?.("blur", visibility)
-          globalThis.document?.removeEventListener("visibilitychange", visibility)
+          observers.dispose()
           surfaces.clear()
           imageSurfaceCounts.clear()
           retainedImageSurfaceCounts.clear()

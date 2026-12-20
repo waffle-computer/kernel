@@ -53,6 +53,7 @@ export type {
   DisplayGpuBinding,
   DisplayGraphicsGrant,
   DisplayGpuClient,
+  DisplaySinkRebindResult,
   DisplaySurface,
   DisplaySurfaceOptions,
   DisplayGroupSurfaceUpdate,
