@@ -76,6 +76,36 @@ function ready(
   }
 }
 
+interface ObservableDocument {
+  readonly defaultView?: { readonly closed?: boolean } | null
+  readonly hidden?: boolean
+  readonly visibilityState?: DocumentVisibilityState
+}
+
+interface ObservableCanvas {
+  readonly isConnected?: boolean
+  readonly ownerDocument?: ObservableDocument | null
+}
+
+/** Whether a transferred placeholder can still present frames that the host can observe. */
+export function isObservablePlaceholder(element: HTMLCanvasElement): boolean {
+  const target: ObservableCanvas = element
+  try {
+    if (target.isConnected === false) return false
+    const doc = target.ownerDocument
+    if (!doc) return true
+    const view = doc.defaultView
+    if (doc === globalThis.document) {
+      return view !== null && view?.closed !== true
+    }
+    if (!view || view.closed) return false
+    if (doc.hidden || doc.visibilityState === "hidden") return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 function drainCleared(
   ctx: CanvasRenderingContext2D,
   elements: HTMLCanvasElement[],
@@ -83,7 +113,12 @@ function drainCleared(
   isStopped: () => boolean,
 ) {
   while (!isStopped() && elements.length) {
-    const clear = ready(ctx, elements.at(-1)!, deadline, isStopped)
+    const element = elements.at(-1)!
+    if (!isObservablePlaceholder(element)) {
+      elements.pop()
+      continue
+    }
+    const clear = ready(ctx, element, deadline, isStopped)
     if (isStopped() || expired(deadline)) return false
     if (!clear) return true
     elements.pop()
@@ -93,7 +128,7 @@ function drainCleared(
 
 function canObserve(elements: readonly HTMLCanvasElement[], deadline: number, signal: AbortSignal) {
   return (
-    elements.length > 0 &&
+    elements.some(isObservablePlaceholder) &&
     !signal.aborted &&
     globalThis.document?.visibilityState === "visible" &&
     typeof globalThis.requestAnimationFrame === "function" &&

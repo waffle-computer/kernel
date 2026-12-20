@@ -45,6 +45,7 @@ const runners = [
   "tests/thread-last-notice-browser-runner.ts",
   "tests/link-browser-runner.ts",
   "tests/display-shm-browser-runner.ts",
+  "tests/display-rebind-browser-runner.ts",
   "tests/guest-watch-browser-runner.ts",
   "tests/stop-order-browser-runner.ts",
   "tests/wait-async-browser-runner.ts",

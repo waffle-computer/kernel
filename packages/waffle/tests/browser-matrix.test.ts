@@ -37,6 +37,7 @@ const runners = [
   "thread-last-notice",
   "link",
   "display-shm",
+  "display-rebind",
   "guest-watch",
   "running-member-reuse",
   "stop-order",

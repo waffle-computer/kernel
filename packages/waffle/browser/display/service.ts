@@ -190,6 +190,9 @@ export class DisplayService {
       case ServiceMessageType.surfaceUnmap:
         this.#unmapSurface(message.id)
         return
+      case ServiceMessageType.surfaceRebind:
+        this.#rebindSurface(message.id, message.requestId, message.canvas)
+        return
       case ServiceMessageType.surfaceDispose:
         this.#disposeSurface(message.id)
         return
@@ -259,6 +262,19 @@ export class DisplayService {
   #unmapSurface(id: number): void {
     const canceled = this.#surfaces.unmap(id)
     this.#notifyCanceledRevisions(canceled, "Surface unmapped before revision latch")
+  }
+
+  #rebindSurface(id: number, requestId: number, canvas: OffscreenCanvas): void {
+    const result = this.#surfaces.rebindSink(id, canvas)
+    this.send({
+      type: ServiceMessageType.surfaceRebound,
+      id,
+      requestId,
+      ok: result.ok,
+      republished: result.republished,
+      retainedLost: result.retainedLost,
+      ...(result.message !== undefined ? { message: result.message } : {}),
+    })
   }
 
   #presentShm(id: number, frame: DisplayShmFrame, requestId?: number): void {

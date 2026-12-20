@@ -180,6 +180,48 @@ export class ShmPresenter {
     this.releaseSurface(surfaceId)
   }
 
+  /** Re-export an already-retained valid SHM base without modifying texture state or crashing on limits. */
+  reexport(surfaceId: number, width: number, height: number): ImageBitmap | null {
+    const state = this.#scratch
+    if (!state) return null
+    if (state.gl?.isContextLost()) {
+      this.#resetLostContext()
+      return null
+    }
+    const entry = this.#textures.get(surfaceId)
+    if (!entry || !entry.validBase || entry.width !== width || entry.height !== height) {
+      return null
+    }
+    return this.#drawRetained(state, surfaceId, entry)
+  }
+
+  #drawRetained(state: Scratch, surfaceId: number, entry: RetainedTexture): ImageBitmap | null {
+    try {
+      this.#resizeForReexport(state, entry.width, entry.height, surfaceId)
+      if (this.#textures.get(surfaceId) !== entry) return null
+      if (entry.texture.gl) drawGl(entry.texture, entry)
+      else entry.texture.draw()
+      this.#draws++
+      const bitmap = state.canvas.transferToImageBitmap()
+      if (bitmap.width > 0 && bitmap.height > 0) return bitmap
+      bitmap.close()
+      return null
+    } catch {
+      if (this.#scratch === state && state.gl?.isContextLost()) this.#resetLostContext()
+      return null
+    }
+  }
+
+  #resizeForReexport(state: Scratch, width: number, height: number, surfaceId: number): void {
+    this.#preparingFrame = true
+    try {
+      this.#resizeScratch(state, width, height, surfaceId)
+    } finally {
+      this.#preparingFrame = false
+      if (this.#textures.size === 0) this.#shrinkScratchToMinimum()
+    }
+  }
+
   #hasValidBase(surfaceId: number, frame: DisplayShmFrame): boolean {
     const existing = this.#textures.get(surfaceId)
     return (
@@ -280,15 +322,23 @@ export class ShmPresenter {
   }
 
   #resizeScratch(state: Scratch, width: number, height: number, surfaceId: number): void {
-    if (state.canvas.width === width && state.canvas.height === height) return
     const nextBytes = width * height * BYTES_PER_PIXEL
-    if (nextBytes > state.scratchBytes) {
-      this.#memory.reserve(nextBytes - state.scratchBytes, surfaceId)
-    } else {
-      this.#memory.release(state.scratchBytes - nextBytes)
+    if (
+      state.canvas.width === width &&
+      state.canvas.height === height &&
+      state.scratchBytes === nextBytes
+    )
+      return
+    const growth = nextBytes - state.scratchBytes
+    if (growth > 0) this.#memory.reserve(growth, surfaceId)
+    try {
+      state.canvas.width = width
+      state.canvas.height = height
+    } catch (error) {
+      if (growth > 0) this.#memory.release(growth)
+      throw error
     }
-    state.canvas.width = width
-    state.canvas.height = height
+    if (growth < 0) this.#memory.release(-growth)
     state.scratchBytes = nextBytes
   }
 
@@ -424,7 +474,7 @@ function allocateGlStorage(gl: WebGL2RenderingContext, width: number, height: nu
 
 function drawGl(
   { gl, state, handle }: ReturnType<typeof createGlTexture>,
-  frame: DisplayShmFrame,
+  frame: Pick<DisplayShmFrame, "width" | "height" | "format">,
 ): void {
   gl.viewport(0, 0, frame.width, frame.height)
   gl.disable(gl.BLEND)

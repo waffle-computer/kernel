@@ -13,7 +13,7 @@ import {
   type ServiceBootstrap,
   type DisplayServiceReply,
 } from "../browser/display/service-protocol.js"
-import { observeClear } from "../browser/display/visible-clear.js"
+import { isObservablePlaceholder, observeClear } from "../browser/display/visible-clear.js"
 import {
   makeShmFrame,
   mockDomEnvironment,
@@ -39,6 +39,7 @@ function makeScratch(
   state: {
     painted: boolean
     reads: number
+    readElements: HTMLCanvasElement[]
     onRead: ((count: number) => void) | undefined
     throwOnRead: boolean
     scratchCanvas: { width: number } | undefined
@@ -57,7 +58,9 @@ function makeScratch(
       getContext: () => ({
         canvas,
         globalCompositeOperation: "source-over",
-        drawImage() {},
+        drawImage(element: HTMLCanvasElement) {
+          state.readElements.push(element)
+        },
         getImageData() {
           state.reads++
           state.onRead?.(state.reads)
@@ -86,10 +89,13 @@ async function fixture(options: FixtureOptions = {}) {
     painted: true,
     terminated: false,
     reads: 0,
+    readElements: [] as HTMLCanvasElement[],
     onRead: undefined as ((count: number) => void) | undefined,
     throwOnRead: false,
     scratchCanvas: undefined as { width: number } | undefined,
     createElementCalls: 0,
+    holdRebinds: false,
+    heldRebinds: [] as DisplayServiceReply[],
   }
   const changes = new EventTarget()
   const doc = Object.assign(document, {
@@ -104,6 +110,19 @@ async function fixture(options: FixtureOptions = {}) {
       if (message.type === Message.shmPresent && message.requestId !== undefined) {
         const data = { type: Message.shmPresented, id: message.id, requestId: message.requestId }
         this.onmessage?.(new MessageEvent("message", { data }))
+        return
+      }
+      if (message.type === Message.surfaceRebind) {
+        const reply: DisplayServiceReply = {
+          type: Message.surfaceRebound,
+          id: message.id,
+          requestId: message.requestId,
+          ok: true,
+          republished: true,
+          retainedLost: false,
+        }
+        if (state.holdRebinds) state.heldRebinds.push(reply)
+        else this.onmessage?.(new MessageEvent("message", { data: reply }))
         return
       }
       if (message.type === Message.open) {
@@ -190,11 +209,17 @@ async function fixture(options: FixtureOptions = {}) {
     get reads() {
       return state.reads
     },
+    get readElements() {
+      return state.readElements
+    },
     get scratchWidth() {
       return state.scratchCanvas?.width
     },
     get createElementCalls() {
       return state.createElementCalls
+    },
+    holdRebinds(hold: boolean) {
+      state.holdRebinds = hold
     },
     hide() {
       Object.assign(doc, { visibilityState: "hidden" })
@@ -349,4 +374,130 @@ test("observeClear zeroes the scratch canvas on early exit after allocation", as
   expect(finished).toBe(1)
   expect(f.createElementCalls).toBe(1)
   expect(f.scratchWidth).toBe(0)
+})
+
+test("isObservablePlaceholder distinguishes live, detached, and closed or hidden foreign canvases", () => {
+  mockDomEnvironment(cleanup)
+  const minimal = mockHtmlCanvas(createVisibleOffscreen(1).canvas)
+  expect(isObservablePlaceholder(minimal)).toBe(true)
+
+  const detached = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
+    isConnected: false,
+  })
+  expect(isObservablePlaceholder(detached)).toBe(false)
+
+  const foreignView = { closed: false }
+  const foreignDoc = {
+    defaultView: foreignView,
+    hidden: false,
+    visibilityState: "visible" as DocumentVisibilityState,
+  }
+  const foreignCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(3).canvas), {
+    isConnected: true,
+    ownerDocument: foreignDoc as unknown as Document,
+  })
+  expect(isObservablePlaceholder(foreignCanvas)).toBe(true)
+
+  foreignDoc.hidden = true
+  expect(isObservablePlaceholder(foreignCanvas)).toBe(false)
+  foreignDoc.hidden = false
+  foreignDoc.visibilityState = "hidden"
+  expect(isObservablePlaceholder(foreignCanvas)).toBe(false)
+  foreignDoc.visibilityState = "visible"
+  foreignView.closed = true
+  expect(isObservablePlaceholder(foreignCanvas)).toBe(false)
+  foreignDoc.defaultView = null as unknown as typeof foreignView
+  expect(isObservablePlaceholder(foreignCanvas)).toBe(false)
+})
+
+test("detached previousElement after rebindSink is skipped without stalling owner.dispose()", async () => {
+  const f = await fixture()
+  const replacement = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
+    width: 4,
+    height: 4,
+    isConnected: true,
+  })
+  await f.surface.rebindSink(replacement)
+  Object.assign(f.canvas, { isConnected: false })
+  Object.assign(replacement, { isConnected: false })
+
+  await f.owner.dispose()
+  expect(f.reads).toBe(0)
+  expect(f.terminated).toBe(true)
+})
+
+function makeForeignPopupCanvas(id: number) {
+  const foreignView = { closed: false }
+  const foreignDoc = {
+    defaultView: foreignView,
+    hidden: false,
+    visibilityState: "visible" as DocumentVisibilityState,
+  }
+  const foreignCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(id).canvas), {
+    width: 4,
+    height: 4,
+    isConnected: true,
+    ownerDocument: foreignDoc as unknown as Document,
+  })
+  return { foreignView, foreignDoc, foreignCanvas }
+}
+
+test("rebindSink updates observed placeholder to owned.element and observes open foreign document", async () => {
+  const f = await fixture()
+  const { foreignCanvas } = makeForeignPopupCanvas(2)
+  await f.surface.rebindSink(foreignCanvas)
+  Object.assign(f.canvas, { isConnected: false })
+
+  const disposing = f.owner.dispose()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(f.terminated).toBe(false)
+  expect(f.readElements).toEqual([foreignCanvas])
+
+  f.clear()
+  f.flushRaf()
+  await disposing
+  expect(f.terminated).toBe(true)
+})
+
+test("closing or hiding a secondary popup mid-observeClear drops it on the next drainCleared tick", async () => {
+  const f = await fixture()
+  const { foreignView, foreignCanvas } = makeForeignPopupCanvas(2)
+  await f.surface.rebindSink(foreignCanvas)
+  Object.assign(f.canvas, { isConnected: false })
+
+  const disposing = f.owner.dispose()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(f.terminated).toBe(false)
+  const readsBeforeClose = f.reads
+  expect(readsBeforeClose).toBe(1)
+
+  // Popup closes mid-poll while pixels are still reported opaque.
+  foreignView.closed = true
+  f.flushRaf()
+  await disposing
+  expect(f.terminated).toBe(true)
+  expect(f.reads).toBe(readsBeforeClose)
+})
+
+test("owner.dispose() during in-flight rebindSink keeps pendingSinks observable in collectPlaceholders", async () => {
+  const f = await fixture()
+  f.holdRebinds(true)
+  const pendingCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
+    width: 4,
+    height: 4,
+    isConnected: true,
+  })
+  const pendingRebind = f.surface.rebindSink(pendingCanvas)
+  Object.assign(f.canvas, { isConnected: false })
+
+  const disposing = f.owner.dispose()
+  await expect(pendingRebind).rejects.toThrow("Display disposed")
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(f.terminated).toBe(false)
+  expect(f.readElements).toEqual([pendingCanvas])
+
+  f.clear()
+  f.flushRaf()
+  await disposing
+  expect(f.terminated).toBe(true)
 })
