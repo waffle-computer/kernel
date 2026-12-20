@@ -1,6 +1,12 @@
-import type { DirectoryHandle } from "../directory.js"
+import type { DirectoryHandle, directoryState } from "../directory.js"
+import { findFreeSecondaryCpuSlot } from "../directory/cpu-slots.js"
 import { PromiseConstructor } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
+import { OwnerLaneView } from "./lane.js"
+import type { OwnerControlType } from "./message-types.js"
+import { secondaryImageCharge } from "./procfs.js"
+import type { ServiceControlMessage } from "./service-messages.js"
+import { threadImageBase, type OwnerImage } from "./spawn.js"
 import { creatorSignalMask, type ThreadSignals } from "./thread-signals/pending.ts"
 import type { OwnerThreads, ThreadAdmission, ThreadImage, ThreadReservation } from "./threads.ts"
 
@@ -110,7 +116,7 @@ export class OwnerThreadSpawns {
     }
     spawn.image = image.key
     this.#byImage.set(image.key, spawn)
-    return { signals: image.signals, startArg: spawn.startArg }
+    return { signals: image.signals, startArg: spawn.startArg, publicTid: image.task!.id }
   }
 
   /**
@@ -161,9 +167,64 @@ export class OwnerThreadSpawns {
     }
   }
 
+  /**
+   * Reserve a `FREE` secondary CPU pool slot before binding `message.ticket`, build the secondary
+   * `OwnerImage`, and attach its owner-only CPU finalizer. Returns `undefined` when the secondary
+   * pool is full (`-EAGAIN`) or the ticket bind fails so the caller refuses the image.
+   */
+  admitImage(
+    main: OwnerImage,
+    row: ReturnType<typeof directoryState>,
+    message: AdmitThreadMessage,
+  ):
+    | { readonly image: OwnerImage; readonly lane: OwnerLaneView; readonly park: Int32Array }
+    | undefined {
+    const poolIndex = findFreeSecondaryCpuSlot(main.handle.directory)
+    if (poolIndex === undefined) {
+      this.failed(message.ticket)
+      return undefined
+    }
+    const admission: ThreadAdmission = {
+      key: message.key,
+      parkLane: message.parkLane,
+      copyControl: message.copyControl,
+    }
+    let binding: ReturnType<OwnerThreadSpawns["bind"]>
+    try {
+      binding = this.bind(message.ticket, main.handle.pid, admission)
+    } catch (error) {
+      if (!(error instanceof ProcessError)) throw error
+      return undefined
+    }
+    const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
+    const park = new Int32Array(message.parkLane, 0, 1)
+    lane.chargeUsage = secondaryImageCharge(
+      main.handle,
+      row.processIdentity.pid,
+      binding.publicTid,
+      poolIndex,
+    )
+    const image: OwnerImage = {
+      ...threadImageBase(main),
+      key: message.key,
+      lane,
+      park,
+      retired: false,
+      exited: false,
+      startArg: binding.startArg,
+      ...(binding.signals ? { threadSignals: binding.signals } : {}),
+    }
+    return { image, lane, park }
+  }
+
   #finish(spawn: PendingThreadSpawn, result: number): void {
     this.#pending.delete(spawn.ticket)
     if (spawn.image !== undefined) this.#byImage.delete(spawn.image)
     spawn.settle(result)
   }
 }
+
+export type AdmitThreadMessage = Extract<
+  ServiceControlMessage,
+  { type: typeof OwnerControlType.ADMIT_THREAD }
+>

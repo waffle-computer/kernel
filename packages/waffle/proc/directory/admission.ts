@@ -1,4 +1,4 @@
-import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.ts"
+import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../../core/control/thread-limits.ts"
 import { packedControl } from "../control.ts"
 import {
   atomicsAdd,
@@ -16,8 +16,8 @@ import {
 import { START_DIAGNOSTIC_WORDS } from "../start-diagnostic.ts"
 import { ProcessErrno, ProcessError } from "../types.ts"
 
-/* The directory is a header, then one row per process slot, then one row per job slot. */
-export const HEADER_BYTES = 40
+/* The directory is a header, then one row per process slot, then one row per job slot, then the fixed secondary CPU pool. */
+export const HEADER_BYTES = 48
 /** Bytes of one BigInt64 word, in the header and in every row. */
 const WORD_BYTES = 8
 /** BigInt64 words before the first row. */
@@ -36,6 +36,10 @@ const ADMISSION_OFFSET = 16
 export const SLOTS_USED = 3
 /** Header Int32 word at byte 32: immutable orphan-reaper PID (`0` in library mode, `1` in boot mode). */
 const BOOT_REAPER_OFFSET = 32
+/** Header Int32 word at byte 36: monotonic high-water mark (`0 .. MAX_RUNTIME_THREADS`) of the secondary CPU pool. */
+const SECONDARY_CPU_POOL_USED_OFFSET = 36
+/** Header Int32 word at byte 40: count of currently live `processKind: "thread"` rows in this directory. */
+const LIVE_TYPED_THREADS_OFFSET = 40
 /** Int32 cells of one process's signal state, stored in `ProcessRow.SIGNAL_STATE`. */
 export const SIGNAL_STATE_WORDS = 65
 
@@ -148,7 +152,25 @@ export const SLOT_CPU = PROCESS_EXEC_THREAD_CPU + 1
 /** Secondary images share the process row. Each has one owner-published task id. */
 export const PROCESS_THREAD_IDS = SLOT_CPU + 1
 export const NO_THREAD = 0
-export const PROCESS_WORDS = PROCESS_THREAD_IDS + MAX_PROCESS_THREADS
+/**
+ * Per-row CPU fold seqlock (low Int32 word, `+0` bytes) and live secondary CPU slot count
+ * (high Int32 word, `+4` bytes). Accessed only via 32-bit Int32 views.
+ */
+export const PROCESS_CPU_FOLD_SEQ = PROCESS_THREAD_IDS + MAX_PROCESS_THREADS
+/** Main image two-half ping-pong CPU slot (6 BigInt64 words = 48 bytes). */
+export const PROCESS_CPU_MAIN = PROCESS_CPU_FOLD_SEQ + 1
+export const CPU_MAIN_SLOT_WORDS = 6
+export const CPU_SECONDARY_SLOT_WORDS = 8
+export const SECONDARY_CPU_POOL_SLOTS = MAX_RUNTIME_THREADS
+export const SECONDARY_CPU_POOL_BYTES =
+  SECONDARY_CPU_POOL_SLOTS * CPU_SECONDARY_SLOT_WORDS * WORD_BYTES
+export const PROCESS_WORDS = PROCESS_CPU_MAIN + CPU_MAIN_SLOT_WORDS
+
+/** Int32 word offsets inside `PROCESS_CPU_FOLD_SEQ`. */
+export const CpuFoldWord = objectFreeze({
+  SEQ: 0,
+  SECONDARY_COUNT: 1,
+} as const)
 
 /** Values of `PROCESS_RUN_STATE`. An exited process's state comes from its outcome instead. */
 export const RunState = objectFreeze({
@@ -213,13 +235,51 @@ export const DIRECTORY_MAX_RESERVED = 0xffffn
 export const DIRECTORY_MAX_INTENT = 0x7fffffffn
 
 export function directoryBytes(capacity: number): number {
-  return HEADER_BYTES + capacity * SLOT_BYTES
+  return HEADER_BYTES + capacity * SLOT_BYTES + SECONDARY_CPU_POOL_BYTES
 }
 
 export function directoryCapacity(directory: SharedArrayBuffer): number {
-  const capacity = (sharedArrayBufferByteLength(directory) - HEADER_BYTES) / SLOT_BYTES
+  const capacity =
+    (sharedArrayBufferByteLength(directory) - HEADER_BYTES - SECONDARY_CPU_POOL_BYTES) / SLOT_BYTES
   if (!Number.isInteger(capacity) || capacity < 1) throw new TypeError("invalid process directory")
   return capacity
+}
+
+/** Header Int32 view for `SECONDARY_CPU_POOL_USED` (`0 .. MAX_RUNTIME_THREADS`). */
+export function directorySecondaryCpuPoolUsed(directory: SharedArrayBuffer): Int32Array {
+  return new Int32ArrayConstructor(directory, SECONDARY_CPU_POOL_USED_OFFSET, 1)
+}
+
+/** Header Int32 view for `LIVE_TYPED_THREADS` (count of live `processKind: "thread"` rows). */
+export function directoryLiveTypedThreads(directory: SharedArrayBuffer): Int32Array {
+  return new Int32ArrayConstructor(directory, LIVE_TYPED_THREADS_OFFSET, 1)
+}
+
+/** Directory-wide fixed 64-slot secondary thread CPU pool (8 BigInt64 words per slot). */
+export function directorySecondaryCpuPool(directory: SharedArrayBuffer): BigInt64Array {
+  const capacity = directoryCapacity(directory)
+  return new BigInt64ArrayConstructor(
+    directory,
+    HEADER_BYTES + capacity * SLOT_BYTES,
+    SECONDARY_CPU_POOL_SLOTS * CPU_SECONDARY_SLOT_WORDS,
+  )
+}
+
+/** Per-row 2-element Int32 view over `PROCESS_CPU_FOLD_SEQ` (`[rowFoldSeq, rowSecondaryCount]`). */
+export function directoryRowCpuFold(directory: SharedArrayBuffer, slot: number): Int32Array {
+  const capacity = directoryCapacity(directory)
+  if (!Number.isInteger(slot) || slot < 0 || slot >= capacity)
+    throw new TypeError("invalid process directory slot")
+  return new Int32ArrayConstructor(
+    directory,
+    HEADER_BYTES + (slot * PROCESS_WORDS + PROCESS_CPU_FOLD_SEQ) * WORD_BYTES,
+    2,
+  )
+}
+
+/** Int32 index of `row[slot]`'s `PROCESS_CPU_FOLD_SEQ` low word in a directory-wide `Int32Array`. */
+export function rowCpuFoldInt32Index(slot: number): number {
+  return (HEADER_WORDS + slot * PROCESS_WORDS + PROCESS_CPU_FOLD_SEQ) * 2
 }
 
 export function directoryRow(

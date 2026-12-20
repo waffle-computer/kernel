@@ -2,13 +2,14 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../core/control/errno.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
-import { PARK_LANE_BYTES, parkLaneStartMark, PermitState } from "../core/control/park-lane.js"
+import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
 import { bootClock } from "../core/control/boot-clock.js"
-import { startMark } from "../core/control/clock-ticks.js"
+import { startMarkMicros } from "../core/control/clock-ticks.js"
+import { directoryRow, PROCESS_CPU_MAIN, RunState } from "../proc/directory/admission.js"
+import { cpuHalfWords, CpuSlotWord, extractCpuSeq } from "../proc/directory/cpu-slots.js"
 import { waitIdDirectory } from "../proc/abi/waitid.js"
 import { controlLoad } from "../proc/control.js"
 import { directoryGroupMembers, returnDirectoryProcess } from "../proc/directory.js"
-import { RunState } from "../proc/directory/admission.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
@@ -143,12 +144,16 @@ for (const retireFirst of [false, true]) {
     const f = await continuationOwner(cleanup)
     const { ready, attempt, id } = await f.restoring()
     const { pid } = attempt.reservation
-    const mark = parkLaneStartMark(attempt.child.parkLane)
-    const running = () => Atomics.store(mark, 0, startMark(bootClock.sinceBoot()))
     ready()
     expect(await result(f.main.lane, id)).toBe(pid)
     const child = f.lookup(pid)!
     const handle = { directory: f.leader.directory, slot: child.slot, pid }
+    const childRow = directoryRow(f.leader.directory, child.slot)
+    const running = () => {
+      const ctrl = Atomics.load(childRow, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)
+      const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+      Atomics.store(childRow, PROCESS_CPU_MAIN + half.start, startMarkMicros(bootClock.sinceBoot()))
+    }
     expect(usedTicks(handle).own).toBe(0)
     running()
     await Bun.sleep(60)
@@ -192,7 +197,7 @@ for (const retireFirst of [false, true]) {
     expect(wait(WaitIdOptions.WEXITED)?.pid).toBe(pid)
     expect(usedTicks(f.leader).children).toBe(used)
     returnDirectoryProcess(handle)
-    expect(f.procfs.cpuTicks(1)).toEqual([used])
+    expect(f.procfs.cpuTicks(1)).toEqual([Math.floor(used)])
   })
 }
 

@@ -30,5 +30,8 @@ function ticks(micros: number | undefined): number | undefined {
 /** The row's own time and its waited children's, in ticks. Undefined once the row is reused. */
 export function usedTicks(handle: DirectoryHandle) {
   const account = accountOf(handle)
-  return { own: ticks(processCpuTime(account)), children: ticks(childrenCpuTime(account)) }
+  return {
+    own: ticks(processCpuTime(handle.directory, handle.slot, handle.pid)),
+    children: ticks(childrenCpuTime(account)),
+  }
 }

@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { controlStore } from "../core/control/cells.js"
-import { PARK_LANE_BYTES, parkLaneStartMark } from "../core/control/park-lane.js"
+import { PARK_LANE_BYTES, ParkLaneWord } from "../core/control/park-lane.js"
 import { bootClock } from "../core/control/boot-clock.js"
-import { clockTicks, startMark } from "../core/control/clock-ticks.js"
+import { clockTicks, startMarkMicros } from "../core/control/clock-ticks.js"
 import { waitIdDirectory } from "../proc/abi/waitid.js"
 import {
   confirmDirectoryProcess,
@@ -12,6 +12,15 @@ import {
   reserveDirectoryProcess,
   returnDirectoryProcess,
 } from "../proc/directory.js"
+import {
+  type BoundCpuSlot,
+  cpuHalfWords,
+  CpuSlotWord,
+  extractCpuSeq,
+  locateMainCpuSlot,
+  locateSecondaryCpuSlot,
+} from "../proc/directory/cpu-slots.js"
+import { bindMainCpuSlot } from "../proc/directory/cpu-time.js"
 import { captureProcRow, procRowCurrent } from "../proc/directory/procfs-rows.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
@@ -67,18 +76,29 @@ test(
     })
     service.handle({ type: OwnerControlType.THREAD_READY, key: threadImage })
     await eventually(() => env.guestLane.result(spawn), tid)
-    const run = (lane: SharedArrayBuffer) =>
-      Atomics.store(parkLaneStartMark(lane), 0, startMark(bootClock.sinceBoot()))
+    const setStart = (slot: BoundCpuSlot, sinceBootMs: number) => {
+      const ctrl = Atomics.load(slot.words, slot.base + CpuSlotWord.CTRL)
+      const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+      Atomics.store(slot.words, slot.base + half.start, startMarkMicros(sinceBootMs))
+    }
+    const mainSlot = locateMainCpuSlot(env.root.directory, env.root.slot)!
+    const threadPublicTid = Atomics.load(new Int32Array(thread), ParkLaneWord.SECONDARY_TASK)
+    const threadSlot = locateSecondaryCpuSlot(
+      env.root.directory,
+      env.root.slot,
+      env.root.pid,
+      threadPublicTid,
+    )!
     const ticks = () => usedTicks(env.root).own!
-    run(thread)
+    setStart(threadSlot, bootClock.sinceBoot())
     await Bun.sleep(60)
     expect(ticks()).toBe(0)
     service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: threadImage })
     const first = ticks()
     expect(first).toBeGreaterThanOrEqual(4)
     // A stopped Worker that still writes a mark is not read again.
-    run(thread)
-    run(main)
+    setStart(threadSlot, bootClock.sinceBoot())
+    setStart(mainSlot, bootClock.sinceBoot())
     await Bun.sleep(60)
     service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: mainImage })
     const both = ticks()
@@ -270,16 +290,18 @@ test("/proc/stat counts no running stretch for longer than its process has lived
   const unused = () => {
     throw new Error("not sampled")
   }
-  // A stretch that began before its process, as after the realm's clock stepped back.
+  // A stretch that began before its process registered, as after the realm's clock stepped back.
   const source = new ProcfsSource(table, undefined, undefined, clock, {
-    runningTicks: () => new Map([[1, [400]]]),
     counts: unused,
     secondary: unused,
     writer: unused,
     taskParked: unused,
   })
   cleanup.push(() => source.clear())
-  await source.setDirectory(1, procRows(1, 1).directory)
+  const rows = procRows(1, 1)
+  const slot = bindMainCpuSlot(rows.root, clock.sinceBoot())
+  Atomics.store(slot.words, slot.base + CpuSlotWord.HALF_0_START, startMarkMicros(0))
+  await source.setDirectory(1, rows.directory)
   now += 500
   expect(source.cpuTicks(1)).toEqual([clockTicks(500)])
 })

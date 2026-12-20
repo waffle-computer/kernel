@@ -6,14 +6,15 @@ import {
   PARK_LANE_BYTES,
   ParkLaneWord,
   PermitState,
-  parkLaneStartMark,
 } from "../core/control/park-lane.js"
-import { NOT_RUNNING } from "../core/control/clock-ticks.js"
+import { NOT_RUNNING_MICROS } from "../core/control/clock-ticks.js"
 import { controlStore } from "../core/control/cells.js"
 import { directoryState } from "../proc/directory/state.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
 import { ProcessErrno } from "../proc/types.js"
-import { RunState } from "../proc/directory/admission.js"
+import { directoryRow, PROCESS_CPU_MAIN, RunState } from "../proc/directory/admission.js"
+import { cpuHalfWords, CpuSlotWord, extractCpuSeq } from "../proc/directory/cpu-slots.js"
+import { bindMainCpuSlot } from "../proc/directory/cpu-time.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
@@ -44,7 +45,6 @@ async function machine(afterSample?: (parked: boolean) => void) {
   const source = new ProcfsSource(table, undefined, undefined, clock, {
     counts: () => dispatcher.activity.counts(),
     secondary: (contextKey, tid) => dispatcher.activity.secondary(contextKey, tid),
-    runningTicks: (now) => dispatcher.activity.runningTicks(now),
     writer: (contextKey, signal) => dispatcher.activity.writer(contextKey, signal),
     taskParked(contextKey, secondary, reader) {
       const parked = dispatcher.activity.taskParked(contextKey, secondary, reader)
@@ -114,6 +114,7 @@ async function machine(afterSample?: (parked: boolean) => void) {
   const mains = new Map<number, number>()
   const main = (handle = rows.root, contextKey = 1) => {
     const lane = image(contextKey)
+    bindMainCpuSlot(handle, clock.sinceBoot())
     threads.registerMain({ ...lane, handle, generation: 1 })
     mains.set(contextKey, lane.key)
     return lane
@@ -201,7 +202,10 @@ test("a held network reply, busy loop and blocked ring contribute zero, one and 
   await m.check("1/task/1", "S (sleeping)", 1)
   new RingReader(ring).wake()
   await activity(lane, IMAGE_INACTIVE)
-  expect(Atomics.load(parkLaneStartMark(lane), 0)).toBe(NOT_RUNNING)
+  const rootRow = directoryRow(directory, slot)
+  const ctrl = Atomics.load(rootRow, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)
+  const activeHalf = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+  expect(Atomics.load(rootRow, PROCESS_CPU_MAIN + activeHalf.start)).toBe(NOT_RUNNING_MICROS)
   expect(await userTicks()).toBe(500)
   expect(usedTicks(m.rows.root).own).toBe(500)
 }, 30000)

@@ -538,6 +538,8 @@ export interface OwnerAttachmentHost {
   stopped(key: number, proven: boolean): void
   /** The image's thread ended: nothing of it runs, though its Worker still maps the area. */
   ended?(key: number): void
+  /** Receives the owner retirement settlement promise started on `DetachWitness.UNPOSTED`. */
+  onUnpostedRetire?(settled: Promise<void>): void
 }
 
 export function ownerAttachment(
@@ -557,8 +559,9 @@ export function ownerAttachment(
       }
       owner.channel.attachments.close()
       owner.channel.kick?.close()
-      // The owner's acknowledgement only fulfills, and no Worker holds the area to wait for.
-      void host.retire(owner.key)
+      // Capture retirement settlement so abort callers defer pool reuse until `IMAGE_SETTLED`.
+      const retired = host.retire(owner.key)
+      if (retired) host.onUnpostedRetire?.(retired)
       // No Worker ever received the request area: its guest side is unmapped.
       host.stopped(owner.key, true)
     },
