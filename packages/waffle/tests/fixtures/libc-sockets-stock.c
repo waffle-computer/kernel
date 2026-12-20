@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <ifaddrs.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -21,6 +22,11 @@ int main(void) {
   socklen_t len = sizeof(sun);
   int opt = 1;
   char buf[8] = {0};
+
+  struct ifaddrs sentinel;
+  struct ifaddrs *links = &sentinel;
+  errno = 0;
+  CHECK(getifaddrs(&links) == -1 && errno == ENOSYS && links == NULL);
 
   errno = 0;
   CHECK(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == ENOSYS);
