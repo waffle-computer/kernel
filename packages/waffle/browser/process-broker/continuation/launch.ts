@@ -22,7 +22,13 @@ import {
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
 import type { DirectoryStampUnit } from "../../../proc/directory.js"
 import type { NetworkEgress } from "../../net/outbound.js"
-import type { CapturedImage, RestoreSource, RuntimeWorkerMessage } from "../../worker/contracts.js"
+import {
+  CapturedMemoryKind,
+  type CapturedImage,
+  type CapturedMemory,
+  type RestoreSource,
+  type RuntimeWorkerMessage,
+} from "../../worker/contracts.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
 import type { RuntimeChild } from "../image-records.js"
 import type { ProcessImages } from "../process-images.js"
@@ -66,6 +72,13 @@ type Prepared = Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>
 
 function alreadyPublished(): never {
   throw new Error("fork: restored worker already published")
+}
+
+function snapshotTransferredBytes(memory: CapturedMemory): number {
+  if (memory.kind === CapturedMemoryKind.SPARSE) {
+    return memory.data.byteLength + memory.indices.byteLength
+  }
+  return memory.data.byteLength
 }
 
 class PendingRestore {
@@ -136,11 +149,14 @@ class PendingRestore {
     this.parent = this.host.images.restoreParent(this.key)
     if (this.key.threaded) {
       this.backing = this.host.images.reserveRestore(this.parent, this.key.pid)
+    }
+    if (this.probe) {
+      watchFork(this.callerWorker(), this.probe.attempt)
+      this.probe.hooks.begin?.(this.probe.attempt)
+    }
+    if (!this.closed && !this.firstFailure) {
       this.host.send({ kind: RestoreStep.ADMITTED, attempt: this.key })
     }
-    if (!this.probe) return
-    watchFork(this.callerWorker(), this.probe.attempt)
-    this.probe.hooks.begin?.(this.probe.attempt)
   }
 
   receive(event: RestoreLaunchMessage) {
@@ -200,7 +216,7 @@ class PendingRestore {
       )
       await Promise.race([probe.hooks.prepare(probe.attempt), cancelled])
     }
-    if (this.closed) return
+    if (this.closed || this.firstFailure) return
     const exitParent = probe?.hooks.exitParent
     const worker = this.host.images.prepareRestore({
       parent: this.parent,
@@ -210,24 +226,33 @@ class PendingRestore {
     })
     this.worker = worker
     this.control = new Int32Array(worker.control)
+    if (this.closed) {
+      Atomics.compareExchange(this.control, 0, NO_FAILURE, ProcessErrno.AGAIN)
+      return
+    }
+    this.tryLaunch()
   }
 
   async captured(snapshot: CapturedImage) {
     if (this.snapshot || this.closed) return
     const { probe } = this
-    if (probe?.hooks.snapshot && snapshot.memory)
+    if (probe?.hooks.snapshot && snapshot.memory) {
       await probe.hooks.snapshot(probe.attempt, {
         ...snapshot,
         memory: snapshot.memory,
-        bytes: snapshot.memory.byteLength,
+        bytes: snapshot.memory.totalBytes,
+        transferredBytes: snapshotTransferredBytes(snapshot.memory),
       })
+    }
     if (this.closed) return
     this.snapshot = snapshot
     this.tryLaunch()
   }
 
   private tryLaunch() {
-    if (!this.authorized || !this.snapshot || this.closed) return
+    if (!this.worker || !this.authorized || !this.snapshot || this.closed || this.firstFailure) {
+      return
+    }
     const snapshot = this.snapshot
     this.snapshot = undefined
     this.authorized = false

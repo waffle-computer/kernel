@@ -96,7 +96,11 @@ async function capacity(run: ForkRun) {
   const guests = full.holders.filter(
     ({ shape, declaredBytes }) => shape.kind === "guest" && declaredBytes > 0,
   )
-  check(run.copies.length === 2, "Expected only two successful captures")
+  check(run.begun.length === 3, `Expected three fork attempts, saw ${run.begun.length}`)
+  check(
+    run.copies.length >= 2 && run.copies.length <= 3,
+    `Expected two committed captures (plus at most one overlapped refused capture), saw ${run.copies.length}`,
+  )
   check(
     guests.length === 3 &&
       guests.every(

@@ -2,20 +2,109 @@ import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   ArrayBufferConstructor,
+  BigUint64ArrayConstructor,
   DataViewConstructor,
+  Uint32ArrayConstructor,
   Uint8ArrayConstructor,
   dataViewGetUint32,
   isFailedAllocation,
+  mathFloor,
+  rethrowStackExhaustion,
+  typedArrayBuffer,
+  typedArrayByteLength,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
-  rethrowStackExhaustion,
   wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
-import type { RuntimeWorkerHost } from "./contracts.js"
+import {
+  CapturedMemoryKind,
+  SPARSE_SNAPSHOT_PAGE_BYTES,
+  type CapturedMemory,
+  type RuntimeWorkerHost,
+} from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
+
+const BIGUINT64_BYTES = 8
+const UINT32_BYTES = 4
+const WORDS_PER_SPARSE_PAGE = SPARSE_SNAPSHOT_PAGE_BYTES / BIGUINT64_BYTES
+const SPARSE_THRESHOLD_NUMERATOR = 3
+const SPARSE_THRESHOLD_DENOMINATOR = 4
+const ZERO_WORD = 0n
+
+function pageHasNonZero(words: BigUint64Array, startWord: number): boolean {
+  const endWord = startWord + WORDS_PER_SPARSE_PAGE
+  for (let i = startWord; i < endWord; i++) {
+    if (words[i] !== ZERO_WORD) return true
+  }
+  return false
+}
+
+function scanNonZeroPages(
+  sourceBuffer: ArrayBufferLike,
+  totalBytes: number,
+): { readonly count: number; readonly scratch: Uint32Array<ArrayBuffer> } | undefined {
+  if (totalBytes % SPARSE_SNAPSHOT_PAGE_BYTES !== 0) return undefined
+  const pageCount = totalBytes / SPARSE_SNAPSHOT_PAGE_BYTES
+  const maxSparsePages = mathFloor(
+    (pageCount * SPARSE_THRESHOLD_NUMERATOR) / SPARSE_THRESHOLD_DENOMINATOR,
+  )
+  const scratch = new Uint32ArrayConstructor(maxSparsePages)
+  const words = new BigUint64ArrayConstructor(sourceBuffer, 0, totalBytes / BIGUINT64_BYTES)
+  let count = 0
+  for (let page = 0; page < pageCount; page++) {
+    if (!pageHasNonZero(words, page * WORDS_PER_SPARSE_PAGE)) continue
+    if (count >= maxSparsePages) return undefined
+    scratch[count++] = page
+  }
+  return { count, scratch }
+}
+
+function packPrivateMemory(memory: WebAssembly.Memory): {
+  readonly captured: CapturedMemory
+  readonly transfer: Transferable[]
+} {
+  const source = wasmMemoryBytes(memory)
+  const sourceBuffer = typedArrayBuffer(source)
+  const totalBytes = typedArrayByteLength(source)
+  const sparse = scanNonZeroPages(sourceBuffer, totalBytes)
+  if (!sparse) {
+    const data = new ArrayBufferConstructor(totalBytes)
+    typedArraySet(new Uint8ArrayConstructor(data, 0, totalBytes), source)
+    return {
+      captured: { kind: CapturedMemoryKind.DENSE, totalBytes, data },
+      transfer: [data],
+    }
+  }
+  const { count, scratch } = sparse
+  const dataBytes = count * SPARSE_SNAPSHOT_PAGE_BYTES
+  const data = new ArrayBufferConstructor(dataBytes)
+  const target = new Uint8ArrayConstructor(data, 0, dataBytes)
+  const indexBuffer = new ArrayBufferConstructor(count * UINT32_BYTES)
+  const indices = new Uint32ArrayConstructor(indexBuffer, 0, count)
+  for (let i = 0; i < count; i++) {
+    const page = scratch[i]!
+    indices[i] = page
+    const chunk = new Uint8ArrayConstructor(
+      sourceBuffer,
+      page * SPARSE_SNAPSHOT_PAGE_BYTES,
+      SPARSE_SNAPSHOT_PAGE_BYTES,
+    )
+    typedArraySet(target, chunk, i * SPARSE_SNAPSHOT_PAGE_BYTES)
+  }
+  return {
+    captured: {
+      kind: CapturedMemoryKind.SPARSE,
+      totalBytes,
+      pageBytes: SPARSE_SNAPSHOT_PAGE_BYTES,
+      indices,
+      data,
+    },
+    transfer: [data, indexBuffer],
+  }
+}
 
 export function readArena(memory: WebAssembly.Memory, arena: number, generation?: number) {
   const length = wasmMemoryByteLength(memory)
@@ -69,12 +158,12 @@ export function capture(
     if (threaded) {
       post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, id, rooted } })
     } else {
-      const memory = new ArrayBufferConstructor(wasmMemoryByteLength(image.memory))
+      const { captured, transfer } = packPrivateMemory(image.memory)
       allocated = true
-      typedArraySet(new Uint8ArrayConstructor(memory), wasmMemoryBytes(image.memory))
-      post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id, rooted } }, [
-        memory,
-      ])
+      post(
+        { type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory: captured, id, rooted } },
+        transfer,
+      )
     }
   } catch (error) {
     rethrowStackExhaustion(error)

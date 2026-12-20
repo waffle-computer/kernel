@@ -22,7 +22,13 @@ import { selectContinuationKill } from "../proc/owner/service.js"
 import { signalDisposition } from "../proc/signals.js"
 import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
 import { ROOT_CALLER } from "../vfs/types.js"
-import { continuationOwner, permit, reserve, result } from "./fixtures/continuation-owner.js"
+import {
+  continuationOwner,
+  finish,
+  permit,
+  reserve,
+  result,
+} from "./fixtures/continuation-owner.js"
 import { eventually, HANG_CAP_MS, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
 import { createKernelEnv } from "./helpers/authority-kernel-env.js"
@@ -421,21 +427,25 @@ test("failed cleanup at the last publication check retains one converted stamp a
   expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
 })
 
-test("unproved preparation cleanup preserves the initiating value and withholds the reserve reply", async () => {
+test("unproved preparation cleanup preserves the initiating value and withholds the finish reply", async () => {
   const f = await continuationOwner(cleanup)
   const cause = {
     toString(): never {
       throw new Error("cannot stringify")
     },
   }
+  const prepareGate = Promise.withResolvers<void>()
   f.hooks.prepare = async () => {
+    await prepareGate.promise
     throw cause
   }
   unproved(f)
   const pending = controlLoad(f.main.row.jobPending)
-  const id = reserve(f.main.lane)
-  await eventually(() => f.tickets.length, 1)
+  const reserveId = reserve(f.main.lane)
+  expect(await result(f.main.lane, reserveId)).toBe(0)
   const attempt = f.tickets[0]!
+  const id = finish(f.main.lane, reserveId)
+  prepareGate.resolve()
   await failedJoin(f, attempt, id)
   expect(attempt.rollbacks[0]).toBe(cause)
   expect(f.diagnostics()[0]?.primary).toContain("without a string form")

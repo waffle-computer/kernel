@@ -153,6 +153,7 @@ export const atomicsWait: Wait = (view, index, expected, timeout, interrupted) =
 }
 
 export const BigInt64ArrayConstructor = BigInt64Array
+export const BigUint64ArrayConstructor = BigUint64Array
 export const BigIntConstructor = BigInt
 export const bigIntAsIntN = BigInt.asIntN
 export const bigIntAsUintN = BigInt.asUintN
@@ -173,7 +174,7 @@ const offsetGetter = descriptor(prototype, "byteOffset")!.get!
 const lengthGetter = descriptor(prototype, "length")!.get!
 
 const noArguments: readonly unknown[] = []
-type TypedArray = Int32Array | Uint8Array | Uint32Array | BigInt64Array
+type TypedArray = Int32Array | Uint8Array | Uint32Array | BigInt64Array | BigUint64Array
 export function typedArrayBuffer(view: TypedArray): ArrayBufferLike {
   return apply(bufferGetter, view, noArguments)
 }
