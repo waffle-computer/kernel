@@ -51,8 +51,14 @@ export class ExecReservations {
     const source = this.options.preview1Worker?.()
     if (!source) return
     if (this.host.suspended()) throw new Error("Process broker is disposed")
-    return new PreloadedImage(module, ticket, this.owners.workers.take(source), (error) =>
-      this.host.report(error),
+    const target = this.owners.workers.takePrepared(source) ?? this.owners.workers.take(source)
+    return new PreloadedImage(
+      module,
+      ticket,
+      target,
+      (error) => this.host.report(error),
+      undefined,
+      (abandoned) => this.owners.workers.stopUnassigned(abandoned),
     )
   }
 }

@@ -27,6 +27,14 @@ let preloadedModules:
   | { readonly shared: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
   | undefined
 
+function armPreloadedLifetime(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  send: (reply: WorkerLifetimeReply) => void,
+): void {
+  if (lifetime === undefined || preloadedLifetime !== undefined) return
+  preloadedLifetime = startWorkerLifetime(lifetime, send)
+}
+
 /**
  * Start an unassigned Worker's lifetime handshake and process-module fetches without awaiting them
  * here so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
@@ -40,8 +48,17 @@ function startPreload(
     shared: boolean,
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
-  preloadedLifetime = startWorkerLifetime(lifetime, send)
+  armPreloadedLifetime(lifetime, send)
   preloadedModules = { shared, loading: loadModules(shared) }
+}
+
+/**
+ * Clean built-in main Worker spare: starts only the private lifetime handshake without selecting
+ * process modules or committing to a guest mode ahead of assignment.
+ */
+export function preloadMain(lifetime: RuntimeWorkerRequest["lifetime"]): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  armPreloadedLifetime(lifetime, postToHost)
 }
 
 /** The entry has no process or allocation grant until its bootstrap arrives. */
@@ -71,7 +88,8 @@ export function takeLifetimeReady(
 ): Promise<void> | undefined {
   const inherited = preloadedLifetime
   preloadedLifetime = undefined
-  return startWorkerLifetime(lifetime, send) ?? inherited
+  if (inherited !== undefined) return inherited
+  return startWorkerLifetime(lifetime, send)
 }
 
 export function requestedProcessModules(

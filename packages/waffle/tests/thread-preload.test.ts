@@ -360,6 +360,12 @@ test(
       expect(calls).toBe(2)
       expect(workers.isIdle(spare)).toBe(false)
 
+      // Refill stays suppressed until the discarded spare's physical exit proof settles.
+      pool.fill(entry, owner)
+      expect(images.created).toHaveLength(1)
+      await pool.settled()
+      expect(images.closed.has(spare)).toBe(true)
+
       pool.fill(entry, owner)
       const secondSpare = images.created[1]!
       expect(workers.isIdle(secondSpare)).toBe(true)

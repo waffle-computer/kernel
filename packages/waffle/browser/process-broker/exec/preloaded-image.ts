@@ -11,7 +11,12 @@ import { attemptEach } from "../../../proc/worker-broker.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
 import { IMAGE_PRELOAD, type ImagePreload } from "../../worker/preload.js"
 import type { RuntimeWorkerMessage } from "../../worker.js"
-import { WorkerExitObserver, type PreparedWorker } from "../worker-image.js"
+import {
+  installInterimWorkerHandlers,
+  isPreparedWorker,
+  WorkerExitObserver,
+  type PreparedWorker,
+} from "../worker-image.js"
 
 /** A Worker that has not answered by now never will. It loads its script and the module's memory. */
 const ANSWER_MS = 60_000
@@ -60,9 +65,11 @@ function settleOnExit(exit: WorkerExitObserver, charge: LaunchedTicket): Promise
  */
 export class PreloadedImage implements PreloadedProgram {
   readonly #answered = Promise.withResolvers<void>()
-  readonly #exit = new WorkerExitObserver()
+  readonly #exit: WorkerExitObserver
+  readonly #adopted: boolean
   readonly #limit?: ReturnType<typeof setTimeout>
   readonly #charge: LaunchedTicket
+  private readonly worker: Worker
   #failure?: { readonly error: unknown }
   #stopping?: Promise<void>
   #handedOver = false
@@ -70,12 +77,22 @@ export class PreloadedImage implements PreloadedProgram {
   constructor(
     readonly module: WebAssembly.Module,
     readonly ticket: Ticket,
-    private readonly worker: Worker,
+    target: Worker | PreparedWorker,
     private readonly report: (error: unknown) => void,
     answerMs = ANSWER_MS,
+    stopUnassigned?: (prepared: PreparedWorker) => void,
   ) {
+    const prepared = isPreparedWorker(target) ? target : undefined
+    const worker: Worker = isPreparedWorker(target) ? target.worker : target
+    this.worker = worker
+    this.#exit = prepared ? prepared.exit : new WorkerExitObserver()
+    this.#adopted = prepared !== undefined
     let request: ImagePreload
     try {
+      if (prepared?.interim?.failure) throw prepared.interim.failure.error
+      if (this.#exit.settled) {
+        throw new ProcessError(ProcessErrno.IO, "the new program's Worker ended before its start")
+      }
       request = this.#prepare()
       this.#limit = setTimeout(
         () =>
@@ -85,9 +102,15 @@ export class PreloadedImage implements PreloadedProgram {
         answerMs,
       )
       this.#charge = ticket.launched()
+      PreloadedImage.#watchExit(this.#exit, new WeakRef(this))
     } catch (error) {
       // No module left the page. WorkerAdmissions aborts the ticket when we rethrow.
       clearTimeout(this.#limit)
+      if (stopUnassigned && (this.#adopted || this.#exit.armed)) {
+        this.#handedOver = true
+        stopUnassigned({ worker, exit: this.#exit })
+        throw error
+      }
       const failures = attemptEach([
         () => this.#exit.cancel(),
         () => (worker.onmessage = null),
@@ -108,8 +131,7 @@ export class PreloadedImage implements PreloadedProgram {
     const { worker, module } = this
     // An exec that was withdrawn looks at the answer only when it asks again, if it does.
     this.#answered.promise.catch(() => {})
-    this.#exit.watchClose(worker)
-    PreloadedImage.#watchExit(this.#exit, new WeakRef(this))
+    if (!this.#adopted) this.#exit.watchClose(worker)
     worker.onmessage = ({ data }: MessageEvent<Answer>) => this.#receive(data)
     worker.onerror = (event) => {
       event.preventDefault()
@@ -119,7 +141,7 @@ export class PreloadedImage implements PreloadedProgram {
         }),
       )
     }
-    const locks = bunWorkers ? undefined : lifetimeLocks()
+    const locks = this.#exit.armed || bunWorkers ? undefined : lifetimeLocks()
     return {
       type: IMAGE_PRELOAD,
       module,
@@ -148,8 +170,9 @@ export class PreloadedImage implements PreloadedProgram {
   handOver(): PreparedWorker {
     if (this.#stopping) throw new ProcessError(ProcessErrno.SRCH, "the new program was stopped")
     this.#handedOver = true
-    this.#settle()
-    return { worker: this.worker, exit: this.#exit, charge: this.#charge }
+    clearTimeout(this.#limit)
+    const interim = installInterimWorkerHandlers(this.worker, this.#exit)
+    return { worker: this.worker, exit: this.#exit, charge: this.#charge, interim }
   }
 
   stop(): Promise<void> {

@@ -24,6 +24,7 @@ import type { DirectoryStampUnit } from "../../../proc/directory.js"
 import type { NetworkEgress } from "../../net/outbound.js"
 import type { CapturedImage, RestoreSource, RuntimeWorkerMessage } from "../../worker/contracts.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
+import type { WorkerLaunchOptions } from "../contracts.js"
 import type { RuntimeChild } from "../image-records.js"
 import type { ProcessImages } from "../process-images.js"
 import type { SpawnReceipts } from "../spawn-receipts.js"
@@ -45,7 +46,7 @@ export interface RestoringWorker {
     "failed" | "threadPark" | "workerImage" | "attachments" | "ownerImage"
   >
   readonly control: SharedArrayBuffer
-  construct(): void
+  construct(isAlive?: () => boolean): void | Promise<void>
   post(source: RestoreSource, events: Events): void
   abort(): Promise<void>
   adopt(
@@ -58,6 +59,10 @@ interface LaunchHost {
   readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore" | "reserveRestore">
   readonly receipts: Pick<SpawnReceipts, "prepareRestore">
   hooks?(): ContinuationHooks | undefined
+  disposed?(): boolean
+  canTakeMainSpare?(options: WorkerLaunchOptions): boolean
+  hasReclaimableMainSpare?(): boolean
+  evictAndSettleMainSpare?(): Promise<boolean>
   send(event: RestoreControlMessage): void
   report(error: unknown): void
 }
@@ -73,6 +78,7 @@ class PendingRestore {
   private parent?: RuntimeChild
   private prepared?: Prepared
   private preparing?: Promise<void>
+  private acquiring?: Promise<void>
   private rollbackFailure?: RollbackError
   private firstFailure?: string
   private worker?: RestoringWorker
@@ -200,7 +206,15 @@ class PendingRestore {
       )
       await Promise.race([probe.hooks.prepare(probe.attempt), cancelled])
     }
-    if (this.closed) return
+    if (this.closed || this.host.disposed?.()) return
+    const canTakeMainSpare =
+      !this.key.threaded &&
+      this.parent.continuation !== undefined &&
+      this.host.canTakeMainSpare?.(this.parent.continuation) === true
+    if (!canTakeMainSpare && this.host.hasReclaimableMainSpare?.()) {
+      await this.host.evictAndSettleMainSpare?.()
+    }
+    if (this.closed || this.host.disposed?.()) return
     const exitParent = probe?.hooks.exitParent
     const worker = this.host.images.prepareRestore({
       parent: this.parent,
@@ -210,6 +224,7 @@ class PendingRestore {
     })
     this.worker = worker
     this.control = new Int32Array(worker.control)
+    this.tryLaunch()
   }
 
   async captured(snapshot: CapturedImage) {
@@ -227,7 +242,7 @@ class PendingRestore {
   }
 
   private tryLaunch() {
-    if (!this.authorized || !this.snapshot || this.closed) return
+    if (!this.worker || !this.authorized || !this.snapshot || this.closed) return
     const snapshot = this.snapshot
     this.snapshot = undefined
     this.authorized = false
@@ -237,12 +252,22 @@ class PendingRestore {
   private async launch(snapshot: CapturedImage) {
     const worker = this.worker!
     const { probe } = this
+    const isAlive = () => !this.closed && !this.host.disposed?.()
     if (probe?.hooks.construct) await probe.hooks.construct(probe.attempt)
-    if (this.closed) return
-    worker.construct()
+    if (!isAlive()) return
+    const acquiring = worker.construct(isAlive)
+    if (acquiring) {
+      this.acquiring = acquiring
+      try {
+        await acquiring
+      } finally {
+        if (this.acquiring === acquiring) this.acquiring = undefined
+      }
+    }
+    if (!isAlive()) return
     if (probe) watchFork(worker.main.workerImage!, probe.attempt)
     if (probe?.hooks.post) await probe.hooks.post(probe.attempt)
-    if (this.closed) return
+    if (!isAlive()) return
     this.events = {
       message: (data) => this.receiveWorker(data),
       error: (event) => {
@@ -347,6 +372,7 @@ class PendingRestore {
     const { probe } = this
     if (probe?.hooks.rollback) await join(() => probe.hooks.rollback?.(probe.attempt, reason))
     await this.preparing?.catch(() => {})
+    await this.acquiring?.catch(() => {})
     if (this.rollbackFailure) failures.push(this.rollbackFailure.cleanup)
     await join(() => this.worker?.abort())
     if (!this.worker && this.backing) await join(() => this.backing!.abandon())

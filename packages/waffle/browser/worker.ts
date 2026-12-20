@@ -207,7 +207,7 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
-export { preloadImage, preloadThread } from "./worker/dependencies.js"
+export { preloadImage, preloadMain, preloadThread } from "./worker/dependencies.js"
 
 /** Instantiate one process using explicit capabilities; never creates a page runtime. */
 export function bootstrap<R extends RuntimeWorkerRequest>(

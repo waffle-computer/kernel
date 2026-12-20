@@ -48,8 +48,10 @@ import {
   type ThreadParkManager,
 } from "./park.js"
 import { lostImageReleases, settleExecLane } from "./main-revocation.js"
-import { WorkerImage, type PreparedWorker } from "../worker-image.js"
+import { WorkerImage, isPreparedWorker, type PreparedWorker } from "../worker-image.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
+import { isWorkerQuotaError, unarmedPreparedWorker } from "../workers/spare-worker.js"
+import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
 import { preview1Launch } from "../../../programs/preview1.js"
 import { ProcessThreadImages, type BuiltThreadImage, type IdleThreadWorkers } from "./images.js"
 import { noRoom } from "./memory-room.js"
@@ -127,6 +129,82 @@ export function createThreadImages(host: ThreadLaunchHost): ProcessThreadImages 
   return images
 }
 
+const MAX_THREAD_QUOTA_RETRIES = 3
+
+function threadEpochOpen(
+  host: ThreadLaunchHost,
+  payload: ThreadLaunchPayload,
+  main: RuntimeChild,
+  shared: SharedGuestImages,
+): boolean {
+  return (
+    host.mainImage(payload.pid, payload.mainImage) === main &&
+    !main.stopping &&
+    !shared.sealed &&
+    main.attachments !== undefined &&
+    !main.attachments.retired &&
+    !host.workers.isDisposed
+  )
+}
+
+function abortUnattachedAdmission(admitted: AdmittedThread): void {
+  admitted.threadPark.abortUnposted()
+  admitted.worker.ticket.abort()
+  admitted.worker.alias.abortBeforeTransfer()
+}
+
+function stopUnclaimedThreadWorker(
+  host: ThreadLaunchHost,
+  pool: ThreadWorkerPool | undefined,
+  acquired: PreparedWorker | Worker,
+): void {
+  if (isPreparedWorker(acquired)) {
+    if (pool) pool.stopUnassigned(acquired)
+    else host.workers.stopUnassigned(acquired)
+    return
+  }
+  host.workers.stopUnassigned(unarmedPreparedWorker(acquired))
+}
+
+async function acquireFreshThread(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  shared: SharedGuestImages,
+  pool: ThreadWorkerPool | undefined,
+  payload: ThreadLaunchPayload,
+  source: WorkerSource,
+): Promise<{ readonly admitted: AdmittedThread; readonly acquired: PreparedWorker | Worker }> {
+  const epochOpen = () => threadEpochOpen(host, payload, main, shared)
+  for (let round = 0; round <= MAX_THREAD_QUOTA_RETRIES; round++) {
+    if (!epochOpen()) {
+      throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
+    }
+    const admitted = admitWorker(host, main, shared, pool, payload)
+    const spare = round === 0 ? pool?.take(source) : undefined
+    if (spare) return { admitted, acquired: spare }
+    let created: Worker
+    try {
+      created = createModuleWorker(source)
+    } catch (error) {
+      const room =
+        round < MAX_THREAD_QUOTA_RETRIES && isWorkerQuotaError(error)
+          ? host.workers.reclaimWorkerSlot()
+          : undefined
+      abortUnattachedAdmission(admitted)
+      if (!room) throw error
+      await room
+      continue
+    }
+    if (!epochOpen()) {
+      stopUnclaimedThreadWorker(host, pool, created)
+      abortUnattachedAdmission(admitted)
+      throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
+    }
+    return { admitted, acquired: created }
+  }
+  throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
+}
+
 async function buildThreadImage(
   host: ThreadLaunchHost,
   payload: ThreadLaunchPayload,
@@ -135,7 +213,15 @@ async function buildThreadImage(
 ): Promise<BuiltThreadImage> {
   const main = host.mainImage(payload.pid, payload.mainImage)
   const shared = main?.sharedGuest
-  if (!main || !shared?.launch || !main.attachments || main.stopping || shared.sealed)
+  if (
+    !main ||
+    !shared?.launch ||
+    !main.attachments ||
+    main.attachments.retired ||
+    main.stopping ||
+    shared.sealed ||
+    host.workers.isDisposed
+  )
     throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
   if (
     typeof payload.rooted !== "boolean" ||
@@ -150,7 +236,15 @@ async function buildThreadImage(
   shared.threadAttachment ??= (name, thread) => threadAttachment(host, main, name, thread)
   // Nothing is awaited before this, so no two launches take the same idle Worker.
   const reused = pool && reuseWorker(host, main, pool, payload)
-  const admitted = reused ?? admitWorker(host, main, shared, pool, payload)
+  let admitted: AdmittedThread
+  let acquired: PreparedWorker | Worker | undefined
+  if (reused) {
+    admitted = reused
+  } else {
+    const fresh = await acquireFreshThread(host, main, shared, pool, payload, source)
+    admitted = fresh.admitted
+    acquired = fresh.acquired
+  }
   const { worker, memory, claim, threadPark } = admitted
   const record: ThreadImageRecord = {
     tid: payload.tid,
@@ -182,8 +276,13 @@ async function buildThreadImage(
     if (record.ownerImage === undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "the thread's process has no owner")
     key = record.ownerImage
-    if (!reused) constructWorker(host, main, worker, pool?.take(source))
+    if (!reused) {
+      const target = acquired
+      acquired = undefined
+      constructWorker(host, main, worker, target)
+    }
   } catch (error) {
+    if (acquired) stopUnclaimedThreadWorker(host, pool, acquired)
     const settling = abortThreadImage(host, main, record)
     if (settling) onAbort?.(settling)
     if (record.ownerImage !== undefined && noRoom(error))
@@ -296,7 +395,7 @@ function constructWorker(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   { image, ticket }: ThreadWorkerRecord,
-  prepared: PreparedWorker | undefined,
+  prepared: PreparedWorker | Worker | undefined,
 ): void {
   image.construct(
     host.workers,

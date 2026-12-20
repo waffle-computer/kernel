@@ -263,6 +263,11 @@ export interface BrowserProcessBrokerOptions {
    * process service. A retired command root's directory and transfer buffer return only then.
    */
   processesPrivate?: () => boolean
+  /**
+   * True while the runtime allows keeping one clean built-in main Worker spare (requires both
+   * private processes and no handed-out display owner).
+   */
+  canSpeculateMain?: () => boolean
   hostIdentity?: RuntimeHostIdentity | null
   /**
    * The runtime's boot epoch (`SharedFilesystem.bootEpochNs`): every guest Worker and the process

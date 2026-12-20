@@ -3,6 +3,7 @@ import {
   SharedMemoryRefusalKind,
 } from "../../../memory/shared-memory-refusal.ts"
 import { outOfMemory } from "../../../proc/start-failure.ts"
+import { isWorkerQuotaError } from "../workers/spare-worker.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 
 /** The ledger or the platform had no room for an image's memory; a stop can make room. */
@@ -13,9 +14,10 @@ export function noRoom(error: unknown): boolean {
 }
 
 /**
- * Stop the idle thread Workers, whose memory a refused main image may need. Settles once they are
- * gone, when the image is worth another try; undefined when stopping them can't help.
+ * Stop speculative spares or idle thread Workers that a refused launch may need. Settles once
+ * they are gone, when the image is worth another try; undefined when stopping them can't help.
  */
 export function idleRoom(error: unknown, workers: ReadyWorkerPool): Promise<void> | undefined {
+  if (isWorkerQuotaError(error)) return workers.reclaimWorkerSlot()
   return noRoom(error) ? workers.threads?.evictAll() : undefined
 }

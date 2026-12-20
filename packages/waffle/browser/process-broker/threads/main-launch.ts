@@ -11,7 +11,8 @@ import { bytes } from "../../../memory/reservations.js"
 import type { WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
-import { WorkerImage } from "../worker-image.js"
+import { WorkerImage, type PreparedWorker } from "../worker-image.js"
+import { isBuiltinPreview1Source } from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
 import { createNotificationBridge } from "../../notification-relay.js"
@@ -53,6 +54,27 @@ function liveImage(child: MainImage): child is RuntimeChild {
 
 function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
   return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
+}
+
+/**
+ * True when a main Worker launch is eligible to take or refill the runtime's single expiring
+ * clean built-in main Worker spare. Excludes custom Worker sources, non-built-in launchers,
+ * memory groups, shared-memory guests, graphics sessions, and runtimes with exposed services.
+ */
+export function isMainSpareEligible(
+  options: WorkerLaunchOptions,
+  sharedGuest: unknown,
+  sharedMemory: unknown,
+  canSpeculate: boolean,
+): boolean {
+  if (!canSpeculate) return false
+  if (options[preview1Launch] !== true) return false
+  if (!isBuiltinPreview1Source(options.worker)) return false
+  if (options.memoryGroup || sharedGuest || sharedMemory || options.graphics) return false
+  if ("sharedMemory" in options.request && options.request.sharedMemory !== undefined) {
+    return false
+  }
+  return true
 }
 
 // Only the built-in command launcher can transfer the loader's decision across realms.
@@ -222,7 +244,13 @@ export class MainImageLauncher {
     return attachments.attach(MAIN_THREAD)
   }
 
-  construct(child: MainImage, options: WorkerLaunchOptions, preloaded?: PreloadedImage) {
+  construct(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    preloaded?: PreloadedImage,
+    acquired?: PreparedWorker | Worker,
+  ) {
+    const prepared = this.resolvePreparedWorker(child, options, preloaded, acquired)
     child.workerImage!.construct(
       this.owners.workers,
       options.worker,
@@ -232,8 +260,29 @@ export class MainImageLauncher {
       },
       options.graphics,
       (error) => this.host.report(error),
-      preloaded?.handOver(),
+      prepared,
     )
+  }
+
+  private resolvePreparedWorker(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    preloaded: PreloadedImage | undefined,
+    acquired: PreparedWorker | Worker | undefined,
+  ): PreparedWorker | Worker | undefined {
+    if (preloaded) return preloaded.handOver()
+    if (acquired) return acquired
+    if (
+      !isMainSpareEligible(
+        options,
+        child.sharedGuest,
+        undefined,
+        this.owners.workers.speculatesMain,
+      )
+    ) {
+      return undefined
+    }
+    return this.owners.workers.takePrepared(options.worker)
   }
 
   publish(
@@ -318,6 +367,9 @@ export class MainImageLauncher {
       this.images.laneProcess(transport.pid, child.generation, options.graphics),
       threadPark,
     )
+    if (isMainSpareEligible(options, sharedGuest, undefined, this.owners.workers.speculatesMain)) {
+      this.owners.workers.fillMain(options.worker)
+    }
   }
 
   /**

@@ -1,4 +1,4 @@
-import type { WorkerMemoryObservation } from "./contracts.js"
+import type { WorkerMemoryObservation } from "../contracts.js"
 
 /** What one observation reads: a launch's own sample cell and the attribution captured with it. */
 export interface WorkerSample {

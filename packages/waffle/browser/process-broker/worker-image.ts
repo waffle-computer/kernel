@@ -128,6 +128,16 @@ export class WorkerExitObserver {
     return this.watch !== undefined
   }
 
+  /** Whether this observer is watching Bun's trusted close event. */
+  get watching(): boolean {
+    return this.watchingClose
+  }
+
+  /** Whether this observer has already settled its exit outcome. */
+  get settled(): boolean {
+    return this.outcome !== undefined
+  }
+
   armLifetime(locks: LockManager): LifetimeArm {
     const lifetime = new LifetimeAnchors(locks, "waffle-guest")
     this.watch = { lifetime, ready: false }
@@ -187,6 +197,11 @@ export class WorkerExitObserver {
       this.settle(true)
       return
     }
+    const watch = this.watch
+    if (!grouped && watch?.ready) {
+      watch.lifetime.expectExit(stopped)
+      return
+    }
     if (bunWorkers) {
       if (!this.watchingClose) this.settle(false)
       return
@@ -194,11 +209,6 @@ export class WorkerExitObserver {
     if (grouped) {
       this.releaseWatch()
       this.settle(false)
-      return
-    }
-    const watch = this.watch
-    if (watch?.ready) {
-      watch.lifetime.expectExit(stopped)
       return
     }
     this.releaseWatch()
@@ -267,12 +277,63 @@ async function leaveStopSections(
   }
 }
 
+/** Tracks a failure observed while an already-running Worker waits between owners. */
+export interface InterimWorkerState {
+  failure?: { readonly error: unknown }
+}
+
 /** A Worker that already runs, with its exit proof. */
 export interface PreparedWorker {
   readonly worker: Worker
   readonly exit: WorkerExitObserver
   /** What the Worker's exit settles, if it is charged before its launch. */
   readonly charge?: LaunchedTicket
+  /** Failure recorded during handoff before the next owner installs its own handlers. */
+  readonly interim?: InterimWorkerState
+}
+
+/** Distinguishes a prepared Worker bundle from a freshly constructed raw `Worker`. */
+export function isPreparedWorker(value: Worker | PreparedWorker): value is PreparedWorker {
+  return "worker" in value && "exit" in value && value.exit instanceof WorkerExitObserver
+}
+
+/**
+ * Installs continuous interim `onmessage` and `onerror` handlers across a Worker handoff so
+ * lifetime reports keep reaching `exit` and unexpected messages or errors are never lost,
+ * even when `exit.provable` is already true.
+ */
+export function installInterimWorkerHandlers(
+  worker: Worker,
+  exit: WorkerExitObserver,
+  state: InterimWorkerState = {},
+): InterimWorkerState {
+  worker.onmessage = ({ data }: MessageEvent<RuntimeWorkerMessage>) => {
+    if (isWorkerLifetimeReply(data)) {
+      exit.identify(data)
+      return
+    }
+    state.failure ??= {
+      error: new ProcessError(ProcessErrno.IO, "Worker posted before publication"),
+    }
+  }
+  worker.onerror = (event) => {
+    event.preventDefault()
+    state.failure ??= {
+      error: event.error ?? new Error(event.message || "Worker failed before publication"),
+    }
+  }
+  return state
+}
+
+function resolveConstructedWorker(
+  pool: ReadyWorkerPool,
+  source: WorkerSource,
+  prepared: PreparedWorker | Worker | undefined,
+  ready: PreparedWorker | undefined,
+): Worker {
+  if (ready) return ready.worker
+  if (prepared && !isPreparedWorker(prepared)) return prepared
+  return pool.take(source)
 }
 
 /** Owns one native Worker and the allocation receipt for that image. */
@@ -290,6 +351,8 @@ export class WorkerImage {
   #posted = false
   /** A preload already owns its exit proof, even if the later guest post fails. */
   #preloaded = false
+  /** Error observed between construct() and publish(), even if exit was already provable. */
+  #interim?: InterimWorkerState
   #retiredUnstarted = false
   /** Its thread's end was proven: only the Worker is left to stop. */
   #threadEnded = false
@@ -328,14 +391,32 @@ export class WorkerImage {
     commit: () => LaunchedTicket,
     graphics: GraphicsGrant | undefined,
     report: (error: unknown) => void,
-    prepared?: PreparedWorker,
+    prepared?: PreparedWorker | Worker,
   ): void {
-    const worker = (this.#worker = prepared?.worker ?? pool.take(source))
-    if (prepared) {
+    const ready = prepared && isPreparedWorker(prepared) ? prepared : undefined
+    let preFailure: unknown
+    let hasPreFailure = false
+    if (ready && (ready.interim?.failure || ready.exit.settled)) {
+      preFailure =
+        ready.interim?.failure?.error ??
+        new ProcessError(ProcessErrno.IO, "Worker ended before construction")
+      hasPreFailure = true
+      if (!ready.charge) {
+        pool.stopUnassigned(ready)
+        throw preFailure
+      }
+    }
+    const worker = (this.#worker = resolveConstructedWorker(pool, source, prepared, ready))
+    if (ready) {
       this.#preloaded = true
-      this.#exit = prepared.exit
-      this.#launched = prepared.charge
+      this.#exit = ready.exit
+      this.#launched = ready.charge
     } else this.#exit.watchClose(worker)
+    this.#interim = installInterimWorkerHandlers(
+      worker,
+      this.#exit,
+      hasPreFailure ? { failure: { error: preFailure } } : {},
+    )
     if (this.#start) markStart(this.#start, "worker-constructed")
     const launched = (this.#launched = commit())
     if (graphics)
@@ -355,6 +436,13 @@ export class WorkerImage {
     const outcome = this.#outcome
     if (!start || !memory || (!outcome && !request.continuation?.restore))
       throw new Error("Worker image live state was cleared")
+    const interimFailure = this.#interimFailure()
+    if (interimFailure) {
+      if (!this.#preloaded) this.#exit.releaseWatch()
+      events.publicationFailed(interimFailure.error)
+      throw interimFailure.error
+    }
+    this.#interim = undefined
     this.#grouped = group !== undefined
     const published = this.armLifetime(request, group)
     worker.onmessage = ({ data }: MessageEvent<RuntimeWorkerMessage>) => {
@@ -605,6 +693,15 @@ export class WorkerImage {
     this.#ended = undefined
     this.#stopped = undefined
     this.#endGuest = undefined
+    this.#interim = undefined
+  }
+
+  #interimFailure(): { readonly error: unknown } | undefined {
+    if (this.#interim?.failure) return this.#interim.failure
+    if (this.#exit.settled) {
+      return { error: new ProcessError(ProcessErrno.IO, "Worker ended before publication") }
+    }
+    return undefined
   }
 
   /** Calls the Worker's terminate() once; every caller awaits that one result. */
